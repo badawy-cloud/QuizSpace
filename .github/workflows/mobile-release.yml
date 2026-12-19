@@ -1,17 +1,12 @@
 name: Mobile Flutter Release
 
-# Automatic channel (Youssef, 2026-12-14): a push to main that touches the
-# app builds and publishes a new flutter-vX.Y.Z prerelease by itself, so
-# the in-app update check reaches phones without a manual dispatch. The
-# patch number bumps from the newest flutter-v tag; versionCode keeps
-# the 3002000 + run scheme, so every auto release installs over the last.
-# Manual dispatch keeps its verified/preview gates exactly as before.
+# Manual only (Youssef, 2026-12-20): this used to publish on any push that
+# touched the app, which meant a website change could put a release in front
+# of every phone and prompt an update nobody asked for. A release now happens
+# only when a person dispatches it; the analyze + full test suite below still
+# gates every publish. versionCode keeps the 3002000 + run scheme, so every
+# release installs over the last.
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'mobile_flutter/**'
-      - '.github/workflows/mobile-release.yml'
   workflow_dispatch:
     inputs:
       publish_native:
@@ -437,7 +432,7 @@ jobs:
             ${{ steps.release_files.outputs.apk_path }}
             ${{ steps.release_files.outputs.checksum_path }}
           body: |
-            ${{ github.event_name == 'push' && 'إصدار تلقائي: اتبنى واتنشر لوحده بعد تعديل في ملفات التطبيق على main، وعدّى التحليل والاختبارات كاملة قبل النشر.' || inputs.preview == true && 'معاينة: النسخة دي اتبنت علشان تتجرّب على جهاز، ومحدش شغّلها ولا اتأكد منها قبل النشر. مش إصدار مستقر.' || 'هذا إصدار Flutter الأصلي، مش نسخة الويب.' }}
+            ${{ inputs.preview == true && 'معاينة: النسخة دي اتبنت علشان تتجرّب على جهاز، ومحدش شغّلها ولا اتأكد منها قبل النشر. مش إصدار مستقر.' || 'هذا إصدار Flutter الأصلي، مش نسخة الويب.' }}
 
             نسخة Android أصلية من QuizSpace.
 
