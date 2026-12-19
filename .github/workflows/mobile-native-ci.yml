@@ -1,5 +1,8 @@
 name: Mobile Flutter Native CI
 
+# A push still runs analyze + the widget tests, so a broken commit is caught
+# at once, but nothing is built or uploaded to anyone (Youssef, 2026-12-20):
+# every APK step below runs only on a manual dispatch.
 on:
   push:
     branches: [main]
@@ -118,6 +121,7 @@ jobs:
         run: flutter test
 
       - name: Build debug APK without publishing
+        if: github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
@@ -130,6 +134,7 @@ jobs:
           --dart-define=GOOGLE_SERVER_CLIENT_ID=$GOOGLE_SERVER_CLIENT_ID
 
       - name: Verify Android signing secret for device UAT
+        if: github.event_name == 'workflow_dispatch'
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -147,6 +152,7 @@ jobs:
           fi
 
       - name: Configure Android release signing for device UAT
+        if: github.event_name == 'workflow_dispatch'
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -168,9 +174,11 @@ jobs:
           python3 tool/prepare_android_signing.py
 
       - name: Write R8 keep rules
+        if: github.event_name == 'workflow_dispatch'
         run: python3 tool/prepare_android_proguard.py
 
       - name: Verify the pinned release certificate matches the keystore
+        if: github.event_name == 'workflow_dispatch'
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -182,6 +190,7 @@ jobs:
           python3 tool/verify_pinned_certificate.py --digest-file /tmp/keystore-cert.txt --source keystore
 
       - name: Verify Android release hardening
+        if: github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
           set -euo pipefail
@@ -195,6 +204,7 @@ jobs:
       # release that would fail on a phone, and the second half of the check is
       # the one that matters, a proxy CA being refused.
       - name: Verify the pinned hosts and refuse a proxy certificate
+        if: github.event_name == 'workflow_dispatch'
         env:
           AI_WORKER_URL: ${{ secrets.VITE_AI_WORKER_URL }}
           SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
@@ -206,6 +216,7 @@ jobs:
       # plain .apk. The fat build stays on the release path, which this file
       # does not touch.
       - name: Build signed Native UAT APK without publishing
+        if: github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
@@ -247,6 +258,7 @@ jobs:
       # keyed by versionCode, and never to the public release assets, which keep
       # the APK and its sha256 only.
       - name: Upload Dart symbols to the private symbols bucket
+        if: github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
@@ -275,6 +287,7 @@ jobs:
           echo "symbols sha256: $(sha256sum /tmp/symbols-$version_code.zip | cut -d' ' -f1)"
 
       - name: Verify the APK signature, schemes, and pinned certificate
+        if: github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
           set -euo pipefail
@@ -304,6 +317,7 @@ jobs:
       # Facts about the bytes that would ship, read from the merged manifest
       # inside the APK rather than the source that was supposed to produce it.
       - name: Verify the release package itself
+        if: github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
           set -euo pipefail
@@ -311,6 +325,7 @@ jobs:
           python3 tool/verify_apk_manifest.py build/app/outputs/flutter-apk/app-release.apk
 
       - name: Upload Native signed UAT APK
+        if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: quizspace-native-signed-uat-${{ github.run_number }}
@@ -319,6 +334,7 @@ jobs:
           retention-days: 7
 
       - name: Upload Native debug APK for device testing
+        if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: quizspace-native-debug-${{ github.run_number }}
