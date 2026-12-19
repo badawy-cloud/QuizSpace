@@ -14,15 +14,14 @@ import { getApiUrl } from '../lib/origin';
  * The pasted text is parsed by the same parser the extractor uses, so nothing here is a second format
  * and nothing is invented on the way in.
  */
-const PROMPT_TEXT = `انسخ كل الأسئلة من الصور المرفقة حرفيًا بنفس الترتيب، بدون اختراع أسئلة أو تلخيص أو شروحات.
-التزم بهذه الصيغة فقط (بدون مقدمة أو خاتمة أو أي نص إضافي):
-- يبدأ كل سؤال بسطر: * [mcq] أو * [tf] أو * [essay] ثم نص السؤال.
-- كل خيار في سطر جديد يبدأ بـ + ثم نص الخيار.
-- ضع = في آخر سطر الخيار الصحيح فقط إذا كانت الإجابة واضحة في الصورة؛ وإن لم تكن واضحة فلا تضع = ولا تخمّن ولا تحذف السؤال.
-- في [essay] لا تكتب خيارات (+) ولا سطر إجابة (=) إلا إذا كانت الإجابة النموذجية مطبوعة في الورقة.
-- اترك سطرًا فارغًا واحدًا بين كل سؤال والذي يليه.`;
+const PROMPT_TEXT = `حوّل الصفحات المرفقة إلى ملف PDF منظّم للأسئلة، بنفس الترتيب، وبدون اختراع أسئلة أو حذف سؤال موجود.
+لكل سؤال:
+- نص السؤال في سطر مستقل.
+- خياراته الأربعة تحته، كل خيار في سطر.
+- ثم الإجابة الصحيحة معلَّمة بوضوح تحت الخيارات، بالصيغة: الإجابة الصحيحة: ...
+اكتب كل شيء بالعربية ومن اليمين إلى اليسار، بخط واضح، وبلا أي شرح أو تعليق أو مقدمة. أعد ملف PDF فقط.`;
 
-const USER_LINE = 'أرفق صور صفحات الامتحان بالترتيب، ولو الملف صفحات كثيرة ابعتها على دفعات صغيرة من 3 إلى 5 صفحات ثم اجمع الناتج هنا بالترتيب.';
+const USER_LINE = 'أرفق صور صفحات الامتحان بالترتيب، ولو الملف صفحات كثيرة ابعتها على دفعات صغيرة من 3 إلى 5 صفحات. بعد ما تحصل على ملف PDF، نزّله وارجع هنا وارفعه، وسنقرأه ونحوّله إلى اختبار.';
 
 interface ParsedRow {
   number?: number;
@@ -124,8 +123,8 @@ export function ScannedFileFallback({ isAr = true, onImport }: { isAr?: boolean;
           <div className="my-auto flex max-h-[92dvh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-[#2AC3BB]/35 bg-[#07171d] text-white shadow-[0_0_80px_rgba(0,116,114,0.35)]">
             <div className="flex shrink-0 items-center justify-between gap-4 border-b border-white/10 px-5 py-4">
               <div>
-                <h2 className="text-lg font-black text-white">اقرأ الملف بنموذج خارجي ثم الصقه هنا</h2>
-                <p className="mt-1 text-xs font-medium text-slate-300">انسخ الطلب، أرفق صور الصفحات في ChatGPT أو Gemini، ثم الصق الناتج كما هو.</p>
+                <h2 className="text-lg font-black text-white">حوّل الملف إلى PDF منظّم ثم ارفعه هنا</h2>
+                <p className="mt-1 text-xs font-medium text-slate-300">انسخ الطلب، أرفق صور الصفحات في ChatGPT أو Gemini، ونزّل ملف PDF الذي يعطيه لك، ثم ارفعه هنا.</p>
               </div>
               <button type="button" onClick={() => setOpen(false)} className="rounded-2xl border border-white/20 bg-white/5 p-2 text-white transition hover:bg-white/15"><X className="h-4 w-4" /></button>
             </div>
@@ -149,7 +148,7 @@ export function ScannedFileFallback({ isAr = true, onImport }: { isAr?: boolean;
               </div>
 
               <div>
-                <span className="mb-2 block text-xs font-black text-slate-300">٢. الصق الناتج هنا</span>
+                <span className="mb-2 block text-xs font-black text-slate-300">بديل: لو أعطاك المساعد نصًا بدل ملف PDF، الصقه هنا</span>
                 <textarea
                   value={pasted}
                   onChange={event => setPasted(event.target.value)}

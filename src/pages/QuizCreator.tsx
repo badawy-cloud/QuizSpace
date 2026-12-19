@@ -2716,7 +2716,6 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
   return (
     <>
       {/* The way out when the reader cannot read the file: hand the prompt out, take the result back. */}
-      <ScannedFileFallback isAr={isAr} onImport={(imported) => setQuestions(imported)} />
       {previewDraft && (
         <OverlayPortal>
           <div data-quiz-preview-modal="1" className="dark fixed inset-0 z-[10020] flex items-center justify-center overflow-y-auto bg-slate-950/85 p-3 backdrop-blur-xl sm:p-6" dir={isAr ? 'rtl' : 'ltr'}>
@@ -3047,6 +3046,11 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
                 توليد من موضوع
               </button>
             </div>
+          )}
+
+          {/* When the site cannot read the file, hand the person a way through instead of an error. */}
+          {wizardStep === 1 && (
+            <ScannedFileFallback isAr={isAr} onImport={(imported) => setQuestions(imported)} />
           )}
 
           {wizardStep === 1 && hasResumableWork && !resumeRequested && (
