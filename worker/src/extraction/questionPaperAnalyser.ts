@@ -1,0 +1,366 @@
+/**
+ * A deterministic analyser for a document that already IS a question paper.
+ *
+ * The model was being asked to do a job that is not a language problem: find the numbers, split the
+ * blocks, read the options, copy the mark. It got the stems right and the option pairing wrong - the
+ * same four options repeated on every question - which is the one failure a reader cannot see. This
+ * module does that work from the text itself, with no model call, and reports what it could not settle
+ * so a model is asked only about the remainder.
+ *
+ * It is written against OCR output, not the PDF's text layer: bidi marks, reversed numbers, Arabic-Indic
+ * digits, and option letters that arrive as `أ)` or `أ.` or `أ -`.
+ */
+
+export interface AnalyserOption {
+  label: string;
+  text: string;
+  marked: boolean;
+}
+
+export interface AnalyserQuestion {
+  number: number;
+  text: string;
+  type: 'mcq' | 'tf' | 'essay';
+  options: AnalyserOption[];
+  /** Index into options, or null when the document never marked one. */
+  correctIndex: number | null;
+  /** How the answer was found, so a reviewer can see why it is there. */
+  answerSource: 'marked' | 'key' | 'label' | 'none';
+  /** Set when the block could not be resolved without a model: no options, or no answer found. */
+  needsModel: boolean;
+  reasons: string[];
+  /** The block's own lines, so an unresolved block can be handed to a model as its source text. */
+  rawText: string;
+}
+
+export interface AnalyserSummary {
+  blocks: number;
+  withOptions: number;
+  withAnswer: number;
+  needsModel: number;
+  keyEntries: number;
+  numbering: string;
+}
+
+export interface AnalyserResult {
+  questions: AnalyserQuestion[];
+  summary: AnalyserSummary;
+}
+
+const ARABIC_INDIC = /[\u0660-\u0669]/g;
+const EXTENDED_INDIC = /[\u06F0-\u06F9]/g;
+const BIDI_MARKS = /[\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+const PAGE_MARKER = /^---\s*صفحة\s*\d+\s*---$/;
+
+/** Arabic-Indic digits to Western, and bidi control characters out: neither carries meaning here. */
+export function normalizeAnalyserText(value: unknown): string {
+  return String(value ?? '')
+    .replace(BIDI_MARKS, '')
+    .replace(ARABIC_INDIC, digit => String(digit.charCodeAt(0) - 0x0660))
+    .replace(EXTENDED_INDIC, digit => String(digit.charCodeAt(0) - 0x06f0))
+    .replace(/\u00A0/g, ' ');
+}
+
+/**
+ * A question number at the start of a line.
+ *
+ * `1.` `1-` `1)` `(1)` `1:` `س1` `Q1` `سؤال 1` and the reversed forms `.1` / `1 .` that bidi
+ * produces. The number has to be followed by a separator or the end of the token, so `200 كجم` inside
+ * a stem is not a question number.
+ */
+const NUMBER_START = /^\s*(?:[\(\[]\s*)?(?:(?:س|سؤال|Q|q)\s*[.:\-]?\s*)?(\d{1,3})\s*(?:[\.\)\-:]|$)\s*(.*)$/u;
+/** `.1 نص` - the number moved to the other side by a bidi run. */
+const NUMBER_REVERSED = /^\s*([\.\)\-:])\s*(\d{1,3})\s+(.*)$/u;
+
+// The separator arrives as `)` from OCR and as `(` from a text layer whose bidi run flipped it.
+const ARABIC_OPTION = /^\s*([أ-يa-dA-D])\s*[\)\.\(\-:]\s*(.+)$/u;
+const NUMERIC_OPTION = /^\s*([1-6])\s*[\)\.\(\-]\s*(.+)$/u;
+const BULLET_OPTION = /^\s*[\u2022\*\-–—]\s+(.+)$/u;
+
+const MARK_TOKENS = ['✓', '✔', '☑', '√', '(الصح)', 'الصح)', 'الإجابة:', 'الاجابة:', 'الجواب:'];
+
+/** The answer key at the end: `55-د`, `55 د`, `55. د`, or a two-column table row. */
+const KEY_ENTRY = /(\d{1,3})\s*(?:[-–—\.\):]|\s)\s*([أ-ي]|[a-dA-D])(?![ء-يA-Za-z])/gu;
+
+function isOptionLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed) return false;
+  if (ARABIC_OPTION.test(trimmed) || NUMERIC_OPTION.test(trimmed) || BULLET_OPTION.test(trimmed)) return true;
+  return false;
+}
+
+/** Whether the line carries a visible answer mark. */
+function markedLine(line: string): boolean {
+  if (MARK_TOKENS.some(token => line.includes(token))) return true;
+  // A trailing or leading asterisk is a mark in a printed sheet; a bare `=` is the protocol's, not the paper's.
+  return /(^|\s)[\*٭](\s|$)/u.test(line) || /^\s*[\*٭]\s*/u.test(line);
+}
+
+function stripMarks(text: string): string {
+  let out = text;
+  for (const token of MARK_TOKENS) out = out.split(token).join(' ');
+  out = out.replace(/[✓✔☑√]/gu, ' ');
+  out = out.replace(/(^|\s)[\*٭](\s|$)/gu, ' ');
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+/** A mark printed in front of an option ("✓ ج) ...") belongs to that option. */
+function takeLeadingMark(line: string): { marked: boolean; rest: string } {
+  let rest = line.replace(/^\s+/, '');
+  let marked = false;
+  for (const token of [...MARK_TOKENS, '✓', '✔', '☑', '√', '*', '٭']) {
+    if (rest.startsWith(token)) {
+      marked = true;
+      rest = rest.slice(token.length).replace(/^\s+/, '');
+    }
+  }
+  return { marked, rest };
+}
+
+function stripOptionMarker(line: string): { label: string; text: string } | null {
+  const arabic = line.match(ARABIC_OPTION);
+  if (arabic) return { label: arabic[1], text: arabic[2].trim() };
+  const numeric = line.match(NUMERIC_OPTION);
+  if (numeric) return { label: numeric[1], text: numeric[2].trim() };
+  const bullet = line.match(BULLET_OPTION);
+  if (bullet) return { label: '', text: bullet[1].trim() };
+  return null;
+}
+
+/** Read a question number from a line, including the bidi-reversed shape. */
+export function readQuestionNumber(line: string): { number: number; rest: string } | null {
+  const reversed = line.match(NUMBER_REVERSED);
+  if (reversed) return { number: Number(reversed[2]), rest: reversed[3].trim() };
+  const straight = line.match(NUMBER_START);
+  if (!straight) return null;
+  // A numbered line that is really an option (`1) 18 يوم`) is settled by the caller: a number that is
+  // the next expected question number opens a block, and one that is not stays inside the block above.
+  return { number: Number(straight[1]), rest: straight[2].trim() };
+}
+
+/** Whether the text looks like a numbered question paper at all. */
+export function looksNumbered(value: string): boolean {
+  const lines = normalizeAnalyserText(value).split(/\r?\n/);
+  let count = 0;
+  for (const line of lines) if (readQuestionNumber(line)) count += 1;
+  return count >= 3;
+}
+
+function parseKey(text: string): Map<number, string> {
+  const key = new Map<number, string>();
+  // The key lives at the end: everything after the last occurrence of a key heading.
+  const headingAt = Math.max(
+    text.lastIndexOf('مفتاح الإجابات'),
+    text.lastIndexOf('مفتاح الاجابات'),
+    text.lastIndexOf('الإجابات الصحيحة'),
+    text.lastIndexOf('الاجابات الصحيحة'),
+    text.lastIndexOf('Answer Key'),
+    text.lastIndexOf('answer key'),
+  );
+  const scope = headingAt >= 0 ? text.slice(headingAt) : text;
+  for (const match of scope.matchAll(KEY_ENTRY)) {
+    const number = Number(match[1]);
+    const letter = match[2];
+    if (!Number.isFinite(number) || number < 1 || number > 400) continue;
+    if (!key.has(number)) key.set(number, letter);
+  }
+  return key;
+}
+
+function letterIndex(label: string): number {
+  // The first option is written أ or ا depending on the paper; both mean the first.
+  const letters = ['أ', 'ب', 'ج', 'د', 'ه', 'و', 'ز', 'ح', 'ط', 'ي'];
+  const latin = ['a', 'b', 'c', 'd', 'e', 'f'];
+  const normalized = label === 'ا' ? 'أ' : label;
+  const arabicAt = letters.indexOf(normalized);
+  if (arabicAt >= 0) return arabicAt;
+  const latinAt = latin.indexOf(label.toLowerCase());
+  return latinAt >= 0 ? latinAt : -1;
+}
+
+/**
+ * Split the document into question blocks and read each one.
+ *
+ * A block starts at a line that reads as a question number and whose number is either the first seen or
+ * one more than the last: a stray number in prose does not open a block, and neither does a number
+ * inside an option line.
+ */
+export interface AnalyserOptions {
+  /**
+   * The document as lines that know whether the file set them in a heavier face, from the PDF's font
+   * data. Preferred over a plain string: matching bold by text alone marks every question that happens
+   * to share an option's wording, and exam papers repeat their option sets on purpose.
+   */
+  lines?: Array<{ text: string; bold: boolean }>;
+  /** Kept for callers that only have the text: bold matched by wording, which is ambiguous. */
+  boldLines?: string[];
+}
+
+type AnalyserLine = { text: string; bold: boolean };
+
+export function analyseQuestionPaper(
+  transcription: string | AnalyserLine[],
+  options: AnalyserOptions = {},
+): AnalyserResult {
+  const inputLines: AnalyserLine[] = Array.isArray(transcription)
+    ? transcription.map(line => ({ text: normalizeAnalyserText(line.text), bold: Boolean(line.bold) }))
+    : normalizeAnalyserText(transcription).split(/\r?\n/).map(line => ({ text: line, bold: false }));
+  const text = inputLines.map(line => line.text).join('\n');
+  const lines = inputLines.filter(line => !PAGE_MARKER.test(line.text.trim()));
+  const key = parseKey(text);
+  // Whitespace is the one thing two extractions of the same line never agree on, so the bold set is
+  // compared with the spaces removed.
+  const boldKey = (value: string) => stripMarks(value).replace(/\s+/g, '');
+  const boldSet = new Set<string>();
+  for (const line of options.boldLines || []) {
+    const key = boldKey(line);
+    if (key) boldSet.add(key);
+    // A bold line usually carries its option label ("أ) 23.3 ملجم/كجم"); the option's own text does not.
+    const stripped = stripOptionMarker(line);
+    if (stripped) {
+      const inner = boldKey(stripped.text);
+      if (inner) boldSet.add(inner);
+    }
+  }
+
+  type Block = { number: number; lines: AnalyserLine[] };
+  const blocks: Block[] = [];
+  let current: Block | null = null;
+  let expected = 1;
+  let numbering = 'western';
+
+  for (const line of lines) {
+    if (!line.text.trim()) continue;
+    const read = readQuestionNumber(line.text);
+    if (read && (blocks.length === 0 ? read.number === 1 || read.number <= 3 : read.number === expected)) {
+      if (line.text.includes('١') || line.text.includes('۱')) numbering = 'arabic-indic';
+      current = { number: read.number, lines: read.rest ? [{ text: read.rest, bold: line.bold }] : [] };
+      blocks.push(current);
+      expected = read.number + 1;
+      continue;
+    }
+    if (current) current.lines.push(line);
+  }
+
+  const questions: AnalyserQuestion[] = [];
+  for (const block of blocks) {
+    const reasons: string[] = [];
+    const stemLines: string[] = [];
+    const options_list: AnalyserOption[] = [];
+    let boldOption: string | null = null;
+    for (const line of block.lines) {
+      const leading = takeLeadingMark(line.text);
+      const option = stripOptionMarker(leading.rest);
+      // An option line only counts once the stem has started and the marker looks like an option.
+      if (option && stemLines.length && (option.label || options_list.length)) {
+        const text = stripMarks(option.text);
+        options_list.push({
+          label: option.label,
+          text,
+          marked: leading.marked || markedLine(leading.rest),
+        });
+        // The file set this option in a heavier face: on a paper that marks by weight, that is the answer.
+        if (line.bold) boldOption = text;
+        continue;
+      }
+      stemLines.push(line.text);
+    }
+    let stem = stripMarks(stemLines.join(' ')).trim();
+    // A paper often runs the options onto one line: "أ) x ب) y ج) z د) w".
+    if (stem && options_list.length === 0) {
+      const inline = stem.split(/(?=[أ-ي]\s*[\)\.\(]\s)/u);
+      if (inline.length >= 3) {
+        const first = inline.shift() as string;
+        for (const piece of inline) {
+          const parsed = stripOptionMarker(piece.trim());
+          if (!parsed) continue;
+          // A mark printed after an option lands at the START of the next segment when the line is
+          // split, so a leading mark belongs to the option before it, not to this one.
+          const leadingMark = /^\s*[✓✔☑√\*٭]/u.test(piece) || MARK_TOKENS.some(token => piece.trim().startsWith(token));
+          if (leadingMark && options_list.length) options_list[options_list.length - 1].marked = true;
+          options_list.push({
+            label: parsed.label,
+            text: stripMarks(parsed.text),
+            marked: !leadingMark && markedLine(piece),
+          });
+        }
+        stem = stripMarks(first).trim();
+      }
+    }
+
+    const type: AnalyserQuestion['type'] = options_list.length >= 2
+      ? 'mcq'
+      : /^(هل|صح|خطأ|true|false)\b/iu.test(stem) ? 'tf' : 'essay';
+    if (type === 'tf' && options_list.length < 2) {
+      options_list.push({ label: 'صح', text: 'صح', marked: false }, { label: 'خطأ', text: 'خطأ', marked: false });
+    }
+
+    let correctIndex: number | null = null;
+    let answerSource: AnalyserQuestion['answerSource'] = 'none';
+    if (boldOption) {
+      const at = options_list.findIndex(option => option.text === boldOption);
+      if (at >= 0) options_list[at].marked = true;
+    } else if (!Array.isArray(transcription)) {
+      // Text-only callers get wording matching, which is ambiguous when a paper repeats an option set.
+      for (const option of options_list) {
+        if (option.text && boldSet.has(boldKey(option.text))) option.marked = true;
+      }
+    }
+    const markedAt = options_list.findIndex(option => option.marked);
+    if (markedAt >= 0) {
+      correctIndex = markedAt;
+      answerSource = 'marked';
+    } else if (key.has(block.number) && options_list.length) {
+      const wanted = letterIndex(key.get(block.number) as string);
+      if (wanted >= 0 && wanted < options_list.length) {
+        correctIndex = wanted;
+        answerSource = 'key';
+      }
+    }
+    if (correctIndex === null) reasons.push('no answer found in the text');
+    if (!options_list.length && type !== 'essay') reasons.push('no options found');
+    if (!stem) reasons.push('no stem text');
+
+    questions.push({
+      number: block.number,
+      text: stem,
+      type,
+      options: options_list,
+      correctIndex,
+      answerSource,
+      needsModel: reasons.length > 0,
+      reasons,
+      rawText: [block.number ? `${block.number}.` : '', ...block.lines.map(line => line.text)].join(' ').trim(),
+    });
+  }
+
+  const summary: AnalyserSummary = {
+    blocks: blocks.length,
+    withOptions: questions.filter(question => question.options.length >= 2).length,
+    withAnswer: questions.filter(question => question.correctIndex !== null).length,
+    needsModel: questions.filter(question => question.needsModel).length,
+    keyEntries: key.size,
+    numbering,
+  };
+  return { questions, summary };
+}
+
+/** The analyser's questions in the shape the rest of the pipeline already reads. */
+export function analyserToPipelineQuestions(result: AnalyserResult): Array<Record<string, unknown>> {
+  return result.questions
+    .filter(question => question.text && (question.type === 'essay' || question.options.length >= 2))
+    .map(question => {
+      const correctAnswer = question.correctIndex === null ? '' : question.options[question.correctIndex]?.text ?? '';
+      return {
+        number: question.number,
+        text: question.text,
+        type: question.type,
+        options: question.options.map(option => option.text),
+        correctIndex: question.correctIndex === null ? null : question.correctIndex,
+        correctAnswer,
+        answerSource: question.answerSource === 'none' ? 'none' : question.answerSource,
+        reviewRequired: question.needsModel,
+        ...(question.needsModel ? { analyserReasons: question.reasons } : {}),
+      };
+    });
+}

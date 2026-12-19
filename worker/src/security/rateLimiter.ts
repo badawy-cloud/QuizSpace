@@ -3,6 +3,13 @@ export const RATE_LIMIT_WINDOW_MS = 60_000;
 export const MAX_JSON_BODY_BYTES = 56 * 1024 * 1024;
 export const MAX_RATE_LIMIT_ENTRIES = 2_000;
 
+/**
+ * One IP is often a whole school or university lab behind NAT. This ceiling is a flood guard for the
+ * IP, not a per-person limit, so it is set high enough that a class working at once never sees it;
+ * the per-account policies below are what bound a single person.
+ */
+export const SHARED_IP_REQUESTS_PER_MINUTE = 240;
+
 export const RATE_LIMIT_POLICIES = {
   ai: { guest: 10, authenticated: 30 },
   expensive: { guest: 3, authenticated: 8 },
@@ -20,6 +27,47 @@ export function requestBodyLimit(path: string): number {
   return path === '/api/ai/generate-file' || path === '/api/ai/generate-file/stream'
     ? MAX_JSON_BODY_BYTES
     : 2 * 1024 * 1024;
+}
+
+
+/**
+ * Reads the body and refuses it the moment it crosses the limit.
+ *
+ * The old guard trusted Content-Length, which a chunked request omits entirely (it reads as 0) and
+ * which any client can lie about, so an oversized body went straight into request.json() and into
+ * the worker's 128 MB. This reads the stream itself and cancels as soon as the total passes the
+ * limit, then hands back a Request carrying the bytes it already read so the route reads it once.
+ */
+export async function readBodyWithinLimit(
+  request: Request,
+  limit: number,
+): Promise<{ ok: true; request: Request } | { ok: false }> {
+  const declared = Number(request.headers.get('Content-Length') || 0);
+  if (Number.isFinite(declared) && declared > limit) return { ok: false };
+  if (!request.body) return { ok: true, request };
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > limit) {
+        try { await reader.cancel(); } catch { /* already closed */ }
+        return { ok: false };
+      }
+      chunks.push(value);
+    }
+  } catch {
+    try { await reader.cancel(); } catch { /* already closed */ }
+    return { ok: false };
+  }
+  const body = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
+  return { ok: true, request: new Request(request, { body }) };
 }
 
 export function checkRateLimit(key: string, limit: number): boolean {

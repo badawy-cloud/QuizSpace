@@ -4,6 +4,10 @@ import { COSMO_OCR_MAX_PAGES, ocrPages, validateOcrRequest } from './cosmoOcr';
 import { logAiPerformance, safeAiErrorCategory } from './services/aiLogger';
 import { json, type RouteContext, type RouteResult, routePath } from './routes';
 import { remapPdfToUnicode } from './cosmoTextPdf';
+import { readPdfTextLayer } from './extraction/pdfTextLayer';
+
+/** A question paper is a few megabytes; anything larger is not a file this endpoint should hold. */
+const PDF_TEXT_MAX_BYTES = 20 * 1024 * 1024;
 
 export async function handleCosmoRoutes(context: RouteContext): Promise<RouteResult> {
   const path = routePath(context.request);
@@ -12,10 +16,26 @@ export async function handleCosmoRoutes(context: RouteContext): Promise<RouteRes
     if (context.userId === 'guest' || context.userId === 'placeholder-user') return json({ error: 'Authentication required' }, 401, context.headers);
     if (!cosmoFilesConfigured(context.env)) return json({ error: 'File storage is not configured.' }, 503, context.headers);
     const body = await context.request.json().catch(() => ({})) as { path?: unknown };
-    // A user can only ask about objects in their own folder.
-    if (typeof body.path !== 'string' || !body.path.startsWith(`${context.userId}/`) || body.path.includes('..') || body.path.length > 200) return json({ error: 'Invalid path' }, 400, context.headers);
+    // A user can only ask about objects in their own folder. Decode once first: a percent-encoded
+    // path could otherwise carry ../ past the prefix check and still resolve inside someone else's.
+    let decodedPath = '';
     try {
-      return json(await cosmoFileStatus(context.env, body.path), 200, context.headers);
+      decodedPath = decodeURIComponent(typeof body.path === 'string' ? body.path : '');
+    } catch {
+      return json({ error: 'Invalid path' }, 400, context.headers);
+    }
+    if (
+      !decodedPath ||
+      decodedPath.length > 200 ||
+      !decodedPath.startsWith(`${context.userId}/`) ||
+      decodedPath.includes('..') ||
+      decodedPath.includes('\\') ||
+      decodedPath.includes('//')
+    ) {
+      return json({ error: 'Invalid path' }, 400, context.headers);
+    }
+    try {
+      return json(await cosmoFileStatus(context.env, decodedPath), 200, context.headers);
     } catch (error) {
       console.error('cosmo file status failed', error);
       return json({ error: 'Could not check the file.' }, 502, context.headers);
@@ -50,6 +70,34 @@ export async function handleCosmoRoutes(context: RouteContext): Promise<RouteRes
     } catch (error) {
       console.error('cosmo file store failed', error);
       return json({ error: 'Could not store the file.' }, 502, context.headers);
+    }
+  }
+  if (path === '/api/ai/pdf-text') {
+    // The create page used to rasterise every PDF and OCR the images, which threw away the text layer
+    // the file already had: bold disappeared, numbers came back reordered, and the reader was blamed.
+    // This answers with the layer itself, and says so when there is none, so the page can fall back to
+    // page OCR only for a file that really is a scan.
+    if (context.request.method !== 'POST') return json({ error: 'Method not allowed' }, 405, context.headers);
+    if (context.userId === 'guest' || context.userId === 'placeholder-user') return json({ error: 'Authentication required' }, 401, context.headers);
+    const raw = await context.request.arrayBuffer();
+    if (!raw.byteLength) return json({ error: 'File is empty.' }, 400, context.headers);
+    if (raw.byteLength > PDF_TEXT_MAX_BYTES) return json({ error: 'File is too large.' }, 413, context.headers);
+    try {
+      const layer = await readPdfTextLayer(new Uint8Array(raw));
+      if (!layer) {
+        // No usable text layer: the caller should read the pages as images instead.
+        return json({ path: 'ocr', pages: 0, chars: 0, lines: [], boldLines: [] }, 200, context.headers);
+      }
+      return json({
+        path: layer.path,
+        pages: layer.pages,
+        chars: layer.chars,
+        lines: layer.lines,
+        boldLines: layer.boldLines,
+      }, 200, context.headers);
+    } catch (error) {
+      console.error('pdf text layer read failed', error);
+      return json({ error: 'Could not read the file right now.' }, 502, context.headers);
     }
   }
   if (path === '/api/ai/cosmo-ocr') {

@@ -48,8 +48,12 @@ describe('effective paid membership for AI access', () => {
     expect(isEffectivePaidMembership({ is_premium: true, renewal_date: 'not-a-date' }, now)).toBe(false);
   });
 
-  it('preserves legacy active premium profiles without an expiry date', () => {
-    expect(isEffectivePaidMembership({ is_premium: true, plan_name: 'Gold' }, now)).toBe(true);
+  it('does not grant paid access to a premium row with no expiry date', () => {
+    // A missing renewal_date used to read as "paid forever". Only lifetime and founder are
+    // permanent; a plain premium row has to carry a date that is still in the future.
+    expect(isEffectivePaidMembership({ is_premium: true, plan_name: 'Gold' }, now)).toBe(false);
+    expect(isEffectivePaidMembership({ is_premium: true, renewal_date: '' }, now)).toBe(false);
+    expect(isEffectivePaidMembership({ is_premium: true, renewal_date: null }, now)).toBe(false);
   });
 });
 
@@ -57,8 +61,10 @@ import { isGoldOrDiamondMembership } from './auth';
 describe('isGoldOrDiamondMembership', () => {
   const now = Date.parse('2026-11-27T00:00:00Z');
   it('allows active gold and diamond only', () => {
-    expect(isGoldOrDiamondMembership({ is_premium: true, plan_id: 'gold' }, now)).toBe(true);
-    expect(isGoldOrDiamondMembership({ is_premium: true, plan_name: 'Diamond Elite VIP' }, now)).toBe(true);
+    expect(isGoldOrDiamondMembership({ is_premium: true, plan_id: 'gold', renewal_date: '2026-12-10T12:00:00.000Z' }, now)).toBe(true);
+    expect(isGoldOrDiamondMembership({ is_premium: true, plan_name: 'Diamond Elite VIP', renewal_date: '2026-12-10T12:00:00.000Z' }, now)).toBe(true);
+    // No expiry date is not a membership any more, whatever the plan name says.
+    expect(isGoldOrDiamondMembership({ is_premium: true, plan_id: 'gold' }, now)).toBe(false);
     expect(isGoldOrDiamondMembership({ is_premium: true, plan_id: 'silver', plan_name: 'Silver' }, now)).toBe(false);
     expect(isGoldOrDiamondMembership({ is_premium: false, plan_id: 'gold' }, now)).toBe(false);
     expect(isGoldOrDiamondMembership({ is_premium: true, plan_id: 'gold', renewal_date: '2026-01-01' }, now)).toBe(false);

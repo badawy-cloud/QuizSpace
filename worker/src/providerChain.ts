@@ -14,6 +14,49 @@ import {
   ProviderKeyPoolError,
 } from './providerKeys';
 
+/**
+ * How much a provider can be trusted with a task, assigned from measurement on the owner's files and
+ * from tonight's runs. `unmeasured` is its own answer: a provider with no number yet is not placed.
+ *
+ * strong  - extraction from a real question paper: xKiro read exam80 at 65 extracted / 27 correct;
+ *           Cerebras answered the same route and is the configured primary.
+ * medium  - same model family as a strong provider but unmeasured on his files: Groq and Inception.
+ * weak    - llama-3.3-70b on Workers AI: measured tonight at 17/0 and 20/0, and it copied the prompt's
+ *           own example back out as a question. Fine for titles, tags and one-line explanations.
+ * unmeasured - no measurement on his files: zai, gemini.
+ */
+export type ModelTier = 'weak' | 'medium' | 'strong' | 'unmeasured';
+
+export const PROVIDER_TIERS: Record<string, ModelTier> = {
+  xkiro: 'strong',
+  cerebras: 'strong',
+  groq: 'medium',
+  // Placed at strong by the owner's instruction (00:42). Measured before the low-temperature strict
+  // prompt: 36 proposed, 4 kept, 0 correct. The measurement after that change decides whether it stays.
+  inception: 'strong',
+  'workers-ai-text': 'weak',
+  'workers-ai': 'weak',
+  zai: 'unmeasured',
+  gemini: 'unmeasured',
+};
+
+const TIER_RANK: Record<ModelTier, number> = { weak: 0, medium: 1, strong: 2, unmeasured: 1 };
+
+/**
+ * Whether a provider clears the floor a task declared. An unmeasured provider sits at medium.
+ *
+ * `PROVIDER_TIER_FORCE` is the measurement switch: a comma-separated provider list that, when set,
+ * leaves only those providers eligible. Tier assignment has to come from a number on the owner's
+ * files, and a number needs a run where one provider answers alone.
+ */
+export function providerMeetsTier(env: Env, provider: string, minTier?: ModelTier): boolean {
+  const forced = String((env as any)?.PROVIDER_TIER_FORCE || '').split(',').map(entry => entry.trim()).filter(Boolean);
+  if (forced.length) return forced.includes(provider);
+  if (!minTier) return true;
+  const tier = PROVIDER_TIERS[provider] || 'unmeasured';
+  return TIER_RANK[tier] >= TIER_RANK[minTier];
+}
+
 export type ProviderMessage = { role: string; content: unknown };
 export type ProviderOptions = {
   max_tokens?: number;
@@ -28,6 +71,12 @@ export type ProviderOptions = {
   preferInception?: boolean;
   /** Ask the provider not to spend the token budget on reasoning (needed for long structured JSON such as lessons). */
   noReasoning?: boolean;
+  /**
+   * The lowest model tier this task accepts. The chain skips anything below it rather than answering
+   * with a model that cannot do the job: a weak model on an extraction task invents questions, and an
+   * invented question is worse than a retry later.
+   */
+  minTier?: ModelTier;
   /**
    * Background work (the quiz classification sweep) tries the free tiers first and keeps the metered
    * providers as the last resort, so a housekeeping job never eats a student's generation quota.
@@ -372,6 +421,16 @@ async function callCerebrasText(env: Env, messages: ProviderMessage[], options: 
   }, 'cerebras', 'gpt-oss-120b', options.timeoutMs || 60_000);
 }
 
+export const WORKER_GEMINI_UNUSED = '';
+
+/**
+ * Gemini flash, from Google AI Studio. The owner chose it for Arabic and visual pages after reading the
+ * free-tier data terms: it reads RTL text, colour and tick marks on the same page, which is exactly the case
+ * the text parsers cannot reach. It is the first reader for images and never the only one.
+ */
+export const GEMINI_VISION_MODEL = 'gemini-3.5-flash-lite';
+const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
+
 export const WORKERS_AI_VISION_MODEL = '@cf/meta/llama-3.2-11b-vision-instruct';
 
 /**
@@ -495,6 +554,74 @@ async function callWorkersAiText(env: Env, messages: ProviderMessage[], options:
   return String(text);
 }
 
+
+/** Gemini takes contents/parts rather than the OpenAI message shape the rest of the chain speaks. */
+function geminiParts(content: unknown): Array<Record<string, unknown>> {
+  if (typeof content === 'string') return [{ text: content }];
+  if (!Array.isArray(content)) return [{ text: String(content ?? '') }];
+  const parts: Array<Record<string, unknown>> = [];
+  for (const item of content) {
+    const record = item as Record<string, any>;
+    if (!record) continue;
+    if (record.type === 'text' && typeof record.text === 'string') { parts.push({ text: record.text }); continue; }
+    if (record.type === 'image_url') {
+      const url = String(record.image_url?.url || '');
+      const match = /^data:([^;,]+);base64,([\s\S]+)$/.exec(url);
+      if (match) parts.push({ inline_data: { mime_type: match[1], data: match[2] } });
+      continue;
+    }
+    if (typeof record.text === 'string') parts.push({ text: record.text });
+  }
+  return parts.length ? parts : [{ text: '' }];
+}
+
+async function callGemini(env: Env, messages: ProviderMessage[], options: ProviderOptions, model: string): Promise<string> {
+  if (!env.GEMINI_API_KEY) throw new Error('Gemini is unavailable for this request');
+  const systemText = messages
+    .filter(message => message.role === 'system')
+    .map(message => contentText(message.content))
+    .join('\n')
+    .trim();
+  const contents = messages
+    .filter(message => message.role !== 'system')
+    .map(message => ({
+      role: message.role === 'assistant' || message.role === 'model' ? 'model' : 'user',
+      parts: geminiParts(message.content),
+    }));
+  const body: Record<string, unknown> = {
+    contents,
+    generationConfig: {
+      maxOutputTokens: options.max_tokens || 8_000,
+      ...(options.temperature != null ? { temperature: options.temperature } : {}),
+    },
+    ...(systemText ? { systemInstruction: { parts: [{ text: systemText }] } } : {}),
+  };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs || 90_000);
+  try {
+    const response = await fetch(`${GEMINI_BASE_URL}/${model}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY as string)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      const detail = await response.text().catch(() => '');
+      throw new ProviderError(`gemini ${model} failed (${response.status})`, response.status, retryAfterMs(response), detail);
+    }
+    const payload: any = await response.json();
+    const text = (payload?.candidates?.[0]?.content?.parts || []).map((part: any) => part?.text || '').join('');
+    if (!String(text).trim()) throw new Error('Gemini returned an empty response');
+    return String(text);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function callGeminiVision(env: Env, messages: ProviderMessage[], options: ProviderOptions) {
+  return callGemini(env, messages, options, GEMINI_VISION_MODEL);
+}
+
 const RATE_LIMIT_COOLDOWN_MS = 60_000;
 const KEY_REJECTED_COOLDOWN_MS = 10 * 60_000;
 
@@ -572,6 +699,7 @@ function hasCredentials(env: Env, provider: string) {
     case 'cerebras': return Boolean(env.CEREBRAS_API_KEY);
     case 'groq': return Boolean(env.GROQ_API_KEY);
     case 'zai': return Boolean(env.ZAI_API_KEY);
+    case 'gemini': return Boolean(env.GEMINI_API_KEY);
     default: return false;
   }
 }
@@ -618,6 +746,11 @@ export function providerRetryAfterMs(error: unknown): number | undefined {
  * are the point, so a busy primary is a reason to ask someone else, not to drop a section.
  */
 export async function generateSectionText(env: Env, messages: ProviderMessage[], options: ProviderOptions = {}): Promise<{ text: string; provider: string; model: string }> {
+  // Cerebras is called ahead of the chain, so the declared floor has to hold here too: a provider
+  // below it must not answer just because it is the one that is tried first.
+  if (!providerMeetsTier(env, 'cerebras', options.minTier)) {
+    return generateWithProviderChain(env, messages, options);
+  }
   try {
     return await generateCerebrasText(env, messages, options);
   } catch (error) {
@@ -630,6 +763,9 @@ export async function generateWithProviderChain(env: Env, messages: ProviderMess
   const multimodal = isMultimodal(messages);
   const attempts: Array<[ProviderCall, string, string]> = multimodal
     ? [
+        // Gemini first for anything with an image: it is the reader that handles Arabic RTL, colour and tick
+        // marks on the same page, which is the case the text parsers cannot reach at all.
+        ...(env.GEMINI_API_KEY ? [[callGeminiVision, 'gemini', GEMINI_VISION_MODEL] as [ProviderCall, string, string]] : []),
         [callXkiro, 'xkiro', XKIRO_VISION_MODEL],
         // A 429 from the primary reader must not end the turn: this is the fallback that exists for it.
         ...(env.AI ? [[callWorkersAiVision, 'workers-ai', WORKERS_AI_VISION_MODEL] as [ProviderCall, string, string]] : []),
@@ -660,7 +796,10 @@ export async function generateWithProviderChain(env: Env, messages: ProviderMess
     attempts.sort((left, right) => rank(left[1]) - rank(right[1]));
   }
   // Skip providers that have no key, so a missing one is not reported as a failure.
-  const configured = attempts.filter(([, provider]) => hasCredentials(env, provider));
+  const configured = attempts
+    .filter(([, provider]) => hasCredentials(env, provider))
+    // The declared floor is not negotiable: a provider below it is not asked at all.
+    .filter(([, provider]) => providerMeetsTier(env, provider, options.minTier));
   // Shared health, not isolate memory: a provider the probe has parked is skipped without being called at all.
   const sharedHealth = await readProviderHealth(env);
   const isParked = (provider: string) => sharedHealth?.[provider]?.status === 'parked';
@@ -668,7 +807,11 @@ export async function generateWithProviderChain(env: Env, messages: ProviderMess
   // rather than fail the turn on a guess about the future.
   const warm = configured.filter(([, provider]) => !isCoolingDown(provider) && !isParked(provider));
   const usable = warm.length ? warm : configured;
-  if (!usable.length) throw new Error('No AI provider is configured');
+  if (!usable.length) {
+    throw new Error(options.minTier
+      ? `No provider at or above the ${options.minTier} tier is available for this task`
+      : 'No AI provider is configured');
+  }
   let lastError: unknown;
   const failures: string[] = [];
   const failureDetails: Array<{ provider: string; model: string; message: string }> = [];

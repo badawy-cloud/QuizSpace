@@ -13,9 +13,10 @@ describe('buildModelCatalog', () => {
       GROQ_TEXT_MODEL,
       ZAI_VISION_MODEL,
     ]));
-    // The named free model is the first thing the chain asks, and the old model follows it as the fallback.
-    expect(catalog[0]).toMatchObject({ provider: 'xkiro', model: SUBQ_VISION_MODEL, tier: 'free' });
-    expect(catalog[1]).toMatchObject({ provider: 'xkiro', model: XKIRO_VISION_MODEL, tier: 'paid' });
+    // Gemini is the first reader for anything with an image, then xKiro's free model, then its paid fallback.
+    expect(catalog[0]).toMatchObject({ provider: 'gemini', tier: 'free' });
+    expect(catalog[1]).toMatchObject({ provider: 'xkiro', model: SUBQ_VISION_MODEL, tier: 'free' });
+    expect(catalog[2]).toMatchObject({ provider: 'xkiro', model: XKIRO_VISION_MODEL, tier: 'paid' });
   });
 
   it('marks a provider without a key as not configured, so the card can say why it never answers', () => {

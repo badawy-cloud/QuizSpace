@@ -1,5 +1,6 @@
 import mammoth from 'mammoth';
 import { generatedQuestionTarget } from './generatedTarget';
+import { applyAuditVerdicts, auditableQuestions, buildAuditPrompt, parseAuditVerdicts } from './answerAudit';
 import { PDFDocument } from 'pdf-lib';
 import { extractPdfTextContent, extractQuestionsFromText } from '../documentExtraction';
 import { generateWithProviderChain } from '../providerChain';
@@ -169,6 +170,37 @@ export async function extractPdfVision(
 
 // About one question for every 350 characters of real text, so a long file is covered section by section.
 
+/**
+ * Second pass over one section's generated questions: a separate call judges each claimed answer
+ * against the source text alone. Fail-soft by design: a provider error, a timeout or an unreadable
+ * reply returns the questions untouched, because an unavailable auditor must never cost the student
+ * a quiz. Switched off with EXTRACTION_ANSWER_AUDIT=0.
+ */
+export async function auditGeneratedSection(
+  env: ExtractionJobEnv,
+  sourceChunk: string,
+  questions: any[],
+): Promise<{ questions: any[]; confirmed: number; corrected: number; dropped: number; flagged: number; ran: boolean }> {
+  const untouched = { questions, confirmed: 0, corrected: 0, dropped: 0, flagged: 0, ran: false };
+  if ((env as unknown as Record<string, unknown>).EXTRACTION_ANSWER_AUDIT === '0') return untouched;
+  if (!auditableQuestions(questions).length) return untouched;
+  try {
+    const result = await generateWithProviderChain(env as any, [{ role: 'user', content: buildAuditPrompt(sourceChunk, questions) }], {
+      max_tokens: Math.min(6_000, 600 + questions.length * 40),
+      temperature: 0,
+      timeoutMs: 30_000,
+      reasoning_effort: 'medium',
+      preferInception: true,
+      validateResponse: text => { if (!parseAuditVerdicts(parseJson(text)).length) throw new Error('Audit reply had no usable verdicts.'); },
+    });
+    const outcome = applyAuditVerdicts(questions, parseAuditVerdicts(parseJson(result.text)));
+    return { ...outcome, ran: true };
+  } catch (error) {
+    console.warn('Answer audit skipped; keeping the generated answers as they are.', error);
+    return untouched;
+  }
+}
+
 export async function generateQuestionsFromText(
   text: string,
   job: ExtractionJobRow,
@@ -260,7 +292,13 @@ export async function generateQuestionsFromText(
           },
         });
         const quiz = parseJson(response.text);
-        const verifiedQuestions = validateGeneratedQuestions(normalizeQuestions(quiz, allowedTypes));
+        let verifiedQuestions = validateGeneratedQuestions(normalizeQuestions(quiz, allowedTypes));
+        // A numbered bank already carries its own answers from the source; only questions the model
+        // WROTE get the independent check against the source text.
+        if (!questionBank.isQuestionBank) {
+          const audit = await auditGeneratedSection(env, sourceChunk, verifiedQuestions);
+          if (audit.ran && audit.questions.length) verifiedQuestions = audit.questions;
+        }
         if (!verifiedQuestions.length) throw new Error('The document section did not contain valid generated questions.');
         return { response, quiz, questions: verifiedQuestions };
       } catch (error) {

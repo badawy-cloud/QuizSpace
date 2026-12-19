@@ -56,6 +56,9 @@ async function timedFetch(url: string, init: RequestInit) {
 export async function handleAdminProviderEvalRoute(context: RouteContext, body: unknown): Promise<RouteResult> {
   const { request, env, headers, userId } = context;
   if (routePath(request) !== ADMIN_PROVIDER_EVAL_PATH) return null;
+  // Temporary tooling: it forwards prompts and images to third-party providers on the company's keys,
+  // so it is mounted only when ENABLE_PROVIDER_EVAL=1 is set, and answers as if it did not exist otherwise.
+  if (env.ENABLE_PROVIDER_EVAL !== '1') return json({ error: 'Not found' }, 404, headers);
   if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405, headers);
   if (!isAuthenticated(userId)) return json({ error: 'Authentication required' }, 401, headers);
   if (!(await isAdminUser(env, userId))) return json({ error: 'Not authorized' }, 403, headers);

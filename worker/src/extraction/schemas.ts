@@ -143,8 +143,19 @@ export function normalizeAnswerText(value: unknown): string {
   return String(value ?? '')
     .normalize('NFKC')
     .replace(SOLUTION_MARKER_CHARS, ' ')
-    .replace(/[\u064B-\u065F\u0670]/gu, '')
-    .replace(/[.,،؛:!?؟"'`()[\]{}]/g, '')
+    // Folds layout and spelling noise (tick glyphs, diacritics, tatweel, alef and ya variants,
+    // Arabic-Indic digits) but never a character that carries meaning: a decimal point or thousands
+    // separator between digits stays, because "3.5" and "35" are different options and used to
+    // collapse into the same string, so a correct answer of "35" resolved to "3.5".
+    .replace(/[\u0660-\u0669]/g, digit => String(digit.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, digit => String(digit.charCodeAt(0) - 0x06F0))
+    .replace(/\u066B/g, '.')
+    .replace(/[\u066C\u060C]/g, ',')
+    .replace(/[\u064B-\u065F\u0670\u0640]/gu, '')
+    .replace(/[\u0623\u0625\u0622\u0671]/g, '\u0627')
+    .replace(/[\u0649\u06CC]/g, '\u064A')
+    .replace(/(\d),(?=\d{3}(?!\d))/g, '$1')
+    .replace(/[\u061B:!?\u061F"'`()[\]{}]|(?<!\d)[.,]|[.,](?!\d)/g, '')
     .replace(/\s+/g, ' ')
     .trim()
     .toLocaleLowerCase();
@@ -164,9 +175,15 @@ function answerOptionMarkerIndex(answer: string): number {
   const value = normalizeAnswerText(answer).replace(/^[([{\s]*|[)\]}\s.,،:؛]+$/gu, '').trim();
   const markers: Record<string, number> = { a: 0, b: 1, c: 2, d: 3, 'أ': 0, 'ا': 0, 'ب': 1, 'ج': 2, 'د': 3 };
   const marker = markers[value] ?? -1;
-  const hasExplicitLabel = /^[\[(]?[a-dأبجد][)\].:：-]?$/u.test(value);
+  // Bare alef counts: an answer written as "ا" is option A, and leaving it out stopped those
+  // answers being recognised at all once the normaliser started folding hamza.
+  const hasExplicitLabel = /^[\[(]?[a-dأابجد][)\].:：-]?$/u.test(value);
   return hasExplicitLabel ? marker : -1;
 }
+
+// Compared in normalized form: normalizeAnswerText folds hamza (خطأ -> خطا), so the literals must be folded too.
+const TF_TRUE_WORDS = new Set(['صح', 'صحيح', 'true', 'yes', 'نعم'].map(normalizeAnswerText));
+const TF_FALSE_WORDS = new Set(['خطأ', 'خاطئ', 'false', 'no', 'لا'].map(normalizeAnswerText));
 
 export function resolveCorrectIndex(raw: any, options: string[], type: 'mcq' | 'tf'): number {
   const answer = normalizeAnswerText(raw?.correctAnswer ?? raw?.correct_answer ?? raw?.answer ?? raw?.correctOption);
@@ -174,8 +191,8 @@ export function resolveCorrectIndex(raw: any, options: string[], type: 'mcq' | '
     const exactIndex = options.findIndex(option => normalizeAnswerText(option) === answer);
     if (exactIndex >= 0) return exactIndex;
     if (type === 'tf') {
-      if (['صح', 'صحيح', 'true', 'yes', 'نعم'].includes(answer)) return 0;
-      if (['خطأ', 'خاطئ', 'false', 'no', 'لا'].includes(answer)) return 1;
+      if (TF_TRUE_WORDS.has(answer)) return 0;
+      if (TF_FALSE_WORDS.has(answer)) return 1;
     }
     const markerIndex = answerOptionMarkerIndex(answer);
     if (markerIndex >= 0 && markerIndex < options.length) return markerIndex;
@@ -209,7 +226,12 @@ export function normalizeQuestions(value: unknown, allowedTypes: AllowedQuestion
     if (!raw || typeof raw !== 'object') continue;
     const text = String((raw as any).text ?? (raw as any).question ?? (raw as any).questionText ?? (raw as any).prompt ?? '').trim();
     if (!text) continue;
-    const key = text.replace(/\s+/g, ' ').toLowerCase();
+    // Text alone is not identity: a bank repeats a stem such as "Which of the following is correct?" with
+    // different choices, and collapsing on the stem silently threw the later ones away.
+    const optionsForKey = Array.isArray((raw as any).options ?? (raw as any).choices)
+      ? ((raw as any).options ?? (raw as any).choices).map((option: unknown) => normalizeAnswerText(typeof option === 'object' && option !== null ? ((option as any).text ?? (option as any).label ?? '') : option)).join('|')
+      : '';
+    const key = `${text.replace(/\s+/g, ' ').toLowerCase()}\u0001${optionsForKey}`;
     if (seen.has(key)) continue;
     seen.add(key);
     const declaredType = String((raw as any).type ?? (raw as any).questionType ?? (raw as any).kind ?? '').toLowerCase();

@@ -7,6 +7,7 @@ import {
   XKIRO_MODELS,
   CEREBRAS_VISION_MODEL,
   ZAI_VISION_MODEL,
+  GEMINI_VISION_MODEL,
   xkiroChatBody,
 } from '../providerChain';
 
@@ -17,7 +18,7 @@ import {
 const PROBE_TIMEOUT_MS = 8_000;
 const PROBE_PROMPT = 'ping';
 
-export const PROBE_PROVIDERS = ['xkiro', 'inception', 'cerebras', 'groq', 'zai', 'workers-ai-text'] as const;
+export const PROBE_PROVIDERS = ['gemini', 'xkiro', 'inception', 'cerebras', 'groq', 'zai', 'workers-ai-text'] as const;
 export type ProbeProvider = typeof PROBE_PROVIDERS[number];
 
 export type ProbeResult = {
@@ -35,6 +36,7 @@ export function providerHasCredentials(env: Env, provider: string): boolean {
     case 'cerebras': return Boolean(env.CEREBRAS_API_KEY);
     case 'groq': return Boolean(env.GROQ_API_KEY);
     case 'zai': return Boolean(env.ZAI_API_KEY);
+    case 'gemini': return Boolean(env.GEMINI_API_KEY);
     case 'workers-ai-text': return Boolean(env.AI);
     default: return false;
   }
@@ -133,6 +135,26 @@ export async function probeProvider(env: Env, provider: string): Promise<ProbeRe
       return probeChatProvider('https://api.groq.com/openai/v1/chat/completions', env.GROQ_API_KEY, {
         model: GROQ_TEXT_MODEL, messages, max_completion_tokens: 1,
       });
+    case 'gemini': {
+      if (!env.GEMINI_API_KEY) return { ok: false, latencyMs: 0, status: null, message: 'no key' };
+      const started = Date.now();
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
+      try {
+        const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_VISION_MODEL}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: PROBE_PROMPT }] }], generationConfig: { maxOutputTokens: 1 } }),
+          signal: controller.signal,
+        });
+        const text = await response.text().catch(() => '');
+        return { ok: response.ok, latencyMs: Date.now() - started, status: response.status, message: scrubKeys(env, text.slice(0, 200)), retryAfterMs: retryAfterMsFrom(response) };
+      } catch (error) {
+        return { ok: false, latencyMs: Date.now() - started, status: null, message: String(error) };
+      } finally {
+        clearTimeout(timer);
+      }
+    }
     case 'zai':
       if (!env.ZAI_API_KEY) return { ok: false, latencyMs: 0, status: null, message: 'no key' };
       return probeChatProvider('https://api.z.ai/api/paas/v4/chat/completions', env.ZAI_API_KEY, {

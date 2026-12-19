@@ -109,34 +109,79 @@ export function languageDirective(expected: OutputLanguage): string {
   return 'اكتب كل شيء بلغة المصدر كما هي، ولا تترجم شيئًا إلى لغة أخرى.';
 }
 
-/** The format example, in the same language as the answer. */
+/**
+ * The format example, in the same language as the answer.
+ *
+ * Every word of an example written in the real output syntax is a question a weak model will copy
+ * back out as if it had read it in the document, and nothing downstream could tell the difference.
+ * So the examples carry unmistakable placeholders instead of content: they show the shape and nothing
+ * else. `PLACEHOLDER_MARKERS` is what the extraction path rejects output on.
+ */
+export const PLACEHOLDER_MARKERS = ['⟨', '⟩', 'EXAMPLE-'];
+
+export function isPlaceholderText(value: unknown): boolean {
+  const text = String(value ?? '');
+  return PLACEHOLDER_MARKERS.some(marker => text.includes(marker));
+}
+
 export function languageExamples(expected: OutputLanguage): string {
   if (expected === 'en') {
-    return `*[mcq] What is the capital of Saudi Arabia?
-+Riyadh=
-+Dammam
-+Taif
-+Tabuk
+    return `*[mcq] ⟨EXAMPLE-STEM⟩
++⟨EXAMPLE-OPTION-1⟩
++⟨EXAMPLE-OPTION-2⟩=
++⟨EXAMPLE-OPTION-3⟩
++⟨EXAMPLE-OPTION-4⟩
 
-*[tf] The High Dam lies south of the city of Aswan.
+*[tf] ⟨EXAMPLE-STATEMENT⟩
 +True=
 +False
 
-*[essay] Explain the two functions of the High Dam besides regulating water.
-=Water passes through the tunnels to the turbines at the power station, where the motion of the water becomes electrical energy, and storage allows water to be managed between seasons and the effect of high floods to be reduced.`;
+*[essay] ⟨EXAMPLE-ESSAY-QUESTION⟩`;
   }
-  return `*[mcq] ما عاصمة السعودية؟
-+الدمام
-+الطايف
-+الرياض=
-+تبوك
+  return `*[mcq] ⟨مثال-نص-السؤال⟩
++⟨مثال-الخيار-1⟩
++⟨مثال-الخيار-2⟩=
++⟨مثال-الخيار-3⟩
++⟨مثال-الخيار-4⟩
 
-*[tf] يقع السد العالي جنوب مدينة أسوان.
+*[tf] ⟨مثال-العبارة⟩
 +صح=
 +خطأ
 
-*[essay] اشرح وظيفتي السد العالي إلى جانب تنظيم المياه.
-=تمر المياه عبر الأنفاق إلى التوربينات فتتحول طاقة حركة الماء إلى طاقة كهربائية، ويتيح التخزين إدارة المياه بين المواسم وتقليل أثر الفيضانات.`;
+*[essay] ⟨مثال-سؤال-مقالي⟩`;
+}
+
+/**
+ * The format example for a document that already IS a question paper.
+ *
+ * The composing prompt carries three worked examples and the literal prompt carried none, which is
+ * the difference the providers noticed: asked for the plain-text protocol in words alone, the
+ * reasoning models answered in prose and were rejected as invalid JSON. The content here is
+ * deliberately about nothing in any real exam, so a copy of it is easy to spot.
+ */
+export function literalExamples(expected: OutputLanguage): string {
+  if (expected === 'en') {
+    return `*[mcq] ⟨EXAMPLE-STEM⟩
++⟨EXAMPLE-OPTION-1⟩
++⟨EXAMPLE-OPTION-2⟩= ✓
++⟨EXAMPLE-OPTION-3⟩
+
+*[tf] ⟨EXAMPLE-STATEMENT⟩
++True= ✓
++False
+
+*[essay] ⟨EXAMPLE-ESSAY-QUESTION⟩`;
+  }
+  return `*[mcq] ⟨مثال-نص-السؤال⟩
++⟨مثال-الخيار-1⟩
++⟨مثال-الخيار-2⟩= ✓
++⟨مثال-الخيار-3⟩
+
+*[tf] ⟨مثال-العبارة⟩
++صح= ✓
++خطأ
+
+*[essay] ⟨مثال-سؤال-مقالي⟩`;
 }
 
 /** The closing line, so the rule is the last thing read as well as the first. */

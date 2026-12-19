@@ -87,7 +87,8 @@ export async function logAiPerformance(env: Env, authHeader: string, data: {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'apikey': env.SUPABASE_ANON_KEY,
+        // Same credential in both headers, or PostgREST treats the write as anon and RLS drops it.
+        'apikey': env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_ANON_KEY,
         'Authorization': bearer,
       },
       body: JSON.stringify(data),

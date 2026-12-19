@@ -16,15 +16,23 @@ describe('extraction queue scheduling', () => {
 
   it('reports successful queue delivery', async () => {
     const send = vi.fn().mockResolvedValue(undefined);
-    const env = { EXTRACTION_JOBS: { send } } as any;
+    const env = { EXTRACTION_JOBS: { send }, SUPABASE_SERVICE_ROLE_KEY: 'server-key' } as any;
 
     await expect(scheduleExtractionJob(env, 'Bearer user-token', 'job-1')).resolves.toBe(true);
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it('refuses to queue without the server key instead of putting the user token in the message', async () => {
+    const send = vi.fn();
+    const env = { EXTRACTION_JOBS: { send } } as any;
+
+    await expect(scheduleExtractionJob(env, 'Bearer user-token', 'job-1')).resolves.toBe(false);
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('reports queue delivery failure so the caller can use the fallback', async () => {
     const send = vi.fn().mockRejectedValue(new Error('queue unavailable'));
-    const env = { EXTRACTION_JOBS: { send } } as any;
+    const env = { EXTRACTION_JOBS: { send }, SUPABASE_SERVICE_ROLE_KEY: 'server-key' } as any;
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
     await expect(scheduleExtractionJob(env, 'Bearer user-token', 'job-1')).resolves.toBe(false);

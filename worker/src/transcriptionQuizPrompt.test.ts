@@ -117,13 +117,17 @@ describe('the output language follows the source', () => {
   });
 
   it('shows an English example for an English page, so the example cannot teach the wrong language', () => {
-    expect(english).toContain('*[mcq] What is the capital of Saudi Arabia?');
-    expect(english).not.toContain('ما عاصمة السعودية');
+    expect(english).toContain('⟨EXAMPLE-STEM⟩');
+    expect(english).not.toContain('⟨مثال-نص-السؤال⟩');
+    // No real content in the example: a weak model copies what it reads, and a copied example is
+    // indistinguishable from a real question downstream.
+    expect(english).not.toContain('Riyadh');
+    expect(arabic).not.toContain('الرياض');
   });
 
   it('keeps the Arabic rule and example for an Arabic page', () => {
     expect(arabic).toContain('اكتب كل سؤال وكل خيار وكل إجابة بالعربية');
-    expect(arabic).toContain('*[mcq] ما عاصمة السعودية؟');
-    expect(arabic).not.toContain('What is the capital of Saudi Arabia?');
+    expect(arabic).toContain('⟨مثال-نص-السؤال⟩');
+    expect(arabic).not.toContain('⟨EXAMPLE-STEM⟩');
   });
 });

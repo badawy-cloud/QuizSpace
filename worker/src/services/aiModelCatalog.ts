@@ -10,6 +10,7 @@ import {
   CEREBRAS_VISION_MODEL,
   ZAI_TEXT_MODEL,
   ZAI_VISION_MODEL,
+  GEMINI_VISION_MODEL,
 } from '../providerChain';
 import type { ModelInfo } from './aiModelTelemetry';
 import { hasProviderKeys } from '../providerKeys';
@@ -20,6 +21,7 @@ import { hasProviderKeys } from '../providerKeys';
  */
 export function buildModelCatalog(env: Env): ModelInfo[] {
   return [
+    { provider: 'gemini', model: GEMINI_VISION_MODEL, label: 'Gemini · 2.5 flash (free tier)', tier: 'free', capabilities: ['vision', 'text'], configured: Boolean(env.GEMINI_API_KEY) },
     { provider: 'xkiro', model: SUBQ_VISION_MODEL, label: 'xKiro · subq-savant-1.4 (free)', tier: 'free', capabilities: ['vision', 'text'], configured: hasProviderKeys(env, 'xkiro') },
     { provider: 'xkiro', model: XKIRO_VISION_MODEL, label: 'xKiro · cohere/command-a-plus (fallback)', tier: 'paid', capabilities: ['vision', 'text'], configured: hasProviderKeys(env, 'xkiro') },
     { provider: 'inception', model: INCEPTION_MODEL, label: 'Inception · mercury-3', tier: 'paid', capabilities: ['text'], configured: Boolean(env.INCEPTION_API_KEY) },

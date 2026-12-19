@@ -180,7 +180,13 @@ function normalizeQuestions(raw: any, allowedTypes: AllowedQuestionType[] = ['mc
       : [];
     const options = type === 'tf' ? normalizeTrueFalseOptions(text, parsedOptions) : parsedOptions;
     const correctAnswer = item.correctAnswer == null ? '' : repairArabicGlyphRuns(String(item.correctAnswer).trim());
-    const parsedIndex = Number(item.correctIndex);
+    // Number(null) is 0, so a question that arrived with no answer key at all used to be stored
+    // with its first option marked correct. Absent means absent: only a real number, or a string of
+    // digits, resolves to an index; anything else falls through to the answer-text match below.
+    const rawIndex = (item as any).correctIndex;
+    const parsedIndex = typeof rawIndex === 'number'
+      ? rawIndex
+      : typeof rawIndex === 'string' && /^\s*\d+\s*$/.test(rawIndex) ? Number(rawIndex.trim()) : NaN;
     let correctIndex = Number.isInteger(parsedIndex) && parsedIndex >= 0 ? parsedIndex : -1;
     if (correctIndex < 0 && correctAnswer && options.length > 0) {
       const answerKey = normalize(correctAnswer);
@@ -406,6 +412,19 @@ export async function extractTableQuestionsFromPdf(data: Uint8Array): Promise<an
 // answer-label regex from matching.
 const CONTROL_MARKS_PATTERN = `[\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069\\ufeff]`;
 const LITERAL_QUESTION_PATTERN = new RegExp(`^(?:(?:question|q|سؤال|س)\\s*(?:[.．]\\s*)?)?([0-9٠-٩]{1,4})(?:\\s*[.)\\-:：]\\s*|\\s+|(?=\\S))(.+)$`, 'iu');
+/**
+ * A number at the start of a line is not enough to open a question: "37 mg per kg of body weight"
+ * in the middle of an option used to open a phantom question 37 and steal the options that followed.
+ * A new question either continues the sequence, restarts at 1, or is punctuated as a marker.
+ */
+export function startsNextQuestion(line: string, lastNumber: number | null, number: number): boolean {
+  if (lastNumber === null) return true;
+  if (number === 1) return true;
+  if (number === lastNumber + 1) return true;
+  const punctuated = /^(?:(?:question|q|\u0633\u0624\u0627\u0644|\u0633)\s*(?:[.\uFF0E]\s*)?)?[0-9\u0660-\u0669]{1,4}\s*[.)\-:\uFF1A]/iu.test(line);
+  return punctuated && number > lastNumber;
+}
+
 const QUESTION_START_PATTERN = new RegExp(`^(?:(?:question|q|سؤال|س)\\s*(?:[.．]\\s*)?)?[0-9٠-٩]{1,4}(?:\\s*[.)\\-:：]|\\s)\\s*\\S.*$`, 'gim');
 const toAsciiDigits = (value: string) => value.replace(/[٠-٩]/g, digit => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit)));
 const MIRROR: Record<string, string> = {
@@ -438,7 +457,7 @@ function repairArabicGlyphRuns(value: string): string {
     .replace(/علي\s+أخير/gu, 'على أخرى');
 }
 
-function normalizeExtractedLine(value: string): string {
+export function normalizeExtractedLine(value: string): string {
   const clean = value.replace(new RegExp(CONTROL_MARKS_PATTERN, 'g'), '');
   const hasPresentationForms = /[\uFB50-\uFDFF\uFE70-\uFEFF]/u.test(clean);
 
@@ -482,6 +501,7 @@ export function parseLiteralQuestions(text: string): any[] {
     current = null;
   };
   const lines = text.split(/\r?\n/).map(normalizeExtractedLine).filter(Boolean);
+  let lastNumber: number | null = null;
 
   for (const line of lines) {
     if (/^(?:page|صفحة)\s+[0-9٠-٩]+\s+(?:of|من)\s+[0-9٠-٩]+$/iu.test(line)
@@ -491,10 +511,12 @@ export function parseLiteralQuestions(text: string): any[] {
       continue;
     }
     const questionMatch = line.match(LITERAL_QUESTION_PATTERN);
-    if (questionMatch) {
+    const candidateNumber = questionMatch ? Number(toAsciiDigits(questionMatch[1])) : NaN;
+    if (questionMatch && startsNextQuestion(line, lastNumber, candidateNumber)) {
       flush();
+      lastNumber = candidateNumber;
       current = {
-        number: Number(toAsciiDigits(questionMatch[1])),
+        number: candidateNumber,
         text: questionMatch[2].trim(),
         sourceText: line,
         extractionMethod: 'direct',

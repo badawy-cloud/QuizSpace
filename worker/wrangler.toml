@@ -13,6 +13,16 @@ compatibility_date = "2026-07-24"
 # Optional free-tier fallbacks, each switched on only by its own secret:
 # GROQ_API_KEY (Groq Cloud), ZAI_API_KEY (Z.AI / GLM Flash). Workers AI needs no key.
 
+# Plain configuration, not secrets.
+[vars]
+PROVIDER_TIER_FORCE = ""
+# The text-layer extraction path: "1" lets the page send the PDF's own lines and the analyser read them.
+# Off until the page change is tested live; the old path stays one line away.
+EXTRACTION_TEXT_LAYER = "1"
+# The independent answer audit corrects nothing on the files measured so far and costs one extra model
+# call per section, so it runs off. Set it to anything other than "0" to switch it back on.
+EXTRACTION_ANSWER_AUDIT = "0"
+
 [triggers]
 crons = ["*/15 * * * *"]
 
@@ -49,7 +59,9 @@ max_concurrency = 3
 [[ratelimits]]
 name = "RL_IP"
 namespace_id = "1001"
-simple = { limit = 20, period = 60 }
+# A school or university lab shares one IP. 20/min blocked a whole classroom; this is a flood
+# ceiling only, and the per-account limits in src/security/rateLimiter.ts bound a single person.
+simple = { limit = 240, period = 60 }
 
 [[ratelimits]]
 name = "RL_AI_GUEST"

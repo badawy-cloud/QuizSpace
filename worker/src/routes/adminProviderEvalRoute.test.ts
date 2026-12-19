@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RouteContext } from '../routes';
 import { ADMIN_PROVIDER_EVAL_PATH, handleAdminProviderEvalRoute } from './adminProviderEvalRoute';
 
-const env = { SUPABASE_URL: 'https://x.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'service-key', CEREBRAS_API_KEY: 'cerebras-key' } as any;
+const env = { SUPABASE_URL: 'https://x.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'service-key', CEREBRAS_API_KEY: 'cerebras-key', ENABLE_PROVIDER_EVAL: '1' } as any;
 function context(body: unknown): RouteContext {
   return {
     request: new Request(`https://worker.dev${ADMIN_PROVIDER_EVAL_PATH}`, { method: 'POST', body: JSON.stringify(body) }),

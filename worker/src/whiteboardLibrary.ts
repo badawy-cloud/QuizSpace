@@ -44,8 +44,10 @@ function baseUrl(env: WhiteboardLibraryEnv): string {
 }
 
 function dbHeaders(env: WhiteboardLibraryEnv, callerAuthHeader: string, extra: HeadersInit = {}): HeadersInit {
-  const bearer = env.SUPABASE_SERVICE_ROLE_KEY ? `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` : callerAuthHeader;
-  return { apikey: env.SUPABASE_ANON_KEY, Authorization: bearer, ...extra };
+  const serviceKey = env.SUPABASE_SERVICE_ROLE_KEY;
+  const bearer = serviceKey ? `Bearer ${serviceKey}` : callerAuthHeader;
+  // apikey must match the bearer's role, otherwise PostgREST runs the call as anon.
+  return { apikey: serviceKey || env.SUPABASE_ANON_KEY, Authorization: bearer, ...extra };
 }
 
 /** PostgREST answers PGRST205 ("table not found in schema cache") until the migration lands. */

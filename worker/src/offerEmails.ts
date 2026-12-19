@@ -6,10 +6,35 @@ const FROM = 'Quiz Space <noreply@quiz-space.live>';
 const OFFER_WINDOW_HOURS = 48;
 const BATCH = 100;
 
-async function hmac(env: Env, message: string) {
-  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(`unsub:${env.SUPABASE_SERVICE_ROLE_KEY}`), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+/**
+ * The unsubscribe token is signed with its own secret when one is configured. The legacy derivation
+ * from the service-role key stays as a fallback so every link already sitting in a mailbox keeps
+ * working: rotating the key underneath a sent email would break it silently.
+ */
+async function signWith(secret: string, message: string) {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(`unsub:${secret}`), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(message)));
   return [...sig].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 40);
+}
+
+async function hmac(env: Env, message: string) {
+  return signWith(env.UNSUBSCRIBE_SECRET || env.SUPABASE_SERVICE_ROLE_KEY || '', message);
+}
+
+/** Constant-time compare: a plain !== leaks how many leading characters of a guess were right. */
+function sameToken(a: string, b: string) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+async function tokenIsValid(env: Env, uid: string, token: string) {
+  const candidates = [env.UNSUBSCRIBE_SECRET, env.SUPABASE_SERVICE_ROLE_KEY].filter(Boolean) as string[];
+  for (const secret of candidates) {
+    if (sameToken(token, await signWith(secret, uid))) return true;
+  }
+  return false;
 }
 
 export async function unsubscribeUrl(env: Env, uid: string) {
@@ -21,13 +46,26 @@ function page(title: string, message: string, status = 200) {
   return new Response(html, { status, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
 }
 
-/** One-click unsubscribe from offer emails. GET shows the result page, POST serves mail clients' List-Unsubscribe-Post. */
+function confirmPage(action: string, uid: string, token: string) {
+  const html = `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>إيقاف إيميلات العروض</title></head><body style="margin:0;background:#062c2b;font-family:Tahoma,Arial,sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center;padding:16px"><div style="background:#fff;border-radius:24px;padding:32px 24px;max-width:420px;text-align:center"><div style="font-size:40px">✉️</div><h1 style="font-size:21px;color:#0b2b2a">إيقاف إيميلات العروض</h1><p style="color:#33504e;line-height:1.9">اضغط الزر تحت وهنبعتلك إيميلات العروض تاني. باقي الإشعارات (نتيجة اختبار، إلخ) مش هتتأثر.</p><form method="POST" action="${esc(action)}"><input type="hidden" name="u" value="${esc(uid)}"><input type="hidden" name="t" value="${esc(token)}"><button type="submit" style="background:#EE8361;color:#14100c;border:0;font-weight:700;padding:14px 32px;border-radius:14px;font-size:16px;cursor:pointer;margin-top:8px">أوقف إيميلات العروض</button></form><p style="color:#7a9391;font-size:13px;margin-top:16px">لو مكنتش أنت اللي فتحت الرابط، اقفله ومفيش حاجة هتتغير.</p></div></body></html>`;
+  return new Response(html, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
+}
+
+/**
+ * Unsubscribe from offer emails. A GET only shows a confirmation page: mail scanners and link
+ * previewers open every link in a message, and a GET that changed the row meant a student's offer
+ * emails could be switched off by a security appliance that never showed them the page. The POST -
+ * from the button, or from a mail client's List-Unsubscribe-Post one-click - is what writes.
+ */
 export async function handleUnsubscribe(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   const uid = url.searchParams.get('u') || '';
   const token = url.searchParams.get('t') || '';
-  if (!uid || !env.SUPABASE_SERVICE_ROLE_KEY || token !== await hmac(env, uid)) {
+  if (!uid || !env.SUPABASE_SERVICE_ROLE_KEY || !(await tokenIsValid(env, uid, token))) {
     return page('الرابط غير صالح', 'الرابط منتهي أو غير صحيح. تقدر توقف إيميلات العروض من إعدادات الإشعارات في حسابك.', 400);
+  }
+  if (request.method !== 'POST') {
+    return confirmPage(`${WORKER_ORIGIN}/unsubscribe`, uid, token);
   }
   const response = await rest(env, 'user_notification_preferences?on_conflict=user_id', {
     method: 'POST',
@@ -82,15 +120,26 @@ export async function sendOfferEmails(env: Env, now = Date.now()): Promise<numbe
     if (budget <= 0) break;
     const everyone = offer.status === 'published' && broadcast;
     if (!everyone && !testUids.length) continue;
-    const userQuery = everyone
-      ? `users?select=uid,email&email=not.is.null&order=created_at.asc&limit=5000`
-      : `users?select=uid,email&uid=in.(${testUids.map(encodeURIComponent).join(',')})`;
-    const users = await (await rest(env, userQuery)).json() as Array<{ uid: string; email: string | null }>;
+    // PostgREST caps a response at its max-rows setting, so a single limit=5000 silently truncated
+    // the broadcast list. Page through instead, and stop at the run budget.
+    const users: Array<{ uid: string; email: string | null }> = [];
+    if (everyone) {
+      const pageSize = 1000;
+      const maxUsers = Math.max(budget, pageSize);
+      for (let offset = 0; offset < maxUsers; offset += pageSize) {
+        const pageRows = await (await rest(env, `users?select=uid,email&email=not.is.null&order=created_at.asc&limit=${pageSize}&offset=${offset}`)).json() as Array<{ uid: string; email: string | null }>;
+        if (!Array.isArray(pageRows) || !pageRows.length) break;
+        users.push(...pageRows);
+        if (pageRows.length < pageSize) break;
+      }
+    } else {
+      users.push(...await (await rest(env, `users?select=uid,email&uid=in.(${testUids.map(encodeURIComponent).join(',')})`)).json() as Array<{ uid: string; email: string | null }>);
+    }
     if (!users.length) continue;
     const ids = users.map(u => u.uid);
     const [prefs, done] = await Promise.all([
       (async () => { const r: Array<{ user_id: string; offer_emails: boolean }> = []; for (let i = 0; i < ids.length; i += 200) r.push(...await (await rest(env, `user_notification_preferences?select=user_id,offer_emails&offer_emails=eq.false&user_id=in.(${ids.slice(i, i + 200).map(encodeURIComponent).join(',')})`)).json() as typeof r); return r; })(),
-      (async () => { const r: Array<{ user_id: string }> = []; for (let i = 0; i < ids.length; i += 200) r.push(...await (await rest(env, `notification_email_log?select=user_id&kind=eq.offer&ref_id=eq.${offer.id}&user_id=in.(${ids.slice(i, i + 200).map(encodeURIComponent).join(',')})`)).json() as typeof r); return r; })(),
+      (async () => { const r: Array<{ user_id: string }> = []; for (let i = 0; i < ids.length; i += 200) r.push(...await (await rest(env, `notification_email_log?select=user_id&kind=eq.offer&ref_id=eq.${encodeURIComponent(offer.id)}&user_id=in.(${ids.slice(i, i + 200).map(encodeURIComponent).join(',')})`)).json() as typeof r); return r; })(),
     ]);
     const off = new Set(prefs.map(p => p.user_id));
     const sentBefore = new Set(done.map(d => d.user_id));
@@ -120,7 +169,7 @@ export async function sendOfferEmails(env: Env, now = Date.now()): Promise<numbe
       const res = await fetch('https://api.resend.com/emails/batch', { method: 'POST', headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json' }, body: JSON.stringify(messages) });
       if (!res.ok) {
         // Nothing was sent: free the claims so the next run retries.
-        await rest(env, `notification_email_log?kind=eq.offer&ref_id=eq.${offer.id}&user_id=in.(${mine.map(u => encodeURIComponent(u.uid)).join(',')})`, { method: 'DELETE' });
+        await rest(env, `notification_email_log?kind=eq.offer&ref_id=eq.${encodeURIComponent(offer.id)}&user_id=in.(${mine.map(u => encodeURIComponent(u.uid)).join(',')})`, { method: 'DELETE' });
         console.error('Offer batch failed', res.status);
         return sent;
       }

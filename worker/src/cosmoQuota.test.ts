@@ -2,9 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { COSMO_DAILY_FILES, COSMO_DAILY_REQUESTS, COSMO_MAX_UPLOAD_B64, checkCosmoQuota, uploadTooLarge } from './cosmoQuota';
 
 const env = { SUPABASE_URL: 'https://x.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'k', SUPABASE_ANON_KEY: 'a' } as any;
-const counts = (requests: number, files: number) => {
+const counts = (requests: number, files: number, ocr = 0) => {
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-    const n = String(url).includes('operation=eq.cosmo_file') ? files : requests;
+    const u = String(url);
+    const n = u.includes('operation=eq.cosmo_file') ? files : u.includes('operation=eq.cosmo_ocr') ? ocr : requests;
     return new Response('[]', { status: 200, headers: { 'content-range': `0-0/${n}` } });
   }));
 };
@@ -33,6 +34,12 @@ describe('cosmo daily caps', () => {
       expect(verdict.code).toBe('cosmo_daily_files');
       expect(verdict.message).toContain('الملفات');
     }
+  });
+  it('counts cosmo_ocr against the same request cap as a chat request', async () => {
+    counts(0, 0, COSMO_DAILY_REQUESTS);
+    const verdict = await checkCosmoQuota(env, 'u1', 'request');
+    expect(verdict.ok).toBe(false);
+    if (!verdict.ok) expect(verdict.code).toBe('cosmo_daily_requests');
   });
   it('counts the two operations separately', async () => {
     counts(119, 0);

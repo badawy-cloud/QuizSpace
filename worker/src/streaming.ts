@@ -168,6 +168,9 @@ ${customInstruction ? `Additional instructions: ${customInstruction.slice(0, 100
         const allQuestions: any[] = [];
         let processedChunks = 0;
         let failedChunks = 0;
+        // The first real chunk failure, carried into the final error so the client shows a cause
+        // instead of only "every part failed".
+        let firstChunkError = '';
         const CONCURRENCY = plan.concurrency;
 
         for (let start = 0; start < chunks.length; start += CONCURRENCY) {
@@ -193,7 +196,10 @@ ${customInstruction ? `Additional instructions: ${customInstruction.slice(0, 100
           }));
 
           for (const { result, chunkIndex } of batchResults) {
-            if (result?.error) failedChunks++;
+            if (result?.error) {
+              failedChunks++;
+              if (!firstChunkError) firstChunkError = String(result.error);
+            }
             if (result?.questions && Array.isArray(result.questions)) {
               allQuestions.push(...result.questions);
             }
@@ -214,7 +220,7 @@ ${customInstruction ? `Additional instructions: ${customInstruction.slice(0, 100
         // final event too, not only on a progress event the client may drop.
         if (!allQuestions.length) {
           throw new Error(failedChunks
-            ? 'Extraction failed for every part of the document. Please retry.'
+            ? `Extraction failed for every part of the document. Please retry.${firstChunkError ? ` (السبب: ${firstChunkError.slice(0, 300)})` : ''}`
             : 'The document did not contain any valid questions.');
         }
         const finalQuiz = {

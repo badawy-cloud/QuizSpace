@@ -3,6 +3,8 @@ import { handleUnsubscribe, sendOfferEmails } from './offerEmails';
 import { cors, isAllowedOrigin as checkAllowedOrigin } from './security/cors';
 import {
   checkRateLimitWithBinding,
+  readBodyWithinLimit,
+  SHARED_IP_REQUESTS_PER_MINUTE,
   rateLimitClass,
   rateLimitMap,
   requestBodyLimit as getRequestBodyLimit,
@@ -182,16 +184,16 @@ async function providerText(
 }
 
 async function renderQuizSharePage(request: Request, env: Env): Promise<Response> {
-  // Delegated to sharePageService: select=title,description&limit=1, share/quiz-{lang}.png, og:title, og:image, isAllowedShareBase
+  // Delegated to sharePageService: select=title,description&limit=1, quiz-share-card.jpg, og:title, og:image, isAllowedShareBase
   return delegateRenderQuizSharePage(request, env);
 }
 
 function getCleanQuizShareUrl(requestUrl: URL): string {
   const query = new URLSearchParams();
   const quizId = (requestUrl.searchParams.get('quiz') || '').trim().slice(0, 120);
-  const title = (requestUrl.searchParams.get('title') || '').trim().slice(0, 160);
+  // No title in the redirect either: this copy is the one the 301 actually uses, and carrying the
+  // caller's title here is what put arbitrary words on the share page's preview.
   if (quizId) query.set('quiz', quizId);
-  if (title) query.set('title', title);
   if (requestUrl.searchParams.get('challenge') === 'true') query.set('challenge', 'true');
   return `${CLEAN_SHARE_ORIGIN}/share/quiz?${query.toString()}`;
 }
@@ -209,16 +211,22 @@ async function handler(request: Request, env: Env, _ctx: WorkerExecutionContext)
   }
   if (request.method === 'OPTIONS') return new Response(null, { headers });
 
+  // One IP is often a whole school or university lab, so this is a flood ceiling for the IP on every
+  // method, not a per-person limit: the per-account policies further down are what bound a person.
+  const clientIp = request.headers.get('CF-Connecting-IP') || 'anonymous';
+  if (!(await checkRateLimitWithBinding(env.RL_IP, `ip:${clientIp}`, SHARED_IP_REQUESTS_PER_MINUTE))) {
+    return json({ error: 'Rate limit exceeded. Please wait a moment before sending more requests.' }, 429, headers);
+  }
+
   const isAiPostRequest = request.method === 'POST' && path.startsWith('/api/ai/');
   if (isAiPostRequest) {
-    const clientIp = request.headers.get('CF-Connecting-IP') || 'anonymous';
-    if (!(await checkRateLimitWithBinding(env.RL_IP, `ip:${clientIp}`, 20))) {
-      return json({ error: 'Rate limit exceeded. Please wait a moment before sending more requests.' }, 429, headers);
-    }
-    const contentLength = Number(request.headers.get('Content-Length') || 0);
-    if (contentLength > requestBodyLimit(path)) {
+    // Content-Length is a claim, and a chunked request omits it entirely: read the stream and stop
+    // the moment it crosses this path's limit.
+    const limitedBody = await readBodyWithinLimit(request, requestBodyLimit(path));
+    if (!limitedBody.ok) {
       return json({ error: 'Request body is too large.' }, 413, headers);
     }
+    request = limitedBody.request;
   }
 
   const isPublicQuizShare = request.method === 'GET' && (path === '/share/quiz' || path === '/share/quiz/');
@@ -228,13 +236,17 @@ async function handler(request: Request, env: Env, _ctx: WorkerExecutionContext)
     return renderQuizSharePage(request, env);
   }
 
+  // The two read-only auth routes were unreachable: the POST-only guard below rejected their GET
+  // before handleAuthRoutes ever saw them, so they answered 405 forever.
+  const isAuthRead =
+    request.method === 'GET' && (path === '/api/auth/session' || path === '/api/auth/health');
   const isExtractionJobRead =
     request.method === 'GET' &&
     (path === '/api/ai/extraction-jobs' || /^\/api\/ai\/extraction-jobs\/[0-9a-f-]{36}$/i.test(path));
   // The whiteboard lesson library is the one CRUD surface: GET lists/reads, PUT saves, DELETE removes.
   const isWhiteboardLibraryRequest =
     isLibraryPath(path) && (request.method === 'GET' || request.method === 'PUT' || request.method === 'DELETE');
-  if (request.method !== 'POST' && !isExtractionJobRead && !isWhiteboardLibraryRequest) return json({ error: 'Method not allowed' }, 405, headers);
+  if (request.method !== 'POST' && !isAuthRead && !isExtractionJobRead && !isWhiteboardLibraryRequest) return json({ error: 'Method not allowed' }, 405, headers);
 
   let userId: string | null;
   try {
@@ -289,7 +301,8 @@ async function handler(request: Request, env: Env, _ctx: WorkerExecutionContext)
   let aiModel: string | undefined;
 
   try {
-    const routeContext = { request, env, headers, userId, authHeader, startTime };
+    // executionCtx is what lets the inline extraction fallback keep running after the response.
+    const routeContext = { request, env, headers, userId, authHeader, startTime, executionCtx: _ctx };
     const authRouteResponse = await handleAuthRoutes(routeContext);
     if (authRouteResponse) return authRouteResponse;
     const extractionRouteResponse = await handleExtractionRoutes(routeContext);
@@ -347,8 +360,9 @@ async function handler(request: Request, env: Env, _ctx: WorkerExecutionContext)
           return json({ ok: true }, 200, headers);
         }
         // PUT: save (upsert) one validated lesson document.
-        const contentLength = Number(request.headers.get('Content-Length') || 0);
-        if (contentLength > LESSON_BODY_MAX_BYTES) return json({ error: 'Lesson is too large to store.' }, 413, headers);
+        const lessonBody = await readBodyWithinLimit(request, LESSON_BODY_MAX_BYTES);
+        if (!lessonBody.ok) return json({ error: 'Lesson is too large to store.' }, 413, headers);
+        request = lessonBody.request;
         let payload: any = null;
         try {
           payload = await request.json();
@@ -470,10 +484,18 @@ async function handler(request: Request, env: Env, _ctx: WorkerExecutionContext)
         error_message: aiOperation === 'answer_review' ? safeAiErrorCategory(error) : described,
       });
     }
+    // A document extraction that fails for a reason the user can act on (a part that returned
+    // nothing, a guard that rejected the read) used to reach them as "providers are temporarily
+    // unavailable", which names no cause and invites a blind retry. Keep the headline for a real
+    // provider outage, but carry the reason on the extraction paths.
+    const extractionFailure = /^\/api\/ai\/(generate-file|extraction-jobs)/.test(path);
+    const failureReason = describeAiFailure(error);
     const message =
-      aiOperation === 'generation'
-        ? 'Quiz generation providers are temporarily unavailable. Please retry shortly.'
-        : safeAiErrorMessage(error);
+      aiOperation !== 'generation'
+        ? safeAiErrorMessage(error)
+        : extractionFailure && failureReason
+          ? `Quiz generation providers are temporarily unavailable. Please retry shortly. (السبب: ${failureReason.slice(0, 300)})`
+          : 'Quiz generation providers are temporarily unavailable. Please retry shortly.';
     return json({ error: message, errorCategory: safeAiErrorCategory(error), retryable: true }, 502, headers);
   }
 }
@@ -485,7 +507,6 @@ export default {
     } finally {
       // Recording which model answered must not cost the student a millisecond, so it is drained after the response.
       ctx.waitUntil(flushAiModelTelemetry());
-      ctx.waitUntil(flushProviderHealth());
       ctx.waitUntil(flushProviderHealth());
     }
   },

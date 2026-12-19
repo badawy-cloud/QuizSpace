@@ -2,12 +2,14 @@ import type { Env } from './platform';
 
 export async function enqueueExtractionJob(env: Env, authHeader: string, jobId: string, taskId?: string): Promise<void> {
   if (!authHeader.startsWith('Bearer ')) throw new Error('Missing authenticated job token');
-  // New messages use the server-only key in the consumer. Legacy fallback is
-  // retained only until that key is configured in the deployed Worker.
+  // The message carries identifiers only. A user's bearer token in a queue message is a credential
+  // written into another system's storage, and it is expired by the time a retry runs anyway.
+  if (!env.SUPABASE_SERVICE_ROLE_KEY) {
+    throw new Error('Extraction queue requires SUPABASE_SERVICE_ROLE_KEY');
+  }
   await env.EXTRACTION_JOBS.send({
     jobId,
     ...(taskId ? { taskId } : {}),
-    ...(env.SUPABASE_SERVICE_ROLE_KEY ? {} : { authHeader }),
   });
 }
 

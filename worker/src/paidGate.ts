@@ -33,6 +33,7 @@ export const PAID_AI_PATHS: ReadonlySet<string> = new Set([
   '/api/ai/lesson-plan',
   '/api/ai/lesson-step-repair',
   '/api/ai/lesson-tts',
+  '/api/ai/lesson-stt',
 ]);
 
 /** Not a member: say what the feature costs, not that something went wrong. */

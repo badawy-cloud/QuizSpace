@@ -1,16 +1,49 @@
 import type { AllowedQuestionType } from './extraction/types';
 import { parseAllowedQuestionTypes } from './extraction/prompts';
-import { detectOutputLanguage, languageClosing, languageDirective, languageExamples } from './transcriptionLanguage';
+import { detectOutputLanguage, languageClosing, languageDirective, languageExamples, literalExamples } from './transcriptionLanguage';
 
 /** Builds the one-pass composition prompt for a complete scanned-PDF transcript. */
 export function buildTranscriptionQuizPrompt(
   transcription: string,
   customInstruction: string,
   allowed: AllowedQuestionType[] = parseAllowedQuestionTypes(customInstruction),
+  literal = false,
 ): string {
   // The rule is stated in the language the answer has to be written in, and the example is in that
   // language too: an Arabic-only prompt with an Arabic example is what taught the model to answer an
   // English sheet in Arabic.
+  // A document that already IS a question paper must come back as those questions. The composition
+  // prompt below asks the model to write a quiz about the content, which on an exam paper produces
+  // invented stems and guessed answers. This prompt asks for a copy, in the same text protocol.
+  if (literal) {
+    // Extraction is a different job from composition, and it asks for a different answer shape. The
+    // plain-text protocol was the composer's; an extractor writes JSON, because the whole reply is a
+    // list of what the document already says and there is nothing for the model to narrate.
+    const language = detectOutputLanguage(transcription);
+    const typeLine = allowed.length >= 3
+      ? 'استخدم النوع الذي يطابق شكل السؤال في المصدر: mcq أو tf أو essay.'
+      : `الأنواع المسموحة فقط: ${allowed.join(', ')}. لا تكتب أي سؤال من نوع آخر.`;
+    return `أنت مستخرج أسئلة، ولست مؤلف اختبار. هذا جزء من ورقة أسئلة موجودة بالفعل، ومهمتك أن تنقل ما فيها لا أن تصنع شيئًا. ${languageDirective(language)}
+
+القواعد، وكلها إلزامية:
+- لا تؤلف سؤالًا جديدًا، ولا تعيد صياغة سؤال موجود، ولا تلخص، ولا تدمج سؤالين، ولا تحذف سؤالًا.
+- لا تضف معلومة أو رقمًا أو اسمًا غير موجود في النص.
+- انسخ نص كل سؤال وخياراته كما وردت بالحرف، وبنفس ترتيبها في المصدر.
+- لا تنسخ أي مثال أو صيغة من هذه التعليمات؛ التعليمات ليست جزءًا من الملف.
+- ضع الإجابة فقط إذا كان النص يعلّمها تعليمًا ظاهرًا: علامة ✓ أو ✔ بجانب الخيار، أو خط عريض/تظليل على الخيار، أو سطر إجابة مكتوب، أو مفتاح إجابات في نهاية الملف. إن لم يعلّم النص الإجابة، فاجعل correctIndex فارغًا (null) واترك correctAnswer فارغًا؛ لا تخمّن ولا تستنتج من معرفتك.
+- ${typeLine} وخيارين فقط في tf، ولا خيارات في essay.
+- كل سؤال يحمل حقل number: رقمه التسلسلي في هذا الرد بدءًا من 1، بالترتيب الذي ورد به في المصدر.
+- إن لم يحتوِ هذا الجزء على أي سؤال، فأعد {"questions":[]} ولا تكتب شيئًا آخر.
+- أعد JSON فقط، بلا أي شرح أو مقدمة أو نص قبل JSON أو بعده.
+
+الشكل المطلوب بالضبط:
+{"questions":[{"number":1,"text":"نص السؤال كما في المصدر","type":"mcq","options":["الخيار الأول","الخيار الثاني"],"correctIndex":0,"correctAnswer":"نص الإجابة الصحيحة"}]}
+
+تعليمات إضافية: ${customInstruction.slice(0, 2000)}
+
+التفريغ الكامل لهذا الجزء:
+${transcription}`;
+  }
   const language = detectOutputLanguage(transcription);
   const typeInstruction = allowed.length >= 3
     ? 'استخدم الأنواع الثلاثة كلها: mcq و tf و essay، واختر لكل حقيقة النوع الذي يناسبها.'

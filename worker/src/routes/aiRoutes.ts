@@ -9,15 +9,19 @@ import { attachLabeledAnswers } from '../extraction/modelAnswerLines';
 import { groundEssayAnswer } from '../extraction/essayAnswerGrounding';
 import { deduplicateSimilarQuestions } from '../transcriptionQuestionDedup';
 import { describeEmptyGeneration, filterGroundedQuestions } from '../transcriptionGrounding';
+import { filterUntraceableStems } from '../extraction/stemTraceability';
+import { analyseQuestionPaper, analyserToPipelineQuestions } from '../extraction/questionPaperAnalyser';
 import { buildTranscriptionQuizPrompt } from '../transcriptionQuizPrompt';
 import { isGenericQuizTitle, normalizeQuestions, repairGeneratedQuestionsDetailed, validateStrictQuizPayload } from '../extraction/schemas';
 import { chooseTitleWithModelFallback } from '../extraction/titleFallback';
 import { splitTranscriptionSections } from '../transcriptionSections';
 import { parseTextProtocolQuestions } from '../transcriptionTextProtocol';
 import { parseAnswerKeyTable, reconcileAnswerKeys } from '../transcriptionAnswerKey';
-import { detectOutputLanguage, findLanguageMismatches } from '../transcriptionLanguage';
+import { detectOutputLanguage, findLanguageMismatches, languageExamples, literalExamples } from '../transcriptionLanguage';
 import { findStatementRows } from '../transcriptionQuestionShape';
-import { generateSectionText, isProviderBusy, providerRetryAfterMs } from '../providerChain';
+import { generateSectionText, isProviderBusy, providerMeetsTier, providerRetryAfterMs } from '../providerChain';
+import { startFlowJob, finishFlowJob } from '../extractionFlowJob';
+import { auditGeneratedSection } from '../extraction/aiPipeline';
 import { getAccountReasoningEffort, getCosmoAccountContext, hasGoldOrDiamondAccess, hasPaidCosmoAccess } from '../auth';
 import type { Env } from '../platform';
 import { extractAttachmentText, formatSourceForModel } from '../attachmentPipeline';
@@ -565,6 +569,34 @@ export async function providerText(
   );
 }
 
+/**
+ * Does this transcription read like a question paper rather than notes?
+ *
+ * The create page sends no mode flag on this route, so the only signal is the document itself: a paper
+ * has numbered stems and, under them, option lines. Notes with a numbered list do not. When this is
+ * true the route extracts instead of composing, which is the difference between returning the user's
+ * own questions and returning invented ones.
+ */
+export interface PaperSignal { stems: number; options: number; marks: number; literal: boolean }
+
+/** Counts the shapes that say "this is a question paper", so the decision can be inspected. */
+export function questionPaperSignal(text: string): PaperSignal {
+  const lines = String(text || '').split(/\r?\n/);
+  let stems = 0;
+  let options = 0;
+  for (const line of lines) {
+    if (/^\s*[0-9\u0660-\u0669]{1,3}\s*[.)\-:]\s*\S/.test(line)) stems += 1;
+    else if (/^\s*(?:[a-dA-D]|[\u0623-\u062F])\s*[).:\-]\s*\S/.test(line) || /[\u2713\u2714\u2705]/.test(line)) options += 1;
+  }
+  const marks = (String(text || '').match(/[?\u061F]/g) || []).length;
+  const literal = stems >= 5 && (options >= stems * 2 || marks >= stems * 0.8);
+  return { stems, options, marks, literal };
+}
+
+export function looksLikeQuestionPaper(text: string): boolean {
+  return questionPaperSignal(text).literal;
+}
+
 export async function handleAiRoutes(
   context: RouteContext,
   body: any,
@@ -591,17 +623,57 @@ export async function handleAiRoutes(
     if (pageMarkers.length !== pageCount || pageMarkers.some((page, index) => page !== index + 1)) return json({ error: 'Page transcription is incomplete or out of order.' }, 422, headers);
     const customInstruction = typeof body.customInstruction === 'string' ? body.customInstruction : '';
     const allowed = parseAllowedQuestionTypes(customInstruction);
+    // Explicit when a caller sends it; otherwise read from the document shape.
+    const literalMode = (typeof body.extractionMode === 'string' && body.extractionMode === 'literal')
+      || looksLikeQuestionPaper(transcription);
     // Same generation allowance as /generate and extraction jobs: this route composes a whole
     // quiz section by section, so it must not be the uncapped way around the daily cap.
     const transcriptionQuota = await checkAiDailyCap(env, userId, 'generation', { failClosed: true });
     if (!transcriptionQuota.ok) {
       return json({ error: transcriptionQuota.message, code: transcriptionQuota.code }, transcriptionQuota.status ?? 429, headers);
     }
+    let flowJobId: string | null = null;
     try {
-    const sections = splitTranscriptionSections(transcription);
+    // A row underneath the run, so the page's "progress is saved, come back from the processing
+    // centre" is true and a failure has somewhere to say what went wrong. The client's request and
+    // response shapes are untouched; this only writes state beside them.
+    // The text-layer path: the page sends the PDF's own lines (with font weight) instead of only the
+    // OCR transcription. A deterministic analyser reads them; a model is asked only about the blocks
+    // the analyser could not settle. Behind a flag so the old path stays one line away.
+    const textLayerLines = Array.isArray((body as any).lines)
+      ? ((body as any).lines as Array<{ text?: unknown; bold?: unknown }>)
+        .filter(line => typeof line?.text === 'string' && String(line.text).trim())
+        .map(line => ({ text: String(line.text), bold: Boolean(line.bold) }))
+      : null;
+    const textLayerOn = String((env as any).EXTRACTION_TEXT_LAYER || '0') === '1' && Boolean(textLayerLines && textLayerLines.length);
+    let analyserSummary: Record<string, unknown> | null = null;
+    let analyserResolved: any[] = [];
+    let analyserUnresolvedText = '';
+    if (textLayerOn && textLayerLines) {
+      const analysis = analyseQuestionPaper(textLayerLines);
+      analyserSummary = { ...analysis.summary };
+      analyserResolved = analyserToPipelineQuestions(analysis).map(row => ({
+        ...row,
+        generatedBy: 'analyser/text-layer',
+        analyserResolved: true,
+      }));
+      analyserUnresolvedText = analysis.questions
+        .filter(question => question.needsModel)
+        .map(question => question.rawText)
+        .join('\n\n');
+    }
+    const sections = textLayerOn
+      ? (analyserUnresolvedText ? [{ index: 0, text: analyserUnresolvedText }] : [])
+      : splitTranscriptionSections(transcription);
     const transcriptDigest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(transcription));
     const transcriptSha256 = [...new Uint8Array(transcriptDigest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
-    const candidateQuestions: any[] = [];
+    flowJobId = await startFlowJob(env, authHeader, userId, {
+      transcriptSha256,
+      pageCount,
+      sourceFileName: typeof body.sourceFileName === 'string' ? body.sourceFileName : null,
+      requestedQuestionCount: Number.isInteger(body.amount) ? Number(body.amount) : null,
+    });
+    const candidateQuestions: any[] = textLayerOn ? [...analyserResolved] : [];
     let title = '';
     let description = '';
     let proposedQuestions = 0;
@@ -609,6 +681,14 @@ export async function handleAiRoutes(
     let droppedTooFewOptions = 0;
     let droppedUnresolvableAnswerKey = 0;
     let droppedUnsupportedGrounding = 0;
+    // Rows whose stem the document cannot support: the model wrote them from its own head, or copied
+    // the prompt's example back out. Counted apart from the grounding guard so the two are readable.
+    let droppedUntraceableStems = 0;
+    let attemptDroppedUntraceable = 0;
+    let unsupportedAnswerRows = 0;
+    let unverifiedRows = 0;
+    const unsupportedAnswerSamples: Array<{ index: number; answer: string }> = [];
+    const untraceableStemSamples: Array<{ question: string; reason: string; missing: string[] }> = [];
     let droppedDuplicateText = 0;
     let sectionsProcessed = 0;
     let sectionsFailed = 0;
@@ -646,6 +726,9 @@ export async function handleAiRoutes(
     // source text, which is what separates a correct rejection from a mis-anchored one.
     const groundingDropSamples: Array<{ question: string; term: string }> = [];
     let providerTrace = '';
+    // The independent audit's own counters, so the run can say what it changed instead of only
+    // returning quieter questions.
+    const auditTotals = { ran: 0, confirmed: 0, corrected: 0, dropped: 0, flagged: 0 };
     // Which provider and which pool key served each section. A rotation is invisible in the questions, so this is
     // how anyone can tell that key 1 was spent and key 2 answered, without a key ever appearing in a response.
     const sectionProviders: Array<{ section: number; provider: string; model: string; keyIndex?: number }> = [];
@@ -703,11 +786,20 @@ export async function handleAiRoutes(
           attemptDroppedOptions = 0;
           attemptDroppedKeys = 0;
           attemptDroppedGrounding = 0;
+          attemptDroppedUntraceable = 0;
         }
         try {
-          const sectionPrompt = buildTranscriptionQuizPrompt(section.text, customInstruction, allowed);
+          const sectionPrompt = buildTranscriptionQuizPrompt(section.text, customInstruction, allowed, literalMode);
           const firstResponse = await generateSectionText(env, [{ role: 'user', content: sectionPrompt }], {
-            max_tokens: 8_000, temperature: 0, reasoning_effort: 'low', timeoutMs: 90_000,
+            // No hidden reasoning: this is a copy job, and a thinking model that spends the reply budget
+            // on its own reasoning returns an empty or truncated answer, which is what turned every
+            // provider into "invalid JSON" and left the page with nothing. zai said so outright:
+            // "empty response (finish: length)".
+            // A file read is a strong-model task: literal extraction must never be served by a weak
+            // fallback that composes, so the chain fails and the reader is told to retry instead.
+            // A copy job wants the least imagination the provider will allow: 0.1 rather than 0 because
+            // some providers treat 0 as "unset" and fall back to their default temperature.
+            max_tokens: 8_000, temperature: 0.1, noReasoning: true, timeoutMs: 90_000, minTier: 'strong',
             validateResponse: text => {
               lastModelSample = String(text ?? '').slice(0, 600);
               // The prompt asks for the plain-text protocol, which carries far more questions per
@@ -841,7 +933,44 @@ export async function handleAiRoutes(
           // The question is checked against the whole file, not the section it was composed from:
           // a fact stated in the previous section is still stated in the file, and section
           // boundaries are layout, not scope.
-          const groundedFirst = filterGroundedQuestions(firstRepair.questions, transcription);
+          // Before the assertion guard: a stem the document does not contain is not a question with a
+          // wrong number in it, it is not a question about this document at all.
+          // Strict for a fallback model, lighter for the primary composer, and the producing model is
+          // recorded on every row so a run can be read back per model instead of per file.
+          const servedModel = servedBy(firstResponse);
+          // The marker follows the tier, not the provider's name: any provider placed at strong is a
+          // read we trust, and a provider below it is a read that has to be marked.
+          const servedProvider = servedModel.split('/')[0];
+          const primaryServed = providerMeetsTier(env, servedProvider, 'strong');
+          const traceable = filterUntraceableStems(firstRepair.questions, transcription, {
+            exampleText: literalMode ? literalExamples(sourceLanguage) : languageExamples(sourceLanguage),
+            strict: !primaryServed,
+            requireOptionPhrases: literalMode,
+          });
+          attemptDroppedUntraceable = traceable.dropped.length;
+          for (const drop of traceable.dropped) {
+            if (untraceableStemSamples.length >= 20) break;
+            untraceableStemSamples.push({ question: drop.question, reason: drop.reason, missing: drop.missing });
+          }
+          for (const flagged of traceable.unsupportedAnswers) {
+            const row = traceable.questions[flagged.index - 1];
+            if (!row) continue;
+            row.correctAnswer = '';
+            row.answerSource = 'unsupported';
+            row.reviewRequired = true;
+            unsupportedAnswerRows += 1;
+            if (unsupportedAnswerSamples.length < 20) unsupportedAnswerSamples.push(flagged);
+          }
+          for (const row of traceable.questions as any[]) {
+            row.generatedBy = servedModel;
+            if (!primaryServed) {
+              // A read by a fallback model cannot be confirmed against the document the way a primary
+              // read can, so it is marked rather than presented as verified.
+              row.unverifiedRead = true;
+              unverifiedRows += 1;
+            }
+          }
+          const groundedFirst = filterGroundedQuestions(traceable.questions, transcription);
           attemptDroppedGrounding += new Set(groundedFirst.dropped.map(drop => drop.index)).size;
           for (const drop of groundedFirst.dropped) {
             if (groundingDropSamples.length >= 40) break;
@@ -860,6 +989,9 @@ export async function handleAiRoutes(
             droppedTooFewOptions += attemptDroppedOptions;
             droppedUnresolvableAnswerKey += attemptDroppedKeys;
             droppedUnsupportedGrounding += attemptDroppedGrounding;
+        droppedUntraceableStems += attemptDroppedUntraceable;
+          droppedUntraceableStems += attemptDroppedUntraceable;
+            droppedUntraceableStems += attemptDroppedUntraceable;
             droppedDuplicateText += normalizedDuplicateCount;
             sectionsProcessed += 1;
             sectionsEmpty += 1;
@@ -869,7 +1001,20 @@ export async function handleAiRoutes(
             continue;
           }
 
-          candidateQuestions.push(...groundedFirst.questions);
+          // A model that writes a question and its answer in one breath is marking its own
+          // homework. Every accepted section is checked once more against its own source text,
+          // fail-soft: if the audit cannot run, the questions stand exactly as generated.
+          let sectionQuestions = groundedFirst.questions;
+          const audit = await auditGeneratedSection(env, sections[section.index]?.text || transcription, sectionQuestions);
+          if (audit.ran) {
+            auditTotals.ran += 1;
+            auditTotals.confirmed += audit.confirmed;
+            auditTotals.corrected += audit.corrected;
+            auditTotals.dropped += audit.dropped;
+            auditTotals.flagged += audit.flagged;
+            if (audit.questions.length) sectionQuestions = audit.questions;
+          }
+          candidateQuestions.push(...sectionQuestions);
           if (!title) title = String(firstPayload.title || '');
           if (!description) description = String(firstPayload.description || '');
           proposedQuestions += attemptProposed;
@@ -877,6 +1022,8 @@ export async function handleAiRoutes(
           droppedTooFewOptions += attemptDroppedOptions;
           droppedUnresolvableAnswerKey += attemptDroppedKeys;
           droppedUnsupportedGrounding += attemptDroppedGrounding;
+        droppedUntraceableStems += attemptDroppedUntraceable;
+          droppedUntraceableStems += attemptDroppedUntraceable;
           droppedDuplicateText += normalizedDuplicateCount;
           sectionsProcessed += 1;
           providerTrace = `${servedBy(firstResponse)} section composer`;
@@ -898,6 +1045,7 @@ export async function handleAiRoutes(
         droppedTooFewOptions += attemptDroppedOptions;
         droppedUnresolvableAnswerKey += attemptDroppedKeys;
         droppedUnsupportedGrounding += attemptDroppedGrounding;
+        droppedUntraceableStems += attemptDroppedUntraceable;
         console.warn('Transcription section skipped after retries', { section: section.index, error: sectionError });
       }
     }
@@ -918,7 +1066,7 @@ export async function handleAiRoutes(
         : `${unclear.token} → ${unclear.suggestion}`;
     }
     const droppedDuplicates = deduplicated.duplicatesDropped + droppedDuplicateText;
-    const droppedTotal = droppedTooFewOptions + droppedUnresolvableAnswerKey + droppedUnsupportedGrounding + droppedDuplicates;
+    const droppedTotal = droppedTooFewOptions + droppedUnresolvableAnswerKey + droppedUnsupportedGrounding + droppedUntraceableStems + droppedDuplicates;
     const coverage = {
       sourceChars: transcription.length,
       sectionCount: sections.length,
@@ -949,6 +1097,11 @@ export async function handleAiRoutes(
       statementRows,
       statementSamples,
       groundingDropSamples,
+      untraceableStemSamples,
+      unsupportedAnswerSamples,
+      audit: auditTotals,
+      literalMode,
+      ...(analyserSummary ? { analyser: analyserSummary } : {}),
       questionsProposed: proposedQuestions,
       questionsRepaired: repairedQuestions,
       questionsDropped: droppedTotal,
@@ -957,6 +1110,9 @@ export async function handleAiRoutes(
         tooFewOptions: droppedTooFewOptions,
         unresolvableAnswerKey: droppedUnresolvableAnswerKey,
         unsupportedGrounding: droppedUnsupportedGrounding,
+        untraceableStems: droppedUntraceableStems,
+        unsupportedAnswers: unsupportedAnswerRows,
+        unverifiedRows,
         duplicates: droppedDuplicates,
       },
     };
@@ -964,6 +1120,10 @@ export async function handleAiRoutes(
       // One sentence with no numbers told nobody whether the model returned nothing, the guard
       // dropped everything, or every section failed. Carry the counters and the dominant reason.
       const diagnosis = describeEmptyGeneration(coverage);
+      await finishFlowJob(env, authHeader, flowJobId, {
+        status: 'error',
+        error: `تعذر إنشاء أسئلة من محتوى الملف. لم تُنتَج أسئلة موثوقة من أي جزء. ${diagnosis.sentence}`,
+      });
       return json({
         error: `تعذر إنشاء أسئلة من محتوى الملف. لم تُنتَج أسئلة موثوقة من أي جزء. ${diagnosis.sentence}`,
         reason: diagnosis.reason,
@@ -1007,9 +1167,11 @@ export async function handleAiRoutes(
       dropped_grounding: droppedUnsupportedGrounding,
       dropped_dedup: droppedDuplicates,
     });
+    await finishFlowJob(env, authHeader, flowJobId, { status: 'complete', questions, response: { audit: auditTotals, literalMode, paperSignal: questionPaperSignal(transcription) } });
     return json(responseBody, 200, headers);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
+    await finishFlowJob(env, authHeader, flowJobId, { status: 'error', error: `Quiz composition failed: ${detail}` });
     return json({ error: `Quiz composition failed: ${detail}` }, 502, headers);
   }
   }
@@ -1027,7 +1189,7 @@ export async function handleAiRoutes(
     ) {
       return json({ error: 'Invalid generation request' }, 400, headers);
     }
-    const generateQuota = await checkAiDailyCap(env, userId, 'generation');
+    const generateQuota = await checkAiDailyCap(env, userId, 'generation', { failClosed: true });
     if (!generateQuota.ok) {
       return json({ error: generateQuota.message, code: generateQuota.code }, generateQuota.status ?? 429, headers);
     }
@@ -1207,6 +1369,10 @@ export async function handleAiRoutes(
     if (!(await hasGoldOrDiamondAccess(request, env, userId))) {
       return json({ error: 'AI whiteboard lessons are available on the Gold and Diamond plans only.', code: 'plan_required' }, 403, headers);
     }
+    const lessonDailyCap = await checkAiDailyCap(env, userId, 'whiteboard', { failClosed: true });
+    if (!lessonDailyCap.ok) {
+      return json({ error: lessonDailyCap.message, code: lessonDailyCap.code }, lessonDailyCap.status ?? 429, headers);
+    }
     const lessonAttachment = parseLessonAttachment(body);
     if (lessonAttachment) {
       const sourceText = await lessonAttachmentSource(env, lessonAttachment);
@@ -1266,6 +1432,10 @@ export async function handleAiRoutes(
     if (!(await hasGoldOrDiamondAccess(request, env, userId))) {
       return json({ error: 'AI whiteboard lessons are available on the Gold and Diamond plans only.', code: 'plan_required' }, 403, headers);
     }
+    const lessonDailyCap = await checkAiDailyCap(env, userId, 'whiteboard', { failClosed: true });
+    if (!lessonDailyCap.ok) {
+      return json({ error: lessonDailyCap.message, code: lessonDailyCap.code }, lessonDailyCap.status ?? 429, headers);
+    }
     const planAttachment = parseLessonAttachment(body);
     if (!planAttachment) return json({ error: 'No attachment', code: 'attachment_missing' }, 400, headers);
     const planSource = await lessonAttachmentSource(env, planAttachment);
@@ -1286,6 +1456,10 @@ export async function handleAiRoutes(
     }
     if (!(await hasGoldOrDiamondAccess(request, env, userId))) {
       return json({ error: 'AI whiteboard lessons are available on the Gold and Diamond plans only.', code: 'plan_required' }, 403, headers);
+    }
+    const lessonDailyCap = await checkAiDailyCap(env, userId, 'whiteboard', { failClosed: true });
+    if (!lessonDailyCap.ok) {
+      return json({ error: lessonDailyCap.message, code: lessonDailyCap.code }, lessonDailyCap.status ?? 429, headers);
     }
     const streamAttachment = parseLessonAttachment(body);
     if (streamAttachment) {
@@ -1386,6 +1560,10 @@ export async function handleAiRoutes(
     if (!(await hasGoldOrDiamondAccess(request, env, userId))) {
       return json({ error: 'AI whiteboard lessons are available on the Gold and Diamond plans only.', code: 'plan_required' }, 403, headers);
     }
+    const lessonDailyCap = await checkAiDailyCap(env, userId, 'whiteboard', { failClosed: true });
+    if (!lessonDailyCap.ok) {
+      return json({ error: lessonDailyCap.message, code: lessonDailyCap.code }, lessonDailyCap.status ?? 429, headers);
+    }
     const followUpPrompt = buildFollowUpPrompt(followUp) + (followUp.boardImage ? '\nمرفقة صورة للسبورة كما يراها الطالب الآن، بما فيها ما رسمه بيده. خذها في الحسبان عند الإجابة، وأشر إلى رسمه إن كان مرتبطًا بالسؤال.' : '');
     const followUpMessages = followUp.boardImage
       ? [{ role: 'user', content: [{ type: 'text', text: followUpPrompt }, { type: 'image_url', image_url: { url: followUp.boardImage } }] }]
@@ -1414,6 +1592,10 @@ export async function handleAiRoutes(
     if (!(await hasGoldOrDiamondAccess(request, env, userId))) {
       return json({ error: 'AI whiteboard lessons are available on the Gold and Diamond plans only.', code: 'plan_required' }, 403, headers);
     }
+    const lessonDailyCap = await checkAiDailyCap(env, userId, 'whiteboard', { failClosed: true });
+    if (!lessonDailyCap.ok) {
+      return json({ error: lessonDailyCap.message, code: lessonDailyCap.code }, lessonDailyCap.status ?? 429, headers);
+    }
     // One step, one table: the answer is short, so a low-effort call with a tight budget is enough,
     // and a repair that fails costs the step its table, never the lesson.
     meta.setAiProvider('inception>xkiro');
@@ -1440,6 +1622,10 @@ export async function handleAiRoutes(
     if (!(await hasGoldOrDiamondAccess(request, env, userId))) {
       return json({ error: 'AI whiteboard lessons are available on the Gold and Diamond plans only.', code: 'plan_required' }, 403, headers);
     }
+    const lessonDailyCap = await checkAiDailyCap(env, userId, 'whiteboard', { failClosed: true });
+    if (!lessonDailyCap.ok) {
+      return json({ error: lessonDailyCap.message, code: lessonDailyCap.code }, lessonDailyCap.status ?? 429, headers);
+    }
     const tts = ttsRequest.provider === 'speechify' ? await synthesizeSpeechify(env, ttsRequest) : await synthesizeMunsit(env, ttsRequest);
     if (!tts.ok || !tts.body) {
       return json({ error: tts.error ?? 'tts_unavailable', code: tts.status === 402 ? 'tts_credits_exhausted' : 'tts_unavailable' }, tts.status, headers);
@@ -1457,6 +1643,10 @@ export async function handleAiRoutes(
     }
     if (!(await hasGoldOrDiamondAccess(request, env, userId))) {
       return json({ error: 'AI whiteboard lessons are available on the Gold and Diamond plans only.', code: 'plan_required' }, 403, headers);
+    }
+    const lessonDailyCap = await checkAiDailyCap(env, userId, 'whiteboard', { failClosed: true });
+    if (!lessonDailyCap.ok) {
+      return json({ error: lessonDailyCap.message, code: lessonDailyCap.code }, lessonDailyCap.status ?? 429, headers);
     }
     const audio = await parseAudioUpload(request);
     if (!audio) {
@@ -1529,7 +1719,7 @@ export async function handleAiRoutes(
     ) {
       return json({ error: 'Invalid file generation request' }, 400, headers);
     }
-    const streamQuota = await checkAiDailyCap(env, userId, 'generation');
+    const streamQuota = await checkAiDailyCap(env, userId, 'generation', { failClosed: true });
     if (!streamQuota.ok) {
       return json({ error: streamQuota.message, code: streamQuota.code }, streamQuota.status ?? 429, headers);
     }
@@ -1557,7 +1747,7 @@ export async function handleAiRoutes(
     ) {
       return json({ error: 'Invalid file generation request' }, 400, headers);
     }
-    const fileQuota = await checkAiDailyCap(env, userId, 'generation');
+    const fileQuota = await checkAiDailyCap(env, userId, 'generation', { failClosed: true });
     if (!fileQuota.ok) {
       return json({ error: fileQuota.message, code: fileQuota.code }, fileQuota.status ?? 429, headers);
     }
@@ -1596,6 +1786,10 @@ Rules:
 }
 ${extraInstruction}`;
 
+    // The per-chunk reason used to go to console.error only, so a failed extraction reached the
+    // client as "could not extract content" with no cause. Carry the first real reason into the
+    // final message instead; the user cannot act on a failure they are not told about.
+    let literalFailure = '';
     if (isLiteral) {
       try {
         let textContent = '';
@@ -1649,6 +1843,7 @@ ${extraInstruction}`;
         }
       } catch (err) {
         console.error('Extraction failed:', err);
+        literalFailure = err instanceof Error ? err.message : String(err || '');
       }
     }
 
@@ -1718,7 +1913,9 @@ ${extraInstruction}`;
         console.warn('Local extraction or visual analysis failed:', generationError);
       }
     }
-    throw new Error('تعذر استخراج محتوى الملف أو تحليل الجزء البصري منه.');
+    throw new Error(
+      `تعذر استخراج محتوى الملف أو تحليل الجزء البصري منه.${literalFailure ? ` (السبب: ${literalFailure.slice(0, 300)})` : ''}`,
+    );
   }
 
   if (path === '/api/ai/image/generate') {
@@ -1789,7 +1986,7 @@ ${extraInstruction}`;
     }
     if (!isWebSearchEnabled(env)) {
       return json(
-        { error: 'Web search is not configured yet. Add TAVILY_API_KEY to the Worker secrets.' },
+        { error: 'Web search is not available right now. Please try again later.' },
         503,
         headers,
       );
@@ -1828,9 +2025,8 @@ ${extraInstruction}`;
           }))
       : [];
     const messages: any[] = [];
-    if (typeof body.systemInstruction === 'string') {
-      messages.push({ role: 'system', content: body.systemInstruction.slice(0, 10_000) });
-    }
+    // The system prompt is ours, not the caller's: accepting one turned this route into a
+    // general-purpose LLM proxy on the platform's keys.
     messages.push(...history, { role: 'user', content: body.prompt });
     // Groq already logs as a Cosmo chat request, so it is metered by the same daily cap.
     const groqQuota = await checkCosmoQuota(env, userId, 'request');

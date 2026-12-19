@@ -37,6 +37,15 @@ export interface Env {
   OFFER_EMAIL_BROADCAST?: string;
   /** Comma-separated user ids that receive offer emails while broadcast is off. */
   OFFER_EMAIL_TEST_UIDS?: string;
+  /** Signs unsubscribe links. Optional: when it is absent the legacy service-role derivation is used,
+   *  so links already sent keep working. Setting it lets the signing key be rotated on its own. */
+  UNSUBSCRIBE_SECRET?: string;
+  /** Google AI Studio key for the Gemini flash models (vision reader for Arabic and visual PDFs). */
+  GEMINI_API_KEY?: string;
+  /** '0' switches off the independent answer audit that runs after question generation. */
+  EXTRACTION_ANSWER_AUDIT?: string;
+  /** '1' mounts the temporary provider-evaluation admin route. Off by default. */
+  ENABLE_PROVIDER_EVAL?: string;
   /** Cap of offer emails per cron run (daily Resend quota guard). Default 80. */
   OFFER_EMAIL_MAX_PER_RUN?: string;
   ALLOWED_ORIGIN: string;

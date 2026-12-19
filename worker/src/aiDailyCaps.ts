@@ -27,7 +27,8 @@ export type AiCapKind =
   | 'image_generate'
   | 'quiz_title'
   | 'quiz_classify'
-  | 'web_search';
+  | 'web_search'
+  | 'whiteboard';
 
 /** Operations in ai_performance_logs that count toward each cap. */
 const OPERATIONS_BY_KIND: Record<AiCapKind, string[]> = {
@@ -42,6 +43,17 @@ const OPERATIONS_BY_KIND: Record<AiCapKind, string[]> = {
   quiz_title: ['quiz_title'],
   quiz_classify: ['quiz_classify'],
   web_search: ['web_search'],
+  // The whiteboard's seven model routes. They were gated by plan only, so a Gold or Diamond
+  // account could loop them all day with no daily ceiling.
+  whiteboard: [
+    'lesson-generate',
+    'lesson-plan',
+    'lesson-generate-stream',
+    'lesson-followup',
+    'lesson-step-repair',
+    'lesson-tts',
+    'lesson-stt',
+  ],
 };
 
 export const AI_DAILY_CAPS: Record<AiCapKind, number> = {
@@ -58,6 +70,9 @@ export const AI_DAILY_CAPS: Record<AiCapKind, number> = {
   quiz_title: 100,
   quiz_classify: 100,
   web_search: 100,
+  // One whiteboard lesson is many calls (plan, steps, repairs, speech), so the ceiling is per
+  // lesson-ish rather than per call: generous for a real teacher, impossible to loop.
+  whiteboard: 60,
 };
 
 export const AI_CAP_MESSAGES: Record<AiCapKind, string> = {
@@ -77,6 +92,8 @@ export const AI_CAP_MESSAGES: Record<AiCapKind, string> = {
     'وصلت للحد اليومي لتصنيف الاختبارات بالذكاء الاصطناعي (100 طلب في اليوم). الحد بيتجدد بعد منتصف الليل بتوقيت UTC.',
   web_search:
     'وصلت للحد اليومي للبحث على الويب (100 بحث في اليوم). الحد بيتجدد بعد منتصف الليل بتوقيت UTC.',
+  whiteboard:
+    'وصلت للحد اليومي لأدوات السبورة البيضاء بالذكاء الاصطناعي (60 طلب في اليوم). الحد بيتجدد بعد منتصف الليل بتوقيت UTC.',
 };
 
 /** Shown when a fail-closed cap cannot read its counter: a retry, never a charge or a ban. */
@@ -127,13 +144,15 @@ async function countToday(env: Env, userId: string, kind: AiCapKind): Promise<nu
   const logged = countRows(
     env,
     'ai_performance_logs',
-    `user_id=eq.${encodeURIComponent(userId)}&operation=${encodeURIComponent(filter)}&created_at=gte.${since}`,
+    `user_id=eq.${encodeURIComponent(userId)}&operation=${encodeURIComponent(filter)}&created_at=gte.${since}&status=neq.error`,
   );
   if (kind !== 'generation') return logged;
   // Jobs count from the moment they are created, not from when they finish (see the header).
+  // A job that ended in error is refunded: the owner's rule is that an AI failure costs the person
+  // nothing. In-flight jobs still count, so a burst of simultaneous jobs is still bounded.
   const [loggedCount, jobCount] = await Promise.all([
     logged,
-    countRows(env, 'extraction_jobs', `user_id=eq.${encodeURIComponent(userId)}&created_at=gte.${since}`),
+    countRows(env, 'extraction_jobs', `user_id=eq.${encodeURIComponent(userId)}&created_at=gte.${since}&status=neq.error&or=(origin.is.null,origin.neq.create_flow)`),
   ]);
   if (loggedCount === null || jobCount === null) return null;
   return loggedCount + jobCount;

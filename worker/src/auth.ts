@@ -84,7 +84,10 @@ export async function getAccountProfile(request: Request, env: Env, userId: stri
 export function isEffectivePaidMembership(profile: Record<string, unknown> | null, now = Date.now()): boolean {
   if (!profile || profile.is_premium !== true) return false;
   if (profile.is_lifetime === true || profile.is_founder === true) return true;
-  if (profile.renewal_date === null || profile.renewal_date === undefined || profile.renewal_date === '') return true;
+  // A missing renewal date used to mean "paid forever": any row with is_premium true and no date
+  // granted the whole paid product without being lifetime or founder. Only those two flags are
+  // permanent; everything else has to carry a date that is still in the future.
+  if (typeof profile.renewal_date !== 'string' || !profile.renewal_date.trim()) return false;
   const expiry = Date.parse(String(profile.renewal_date));
   return Number.isFinite(expiry) && expiry > now;
 }

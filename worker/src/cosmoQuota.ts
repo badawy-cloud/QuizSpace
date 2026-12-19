@@ -39,9 +39,15 @@ async function countToday(env: Env, userId: string, operation: string): Promise<
 
 /** Today's usage for one user, or null when it cannot be counted. */
 export async function cosmoUsageToday(env: Env, userId: string): Promise<CosmoUsage | null> {
-  const [requests, files] = await Promise.all([countToday(env, userId, 'cosmo_chat'), countToday(env, userId, 'cosmo_file')]);
-  if (requests === null || files === null) return null;
-  return { requests, files };
+  // cosmo_ocr is a Cosmo request: it costs a vision model call and it used to be counted under a
+  // name the request cap never read, so OCR was free of the daily cap it should share.
+  const [chat, ocr, files] = await Promise.all([
+    countToday(env, userId, 'cosmo_chat'),
+    countToday(env, userId, 'cosmo_ocr'),
+    countToday(env, userId, 'cosmo_file'),
+  ]);
+  if (chat === null || ocr === null || files === null) return null;
+  return { requests: chat + ocr, files };
 }
 
 export type QuotaVerdict = { ok: true; usage: CosmoUsage | null } | { ok: false; status: number; code: string; message: string };
@@ -79,13 +85,20 @@ export async function logCosmoFileGenerated(env: Env, authHeader: string, userId
   // Counted against the uid the worker resolved, with the worker's own credential: a phone's
   // Firebase token is not a PostgREST credential, so this row used to be lost on every phone and
   // its file counter never moved.
-  const bearer = env.SUPABASE_SERVICE_ROLE_KEY ? `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` : authHeader;
+  const serviceKey = env.SUPABASE_SERVICE_ROLE_KEY;
+  const bearer = serviceKey ? `Bearer ${serviceKey}` : authHeader;
   try {
-    await fetchWithTimeout(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/ai_performance_logs`, {
+    // apikey and Authorization must name the same credential: with the anon key in apikey the row
+    // is written as anon and the insert is rejected by RLS, which silently froze the file counter.
+    const apiKey = serviceKey || env.SUPABASE_ANON_KEY;
+    const res = await fetchWithTimeout(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/ai_performance_logs`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', apikey: env.SUPABASE_ANON_KEY, Authorization: bearer },
+      headers: { 'Content-Type': 'application/json', apikey: apiKey, Authorization: bearer },
       body: JSON.stringify({ user_id: userId, operation: 'cosmo_file', provider: 'cosmo', status: 'success', latency_ms: 0 }),
     }, 5_000);
+    if (!res.ok) {
+      console.error('cosmo file counter rejected', res.status, (await res.text()).slice(0, 200));
+    }
   } catch (error) {
     console.warn('cosmo file counter write failed', error);
   }

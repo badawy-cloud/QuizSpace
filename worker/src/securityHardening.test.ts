@@ -13,7 +13,8 @@ describe('Worker security hardening contract', () => {
 
   it('bounds request bodies before parsing JSON', () => {
     expect(source).toContain('function requestBodyLimit(path: string): number');
-    expect(source).toContain("if (contentLength > requestBodyLimit(path))");
+    // Content-Length is only a claim: the body itself is read through a byte counter now.
+    expect(source).toContain("readBodyWithinLimit(request, requestBodyLimit(path))");
     expect(source).toContain("return json({ error: 'Request body is too large.' }, 413, headers)");
   });
 

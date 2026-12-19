@@ -36,7 +36,22 @@ export function detectQuestionBank(sourceText = ''): { isQuestionBank: boolean; 
     .filter(number => Number.isInteger(number) && number > 0);
   const highestNumber = Math.max(0, ...numberedLines, ...shortAnswerLines);
   const numberedQuestionSignals = new Set([...numberedLines, ...shortAnswerLines]).size;
-  const isQuestionBank = numberedQuestionSignals >= 20 || highestNumber >= 50;
+  const hasNumbering = numberedQuestionSignals >= 20 || highestNumber >= 50;
+  // Numbering alone is not a question bank: a lecture with twenty numbered steps, a list of dated
+  // events or a table of figures all begin lines with a number, and calling them a bank tells the
+  // model NOT to write questions and to "extract" ones that are not there. A real bank also shows
+  // question structure: choice labels, question marks, an answer line, or a question word.
+  const lines = text.split(/\r?\n/);
+  let structureLines = 0;
+  for (const line of lines) {
+    if (/^\s*\(?(?:[A-Ha-h]|[\u0623\u0627\u0628\u062C\u062F\u0647\u0648])\s*[).:\-\u2013]\s*\S/u.test(line)) structureLines += 1;
+    else if (/[?\u061F]\s*$/u.test(line.trim())) structureLines += 1;
+    else if (/^\s*(?:answer|ans|correct(?:\s+answer)?|\u0627\u0644\u0625\u062C\u0627\u0628\u0629|\u0627\u0644\u0627\u062C\u0627\u0628\u0629)\s*[:\-]/iu.test(line)) structureLines += 1;
+    else if (/^\s*(?:question|q|\u0633\u0624\u0627\u0644|\u0633)\s*[.\uFF0E]?\s*\d{1,3}\b/iu.test(line)) structureLines += 1;
+    else if (/^\s*\d{1,3}\s*[.)\-:]?\s*(?:question|q|\u0633\u0624\u0627\u0644|what|which|why|how|when|where|who|define|explain|describe|list|state|compare|name|\u0645\u0627|\u0645\u0627\u0630\u0627|\u0644\u0645\u0627\u0630\u0627|\u0643\u064A\u0641|\u0647\u0644|\u0627\u0634\u0631\u062D|\u0639\u0631\u0641|\u0639\u0631\u0651\u0641|\u0627\u0630\u0643\u0631|\u0642\u0627\u0631\u0646|\u0648\u0636\u062D|\u0639\u0644\u0644|\u0639\u062F\u062F|\u0627\u062E\u062A\u0631|\u0636\u0639)(?![\p{L}\p{N}])/iu.test(line)) structureLines += 1;
+  }
+  const hasQuestionStructure = structureLines >= Math.max(3, Math.floor(numberedQuestionSignals * 0.3));
+  const isQuestionBank = hasNumbering && hasQuestionStructure;
   // MCQ banks commonly restart numbering in a later essay/short-answer
   // section. The highest MCQ number plus the separately numbered short-answer
   // lines therefore gives a better automatic target than a Set of numbers
