@@ -505,6 +505,8 @@ void main() {
     expect(find.text('شارك نتيجتك'), findsOneWidget);
     expect(find.text('نسخة للطباعة'), findsOneWidget);
     expect(find.text('بنك الأخطاء والمراجعة الذكية'), findsOneWidget);
+    await tester.ensureVisible(find.text('مراجعة الإجابات'));
+    await tester.pump(const Duration(milliseconds: 200));
     await tester.tap(find.text('مراجعة الإجابات'));
     await tester.pump(const Duration(milliseconds: 600));
     await tester.scrollUntilVisible(find.text('عجبني'), 300);

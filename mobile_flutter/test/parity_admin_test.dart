@@ -417,10 +417,15 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('قبول طلب المتجر؟'), findsOneWidget);
       await tester.tap(find.text('اقبل وضيف النقاط'));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
       expect(repository.calls,
           ['store:11111111-1111-4111-8111-111111111111:true:']);
-      expect(find.textContaining('اتضاف 500 نقطة'), findsOneWidget);
+      expect(
+          find.descendant(
+              of: find.byType(SnackBar),
+              matching: find.textContaining('اتضاف 500 نقطة')),
+          findsOneWidget);
     });
   });
 
@@ -437,9 +442,14 @@ void main() {
       expect(find.textContaining('حذف الـمنشور مجتمع'), findsOneWidget);
       expect(repository.calls, isEmpty);
       await tester.tap(find.text('احذف واقفل'));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
       expect(repository.calls, ['report:rep-1:true:true']);
-      expect(find.textContaining('اتحذف المحتوى'), findsOneWidget);
+      expect(
+          find.descendant(
+              of: find.byType(SnackBar),
+              matching: find.textContaining('اتحذف المحتوى')),
+          findsOneWidget);
     });
   });
 

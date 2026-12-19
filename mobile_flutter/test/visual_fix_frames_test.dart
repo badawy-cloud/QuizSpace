@@ -293,6 +293,8 @@ void main() {
           screenType: SettingsScreen);
       // The grey box: SwitchListTile needs a Material ancestor.
       expect(find.byType(SwitchListTile), findsWidgets);
+      await tester.scrollUntilVisible(find.text('تنبيهات QuizSpace'), 300,
+          scrollable: find.byType(Scrollable).first);
       expect(find.text('تنبيهات QuizSpace'), findsOneWidget);
     });
 

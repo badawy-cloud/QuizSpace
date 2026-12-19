@@ -164,9 +164,12 @@ void main() {
     expect(find.byType(QsStamp), findsOneWidget);
     expect(find.byType(QsOdometer), findsWidgets);
 
+    await tester.ensureVisible(find.text('مراجعة الإجابات'));
+    await tester.pump(const Duration(milliseconds: 200));
     await tester.tap(find.text('مراجعة الإجابات'));
     await tester.pumpAndSettle();
     expect(find.text('إخفاء مراجعة الإجابات'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('التقرير المفصل للإجابات'), 300);
     expect(find.text('التقرير المفصل للإجابات'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
