@@ -75,8 +75,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pages: write
-      id-token: write
 
     steps:
       - name: Checkout Repository
@@ -111,11 +109,6 @@ jobs:
           VITE_AI_WORKER_URL: ${{ secrets.VITE_AI_WORKER_URL }}
           VITE_VAPID_PUBLIC_KEY: ${{ secrets.VITE_VAPID_PUBLIC_KEY || 'BGeggKssxQJez09uO0tV0PBfer-lBMHXNxkuqeUdCJ0EJWziVvi0v0Mf-Y5R_b_hB26GTgc4bWkpJZJ0lOz7NgI' }}
         run: pnpm build
-
-      - name: Upload GitHub Pages Artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: dist
 
   tip-now:
     # The publish-moment tip check. The `tip` job above asks at the start of the run, and a run that
@@ -160,67 +153,6 @@ jobs:
             echo "::notice::main moved to $head; this run skips publishing so the newer tree keeps the site."
             echo "current=false" >> "$GITHUB_OUTPUT"
           fi
-
-  deploy-pages:
-    name: Deploy GitHub Pages
-    needs: [build, tip, tip-now]
-    if: success() && needs.tip.outputs.current == 'true' && needs.tip-now.outputs.current == 'true'
-    concurrency:
-      group: deploy-github-pages
-      cancel-in-progress: false
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pages: write
-      id-token: write
-      deployments: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    outputs:
-      page_url: ${{ steps.deployment.outputs.page_url }}
-
-    steps:
-      - name: Cancel stuck deployments
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          REPO="${{ github.repository }}"
-          DEPLOYMENTS=$(curl -s -H "Authorization: Bearer $GITHUB_TOKEN" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/$REPO/deployments?environment=github-pages&per_page=10")
-          echo "$DEPLOYMENTS" | python3 -c "
-          import json,sys,urllib.request,os
-          token = os.environ['GITHUB_TOKEN']
-          repo = os.environ.get('REPO','$REPO')
-          deps = json.load(sys.stdin)
-          for d in deps:
-            dep_id = d['id']
-            req = urllib.request.Request(
-              f'https://api.github.com/repos/$REPO/deployments/{dep_id}/statuses',
-              headers={'Authorization': f'Bearer {token}', 'Accept': 'application/vnd.github+json'}
-            )
-            try:
-              statuses = json.loads(urllib.request.urlopen(req).read())
-              latest = statuses[0]['state'] if statuses else 'unknown'
-              if latest in ('in_progress', 'queued', 'pending'):
-                print(f'Cancelling stuck deployment {dep_id} (state: {latest})')
-                data = json.dumps({'state':'inactive'}).encode()
-                cancel_req = urllib.request.Request(
-                  f'https://api.github.com/repos/$REPO/deployments/{dep_id}/statuses',
-                  data=data, method='POST',
-                  headers={'Authorization': f'Bearer {token}', 'Accept': 'application/vnd.github+json', 'Content-Type': 'application/json'}
-                )
-                urllib.request.urlopen(cancel_req)
-                print(f'Marked {dep_id} as inactive')
-            except Exception as e:
-              print(f'Skipping {dep_id}: {e}')
-          " 2>/dev/null || true
-          sleep 3
-
-      - name: Deploy Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
 
   deploy-share-pages:
     name: Deploy Clean Share Pages
@@ -315,7 +247,7 @@ jobs:
 
   e2e-public:
     name: Public Profile Asset E2E
-    needs: [deploy-pages, deploy-app-pages]
+    needs: [deploy-app-pages]
     runs-on: ubuntu-latest
     permissions:
       contents: read

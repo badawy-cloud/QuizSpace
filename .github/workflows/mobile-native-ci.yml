@@ -137,7 +137,7 @@ jobs:
           set -euo pipefail
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/quizspace-upload-keystore.jks
           actual_hash=$(sha256sum /tmp/quizspace-upload-keystore.jks | cut -d' ' -f1)
-          if [ "$actual_hash" != "de9382e0ca60f6191f7ae631f63c850ac27be179d2fdf2345057238d6d3c321b" ]; then
+          if [ "$actual_hash" != "bede85ab6376368033894cee1d17547576ae02e512d29d5776894439f27e4a67" ]; then
             echo 'The Android keystore secret payload is corrupted or incomplete.'
             exit 1
           fi
