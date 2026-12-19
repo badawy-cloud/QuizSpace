@@ -81,6 +81,12 @@ export interface UntraceableOptions {
    * vocabulary test because "الهرمون" is everywhere in the paper, and it is still invented).
    */
   requireOptionPhrases?: boolean;
+  /**
+   * A scanned file: its text is a model's reading of an image, not the document's own words, so a stem
+   * that shares most of its words with that reading is kept and marked for review instead of dropped.
+   * A row that shares almost nothing with it is still not a question about this document.
+   */
+  soft?: boolean;
 }
 
 /** The document's words in order, so a phrase can be looked for as a run rather than as a bag. */
@@ -111,7 +117,7 @@ export function filterUntraceableStems<T extends Record<string, any>>(
   questions: T[],
   transcript: string,
   options: UntraceableOptions = {},
-): { questions: T[]; dropped: StemTraceabilityDrop[]; unsupportedAnswers: Array<{ index: number; answer: string }> } {
+): { questions: T[]; dropped: StemTraceabilityDrop[]; flagged: StemTraceabilityDrop[]; unsupportedAnswers: Array<{ index: number; answer: string }> } {
   const exampleText = options.exampleText || '';
   const minSupported = options.strict === false ? 0.35 : MIN_SUPPORTED_SHARE;
   const sourcePrefixes = new Set(contentWords(transcript).map(prefixKey));
@@ -121,6 +127,9 @@ export function filterUntraceableStems<T extends Record<string, any>>(
   const kept: T[] = [];
   const dropped: StemTraceabilityDrop[] = [];
   const unsupportedAnswers: Array<{ index: number; answer: string }> = [];
+  const flagged: StemTraceabilityDrop[] = [];
+  // Below this share of supported words a row is not about this document at all, scanned or not.
+  const ABSENT_SHARE = 0.2;
   questions.forEach((question, index) => {
     // A placeholder that survived into the output is proof the row was copied from the prompt.
     const fields = [question?.text, question?.correctAnswer, ...(Array.isArray(question?.options) ? question.options : [])];
@@ -157,13 +166,20 @@ export function filterUntraceableStems<T extends Record<string, any>>(
       }
     }
     if (supportedShare < minSupported) {
-      dropped.push({
+      const record: StemTraceabilityDrop = {
         index: index + 1,
         question: String(question?.text ?? '').slice(0, 140),
         unsupportedShare: Number((1 - supportedShare).toFixed(2)),
         reason: 'not-in-source',
         missing: missing.slice(0, 6),
-      });
+      };
+      if (options.soft && supportedShare >= ABSENT_SHARE) {
+        // A scanned reading is imperfect; the question may still be the document's. Keep it, mark it.
+        flagged.push(record);
+        kept.push(question);
+        return;
+      }
+      dropped.push(record);
       return;
     }
     // A weak model can copy the stem and invent the options, so the options are checked too: an
@@ -190,7 +206,15 @@ export function filterUntraceableStems<T extends Record<string, any>>(
     }
     if (options.requireOptionPhrases) {
       const invented = optionTexts.find(option => String(option).trim() && !phraseInRun(sourceRun, option));
-      if (invented) {
+      if (invented && options.soft) {
+        flagged.push({
+          index: index + 1,
+          question: String(question?.text ?? '').slice(0, 140),
+          unsupportedShare: 1,
+          reason: 'option-not-in-source',
+          missing: [String(invented).slice(0, 40)],
+        });
+      } else if (invented) {
         dropped.push({
           index: index + 1,
           question: String(question?.text ?? '').slice(0, 140),
@@ -211,5 +235,5 @@ export function filterUntraceableStems<T extends Record<string, any>>(
     }
     kept.push(question);
   });
-  return { questions: kept, dropped, unsupportedAnswers };
+  return { questions: kept, dropped, flagged, unsupportedAnswers };
 }

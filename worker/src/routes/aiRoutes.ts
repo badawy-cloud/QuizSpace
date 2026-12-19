@@ -687,6 +687,8 @@ export async function handleAiRoutes(
     let attemptDroppedUntraceable = 0;
     let unsupportedAnswerRows = 0;
     let unverifiedRows = 0;
+    // Rows read from a scanned file: kept, but every one marked for the reader to check.
+    let scannedReviewRows = 0;
     const unsupportedAnswerSamples: Array<{ index: number; answer: string }> = [];
     const untraceableStemSamples: Array<{ question: string; reason: string; missing: string[] }> = [];
     let droppedDuplicateText = 0;
@@ -942,11 +944,22 @@ export async function handleAiRoutes(
           // read we trust, and a provider below it is a read that has to be marked.
           const servedProvider = servedModel.split('/')[0];
           const primaryServed = providerMeetsTier(env, servedProvider, 'strong');
+          // A scanned file is a model's reading of an image, so the strict rules that protect a text
+          // layer would throw away the document's real questions. There the row is kept and marked for
+          // review; only a row with no support at all is dropped. Text-layer files keep the strict path.
           const traceable = filterUntraceableStems(firstRepair.questions, transcription, {
             exampleText: literalMode ? literalExamples(sourceLanguage) : languageExamples(sourceLanguage),
             strict: !primaryServed,
-            requireOptionPhrases: literalMode,
+            requireOptionPhrases: literalMode && textLayerOn,
+            soft: !textLayerOn,
           });
+          for (const soft of traceable.flagged) {
+            const row = traceable.questions[soft.index - 1];
+            if (!row) continue;
+            row.reviewRequired = true;
+            row.ocrReview = true;
+            scannedReviewRows += 1;
+          }
           attemptDroppedUntraceable = traceable.dropped.length;
           for (const drop of traceable.dropped) {
             if (untraceableStemSamples.length >= 20) break;
@@ -1102,6 +1115,12 @@ export async function handleAiRoutes(
       audit: auditTotals,
       literalMode,
       ...(analyserSummary ? { analyser: analyserSummary } : {}),
+      ...(scannedReviewRows
+        ? {
+          warnings: ['هذه الأسئلة مستخرجة من ملف مصوّر (سكان)، وقراءتها تقديرية. راجع كل سؤال وإجابته قبل النشر.'],
+          scannedReview: { rows: scannedReviewRows },
+        }
+        : {}),
       questionsProposed: proposedQuestions,
       questionsRepaired: repairedQuestions,
       questionsDropped: droppedTotal,
@@ -1113,6 +1132,7 @@ export async function handleAiRoutes(
         untraceableStems: droppedUntraceableStems,
         unsupportedAnswers: unsupportedAnswerRows,
         unverifiedRows,
+        scannedReviewRows,
         duplicates: droppedDuplicates,
       },
     };
