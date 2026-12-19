@@ -3,6 +3,8 @@ export interface PdfTextItemLike {
   str?: string;
   transform?: number[];
   width?: number;
+  /** Set by a caller that already knows the weight of this item, such as the browser's pdfjs read. */
+  bold?: boolean;
 }
 
 const ARABIC_RE = /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/u;
@@ -18,21 +20,47 @@ const LINE_TOLERANCE = 3;
  * horizontal position (right to left on Arabic lines), joined without extra spaces, and only then
  * normalized as one string. Items without a position fall back to the original reading order.
  */
-export function pdfItemsToText(items: PdfTextItemLike[]): string {
-  const placed: Array<{ str: string; x: number; y: number; right: number; size: number; order: number }> = [];
+export interface PdfTextLine {
+  text: string;
+  /**
+   * The line was set in a heavier face than the page's body text.
+   *
+   * This is a boolean because the caller supplies the weight test. A paper that sets its question
+   * stems in SemiBold and marks the answer option in Bold cannot be read with a boolean alone: the
+   * caller has to compare the option's weight against the stem's, not ask "is this bold".
+   */
+  bold: boolean;
+}
+
+/**
+ * The same line rebuilding as `pdfItemsToText`, but keeping the weight of each line.
+ *
+ * Bold has to come out of THIS function rather than a second read of the page: a second pass repairs
+ * the glyphs its own way, and the two texts then differ by a letter and cannot be matched at all.
+ * `isBold` is asked about each item; a line is bold when most of its items are.
+ */
+export function buildPdfTextLines(items: PdfTextItemLike[], isBold?: (item: PdfTextItemLike) => boolean): PdfTextLine[] {
+  const placed: Array<{ str: string; x: number; y: number; right: number; size: number; order: number; bold: boolean }> = [];
   items.forEach((item, order) => {
     const str = String(item.str ?? '');
     if (!str) return;
     const t = item.transform;
     const x = Array.isArray(t) ? Number(t[4]) || 0 : 0;
-    placed.push({ str, x, y: Array.isArray(t) ? Number(t[5]) || 0 : 0, right: x + (Number(item.width) || 0), size: Array.isArray(t) ? Math.hypot(Number(t[0]) || 0, Number(t[1]) || 0) : 0, order });
+    placed.push({
+      str,
+      x,
+      y: Array.isArray(t) ? Number(t[5]) || 0 : 0,
+      right: x + (Number(item.width) || 0),
+      size: Array.isArray(t) ? Math.hypot(Number(t[0]) || 0, Number(t[1]) || 0) : 0,
+      order,
+      bold: Boolean(isBold ? isBold(item) : item.bold),
+    });
   });
-  if (placed.length === 0) return '';
+  if (placed.length === 0) return [];
 
   const lines: Array<{ y: number; items: typeof placed }> = [];
   for (const item of placed) {
     const last = lines[lines.length - 1];
-    // Items arrive roughly top to bottom; compare with the most recent lines to tolerate small baseline shifts.
     const line = last && Math.abs(last.y - item.y) <= LINE_TOLERANCE
       ? last
       : lines.slice(-4).find(l => Math.abs(l.y - item.y) <= LINE_TOLERANCE);
@@ -41,13 +69,12 @@ export function pdfItemsToText(items: PdfTextItemLike[]): string {
   }
   lines.sort((a, b) => b.y - a.y);
 
-  const out = lines.map(line => {
+  const out: PdfTextLine[] = lines.map(line => {
     const joined = line.items.map(i => i.str).join('');
     const arabicChars = (joined.match(new RegExp(ARABIC_RE.source, 'gu')) || []).length;
     const latinChars = (joined.match(/[A-Za-z]/g) || []).length;
     const rtl = arabicChars > latinChars;
     const ordered = [...line.items].sort((a, b) => (rtl ? b.right - a.right || a.order - b.order : a.x - b.x || a.order - b.order));
-    // Some generators draw words without space glyphs: add one where the visual gap is wide.
     let text = '';
     ordered.forEach((it, idx) => {
       if (idx > 0) {
@@ -58,10 +85,17 @@ export function pdfItemsToText(items: PdfTextItemLike[]): string {
       }
       text += it.str;
     });
-    // Positioned forms are already in drawing order here, so only compatibility-fold them; never re-reverse.
-    return PRESENTATION_RE.test(text) || rtl ? normalizeLine(text) : text.replace(/\s+/g, ' ').trim();
+    const boldCount = line.items.filter(item => item.bold).length;
+    return {
+      text: PRESENTATION_RE.test(text) || rtl ? normalizeLine(text) : text.replace(/\s+/g, ' ').trim(),
+      bold: boldCount * 2 >= line.items.length,
+    };
   });
-  return out.filter(Boolean).join('\n');
+  return out.filter(line => line.text);
+}
+
+export function pdfItemsToText(items: PdfTextItemLike[]): string {
+  return buildPdfTextLines(items).map(line => line.text).join('\n');
 }
 
 /**

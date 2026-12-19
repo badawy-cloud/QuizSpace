@@ -216,7 +216,9 @@ export function useQuizGenerator() {
         }
         const emptyPage = ocr.text.split(/^--- صفحة \d+ ---$/m).slice(1).findIndex(page => !page.trim());
         if (emptyPage >= 0) throw new Error(`الصفحة ${emptyPage + 1} ما اتقريتش. لم يتم إنشاء اختبار من قراءة ناقصة.`);
-        const result = await generateQuizFromTranscription({ transcription: ocr.text, pageCount, customInstruction }) as GeneratedQuiz & { warnings?: string[] };
+        // The text pages' own lines, with the file's font weight, so the route can read the answers from the
+        // document instead of asking a model to guess them. Absent for a file that was all images.
+        const result = await generateQuizFromTranscription({ transcription: ocr.text, pageCount, customInstruction, ...(ocr.lines && ocr.lines.length ? { lines: ocr.lines } : {}) }) as GeneratedQuiz & { warnings?: string[] };
         console.info('Scanned-PDF quiz pipeline timing', { pageCount, ocrWallMs: ocr.wallMs, totalWallMs: Date.now() - scanTimer, transcriptionChars: ocr.text.length, warnings: result.warnings, coverage: result.coverage });
         accumulatedQuestions = result.questions || [];
         fileGenerationCoverage = result.coverage;

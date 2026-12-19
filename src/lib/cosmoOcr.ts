@@ -4,7 +4,7 @@
  */
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfjsWorkerUrl from 'pdfjs-dist/build/pdf.worker.mjs?url';
-import { pdfItemsToText } from '../../worker/src/pdfTextLines';
+import { pdfItemsToText, buildPdfTextLines } from '../../worker/src/pdfTextLines';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorkerUrl;
 
@@ -14,7 +14,14 @@ const RENDER_MAX_WIDTH = 1700;
 
 export interface OcrSource { data: string; mimeType: string; name: string; visionProvider?: 'cerebras' }
 export interface OcrPageInput { page: number; text?: string; data?: string; mimeType?: string }
-export interface OcrOutcome { text: string; pages: number; textPages: number[]; imagePages: number[]; failed: number[]; providers: string[]; models: string[]; truncated: boolean; warnings?: string[]; wallMs?: number }
+/**
+ * A line of the document and whether the file itself set it in a heavier face. The extraction route
+ * reads answers from this: a bold option is the marked answer on a paper that marks by weight, and the
+ * weight cannot be recovered from the text alone.
+ */
+export interface OcrLine { text: string; bold: boolean }
+
+export interface OcrOutcome { text: string; pages: number; textPages: number[]; imagePages: number[]; failed: number[]; providers: string[]; models: string[]; truncated: boolean; warnings?: string[]; wallMs?: number; lines?: OcrLine[] }
 
 const bytesOf = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 const OCR_IMAGE_MIME = 'image/jpeg';
@@ -45,7 +52,7 @@ async function renderPdfPage(pdf: pdfjsLib.PDFDocumentProxy, pageNumber: number)
   return { page: pageNumber, data: url.slice(url.indexOf(',') + 1), mimeType: OCR_IMAGE_MIME };
 }
 
-async function perPageInputs(att: OcrSource): Promise<{ pages: OcrPageInput[]; totalPages: number }> {
+async function perPageInputs(att: OcrSource, collectedLines: OcrLine[]): Promise<{ pages: OcrPageInput[]; totalPages: number }> {
   const pdf = await pdfjsLib.getDocument({ data: bytesOf(att.data) }).promise;
   if (pdf.numPages > COSMO_OCR_MAX_PAGES) {
     await pdf.destroy();
@@ -58,7 +65,29 @@ async function perPageInputs(att: OcrSource): Promise<{ pages: OcrPageInput[]; t
       const page = await pdf.getPage(pageNumber);
       const content = await page.getTextContent();
       const text = textLayerItems(content.items as Array<Record<string, unknown>>);
-      if (text.trim()) pages.push({ page: pageNumber, text });
+      if (text.trim()) {
+        // Font weight per line, from the file itself. `getOperatorList` has to run first: before it,
+        // every font in the page is unresolved and every line would look regular.
+        await page.getOperatorList();
+        const fontNames = new Map<number, string>();
+        (content.items as Array<Record<string, unknown>>).forEach((item, index) => {
+          try {
+            const font = page.commonObjs.get(String(item.fontName || '')) as { name?: string } | null;
+            fontNames.set(index, String(font?.name || ''));
+          } catch {
+            fontNames.set(index, '');
+          }
+        });
+        const items = content.items as Array<Record<string, unknown>>;
+        const built = buildPdfTextLines(items.map((item, index) => ({
+          str: typeof item.str === 'string' ? item.str : '',
+          transform: Array.isArray(item.transform) ? item.transform as number[] : undefined,
+          width: typeof item.width === 'number' ? item.width : undefined,
+          bold: /bold|semibold|black|heavy|extrabold|demi/iu.test((fontNames.get(index) || '').replace(/^[A-Z]{6}\+/, '')),
+        })));
+        for (const line of built) if (line.text.trim()) collectedLines.push({ text: line.text.trim(), bold: line.bold });
+        pages.push({ page: pageNumber, text });
+      }
       else pages.push(await renderPdfPage(pdf, pageNumber));
     } catch (error) {
       throw new Error(`الصفحة ${pageNumber} ما اتقريتش: تعذر تجهيزها أو استخراج النص منها.`);
@@ -70,10 +99,12 @@ async function perPageInputs(att: OcrSource): Promise<{ pages: OcrPageInput[]; t
 /** Transcribes a single image or only image-only PDF pages, then interleaves exact text-layer pages in source order. */
 export async function ocrAttachment(att: OcrSource): Promise<OcrOutcome> {
   const startedAt = Date.now();
+  // The text pages' lines with their weight, in document order. Empty when every page needed OCR.
+  const collectedLines: OcrLine[] = [];
   const warningMessages: string[] = [];
   const prepared = att.mimeType.startsWith('image/')
     ? { pages: [{ page: 1, data: att.data, mimeType: att.mimeType }], totalPages: 1 }
-    : await perPageInputs(att);
+    : await perPageInputs(att, collectedLines);
   const pages = prepared.pages;
   if (!pages.length) return { text: '', pages: 0, textPages: [], imagePages: [], failed: [], providers: [], models: [], truncated: prepared.totalPages > 0, warnings: [], wallMs: Date.now() - startedAt };
   const images = pages.filter((page): page is OcrPageInput & { data: string; mimeType: string } => typeof page.data === 'string' && typeof page.mimeType === 'string');
@@ -121,6 +152,7 @@ export async function ocrAttachment(att: OcrSource): Promise<OcrOutcome> {
     truncated: prepared.totalPages > pages.length,
     warnings: warningMessages,
     wallMs: Date.now() - startedAt,
+    lines: collectedLines,
   };
 }
 

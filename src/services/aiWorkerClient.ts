@@ -298,7 +298,13 @@ export async function controlExtractionJob(jobId: string, control: ExtractionJob
   return job;
 }
 
-export async function generateQuizFromTranscription(options: { transcription: string; pageCount: number; customInstruction?: string }): Promise<GeneratedQuiz> {
+export async function generateQuizFromTranscription(options: {
+  transcription: string;
+  pageCount: number;
+  customInstruction?: string;
+  /** Lines of the file's own text layer with their font weight; the route reads answers from them. */
+  lines?: Array<{ text: string; bold: boolean }>;
+}): Promise<GeneratedQuiz> {
   return workerRequest<GeneratedQuiz>('/api/ai/generate-from-transcription', options, 150_000);
 }
 
