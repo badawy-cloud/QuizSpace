@@ -5,6 +5,8 @@ import { logAiPerformance, safeAiErrorCategory } from './services/aiLogger';
 import { json, type RouteContext, type RouteResult, routePath } from './routes';
 import { remapPdfToUnicode } from './cosmoTextPdf';
 import { readPdfTextLayer } from './extraction/pdfTextLayer';
+import { parseTextProtocolQuestions } from './transcriptionTextProtocol';
+import { analyseQuestionPaper, analyserToPipelineQuestions } from './extraction/questionPaperAnalyser';
 
 /** A question paper is a few megabytes; anything larger is not a file this endpoint should hold. */
 const PDF_TEXT_MAX_BYTES = 20 * 1024 * 1024;
@@ -71,6 +73,33 @@ export async function handleCosmoRoutes(context: RouteContext): Promise<RouteRes
       console.error('cosmo file store failed', error);
       return json({ error: 'Could not store the file.' }, 502, context.headers);
     }
+  }
+  if (path === '/api/ai/parse-question-text') {
+    // The paste-back path: a user who read their paper with an outside model pastes the result here.
+    // The site's marker format is the parser's own format, so nothing is guessed and no model runs.
+    if (context.request.method !== 'POST') return json({ error: 'Method not allowed' }, 405, context.headers);
+    if (context.userId === 'guest' || context.userId === 'placeholder-user') return json({ error: 'Authentication required' }, 401, context.headers);
+    const body = await context.request.json().catch(() => null) as { text?: unknown } | null;
+    const text = typeof body?.text === 'string' ? body.text : '';
+    if (!text.trim()) return json({ error: 'No text was sent.' }, 400, context.headers);
+    if (text.length > 200_000) return json({ error: 'The pasted text is too long.' }, 413, context.headers);
+    const parsed = parseTextProtocolQuestions(text);
+    // A numbered paper pasted as plain questions is read by the same analyser the text layer uses.
+    const analysis = parsed.questions.length ? null : analyseQuestionPaper(text);
+    const questions = parsed.questions.length
+      ? parsed.questions
+      : analysis
+        ? analyserToPipelineQuestions(analysis)
+        : [];
+    const withAnswer = questions.filter(question => String((question as { correctAnswer?: unknown }).correctAnswer ?? '').trim()).length;
+    return json({
+      questions,
+      count: questions.length,
+      withAnswer,
+      withoutAnswer: questions.length - withAnswer,
+      byType: parsed.questions.length ? parsed.byType : (analysis ? analysis.summary : null),
+      problems: parsed.problems.slice(0, 10),
+    }, 200, context.headers);
   }
   if (path === '/api/ai/pdf-text') {
     // The create page used to rasterise every PDF and OCR the images, which threw away the text layer

@@ -16,6 +16,7 @@ import { supabase } from '../lib/supabaseClient';
 import { mergeScannedFigureQuestions } from '../lib/mergeScannedFigureQuestions';
 import { questionReviewFlags, REVIEW_FLAG_LABELS } from '../lib/questionReviewState';
 import { QuestionReviewSummary } from '../components/QuestionReviewSummary';
+import { ScannedFileFallback } from '../components/ScannedFileFallback';
 import { isQuestionRow } from '../lib/questionRowShape';
 import { useQuizGenerator } from '../hooks/useQuizGenerator';
 import { ocrAttachment } from '../lib/cosmoOcr';
@@ -2714,6 +2715,8 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
 
   return (
     <>
+      {/* The way out when the reader cannot read the file: hand the prompt out, take the result back. */}
+      <ScannedFileFallback isAr={isAr} onImport={(imported) => setQuestions(imported)} />
       {previewDraft && (
         <OverlayPortal>
           <div data-quiz-preview-modal="1" className="dark fixed inset-0 z-[10020] flex items-center justify-center overflow-y-auto bg-slate-950/85 p-3 backdrop-blur-xl sm:p-6" dir={isAr ? 'rtl' : 'ltr'}>
