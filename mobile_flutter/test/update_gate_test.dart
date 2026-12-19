@@ -155,22 +155,20 @@ void main() {
     expect(find.text('APP-CONTENT'), findsNothing);
   });
 
-  testWidgets('a block never cites being behind, and being behind never blocks',
+  testWidgets('a block from being too far behind says so, a flagged one does not',
       (tester) async {
-    // The admin marked this release: the card blocks and says so.
+    // The admin marked this release: the card says what it always said.
     await tester.pumpWidget(host(update(mandatory: true, releasesBehind: 1)));
     await tester.pumpAndSettle();
     expect(find.textContaining('أقدم من'), findsNothing);
     expect(find.text('لازم تحدّث QuizSpace قبل ما تكمل استخدام التطبيق.'), findsOneWidget);
 
-    // Nine releases behind and nobody marked one: an optional, dismissible card
-    // over the app, with no mention of the distance. A fresh tree, because the
+    // Nobody marked this one; the install is three releases behind, and the card
+    // gives that as the reason instead of a bare order. A fresh tree, because the
     // gate keeps its service and its answer for the life of the state.
     await tester.pumpWidget(const SizedBox());
-    await tester.pumpWidget(host(update(mandatory: false, releasesBehind: 9)));
+    await tester.pumpWidget(host(update(mandatory: true, releasesBehind: 3)));
     await tester.pumpAndSettle();
-    expect(find.textContaining('أقدم من'), findsNothing);
-    expect(find.text('APP-CONTENT'), findsOneWidget);
-    expect(find.textContaining('تحديث جديد متاح'), findsOneWidget);
+    expect(find.textContaining('أقدم من 3 تحديثات'), findsOneWidget);
   });
 }

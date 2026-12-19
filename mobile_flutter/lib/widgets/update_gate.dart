@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../services/app_update_service.dart';
+import '../services/native_release_policy.dart';
 import '../services/background_download_service.dart';
 import '../services/permissions_service.dart';
 import '../design/qs_splash.dart';
@@ -271,6 +272,10 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
     }
     final view = _UpdateRequiredView(
       update: update,
+      // A block has two causes and the player deserves the right one: a release
+      // the admin marked, or this install being too many releases behind.
+      forcedByCount:
+          update.mandatory && update.releasesBehind > maxOptionalReleasesBehind,
       download: _download,
       busy: _busy,
       error: _error,
@@ -373,10 +378,14 @@ class _UpdateRequiredView extends StatelessWidget {
     required this.onOpenInstallSettings,
     required this.onOpenReleasePage,
     required this.onDismiss,
+    required this.forcedByCount,
   });
 
   final AppUpdateInfo update;
 
+  /// True when the block comes from being too many releases behind rather than
+  /// from a release the admin marked.
+  final bool forcedByCount;
   final CachedUpdateDownload? download;
   final bool busy;
   final String? error;
@@ -423,7 +432,9 @@ class _UpdateRequiredView extends StatelessWidget {
                     Text(
                       onDismiss != null
                           ? 'في نسخة أحدث من QuizSpace. تحديثها اختياري.'
-                          : 'لازم تحدّث QuizSpace قبل ما تكمل استخدام التطبيق.',
+                          : forcedByCount
+                              ? 'إنت على نسخة أقدم من ${update.releasesBehind} تحديثات، فلازم تحدّث قبل ما تكمل. النسخة اللي عندك مش هتقدر تكمّل مع السيرفر بشكل آمن.'
+                              : 'لازم تحدّث QuizSpace قبل ما تكمل استخدام التطبيق.',
                       textAlign: TextAlign.center,
                       style: QsType.body(t)
                           .copyWith(color: t.inkSoft, height: 1.5),

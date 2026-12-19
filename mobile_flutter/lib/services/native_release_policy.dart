@@ -84,20 +84,20 @@ class UpdateDecision {
   final int behind;
 }
 
-// How far behind a build may sit and still be offered an optional update: any
-// distance (Youssef, 2026-12-20). Being behind is counted and reported to the
-// card, never used to force it.
+/// A build may sit this many releases behind and still be offered optional
+/// updates. The third release it has not installed makes every update mandatory.
+const maxOptionalReleasesBehind = 2;
 
 /// The whole rule, in one place and free of I/O.
 ///
 /// Only releases of the installed build's own channel count: a native build is
 /// never compared with, or offered, a flutter release, and the other way round.
 ///
-/// Forced only when ANY newer release in that channel is marked mandatory (set
-/// by the admin, either way, per release; a new release starts optional). How
-/// many releases an install is behind is still counted and reported, but it
-/// never forces the card: a build three or thirty releases behind is offered
-/// the same optional, dismissible update as one release behind.
+/// Forced when ANY newer release in that channel is marked mandatory (set by the
+/// admin, either way, per release; a new release starts optional), or when the
+/// install is three or more releases behind. Counting releases newer than the
+/// installed build needs no per-user state: updating resets it, a reinstall of
+/// the same build changes nothing, and skipping the forced release does not dodge it.
 UpdateDecision decideUpdate({required int installedVersionCode, required List<NativeReleaseRow> releases}) {
   if (installedVersionCode <= 0) return const UpdateDecision(UpdateKind.none, null, 0);
   final channel = channelOfVersionCode(installedVersionCode);
@@ -106,7 +106,7 @@ UpdateDecision decideUpdate({required int installedVersionCode, required List<Na
       .toList()
     ..sort((a, b) => a.versionCode.compareTo(b.versionCode));
   if (newer.isEmpty) return const UpdateDecision(UpdateKind.none, null, 0);
-  final forced = newer.any((release) => release.mandatory);
+  final forced = newer.any((release) => release.mandatory) || newer.length > maxOptionalReleasesBehind;
   return UpdateDecision(forced ? UpdateKind.mandatory : UpdateKind.optional, newer.last, newer.length);
 }
 
