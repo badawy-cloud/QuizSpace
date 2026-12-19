@@ -1,0 +1,25 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    
+    "noEmit": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
+    "resolveJsonModule": true
+  },
+  "files": [
+    "src/components/games/SecretWordGame.tsx",
+    "src/components/games/index.ts",
+    "src/lib/secretWordStages.ts",
+    "src/lib/secretWordStageEngine.ts",
+    "src/lib/secretWordRules.ts",
+    "src/lib/secretWordProgress.ts",
+    "src/lib/ads/rewardedAd.ts",
+    "src/components/rewards/ArcadeHub.tsx"
+  ]
+}

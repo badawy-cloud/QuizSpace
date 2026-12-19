@@ -1,0 +1,10 @@
+import { chromium } from 'playwright';
+const b = await chromium.launch({ channel: 'chrome', args: ['--no-sandbox','--disable-dev-shm-usage'] });
+const page = await b.newPage({ viewport: { width: 1100, height: 900 }, deviceScaleFactor: 2 });
+await page.goto('http://localhost:5199/wb-harness.html', { waitUntil: 'domcontentloaded' });
+await page.waitForSelector('svg[role="img"]');
+await page.evaluate(() => document.fonts.ready);
+await page.getByRole('button', { name: 'تشغيل', exact: true }).click();
+await page.waitForTimeout(2600);
+await page.locator('svg[role="img"]').screenshot({ path: '/downloads/wb-nib.png' });
+await b.close();

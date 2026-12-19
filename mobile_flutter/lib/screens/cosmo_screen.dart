@@ -1,0 +1,2406 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:speech_to_text/speech_to_text.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../design/qs_motion.dart';
+import '../design/qs_markdown.dart';
+import '../design/qs_tokens.dart';
+import '../design/qs_widgets.dart';
+import '../data/quizspace_repository.dart';
+import '../models/cosmo_history_models.dart';
+import '../services/cosmo_attachments.dart';
+import '../services/cosmo_pdf.dart';
+import '../services/mobile_ai_service.dart';
+import '../widgets/ai_depth_widgets.dart';
+import '../widgets/cosmo_depth_widgets.dart';
+import '../widgets/mascot/cosmo_mascot.dart';
+import 'quiz_creator_screen.dart';
+
+class CosmoMessage {
+  const CosmoMessage(
+      {required this.text,
+      required this.fromUser,
+      this.attachmentName,
+      this.file});
+
+  final String text;
+  final bool fromUser;
+
+  /// A file/chart Cosmo generated with this answer, drawn as its card
+  /// under the words.
+  final CosmoFileAction? file;
+
+  /// The file that went with this message, shown above the words the way the
+  /// web chat shows it.
+  final String? attachmentName;
+}
+
+/// Cosmo chat on the paper sheet: stamped medallion, assistant bubbles on
+/// raised paper, the player's own messages ink-filled (brass in dark),
+/// primary-fill send button. Chrome only — the message engine, markdown
+/// parsing and AI behaviour are untouched by the restyle.
+class CosmoScreen extends StatefulWidget {
+  const CosmoScreen(
+      {super.key, this.initialAttachment, this.repository, this.answerer});
+
+  /// A file the screen opens with already attached. The system picker cannot be
+  /// driven from a test, so the device run hands the picture in here and then
+  /// uses the real composer, the real service and the real bubble. Null in the
+  /// app, where the player picks the file.
+  final CosmoAttachment? initialAttachment;
+
+  /// Where the conversation is kept. The shell hands in the real repository, so
+  /// what the member says is written to their own account the way the site keeps
+  /// it; a test hands in its own. Null means nothing is kept, which is only what
+  /// a harness wants.
+  final QuizSpaceRepository? repository;
+
+  /// Who answers. Null in the app, where the screen asks the real Cosmo service.
+  final CosmoAnswerer? answerer;
+
+  @override
+  State<CosmoScreen> createState() => _CosmoScreenState();
+}
+
+class _CosmoScreenState extends State<CosmoScreen> {
+  final _inputController = TextEditingController();
+  final _scrollController = ScrollController();
+  late final CosmoAnswerer _ai = widget.answerer ?? MobileAiService();
+
+  /// The server's id for the conversation on screen, empty until one is known.
+  String _conversationId = '';
+  final _speech = SpeechToText();
+  final List<CosmoMessage> _messages = const [
+    CosmoMessage(
+        fromUser: false,
+        text:
+            'أهلًا بيك! أنا Cosmo. اسألني في سؤال دراسي أو اطلب شرحًا خطوة بخطوة.'),
+  ].toList(growable: true);
+  final List<CosmoAttachment> _attachments = [];
+  bool _sending = false;
+
+  /// The reply in flight, so stop can end it rather than hide it.
+  CosmoCancellation? _cancellation;
+
+  /// The reply as it lands, whole-so-far, and how much of it the typewriter
+  /// has shown. The worker sends the answer in pieces over SSE; the reveal
+  /// walks through them at the web typewriter's pace so the words arrive
+  /// word by word instead of landing as one block.
+  String _streamingText = '';
+  int _revealedLength = 0;
+  Timer? _revealTimer;
+
+  /// Completed when the reveal catches up with a finished reply (or stop
+  /// skips it), so the bubble can become a kept message with its actions.
+  Completer<void>? _drainCompleter;
+  bool _replyArrived = false;
+
+  /// The turn that failed, kept so «حاول تاني» resends it as it was —
+  /// attachments and all — without making the member type it again.
+  ({String prompt, List<CosmoAttachment> attachments, CosmoMessage userMessage})?
+      _failedTurn;
+
+  /// Which step the screen is on while it waits. The app knows these three and
+  /// nothing more: it sent the question, it is waiting, it is drawing the answer.
+  CosmoStage _stage = CosmoStage.idle;
+  bool _picking = false;
+
+  /// The composer's mode and web-search choice, the web chat's two controls.
+  /// Null mode is «تلقائي». Kept on the device so the choice survives the
+  /// screen, the way the web keeps it in local storage.
+  CosmoMode? _mode;
+  bool _webSearch = false;
+  bool _listening = false;
+  String _interim = '';
+
+  /// Read-aloud playback for one answer at a time.
+  AudioPlayer? _player;
+  int _speakingIndex = -1;
+  bool _studioBusy = false;
+  String? _note;
+  bool _noteIsError = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final seeded = widget.initialAttachment;
+    if (seeded != null) _attachments.add(seeded);
+    _loadModeChoice();
+    _loadHistory();
+  }
+
+  Future<void> _loadModeChoice() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!mounted) return;
+      setState(() {
+        _mode = CosmoMode.fromId(prefs.getString('cosmo_mode'));
+        _webSearch = prefs.getBool('cosmo_web_search') ?? false;
+      });
+    } catch (_) {
+      // No stored choice: «تلقائي» with search off is the web's own default.
+    }
+  }
+
+  void _setMode(CosmoMode? mode) {
+    setState(() => _mode = mode);
+    _saveModeChoice();
+  }
+
+  void _setWebSearch(bool value) {
+    setState(() => _webSearch = value);
+    _saveModeChoice();
+  }
+
+  Future<void> _saveModeChoice() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (_mode == null) {
+        await prefs.remove('cosmo_mode');
+      } else {
+        await prefs.setString('cosmo_mode', _mode!.id);
+      }
+      await prefs.setBool('cosmo_web_search', _webSearch);
+    } catch (_) {
+      // The choice still applies to this conversation; it just will not be
+      // remembered, and that is not worth an error over the composer.
+    }
+  }
+
+  /// What was said before, so the screen opens on the conversation the member
+  /// left rather than on a fresh welcome bubble.
+  Future<void> _loadHistory({String? conversationId}) async {
+    final repository = widget.repository;
+    if (repository == null) return;
+    try {
+      final history =
+          await repository.loadCosmoHistory(conversationId: conversationId);
+      if (!mounted || history.messages.isEmpty) return;
+      // Nothing typed yet: a member who started talking while the read was in
+      // flight keeps what they wrote.
+      if (_sending || _messages.length > 1) return;
+      setState(() {
+        _conversationId = history.conversationId;
+        _messages
+          ..clear()
+          ..addAll(history.messages.map((message) =>
+              CosmoMessage(fromUser: message.fromUser, text: message.text)));
+      });
+      _scrollToEnd();
+    } catch (_) {
+      if (!mounted) return;
+      // An empty screen would look like a conversation that was lost. Say that
+      // the read failed instead.
+      _say('مش قادرين نجيب المحادثة القديمة دلوقتي. اقفل الشاشة وافتحها تاني.');
+    }
+  }
+
+  /// Writes what was just said where the site keeps it. A failure is said out
+  /// loud: the words stay on this screen, and the member is told they did not
+  /// reach their account, so nothing looks kept that is not.
+  Future<void> _persist(List<CosmoMessage> turn) async {
+    final repository = widget.repository;
+    if (repository == null || turn.isEmpty) return;
+    try {
+      final saved = await repository.appendCosmoTurn(
+        conversationId: _conversationId,
+        messages: turn
+            .map((message) => CosmoStoredMessage(
+                fromUser: message.fromUser, text: message.text))
+            .toList(growable: false),
+      );
+      if (!mounted) return;
+      if (saved.isNotEmpty) _conversationId = saved;
+    } catch (_) {
+      if (!mounted) return;
+      _say(
+          'المحادثة مش محفوظة في حسابك دلوقتي. اللي على الشاشة هيفضل زي ما هو.');
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_listening) _speech.cancel();
+    _revealTimer?.cancel();
+    _player?.dispose();
+    _inputController.dispose();
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _say(String message, {bool error = true}) {
+    setState(() {
+      _note = message;
+      _noteIsError = error;
+    });
+  }
+
+  void _clearNote() {
+    if (_note == null) return;
+    setState(() => _note = null);
+  }
+
+  Future<void> _attach() async {
+    if (_sending || _picking) return;
+    if (_attachments.length >= CosmoAttachments.maxCount) {
+      _say('ملفان في الرسالة الواحدة كفاية. شيل واحد قبل ما تضيف التاني.');
+      return;
+    }
+    setState(() => _picking = true);
+    try {
+      final picked = await CosmoAttachments.pick();
+      if (picked == null) return;
+      final total =
+          _attachments.fold<int>(0, (sum, item) => sum + item.sizeBytes) +
+              picked.sizeBytes;
+      if (total > CosmoAttachments.maxBytes) {
+        _say('الملفان مع بعض أكبر من 10 ميجابايت. ارفع ملفًا أصغر.');
+        return;
+      }
+      if (!mounted) return;
+      setState(() {
+        _attachments.add(picked);
+        _note = null;
+      });
+    } on CosmoAttachmentException catch (error) {
+      if (mounted) _say(error.message);
+    } finally {
+      if (mounted) setState(() => _picking = false);
+    }
+  }
+
+  void _removeAttachment(int index) {
+    if (index < 0 || index >= _attachments.length) return;
+    setState(() => _attachments.removeAt(index));
+  }
+
+  Future<void> _toggleDictation() async {
+    if (_listening) {
+      await _speech.stop();
+      if (mounted) {
+        setState(() {
+          _listening = false;
+          _interim = '';
+        });
+      }
+      return;
+    }
+    if (_sending) return;
+    final available = await _speech.initialize(
+      onStatus: (status) {
+        if (!mounted) return;
+        if (status == 'done' || status == 'notListening') {
+          setState(() {
+            _listening = false;
+            _interim = '';
+          });
+        }
+      },
+      onError: (error) {
+        if (!mounted) return;
+        setState(() {
+          _listening = false;
+          _interim = '';
+        });
+        _say(_dictationMessage(error.errorMsg));
+      },
+    );
+    if (!mounted) return;
+    if (!available) {
+      _say(
+          'الإدخال الصوتي مش متاح على الجهاز ده. اتأكد إن إذن المايك مفتوح وجرّب تاني.');
+      return;
+    }
+    final locale = await _dictationLocale();
+    if (!mounted) return;
+    setState(() {
+      _listening = true;
+      _interim = '';
+      _note = null;
+    });
+    await _speech.listen(
+      listenOptions: SpeechListenOptions(
+        localeId: locale,
+        listenFor: const Duration(seconds: 60),
+        pauseFor: const Duration(seconds: 4),
+        partialResults: true,
+        cancelOnError: true,
+      ),
+      onResult: (result) {
+        if (!mounted) return;
+        final words = result.recognizedWords.trim();
+        if (result.finalResult) {
+          setState(() {
+            _listening = false;
+            _interim = '';
+          });
+          if (words.isNotEmpty) _appendDictation(words);
+        } else if (words.isNotEmpty) {
+          setState(() => _interim = words);
+        }
+      },
+    );
+  }
+
+  /// Arabic first, because the app is Arabic first; the device's own locale is
+  /// the fallback when no Arabic recognizer is installed.
+  Future<String?> _dictationLocale() async {
+    try {
+      final locales = await _speech.locales();
+      for (final wanted in ['ar-eg', 'ar_eg', 'ar-sa', 'ar']) {
+        for (final locale in locales) {
+          if (locale.localeId.toLowerCase() == wanted) return locale.localeId;
+        }
+      }
+      for (final locale in locales) {
+        if (locale.localeId.toLowerCase().startsWith('ar')) {
+          return locale.localeId;
+        }
+      }
+    } catch (_) {
+      // No locale list: let the device decide.
+    }
+    return null;
+  }
+
+  String _dictationMessage(String code) {
+    switch (code) {
+      case 'error_no_match':
+      case 'error_speech_timeout':
+        return 'معلش، مسمعتش حاجة. دوس المايك واتكلم تاني.';
+      case 'error_permission':
+      case 'error_permission_or_restriction':
+        return 'الإدخال الصوتي محتاج إذن المايك. افتحه من إعدادات التطبيق.';
+      case 'error_network':
+      case 'error_network_timeout':
+        return 'التفريغ الصوتي محتاج إنترنت. جرّب تاني لما الاتصال يرجع.';
+      default:
+        return 'معلش، التفريغ الصوتي وقف. جرّب تاني.';
+    }
+  }
+
+  void _appendDictation(String words) {
+    final current = _inputController.text.trim();
+    final next = current.isEmpty ? words : '$current $words';
+    _inputController.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: next.length),
+    );
+  }
+
+  Future<void> _send() async {
+    final prompt = _inputController.text.trim();
+    if ((prompt.isEmpty && _attachments.isEmpty) || _sending) return;
+    if (_listening) await _speech.stop();
+    final sending = List<CosmoAttachment>.of(_attachments);
+    final attachmentName = sending.isEmpty
+        ? null
+        : sending.map((attachment) => attachment.name).join(' + ');
+    _inputController.clear();
+    final userMessage = CosmoMessage(
+      fromUser: true,
+      text: prompt.isEmpty ? 'مرفق: ${sending.first.name}' : prompt,
+      attachmentName: attachmentName,
+    );
+    setState(() {
+      _messages.add(userMessage);
+      _attachments.clear();
+    });
+    await _sendTurn(
+        prompt: prompt, sending: sending, userMessage: userMessage);
+  }
+
+  /// «حاول تاني» on a failed turn: the same question and files go again;
+  /// the question bubble is already on screen, so it is not added twice.
+  Future<void> _retryFailed() async {
+    final failed = _failedTurn;
+    if (failed == null || _sending) return;
+    setState(() => _failedTurn = null);
+    await _sendTurn(
+      prompt: failed.prompt,
+      sending: failed.attachments,
+      userMessage: failed.userMessage,
+      // The failed turn already wrote the question to the account; the
+      // retry must not write it a second time.
+      userAlreadyPersisted: true,
+    );
+  }
+
+  Future<void> _sendTurn({
+    required String prompt,
+    required List<CosmoAttachment> sending,
+    required CosmoMessage userMessage,
+    bool userAlreadyPersisted = false,
+  }) async {
+    setState(() {
+      _sending = true;
+      _listening = false;
+      _interim = '';
+      _note = null;
+      _streamingText = '';
+      _revealedLength = 0;
+      _replyArrived = false;
+      _stage = sending.isEmpty ? CosmoStage.thinking : CosmoStage.reading;
+    });
+    _scrollToEnd();
+    final cancellation = CosmoCancellation();
+    _cancellation = cancellation;
+    try {
+      final history = _messages
+          .take(20)
+          .map((message) => {
+                'role': message.fromUser ? 'user' : 'model',
+                'text': message.text
+              })
+          .toList(growable: false);
+      final reply = await _ai.askRichStreaming(prompt,
+          history: history,
+          attachments: sending,
+          cancellation: cancellation,
+          options: CosmoChatOptions(mode: _mode, webSearch: _webSearch),
+          onPartial: _onStreamPartial);
+      if (!mounted) return;
+      // The kept text is the reply exactly; the reveal finishes walking
+      // through it before the bubble gains its actions (copy, PDF, read
+      // aloud), so nothing offers to save half an answer.
+      setState(() {
+        _replyArrived = true;
+        _streamingText = reply.text;
+        _stage = CosmoStage.writing;
+      });
+      _startReveal();
+      await _waitForDrain();
+      if (!mounted) return;
+      final answerMessage = CosmoMessage(
+        fromUser: false,
+        text: reply.text,
+        file: reply.action is CosmoFileAction
+            ? reply.action as CosmoFileAction
+            : null,
+      );
+      setState(() {
+        _messages.add(answerMessage);
+        _streamingText = '';
+        _revealedLength = 0;
+      });
+      await _persist(
+          userAlreadyPersisted ? [answerMessage] : [userMessage, answerMessage]);
+      // The worker detected a quiz request: the studio opens with its
+      // settings, the web chat's generate_quiz door.
+      if (reply.action is CosmoQuizAction && mounted) {
+        await _openQuizStudio(reply.action as CosmoQuizAction,
+            attachment: sending.isEmpty ? null : sending.first);
+      }
+    } on CosmoCancelledException {
+      if (!mounted) return;
+      final partial = _streamingText.trim();
+      if (partial.isNotEmpty) {
+        // Stopped mid-answer: what already arrived stays, marked as stopped
+        // the way the web chat marks it, and is kept with the question.
+        final stoppedMessage = CosmoMessage(
+          fromUser: false,
+          text: '$partial\n\n*(تم إيقاف التوليد بواسطة المستخدم)*',
+        );
+        setState(() {
+          _messages.add(stoppedMessage);
+          _streamingText = '';
+          _revealedLength = 0;
+        });
+        await _persist(userAlreadyPersisted
+            ? [stoppedMessage]
+            : [userMessage, stoppedMessage]);
+      } else {
+        // Stopped before any words: no error bubble, the question stays.
+        setState(() {
+          _note = 'وقفت الرد.';
+          _noteIsError = false;
+        });
+      }
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _streamingText = '';
+        _revealedLength = 0;
+        _failedTurn =
+            (prompt: prompt, attachments: sending, userMessage: userMessage);
+        _messages.add(CosmoMessage(
+          fromUser: false,
+          text: error.toString().replaceFirst(
+              'تعذر تشغيل Cosmo الآن. حاول مرة أخرى.',
+              'Cosmo مش متاح حاليًا.'),
+        ));
+      });
+      // The question is worth keeping even when the answer never came; the
+      // failure bubble above is this screen's, not the conversation's.
+      if (!userAlreadyPersisted) await _persist([userMessage]);
+    } finally {
+      _revealTimer?.cancel();
+      _revealTimer = null;
+      _cancellation = null;
+      if (mounted) {
+        setState(() {
+          _sending = false;
+          _stage = CosmoStage.idle;
+        });
+        _scrollToEnd();
+      }
+    }
+  }
+
+  /// More of the reply landed. The stage becomes writing on the first
+  /// words, the reveal starts walking, and the list follows only while the
+  /// member is already near the end — scrolling up to read is not fought.
+  void _onStreamPartial(String fullTextSoFar) {
+    if (!mounted) return;
+    final nearEnd = !_scrollController.hasClients ||
+        _scrollController.position.maxScrollExtent -
+                _scrollController.position.pixels <
+            240;
+    setState(() {
+      _streamingText = fullTextSoFar;
+      _stage = CosmoStage.writing;
+    });
+    _startReveal();
+    if (nearEnd) _scrollToEnd();
+  }
+
+  /// The web typewriter's pace: a character every 14ms, catching up faster
+  /// the further behind it falls, so a long reply still finishes. Reduced
+  /// motion shows the words as they land, with no walk at all.
+  void _startReveal() {
+    if (_revealTimer != null) return;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      setState(() => _revealedLength = _streamingText.length);
+      _completeDrainIfCaughtUp();
+      return;
+    }
+    _revealTimer = Timer.periodic(const Duration(milliseconds: 14), (_) {
+      if (!mounted) return;
+      final target = _streamingText.length;
+      if (_revealedLength >= target) {
+        _completeDrainIfCaughtUp();
+        return;
+      }
+      final lag = target - _revealedLength;
+      var next = _revealedLength +
+          (lag > 600
+              ? 5
+              : lag > 300
+                  ? 3
+                  : lag > 120
+                      ? 2
+                      : 1);
+      if (next > target) next = target;
+      // Never split a surrogate pair: half an emoji is a broken glyph.
+      if (next < target) {
+        final unit = _streamingText.codeUnitAt(next);
+        if (unit >= 0xDC00 && unit <= 0xDFFF) next += 1;
+      }
+      setState(() => _revealedLength = next);
+      _completeDrainIfCaughtUp();
+    });
+  }
+
+  void _completeDrainIfCaughtUp() {
+    if (!_replyArrived || _revealedLength < _streamingText.length) return;
+    _revealTimer?.cancel();
+    _revealTimer = null;
+    final completer = _drainCompleter;
+    _drainCompleter = null;
+    completer?.complete();
+  }
+
+  Future<void> _waitForDrain() {
+    if (_revealedLength >= _streamingText.length) return Future.value();
+    _drainCompleter = Completer<void>();
+    return _drainCompleter!.future;
+  }
+
+  void _stop() {
+    if (_replyArrived) {
+      // The answer is already here; stop only skips the typewriter walk.
+      setState(() => _revealedLength = _streamingText.length);
+      _completeDrainIfCaughtUp();
+      return;
+    }
+    final cancellation = _cancellation;
+    if (cancellation == null) return;
+    cancellation.cancel();
+    if (mounted) setState(() => _stage = CosmoStage.stopping);
+  }
+
+  void _scrollToEnd() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scrollController.hasClients) {
+        _scrollController.animateTo(
+          _scrollController.position.maxScrollExtent,
+          duration: QsMotion.route,
+          curve: QsMotion.easeEnter,
+        );
+      }
+    });
+  }
+
+  /// The conversation list: open another, start fresh, rename/archive/
+  /// delete/search — all against the same server rows the site keeps.
+  Future<void> _openConversations() async {
+    final repository = widget.repository;
+    if (repository == null) {
+      _say('المحادثات المحفوظة محتاجة تسجيل الدخول الأول.');
+      return;
+    }
+    final picked = await showCosmoConversations(
+      context,
+      repository: repository,
+      currentId: _conversationId,
+      onNew: _newConversation,
+    );
+    if (picked == null || !mounted || picked.id == _conversationId) return;
+    setState(() {
+      _conversationId = picked.id;
+      _messages.clear();
+      _note = null;
+    });
+    await _loadHistory(conversationId: picked.id);
+    if (!mounted) return;
+    if (_messages.isEmpty) {
+      setState(() {
+        _messages.add(const CosmoMessage(
+            fromUser: false,
+            text: 'دي محادثة فاضية لسه. اسألني أي حاجة وهنبدأ من هنا.'));
+      });
+    }
+  }
+
+  Future<void> _newConversation() async {
+    final repository = widget.repository;
+    setState(() {
+      _conversationId = '';
+      _messages
+        ..clear()
+        ..add(const CosmoMessage(
+            fromUser: false,
+            text:
+                'أهلًا بيك! أنا Cosmo. اسألني في سؤال دراسي أو اطلب شرحًا خطوة بخطوة.'));
+      _note = null;
+    });
+    if (repository == null) return;
+    try {
+      final created = await repository.createCosmoConversation();
+      if (!mounted) return;
+      _conversationId = created.id;
+    } catch (_) {
+      // The chat still works; the first turn creates the row on append,
+      // the way it always did. Say nothing over a fresh welcome.
+    }
+  }
+
+  Future<void> _openMemory() async {
+    final repository = widget.repository;
+    if (repository == null) {
+      _say('ذاكرة Cosmo محتاجة تسجيل الدخول الأول.');
+      return;
+    }
+    await showCosmoMemory(context, repository: repository);
+  }
+
+  /// Quiz studio from chat: settings sheet, then generation through the
+  /// creator's own worker door (or extraction when a document is attached
+  /// and the request is literal), landing in the editable creator.
+  Future<void> _openQuizStudio(CosmoQuizAction request,
+      {CosmoAttachment? attachment}) async {
+    if (_studioBusy) return;
+    final settings = await showCosmoQuizStudio(
+      context,
+      request: request,
+      attachmentName: attachment?.name,
+    );
+    if (settings == null || !mounted) return;
+    final repository = widget.repository;
+    if (repository == null) {
+      _say('إنشاء الاختبار محتاج تسجيل الدخول الأول.');
+      return;
+    }
+    // Literal extraction from an attached document goes through the
+    // creator's own extraction, byte for byte.
+    if (settings.mode == 'extract' &&
+        attachment != null &&
+        !attachment.isImage) {
+      Uint8List bytes;
+      try {
+        bytes = base64Decode(attachment.data);
+      } catch (_) {
+        _say('تعذر قراءة الملف المرفق. ارفعه تاني من صفحة إنشاء الاختبار.');
+        return;
+      }
+      await Navigator.of(context).push(QsRoute(
+        builder: (_) => QuizCreatorScreen(
+          repository: repository,
+          initialDocument: (name: attachment.name, bytes: bytes),
+        ),
+      ));
+      return;
+    }
+    setState(() {
+      _studioBusy = true;
+      _note = 'بنولّد الاختبار دلوقتي…';
+      _noteIsError = false;
+    });
+    try {
+      final generator = _ai is MobileAiService ? _ai : MobileAiService();
+      final count = settings.amount == 0 ? 10 : settings.amount;
+      final result = await generator.generateFromTopic(
+        topic: '${settings.topic}\n${settings.focusInstruction}',
+        count: count,
+        difficulty: settings.difficulty,
+        types: settings.types,
+      );
+      if (!mounted) return;
+      setState(() {
+        _studioBusy = false;
+        _note = null;
+      });
+      await Navigator.of(context).push(QsRoute(
+        builder: (_) => QuizCreatorScreen(
+          repository: repository,
+          initialGenerated: result,
+          initialGeneratedLabel: 'استوديو Cosmo',
+        ),
+      ));
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _studioBusy = false);
+      _say(error is MobileSessionException
+          ? error.message
+          : 'تعذر توليد الاختبار دلوقتي. حاول مرة أخرى.');
+    }
+  }
+
+  void _openStudioFromToolbar() {
+    final typed = _inputController.text.trim();
+    final parsed = typed.isEmpty ? null : parseCosmoQuizRequest(typed);
+    _openQuizStudio(
+      parsed ??
+          CosmoQuizAction(
+            topic: typed.isEmpty ? 'المحتوى التعليمي' : typed,
+            amount: 0,
+            difficulty: 'متوسط',
+            mode: 'generate',
+          ),
+      attachment: _attachments.isEmpty ? null : _attachments.first,
+    );
+  }
+
+  /// Read one answer aloud through the worker TTS route; tapping again
+  /// stops. A plan refusal is said, never silent.
+  Future<void> _toggleReadAloud(int index, String text) async {
+    if (_speakingIndex == index) {
+      await _player?.stop();
+      if (mounted) setState(() => _speakingIndex = -1);
+      return;
+    }
+    final service = _ai is MobileAiService ? _ai : null;
+    if (service == null) {
+      _say('القراءة الصوتية مش متاحة في النسخة دي.');
+      return;
+    }
+    setState(() => _speakingIndex = index);
+    try {
+      final bytes = await service.readAloud(text);
+      if (!mounted || _speakingIndex != index) return;
+      _player ??= AudioPlayer();
+      await _player!.stop();
+      await _player!.play(BytesSource(Uint8List.fromList(bytes)));
+      _player!.onPlayerComplete.listen((_) {
+        if (mounted && _speakingIndex == index) {
+          setState(() => _speakingIndex = -1);
+        }
+      });
+      if (text.length > 1200) {
+        _say('بنقرأ أول جزء من الرد، لأنه طويل.', error: false);
+      }
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _speakingIndex = -1);
+      _say(error is MobileSessionException
+          ? error.message
+          : 'تعذر تشغيل القراءة الصوتية دلوقتي.');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: CosmoView(
+        messages: _messages,
+        sending: _sending,
+        stage: _stage,
+        streamingText: _revealedLength >= _streamingText.length
+            ? _streamingText
+            : _streamingText.substring(0, _revealedLength),
+        onRetry: _failedTurn == null || _sending ? null : _retryFailed,
+        onStop: _sending ? _stop : null,
+        inputController: _inputController,
+        scrollController: _scrollController,
+        onSend: _send,
+        attachments: _attachments,
+        pickingAttachment: _picking,
+        listening: _listening,
+        interim: _interim,
+        note: _note,
+        noteIsError: _noteIsError,
+        onAttach: _attach,
+        onRemoveAttachment: _removeAttachment,
+        onMic: _toggleDictation,
+        onDismissNote: _clearNote,
+        mode: _mode,
+        webSearch: _webSearch,
+        onModeChanged: _setMode,
+        onWebSearchChanged: _setWebSearch,
+        onConversations: _openConversations,
+        onNewChat: _newConversation,
+        onMemory: _openMemory,
+        onQuizStudio: _studioBusy ? null : _openStudioFromToolbar,
+        speakingIndex: _speakingIndex,
+        onReadAloud: _toggleReadAloud,
+      ),
+    );
+  }
+}
+
+/// Pure chat view, renderable without the AI service for capture tests.
+/// What the screen is doing while a reply is on its way. Only what the app
+/// actually knows: the file is being read, the question is with Cosmo, the
+/// answer is being drawn. Nothing here claims a server stage it cannot see.
+enum CosmoStage { idle, reading, thinking, writing, stopping }
+
+class CosmoView extends StatefulWidget {
+  const CosmoView({
+    super.key,
+    required this.messages,
+    required this.sending,
+    this.stage = CosmoStage.idle,
+    this.streamingText = '',
+    this.onRetry,
+    this.onStop,
+    required this.inputController,
+    required this.onSend,
+    this.scrollController,
+    this.attachments = const [],
+    this.pickingAttachment = false,
+    this.listening = false,
+    this.interim = '',
+    this.note,
+    this.noteIsError = false,
+    this.onAttach,
+    this.onRemoveAttachment,
+    this.onMic,
+    this.onDismissNote,
+    this.mode,
+    this.webSearch = false,
+    this.onModeChanged,
+    this.onWebSearchChanged,
+    this.onConversations,
+    this.onNewChat,
+    this.onMemory,
+    this.onQuizStudio,
+    this.speakingIndex = -1,
+    this.onReadAloud,
+  });
+
+  final List<CosmoMessage> messages;
+  final bool sending;
+  final CosmoStage stage;
+
+  /// The part of the reply the typewriter has shown so far. Non-empty
+  /// replaces the working bubble with the answer being written.
+  final String streamingText;
+
+  /// Resends the failed turn. Stands only while a failure is waiting.
+  final Future<void> Function()? onRetry;
+  final VoidCallback? onStop;
+  final TextEditingController inputController;
+  final Future<void> Function() onSend;
+  final ScrollController? scrollController;
+  final List<CosmoAttachment> attachments;
+  final bool pickingAttachment;
+  final bool listening;
+
+  /// What the recognizer is hearing right now, shown before it is committed
+  /// to the composer.
+  final String interim;
+  final String? note;
+  final bool noteIsError;
+  final Future<void> Function()? onAttach;
+  final ValueChanged<int>? onRemoveAttachment;
+  final Future<void> Function()? onMic;
+  final VoidCallback? onDismissNote;
+
+  /// The mode row over the composer. The bar only stands when the screen
+  /// wires the callbacks, so a capture of the plain chat stays plain.
+  final CosmoMode? mode;
+  final bool webSearch;
+  final ValueChanged<CosmoMode?>? onModeChanged;
+  final ValueChanged<bool>? onWebSearchChanged;
+
+  /// The depth toolbar over the messages: conversation list, new chat,
+  /// memory, quiz studio. It only stands when wired, so a capture of the
+  /// plain chat stays plain.
+  final VoidCallback? onConversations;
+  final VoidCallback? onNewChat;
+  final VoidCallback? onMemory;
+  final VoidCallback? onQuizStudio;
+
+  /// Which answer is being read aloud, -1 for none.
+  final int speakingIndex;
+  final void Function(int index, String text)? onReadAloud;
+
+  @override
+  State<CosmoView> createState() => _CosmoViewState();
+}
+
+class _CosmoViewState extends State<CosmoView> {
+  static const _suggestions = [
+    (
+      Icons.description_outlined,
+      'لخّص لي ملف',
+      'هات الملف وأنا أطلع لك أهم النقط.'
+    ),
+    (Icons.quiz_outlined, 'اختبرني', 'أسئلة قصيرة على آخر حاجة ذاكرتها.'),
+    (
+      Icons.lightbulb_outline_rounded,
+      'اشرحلي فكرة صعبة',
+      'أبسّطها لك بمثال من حياتك.'
+    ),
+  ];
+
+  void _useSuggestion(String text) {
+    widget.inputController.text = text;
+    widget.inputController.selection =
+        TextSelection.collapsed(offset: text.length);
+    widget.onDismissNote?.call();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return QsPaper(
+      child: Column(
+        children: [
+          if (widget.onConversations != null)
+            Container(
+              padding: const EdgeInsetsDirectional.fromSTEB(
+                  QsSpace.page, QsSpace.sm, QsSpace.page, QsSpace.sm),
+              decoration: BoxDecoration(
+                border: Border(bottom: BorderSide(color: t.line)),
+              ),
+              // Four labelled doors are wider than a phone: the strip
+              // scrolls sideways with the studio first, never overflows.
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    _ToolbarButton(
+                      icon: Icons.bolt_rounded,
+                      label: 'استوديو الاختبار',
+                      filled: true,
+                      onTap: widget.onQuizStudio,
+                    ),
+                    const SizedBox(width: QsSpace.sm),
+                    _ToolbarButton(
+                      icon: Icons.forum_outlined,
+                      label: 'المحادثات',
+                      onTap: widget.onConversations,
+                    ),
+                    const SizedBox(width: QsSpace.sm),
+                    _ToolbarButton(
+                      icon: Icons.add_comment_outlined,
+                      label: 'جديدة',
+                      onTap: widget.onNewChat,
+                    ),
+                    const SizedBox(width: QsSpace.sm),
+                    _ToolbarButton(
+                      icon: Icons.psychology_outlined,
+                      label: 'الذاكرة',
+                      onTap: widget.onMemory,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          Expanded(
+            child: widget.messages.isEmpty
+                ? LayoutBuilder(
+                    builder: (context, constraints) => SingleChildScrollView(
+                      controller: widget.scrollController,
+                      child: ConstrainedBox(
+                        constraints:
+                            BoxConstraints(minHeight: constraints.maxHeight),
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(QsSpace.page,
+                              QsSpace.lg, QsSpace.page, QsSpace.lg),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              const QsRise(
+                                child: Center(
+                                  child: CosmoMascot(
+                                      state: MascotState.welcome, size: 116),
+                                ),
+                              ),
+                              const SizedBox(height: QsSpace.md),
+                              QsRise(
+                                index: 1,
+                                child: Center(
+                                  child:
+                                      Text('أهلاً بيك', style: QsType.hero(t)),
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                'إيه اللي نذاكره النهاردة؟',
+                                style: QsType.small(t),
+                                textAlign: TextAlign.center,
+                              ),
+                              const SizedBox(height: QsSpace.lg),
+                              for (var i = 0; i < _suggestions.length; i++)
+                                QsRise(
+                                  index: 2 + i,
+                                  child: Padding(
+                                    padding: const EdgeInsets.only(
+                                        bottom: QsSpace.sm),
+                                    child: QsCard(
+                                      onTap: () =>
+                                          _useSuggestion(_suggestions[i].$3),
+                                      padding: const EdgeInsets.all(QsSpace.md),
+                                      child: Row(
+                                        children: [
+                                          QsIconTile(icon: _suggestions[i].$1),
+                                          const SizedBox(width: QsSpace.sm),
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                Text(_suggestions[i].$2,
+                                                    style: QsType.cardTitle(t)
+                                                        .copyWith(
+                                                            fontSize: 15)),
+                                                const SizedBox(height: 2),
+                                                Text(_suggestions[i].$3,
+                                                    style: QsType.small(t)),
+                                              ],
+                                            ),
+                                          ),
+                                          Icon(Icons.arrow_forward_rounded,
+                                              size: 18, color: t.inkFaint),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  )
+                : ListView.builder(
+                    controller: widget.scrollController,
+                    padding: const EdgeInsets.fromLTRB(
+                        QsSpace.page, QsSpace.md, QsSpace.page, QsSpace.md),
+                    itemCount: widget.messages.length +
+                        (widget.sending ? 1 : 0) +
+                        (widget.onRetry != null ? 1 : 0),
+                    itemBuilder: (context, index) {
+                      if (widget.sending && index == widget.messages.length) {
+                        // Words on their way replace the stage chips: the
+                        // answer itself is the progress now.
+                        if (widget.streamingText.isNotEmpty) {
+                          return _MessageBubble(
+                            message: CosmoMessage(
+                                fromUser: false, text: widget.streamingText),
+                            streaming: true,
+                          );
+                        }
+                        return _WorkingBubble(
+                            stage: widget.stage,
+                            hasAttachment: widget.attachments.isNotEmpty);
+                      }
+                      if (widget.onRetry != null &&
+                          index ==
+                              widget.messages.length +
+                                  (widget.sending ? 1 : 0)) {
+                        return Align(
+                          alignment: AlignmentDirectional.centerEnd,
+                          child: Padding(
+                            padding:
+                                const EdgeInsets.only(bottom: QsSpace.sm),
+                            child: QsPressable(
+                              borderRadius: QsRadius.chip,
+                              semanticLabel: 'حاول تاني',
+                              onTap: () => widget.onRetry!(),
+                              child: Container(
+                                constraints:
+                                    const BoxConstraints(minHeight: 44),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 14),
+                                decoration: BoxDecoration(
+                                  color: t.paperRaised,
+                                  borderRadius:
+                                      BorderRadius.circular(QsRadius.chip),
+                                  border: Border.all(color: t.brass),
+                                  boxShadow: t.hardShadow(dx: 2, dy: 2),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.refresh_rounded,
+                                        size: 17, color: t.accent),
+                                    const SizedBox(width: 6),
+                                    Text('حاول تاني',
+                                        style: QsType.micro(t).copyWith(
+                                            fontWeight: FontWeight.w800,
+                                            color: t.ink)),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      }
+                      return QsRise(
+                          child: KeyedSubtree(
+                              key: ValueKey('cosmo-message-$index'),
+                              child: _MessageBubble(
+                                message: widget.messages[index],
+                                speaking: widget.speakingIndex == index,
+                                onReadAloud: widget.onReadAloud == null ||
+                                        widget.messages[index].fromUser
+                                    ? null
+                                    : () => widget.onReadAloud!(
+                                        index, widget.messages[index].text),
+                              )));
+                    },
+                  ),
+          ),
+          Container(
+            padding: EdgeInsets.fromLTRB(QsSpace.page, QsSpace.sm, QsSpace.page,
+                QsSpace.md + MediaQuery.paddingOf(context).bottom),
+            decoration: BoxDecoration(
+                color: t.paperRaised,
+                border: Border(top: BorderSide(color: t.lineStrong))),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (widget.onModeChanged != null &&
+                    widget.onWebSearchChanged != null) ...[
+                  CosmoModeBar(
+                    mode: widget.mode,
+                    webSearch: widget.webSearch,
+                    onModeChanged: widget.onModeChanged!,
+                    onWebSearchChanged: widget.onWebSearchChanged!,
+                  ),
+                  const SizedBox(height: QsSpace.sm),
+                ],
+                Container(
+                  padding: const EdgeInsets.fromLTRB(
+                      QsSpace.md, QsSpace.sm, QsSpace.sm, QsSpace.sm),
+                  decoration: BoxDecoration(
+                    color: t.isDark ? t.paperDeep : t.paper,
+                    borderRadius: BorderRadius.circular(22),
+                    border: Border.all(color: t.lineStrong),
+                  ),
+                  child: Column(
+                    children: [
+                      if (widget.attachments.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: Align(
+                            alignment: AlignmentDirectional.centerStart,
+                            child: Wrap(
+                              spacing: QsSpace.xs,
+                              runSpacing: QsSpace.xs,
+                              children: [
+                                for (var index = 0;
+                                    index < widget.attachments.length;
+                                    index++)
+                                  _AttachmentChip(
+                                    attachment: widget.attachments[index],
+                                    onRemove: widget.onRemoveAttachment == null
+                                        ? null
+                                        : () =>
+                                            widget.onRemoveAttachment!(index),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      TextField(
+                        controller: widget.inputController,
+                        minLines: 1,
+                        maxLines: 4,
+                        textInputAction: TextInputAction.newline,
+                        decoration: InputDecoration(
+                          hintText: 'اكتب سؤالك، أو الصق ملاحظاتك هنا...',
+                          filled: false,
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 4, vertical: 6),
+                          hintStyle: QsType.small(t),
+                        ),
+                      ),
+                      Row(
+                        children: [
+                          _ComposerButton(
+                            icon: Icons.attach_file_rounded,
+                            tooltip: 'إرفاق ملف',
+                            busy: widget.pickingAttachment,
+                            onTap: widget.onAttach == null || widget.sending
+                                ? null
+                                : () => widget.onAttach!(),
+                          ),
+                          const SizedBox(width: 2),
+                          _ComposerButton(
+                            icon: widget.listening
+                                ? Icons.mic_rounded
+                                : Icons.mic_none_rounded,
+                            tooltip: widget.listening
+                                ? 'إيقاف الإدخال الصوتي'
+                                : 'إدخال صوتي',
+                            active: widget.listening,
+                            onTap: widget.onMic == null || widget.sending
+                                ? null
+                                : () => widget.onMic!(),
+                          ),
+                          const Spacer(),
+                          ValueListenableBuilder<TextEditingValue>(
+                            valueListenable: widget.inputController,
+                            builder: (context, value, child) => _SendButton(
+                              sending: widget.sending,
+                              canSend: value.text.trim().isNotEmpty ||
+                                  widget.attachments.isNotEmpty,
+                              onTap: () => widget.onSend(),
+                              // While a reply is on its way the same control
+                              // stops it. Stop ends the request; it does not
+                              // just hide the spinner.
+                              onStop: widget.onStop,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                if (widget.listening || widget.interim.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: _ListeningLine(interim: widget.interim),
+                  ),
+                if (widget.note != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text(
+                      widget.note!,
+                      style: QsType.micro(t).copyWith(
+                          color: widget.noteIsError ? t.brick : t.inkSoft),
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ComposerButton extends StatelessWidget {
+  const _ComposerButton(
+      {required this.icon,
+      required this.tooltip,
+      required this.onTap,
+      this.active = false,
+      this.busy = false});
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback? onTap;
+
+  /// The microphone while it is listening: the one button that changes state
+  /// instead of just reacting to a press.
+  final bool active;
+  final bool busy;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Tooltip(
+      message: tooltip,
+      child: QsPressable(
+        borderRadius: 999,
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: QsMotion.press,
+          width: 44,
+          height: 44,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: active ? t.brick.withValues(alpha: .14) : Colors.transparent,
+            border: Border.all(
+                color: active
+                    ? t.brick.withValues(alpha: .5)
+                    : Colors.transparent),
+          ),
+          child: busy
+              ? Center(
+                  child: SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                        strokeWidth: 2, color: t.accent),
+                  ),
+                )
+              : Icon(icon,
+                  size: 21,
+                  color: active
+                      ? t.brick
+                      : (onTap == null
+                          ? t.inkFaint.withValues(alpha: .55)
+                          : t.inkSoft)),
+        ),
+      ),
+    );
+  }
+}
+
+/// What the recognizer is hearing, before it is committed to the composer.
+class _ListeningLine extends StatelessWidget {
+  const _ListeningLine({required this.interim});
+
+  final String interim;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Container(
+          width: 7,
+          height: 7,
+          decoration: BoxDecoration(color: t.brick, shape: BoxShape.circle),
+        ),
+        const SizedBox(width: 7),
+        Flexible(
+          child: Text(
+            interim.isEmpty ? 'بتسمع… اتكلم وهتلاقي كلامك في الخانة' : interim,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: QsType.micro(t).copyWith(color: t.brick),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// One attached file above the composer: its kind, its name, its size, and the
+/// way to take it off again.
+class _AttachmentChip extends StatelessWidget {
+  const _AttachmentChip({required this.attachment, this.onRemove});
+
+  final CosmoAttachment attachment;
+  final VoidCallback? onRemove;
+
+  static IconData _iconFor(CosmoAttachment attachment) {
+    if (attachment.isImage) return Icons.image_outlined;
+    switch (CosmoAttachments.extensionOf(attachment.name)) {
+      case 'pdf':
+        return Icons.picture_as_pdf_outlined;
+      case 'doc':
+      case 'docx':
+        return Icons.description_outlined;
+      case 'xls':
+      case 'xlsx':
+        return Icons.table_chart_outlined;
+      case 'ppt':
+      case 'pptx':
+        return Icons.slideshow_outlined;
+      default:
+        return Icons.notes_rounded;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 250),
+      padding: const EdgeInsetsDirectional.fromSTEB(9, 4, 4, 4),
+      decoration: BoxDecoration(
+        color: t.paperRaised,
+        borderRadius: BorderRadius.circular(QsRadius.chip),
+        border: Border.all(color: t.lineStrong),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(_iconFor(attachment), size: 15, color: t.accent),
+          const SizedBox(width: 6),
+          Flexible(
+            child: QsBidiText(
+              attachment.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: QsType.micro(t).copyWith(color: t.ink),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Text(attachment.sizeLabel, style: QsType.micro(t)),
+          if (onRemove != null) ...[
+            const SizedBox(width: 2),
+            QsPressable(
+              borderRadius: 999,
+              minHitSize: 44,
+              semanticLabel: 'شيل المرفق',
+              onTap: onRemove,
+              child: Padding(
+                padding: const EdgeInsets.all(4),
+                child: Icon(Icons.close_rounded, size: 14, color: t.inkSoft),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// The one action that has to feel alive: ink/brass-filled when it can
+/// send, brick while it is the stop control, quiet paper when there is
+/// nothing to send yet.
+class _SendButton extends StatelessWidget {
+  const _SendButton(
+      {required this.sending,
+      required this.canSend,
+      required this.onTap,
+      this.onStop});
+
+  final bool sending;
+  final bool canSend;
+  final VoidCallback onTap;
+  final VoidCallback? onStop;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final enabled = !sending && canSend;
+    // Sending turns the same circle into stop. A spinner with no way out is the
+    // thing he complained about.
+    final stopping = sending && onStop != null;
+    final fill = stopping
+        ? t.brick
+        : enabled
+            ? t.primaryFill
+            : t.paperDeep;
+    final fg = stopping || enabled ? t.onPrimary : t.inkFaint;
+    return QsPressable(
+      borderRadius: 999,
+      semanticLabel: stopping ? 'إيقاف الرد' : 'إرسال',
+      onTap: enabled ? onTap : (stopping ? onStop : null),
+      child: AnimatedContainer(
+        duration: QsMotion.press,
+        width: 48,
+        height: 48,
+        decoration: BoxDecoration(
+          color: fill,
+          shape: BoxShape.circle,
+          border:
+              Border.all(color: enabled || stopping ? t.brass : t.lineStrong),
+          boxShadow: enabled || stopping ? t.hardShadow(dx: 2, dy: 2) : null,
+        ),
+        child: Icon(
+          sending
+              ? (stopping ? Icons.stop_rounded : Icons.hourglass_top_rounded)
+              : Icons.arrow_upward_rounded,
+          color: fg,
+          size: 22,
+        ),
+      ),
+    );
+  }
+}
+
+class _MessageBubble extends StatelessWidget {
+  const _MessageBubble({
+    required this.message,
+    this.speaking = false,
+    this.onReadAloud,
+    this.streaming = false,
+  });
+
+  final CosmoMessage message;
+  final bool speaking;
+  final VoidCallback? onReadAloud;
+
+  /// Still being written: no long-press actions on half an answer, and the
+  /// cursor stands where the next words will land.
+  final bool streaming;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final fromUser = message.fromUser;
+    return Align(
+      alignment: fromUser
+          ? AlignmentDirectional.centerStart
+          : AlignmentDirectional.centerEnd,
+      child: GestureDetector(
+        // A long press is the phone's own gesture for "do something with this
+        // text": it opens the actions for this bubble and nothing else.
+        onLongPress: streaming ? null : () => _showActions(context),
+        child: Container(
+          constraints:
+              BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.86),
+          margin: const EdgeInsets.only(bottom: QsSpace.sm),
+          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
+          decoration: BoxDecoration(
+            color: fromUser ? t.primaryFill : t.paperRaised,
+            borderRadius: BorderRadiusDirectional.only(
+              topStart: const Radius.circular(18),
+              topEnd: const Radius.circular(18),
+              bottomStart: Radius.circular(fromUser ? 6 : 18),
+              bottomEnd: Radius.circular(fromUser ? 18 : 6),
+            ),
+            border: Border.all(color: fromUser ? t.brass : t.lineStrong),
+            boxShadow: t.hardShadow(dx: 2, dy: 2),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (message.attachmentName != null) ...[
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.attach_file_rounded,
+                        size: 13,
+                        color: fromUser
+                            ? t.onPrimary.withValues(alpha: .85)
+                            : t.accent),
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: Text(
+                        message.attachmentName!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: QsType.micro(t).copyWith(
+                            color: fromUser
+                                ? t.onPrimary.withValues(alpha: .85)
+                                : t.inkSoft),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+              ],
+              for (final block in parseCosmoBlocks(message.text))
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: switch (block) {
+                    CosmoTextBlock(:final spans) => _CosmoRichText(
+                        spans: spans,
+                        style: QsType.body(t).copyWith(
+                            color: fromUser ? t.onPrimary : t.ink, height: 1.6),
+                        onSurface: fromUser,
+                      ),
+                    CosmoHeadingBlock(:final level, :final spans) => Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: _CosmoRichText(
+                          spans: spans,
+                          // #/##/###/#### each get their own size (4+
+                          // also takes the accent), so a long structured
+                          // answer reads as a hierarchy, not one weight.
+                          style: (switch (level) {
+                            1 => QsType.section(t).copyWith(fontSize: 22),
+                            2 => QsType.cardTitle(t).copyWith(fontSize: 19),
+                            3 => QsType.cardTitle(t).copyWith(fontSize: 16.5),
+                            _ => QsType.body(t).copyWith(
+                                fontSize: 15, fontWeight: FontWeight.w800),
+                          }).copyWith(
+                              color: fromUser
+                                  ? t.onPrimary
+                                  : level >= 4
+                                      ? t.accent
+                                      : t.ink,
+                              height: 1.45),
+                          onSurface: fromUser,
+                        ),
+                      ),
+                    CosmoListItemBlock(
+                      :final spans,
+                      :final marker,
+                      :final depth
+                    ) =>
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SizedBox(width: depth * 16.0),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(minWidth: 20),
+                            child: Text(
+                              marker,
+                              style: QsType.body(t).copyWith(
+                                color: fromUser ? t.onPrimary : t.accent,
+                                fontWeight: FontWeight.w800,
+                                height: 1.6,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: _CosmoRichText(
+                              spans: spans,
+                              style: QsType.body(t).copyWith(
+                                  color: fromUser ? t.onPrimary : t.ink,
+                                  height: 1.6),
+                              onSurface: fromUser,
+                            ),
+                          ),
+                        ],
+                      ),
+                    CosmoQuoteBlock(:final spans) => Container(
+                        decoration: BoxDecoration(
+                          color: fromUser
+                              ? t.onPrimary.withValues(alpha: .12)
+                              : t.paperDeep.withValues(alpha: .55),
+                          borderRadius: BorderRadius.circular(8),
+                          border: BorderDirectional(
+                            start: BorderSide(
+                                color: fromUser ? t.onPrimary : t.accent,
+                                width: 3),
+                          ),
+                        ),
+                        padding:
+                            const EdgeInsetsDirectional.fromSTEB(10, 8, 10, 8),
+                        child: _CosmoRichText(
+                          spans: spans,
+                          style: QsType.body(t).copyWith(
+                              color: fromUser ? t.onPrimary : t.inkSoft,
+                              height: 1.6),
+                          onSurface: fromUser,
+                        ),
+                      ),
+                    CosmoCodeBlock(:final code, :final language) => _CosmoCode(
+                        code: code, language: language, onSurface: fromUser),
+                    CosmoDividerBlock() => Divider(
+                        height: 12,
+                        thickness: 1,
+                        color: fromUser
+                            ? t.onPrimary.withValues(alpha: .35)
+                            : t.lineStrong,
+                      ),
+                    CosmoTableBlock(
+                      :final header,
+                      :final rows,
+                      :final references
+                    ) =>
+                      _CosmoTable(
+                        header: header,
+                        rows: rows,
+                        references: references,
+                        onSurface: fromUser,
+                      ),
+                  },
+                ),
+              if (streaming) const _StreamingCursor(),
+              if (message.file != null) CosmoFileCard(file: message.file!),
+              if (onReadAloud != null) ...[
+                const SizedBox(height: 4),
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: QsPressable(
+                    borderRadius: QsRadius.chip,
+                    semanticLabel:
+                        speaking ? 'إيقاف القراءة الصوتية' : 'اقرأ الرد بصوت',
+                    onTap: onReadAloud,
+                    child: Container(
+                      constraints: const BoxConstraints(minHeight: 44),
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      decoration: BoxDecoration(
+                        color: speaking ? t.primaryFill : t.paperDeep,
+                        borderRadius: BorderRadius.circular(QsRadius.chip),
+                        border: Border.all(
+                            color: speaking ? t.brass : t.lineStrong),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            speaking
+                                ? Icons.stop_circle_outlined
+                                : Icons.volume_up_outlined,
+                            size: 17,
+                            color: speaking ? t.onPrimary : t.inkSoft,
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            speaking ? 'إيقاف القراءة' : 'اقرأ الرد بصوت',
+                            style: QsType.micro(t).copyWith(
+                              fontWeight: FontWeight.w800,
+                              color: speaking ? t.onPrimary : t.inkSoft,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showActions(BuildContext context) {
+    final links = cosmoLinksIn(message.text);
+    QsSheet.show<void>(
+      context,
+      builder: (sheetContext) => Padding(
+        padding: const EdgeInsets.fromLTRB(
+            QsSpace.page, QsSpace.sm, QsSpace.page, QsSpace.lg),
+        // A web-search answer can carry a page of sources; the sheet
+        // scrolls rather than pushing its own actions off the screen.
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (onReadAloud != null)
+                _BubbleAction(
+                  icon: Icons.volume_up_outlined,
+                  label: 'اقرأ الرسالة بصوت',
+                  onTap: () {
+                    Navigator.of(sheetContext).pop();
+                    onReadAloud!();
+                  },
+                ),
+              _BubbleAction(
+                icon: Icons.copy_rounded,
+                label: 'انسخ الرسالة',
+                onTap: () async {
+                  // The exact text the bubble holds, markdown and all: a copy
+                  // that strips or rewrites is not the message.
+                  await Clipboard.setData(ClipboardData(text: message.text));
+                  if (sheetContext.mounted) Navigator.of(sheetContext).pop();
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('اتنسخت الرسالة')));
+                  }
+                },
+              ),
+              // Each source on its own, so copying a link never means
+              // copying the whole answer and digging the URL out of it.
+              for (final link in links)
+                _BubbleAction(
+                  icon: Icons.link_rounded,
+                  label: links.length == 1
+                      ? 'انسخ الرابط'
+                      : 'انسخ الرابط: \u2066$link\u2069',
+                  semanticLabel: 'انسخ الرابط $link',
+                  onTap: () async {
+                    await Clipboard.setData(ClipboardData(text: link));
+                    if (sheetContext.mounted) Navigator.of(sheetContext).pop();
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('اتنسخ الرابط')));
+                    }
+                  },
+                ),
+              if (!message.fromUser)
+                _BubbleAction(
+                  icon: Icons.picture_as_pdf_outlined,
+                  label: 'تحميل الرد كـ PDF',
+                  onTap: () {
+                    Navigator.of(sheetContext).pop();
+                    _exportPdf(context);
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// The answer as the styled PDF document (cover, contents, coloured
+  /// sections), saved to the app documents folder. Fail-soft in Arabic.
+  Future<void> _exportPdf(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final saved = await saveCosmoStyledPdf(
+        title: cosmoPdfTitle(message.text),
+        markdown: message.text,
+      );
+      if (!context.mounted) return;
+      messenger.showSnackBar(SnackBar(
+          content:
+              Text('اتحفظ «${saved.path.split('/').last}» في ملفات التطبيق')));
+    } catch (_) {
+      if (!context.mounted) return;
+      messenger.showSnackBar(const SnackBar(
+          content: Text('تعذر عمل ملف PDF دلوقتي. انسخ الرد بدل كده.')));
+    }
+  }
+}
+
+class _ToolbarButton extends StatelessWidget {
+  const _ToolbarButton({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.filled = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback? onTap;
+  final bool filled;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Semantics(
+      button: true,
+      label: label,
+      child: QsPressable(
+        borderRadius: QsRadius.chip,
+        semanticLabel: label,
+        onTap: onTap,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 44),
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: BoxDecoration(
+            color: filled ? t.primaryFill : t.paperRaised,
+            borderRadius: BorderRadius.circular(QsRadius.chip),
+            border: Border.all(color: filled ? t.brass : t.lineStrong),
+            boxShadow: filled ? t.hardShadow(dx: 2, dy: 2) : null,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 17, color: filled ? t.onPrimary : t.inkSoft),
+              const SizedBox(width: 5),
+              Text(
+                label,
+                style: QsType.micro(t).copyWith(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w800,
+                  color: filled ? t.onPrimary : t.ink,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// One row of a bubble's long-press sheet.
+class _BubbleAction extends StatelessWidget {
+  const _BubbleAction({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.semanticLabel,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final String? semanticLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return QsPressable(
+      borderRadius: QsRadius.tile,
+      semanticLabel: semanticLabel ?? label,
+      onTap: onTap,
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 56),
+        padding: const EdgeInsets.symmetric(
+            horizontal: QsSpace.sm, vertical: QsSpace.sm),
+        child: Row(
+          children: [
+            QsIconTile(icon: icon),
+            const SizedBox(width: QsSpace.sm),
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: QsType.body(t),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// A run of parsed markdown drawn as one paragraph, links and all.
+///
+/// Stateful only because a link needs a [TapGestureRecognizer], and a
+/// recognizer is a resource: one is made per link span, the old set is
+/// disposed whenever the spans change (a streaming answer changes them
+/// constantly), and the last set is disposed with the widget. Copying is
+/// the bubble's long-press sheet — selectable text here would fight that
+/// long press for the same gesture.
+class _CosmoRichText extends StatefulWidget {
+  const _CosmoRichText({
+    required this.spans,
+    required this.style,
+    required this.onSurface,
+  });
+
+  final List<CosmoSpan> spans;
+  final TextStyle style;
+
+  /// Inside the player's own bubble, on the primary fill: the accent would
+  /// vanish into it, so links and key terms read in [QsTokens.onPrimary]
+  /// there and keep their underline.
+  final bool onSurface;
+
+  @override
+  State<_CosmoRichText> createState() => _CosmoRichTextState();
+}
+
+class _CosmoRichTextState extends State<_CosmoRichText> {
+  List<TapGestureRecognizer?> _recognizers = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    _rebuildRecognizers();
+  }
+
+  @override
+  void didUpdateWidget(_CosmoRichText oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_sameSpans(oldWidget.spans, widget.spans)) _rebuildRecognizers();
+  }
+
+  @override
+  void dispose() {
+    _disposeRecognizers();
+    super.dispose();
+  }
+
+  bool _sameSpans(List<CosmoSpan> a, List<CosmoSpan> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  void _disposeRecognizers() {
+    for (final recognizer in _recognizers) {
+      recognizer?.dispose();
+    }
+    _recognizers = const [];
+  }
+
+  void _rebuildRecognizers() {
+    _disposeRecognizers();
+    _recognizers = [
+      for (final span in widget.spans)
+        if (span.link != null)
+          TapGestureRecognizer()..onTap = () => _openLink(span.link!)
+        else
+          null,
+    ];
+  }
+
+  Future<void> _openLink(String url) async {
+    var opened = false;
+    try {
+      opened =
+          await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+    } catch (_) {
+      opened = false;
+    }
+    if (!opened && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('تعذر فتح الرابط دلوقتي. انسخه من الضغط المطول.')));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Text.rich(
+      TextSpan(
+        children: [
+          for (var i = 0; i < widget.spans.length; i++)
+            _textSpan(t, widget.spans[i], _recognizers[i]),
+        ],
+      ),
+      style: widget.style,
+    );
+  }
+
+  TextSpan _textSpan(
+      QsTokens t, CosmoSpan span, TapGestureRecognizer? recognizer) {
+    final linkColor = widget.onSurface ? t.onPrimary : t.accent;
+    final decorations = <TextDecoration>[
+      if (span.isLink) TextDecoration.underline,
+      if (span.strikethrough) TextDecoration.lineThrough,
+    ];
+    return TextSpan(
+      text: _displayText(span),
+      recognizer: recognizer,
+      mouseCursor: span.isLink ? SystemMouseCursors.click : null,
+      semanticsLabel: span.isLink ? 'رابط: ${span.text}' : null,
+      style: TextStyle(
+        fontWeight: span.bold || span.isLink ? FontWeight.w800 : null,
+        fontStyle: span.italic ? FontStyle.italic : null,
+        fontFamily: span.code ? 'monospace' : null,
+        fontSize: span.code ? (widget.style.fontSize ?? 14) * .92 : null,
+        color: span.isLink
+            ? linkColor
+            : span.accent && !widget.onSurface
+                ? t.accent
+                : null,
+        backgroundColor: span.code
+            ? widget.onSurface
+                ? t.onPrimary.withValues(alpha: .18)
+                : t.paperDeep
+            : null,
+        decoration:
+            decorations.isEmpty ? null : TextDecoration.combine(decorations),
+        decorationColor: span.isLink ? linkColor : null,
+        decorationThickness: span.isLink ? 1.4 : null,
+      ),
+    );
+  }
+
+  /// A Latin link or code run inside an Arabic line is bidi-isolated, so
+  /// the punctuation around it stays on the side it was written.
+  String _displayText(CosmoSpan span) {
+    if (!span.isLink && !span.code) return span.text;
+    final hasLatin = RegExp(r'[A-Za-z0-9]').hasMatch(span.text);
+    final hasArabic = RegExp(r'[\u0600-\u06FF]').hasMatch(span.text);
+    if (!hasLatin || hasArabic) return span.text;
+    return '\u2066${span.text}\u2069';
+  }
+}
+
+/// A fenced code block: verbatim, left to right, scrolling sideways rather
+/// than wrapping a line of code into nonsense.
+class _CosmoCode extends StatelessWidget {
+  const _CosmoCode(
+      {required this.code, required this.onSurface, this.language});
+
+  final String code;
+  final String? language;
+  final bool onSurface;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final ink = onSurface ? t.onPrimary : t.ink;
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: onSurface ? t.onPrimary.withValues(alpha: .12) : t.paperDeep,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+            color:
+                onSurface ? t.onPrimary.withValues(alpha: .35) : t.lineStrong),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (language != null) ...[
+            Directionality(
+              textDirection: TextDirection.ltr,
+              child: Text(language!,
+                  style: QsType.micro(t).copyWith(
+                      color: onSurface
+                          ? t.onPrimary.withValues(alpha: .8)
+                          : t.inkSoft,
+                      fontWeight: FontWeight.w800)),
+            ),
+            const SizedBox(height: 4),
+          ],
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Text(
+                code,
+                softWrap: false,
+                style: TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 12.5,
+                  height: 1.5,
+                  color: ink,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CosmoTable extends StatelessWidget {
+  const _CosmoTable({
+    required this.header,
+    required this.rows,
+    required this.onSurface,
+    this.references = const {},
+  });
+
+  final List<String> header;
+  final List<List<String>> rows;
+  final Map<String, String> references;
+
+  /// A table inside the player's own bubble reads on the primary fill, not on
+  /// the raised paper.
+  final bool onSurface;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final ink = onSurface ? t.onPrimary : t.ink;
+    final line = onSurface ? t.onPrimary.withValues(alpha: .35) : t.lineStrong;
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: line),
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: DataTable(
+          headingRowHeight: 36,
+          dataRowMinHeight: 34,
+          dataRowMaxHeight: 76,
+          columnSpacing: 18,
+          horizontalMargin: 10,
+          headingRowColor: WidgetStatePropertyAll(
+              onSurface ? t.onPrimary.withValues(alpha: .12) : t.paperDeep),
+          border: TableBorder(
+            horizontalInside: BorderSide(color: line, width: .5),
+          ),
+          columns: [
+            for (final cell in header)
+              DataColumn(
+                label: _CosmoRichText(
+                  spans: parseCosmoMarkdown(cell, references: references),
+                  style: QsType.micro(t)
+                      .copyWith(color: ink, fontWeight: FontWeight.w800),
+                  onSurface: onSurface,
+                ),
+              ),
+          ],
+          rows: [
+            for (final row in rows)
+              DataRow(
+                cells: [
+                  for (var column = 0; column < header.length; column++)
+                    DataCell(_CosmoRichText(
+                      spans: parseCosmoMarkdown(
+                          column < row.length ? row[column] : '',
+                          references: references),
+                      style: QsType.micro(t).copyWith(color: ink, height: 1.4),
+                      onSurface: onSurface,
+                    )),
+                ],
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The writing cursor at the end of a streaming answer, pulsing the way
+/// the web's does. Brass on paper, no glow.
+class _StreamingCursor extends StatefulWidget {
+  const _StreamingCursor();
+
+  @override
+  State<_StreamingCursor> createState() => _StreamingCursorState();
+}
+
+class _StreamingCursorState extends State<_StreamingCursor> {
+  Timer? _timer;
+  bool _lit = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(milliseconds: 530), (_) {
+      if (mounted) setState(() => _lit = !_lit);
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Padding(
+      padding: const EdgeInsets.only(top: 2),
+      child: AnimatedOpacity(
+        opacity: _lit ? 1 : 0.15,
+        duration: const Duration(milliseconds: 180),
+        child: Container(
+          width: 8,
+          height: 16,
+          decoration: BoxDecoration(
+            color: t.accent,
+            borderRadius: BorderRadius.circular(2),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The working state: what the screen is doing, as steps rather than a spinner
+/// that says nothing. Each step is a chip; the one in hand is filled, the ones
+/// behind it are checked, the one ahead is quiet.
+class _WorkingBubble extends StatelessWidget {
+  const _WorkingBubble({required this.stage, required this.hasAttachment});
+
+  final CosmoStage stage;
+  final bool hasAttachment;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final steps = <(String, bool, bool)>[
+      if (hasAttachment) ('بيقرأ المرفق', true, _reached(CosmoStage.reading)),
+      ('السؤال عند Cosmo', !hasAttachment, _reached(CosmoStage.thinking)),
+      ('بيكتب الرد', false, _reached(CosmoStage.writing)),
+    ];
+    return Align(
+      alignment: AlignmentDirectional.centerEnd,
+      child: Container(
+        margin: const EdgeInsets.only(bottom: QsSpace.sm),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+          color: t.paperRaised,
+          borderRadius: const BorderRadiusDirectional.only(
+            topStart: Radius.circular(18),
+            topEnd: Radius.circular(18),
+            bottomStart: Radius.circular(18),
+            bottomEnd: Radius.circular(6),
+          ),
+          border: Border.all(color: t.lineStrong),
+          boxShadow: t.hardShadow(dx: 2, dy: 2),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            const CosmoMascot(state: MascotState.thinking, size: 54),
+            const SizedBox(width: 10),
+            Flexible(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final step in steps)
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: step.$3 ? t.primaryFill : t.paperDeep,
+                      borderRadius: BorderRadius.circular(999),
+                      border:
+                          Border.all(color: step.$3 ? t.brass : t.lineStrong),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (step.$3) ...[
+                          Icon(Icons.check_rounded,
+                              size: 12, color: t.onPrimary),
+                          const SizedBox(width: 4),
+                        ] else ...[
+                          SizedBox(
+                            width: 9,
+                            height: 9,
+                            child: CircularProgressIndicator(
+                                strokeWidth: 1.6, color: t.accent),
+                          ),
+                          const SizedBox(width: 5),
+                        ],
+                        Text(step.$1,
+                            style: QsType.micro(t).copyWith(
+                                color: step.$3 ? t.onPrimary : t.inkSoft,
+                                fontWeight: step.$3 ? FontWeight.w700 : null)),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+                  const SizedBox(height: 6),
+                  Text(
+                      stage == CosmoStage.stopping
+                          ? 'بوقف الرد…'
+                          : 'Cosmo بيكتب…',
+                      style: QsType.micro(t)),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  bool _reached(CosmoStage step) {
+    const order = [
+      CosmoStage.reading,
+      CosmoStage.thinking,
+      CosmoStage.writing,
+      CosmoStage.stopping,
+    ];
+    final now = order.indexOf(stage);
+    final target = order.indexOf(step);
+    return now >= 0 && target >= 0 && now >= target;
+  }
+}

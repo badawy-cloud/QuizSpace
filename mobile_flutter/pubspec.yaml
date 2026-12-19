@@ -1,0 +1,96 @@
+name: quizspace_mobile
+description: Native QuizSpace mobile app for quizzes, profiles, and solver insights.
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  supabase_flutter: ^2.9.1
+  firebase_core: ^4.14.0
+  firebase_auth: ^6.6.1
+  google_sign_in: ^7.2.0
+  shared_preferences: ^2.3.3
+  flutter_secure_storage: ^10.3.4
+  http: ^1.6.0
+  package_info_plus: ^9.0.1
+  path_provider: ^2.1.5
+  crypto: ^3.0.6
+  apk_sideload: ^0.0.2
+  audioplayers: ^6.1.0
+  vector_graphics: ^1.1.11+1
+  flutter_svg: ^2.0.10+1
+  url_launcher: ^6.3.1
+  firebase_messaging: ^16.7.1
+  file_picker: ^11.0.3
+  speech_to_text: ^7.4.0
+  video_player: ^2.10.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  integration_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+  flutter_launcher_icons: ^0.14.4
+  patrol: ^4.12.0
+
+flutter:
+  uses-material-design: true
+  # The app's one typeface. Two faces, two weights: heavy for headings and
+  # titles, semibold for body and labels. Swapping the face means replacing the
+  # two files below and the family name in lib/design/qs_fonts.dart, nothing in
+  # any widget. The Cairo files stay in the repo, unbundled, so switching back is
+  # the same one-line change.
+  fonts:
+    - family: QsAppFont
+      fonts:
+        - asset: assets/fonts/QsApp-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/QsApp-Heavy.ttf
+          weight: 900
+    # The arcade's own two faces, from the owner's design file. IBM Plex Sans
+    # Arabic carries body text and labels; Baloo Bhaijaan 2 is the display face
+    # and is only ever used for headings and numbers that carry weight.
+    - family: QsGameBody
+      fonts:
+        - asset: assets/fonts/IBMPlexSansArabic-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/IBMPlexSansArabic-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/IBMPlexSansArabic-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/IBMPlexSansArabic-Bold.ttf
+          weight: 700
+    - family: QsGameDisplay
+      fonts:
+        - asset: assets/fonts/BalooBhaijaan2.ttf
+  assets:
+    - assets/quizspace-logo.webp
+    - assets/quizspace-logo-dark.webp
+    - assets/quizspace-icon.webp
+    - assets/quizspace-icon.png
+    - assets/app_icons/
+    # Shorebird reads its config from the asset bundle at runtime.
+    - shorebird.yaml
+    - assets/whiteboard/stickers/
+    - assets/chest/
+    - assets/badges/
+    - assets/frames/
+    - assets/mascot/
+    - assets/mascot/videos/
+
+# The launcher icon is the app's first frame on Android 12+, which draws the
+# app icon as the launch screen before Flutter starts. It uses the same mark the
+# splash and the sign-in screen draw (assets/quizspace-mark.png is that mark,
+# rasterised), so the first thing anyone sees is not an older logo than the one
+# on the screen behind it.
+flutter_launcher_icons:
+  android: true
+  image_path: assets/quizspace-mark.png
+  adaptive_icon_background: '#0B1020'
+  adaptive_icon_foreground: assets/quizspace-mark.png

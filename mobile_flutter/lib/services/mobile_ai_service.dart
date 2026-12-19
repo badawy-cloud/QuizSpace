@@ -1,0 +1,1907 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:firebase_auth/firebase_auth.dart' as firebase;
+
+import '../data/quizspace_repository.dart';
+import '../security/app_integrity.dart';
+import '../security/pinned_http.dart';
+import 'cosmo_attachments.dart';
+
+/// A reply the player stopped. Closing the socket is what ends the request, not
+/// a flag the screen flips while the network keeps working.
+class CosmoCancellation {
+  bool _cancelled = false;
+  void Function()? _close;
+
+  bool get isCancelled => _cancelled;
+
+  void cancel() {
+    _cancelled = true;
+    _close?.call();
+  }
+
+  void bind(void Function() close) {
+    _close = close;
+    if (_cancelled) close();
+  }
+}
+
+/// Thrown when the player stopped the reply. Not an error to show: the screen
+/// goes back to idle and keeps what they typed.
+class CosmoCancelledException implements Exception {
+  const CosmoCancelledException();
+}
+
+/// Internal: the stream produced no words, so the regular route should be
+/// asked instead — the web client's fallback, never shown to the player.
+class _CosmoStreamFallback implements Exception {
+  const _CosmoStreamFallback();
+}
+
+/// One thing the worker's SSE route said: a piece of answer text, an action
+/// to carry with the reply, or the stream's own failure notice.
+class CosmoSseEvent {
+  const CosmoSseEvent({this.delta = '', this.action, this.error = false});
+
+  final String delta;
+  final CosmoAction? action;
+  final bool error;
+}
+
+/// Reads the worker's `text/event-stream` answer the way the web client's
+/// `consumeSseLine` does: `data:` lines only, keepalive comments and
+/// malformed lines ignored, `[DONE]` ends it, some providers prepend
+/// `[OPENAI_STREAM_CHUNK]`. Fed chunk by chunk as bytes land; a line split
+/// across chunks waits in the buffer, and [finish] flushes a last line that
+/// arrived without its newline.
+class CosmoSseParser {
+  String _buffer = '';
+
+  List<CosmoSseEvent> feed(String chunk) {
+    _buffer += chunk;
+    final lines = _buffer.split('\n');
+    _buffer = lines.removeLast();
+    return [for (final line in lines) ..._eventsIn(line)];
+  }
+
+  List<CosmoSseEvent> finish() {
+    final rest = _buffer;
+    _buffer = '';
+    return rest.trim().isEmpty ? const [] : _eventsIn(rest);
+  }
+
+  List<CosmoSseEvent> _eventsIn(String line) {
+    final trimmed = line.trim();
+    if (!trimmed.startsWith('data:')) return const [];
+    var data = trimmed.substring(5).trim();
+    if (data.isEmpty || data == '[DONE]') return const [];
+    if (data.startsWith('[OPENAI_STREAM_CHUNK]')) {
+      data = data.substring('[OPENAI_STREAM_CHUNK]'.length).trim();
+    }
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(data);
+    } on FormatException {
+      return const [];
+    }
+    if (decoded is! Map) return const [];
+    final map = Map<String, dynamic>.from(decoded);
+    if (map.containsKey('error')) return const [CosmoSseEvent(error: true)];
+    if (map.containsKey('cosmo_action')) {
+      final action = parseCosmoAction(map['cosmo_action']);
+      return action == null ? const [] : [CosmoSseEvent(action: action)];
+    }
+    // Tool progress (`cosmo_tool`) needs no event: the screen's stage line
+    // already says Cosmo is working, and the words are what it waits for.
+    final choices = map['choices'];
+    if (choices is List && choices.isNotEmpty) {
+      final first = choices.first;
+      if (first is Map) {
+        final delta = first['delta'];
+        if (delta is Map) {
+          final content = (delta['content'] ?? '').toString();
+          if (content.isNotEmpty) return [CosmoSseEvent(delta: content)];
+        }
+      }
+    }
+    return const [];
+  }
+}
+
+/// What the Cosmo screen needs from whatever answers: the app's real service in
+/// the app, a stand-in in a test, so the whole conversation can be driven without
+/// a network.
+abstract class CosmoAnswerer {
+  Future<String> ask(
+    String prompt, {
+    List<Map<String, String>> history,
+    List<CosmoAttachment> attachments,
+    CosmoCancellation? cancellation,
+    CosmoChatOptions options = const CosmoChatOptions(),
+  });
+
+  /// The reply with whatever action the worker attached (a generated
+  /// file/chart, a quiz-studio request). The default is words only, so a
+  /// stand-in answerer keeps working; the real service overrides it.
+  Future<CosmoReply> askRich(
+    String prompt, {
+    List<Map<String, String>> history = const [],
+    List<CosmoAttachment> attachments = const [],
+    CosmoCancellation? cancellation,
+    CosmoChatOptions options = const CosmoChatOptions(),
+  }) async {
+    final text = await ask(
+      prompt,
+      history: history,
+      attachments: attachments,
+      cancellation: cancellation,
+      options: options,
+    );
+    return CosmoReply(text: text);
+  }
+
+  /// [askRich] with the reply arriving piece by piece: [onPartial] is called
+  /// with the whole text so far every time more of it lands, the way the web
+  /// chat's `askAIStream` reports `fullTextSoFar`. The default waits for the
+  /// full reply and reports it once, so a stand-in answerer keeps working;
+  /// the real service overrides it with the worker's SSE route.
+  Future<CosmoReply> askRichStreaming(
+    String prompt, {
+    List<Map<String, String>> history = const [],
+    List<CosmoAttachment> attachments = const [],
+    CosmoCancellation? cancellation,
+    CosmoChatOptions options = const CosmoChatOptions(),
+    required void Function(String fullTextSoFar) onPartial,
+  }) async {
+    final reply = await askRich(
+      prompt,
+      history: history,
+      attachments: attachments,
+      cancellation: cancellation,
+      options: options,
+    );
+    onPartial(reply.text);
+    return reply;
+  }
+}
+
+/// The eight Cosmo modes the web chat offers (`CosmoModes.ts`), with the same
+/// ids, Arabic labels and instruction suffixes. The worker has no `mode`
+/// field: on the web the mode travels as the `systemInstruction` suffix and,
+/// for the search modes, as a `/api/ai/search` call whose results are folded
+/// into the prompt. The app sends exactly that shape.
+enum CosmoMode {
+  instant('instant', 'إجابة فورية', 'إجابات سريعة ومباشرة'),
+  thinking('thinking', 'تفكير معمق', 'تحليل منطقي خطوة بخطوة'),
+  search('search', 'بحث موثق', 'إجابات مدعومة بمصادر حقيقية'),
+  deepResearch('deep_research', 'بحث متعمق', 'دراسة متعددة المصادر مع تقرير'),
+  study('study', 'تعلم تفاعلي', 'شرح تدريجي وتلميحات وأسئلة'),
+  problemSolving(
+      'problem_solving', 'حل مسائل', 'حل رياضي وعلمي مع تدقيق الوحدات'),
+  creation('creation', 'إنشاء محتوى', 'اختبارات وملخصات وبطاقات وخطط'),
+  analysis('analysis', 'تحليل الأداء', 'تحليل درجاتك ونقاط ضعفك');
+
+  const CosmoMode(this.id, this.labelAr, this.descAr);
+
+  final String id;
+  final String labelAr;
+  final String descAr;
+
+  static CosmoMode? fromId(String? id) {
+    for (final mode in values) {
+      if (mode.id == id) return mode;
+    }
+    return null;
+  }
+
+  /// The web's `buildModeInstruction(mode, isAr=true)`, verbatim.
+  String get instruction => switch (this) {
+        CosmoMode.thinking =>
+          '\n\n[وضع التفكير المعمق] حلّل الطلب بعناية. قدّم تحليلاً منظماً يتضمن: 1) فهم المسألة 2) تحديد المعطيات والمطلوب 3) خطوات التحليل المنطقي 4) النتيجة المدعومة بالتبرير. لا تعرض "تفكيرك الداخلي" بل قدّم شرحاً واضحاً ومبرراً.',
+        CosmoMode.search =>
+          '\n\n[وضع البحث الموثق] استخدم نتائج البحث المرفقة لتقديم إجابة مدعومة بمصادر حقيقية. اذكر كل مصدر استخدمته برابطه. ميّز بوضوح بين المعلومات المؤكدة من المصادر والاستنتاجات الشخصية. إذا لم تتوفر أداة بحث، صرّح بذلك.',
+        CosmoMode.deepResearch =>
+          '\n\n[وضع البحث المتعمق] أجرِ دراسة شاملة متعددة الخطوات: 1) فكّك السؤال إلى أسئلة فرعية 2) ابحث في كل محور 3) قارن الأدلة وكشف التناقضات 4) اكتب تقريراً منظماً بعناوين واضحة مع ذكر المصادر وتواريخها. لا تختلق مراجع وهمية.',
+        CosmoMode.study =>
+          '\n\n[وضع التعلم التفاعلي] اشرح بأسلوب سقراطي تدريجي. ابدأ بسؤال تمهيدي لقياس فهم الطالب، ثم قدّم الشرح على مراحل مع تلميحات، واختم بسؤال تحقق من الفهم. لا تحرق الإجابة مباشرة إلا إذا طلب الطالب ذلك صراحةً.',
+        CosmoMode.problemSolving =>
+          '\n\n[وضع حل المسائل] حل المسألة خطوة بخطوة بمنهج علمي دقيق. اكتب المعطيات والمطلوب أولاً، ثم القوانين المستخدمة، ثم خطوات الحل بالتفصيل مع التعويض، وتحقق من صحة الوحدات الفيزيائية والنتيجة النهائية. استخدم تنسيق رياضي واضح.',
+        CosmoMode.creation =>
+          '\n\n[وضع الإنشاء] أنشئ محتوى تعليمي عالي الجودة (ملخصات، بطاقات استذكار، خطط دراسية) بتنظيم احترافي وتقسيم واضح بالعناوين والنقاط. ركّز على الدقة العلمية والشمولية.',
+        CosmoMode.analysis =>
+          '\n\n[وضع تحليل الأداء] حلّل بيانات أداء الطالب المتاحة فقط. حدّد نقاط القوة والضعف بدقة، واقترح خطة تحسين مخصصة. لا تخترع بيانات غير موجودة. إذا كانت البيانات غير كافية، اطلب من الطالب إكمال اختبار أولاً.',
+        CosmoMode.instant => '',
+      };
+}
+
+/// The web's `detectCosmoMode`, same rules in the same order, for the
+/// «تلقائي» choice.
+CosmoMode detectCosmoMode(String text) {
+  final t = text.toLowerCase().trim();
+  bool has(String pattern) => RegExp(pattern, caseSensitive: false).hasMatch(t);
+  if (has(
+      r'(?:ابحث بعمق|بحث متعمق|تقرير بحثي|دراسة مقارنة|deep research|research report|compare sources|in-depth analysis)')) {
+    return CosmoMode.deepResearch;
+  }
+  if (has(
+      r'(?:ابحث|بحث|على الإنترنت|علي الانترنت|آخر الأخبار|اخر الاخبار|مصادر|search|research|latest news|on the web|find online)')) {
+    return CosmoMode.search;
+  }
+  if (has(
+      r'(?:حل|احسب|ناتج|معادلة|تكامل|مشتقة|solve|calculate|integral|derivative|equation|formula|compute|\d+\s*[+\-×÷*/^]\s*\d+)')) {
+    return CosmoMode.problemSolving;
+  }
+  if (has(
+      r'(?:اشرحلي|اشرح لي|علمني|فهمني|بسطلي|explain|teach me|help me understand|simplify|break down|tutor)')) {
+    return CosmoMode.study;
+  }
+  if (has(
+      r'(?:حلل أدائي|حلل درجاتي|نقاط ضعفي|تقدمي|analyze my|my performance|my scores|my progress|weak points|strengths)')) {
+    return CosmoMode.analysis;
+  }
+  if (has(
+      r'(?:لخص|ملخص|بطاقات|فلاش كارد|خطة مراجعة|خطة دراسية|summarize|summary|flashcard|study plan|review plan)')) {
+    return CosmoMode.creation;
+  }
+  if (t.length > 40 &&
+      has(r"(?:فكر|حلل|قارن|ناقش|لماذا|كيف يمكن|ما الفرق|think|analyze|compare|discuss|why|how can|what.s the difference|pros and cons|evaluate)")) {
+    return CosmoMode.thinking;
+  }
+  return CosmoMode.instant;
+}
+
+/// What the composer chose for one message. A null [mode] is «تلقائي»: the
+/// mode is detected from the words, the way the web's auto mode does.
+class CosmoChatOptions {
+  const CosmoChatOptions({this.mode, this.webSearch = false});
+
+  final CosmoMode? mode;
+  final bool webSearch;
+
+  CosmoMode effectiveMode(String prompt) => mode ?? detectCosmoMode(prompt);
+
+  /// The web's `wantsWebSearch`: the toggle, a search mode, or the words
+  /// themselves asking for the web.
+  bool wantsWebSearch(String prompt) {
+    final effective = effectiveMode(prompt);
+    return webSearch ||
+        effective == CosmoMode.search ||
+        effective == CosmoMode.deepResearch ||
+        RegExp(
+          r'(?:ابحث|بحث|على الإنترنت|علي الانترنت|آخر الأخبار|اخر الاخبار|مصادر|search|research|latest news|on the web)',
+          caseSensitive: false,
+        ).hasMatch(prompt);
+  }
+}
+
+class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
+  static const workerUrl = String.fromEnvironment('AI_WORKER_URL');
+
+  /// Asks Cosmo, optionally with the files the player attached. The files go
+  /// to the worker in the web composer's own shape (`attachments`), so the
+  /// same server-side reading, vision and file tools apply on the phone.
+  @override
+  Future<String> ask(
+    String prompt, {
+    List<Map<String, String>> history = const [],
+    List<CosmoAttachment> attachments = const [],
+    CosmoCancellation? cancellation,
+    CosmoChatOptions options = const CosmoChatOptions(),
+  }) async {
+    final reply = await askRich(
+      prompt,
+      history: history,
+      attachments: attachments,
+      cancellation: cancellation,
+      options: options,
+    );
+    return reply.text;
+  }
+
+  @override
+  Future<CosmoReply> askRich(
+    String prompt, {
+    List<Map<String, String>> history = const [],
+    List<CosmoAttachment> attachments = const [],
+    CosmoCancellation? cancellation,
+    CosmoChatOptions options = const CosmoChatOptions(),
+  }) async {
+    final prepared = await _prepareCosmo(
+      prompt,
+      attachments: attachments,
+      cancellation: cancellation,
+      options: options,
+    );
+    return _postCosmoChat(
+      token: prepared.token,
+      promptForCosmo: prepared.promptForCosmo,
+      history: history,
+      attachments: attachments,
+      mode: prepared.mode,
+      cancellation: cancellation,
+    );
+  }
+
+  /// The streaming door, mirroring the web's `askAIStream`: a text-only
+  /// question goes to the worker's SSE route (`/api/ai/chat/stream`) and
+  /// [onPartial] hears the whole text so far as each piece lands; a question
+  /// with files stays on the regular route, exactly as on the web, because
+  /// streaming providers have accepted the connection before validating a
+  /// PDF/file part and then answered as if the file was never there. A stream
+  /// that fails before any words arrive falls back to the regular route once,
+  /// the web's own fallback; a stream that dies after words arrived keeps
+  /// those words as the reply instead of throwing them away.
+  @override
+  Future<CosmoReply> askRichStreaming(
+    String prompt, {
+    List<Map<String, String>> history = const [],
+    List<CosmoAttachment> attachments = const [],
+    CosmoCancellation? cancellation,
+    CosmoChatOptions options = const CosmoChatOptions(),
+    required void Function(String fullTextSoFar) onPartial,
+  }) async {
+    final prepared = await _prepareCosmo(
+      prompt,
+      attachments: attachments,
+      cancellation: cancellation,
+      options: options,
+    );
+    if (attachments.isNotEmpty) {
+      final reply = await _postCosmoChat(
+        token: prepared.token,
+        promptForCosmo: prepared.promptForCosmo,
+        history: history,
+        attachments: attachments,
+        mode: prepared.mode,
+        cancellation: cancellation,
+      );
+      onPartial(reply.text);
+      return reply;
+    }
+    try {
+      return await _streamCosmoChat(
+        token: prepared.token,
+        promptForCosmo: prepared.promptForCosmo,
+        history: history,
+        mode: prepared.mode,
+        cancellation: cancellation,
+        onPartial: onPartial,
+      );
+    } on _CosmoStreamFallback {
+      if (cancellation?.isCancelled == true) {
+        throw const CosmoCancelledException();
+      }
+      final reply = await _postCosmoChat(
+        token: prepared.token,
+        promptForCosmo: prepared.promptForCosmo,
+        history: history,
+        attachments: attachments,
+        mode: prepared.mode,
+        cancellation: cancellation,
+      );
+      onPartial(reply.text);
+      return reply;
+    }
+  }
+
+  /// Everything both doors share before the request itself: the prompt
+  /// checked, the session token, the mode, and the web search folded into
+  /// the prompt the way the web composer folds it.
+  Future<({String token, String promptForCosmo, CosmoMode mode})>
+      _prepareCosmo(
+    String prompt, {
+    required List<CosmoAttachment> attachments,
+    CosmoCancellation? cancellation,
+    required CosmoChatOptions options,
+  }) async {
+    AppIntegrityGuard.ensureGenuine();
+    final normalizedPrompt = prompt.trim();
+    if (normalizedPrompt.isEmpty && attachments.isEmpty) {
+      throw const MobileSessionException('اكتب سؤالًا واضحًا وقصيرًا لـCosmo.');
+    }
+    if (normalizedPrompt.length > 8000) {
+      throw const MobileSessionException('اكتب سؤالًا واضحًا وقصيرًا لـCosmo.');
+    }
+    if (workerUrl.trim().isEmpty) {
+      throw const MobileSessionException(
+          'خدمة Cosmo غير مضبوطة في نسخة التطبيق الحالية.');
+    }
+    final user = firebase.FirebaseAuth.instance.currentUser;
+    if (user == null) {
+      throw const MobileSessionException('سجّل الدخول أولًا لاستخدام Cosmo.');
+    }
+    final token = await user.getIdToken(true);
+    if (token == null || token.isEmpty) {
+      throw const MobileSessionException(
+          'تعذر تأمين جلسة Cosmo. سجّل الدخول مرة أخرى.');
+    }
+    final mode = options.effectiveMode(normalizedPrompt);
+    // Web search first, exactly as the web composer does it: the worker's
+    // /api/ai/search results are folded into the prompt, and a search that
+    // cannot run is said inside the prompt instead of failing the message.
+    var promptForCosmo = normalizedPrompt;
+    if (normalizedPrompt.isNotEmpty &&
+        options.wantsWebSearch(normalizedPrompt)) {
+      promptForCosmo = await _promptWithWebSearch(
+        normalizedPrompt,
+        token: token,
+        cancellation: cancellation,
+      );
+      if (cancellation?.isCancelled == true) {
+        throw const CosmoCancelledException();
+      }
+    }
+    return (token: token, promptForCosmo: promptForCosmo, mode: mode);
+  }
+
+  /// The regular route: one POST, the whole reply at once. This is the
+  /// attachment door and the stream's fallback, so its errors and timeouts
+  /// are the ones the app has always shown.
+  Future<CosmoReply> _postCosmoChat({
+    required String token,
+    required String promptForCosmo,
+    required List<Map<String, String>> history,
+    required List<CosmoAttachment> attachments,
+    required CosmoMode mode,
+    CosmoCancellation? cancellation,
+  }) async {
+    // Pinned like the rest: the client is built from the shared root bundle, so
+    // no host name enters the source and the pin holds even though the worker
+    // URL is a build-time secret. Cosmo carries the player's own questions and
+    // files, which is the last traffic that should be readable through a proxy
+    // CA on the phone. If the worker ever moves to a CA outside the bundle, the
+    // remote switch in lib/security/security_flags.dart turns pinning off
+    // without a new build. See docs/SECURITY.md.
+    final client =
+        createPinnedHttpClient(connectionTimeout: const Duration(seconds: 8));
+    // Stop means stop: closing this client ends the request in flight.
+    cancellation?.bind(() => client.close(force: true));
+    try {
+      final endpoint = Uri.parse(
+          '${workerUrl.replaceFirst(RegExp(r'/+$'), '')}/api/ai/chat');
+      final request =
+          await client.postUrl(endpoint).timeout(const Duration(seconds: 10));
+      request.headers
+        ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
+        ..set(HttpHeaders.contentTypeHeader, 'application/json')
+        ..set(HttpHeaders.acceptHeader, 'application/json');
+      request.add(utf8.encode(jsonEncode(cosmoRequestBody(
+        prompt: promptForCosmo,
+        history: history,
+        attachments: attachments,
+        mode: mode,
+      ))));
+      // A file has to be read on the server before the answer starts (vision,
+      // OCR, extraction), so the wait is longer than a text-only question.
+      final response = await request
+          .close()
+          .timeout(Duration(seconds: attachments.isEmpty ? 70 : 150));
+      final raw = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 8));
+      final decoded =
+          raw.trim().isEmpty ? <String, dynamic>{} : jsonDecode(raw);
+      final body = decoded is Map
+          ? Map<String, dynamic>.from(decoded)
+          : <String, dynamic>{};
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        final message = (body['error'] ?? '').toString().trim();
+        if (response.statusCode == 403) {
+          throw const MobileSessionException(
+              'Cosmo متاح لأعضاء الباقات المدفوعة فقط.');
+        }
+        throw MobileSessionException(message.isEmpty
+            ? 'Cosmo اتأخر أو الخدمة غير متاحة. حاول مرة أخرى.'
+            : message);
+      }
+      final text = (body['text'] ?? '').toString().trim();
+      if (text.isEmpty) {
+        throw const MobileSessionException(
+            'Cosmo رجّع ردًا فارغًا. حاول مرة أخرى.');
+      }
+      return CosmoReply(
+          text: text, action: parseCosmoAction(body['cosmo_action']));
+    } on MobileSessionException {
+      if (cancellation?.isCancelled == true) {
+        throw const CosmoCancelledException();
+      }
+      rethrow;
+    } on TamperedBuildException {
+      throw const MobileSessionException(tamperedBuildMessage);
+    } on SocketException {
+      if (cancellation?.isCancelled == true) {
+        throw const CosmoCancelledException();
+      }
+      throw const MobileSessionException(
+          'تعذر الاتصال بـCosmo. تحقق من الإنترنت وحاول مرة أخرى.');
+    } on TimeoutException {
+      if (cancellation?.isCancelled == true) {
+        throw const CosmoCancelledException();
+      }
+      throw const MobileSessionException('Cosmo اتأخر في الرد. حاول مرة أخرى.');
+    } on FormatException {
+      if (cancellation?.isCancelled == true) {
+        throw const CosmoCancelledException();
+      }
+      throw const MobileSessionException('وصل رد غير مكتمل من Cosmo.');
+    } catch (_) {
+      if (cancellation?.isCancelled == true) {
+        throw const CosmoCancelledException();
+      }
+      throw const MobileSessionException(
+          'تعذر تشغيل Cosmo الآن. حاول مرة أخرى.');
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// The SSE route. The worker sends keepalive comments while the provider
+  /// thinks, tool/action events as they happen, then the answer text in
+  /// `choices[0].delta.content` pieces; the screen reveals those pieces
+  /// word by word the way the web typewriter does. The clock that matters
+  /// is time since the last byte (60s, the web's idle deadline), with a
+  /// 10-minute ceiling a stream cannot outlive however steadily it dribbles.
+  Future<CosmoReply> _streamCosmoChat({
+    required String token,
+    required String promptForCosmo,
+    required List<Map<String, String>> history,
+    required CosmoMode mode,
+    CosmoCancellation? cancellation,
+    required void Function(String fullTextSoFar) onPartial,
+  }) async {
+    final client =
+        createPinnedHttpClient(connectionTimeout: const Duration(seconds: 8));
+    cancellation?.bind(() => client.close(force: true));
+    var fullText = '';
+    CosmoAction? action;
+    var sawStreamError = false;
+    var deadlineFired = false;
+    Timer? idleTimer;
+    Timer? capTimer;
+    StreamSubscription<String>? subscription;
+    try {
+      final endpoint = Uri.parse(
+          '${workerUrl.replaceFirst(RegExp(r'/+$'), '')}/api/ai/chat/stream');
+      final request =
+          await client.postUrl(endpoint).timeout(const Duration(seconds: 10));
+      request.headers
+        ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
+        ..set(HttpHeaders.contentTypeHeader, 'application/json')
+        ..set(HttpHeaders.acceptHeader, 'text/event-stream');
+      request.add(utf8.encode(jsonEncode(cosmoRequestBody(
+        prompt: promptForCosmo,
+        history: history,
+        mode: mode,
+      ))));
+      final response =
+          await request.close().timeout(const Duration(seconds: 30));
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        final raw = await response
+            .transform(utf8.decoder)
+            .join()
+            .timeout(const Duration(seconds: 8));
+        var message = '';
+        try {
+          final decoded = raw.trim().isEmpty ? null : jsonDecode(raw);
+          if (decoded is Map) message = (decoded['error'] ?? '').toString().trim();
+        } on FormatException {
+          // A non-JSON refusal still maps by status below.
+        }
+        if (response.statusCode == 403) {
+          throw const MobileSessionException(
+              'Cosmo متاح لأعضاء الباقات المدفوعة فقط.');
+        }
+        // The web falls back to the regular route on a server-side failure;
+        // a client-side refusal (quota, plan, bad request) is said as sent.
+        if (response.statusCode >= 500) throw const _CosmoStreamFallback();
+        throw MobileSessionException(message.isEmpty
+            ? 'Cosmo اتأخر أو الخدمة غير متاحة. حاول مرة أخرى.'
+            : message);
+      }
+      final parser = CosmoSseParser();
+      final done = Completer<void>();
+      void handleEvents(List<CosmoSseEvent> events) {
+        for (final event in events) {
+          if (event.error) sawStreamError = true;
+          if (event.action != null) action = event.action;
+          if (event.delta.isNotEmpty) {
+            fullText += event.delta;
+            onPartial(fullText);
+          }
+        }
+      }
+
+      void armIdleDeadline() {
+        idleTimer?.cancel();
+        idleTimer = Timer(const Duration(seconds: 60), () {
+          deadlineFired = true;
+          if (!done.isCompleted) done.complete();
+        });
+      }
+
+      armIdleDeadline();
+      capTimer = Timer(const Duration(minutes: 10), () {
+        deadlineFired = true;
+        if (!done.isCompleted) done.complete();
+      });
+      subscription = response.transform(utf8.decoder).listen(
+        (chunk) {
+          armIdleDeadline();
+          handleEvents(parser.feed(chunk));
+        },
+        onError: (Object error) {
+          if (!done.isCompleted) done.completeError(error);
+        },
+        onDone: () {
+          // Some proxies close without a final newline; the last piece is
+          // still a piece.
+          handleEvents(parser.finish());
+          if (!done.isCompleted) done.complete();
+        },
+        cancelOnError: true,
+      );
+      await done.future;
+      if (cancellation?.isCancelled == true) {
+        throw const CosmoCancelledException();
+      }
+      if (fullText.trim().isEmpty) {
+        // Our own deadline ran out on a silent connection: re-asking the
+        // same expensive question only doubles the wait, so the turn ends
+        // here, as it does on the web. Any other empty stream (the worker's
+        // `stream_failed`, a clean close with no words) earns the fallback.
+        if (deadlineFired && !sawStreamError) {
+          throw const MobileSessionException(
+              'Cosmo اتأخر في الرد. حاول مرة أخرى.');
+        }
+        throw const _CosmoStreamFallback();
+      }
+      return CosmoReply(text: fullText.trim(), action: action);
+    } on CosmoCancelledException {
+      rethrow;
+    } on _CosmoStreamFallback {
+      rethrow;
+    } on MobileSessionException {
+      if (cancellation?.isCancelled == true) {
+        throw const CosmoCancelledException();
+      }
+      rethrow;
+    } on TamperedBuildException {
+      throw const MobileSessionException(tamperedBuildMessage);
+    } catch (_) {
+      if (cancellation?.isCancelled == true) {
+        throw const CosmoCancelledException();
+      }
+      // Words already on screen are the reply, even if the connection died
+      // behind them; with no words yet, the regular route gets its chance.
+      if (fullText.trim().isNotEmpty) {
+        return CosmoReply(text: fullText.trim(), action: action);
+      }
+      throw const _CosmoStreamFallback();
+    } finally {
+      idleTimer?.cancel();
+      capTimer?.cancel();
+      await subscription?.cancel();
+      client.close(force: true);
+    }
+  }
+
+  /// One pinned POST to the worker with the Firebase token, the same door
+  /// [ask] uses. The worker accepts the Firebase token (it falls back to the
+  /// Edge bootstrap), so generation, explanation and search need no new
+  /// backend. Errors come back as Arabic the member can act on: the worker's
+  /// own Arabic refusal (daily cap, plan) is shown as sent, anything else is
+  /// mapped by status and never leaks a provider message.
+  Future<Map<String, dynamic>> _postJson(
+    String path,
+    Map<String, Object?> body, {
+    required Duration timeout,
+    required String paidMessage,
+    required String failureMessage,
+    CosmoCancellation? cancellation,
+  }) async {
+    AppIntegrityGuard.ensureGenuine();
+    if (workerUrl.trim().isEmpty) {
+      throw const MobileSessionException(
+          'خدمة الذكاء الاصطناعي غير مضبوطة في نسخة التطبيق الحالية.');
+    }
+    final user = firebase.FirebaseAuth.instance.currentUser;
+    if (user == null) {
+      throw const MobileSessionException(
+          'سجّل الدخول أولًا لاستخدام الذكاء الاصطناعي.');
+    }
+    final token = await user.getIdToken(true);
+    if (token == null || token.isEmpty) {
+      throw const MobileSessionException(
+          'تعذر تأمين الجلسة. سجّل الدخول مرة أخرى.');
+    }
+    return _postJsonWithToken(
+      path,
+      body,
+      token: token,
+      timeout: timeout,
+      paidMessage: paidMessage,
+      failureMessage: failureMessage,
+      cancellation: cancellation,
+    );
+  }
+
+  Future<Map<String, dynamic>> _postJsonWithToken(
+    String path,
+    Map<String, Object?> body, {
+    required String token,
+    required Duration timeout,
+    required String paidMessage,
+    required String failureMessage,
+    CosmoCancellation? cancellation,
+  }) async {
+    final client =
+        createPinnedHttpClient(connectionTimeout: const Duration(seconds: 8));
+    cancellation?.bind(() => client.close(force: true));
+    try {
+      final endpoint =
+          Uri.parse('${workerUrl.replaceFirst(RegExp(r'/+$'), '')}$path');
+      final request =
+          await client.postUrl(endpoint).timeout(const Duration(seconds: 10));
+      request.headers
+        ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
+        ..set(HttpHeaders.contentTypeHeader, 'application/json')
+        ..set(HttpHeaders.acceptHeader, 'application/json');
+      request.add(utf8.encode(jsonEncode(body)));
+      final response = await request.close().timeout(timeout);
+      final raw = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 15));
+      final decoded = raw.trim().isEmpty ? null : jsonDecode(raw);
+      final map = decoded is Map
+          ? Map<String, dynamic>.from(decoded)
+          : <String, dynamic>{};
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw MobileSessionException(workerErrorMessage(
+          status: response.statusCode,
+          body: map,
+          paidMessage: paidMessage,
+          failureMessage: failureMessage,
+        ));
+      }
+      return map;
+    } on MobileSessionException {
+      if (cancellation?.isCancelled == true) {
+        throw const CosmoCancelledException();
+      }
+      rethrow;
+    } on TamperedBuildException {
+      throw const MobileSessionException(tamperedBuildMessage);
+    } on SocketException {
+      if (cancellation?.isCancelled == true) {
+        throw const CosmoCancelledException();
+      }
+      throw const MobileSessionException(
+          'تعذر الاتصال بخادم الذكاء الاصطناعي. تحقق من الإنترنت وحاول مرة أخرى.');
+    } on TimeoutException {
+      if (cancellation?.isCancelled == true) {
+        throw const CosmoCancelledException();
+      }
+      throw MobileSessionException(failureMessage);
+    } on FormatException {
+      if (cancellation?.isCancelled == true) {
+        throw const CosmoCancelledException();
+      }
+      throw const MobileSessionException(
+          'وصل رد غير مكتمل من الخادم. حاول مرة أخرى.');
+    } catch (_) {
+      if (cancellation?.isCancelled == true) {
+        throw const CosmoCancelledException();
+      }
+      throw MobileSessionException(failureMessage);
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// The web composer's search step: `/api/ai/search`, then the results
+  /// folded into the prompt with the same Arabic framing. A failed search
+  /// never fails the message; the prompt says the tool was unavailable.
+  Future<String> _promptWithWebSearch(
+    String prompt, {
+    required String token,
+    CosmoCancellation? cancellation,
+  }) async {
+    try {
+      final query = prompt.length > 500 ? prompt.substring(0, 500) : prompt;
+      final body = await _postJsonWithToken(
+        '/api/ai/search',
+        {'query': query},
+        token: token,
+        timeout: const Duration(seconds: 30),
+        paidMessage: 'البحث على الويب متاح لأعضاء الباقات المدفوعة فقط.',
+        failureMessage: 'تعذر البحث على الويب الآن.',
+        cancellation: cancellation,
+      );
+      final results = body['results'];
+      final lines = <String>[];
+      if (results is List) {
+        for (var i = 0; i < results.length; i++) {
+          final result = results[i];
+          if (result is! Map) continue;
+          lines.add(
+              '[${i + 1}] ${result['title'] ?? ''}\nURL: ${result['url'] ?? ''}\n${result['snippet'] ?? ''}');
+        }
+      }
+      final sourceContext = lines.join('\n\n');
+      return '$prompt\n\nاستخدم نتائج البحث الحديثة التالية فقط عند الحاجة. اذكر المصادر بروابطها، وميّز بوضوح بين ما وجدته في المصادر وما هو استنتاج.\n\n${sourceContext.isEmpty ? 'لم تُرجع أداة البحث نتائج.' : sourceContext}';
+    } on CosmoCancelledException {
+      rethrow;
+    } catch (_) {
+      return '$prompt\n\nملاحظة: طُلب بحث مباشر، لكن أداة البحث غير متاحة حالياً.';
+    }
+  }
+
+  /// Topic generation, the web creator's «بالذكاء الاصطناعي» mode: batches of
+  /// ten through `POST /api/ai/generate`, serially, with the questions
+  /// already made sent back as `alreadyGeneratedQuestions` so batches do not
+  /// repeat each other. A later batch failing keeps the questions already
+  /// made and says so in the result instead of throwing them away.
+  @override
+  Future<GeneratedQuizResult> generateFromTopic({
+    required String topic,
+    required int count,
+    String difficulty = '',
+    String language = '',
+    Set<String> types = const {'mcq', 'tf', 'essay'},
+    void Function(int done, int total)? onProgress,
+  }) {
+    return _generateBatches(
+      prompt: topicGenerationPrompt(
+        topic: topic,
+        difficulty: difficulty,
+        language: language,
+        types: types,
+      ),
+      count: count,
+      onProgress: onProgress,
+    );
+  }
+
+  /// Paste-text mode, the web creator's second tab: the pasted source text
+  /// goes to the same generate route with the same framing the web uses, so
+  /// the questions come from the text and keep its language.
+  @override
+  Future<GeneratedQuizResult> generateFromPastedText({
+    required String text,
+    required int count,
+    Set<String> types = const {'mcq', 'tf', 'essay'},
+    void Function(int done, int total)? onProgress,
+  }) {
+    return _generateBatches(
+      prompt: pastedTextGenerationPrompt(text: text, types: types),
+      count: count,
+      onProgress: onProgress,
+    );
+  }
+
+  Future<GeneratedQuizResult> _generateBatches({
+    required String prompt,
+    required int count,
+    void Function(int done, int total)? onProgress,
+  }) async {
+    final total = count.clamp(1, 500);
+    const batchSize = 10;
+    final questions = <GeneratedQuestionData>[];
+    final seen = <String>{};
+    var title = '';
+    var description = '';
+    Object? lastError;
+    var done = 0;
+    while (done < total) {
+      final amount = (total - done) < batchSize ? total - done : batchSize;
+      onProgress?.call(done, total);
+      try {
+        final body = await _postJson(
+          '/api/ai/generate',
+          generateRequestBody(
+            topic: prompt,
+            amount: amount,
+            alreadyGeneratedQuestions:
+                questions.map((q) => q.text).toList(growable: false),
+          ),
+          timeout: const Duration(seconds: 150),
+          paidMessage:
+              'التوليد بالذكاء الاصطناعي متاح لأعضاء الباقات المدفوعة فقط.',
+          failureMessage: 'تعذر توليد الأسئلة الآن. حاول مرة أخرى بعد لحظات.',
+        );
+        final batch = GeneratedQuizResult.fromWorkerJson(body);
+        if (title.isEmpty) title = batch.title;
+        if (description.isEmpty) description = batch.description;
+        for (final question in batch.questions) {
+          final key = question.text.trim().toLowerCase();
+          if (key.isEmpty || !seen.add(key)) continue;
+          questions.add(question);
+        }
+      } catch (error) {
+        lastError = error;
+        break;
+      }
+      done += amount;
+      onProgress?.call(done > total ? total : done, total);
+    }
+    if (questions.isEmpty) {
+      throw lastError is MobileSessionException
+          ? lastError
+          : const MobileSessionException(
+              'الذكاء الاصطناعي مرجّعش أسئلة صالحة. جرّب موضوعًا أوضح أو عددًا أقل.');
+    }
+    return GeneratedQuizResult(
+      title: title,
+      description: description,
+      questions: questions,
+      requestedCount: total,
+      partial: questions.length < total,
+    );
+  }
+
+  /// One question explained, the web review's button: `POST /api/ai/explain`
+  /// with the same shape. Paid-gated on the worker; the refusal is said as a
+  /// membership message, not as a failure. Callers must only ask after the
+  /// attempt is stored — the correct answer travels in the request.
+  Future<String> explainQuestion({
+    required String questionText,
+    required List<String> options,
+    required String correctAnswer,
+  }) async {
+    final body = await _postJson(
+      '/api/ai/explain',
+      explainRequestBody(
+        questionText: questionText,
+        options: options,
+        correctAnswer: correctAnswer,
+      ),
+      timeout: const Duration(seconds: 90),
+      paidMessage:
+          'شرح الأسئلة بالذكاء الاصطناعي متاح لأعضاء الباقات المدفوعة فقط.',
+      failureMessage: 'تعذر جلب الشرح الآن. حاول مرة أخرى.',
+    );
+    final explanation = (body['explanation'] ?? '').toString().trim();
+    if (explanation.isEmpty) {
+      throw const MobileSessionException('الشرح رجع فاضي. حاول مرة أخرى.');
+    }
+    return explanation;
+  }
+
+  /// A better title for the quiz being written, the web creator's
+  /// `POST /api/ai/quiz-title {title, summaries}`. The server decides
+  /// whether a call is needed and never writes anything; a skipped or
+  /// empty answer comes back as the title already typed.
+  Future<String> suggestQuizTitle({
+    required String title,
+    required List<String> summaries,
+  }) async {
+    final body = await _postJson(
+      '/api/ai/quiz-title',
+      quizTitleRequestBody(title: title, summaries: summaries),
+      timeout: const Duration(seconds: 30),
+      paidMessage:
+          'اقتراح العنوان بالذكاء الاصطناعي متاح لأعضاء الباقات المدفوعة فقط.',
+      failureMessage:
+          'تعذر اقتراح عنوان دلوقتي. عنوانك زي ما هو، حاول مرة أخرى.',
+    );
+    final suggested = (body['title'] ?? '').toString().trim();
+    return suggested.isEmpty ? title.trim() : suggested;
+  }
+
+  /// Files a freshly published quiz under a subject, the web's
+  /// fire-and-forget `POST /api/ai/classify-quiz {quizId}`. Best effort by
+  /// design: the worker's sweep classifies anything this misses, so a
+  /// failure is swallowed and never shown to the creator.
+  Future<void> requestQuizClassification(String quizId) async {
+    try {
+      await _postJson(
+        '/api/ai/classify-quiz',
+        {'quizId': quizId.trim()},
+        timeout: const Duration(seconds: 30),
+        paidMessage: '',
+        failureMessage: '',
+      );
+    } catch (_) {
+      // The sweep is the guarantee.
+    }
+  }
+
+  /// Reads one Cosmo answer aloud through the worker's lesson-tts route
+  /// (Munsit WAV, the same voice the whiteboard teacher uses). The route
+  /// is Gold/Diamond-gated on the worker; a refusal comes back as the
+  /// membership message, never as silence. Text is capped at the route's
+  /// own 1200 characters — longer answers are read up to that point and
+  /// the screen says so.
+  Future<List<int>> readAloud(String text) async {
+    final spoken = cosmoSpokenText(text);
+    if (spoken.length < 2) {
+      throw const MobileSessionException('مفيش نص يتقرأ في الرد ده.');
+    }
+    return _postBytes(
+      '/api/ai/lesson-tts',
+      {'text': spoken, 'voice': 'boy', 'speed': 1, 'provider': 'munsit'},
+      timeout: const Duration(seconds: 60),
+      paidMessage: 'القراءة الصوتية متاحة لأعضاء الباقات الذهبية والماسية فقط.',
+      failureMessage: 'تعذر تشغيل القراءة الصوتية دلوقتي. حاول مرة أخرى.',
+    );
+  }
+
+  /// Transcribes one picked/recorded audio file through the worker's
+  /// lesson-stt route (Whisper, Arabic). Same Gold/Diamond gate as TTS;
+  /// the file is capped at the route's 8 MB before it leaves the phone.
+  Future<String> transcribeAudio({
+    required List<int> bytes,
+    required String fileName,
+    required String mimeType,
+  }) async {
+    if (bytes.length < 200) {
+      throw const MobileSessionException(
+          'الملف الصوتي قصير زيادة. سجّل أو اختر ملفًا أطول.');
+    }
+    if (bytes.length > 8 * 1000 * 1000) {
+      throw const MobileSessionException(
+          'الملف الصوتي أكبر من 8 ميجابايت. اختر ملفًا أصغر أو قصّه.');
+    }
+    final body = await _postMultipartAudio(
+      '/api/ai/lesson-stt',
+      bytes: bytes,
+      fileName: fileName,
+      mimeType: mimeType,
+      timeout: const Duration(seconds: 150),
+      paidMessage: 'التفريغ الصوتي متاح لأعضاء الباقات الذهبية والماسية فقط.',
+      failureMessage: 'تعذر تفريغ الصوت دلوقتي. حاول مرة أخرى.',
+    );
+    final text = (body['text'] ?? '').toString().trim();
+    if (text.isEmpty) {
+      throw const MobileSessionException(
+          'مسمعناش كلام واضح في الملف ده. جرّب تسجيلًا أوضح.');
+    }
+    return text;
+  }
+
+  /// Voice → quiz: the transcript goes to the worker's
+  /// generate-from-transcription route in its page-marker shape (one
+  /// «صفحة» for one recording), and the questions land in the creator's
+  /// editable list like every other AI door. The count is a request the
+  /// route honours through the custom instruction; what comes back is
+  /// what the source supports, and a short return is said, not padded.
+  Future<GeneratedQuizResult> generateFromTranscription({
+    required String transcription,
+    required int count,
+    Set<String> types = const {'mcq', 'tf', 'essay'},
+  }) async {
+    final text = transcription.trim();
+    if (text.length < 40) {
+      throw const MobileSessionException(
+          'النص المفرّغ قصير زيادة عشان تطلع منه أسئلة. سجّل شرحًا أطول.');
+    }
+    final body = await _postJson(
+      '/api/ai/generate-from-transcription',
+      transcriptionRequestBody(
+        transcription: text,
+        count: count,
+        types: types,
+      ),
+      timeout: const Duration(seconds: 180),
+      paidMessage: 'توليد الأسئلة من الصوت متاح لأعضاء الباقات المدفوعة فقط.',
+      failureMessage: 'تعذر توليد الأسئلة من التسجيل دلوقتي. حاول مرة أخرى.',
+    );
+    final result = GeneratedQuizResult.fromWorkerJson(body);
+    if (result.questions.isEmpty) {
+      throw const MobileSessionException(
+          'الذكاء الاصطناعي مرجّعش أسئلة صالحة من التسجيل ده. جرّب تسجيلًا أوضح.');
+    }
+    return GeneratedQuizResult(
+      title: result.title,
+      description: result.description,
+      questions: result.questions,
+      requestedCount: count,
+      partial: result.questions.length < count,
+    );
+  }
+
+  /// One pinned POST that answers with bytes (the TTS clip), errors mapped
+  /// the same way [_postJson] maps them.
+  Future<List<int>> _postBytes(
+    String path,
+    Map<String, Object?> body, {
+    required Duration timeout,
+    required String paidMessage,
+    required String failureMessage,
+  }) async {
+    AppIntegrityGuard.ensureGenuine();
+    if (workerUrl.trim().isEmpty) {
+      throw const MobileSessionException(
+          'خدمة الذكاء الاصطناعي غير مضبوطة في نسخة التطبيق الحالية.');
+    }
+    final user = firebase.FirebaseAuth.instance.currentUser;
+    if (user == null) {
+      throw const MobileSessionException(
+          'سجّل الدخول أولًا لاستخدام الذكاء الاصطناعي.');
+    }
+    final token = await user.getIdToken(true);
+    if (token == null || token.isEmpty) {
+      throw const MobileSessionException(
+          'تعذر تأمين الجلسة. سجّل الدخول مرة أخرى.');
+    }
+    final client =
+        createPinnedHttpClient(connectionTimeout: const Duration(seconds: 8));
+    try {
+      final endpoint =
+          Uri.parse('${workerUrl.replaceFirst(RegExp(r'/+$'), '')}$path');
+      final request =
+          await client.postUrl(endpoint).timeout(const Duration(seconds: 10));
+      request.headers
+        ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
+        ..set(HttpHeaders.contentTypeHeader, 'application/json');
+      request.add(utf8.encode(jsonEncode(body)));
+      final response = await request.close().timeout(timeout);
+      final bytes = await response
+          .fold<List<int>>(<int>[], (acc, chunk) => acc..addAll(chunk)).timeout(
+              const Duration(seconds: 20));
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        Map<String, dynamic> errorBody = const {};
+        try {
+          final decoded = jsonDecode(utf8.decode(bytes));
+          if (decoded is Map) errorBody = Map<String, dynamic>.from(decoded);
+        } catch (_) {
+          // A non-JSON refusal still maps by status below.
+        }
+        throw MobileSessionException(workerErrorMessage(
+          status: response.statusCode,
+          body: errorBody,
+          paidMessage: paidMessage,
+          failureMessage: failureMessage,
+        ));
+      }
+      if (bytes.isEmpty) throw MobileSessionException(failureMessage);
+      return bytes;
+    } on MobileSessionException {
+      rethrow;
+    } on TamperedBuildException {
+      throw const MobileSessionException(tamperedBuildMessage);
+    } on SocketException {
+      throw const MobileSessionException(
+          'تعذر الاتصال بخادم الذكاء الاصطناعي. تحقق من الإنترنت وحاول مرة أخرى.');
+    } on TimeoutException {
+      throw MobileSessionException(failureMessage);
+    } catch (_) {
+      throw MobileSessionException(failureMessage);
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// One pinned multipart POST carrying the audio file in the `audio`
+  /// field, the shape the worker's parseAudioUpload reads.
+  Future<Map<String, dynamic>> _postMultipartAudio(
+    String path, {
+    required List<int> bytes,
+    required String fileName,
+    required String mimeType,
+    required Duration timeout,
+    required String paidMessage,
+    required String failureMessage,
+  }) async {
+    AppIntegrityGuard.ensureGenuine();
+    if (workerUrl.trim().isEmpty) {
+      throw const MobileSessionException(
+          'خدمة الذكاء الاصطناعي غير مضبوطة في نسخة التطبيق الحالية.');
+    }
+    final user = firebase.FirebaseAuth.instance.currentUser;
+    if (user == null) {
+      throw const MobileSessionException(
+          'سجّل الدخول أولًا لاستخدام الذكاء الاصطناعي.');
+    }
+    final token = await user.getIdToken(true);
+    if (token == null || token.isEmpty) {
+      throw const MobileSessionException(
+          'تعذر تأمين الجلسة. سجّل الدخول مرة أخرى.');
+    }
+    final boundary =
+        'quizspace-${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}';
+    final safeName = fileName.replaceAll(RegExp(r'["\r\n]'), '_');
+    final head = utf8.encode(
+      '--$boundary\r\n'
+      'Content-Disposition: form-data; name="audio"; filename="$safeName"\r\n'
+      'Content-Type: $mimeType\r\n\r\n',
+    );
+    final tail = utf8.encode('\r\n--$boundary--\r\n');
+    final client =
+        createPinnedHttpClient(connectionTimeout: const Duration(seconds: 8));
+    try {
+      final endpoint =
+          Uri.parse('${workerUrl.replaceFirst(RegExp(r'/+$'), '')}$path');
+      final request =
+          await client.postUrl(endpoint).timeout(const Duration(seconds: 10));
+      request.headers
+        ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
+        ..set(HttpHeaders.contentTypeHeader,
+            'multipart/form-data; boundary=$boundary')
+        ..set(HttpHeaders.acceptHeader, 'application/json');
+      request.contentLength = head.length + bytes.length + tail.length;
+      request.add(head);
+      request.add(bytes);
+      request.add(tail);
+      final response = await request.close().timeout(timeout);
+      final raw = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 15));
+      final decoded = raw.trim().isEmpty ? null : jsonDecode(raw);
+      final map = decoded is Map
+          ? Map<String, dynamic>.from(decoded)
+          : <String, dynamic>{};
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw MobileSessionException(workerErrorMessage(
+          status: response.statusCode,
+          body: map,
+          paidMessage: paidMessage,
+          failureMessage: failureMessage,
+        ));
+      }
+      return map;
+    } on MobileSessionException {
+      rethrow;
+    } on TamperedBuildException {
+      throw const MobileSessionException(tamperedBuildMessage);
+    } on SocketException {
+      throw const MobileSessionException(
+          'تعذر الاتصال بخادم الذكاء الاصطناعي. تحقق من الإنترنت وحاول مرة أخرى.');
+    } on TimeoutException {
+      throw MobileSessionException(failureMessage);
+    } on FormatException {
+      throw const MobileSessionException(
+          'وصل رد غير مكتمل من الخادم. حاول مرة أخرى.');
+    } catch (_) {
+      throw MobileSessionException(failureMessage);
+    } finally {
+      client.close(force: true);
+    }
+  }
+}
+
+/// What Cosmo hands back besides words: a generated file (with its chart
+/// when the file is a chart), a quiz-studio request the worker detected,
+/// or a navigation/quiz/whiteboard door. Parsed from the worker's
+/// `cosmo_action` with the web's own shape checks (readCosmoFile in
+/// AIChat.tsx): a file action without text, link or chart is dropped,
+/// never drawn as a dead download button.
+sealed class CosmoAction {
+  const CosmoAction();
+}
+
+class CosmoFileAction extends CosmoAction {
+  const CosmoFileAction({
+    required this.format,
+    required this.title,
+    this.content = '',
+    this.linkUrl,
+    this.linkExpiresAt,
+    this.chart,
+  });
+
+  /// txt | md | pdf | csv | docx | xlsx
+  final String format;
+  final String title;
+  final String content;
+  final String? linkUrl;
+  final DateTime? linkExpiresAt;
+  final CosmoChartSpec? chart;
+
+  bool get linkLive =>
+      linkUrl != null &&
+      (linkExpiresAt == null || linkExpiresAt!.isAfter(DateTime.now()));
+
+  /// Text the phone can save itself when there is no live server link:
+  /// the file's own content, or the chart as a readable table.
+  String get savableText {
+    if (content.trim().isNotEmpty) return content;
+    final spec = chart;
+    if (spec == null) return '';
+    final buffer = StringBuffer(title);
+    if (spec.unit.isNotEmpty) buffer.writeln('\nالوحدة: ${spec.unit}');
+    for (var i = 0; i < spec.labels.length; i++) {
+      final values = [
+        for (final series in spec.series)
+          if (i < series.values.length) '${series.name}: ${series.values[i]}',
+      ];
+      buffer.writeln('${spec.labels[i]} — ${values.join('، ')}');
+    }
+    return buffer.toString().trim();
+  }
+
+  String get fileName {
+    final base = title
+        .replaceAll(RegExp(r'[\\/:*?"<>|]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    final stem = base.isEmpty ? 'cosmo-file' : base;
+    return '$stem.$format';
+  }
+}
+
+class CosmoQuizAction extends CosmoAction {
+  const CosmoQuizAction({
+    required this.topic,
+    required this.amount,
+    required this.difficulty,
+    required this.mode,
+  });
+
+  final String topic;
+
+  /// 0 is the web's «تلقائي» sentinel.
+  final int amount;
+  final String difficulty;
+
+  /// generate | extract
+  final String mode;
+}
+
+class CosmoNavigateAction extends CosmoAction {
+  const CosmoNavigateAction({required this.kind, required this.value});
+
+  /// navigate | quiz | whiteboard
+  final String kind;
+  final String value;
+}
+
+/// A chart Cosmo drew: the web's CosmoChartSpec.
+class CosmoChartSpec {
+  const CosmoChartSpec({
+    required this.kind,
+    required this.labels,
+    required this.series,
+    this.unit = '',
+  });
+
+  /// bar | line | pie
+  final String kind;
+  final List<String> labels;
+  final List<({String name, List<double> values})> series;
+  final String unit;
+
+  double get maxValue {
+    var max = 0.0;
+    for (final item in series) {
+      for (final value in item.values) {
+        if (value > max) max = value;
+      }
+    }
+    return max;
+  }
+
+  static CosmoChartSpec? fromJson(dynamic raw) {
+    if (raw is! Map) return null;
+    final map = Map<String, dynamic>.from(raw);
+    final kind = (map['kind'] ?? '').toString();
+    if (kind != 'bar' && kind != 'line' && kind != 'pie') return null;
+    final rawLabels = map['labels'];
+    final labels = rawLabels is List
+        ? rawLabels.map((item) => item.toString().trim()).toList()
+        : const <String>[];
+    final rawSeries = map['series'];
+    final series = <({String name, List<double> values})>[];
+    if (rawSeries is List) {
+      for (final item in rawSeries) {
+        if (item is! Map) continue;
+        final row = Map<String, dynamic>.from(item);
+        final rawValues = row['values'];
+        final values = rawValues is List
+            ? rawValues
+                .map((value) => value is num
+                    ? value.toDouble()
+                    : double.tryParse('$value') ?? 0)
+                .toList()
+            : const <double>[];
+        if (values.isEmpty) continue;
+        series.add((
+          name: (row['name'] ?? '').toString().trim(),
+          values: values,
+        ));
+      }
+    }
+    if (labels.isEmpty || series.isEmpty) return null;
+    return CosmoChartSpec(
+      kind: kind,
+      labels: labels.take(24).toList(growable: false),
+      series: series.take(4).toList(growable: false),
+      unit: (map['unit'] ?? '').toString().trim(),
+    );
+  }
+}
+
+/// Parses the worker's `cosmo_action`. Unknown or malformed actions read
+/// as null: the words still stand on their own.
+CosmoAction? parseCosmoAction(dynamic raw) {
+  if (raw is! Map) return null;
+  final map = Map<String, dynamic>.from(raw);
+  switch ((map['type'] ?? '').toString()) {
+    case 'file':
+      final format = (map['format'] ?? '').toString();
+      if (!const {'txt', 'md', 'pdf', 'csv', 'docx', 'xlsx'}.contains(format)) {
+        return null;
+      }
+      final title = (map['title'] ?? '').toString().trim();
+      if (title.isEmpty) return null;
+      String? linkUrl;
+      DateTime? linkExpiresAt;
+      final link = map['link'];
+      if (link is Map) {
+        final url = (link['url'] ?? '').toString().trim();
+        final expires = DateTime.tryParse((link['expiresAt'] ?? '').toString());
+        if (url.startsWith('https://') && expires != null) {
+          linkUrl = url;
+          linkExpiresAt = expires;
+        }
+      }
+      final content = (map['content'] ?? '').toString();
+      final hasText = content.isNotEmpty && content.length <= 40000;
+      final chart = CosmoChartSpec.fromJson(map['chart']);
+      if (format == 'docx' || format == 'xlsx') {
+        // Server-built Office files exist only behind their link.
+        if (linkUrl == null) return null;
+        return CosmoFileAction(
+          format: format,
+          title: title.length > 120 ? title.substring(0, 120) : title,
+          content: hasText ? content : '',
+          linkUrl: linkUrl,
+          linkExpiresAt: linkExpiresAt,
+          chart: chart,
+        );
+      }
+      if (!hasText && linkUrl == null && chart == null) return null;
+      return CosmoFileAction(
+        format: format,
+        title: title.length > 120 ? title.substring(0, 120) : title,
+        content: hasText ? content : '',
+        linkUrl: linkUrl,
+        linkExpiresAt: linkExpiresAt,
+        chart: chart,
+      );
+    case 'generate_quiz':
+      final topic = (map['topic'] ?? '').toString().trim();
+      if (topic.isEmpty) return null;
+      final amount = map['amount'] is num ? (map['amount'] as num).round() : 0;
+      return CosmoQuizAction(
+        topic: topic,
+        amount: amount < 0 ? 0 : (amount > 100 ? 100 : amount),
+        difficulty: (map['difficulty'] ?? 'متوسط').toString().trim(),
+        mode: (map['mode'] ?? '').toString() == 'extract'
+            ? 'extract'
+            : 'generate',
+      );
+    case 'navigate':
+      final page = (map['page'] ?? '').toString().trim();
+      return page.isEmpty
+          ? null
+          : CosmoNavigateAction(kind: 'navigate', value: page);
+    case 'quiz':
+      final id = (map['id'] ?? '').toString().trim();
+      return id.isEmpty ? null : CosmoNavigateAction(kind: 'quiz', value: id);
+    case 'whiteboard':
+      final topic = (map['topic'] ?? '').toString().trim();
+      return topic.isEmpty
+          ? null
+          : CosmoNavigateAction(kind: 'whiteboard', value: topic);
+    default:
+      return null;
+  }
+}
+
+/// One Cosmo reply: the words, plus the action the worker attached.
+class CosmoReply {
+  const CosmoReply({required this.text, this.action});
+
+  final String text;
+  final CosmoAction? action;
+}
+
+/// The text a read-aloud actually speaks: markdown marks stripped, capped
+/// at the TTS route's 1200 characters on a word boundary.
+String cosmoSpokenText(String text) {
+  var spoken = text
+      .replaceAll(RegExp(r'```[\s\S]*?```'), ' ')
+      .replaceAll(RegExp(r'[#>*_`|]'), ' ')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  if (spoken.length > 1200) {
+    spoken = spoken.substring(0, 1200);
+    final lastSpace = spoken.lastIndexOf(' ');
+    if (lastSpace > 600) spoken = spoken.substring(0, lastSpace);
+  }
+  return spoken.trim();
+}
+
+/// The body `POST /api/ai/generate-from-transcription` reads: the
+/// transcript as one page in the route's marker shape, the requested
+/// count and types said in the custom instruction (the route's own
+/// question-type tag rides at the end, like the creator's other doors).
+Map<String, Object?> transcriptionRequestBody({
+  required String transcription,
+  required int count,
+  Set<String> types = const {'mcq', 'tf', 'essay'},
+}) {
+  final wanted = count.clamp(1, 100);
+  return {
+    'transcription': '--- صفحة 1 ---\n${transcription.trim()}',
+    'pageCount': 1,
+    'customInstruction':
+        'ولّد $wanted سؤالًا من هذا الشرح المفرّغ صوتيًا، ملتزمًا بمحتواه فقط.\n'
+            '${questionTypeInstruction(types)}',
+  };
+}
+
+/// The web's `parseQuizRequest` (AIChat.tsx): a chat message that asks
+/// for a quiz opens the studio instead of being answered in prose.
+/// Amount 0 is «تلقائي». Null when the message is not a quiz request.
+CosmoQuizAction? parseCosmoQuizRequest(String text) {
+  final normalized = text.trim();
+  if (normalized.isEmpty) return null;
+  final hasQuizWord = RegExp(
+    r'(اختبرني|اختبار|كويز|امتحان|create|make|generate|quiz|test)',
+    caseSensitive: false,
+  ).hasMatch(normalized);
+  final hasExtractionWord = RegExp(
+    r'(استخرج|استخراج|استقراء|طلع|هات|أخرج|بنك الأسئلة|الأسئلة اللي|كل الأسئلة|اسئلة|أسئلة|questions?)',
+    caseSensitive: false,
+  ).hasMatch(normalized);
+  if (!hasQuizWord && !hasExtractionWord) return null;
+  final isLiteral = RegExp(
+        r'(استخرج|استخراج|استقراء|طلع|هات|أخرج|حرفي|بنك|كل الأسئلة|الأسئلة اللي|نصي)',
+        caseSensitive: false,
+      ).hasMatch(normalized) &&
+      !RegExp(r'(ولد|ولّد|توليد|أنشئ|اصنع|جديد)', caseSensitive: false)
+          .hasMatch(normalized);
+  final countMatch = RegExp(
+          r'([0-9٠-٩]{1,3})\s*(?:سؤال|اسئلة|أسئلة|questions?)',
+          caseSensitive: false)
+      .firstMatch(normalized);
+  var amount = 0;
+  if (countMatch != null) {
+    const arabicDigits = '٠١٢٣٤٥٦٧٨٩';
+    final digits = countMatch.group(1)!.split('').map((char) {
+      final index = arabicDigits.indexOf(char);
+      return index >= 0 ? '$index' : char;
+    }).join();
+    amount = int.tryParse(digits) ?? 0;
+    if (amount > 100) amount = 100;
+  }
+  final difficulty = RegExp(r'صعب|متقدم|hard|advanced', caseSensitive: false)
+          .hasMatch(normalized)
+      ? 'صعب'
+      : RegExp(r'سهل|مبتدئ|easy|beginner', caseSensitive: false)
+              .hasMatch(normalized)
+          ? 'سهل'
+          : 'متوسط';
+  var topic = normalized
+      .replaceAll(
+        RegExp(
+          r'(?:أنشئ|انشئ|اعمل(?:ي|ِّي|لي)?|ولد|أنشئلي|اختبرني|لي|اختبار|كويز|امتحان|create|make|generate|quiz|test|استخرج(?:لي)?|استخراج|استقراء|طلع(?:لي)?|هات|أخرج|الأسئلة|اسئلة|أسئلة|[0-9٠-٩]{1,3}\s*(?:سؤال|اسئلة|أسئلة|questions?))',
+          caseSensitive: false,
+        ),
+        ' ',
+      )
+      .replaceAll(
+        RegExp(
+          r'(?:صعب|متقدم|سهل|مبتدئ|hard|advanced|easy|beginner|متوسط|medium|كل|اللي|في|من|الملف|المستند)',
+          caseSensitive: false,
+        ),
+        ' ',
+      )
+      .replaceAll(RegExp(r'[،,:؛]'), ' ')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  if (topic.isEmpty) topic = 'المحتوى التعليمي';
+  return CosmoQuizAction(
+    topic: topic,
+    amount: amount,
+    difficulty: difficulty,
+    mode: isLiteral ? 'extract' : 'generate',
+  );
+}
+
+/// The body `POST /api/ai/quiz-title` reads, the web client's exact shape:
+/// the current title plus short question summaries, capped so a 200-question
+/// bank never ships whole.
+Map<String, Object?> quizTitleRequestBody({
+  required String title,
+  required List<String> summaries,
+}) =>
+    {
+      'title': title.trim(),
+      'summaries': summaries
+          .map((summary) => summary.trim())
+          .where((summary) => summary.isNotEmpty)
+          .take(20)
+          .map((summary) =>
+              summary.length > 200 ? summary.substring(0, 200) : summary)
+          .toList(growable: false),
+    };
+
+/// The body one Cosmo message posts, as the worker reads it.
+///
+/// `attachments` is the list, and the first file is repeated under `attachment`
+/// because the route's primary content builder reads that singular key: a file
+/// sent only in the list arrives and is then dropped, and the model answers that
+/// the picture never came. Both keys carry the same file so the picture reaches
+/// the model whichever one the server looks at.
+Map<String, Object?> cosmoRequestBody({
+  required String prompt,
+  required List<Map<String, String>> history,
+  List<CosmoAttachment> attachments = const [],
+  CosmoMode? mode,
+}) {
+  return {
+    'prompt': prompt.trim(),
+    // The mode the way the web sends it: an instruction suffix, not a field
+    // the worker would ignore. Instant adds nothing, like the web.
+    if (mode != null && mode.instruction.isNotEmpty)
+      'systemInstruction': mode.instruction.trim(),
+    'history': history
+        .take(20)
+        .map((item) => {'role': item['role'], 'text': item['text']})
+        .toList(growable: false),
+    'currentPage': 'mobile-cosmo',
+    'siteStatus': 'QuizSpace Native Android',
+    if (attachments.isNotEmpty) ...{
+      'attachments': attachments
+          .map((attachment) => attachment.toRequestJson())
+          .toList(growable: false),
+      'attachment': attachments.first.toRequestJson(),
+    },
+  };
+}
+
+/// What the creator's AI tabs need from whatever generates: the real worker
+/// service in the app, a stand-in in a test.
+abstract class QuizAiGenerator {
+  Future<GeneratedQuizResult> generateFromTopic({
+    required String topic,
+    required int count,
+    String difficulty = '',
+    String language = '',
+    Set<String> types = const {'mcq', 'tf', 'essay'},
+    void Function(int done, int total)? onProgress,
+  });
+
+  Future<GeneratedQuizResult> generateFromPastedText({
+    required String text,
+    required int count,
+    Set<String> types = const {'mcq', 'tf', 'essay'},
+    void Function(int done, int total)? onProgress,
+  });
+}
+
+/// Explains one reviewed question. A typedef so the result screen can be
+/// driven by a stand-in in tests without the network.
+typedef QuestionExplainer = Future<String> Function({
+  required String questionText,
+  required List<String> options,
+  required String correctAnswer,
+});
+
+/// One generated question, already resolved to what the creator form edits.
+/// [correctIndex] is -1 when the worker returned no usable key: the creator
+/// counts those and asks the maker to check, never inventing a key.
+class GeneratedQuestionData {
+  const GeneratedQuestionData({
+    required this.text,
+    required this.type,
+    required this.options,
+    required this.correctIndex,
+    this.correctAnswer = '',
+    this.explanation = '',
+    this.raw = const {},
+  });
+
+  final String text;
+
+  /// `mcq`, `tf` or `essay`, the web's question types.
+  final String type;
+  final List<String> options;
+  final int correctIndex;
+  final String correctAnswer;
+  final String explanation;
+
+  /// The worker's row as it came, for rows the form cannot edit (essays are
+  /// carried through to the save exactly as read, like extraction does).
+  final Map<String, dynamic> raw;
+
+  bool get isEssay => type == 'essay';
+  bool get hasKey => correctIndex >= 0 && correctIndex < options.length;
+
+  factory GeneratedQuestionData.fromWorkerJson(Map<String, dynamic> map) {
+    final text = (map['text'] ?? map['question'] ?? '').toString().trim();
+    var type = (map['type'] ?? 'mcq').toString().toLowerCase().trim();
+    if (type != 'tf' && type != 'essay') type = 'mcq';
+    final rawOptions = map['options'];
+    var options = rawOptions is List
+        ? rawOptions
+            .map((item) => item.toString().trim())
+            .where((item) => item.isNotEmpty)
+            .toList(growable: false)
+        : const <String>[];
+    final correctAnswer = (map['correctAnswer'] ?? '').toString().trim();
+    if (type == 'tf' && options.length < 2) {
+      options = const ['صح', 'خطأ'];
+    }
+    var correctIndex =
+        map['correctIndex'] is num ? (map['correctIndex'] as num).round() : -1;
+    if (correctIndex < 0 || correctIndex >= options.length) {
+      correctIndex = options.indexOf(correctAnswer);
+    }
+    if (correctIndex < 0 && type == 'tf') {
+      final answer = correctAnswer.toLowerCase();
+      if (answer == 'صح' || answer == 'true') correctIndex = 0;
+      if (answer == 'خطأ' || answer == 'false') correctIndex = 1;
+    }
+    return GeneratedQuestionData(
+      text: text,
+      type: type,
+      options: options,
+      correctIndex: correctIndex,
+      correctAnswer: correctAnswer,
+      explanation: (map['explanation'] ?? '').toString().trim(),
+      raw: map,
+    );
+  }
+}
+
+/// A generated quiz on its way into the creator form.
+class GeneratedQuizResult {
+  const GeneratedQuizResult({
+    required this.title,
+    required this.description,
+    required this.questions,
+    this.requestedCount = 0,
+    this.partial = false,
+  });
+
+  final String title;
+  final String description;
+  final List<GeneratedQuestionData> questions;
+
+  /// How many were asked for, so a partial run can say «رجع X من Y».
+  final int requestedCount;
+
+  /// True when fewer questions came back than asked (a batch failed or
+  /// duplicates collapsed). The questions are still usable.
+  final bool partial;
+
+  factory GeneratedQuizResult.fromWorkerJson(Map<String, dynamic> map) {
+    final rawQuestions = map['questions'];
+    final questions = <GeneratedQuestionData>[];
+    if (rawQuestions is List) {
+      for (final raw in rawQuestions) {
+        if (raw is! Map) continue;
+        final question = GeneratedQuestionData.fromWorkerJson(
+            Map<String, dynamic>.from(raw));
+        if (question.text.isEmpty) continue;
+        if (!question.isEssay && question.options.length < 2) continue;
+        questions.add(question);
+      }
+    }
+    return GeneratedQuizResult(
+      title: (map['title'] ?? '').toString().trim(),
+      description: (map['description'] ?? '').toString().trim(),
+      questions: questions,
+    );
+  }
+}
+
+/// The web's `buildQuestionTypeInstruction`, verbatim: the machine tag at the
+/// end is what the worker reads to keep to the chosen types.
+String questionTypeInstruction(Set<String> types, {bool arabic = true}) {
+  final selected = types.isEmpty ? const ['mcq'] : types.toList();
+  final labels = selected
+      .map((type) => type == 'mcq'
+          ? 'MCQ'
+          : type == 'tf'
+              ? 'True/False'
+              : 'Essay')
+      .join(' + ');
+  final distribution = selected.length > 1
+      ? (arabic
+          ? 'وزّع الأسئلة المختارة بين الأنواع المحددة توزيعاً متوازناً حسب ملاءمة المحتوى.'
+          : 'Distribute the questions across the selected types in a balanced way according to the source content.')
+      : '';
+  return arabic
+      ? 'نوع الأسئلة المسموح فقط: $labels. لا تستخدم أي نوع آخر. $distribution\n[QUESTION_TYPES_ALLOWED:${selected.join(',')}]'
+      : 'Allowed question types only: $labels. Do not use any other type. $distribution\n[QUESTION_TYPES_ALLOWED:${selected.join(',')}]';
+}
+
+/// The topic prompt: the typed topic plus the type instruction, the way the
+/// web creator builds it, with the difficulty and language the maker picked
+/// said in words (the worker's generate route takes a free-text topic; there
+/// is no difficulty field to send).
+String topicGenerationPrompt({
+  required String topic,
+  String difficulty = '',
+  String language = '',
+  Set<String> types = const {'mcq', 'tf', 'essay'},
+}) {
+  final parts = <String>[topic.trim()];
+  if (difficulty.trim().isNotEmpty) {
+    parts.add('مستوى الصعوبة المطلوب: ${difficulty.trim()}.');
+  }
+  if (language.trim().isNotEmpty) {
+    parts.add('اكتب الاختبار كاملًا بلغة: ${language.trim()}.');
+  }
+  parts.add(questionTypeInstruction(types));
+  return parts.join('\n\n');
+}
+
+/// The paste prompt, the web's framing: an English source is not prefixed
+/// with Arabic, because the worker reads the prompt language as a signal for
+/// the output language.
+String pastedTextGenerationPrompt({
+  required String text,
+  Set<String> types = const {'mcq', 'tf', 'essay'},
+}) {
+  final source =
+      '${text.trim()}\n\n${questionTypeInstruction(types, arabic: false)}';
+  final arabicChars = RegExp(r'[\u0600-\u06FF]').allMatches(source).length;
+  final latinChars = RegExp(r'[A-Za-z]').allMatches(source).length;
+  final sourceIsEnglish = latinChars >= 8 && latinChars >= arabicChars * 5;
+  return sourceIsEnglish
+      ? 'Source text for the quiz. Write the title, description, questions, options, answers, and explanations in English only. Do not translate into Arabic.\n\n$source'
+      : 'النص المصدر للأسئلة:\n\n$source';
+}
+
+/// The body `POST /api/ai/generate` reads, the web client's exact shape.
+Map<String, Object?> generateRequestBody({
+  required String topic,
+  required int amount,
+  List<String> alreadyGeneratedQuestions = const [],
+}) {
+  return {
+    'provider': 'inception',
+    'topic': topic,
+    'amount': amount,
+    'alreadyGeneratedQuestions':
+        alreadyGeneratedQuestions.take(100).toList(growable: false),
+    'automatic': false,
+  };
+}
+
+/// The body `POST /api/ai/explain` reads, the web client's exact shape.
+Map<String, Object?> explainRequestBody({
+  required String questionText,
+  required List<String> options,
+  required String correctAnswer,
+}) {
+  return {
+    'questionText': questionText,
+    'options': options,
+    'correctAnswer': correctAnswer,
+  };
+}
+
+/// Turns a worker refusal into Arabic the member can act on. The worker's
+/// own Arabic messages (daily caps, plan refusals) pass through as sent;
+/// English provider text never reaches the screen.
+String workerErrorMessage({
+  required int status,
+  required Map<String, dynamic> body,
+  required String paidMessage,
+  required String failureMessage,
+}) {
+  final message = (body['error'] ?? '').toString().trim();
+  final code = (body['code'] ?? '').toString().trim();
+  if (code == 'plan_required') return paidMessage;
+  if (status == 403) {
+    return RegExp(r'[\u0600-\u06FF]').hasMatch(message) ? message : paidMessage;
+  }
+  if (status == 401) return 'سجّل الدخول أولًا لاستخدام الذكاء الاصطناعي.';
+  if (RegExp(r'[\u0600-\u06FF]').hasMatch(message)) return message;
+  if (status == 429) {
+    return 'الخدمة مشغولة أو وصلت لحد الاستخدام دلوقتي. حاول مرة أخرى بعد شوية.';
+  }
+  return failureMessage;
+}

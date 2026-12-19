@@ -1,0 +1,411 @@
+// «التصنيفات» — the web's academic tracks page (src/components/ExtraFeatures.tsx,
+// CategoriesSection): five fixed tracks, each matched against a quiz's title and
+// description, and the quizzes of the selected track underneath.
+import 'package:flutter/material.dart';
+
+import '../data/quizspace_repository.dart';
+import '../design/qs_motion.dart';
+import '../design/qs_tokens.dart';
+import '../design/qs_widgets.dart';
+import '../models/profile_models.dart';
+
+/// One academic track. [keywords] are matched, lowercased, against a quiz's
+/// title and description, exactly like the web's `getFilteredQuizzes`.
+class QsCategoryTrack {
+  const QsCategoryTrack({
+    required this.id,
+    required this.title,
+    required this.icon,
+    required this.keywords,
+  });
+
+  final String id;
+  final String title;
+  final IconData icon;
+  final List<String> keywords;
+}
+
+const qsCategoryTracks = [
+  QsCategoryTrack(
+    id: 'ai',
+    title: 'الذكاء الاصطناعي',
+    icon: Icons.psychology_alt_rounded,
+    keywords: ['ai', 'intelligence', 'artificial', 'gpt', 'ذكاء'],
+  ),
+  QsCategoryTrack(
+    id: 'web',
+    title: 'تطوير الويب وبرمجة المواقع',
+    icon: Icons.public_rounded,
+    keywords: ['web', 'html', 'css', 'javascript', 'ويب', 'برمجة'],
+  ),
+  QsCategoryTrack(
+    id: 'physics',
+    title: 'الفيزياء وعالم الفلك',
+    icon: Icons.rocket_launch_rounded,
+    keywords: ['physics', 'space', 'astrophysics', 'فيزياء', 'فلك', 'أكاديمي'],
+  ),
+  QsCategoryTrack(
+    id: 'history',
+    title: 'التاريخ والثقافة العامة',
+    icon: Icons.history_edu_rounded,
+    keywords: ['history', 'dates', 'culture', 'تاريخ', 'ثقافة'],
+  ),
+  QsCategoryTrack(
+    id: 'general',
+    title: 'أسئلة عامة ومتنوعة',
+    icon: Icons.info_outline_rounded,
+    keywords: [],
+  ),
+];
+
+/// Quizzes that belong to [trackId]. The general track is everything that
+/// matched none of the other four.
+List<QuizModel> quizzesInTrack(String trackId, List<QuizModel> quizzes) {
+  if (trackId == 'general') {
+    return quizzes.where((quiz) {
+      final haystack = '${quiz.title} ${quiz.description}'.toLowerCase();
+      return !qsCategoryTracks
+          .where((track) => track.id != 'general')
+          .any((track) => track.keywords.any(haystack.contains));
+    }).toList();
+  }
+  final track = qsCategoryTracks.firstWhere((track) => track.id == trackId);
+  return quizzes.where((quiz) {
+    final haystack = '${quiz.title} ${quiz.description}'.toLowerCase();
+    return track.keywords.any(haystack.contains);
+  }).toList();
+}
+
+class CategoriesScreen extends StatefulWidget {
+  const CategoriesScreen(
+      {super.key, required this.repository, this.onOpenQuiz});
+
+  final QuizSpaceRepository repository;
+  final ValueChanged<String>? onOpenQuiz;
+
+  @override
+  State<CategoriesScreen> createState() => _CategoriesScreenState();
+}
+
+class _CategoriesScreenState extends State<CategoriesScreen> {
+  List<QuizModel> _quizzes = const [];
+  bool _loading = true;
+  String? _error;
+  String? _selected;
+  bool _hasMore = false;
+  bool _loadingMore = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final quizzes = await widget.repository.loadCategoryQuizzes();
+      if (!mounted) return;
+      setState(() {
+        _quizzes = quizzes;
+        _hasMore = quizzes.length >= 40;
+        _loading = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _error = 'مش قادرين نجيب الاختبارات دلوقتي. جرّب تاني بعد شوية.';
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _loadMore() async {
+    if (_loadingMore) return;
+    setState(() => _loadingMore = true);
+    try {
+      final page =
+          await widget.repository.loadCategoryQuizzes(offset: _quizzes.length);
+      if (!mounted) return;
+      setState(() {
+        final known = _quizzes.map((quiz) => quiz.id).toSet();
+        _quizzes = [
+          ..._quizzes,
+          ...page.where((quiz) => !known.contains(quiz.id)),
+        ];
+        _hasMore = page.length >= 40;
+        _loadingMore = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _loadingMore = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return CategoriesView(
+      quizzes: _quizzes,
+      loading: _loading,
+      errorMessage: _error,
+      onRetry: _load,
+      onOpenQuiz: widget.onOpenQuiz,
+      selectedCategory: _selected,
+      onSelectCategory: (id) =>
+          setState(() => _selected = _selected == id ? null : id),
+      hasMore: _hasMore,
+      loadingMore: _loadingMore,
+      onLoadMore: _loadMore,
+    );
+  }
+}
+
+/// Pure view, so the capture harness can render it without a repository.
+class CategoriesView extends StatelessWidget {
+  const CategoriesView({
+    super.key,
+    required this.quizzes,
+    required this.loading,
+    required this.errorMessage,
+    required this.onRetry,
+    this.onOpenQuiz,
+    this.selectedCategory,
+    this.onSelectCategory,
+    this.hasMore = false,
+    this.loadingMore = false,
+    this.onLoadMore,
+  });
+
+  final List<QuizModel> quizzes;
+  final bool loading;
+  final String? errorMessage;
+  final VoidCallback onRetry;
+  final ValueChanged<String>? onOpenQuiz;
+  final String? selectedCategory;
+  final ValueChanged<String>? onSelectCategory;
+
+  /// «عرض المزيد»: an older page of public quizzes exists / is loading.
+  final bool hasMore;
+  final bool loadingMore;
+  final VoidCallback? onLoadMore;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final activeQuizzes = selectedCategory == null
+        ? quizzes
+        : quizzesInTrack(selectedCategory!, quizzes);
+    final activeTrack = selectedCategory == null
+        ? null
+        : qsCategoryTracks.firstWhere((track) => track.id == selectedCategory);
+
+    return QsPaper(
+        child: ListView(
+      padding: const EdgeInsets.fromLTRB(
+          QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.xl),
+      children: [
+        QsRise(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              QsIconTile(icon: Icons.layers_rounded),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('الفئات والمسارات الأكاديمية',
+                        style: QsType.cardTitle(t)),
+                    const SizedBox(height: 2),
+                    Text(
+                        'تصفح مسارات علمية حية ومنتقاة بعناية لزيادة تحصيلك المعرفي والتفوق الأكاديمي.',
+                        style: QsType.small(t)),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          'المسارات دي بتتجمّع من موضوع كل اختبار (عنوانه ووصفه)، فالاختبار ممكن يظهر في أكتر من مسار. اضغط على مسار تشوف اختباراته.',
+          style: QsType.micro(t).copyWith(color: t.inkSoft),
+        ),
+        const SizedBox(height: QsSpace.md),
+        if (loading)
+          const QsCatalogSkeleton(label: 'نجهّز المسارات لك…')
+        else if (errorMessage != null)
+          QsErrorState(
+              title: 'تعذّر تحميل المسارات',
+              body: errorMessage!,
+              onRetry: onRetry)
+        else ...[
+          LayoutBuilder(
+            builder: (context, constraints) {
+              const gap = QsSpace.sm;
+              final width = (constraints.maxWidth - gap) / 2;
+              return Wrap(
+                spacing: gap,
+                runSpacing: gap,
+                children: [
+                  for (var i = 0; i < qsCategoryTracks.length; i++)
+                    SizedBox(
+                      width: width,
+                      child: QsRise(
+                        index: i,
+                        child: _TrackCard(
+                          track: qsCategoryTracks[i],
+                          count: quizzesInTrack(qsCategoryTracks[i].id, quizzes)
+                              .length,
+                          selected: selectedCategory == qsCategoryTracks[i].id,
+                          onTap: () =>
+                              onSelectCategory?.call(qsCategoryTracks[i].id),
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+          const SizedBox(height: QsSpace.lg),
+          Row(
+            children: [
+              Icon(Icons.diamond_outlined, size: 16, color: t.accent),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  activeTrack == null
+                      ? 'الاختبارات المتوفرة:'
+                      : 'الاختبارات المتوفرة: ${activeTrack.title}',
+                  style: QsType.cardTitle(t),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              Text('${qsIsolate('${activeQuizzes.length}')} اختبار متاح',
+                  style: QsType.micro(t).copyWith(color: t.inkSoft)),
+            ],
+          ),
+          const SizedBox(height: QsSpace.sm),
+          if (activeQuizzes.isEmpty)
+            QsEmptyState(
+              icon: Icons.diamond_outlined,
+              title: 'المسار ده لسه مفيش فيه اختبارات',
+              body:
+                  'اختار مسار تاني من فوق، أو اضغط تاني على نفس المسار عشان ترجع لكل الاختبارات.',
+            )
+          else
+            for (var i = 0; i < activeQuizzes.length; i++) ...[
+              if (i > 0) const SizedBox(height: QsSpace.sm),
+              QsRise(
+                index: i,
+                child: QsQuizCard(
+                  quiz: activeQuizzes[i],
+                  onOpen: onOpenQuiz == null
+                      ? null
+                      : () => onOpenQuiz!(activeQuizzes[i].id),
+                ),
+              ),
+            ],
+          if (onLoadMore != null) ...[
+            const SizedBox(height: QsSpace.md),
+            QsShowMoreButton(
+              hasMore: hasMore,
+              loading: loadingMore,
+              onPressed: onLoadMore,
+              label: 'عرض المزيد من الاختبارات',
+              endLabel: quizzes.isEmpty ? null : 'دي كل الاختبارات المتاحة',
+            ),
+          ],
+        ],
+      ],
+    ));
+  }
+}
+
+/// A stamped category tile: raised paper, brass edge when chosen, the icon
+/// pressed into a paper-deep medallion, the count as an odometer pill.
+/// One material for every track — the old per-track literal colours are out.
+class _TrackCard extends StatelessWidget {
+  const _TrackCard(
+      {required this.track,
+      required this.count,
+      required this.selected,
+      required this.onTap});
+
+  final QsCategoryTrack track;
+  final int count;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return QsPressable(
+      borderRadius: QsRadius.card,
+      semanticLabel: '${track.title}، $count اختبار',
+      squashX: QsMotion.pressTileScaleX,
+      squashY: QsMotion.pressTileScaleY,
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: QsMotion.press,
+        curve: QsMotion.easeEnter,
+        padding: const EdgeInsets.all(QsSpace.md),
+        decoration: BoxDecoration(
+          color: selected ? t.paperDeep : t.paperRaised,
+          borderRadius: BorderRadius.circular(QsRadius.card),
+          border: Border.all(
+              color: selected ? t.brass : t.lineStrong,
+              width: selected ? 1.6 : 1),
+          boxShadow: t.hardShadow(dx: selected ? 3 : 2, dy: selected ? 3 : 2),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 46,
+              height: 46,
+              decoration: BoxDecoration(
+                color: selected ? t.primaryFill : t.paperDeep,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: selected ? t.brass : t.line),
+              ),
+              child: Icon(track.icon,
+                  color: selected ? t.onPrimary : t.accent, size: 23),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              track.title,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: QsType.small(t).copyWith(
+                  fontWeight: FontWeight.w800,
+                  color: selected ? t.accent : t.ink),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                QsOdometer(
+                  value: count,
+                  style: QsType.metric(t).copyWith(fontSize: 17),
+                  semanticsLabel: '$count اختبار',
+                ),
+                const SizedBox(width: 5),
+                Text('اختبار',
+                    style: QsType.micro(t).copyWith(color: t.inkSoft)),
+                if (selected) ...[
+                  const SizedBox(width: 6),
+                  Icon(Icons.check_circle_rounded, size: 16, color: t.accent),
+                ],
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

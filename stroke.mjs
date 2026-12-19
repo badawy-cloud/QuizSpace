@@ -1,0 +1,17 @@
+import { chromium } from 'playwright';
+const face = process.argv[2] || 'harmattan';
+const out = process.argv[3] || `/downloads/wb-${face}`;
+const url = `http://localhost:5199/dev/wb-stroke.html${face === 'ruqaa' ? '?face=ruqaa' : ''}`;
+const browser = await chromium.launch({ channel: 'chrome', args: ['--no-sandbox','--disable-dev-shm-usage'] });
+const page = await browser.newPage({ viewport: { width: 1000, height: 320 }, deviceScaleFactor: 2 });
+const errs = []; page.on('pageerror', e => errs.push(String(e)));
+await page.goto(url, { waitUntil: 'domcontentloaded' });
+await page.waitForFunction(() => window.__ink, null, { timeout: 20000 }).catch(()=>{});
+await page.waitForTimeout(900);
+await page.screenshot({ path: `${out}-mid.png`, clip: { x: 0, y: 0, width: 1000, height: 320 } });
+await page.waitForTimeout(6000);
+const stats = await page.evaluate(() => ({ ink: window.__ink, visible: document.querySelectorAll('#pen line[opacity="1"]').length }));
+const box = await page.evaluate(() => { const s = document.querySelector('svg').getBoundingClientRect(); return { x: Math.round(s.x), y: Math.round(s.y), w: Math.round(s.width), h: Math.round(s.height) }; });
+await page.screenshot({ path: `${out}-done.png`, clip: { x: box.x, y: box.y, width: box.w, height: box.h } });
+console.log(JSON.stringify({ face, stats, box, errs: errs.slice(0,2) }));
+await browser.close();

@@ -1,0 +1,2673 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
+
+import '../data/quizspace_repository.dart';
+import 'package:flutter/physics.dart';
+
+import '../design/qs_motion.dart';
+import '../design/qs_tokens.dart';
+import '../design/qs_widgets.dart';
+import '../models/quiz_models.dart';
+import '../services/mobile_ai_service.dart';
+import '../widgets/ai_depth_widgets.dart';
+import '../widgets/mascot/cosmo_mascot.dart';
+import 'error_bank_screen.dart';
+
+/// Quiz solving on the paper/ink/brass sheet: publisher bar, «حل»/«كروت»
+/// segmented tabs, goal-gradient progress, the question card with its timer
+/// ring, lettered options, and a fixed bottom bar. «كروت» is a study mode
+/// over the same questions — it never touches answers, scoring or the timer
+/// semantics; the clock keeps running and the card says so.
+class QuizSolveScreen extends StatefulWidget {
+  const QuizSolveScreen(
+      {super.key,
+      required this.repository,
+      required this.quizId,
+      this.challenge = false});
+
+  final QuizSpaceRepository repository;
+  final String quizId;
+
+  /// Opened from a `?challenge=true` share link: the solve is framed as
+  /// a friend's challenge and the result offers the share-back door.
+  final bool challenge;
+
+  @override
+  State<QuizSolveScreen> createState() => _QuizSolveScreenState();
+}
+
+class _QuizSolveScreenState extends State<QuizSolveScreen> {
+  QuizDetailModel? _quiz;
+  List<String?> _answers = const [];
+  Object? _error;
+  bool _loading = true;
+  bool _submitting = false;
+
+  /// Questions the server says are essays, so the review can say «في انتظار
+  /// التصحيح» instead of leaving them looking unanswered.
+  final Set<int> _essayQuestions = <int>{};
+  int _page = 0;
+  Map<String, dynamic>? _result;
+  Timer? _ticker;
+  int _remainingSeconds = 0;
+  // One key per solve attempt. A retry of this attempt reuses it, so a save that
+  // landed on the server but timed out here returns the stored completion
+  // instead of writing a second one and paying the points twice.
+  final String _attemptKey = newQuizAttemptKey();
+  // The server's verdict per question page. The key is not in the payload, so
+  // right and wrong come from check_answer, one question at a time.
+  final Map<int, bool> _verdicts = <int, bool>{};
+  final Set<int> _checking = <int>{};
+  // Questions whose verdict never arrived. The answer stays frozen and the
+  // screen says it could not check, with a retry, instead of leaving the learner
+  // looking at "your answer was recorded" with no right or wrong.
+  final Set<int> _checkFailed = <int>{};
+
+  /// The server review's own rows by question index, kept from the
+  /// post-submit read: the correct answer in each row is what the review's
+  /// «اشرح لي الإجابة» sends to the worker. It only exists after the attempt
+  /// is stored, so no key can leak into the solving screen.
+  final Map<int, QuizReviewItem> _reviewItems = <int, QuizReviewItem>{};
+
+  /// This account's like/dislike per question id, for the review cards.
+  Map<String, String> _ratings = const {};
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final quiz = await widget.repository.loadQuizDetails(widget.quizId);
+      if (!mounted) return;
+      setState(() {
+        _quiz = quiz;
+        _answers = List<String?>.filled(quiz.questions.length, null);
+        _loading = false;
+        _remainingSeconds = quiz.timeLimit > 0 ? quiz.timeLimit * 60 : 0;
+        // Which questions are written answers is the payload's own knowledge and
+        // the person just typed them here. It is settled now, so the review says
+        // «في انتظار التصحيح» even when the review read never answers.
+        _essayQuestions
+          ..clear()
+          ..addAll(<int>{
+            for (var index = 0; index < quiz.questions.length; index++)
+              if (quiz.questions[index].isEssay) index,
+          });
+      });
+      _startTimer();
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _error = error;
+          _loading = false;
+        });
+      }
+    }
+  }
+
+  void _startTimer() {
+    _ticker?.cancel();
+    if (_remainingSeconds <= 0) return;
+    _ticker = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_remainingSeconds <= 1) {
+        timer.cancel();
+        setState(() => _remainingSeconds = 0);
+        _submit();
+        return;
+      }
+      setState(() => _remainingSeconds -= 1);
+    });
+  }
+
+  void _selectAnswer(String answer) {
+    // One tap commits the answer and freezes that question, the way the site
+    // behaves: the choice is fixed, the feedback is fixed with it, and a later
+    // tap cannot change either. Daily quizzes are the exception on the site and
+    // are handled where the option colours are drawn.
+    if (_answers[_page] != null) return;
+    final question = _quiz?.questions[_page];
+    setState(() => _answers[_page] = answer);
+    if (question == null) return;
+    final selectedIndex = question.options.indexOf(answer);
+    if (selectedIndex < 0) return;
+    _checkAnswer(_page, selectedIndex);
+  }
+
+  /// Asks the server whether one committed answer is right. A refusal or a
+  /// failure leaves the question unmarked rather than guessing, and the stored
+  /// attempt still scores on the server.
+  Future<void> _checkAnswer(int page, int selectedIndex) async {
+    if (_checking.contains(page)) return;
+    setState(() {
+      _checking.add(page);
+      _checkFailed.remove(page);
+    });
+    var answered = false;
+    try {
+      final verdict = await widget.repository.checkAnswer(
+        quizId: widget.quizId,
+        questionIndex: page,
+        selectedIndex: selectedIndex,
+      );
+      if (verdict != null) {
+        answered = true;
+        if (mounted) setState(() => _verdicts[page] = verdict);
+      }
+    } catch (_) {
+      // A refusal or a failure is not a verdict. Say so below rather than
+      // guessing right, and never guess wrong.
+    } finally {
+      if (mounted) {
+        setState(() {
+          _checking.remove(page);
+          if (!answered) _checkFailed.add(page);
+        });
+      }
+    }
+  }
+
+  /// Asks again for a verdict on an answer that was committed but never marked.
+  Future<void> _retryCheck(int page) async {
+    final question = _quiz?.questions[page];
+    final answer = page < _answers.length ? _answers[page] : null;
+    if (question == null || answer == null) return;
+    final selectedIndex = question.options.indexOf(answer);
+    if (selectedIndex < 0) return;
+    await _checkAnswer(page, selectedIndex);
+  }
+
+  Future<void> _next() async {
+    final quiz = _quiz;
+    if (quiz == null) return;
+    if (_answers[_page] == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('اختار إجابة الأول عشان تكمل.')));
+      return;
+    }
+    if (_page < quiz.questions.length - 1) {
+      setState(() => _page += 1);
+      return;
+    }
+    await _submit();
+  }
+
+  void _previous() {
+    if (_page == 0) return;
+    setState(() => _page -= 1);
+  }
+
+  void _answerEssay(int page, String text) {
+    if (page < 0 || page >= _answers.length) return;
+    setState(() => _answers[page] = text.trim().isEmpty ? null : text);
+  }
+
+  /// The written answers on this attempt, keyed by question position, taken from
+  /// the questions the server calls essays.
+  Map<int, String> _essayAnswers() {
+    final quiz = _quiz;
+    if (quiz == null) return const {};
+    final essays = <int, String>{};
+    for (var index = 0;
+        index < quiz.questions.length && index < _answers.length;
+        index++) {
+      if (!quiz.questions[index].isEssay) continue;
+      final written = (_answers[index] ?? '').trim();
+      if (written.isNotEmpty) essays[index] = written;
+    }
+    return essays;
+  }
+
+  Future<void> _submit() async {
+    final quiz = _quiz;
+    if (quiz == null || _submitting) return;
+    setState(() => _submitting = true);
+    try {
+      final result = await widget.repository.submitQuizAttempt(
+        quizId: quiz.id,
+        answers: _answers,
+        clientAttemptKey: _attemptKey,
+        essayAnswers: _essayAnswers(),
+      );
+      if (!mounted) return;
+      _ticker?.cancel();
+      setState(() {
+        _result = result;
+        _submitting = false;
+      });
+      if (result['essays_stored'] == false) {
+        // The attempt landed, the written answers did not. Say so instead of
+        // showing a review that looks like the student wrote nothing.
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text(
+                'المحاولة اتحفظت، بس الإجابة المقالية مش متسجلة. ابعت الاختبار تاني.')));
+      }
+      await _loadReview(quiz);
+      // Ratings fail soft: the review stands without them.
+      try {
+        final ratings =
+            await widget.repository.loadMyQuestionRatings(quizId: quiz.id);
+        if (mounted) setState(() => _ratings = ratings);
+      } catch (_) {}
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _submitting = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+            content: Text(error is MobileSessionException
+                ? error.message
+                : 'تعذر حفظ المحاولة. حاول مرة أخرى.')),
+      );
+    }
+  }
+
+  /// The site's own review of the attempt that was just stored. It carries the
+  /// key for every question, so the review is scored against the server rather
+  /// than against a payload the phone no longer gets one from. A question the
+  /// review cannot settle stays unknown: it is never turned into "wrong".
+  Future<void> _loadReview(QuizDetailModel quiz) async {
+    // The quiz payload already says which questions are essays, and the person
+    // just typed those answers on this device. Knowing that must not depend on a
+    // server row existing, or on the review read succeeding: an essay whose
+    // answer could not be stored is still an essay waiting for a person, never a
+    // question with no key. So it is applied before the read, not inside it.
+    final deviceEssays = <int>{
+      for (var index = 0; index < quiz.questions.length; index++)
+        if (quiz.questions[index].isEssay) index,
+    };
+    if (mounted && deviceEssays.isNotEmpty) {
+      setState(() {
+        _essayQuestions
+          ..clear()
+          ..addAll(deviceEssays);
+      });
+    }
+    try {
+      final review = await widget.repository.loadQuizReview(quiz.id);
+      if (!mounted) return;
+      final verdicts = <int, bool>{..._verdicts};
+      final essays = <int>{...deviceEssays};
+      final items = <int, QuizReviewItem>{};
+      for (final item in review.items) {
+        final index = item.position - 1;
+        if (index < 0 || index >= quiz.questions.length) continue;
+        items[index] = item;
+        if (item.isEssay) {
+          essays.add(index);
+          continue;
+        }
+        final key = item.keyIndex;
+        if (key == null) continue;
+        final chosen = index < _answers.length ? _answers[index] : null;
+        if (chosen == null) continue;
+        final chosenIndex = quiz.questions[index].options.indexOf(chosen);
+        if (chosenIndex < 0) continue;
+        verdicts[index] = chosenIndex == key;
+      }
+      setState(() {
+        _verdicts
+          ..clear()
+          ..addAll(verdicts);
+        _essayQuestions
+          ..clear()
+          ..addAll(essays);
+        _reviewItems
+          ..clear()
+          ..addAll(items);
+      });
+    } catch (_) {
+      // No review: the verdicts from the checks stand, and anything they never
+      // settled is shown as unknown rather than as a wrong answer.
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    if (_loading) {
+      return Scaffold(
+        backgroundColor: t.paper,
+        appBar: AppBar(
+            backgroundColor: t.paperRaised,
+            title: const Text('جارٍ فتح الاختبار')),
+        body: QsPaper(
+          child: const Padding(
+            padding: EdgeInsets.all(QsSpace.page),
+            child: SingleChildScrollView(
+                child: QsPageSkeleton(label: 'بنجهّز الأسئلة…')),
+          ),
+        ),
+      );
+    }
+    if (_error != null || _quiz == null) {
+      return Scaffold(
+        backgroundColor: t.paper,
+        appBar: AppBar(backgroundColor: t.paperRaised),
+        body: QsPaper(
+          child: Padding(
+            padding: const EdgeInsets.all(QsSpace.page),
+            child: Center(
+              child: QsErrorState(
+                title: 'تعذر فتح الاختبار',
+                body: 'الاختبار ده محتاج اتصال بالإنترنت. جرّب تفتحه تاني.',
+                onRetry: () {
+                  setState(() {
+                    _loading = true;
+                    _error = null;
+                  });
+                  _load();
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    final quiz = _quiz!;
+    if (_result != null) {
+      return QuizResultView(
+        quiz: quiz,
+        answers: _answers,
+        verdicts: _verdicts,
+        essayQuestions: _essayQuestions,
+        result: _result!,
+        correctAnswers: {
+          for (final entry in _reviewItems.entries)
+            if (entry.value.correctAnswer.isNotEmpty)
+              entry.key: entry.value.correctAnswer,
+        },
+        ratings: _ratings,
+        onRateQuestion: (questionId, rating) async {
+          await widget.repository.rateQuestion(
+            quizId: quiz.id,
+            questionId: questionId,
+            rating: rating,
+          );
+          if (mounted) {
+            setState(() => _ratings = {..._ratings, questionId: rating});
+          }
+        },
+        onOpenErrorBank: () => Navigator.of(context).push(QsRoute(
+          builder: (_) => ErrorBankScreen(repository: widget.repository),
+        )),
+        challenge: widget.challenge,
+        onExit: () => Navigator.of(context).pop(),
+      );
+    }
+    if (quiz.questions.isEmpty) {
+      return Scaffold(
+        backgroundColor: t.paper,
+        appBar: AppBar(backgroundColor: t.paperRaised),
+        body: QsPaper(
+          child: const Padding(
+            padding: EdgeInsets.all(QsSpace.page),
+            child: Center(
+              child: QsEmptyState(
+                icon: Icons.description_outlined,
+                title: 'الاختبار لا يحتوي أسئلة صالحة',
+                body: 'ارجع واختار اختبارًا تاني من الاستكشاف.',
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return QuizSolveView(
+      challenge: widget.challenge,
+      quiz: quiz,
+      page: _page,
+      answers: _answers,
+      verdicts: _verdicts,
+      checking: _checking,
+      failedChecks: _checkFailed,
+      remainingSeconds: _remainingSeconds,
+      submitting: _submitting,
+      onSelect: _selectAnswer,
+      onEssayChanged: _answerEssay,
+      onNext: _next,
+      onPrevious: _previous,
+      onRetryCheck: _retryCheck,
+      onExit: () => Navigator.of(context).pop(),
+    );
+  }
+}
+
+/// Pure solver UI so the layout can be rendered and compared without network.
+///
+/// Owns only presentation state: which tab («حل» or «كروت») is showing and,
+/// in cards mode, which card is up and whether it is flipped. Answers,
+/// verdicts, page and clock all arrive from the screen and are never
+/// mutated here, so studying cannot change a score.
+class QuizSolveView extends StatefulWidget {
+  const QuizSolveView({
+    super.key,
+    required this.quiz,
+    required this.page,
+    required this.answers,
+    required this.verdicts,
+    required this.checking,
+    this.failedChecks = const <int>{},
+    required this.remainingSeconds,
+    required this.onSelect,
+    this.onEssayChanged,
+    required this.onNext,
+    required this.onPrevious,
+    required this.onExit,
+    this.onRetryCheck,
+    this.submitting = false,
+    this.challenge = false,
+  });
+
+  /// A friend's challenge link brought the member here; the banner
+  /// under the publisher bar says so before the first question.
+  final bool challenge;
+
+  final QuizDetailModel quiz;
+  final int page;
+  final List<String?> answers;
+
+  /// Server verdict per question page; empty until check_answer answers.
+  final Map<int, bool> verdicts;
+  final Set<int> checking;
+
+  /// Questions where the verdict never arrived, so the screen can say so.
+  final Set<int> failedChecks;
+
+  /// Asks the server again for an answer that was committed but never marked.
+  final ValueChanged<int>? onRetryCheck;
+  final int remainingSeconds;
+  final ValueChanged<String> onSelect;
+
+  /// A written answer, as the player types it. Null in the capture-only views,
+  /// where nothing is being answered.
+  final void Function(int page, String text)? onEssayChanged;
+  final Future<void> Function() onNext;
+  final VoidCallback onPrevious;
+  final VoidCallback onExit;
+  final bool submitting;
+
+  static const letters = ['أ', 'ب', 'ج', 'د', 'هـ', 'و', 'ز', 'ح'];
+
+  @override
+  State<QuizSolveView> createState() => _QuizSolveViewState();
+}
+
+class _QuizSolveViewState extends State<QuizSolveView> {
+  /// 0 = «حل», 1 = «كروت». The solve tab is the honest default: it is the
+  /// mode that records answers, and cards never pretend to.
+  int _mode = 0;
+  late int _cardIndex = widget.page;
+  bool _flipped = false;
+
+  void _setMode(int mode) {
+    if (mode == _mode) return;
+    setState(() {
+      _mode = mode;
+      if (mode == 1) {
+        // Open the deck at the question being solved, face up.
+        _cardIndex = widget.page.clamp(0, widget.quiz.questions.length - 1);
+        _flipped = false;
+      }
+    });
+  }
+
+  void _moveCard(int delta) {
+    final next =
+        (_cardIndex + delta).clamp(0, widget.quiz.questions.length - 1);
+    if (next == _cardIndex) return;
+    setState(() {
+      _cardIndex = next;
+      _flipped = false;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final quiz = widget.quiz;
+    final total = quiz.questions.length;
+    final inCards = _mode == 1;
+    final shownIndex = inCards ? _cardIndex : widget.page;
+
+    return Scaffold(
+      backgroundColor: t.paper,
+      body: QsPaper(
+        child: SafeArea(
+          bottom: false,
+          child: Column(
+            children: [
+              Container(
+                padding:
+                    const EdgeInsets.fromLTRB(QsSpace.page, 8, QsSpace.page, 8),
+                decoration: BoxDecoration(
+                  color: t.paperRaised,
+                  border: Border(bottom: BorderSide(color: t.lineStrong)),
+                ),
+                child: Row(
+                  children: [
+                    QsPressable(
+                      borderRadius: QsRadius.chip,
+                      onTap: widget.onExit,
+                      semanticLabel: 'خروج',
+                      child: Container(
+                        height: 44,
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                        decoration: BoxDecoration(
+                          color: t.paperDeep,
+                          borderRadius: BorderRadius.circular(QsRadius.chip),
+                          border: Border.all(color: t.lineStrong),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.logout_rounded, size: 16, color: t.ink),
+                            const SizedBox(width: 6),
+                            Text('خروج',
+                                style: QsType.micro(t).copyWith(
+                                    color: t.ink,
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w800)),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: QsSpace.sm),
+                    Expanded(
+                      child: Align(
+                        alignment: AlignmentDirectional.centerEnd,
+                        child: QsPill(
+                          label:
+                              'الناشر: ${qsIsolate(quiz.creatorName.isEmpty ? 'Quiz Space' : quiz.creatorName)}',
+                          tone: QsPillTone.neutral,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (widget.challenge)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                      QsSpace.page, QsSpace.md, QsSpace.page, 0),
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(QsSpace.md),
+                    decoration: BoxDecoration(
+                      color:
+                          t.primaryFill.withValues(alpha: t.isDark ? .22 : .14),
+                      borderRadius: BorderRadius.circular(QsRadius.tile),
+                      border: Border.all(color: t.brass),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(Icons.sports_kabaddi_rounded,
+                            size: 22, color: t.accent),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'ده تحدي من صاحبك. حل الاختبار، وفي النتيجة هتلاقي زر يبعت له نتيجتك وتحديه يجيب أعلى منك.',
+                            style: QsType.small(t).copyWith(
+                                color: t.ink, fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                    QsSpace.page, QsSpace.md, QsSpace.page, 0),
+                child: Row(
+                  children: [
+                    Expanded(
+                      flex: 3,
+                      child: QsSegmentedTabs(
+                        labels: const ['حل', 'كروت'],
+                        icons: const [
+                          Icons.description_outlined,
+                          Icons.style_outlined
+                        ],
+                        selectedIndex: _mode,
+                        onSelect: _setMode,
+                      ),
+                    ),
+                    const SizedBox(width: QsSpace.sm),
+                    QsPill(
+                      label: qsIsolate('${shownIndex + 1}/$total'),
+                      icon: Icons.view_agenda_outlined,
+                      tone: QsPillTone.brass,
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                    QsSpace.page, QsSpace.md, QsSpace.page, 0),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            inCards
+                                ? 'الكارت ${shownIndex + 1} من $total'
+                                : 'السؤال ${widget.page + 1} من $total',
+                            style: QsType.micro(t).copyWith(
+                                color: t.ink,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w800),
+                          ),
+                        ),
+                        if (inCards)
+                          Text('وضع مذاكرة — مش بيتحسب',
+                              style: QsType.micro(t).copyWith(
+                                  color: t.accent,
+                                  fontWeight: FontWeight.w800)),
+                      ],
+                    ),
+                    const SizedBox(height: 7),
+                    QsProgressBar(
+                      value: shownIndex + 1,
+                      total: total,
+                      showLabel: false,
+                      height: 8,
+                    ),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: AnimatedSwitcher(
+                  duration: qsReduceMotion(context)
+                      ? Duration.zero
+                      : QsMotion.tabSwitch,
+                  switchInCurve: QsMotion.easeEnter,
+                  switchOutCurve: QsMotion.easeExit,
+                  transitionBuilder: (child, animation) => FadeTransition(
+                    opacity: animation,
+                    child: SlideTransition(
+                      position: Tween<Offset>(
+                              begin: const Offset(0, .02), end: Offset.zero)
+                          .animate(animation),
+                      child: child,
+                    ),
+                  ),
+                  child: inCards
+                      ? _FlashcardsDeck(
+                          key: const ValueKey('cards'),
+                          quiz: quiz,
+                          index: _cardIndex,
+                          flipped: _flipped,
+                          answers: widget.answers,
+                          verdicts: widget.verdicts,
+                          remainingSeconds: widget.remainingSeconds,
+                          onFlip: () => setState(() => _flipped = !_flipped),
+                          onMove: _moveCard,
+                        )
+                      : _SolveBody(key: const ValueKey('solve'), view: widget),
+                ),
+              ),
+              if (!inCards) _SolveBottomBar(view: widget),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The «حل» body: timer ring, status, question, lettered options.
+class _SolveBody extends StatelessWidget {
+  const _SolveBody({super.key, required this.view});
+
+  final QuizSolveView view;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final quiz = view.quiz;
+    final page = view.page;
+    final question = quiz.questions[page];
+    final selected = view.answers.length > page ? view.answers[page] : null;
+    final selectedIndex =
+        selected == null ? -1 : question.options.indexOf(selected);
+    // The site shows right or wrong the moment an answer is committed, in every
+    // mode except the daily quiz: there the key stays private until the server
+    // has verified the submission, so the pick is highlighted and nothing is
+    // revealed. Essays are graded after submit and never reach this path.
+    final isDaily = quiz.id.trim().toLowerCase().startsWith('daily-');
+    final verdict = view.verdicts[page];
+    final revealed = selectedIndex >= 0 && !isDaily && verdict != null;
+    final pickedRight = verdict == true;
+    final checking = view.checking.contains(page);
+    final checkFailed = selectedIndex >= 0 &&
+        !isDaily &&
+        verdict == null &&
+        view.failedChecks.contains(page);
+    final status = question.isEssay
+        ? (selected == null
+            ? 'اكتب إجابتك، وهتتصحح يدويًا'
+            : 'اتسجلت إجابتك، وفي انتظار التصحيح')
+        : selected == null
+            ? 'بانتظار إجابتك'
+            : revealed
+                ? (pickedRight ? 'الإجابة صحيحة' : 'الإجابة خاطئة')
+                : checking
+                    ? 'جارٍ التحقق من إجابتك…'
+                    : checkFailed
+                        ? 'تعذر التحقق من الإجابة الآن، اختيارك محفوظ'
+                        : 'تم تسجيل إجابتك';
+    final statusColor = revealed
+        ? (pickedRight ? t.success : t.brick)
+        : checkFailed
+            ? t.brick
+            : t.accent;
+    // كوزمو بيعلّق على الإجابة: بيفكّر وقت التحقق، بيسقّف للصح (وبيولّع
+    // لو دي تالت إجابة صح ورا بعض)، وبيزعل للغلط، ومستني قبل الاختيار.
+    var correctStreak = 0;
+    for (var i = page; i >= 0 && view.verdicts[i] == true; i--) {
+      correctStreak++;
+    }
+    final mascotState = checking
+        ? MascotState.thinking
+        : revealed
+            ? (pickedRight
+                ? (correctStreak >= 3
+                    ? MascotState.streak
+                    : MascotState.celebrate)
+                : MascotState.wrong)
+            : checkFailed
+                ? MascotState.error
+                : selected == null
+                    ? MascotState.waiting
+                    : MascotState.idle;
+
+    return AnimatedSwitcher(
+      duration: qsReduceMotion(context) ? Duration.zero : QsMotion.route,
+      switchInCurve: QsMotion.easeEnter,
+      switchOutCurve: QsMotion.easeExit,
+      transitionBuilder: (child, animation) => FadeTransition(
+        opacity: animation,
+        child: SlideTransition(
+          position: Tween<Offset>(begin: const Offset(0, .03), end: Offset.zero)
+              .animate(animation),
+          child: child,
+        ),
+      ),
+      child: SingleChildScrollView(
+        key: ValueKey(page),
+        padding: const EdgeInsets.fromLTRB(
+            QsSpace.page, QsSpace.md, QsSpace.page, QsSpace.lg),
+        child: Hero(
+          // Solve-side destination for a Discover card flight; the tag is
+          // the quiz's own id, unique per route. From other doors (home,
+          // library) there is no source hero and this is a safe no-op.
+          tag: 'qs-quiz-card-${quiz.id}',
+          child: QsCard(
+            padding: const EdgeInsets.all(QsSpace.lg),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    CosmoMascot(
+                      key: ValueKey('mascot-$page-$mascotState'),
+                      state: mascotState,
+                      size: 46,
+                    ),
+                    const SizedBox(width: QsSpace.sm),
+                    Expanded(
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            status,
+                            style: QsType.micro(t).copyWith(
+                                color: statusColor,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w800),
+                          ),
+                          if (checkFailed)
+                            QsPressable(
+                              borderRadius: QsRadius.chip,
+                              onTap: () => view.onRetryCheck?.call(page),
+                              semanticLabel: 'جرّب تاني',
+                              child: Container(
+                                constraints:
+                                    const BoxConstraints(minHeight: 44),
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 12),
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: t.paperDeep,
+                                  borderRadius:
+                                      BorderRadius.circular(QsRadius.chip),
+                                  border: Border.all(color: t.lineStrong),
+                                ),
+                                child: Text(
+                                  'جرّب تاني',
+                                  style: QsType.micro(t).copyWith(
+                                      color: t.ink,
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w800),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: QsSpace.sm),
+                    _TimerRing(
+                      remainingSeconds: view.remainingSeconds,
+                      totalSeconds:
+                          quiz.timeLimit > 0 ? quiz.timeLimit * 60 : 0,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: QsSpace.md),
+                Text(
+                  question.text,
+                  textAlign: TextAlign.center,
+                  style:
+                      QsType.cardTitle(t).copyWith(fontSize: 19, height: 1.5),
+                ),
+                const SizedBox(height: QsSpace.lg),
+                if (question.isEssay)
+                  _EssayField(
+                    page: page,
+                    initialText: page < view.answers.length
+                        ? (view.answers[page] ?? '')
+                        : '',
+                    onChanged: view.onEssayChanged,
+                  ),
+                for (var i = 0; i < question.options.length; i++)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: QsSpace.sm),
+                    child: QsShake(
+                      trigger:
+                          revealed && i == selectedIndex && verdict == false
+                              ? 'wrong-$page'
+                              : null,
+                      child: QsPop(
+                        trigger:
+                            revealed && i == selectedIndex && verdict == true
+                                ? 'right-$page'
+                                : null,
+                        child: _OptionTile(
+                          letter: i < QuizSolveView.letters.length
+                              ? QuizSolveView.letters[i]
+                              : '${i + 1}',
+                          label: question.options[i],
+                          selected: i == selectedIndex,
+                          unverified: checkFailed && i == selectedIndex,
+                          correct:
+                              revealed && i == selectedIndex && verdict == true,
+                          wrong: revealed &&
+                              i == selectedIndex &&
+                              verdict == false,
+                          dimmed: revealed && i != selectedIndex,
+                          onTap: () => view.onSelect(question.options[i]),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SolveBottomBar extends StatelessWidget {
+  const _SolveBottomBar({required this.view});
+
+  final QuizSolveView view;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final page = view.page;
+    final total = view.quiz.questions.length;
+    final last = page == total - 1;
+    return Container(
+      padding: EdgeInsets.fromLTRB(QsSpace.page, QsSpace.sm, QsSpace.page,
+          QsSpace.md + MediaQuery.paddingOf(context).bottom),
+      decoration: BoxDecoration(
+        color: t.paperRaised,
+        border: Border(top: BorderSide(color: t.lineStrong)),
+      ),
+      child: Row(
+        children: [
+          if (page > 0)
+            QsPressable(
+              borderRadius: QsRadius.chip,
+              onTap: view.onPrevious,
+              semanticLabel: 'السابق',
+              child: Container(
+                height: 48,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                decoration: BoxDecoration(
+                  color: t.paperDeep,
+                  borderRadius: BorderRadius.circular(QsRadius.chip),
+                  border: Border.all(color: t.lineStrong),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.arrow_forward_rounded, size: 17, color: t.ink),
+                    const SizedBox(width: 5),
+                    Text('السابق',
+                        style: QsType.button(t).copyWith(fontSize: 13)),
+                  ],
+                ),
+              ),
+            ),
+          const SizedBox(width: QsSpace.sm),
+          Expanded(
+            child: QsBidiText(
+              qsIsolate('${page + 1} / $total'),
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: QsType.micro(t).copyWith(
+                  color: t.ink, fontSize: 12.5, fontWeight: FontWeight.w800),
+            ),
+          ),
+          const SizedBox(width: QsSpace.sm),
+          QsPressable(
+            borderRadius: QsRadius.chip,
+            onTap: view.submitting ? null : () => view.onNext(),
+            semanticLabel:
+                view.submitting ? 'بيتحفظ' : (last ? 'إنهاء وحفظ' : 'التالي'),
+            child: Container(
+              height: 48,
+              padding: const EdgeInsets.symmetric(horizontal: 18),
+              decoration: BoxDecoration(
+                color: t.primaryFill,
+                borderRadius: BorderRadius.circular(QsRadius.chip),
+                border: Border.all(color: t.brass),
+                boxShadow: t.hardShadow(dx: 2, dy: 2),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (view.submitting)
+                    SizedBox(
+                        width: 15,
+                        height: 15,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: t.onPrimary))
+                  else
+                    Icon(last ? Icons.check_rounded : Icons.arrow_back_rounded,
+                        size: 17, color: t.onPrimary),
+                  const SizedBox(width: 6),
+                  Text(
+                    view.submitting
+                        ? 'بيتحفظ…'
+                        : (last ? 'إنهاء وحفظ' : 'التالي'),
+                    style: QsType.button(t, color: t.onPrimary)
+                        .copyWith(fontSize: 13.5),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The clock as a drawn ring: the arc is the share of the quiz's own time
+/// still left, animated between seconds, brick in the last half minute.
+/// Untimed quizzes draw a full brass ring and say so — no invented deadline.
+class _TimerRing extends StatelessWidget {
+  const _TimerRing(
+      {required this.remainingSeconds, required this.totalSeconds});
+
+  final int remainingSeconds;
+  final int totalSeconds;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final timed = totalSeconds > 0;
+    final minutes = remainingSeconds ~/ 60;
+    final seconds = remainingSeconds % 60;
+    final clock = '$minutes:${seconds.toString().padLeft(2, '0')}';
+    final low = timed && remainingSeconds > 0 && remainingSeconds <= 30;
+    final fraction =
+        timed ? (remainingSeconds / totalSeconds).clamp(0.0, 1.0) : 1.0;
+    final ringColor = low ? t.brick : t.accent;
+    return Semantics(
+      label: timed ? 'الوقت المتبقي $clock' : 'بدون وقت محدد',
+      child: ExcludeSemantics(
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text(timed ? 'الوقت المتبقي' : 'بدون وقت محدد',
+                    style: QsType.micro(t).copyWith(fontSize: 10.5)),
+                QsBidiText(
+                  timed ? clock : '∞',
+                  style: QsType.cardTitle(t).copyWith(
+                    fontFamily: QsType.displayFamily,
+                    fontSize: 16,
+                    color: low ? t.brick : t.ink,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(width: 9),
+            SizedBox(
+              width: 40,
+              height: 40,
+              child: TweenAnimationBuilder<double>(
+                tween: Tween<double>(end: fraction),
+                duration: qsReduceMotion(context)
+                    ? Duration.zero
+                    : const Duration(milliseconds: 600),
+                curve: QsMotion.easeTravel,
+                builder: (context, value, _) => CustomPaint(
+                  painter: _TimerRingPainter(
+                    fraction: value,
+                    track: t.paperDeep,
+                    arc: ringColor,
+                  ),
+                  child: Center(
+                    child: Icon(Icons.schedule_rounded,
+                        size: 17, color: ringColor),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TimerRingPainter extends CustomPainter {
+  const _TimerRingPainter(
+      {required this.fraction, required this.track, required this.arc});
+
+  final double fraction;
+  final Color track;
+  final Color arc;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    final trackPaint = Paint()
+      ..color = track
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 4;
+    final arcPaint = Paint()
+      ..color = arc
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 4
+      ..strokeCap = StrokeCap.round;
+    canvas.drawArc(rect.deflate(2), 0, math.pi * 2, false, trackPaint);
+    if (fraction > 0) {
+      canvas.drawArc(rect.deflate(2), -math.pi / 2, math.pi * 2 * fraction,
+          false, arcPaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_TimerRingPainter oldDelegate) =>
+      oldDelegate.fraction != fraction ||
+      oldDelegate.track != track ||
+      oldDelegate.arc != arc;
+}
+
+class _OptionTile extends StatelessWidget {
+  const _OptionTile({
+    required this.letter,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.unverified = false,
+    this.correct = false,
+    this.wrong = false,
+    this.dimmed = false,
+  });
+
+  final String letter;
+  final String label;
+  final bool selected;
+
+  /// Picked, but the server never said whether it is right. Drawn neutral:
+  /// the pick is kept and nothing is claimed about it.
+  final bool unverified;
+  final VoidCallback onTap;
+  final bool correct;
+  final bool wrong;
+  final bool dimmed;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final accent = correct ? t.success : (wrong ? t.brick : t.primaryFill);
+    final marked = correct || wrong || (selected && !unverified);
+    final letterFill = correct
+        ? t.success
+        : wrong
+            ? t.brick
+            : marked
+                ? t.primaryFill
+                : t.paperDeep;
+    final letterInk = correct || wrong
+        ? (t.isDark ? t.paper : t.paperRaised)
+        : marked
+            ? t.onPrimary
+            : t.inkSoft;
+    return QsPressable(
+      borderRadius: QsRadius.tile,
+      onTap: onTap,
+      semanticLabel: label,
+      child: AnimatedContainer(
+        duration: QsMotion.press,
+        curve: QsMotion.easeEnter,
+        constraints: const BoxConstraints(minHeight: 52),
+        padding:
+            const EdgeInsets.symmetric(horizontal: QsSpace.md, vertical: 13),
+        decoration: BoxDecoration(
+          color: correct
+              ? t.success.withValues(alpha: t.isDark ? .18 : .12)
+              : wrong
+                  ? t.brick.withValues(alpha: t.isDark ? .18 : .12)
+                  : unverified
+                      ? t.paperDeep
+                      : selected
+                          ? t.accent.withValues(alpha: t.isDark ? .16 : .12)
+                          : t.paperRaised,
+          borderRadius: BorderRadius.circular(QsRadius.tile),
+          border: Border.all(
+            color: unverified ? t.inkFaint : (marked ? accent : t.lineStrong),
+            width: marked || unverified ? 1.5 : 1,
+          ),
+        ),
+        child: Opacity(
+          opacity: dimmed ? .45 : 1,
+          child: Row(
+            children: [
+              Container(
+                width: 28,
+                height: 28,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: letterFill,
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                      color: marked || correct || wrong
+                          ? letterFill
+                          : t.lineStrong),
+                ),
+                child: Text(
+                  letter,
+                  style: QsType.micro(t).copyWith(
+                      color: letterInk,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800),
+                ),
+              ),
+              const SizedBox(width: QsSpace.md),
+              Expanded(
+                child: Text(
+                  label,
+                  style: QsType.body(t).copyWith(
+                      fontWeight: marked ? FontWeight.w800 : FontWeight.w600,
+                      fontSize: 14.5),
+                ),
+              ),
+              // Only a verdict draws a mark. A pick that has not been checked,
+              // or could not be, keeps its letter so nothing reads as correct.
+              if (correct)
+                Icon(Icons.check_circle_rounded, size: 20, color: t.success)
+              else if (wrong)
+                Icon(Icons.cancel_rounded, size: 20, color: t.brick),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// «كروت»: the same questions as study flashcards. Front is the question
+/// with its choices to recall from; back is the answer — but only an answer
+/// the app honestly holds. The server strips the key from the quiz payload
+/// before an attempt is stored, so before submission the back can show the
+/// answer only when the data carries it or the learner's own pick was
+/// already marked correct; otherwise it says the answer unlocks after
+/// submitting, exactly as the web flashcards do. Nothing here writes an
+/// answer, asks the server, or pauses the clock.
+class _FlashcardsDeck extends StatelessWidget {
+  const _FlashcardsDeck({
+    super.key,
+    required this.quiz,
+    required this.index,
+    required this.flipped,
+    required this.answers,
+    required this.verdicts,
+    required this.remainingSeconds,
+    required this.onFlip,
+    required this.onMove,
+  });
+
+  final QuizDetailModel quiz;
+  final int index;
+  final bool flipped;
+  final List<String?> answers;
+  final Map<int, bool> verdicts;
+  final int remainingSeconds;
+  final VoidCallback onFlip;
+  final ValueChanged<int> onMove;
+
+  /// The answer this device may honestly print, or null when the key is
+  /// still the server's alone.
+  String? _revealedAnswer(QuizQuestionModel question) {
+    if (question.isEssay) return null;
+    final key = question.correctIndex;
+    if (key != null && key >= 0 && key < question.options.length) {
+      return question.options[key];
+    }
+    if (question.correctAnswer.trim().isNotEmpty) {
+      return question.correctAnswer.trim();
+    }
+    // A pick the server already marked correct is the answer, revealed by
+    // the verdict the learner earned — not by leaking the key.
+    if (verdicts[index] == true && index < answers.length) {
+      return answers[index];
+    }
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final total = quiz.questions.length;
+    final question = quiz.questions[index];
+    final timed = quiz.timeLimit > 0;
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(
+          QsSpace.page, QsSpace.md, QsSpace.page, QsSpace.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'اقلب الكارت عشان تشوف الإجابة، واسحب أو استخدم الأسهم للتنقل.',
+                  style: QsType.small(t),
+                ),
+              ),
+              const SizedBox(width: QsSpace.sm),
+              _TimerRing(
+                remainingSeconds: remainingSeconds,
+                totalSeconds: timed ? quiz.timeLimit * 60 : 0,
+              ),
+            ],
+          ),
+          const SizedBox(height: QsSpace.md),
+          _Flashcard(
+            flipped: flipped,
+            onFlip: onFlip,
+            onSwipe: onMove,
+            front: _CardFace(
+              stamp: 'السؤال',
+              stampIcon: Icons.help_outline_rounded,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    question.text,
+                    textAlign: TextAlign.center,
+                    style:
+                        QsType.cardTitle(t).copyWith(fontSize: 19, height: 1.5),
+                  ),
+                  if (question.options.isNotEmpty) ...[
+                    const SizedBox(height: QsSpace.lg),
+                    for (var i = 0; i < question.options.length; i++)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: QsSpace.sm),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 26,
+                              height: 26,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: t.paperDeep,
+                                shape: BoxShape.circle,
+                                border: Border.all(color: t.lineStrong),
+                              ),
+                              child: Text(
+                                i < QuizSolveView.letters.length
+                                    ? QuizSolveView.letters[i]
+                                    : '${i + 1}',
+                                style: QsType.micro(t).copyWith(
+                                    color: t.inkSoft,
+                                    fontWeight: FontWeight.w800),
+                              ),
+                            ),
+                            const SizedBox(width: QsSpace.sm),
+                            Expanded(
+                                child: Text(question.options[i],
+                                    style: QsType.body(t)
+                                        .copyWith(fontSize: 14.5))),
+                          ],
+                        ),
+                      ),
+                  ],
+                  if (question.isEssay) ...[
+                    const SizedBox(height: QsSpace.md),
+                    Text(
+                      'سؤال مقالي — فكّر في إجابتك قبل ما تقلب الكارت.',
+                      textAlign: TextAlign.center,
+                      style: QsType.small(t),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            back: _CardBack(
+              question: question,
+              answer: _revealedAnswer(question),
+              written: index < answers.length ? answers[index] : null,
+            ),
+          ),
+          const SizedBox(height: QsSpace.md),
+          Row(
+            children: [
+              _DeckButton(
+                label: 'السابق',
+                icon: Icons.arrow_forward_rounded,
+                onTap: index > 0 ? () => onMove(-1) : null,
+              ),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: QsPrimaryButton(
+                  label: flipped ? 'اعرض السؤال' : 'اقلب الإجابة',
+                  icon: Icons.autorenew_rounded,
+                  height: 48,
+                  onPressed: onFlip,
+                ),
+              ),
+              const SizedBox(width: QsSpace.sm),
+              _DeckButton(
+                label: 'التالي',
+                icon: Icons.arrow_back_rounded,
+                onTap: index < total - 1 ? () => onMove(1) : null,
+              ),
+            ],
+          ),
+          const SizedBox(height: QsSpace.md),
+          QsProgressBar(
+            value: index + 1,
+            total: total,
+            remainingLabel: index + 1 >= total
+                ? 'آخر كارت'
+                : 'باقي ${total - index - 1} كارت',
+          ),
+          const SizedBox(height: QsSpace.sm),
+          Text(
+            timed
+                ? 'الكروت للمذاكرة بس: مش بتغيّر إجاباتك ولا نتيجتك، والوقت بيعدّي وانت فيها.'
+                : 'الكروت للمذاكرة بس: مش بتغيّر إجاباتك ولا نتيجتك.',
+            textAlign: TextAlign.center,
+            style: QsType.micro(t),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DeckButton extends StatelessWidget {
+  const _DeckButton(
+      {required this.label, required this.icon, required this.onTap});
+
+  final String label;
+  final IconData icon;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final enabled = onTap != null;
+    return QsPressable(
+      borderRadius: QsRadius.chip,
+      onTap: onTap,
+      semanticLabel: label,
+      child: Container(
+        height: 48,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          color: enabled ? t.paperRaised : t.paperDeep,
+          borderRadius: BorderRadius.circular(QsRadius.chip),
+          border: Border.all(color: t.lineStrong),
+          boxShadow: enabled ? t.hardShadow(dx: 2, dy: 2) : null,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 16, color: enabled ? t.ink : t.inkFaint),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: QsType.button(t, color: enabled ? t.ink : t.inkFaint)
+                  .copyWith(fontSize: 13),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// One card, flipping on the shared soft spring. Tap flips; a horizontal
+/// swipe moves through the deck (left for next in RTL, as the web arrows
+/// do). Reduced motion swaps faces without the turn.
+class _Flashcard extends StatefulWidget {
+  const _Flashcard({
+    required this.flipped,
+    required this.onFlip,
+    required this.onSwipe,
+    required this.front,
+    required this.back,
+  });
+
+  final bool flipped;
+  final VoidCallback onFlip;
+  final ValueChanged<int> onSwipe;
+  final Widget front;
+  final Widget back;
+
+  @override
+  State<_Flashcard> createState() => _FlashcardState();
+}
+
+class _FlashcardState extends State<_Flashcard>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _turn =
+      AnimationController.unbounded(vsync: this, value: widget.flipped ? 1 : 0);
+
+  @override
+  void didUpdateWidget(covariant _Flashcard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.flipped == widget.flipped) return;
+    final target = widget.flipped ? 1.0 : 0.0;
+    if (qsReduceMotion(context)) {
+      _turn.value = target;
+      return;
+    }
+    _turn.animateWith(SpringSimulation(
+        QsMotion.springSoft, _turn.value, target, _turn.velocity));
+  }
+
+  @override
+  void dispose() {
+    _turn.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: widget.flipped
+          ? 'الكارت مقلوب على الإجابة. اضغط للرجوع للسؤال'
+          : 'كارت السؤال. اضغط لقلب الإجابة',
+      child: GestureDetector(
+        onTap: widget.onFlip,
+        onHorizontalDragEnd: (details) {
+          final velocity = details.primaryVelocity ?? 0;
+          if (velocity < -220) {
+            widget.onSwipe(1);
+          } else if (velocity > 220) {
+            widget.onSwipe(-1);
+          }
+        },
+        child: AnimatedBuilder(
+          animation: _turn,
+          builder: (context, _) {
+            final value = _turn.value.clamp(0.0, 1.0);
+            final showBack = value >= .5;
+            final angle = value * math.pi;
+            return Transform(
+              alignment: Alignment.center,
+              transform: Matrix4.identity()
+                ..setEntry(3, 2, 0.0012)
+                ..rotateY(angle),
+              child: showBack
+                  ? Transform(
+                      alignment: Alignment.center,
+                      transform: Matrix4.identity()..rotateY(math.pi),
+                      child: widget.back,
+                    )
+                  : widget.front,
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+/// A card face on raised paper with a brass edge and the letterpress offset.
+/// Content scrolls inside a fixed-height face so long questions and
+/// textScale 1.3 never push the deck controls off the screen.
+class _CardFace extends StatelessWidget {
+  const _CardFace(
+      {required this.stamp, required this.stampIcon, required this.child});
+
+  final String stamp;
+  final IconData stampIcon;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Container(
+      height: 380,
+      padding: const EdgeInsets.all(QsSpace.lg),
+      decoration: BoxDecoration(
+        color: t.paperRaised,
+        borderRadius: BorderRadius.circular(QsRadius.card),
+        border: Border.all(color: t.brass, width: 1.4),
+        boxShadow: t.hardShadow(),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Flexible(
+                child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: QsPill(
+                      label: stamp, icon: stampIcon, tone: QsPillTone.brass),
+                ),
+              ),
+              const SizedBox(width: QsSpace.sm),
+              Icon(Icons.autorenew_rounded, size: 16, color: t.accent),
+              const SizedBox(width: 5),
+              Flexible(
+                child: Text(
+                  'اضغط للقلب',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: QsType.micro(t)
+                      .copyWith(color: t.accent, fontWeight: FontWeight.w800),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: QsSpace.md),
+          Expanded(child: SingleChildScrollView(child: child)),
+        ],
+      ),
+    );
+  }
+}
+
+class _CardBack extends StatelessWidget {
+  const _CardBack(
+      {required this.question, required this.answer, required this.written});
+
+  final QuizQuestionModel question;
+  final String? answer;
+  final String? written;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    if (question.isEssay) {
+      final text = (written ?? '').trim();
+      return _CardFace(
+        stamp: 'سؤال مقالي',
+        stampIcon: Icons.edit_note_rounded,
+        child: Column(
+          children: [
+            const SizedBox(height: QsSpace.md),
+            Text(
+              text.isEmpty ? 'لسه ما كتبتش إجابة.' : 'إجابتك اللي كتبتها:',
+              textAlign: TextAlign.center,
+              style: QsType.cardTitle(t).copyWith(fontSize: 17, height: 1.5),
+            ),
+            if (text.isNotEmpty) ...[
+              const SizedBox(height: QsSpace.md),
+              Text(text, textAlign: TextAlign.center, style: QsType.body(t)),
+            ],
+            const SizedBox(height: QsSpace.md),
+            Text(
+              'الأسئلة المقالية بتتصحح يدويًا بعد التسليم، فمفيش إجابة جاهزة على ضهر الكارت.',
+              textAlign: TextAlign.center,
+              style: QsType.small(t),
+            ),
+          ],
+        ),
+      );
+    }
+    final revealed = answer != null && answer!.trim().isNotEmpty;
+    return _CardFace(
+      stamp: revealed ? 'الإجابة الصحيحة' : 'الإجابة بعد التسليم',
+      stampIcon: revealed
+          ? Icons.check_circle_outline_rounded
+          : Icons.lock_outline_rounded,
+      child: Column(
+        children: [
+          const SizedBox(height: QsSpace.lg),
+          if (revealed) ...[
+            Icon(Icons.verified_rounded, size: 34, color: t.success),
+            const SizedBox(height: QsSpace.md),
+            Text(
+              answer!,
+              textAlign: TextAlign.center,
+              style: QsType.title(t).copyWith(fontSize: 24, height: 1.45),
+            ),
+            if (question.explanation.trim().isNotEmpty) ...[
+              const SizedBox(height: QsSpace.lg),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(QsSpace.md),
+                decoration: BoxDecoration(
+                  color: t.paperDeep,
+                  borderRadius: BorderRadius.circular(QsRadius.tile),
+                  border: Border.all(color: t.line),
+                ),
+                child: Text(question.explanation,
+                    style: QsType.small(t)
+                        .copyWith(color: t.inkSoft, height: 1.6)),
+              ),
+            ],
+          ] else ...[
+            Icon(Icons.lock_outline_rounded, size: 34, color: t.accent),
+            const SizedBox(height: QsSpace.md),
+            Text(
+              'الإجابة تظهر بعد ما تسلّم الاختبار',
+              textAlign: TextAlign.center,
+              style: QsType.cardTitle(t).copyWith(fontSize: 18, height: 1.5),
+            ),
+            const SizedBox(height: QsSpace.sm),
+            Text(
+              'فكّر في الاختيارات اللي على وش الكارت، وبعد التسليم هتلاقي الإجابة والشرح في مراجعة الإجابات.',
+              textAlign: TextAlign.center,
+              style: QsType.small(t),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Result screen: the peak-end moment — paper confetti, the ink stamp, the
+/// score ring with an odometer count, then the read-only review under
+/// «مراجعة الإجابات» (it reviews; it never edits, and the label says so).
+class QuizResultView extends StatefulWidget {
+  const QuizResultView({
+    super.key,
+    required this.quiz,
+    required this.answers,
+    required this.verdicts,
+    required this.result,
+    required this.onExit,
+    this.essayQuestions = const <int>{},
+    this.correctAnswers = const <int, String>{},
+    this.explainer,
+    this.ratings = const {},
+    this.onRateQuestion,
+    this.onOpenErrorBank,
+    this.challenge = false,
+  });
+
+  /// The attempt answered a friend's challenge link; the share text
+  /// carries the challenge back and a dedicated door copies it.
+  final bool challenge;
+
+  final QuizDetailModel quiz;
+  final List<String?> answers;
+  final Map<int, bool> verdicts;
+  final Map<String, dynamic> result;
+  final VoidCallback onExit;
+
+  /// Question indexes the server reports as essays: written answers waiting for
+  /// a person, not unanswered questions.
+  final Set<int> essayQuestions;
+
+  /// The correct answer per question index, from the server review of the
+  /// stored attempt. Empty until that read lands; the explain button only
+  /// stands where a correct answer is known, and only here, after submit.
+  final Map<int, String> correctAnswers;
+
+  /// Who explains. Null in the app, where the worker service answers; a test
+  /// hands in its own.
+  final QuestionExplainer? explainer;
+
+  /// Like/dislike per question id, and where a new rating goes. Null
+  /// callback hides the rating row (captures, daily mode).
+  final Map<String, String> ratings;
+  final Future<void> Function(String questionId, String rating)? onRateQuestion;
+
+  /// Door to the error bank + smart review, where this attempt's wrong
+  /// questions were just filed.
+  final VoidCallback? onOpenErrorBank;
+
+  @override
+  State<QuizResultView> createState() => _QuizResultViewState();
+}
+
+class _QuizResultViewState extends State<QuizResultView> {
+  bool _reviewOpen = false;
+
+  int get _score => int.tryParse('${widget.result['score'] ?? 0}') ?? 0;
+
+  int get _total {
+    final parsed =
+        int.tryParse('${widget.result['total_questions'] ?? 0}') ?? 0;
+    return parsed > 0 ? parsed : widget.quiz.questions.length;
+  }
+
+  /// A written answer nobody has graded yet. While one exists there is no final
+  /// score to print, so the screen says that instead of a number the person
+  /// would read as their mark.
+  bool get _hasPendingEssay => widget.essayQuestions.isNotEmpty;
+
+  /// What the objective part can honestly claim: the questions that had a key.
+  int get _objectiveTotal {
+    final objective = _total - widget.essayQuestions.length;
+    return objective < 0 ? 0 : objective;
+  }
+
+  String get _verdict {
+    if (_hasPendingEssay) {
+      return 'الأسئلة المقالية بانتظار تصحيح صاحب الاختبار. الدرجة النهائية هتظهر بعد التصحيح.';
+    }
+    final percent = qsPercent(_score, _total);
+    if (percent >= 90) {
+      return 'علامة كاملة وممتازة! أنت خبير ومتقن لهذا الموضوع بالكامل.';
+    }
+    if (percent >= 70) {
+      return 'أداء قوي! راجع الإجابات اللي فاتتك وهتوصل للكامل.';
+    }
+    if (percent >= 50) {
+      return 'بداية كويسة. راجع الشرح تحت كل سؤال وهتلاقي الفرق.';
+    }
+    return 'محاولة أولى، وده طبيعي. راجع الإجابات والشرح وكرّر الاختبار.';
+  }
+
+  String get _shareText => resultShareText(
+        quizTitle: widget.quiz.title,
+        score: _score,
+        total: _total,
+        pendingEssay: _hasPendingEssay,
+        quizId: widget.quiz.id,
+        challenge: widget.challenge,
+      );
+
+  Future<void> _copyChallengeBack() async {
+    await Clipboard.setData(ClipboardData(text: _shareText));
+    _note('اتنسخ رد التحدي. ابعته لصاحبك وخليه يجرّب يجيب أعلى منك.');
+  }
+
+  void _note(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _copyShareText() async {
+    await Clipboard.setData(ClipboardData(text: _shareText));
+    _note('اتنسخ نص نتيجتك. الصقه في أي مكان تحب تشاركه فيه.');
+  }
+
+  /// The printable copy: an honest HTML document on the clipboard, named
+  /// as what it is. There is no PDF package in the app, so this never
+  /// claims to be a PDF; pasted into a file or a mail it prints clean.
+  Future<void> _copyPrintable() async {
+    final html = printableResultHtml(
+      quiz: widget.quiz,
+      answers: widget.answers,
+      verdicts: widget.verdicts,
+      correctAnswers: widget.correctAnswers,
+      essayQuestions: widget.essayQuestions,
+      score: _score,
+      total: _total,
+    );
+    await Clipboard.setData(ClipboardData(text: html));
+    _note(
+        'اتنسخت نسخة الطباعة (HTML). الصقها في ملف أو إيميل واطبعها، فيها الأسئلة وإجاباتك والصح.');
+  }
+
+  void _openShareCard() {
+    QsSheet.show<void>(
+      context,
+      builder: (_) => _ResultShareSheet(
+        quizTitle: widget.quiz.title,
+        score: _score,
+        total: _total,
+        pendingEssay: _hasPendingEssay,
+        onCopyText: _copyShareText,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final percent = qsPercent(_score, _total);
+    return Scaffold(
+      backgroundColor: t.paper,
+      body: QsPaper(
+        child: SafeArea(
+          child: Stack(
+            children: [
+              ListView(
+                padding: const EdgeInsets.fromLTRB(
+                    QsSpace.page, QsSpace.md, QsSpace.page, QsSpace.xl),
+                children: [
+                  QsRise(
+                    child: QsCard(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: QsSpace.lg, vertical: QsSpace.xl),
+                      child: Column(
+                        children: [
+                          CosmoMascot(
+                            state: _hasPendingEssay
+                                ? MascotState.waiting
+                                : percent >= 90
+                                    ? MascotState.success
+                                    : percent >= 70
+                                        ? MascotState.win
+                                        : percent >= 50
+                                            ? MascotState.welcome
+                                            : MascotState.lose,
+                            size: 112,
+                          ),
+                          const SizedBox(height: QsSpace.sm),
+                          QsStamp(
+                            text: _hasPendingEssay
+                                ? 'بانتظار التصحيح'
+                                : 'أكملت الاختبار',
+                            brass: true,
+                          ),
+                          const SizedBox(height: QsSpace.lg),
+                          Text('تهانينا! لقد أكملت الاختبار بنجاح',
+                              textAlign: TextAlign.center,
+                              style: QsType.title(t)),
+                          const SizedBox(height: 6),
+                          QsBidiText(widget.quiz.title,
+                              textAlign: TextAlign.center,
+                              style: QsType.small(t)),
+                          const SizedBox(height: QsSpace.lg),
+                          if (_hasPendingEssay)
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(QsSpace.md),
+                              decoration: BoxDecoration(
+                                color: t.paperDeep,
+                                borderRadius:
+                                    BorderRadius.circular(QsRadius.tile),
+                                border: Border.all(color: t.lineStrong),
+                              ),
+                              child: Column(
+                                children: [
+                                  Text('النتيجة بانتظار تصحيح الأسئلة المقالية',
+                                      textAlign: TextAlign.center,
+                                      style: QsType.cardTitle(t)
+                                          .copyWith(fontSize: 16)),
+                                  const SizedBox(height: 6),
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      QsOdometer(
+                                        value: _score,
+                                        style: QsType.metric(t)
+                                            .copyWith(fontSize: 20),
+                                        semanticsLabel: '$_score',
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                          'من أصل $_objectiveTotal صحيح في الجزء الموضوعي',
+                                          style: QsType.small(t)),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            )
+                          else ...[
+                            QsScoreRing(
+                                percent: percent,
+                                caption: '$_score من أصل $_total صحيح'),
+                            const SizedBox(height: QsSpace.md),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Text('درجتك',
+                                    style: QsType.small(t)
+                                        .copyWith(fontWeight: FontWeight.w800)),
+                                const SizedBox(width: 8),
+                                QsOdometer(
+                                  value: _score,
+                                  style: QsType.metric(t)
+                                      .copyWith(fontSize: 26, color: t.accent),
+                                  semanticsLabel: 'درجتك $_score',
+                                ),
+                                const SizedBox(width: 6),
+                                QsBidiText('/ $_total', style: QsType.small(t)),
+                              ],
+                            ),
+                          ],
+                          const SizedBox(height: QsSpace.lg),
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(QsSpace.md),
+                            decoration: BoxDecoration(
+                              color: t.success
+                                  .withValues(alpha: t.isDark ? .16 : .10),
+                              borderRadius:
+                                  BorderRadius.circular(QsRadius.tile),
+                              border: Border.all(
+                                  color: t.success.withValues(alpha: .35)),
+                            ),
+                            child: Text(
+                              _verdict,
+                              textAlign: TextAlign.center,
+                              style: QsType.small(t).copyWith(
+                                  color: t.success,
+                                  fontWeight: FontWeight.w800,
+                                  height: 1.6),
+                            ),
+                          ),
+                          const SizedBox(height: QsSpace.lg),
+                          QsGhostButton(
+                            label: _reviewOpen
+                                ? 'إخفاء مراجعة الإجابات'
+                                : 'مراجعة الإجابات',
+                            icon: Icons.fact_check_outlined,
+                            onPressed: () =>
+                                setState(() => _reviewOpen = !_reviewOpen),
+                          ),
+                          const SizedBox(height: QsSpace.sm),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: QsGhostButton(
+                                  label: 'شارك نتيجتك',
+                                  icon: Icons.share_rounded,
+                                  onPressed: _openShareCard,
+                                ),
+                              ),
+                              const SizedBox(width: QsSpace.sm),
+                              Expanded(
+                                child: QsGhostButton(
+                                  label: 'نسخة للطباعة',
+                                  icon: Icons.print_outlined,
+                                  onPressed: _copyPrintable,
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (widget.challenge) ...[
+                            const SizedBox(height: QsSpace.sm),
+                            QsPrimaryButton(
+                              label: 'ابعت نتيجتك وتحدي صاحبك',
+                              icon: Icons.sports_kabaddi_rounded,
+                              onPressed: _copyChallengeBack,
+                            ),
+                          ],
+                          if (widget.onOpenErrorBank != null) ...[
+                            const SizedBox(height: QsSpace.sm),
+                            QsGhostButton(
+                              label: 'بنك الأخطاء والمراجعة الذكية',
+                              icon: Icons.insights_rounded,
+                              onPressed: widget.onOpenErrorBank,
+                            ),
+                          ],
+                          const SizedBox(height: QsSpace.sm),
+                          QsPrimaryButton(
+                            label: 'خروج والعودة للاختبارات',
+                            icon: Icons.arrow_forward_rounded,
+                            onPressed: widget.onExit,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (_reviewOpen) ...[
+                    const SizedBox(height: QsSpace.lg),
+                    const QsRise(
+                      child: QsSectionHeader(
+                          title: 'التقرير المفصل للإجابات',
+                          subtitle:
+                              'كل الأسئلة مع الإجابة اللي سجلتها والشرح.'),
+                    ),
+                    const SizedBox(height: QsSpace.md),
+                    for (var i = 0; i < widget.quiz.questions.length; i++)
+                      QsRise(
+                        index: i,
+                        child: Padding(
+                          padding: const EdgeInsets.only(bottom: QsSpace.md),
+                          child: _ReviewCard(
+                            index: i,
+                            question: widget.quiz.questions[i],
+                            answer: i < widget.answers.length
+                                ? widget.answers[i]
+                                : null,
+                            verdict: widget.verdicts[i],
+                            essay: widget.essayQuestions.contains(i),
+                            correctAnswer: widget.correctAnswers[i],
+                            explainer: widget.explainer ??
+                                MobileAiService().explainQuestion,
+                            rating: widget.ratings[widget.quiz.questions[i].id],
+                            onRate: widget.onRateQuestion == null ||
+                                    widget.quiz.questions[i].id.isEmpty
+                                ? null
+                                : (rating) => widget.onRateQuestion!(
+                                    widget.quiz.questions[i].id, rating),
+                          ),
+                        ),
+                      ),
+                  ],
+                ],
+              ),
+              if (!_hasPendingEssay)
+                const Positioned.fill(child: QsPaperConfetti(seed: 13)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ReviewCard extends StatelessWidget {
+  const _ReviewCard({
+    required this.index,
+    required this.question,
+    required this.answer,
+    this.verdict,
+    this.essay = false,
+    this.correctAnswer,
+    this.explainer,
+    this.rating,
+    this.onRate,
+  });
+
+  final int index;
+  final QuizQuestionModel question;
+  final String? answer;
+
+  /// The server's verdict for this question, or null when nothing settled it.
+  /// Null means unknown, never "wrong".
+  final bool? verdict;
+
+  /// The server says this question is a written answer: it waits for a person.
+  final bool essay;
+
+  /// The key from the server review, when it arrived. The explain button
+  /// needs it; without it there is nothing honest to send the worker.
+  final String? correctAnswer;
+  final QuestionExplainer? explainer;
+
+  /// This account's like/dislike on the question, and where a tap goes.
+  final String? rating;
+  final Future<void> Function(String rating)? onRate;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final chosen = answer;
+    final correctIndex = chosen == null ? -1 : question.options.indexOf(chosen);
+    final correct = verdict == true;
+    final pending = essay && verdict == null;
+    final unknown = verdict == null && !essay;
+    final label = pending
+        ? 'في انتظار التصحيح'
+        : unknown
+            ? 'مش متأكدين من الإجابة'
+            : correct
+                ? 'إجابة صحيحة'
+                : 'إجابة غير صحيحة';
+    final tone = pending
+        ? t.accent
+        : unknown
+            ? t.inkSoft
+            : correct
+                ? t.success
+                : t.brick;
+    final icon = pending
+        ? Icons.hourglass_top_rounded
+        : unknown
+            ? Icons.help_outline_rounded
+            : correct
+                ? Icons.check_circle_rounded
+                : Icons.cancel_rounded;
+    return QsCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              QsPill(
+                  label: qsIsolate('${index + 1}'), tone: QsPillTone.neutral),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  label,
+                  style: QsType.micro(t).copyWith(
+                      color: tone, fontSize: 12.5, fontWeight: FontWeight.w800),
+                ),
+              ),
+              Icon(icon, size: 18, color: tone),
+            ],
+          ),
+          const SizedBox(height: QsSpace.sm),
+          Text(question.text,
+              style: QsType.cardTitle(t).copyWith(fontSize: 15.5)),
+          const SizedBox(height: QsSpace.sm),
+          if (essay) ...[
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(QsSpace.sm),
+              decoration: BoxDecoration(
+                color: t.paperDeep,
+                borderRadius: BorderRadius.circular(QsRadius.tile),
+                border: Border.all(color: t.line),
+              ),
+              child: Text(
+                (answer ?? '').trim().isEmpty ? 'مفيش إجابة مكتوبة' : answer!,
+                style: QsType.small(t).copyWith(color: t.ink, height: 1.6),
+              ),
+            ),
+            const SizedBox(height: QsSpace.sm),
+          ],
+          for (var i = 0; i < question.options.length; i++)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 5),
+              child: Row(
+                children: [
+                  Icon(
+                    verdict != null && i == correctIndex
+                        ? (verdict == true
+                            ? Icons.check_rounded
+                            : Icons.close_rounded)
+                        : Icons.remove_rounded,
+                    size: 15,
+                    color: verdict != null && i == correctIndex
+                        ? (verdict == true ? t.success : t.brick)
+                        : t.inkFaint.withValues(alpha: .6),
+                  ),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      question.options[i],
+                      style: QsType.small(t).copyWith(
+                        color: verdict != null && i == correctIndex
+                            ? t.ink
+                            : t.inkSoft,
+                        fontWeight: verdict != null && i == correctIndex
+                            ? FontWeight.w800
+                            : FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          if (question.explanation.isNotEmpty) ...[
+            const SizedBox(height: QsSpace.sm),
+            Container(
+              padding: const EdgeInsets.all(QsSpace.md),
+              decoration: BoxDecoration(
+                color: t.paperDeep,
+                borderRadius: BorderRadius.circular(QsRadius.tile),
+                border: Border.all(color: t.line),
+              ),
+              child: Text(question.explanation,
+                  style: QsType.small(t).copyWith(height: 1.6)),
+            ),
+          ],
+          if (onRate != null) ...[
+            const SizedBox(height: QsSpace.sm),
+            _QuestionRatingRow(rating: rating, onRate: onRate!),
+          ],
+          if (!essay &&
+              explainer != null &&
+              (correctAnswer ?? '').isNotEmpty) ...[
+            const SizedBox(height: QsSpace.sm),
+            AiExplainCard(
+              questionText: question.text,
+              options: question.options,
+              correctAnswer: correctAnswer!,
+              explainer: explainer!,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// A written answer. No options, no key, and no server verdict while the player
+/// writes: the answer travels with the attempt and waits for a person.
+class _EssayField extends StatefulWidget {
+  const _EssayField(
+      {required this.page, required this.initialText, this.onChanged});
+
+  final int page;
+  final String initialText;
+  final void Function(int page, String text)? onChanged;
+
+  @override
+  State<_EssayField> createState() => _EssayFieldState();
+}
+
+class _EssayFieldState extends State<_EssayField> {
+  late final TextEditingController _controller =
+      TextEditingController(text: widget.initialText);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: QsPill(
+              label: 'سؤال مقالي — بيتصحح يدويًا',
+              icon: Icons.edit_note_rounded,
+              tone: QsPillTone.brass),
+        ),
+        const SizedBox(height: QsSpace.sm),
+        TextField(
+          controller: _controller,
+          minLines: 4,
+          maxLines: 10,
+          maxLength: 4000,
+          textDirection: TextDirection.rtl,
+          onChanged: (value) => widget.onChanged?.call(widget.page, value),
+          decoration: const InputDecoration(
+            hintText: 'اكتب إجابتك هنا…',
+            alignLabelWithHint: true,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Like/dislike one reviewed question. Optimistic: the tap lights at
+/// once, a refused save puts the old mark back and says so.
+class _QuestionRatingRow extends StatefulWidget {
+  const _QuestionRatingRow({required this.rating, required this.onRate});
+
+  final String? rating;
+  final Future<void> Function(String rating) onRate;
+
+  @override
+  State<_QuestionRatingRow> createState() => _QuestionRatingRowState();
+}
+
+class _QuestionRatingRowState extends State<_QuestionRatingRow> {
+  String? _rating;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _rating = widget.rating;
+  }
+
+  @override
+  void didUpdateWidget(covariant _QuestionRatingRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_busy) _rating = widget.rating;
+  }
+
+  Future<void> _tap(String rating) async {
+    if (_busy || _rating == rating) return;
+    final previous = _rating;
+    setState(() {
+      _rating = rating;
+      _busy = true;
+    });
+    try {
+      await widget.onRate(rating);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _rating = previous);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(error is MobileSessionException
+              ? error.message
+              : 'تعذر حفظ تقييمك للسؤال. حاول مرة أخرى.')));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    Widget choice(String value, IconData icon, String label) {
+      final selected = _rating == value;
+      return QsPressable(
+        borderRadius: QsRadius.tile,
+        onTap: () => _tap(value),
+        semanticLabel: label,
+        child: AnimatedContainer(
+          duration: QsMotion.press,
+          curve: QsMotion.easeEnter,
+          constraints: const BoxConstraints(minWidth: 72, minHeight: 44),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            color: selected ? t.primaryFill : t.paperDeep,
+            borderRadius: BorderRadius.circular(QsRadius.tile),
+            border: Border.all(color: selected ? t.brass : t.lineStrong),
+            boxShadow: selected ? t.hardShadow(dx: 2, dy: 2) : null,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 17, color: selected ? t.onPrimary : t.inkSoft),
+              const SizedBox(width: 6),
+              Text(label,
+                  style: QsType.micro(t).copyWith(
+                    color: selected ? t.onPrimary : t.inkSoft,
+                    fontWeight: FontWeight.w800,
+                  )),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Row(
+      children: [
+        Expanded(
+          child: Text('السؤال ده كان كويس؟',
+              style: QsType.small(t).copyWith(fontWeight: FontWeight.w800)),
+        ),
+        choice('like', Icons.thumb_up_alt_outlined, 'عجبني'),
+        const SizedBox(width: QsSpace.sm),
+        choice('dislike', Icons.thumb_down_alt_outlined, 'مش عجبني'),
+      ],
+    );
+  }
+}
+
+/// The quiz's share link; [challenge] carries the web's
+/// `&challenge=true` framing so the next opener lands in the challenge.
+String quizChallengeUrl(String quizId, {bool challenge = true}) =>
+    'https://quiz-space.live/?quiz=${Uri.encodeQueryComponent(quizId)}'
+    '${challenge ? '&challenge=true' : ''}';
+
+/// The shareable result text: the honest line, the quiz name, and —
+/// when the quiz id is known — the link back, framed as a challenge
+/// when this attempt answered one.
+String resultShareText({
+  required String quizTitle,
+  required int score,
+  required int total,
+  required bool pendingEssay,
+  String quizId = '',
+  bool challenge = false,
+}) {
+  final percent = total > 0 ? (score * 100 / total).round() : 0;
+  final link = quizId.isEmpty
+      ? ''
+      : ' ${quizChallengeUrl(quizId, challenge: challenge)}';
+  if (pendingEssay) {
+    return 'خلصت اختبار «$quizTitle» على QuizSpace، والأسئلة المقالية بانتظار التصحيح. '
+        'في الجزء الموضوعي جبت $score من $total.$link';
+  }
+  if (challenge) {
+    return 'قبلت التحدي وجبت $score من $total ($percent%) في اختبار «$quizTitle» على QuizSpace. '
+        'دورك تجيب أعلى مني:$link';
+  }
+  return 'جبت $score من $total ($percent%) في اختبار «$quizTitle» على QuizSpace. جرّبه وقولّي جبت كام.$link';
+}
+
+String _escapeHtml(String value) => value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+
+/// A printable HTML copy of the result and review. Named HTML wherever
+/// it is offered; the app has no PDF package and does not pretend.
+String printableResultHtml({
+  required QuizDetailModel quiz,
+  required List<String?> answers,
+  required Map<int, bool> verdicts,
+  required Map<int, String> correctAnswers,
+  required Set<int> essayQuestions,
+  required int score,
+  required int total,
+}) {
+  final buffer = StringBuffer()
+    ..writeln('<!DOCTYPE html>')
+    ..writeln('<html lang="ar" dir="rtl"><head><meta charset="utf-8">')
+    ..writeln('<title>${_escapeHtml(quiz.title)} — نتيجتي</title>')
+    ..writeln(
+        '<style>body{font-family:sans-serif;background:#F7F0DF;color:#123B2F;'
+        'max-width:720px;margin:24px auto;padding:0 16px;line-height:1.8}'
+        'h1{font-size:22px}.q{background:#FCF7EA;border:1px solid #A87F33;'
+        'border-radius:12px;padding:14px 16px;margin:12px 0}'
+        '.ok{color:#1E7A4F;font-weight:700}.bad{color:#B3402A;font-weight:700}'
+        '.wait{color:#A87F33;font-weight:700}</style></head><body>')
+    ..writeln('<h1>${_escapeHtml(quiz.title)}</h1>')
+    ..writeln('<p>النتيجة: $score من $total</p>');
+  for (var index = 0; index < quiz.questions.length; index++) {
+    final question = quiz.questions[index];
+    final answer = index < answers.length ? answers[index] : null;
+    final essay = essayQuestions.contains(index) || question.isEssay;
+    final verdict = verdicts[index];
+    final state = essay
+        ? '<span class="wait">في انتظار التصحيح</span>'
+        : verdict == null
+            ? 'مش متأكدين من الإجابة'
+            : verdict
+                ? '<span class="ok">إجابة صحيحة</span>'
+                : '<span class="bad">إجابة غير صحيحة</span>';
+    buffer
+      ..writeln('<div class="q">')
+      ..writeln(
+          '<p><strong>${index + 1}. ${_escapeHtml(question.text)}</strong> — $state</p>');
+    if ((answer ?? '').trim().isNotEmpty) {
+      buffer.writeln('<p>إجابتي: ${_escapeHtml(answer!.trim())}</p>');
+    }
+    final correct = correctAnswers[index] ?? '';
+    if (!essay && correct.isNotEmpty && verdict != true) {
+      buffer.writeln('<p>الإجابة الصحيحة: ${_escapeHtml(correct)}</p>');
+    }
+    if (question.explanation.isNotEmpty) {
+      buffer.writeln('<p>الشرح: ${_escapeHtml(question.explanation)}</p>');
+    }
+    buffer.writeln('</div>');
+  }
+  buffer.writeln('<p>QuizSpace — quiz-space.live</p></body></html>');
+  return buffer.toString();
+}
+
+/// The story card: rendered locally on the paper sheet, saved as a PNG
+/// to the app documents, with the share text one tap away. No share
+/// package exists in the app, so saving + copying is the honest pair.
+class _ResultShareSheet extends StatefulWidget {
+  const _ResultShareSheet({
+    required this.quizTitle,
+    required this.score,
+    required this.total,
+    required this.pendingEssay,
+    required this.onCopyText,
+  });
+
+  final String quizTitle;
+  final int score;
+  final int total;
+  final bool pendingEssay;
+  final Future<void> Function() onCopyText;
+
+  @override
+  State<_ResultShareSheet> createState() => _ResultShareSheetState();
+}
+
+class _ResultShareSheetState extends State<_ResultShareSheet> {
+  final GlobalKey _cardKey = GlobalKey();
+  bool _saving = false;
+  String? _savedNote;
+
+  Future<void> _saveImage() async {
+    if (_saving) return;
+    setState(() {
+      _saving = true;
+      _savedNote = null;
+    });
+    try {
+      final boundary =
+          _cardKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
+      if (boundary == null) throw StateError('no boundary');
+      final image = await boundary.toImage(pixelRatio: 3);
+      final data = await image.toByteData(format: ui.ImageByteFormat.png);
+      image.dispose();
+      if (data == null) throw StateError('no png');
+      final directory = await getApplicationDocumentsDirectory();
+      final file = File(
+          '${directory.path}/quizspace-result-${DateTime.now().millisecondsSinceEpoch}.png');
+      await file.writeAsBytes(data.buffer.asUint8List(), flush: true);
+      if (!mounted) return;
+      setState(() => _savedNote =
+          'اتحفظت بطاقة النتيجة كصورة في ملفات التطبيق. انسخ النص كمان والصقه معاها في أي مكان تشاركه فيه.');
+    } catch (_) {
+      if (mounted) {
+        setState(() => _savedNote =
+            'تعذر حفظ الصورة على الجهاز. انسخ نص النتيجة وشاركه بيه.');
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final percent =
+        widget.total > 0 ? (widget.score * 100 / widget.total).round() : 0;
+    return SingleChildScrollView(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('بطاقة نتيجتك', style: QsType.title(t)),
+          const SizedBox(height: QsSpace.md),
+          Center(
+            child: RepaintBoundary(
+              key: _cardKey,
+              child: Container(
+                width: 300,
+                padding: const EdgeInsets.all(QsSpace.lg),
+                decoration: BoxDecoration(
+                  color: t.paper,
+                  borderRadius: BorderRadius.circular(QsRadius.card),
+                  border: Border.all(color: t.brass, width: 1.6),
+                  boxShadow: t.hardShadow(dx: 3, dy: 3),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    QsStamp(
+                      text: widget.pendingEssay
+                          ? 'بانتظار التصحيح'
+                          : 'أكملت الاختبار',
+                      brass: true,
+                    ),
+                    const SizedBox(height: QsSpace.md),
+                    Text(
+                      widget.quizTitle,
+                      textAlign: TextAlign.center,
+                      style: QsType.cardTitle(t).copyWith(height: 1.6),
+                    ),
+                    const SizedBox(height: QsSpace.md),
+                    Text(
+                      qsIsolate('$percent%'),
+                      style: QsType.metric(t)
+                          .copyWith(fontSize: 44, color: t.accent),
+                    ),
+                    Text(
+                      '${widget.score} من أصل ${widget.total} صحيح',
+                      style:
+                          QsType.small(t).copyWith(fontWeight: FontWeight.w800),
+                    ),
+                    const SizedBox(height: QsSpace.md),
+                    Text('QuizSpace',
+                        style: QsType.micro(t)
+                            .copyWith(fontWeight: FontWeight.w800)),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: QsSpace.lg),
+          QsPrimaryButton(
+            label: _saving ? 'بيتحفظ...' : 'احفظ البطاقة كصورة',
+            icon: Icons.image_rounded,
+            busy: _saving,
+            onPressed: _saving ? null : _saveImage,
+          ),
+          const SizedBox(height: QsSpace.sm),
+          QsGhostButton(
+            label: 'انسخ نص النتيجة',
+            icon: Icons.copy_rounded,
+            onPressed: () => widget.onCopyText(),
+          ),
+          if (_savedNote != null) ...[
+            const SizedBox(height: QsSpace.md),
+            Text(_savedNote!, style: QsType.small(t).copyWith(height: 1.6)),
+          ],
+        ],
+      ),
+    );
+  }
+}

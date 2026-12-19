@@ -1,0 +1,1483 @@
+// «الاشتراكات» — membership, a three-step plan/payment/receipt wizard
+// (a full-discount coupon skips payment to confirmation), trial offers
+// and request history, on the paper/ink/brass sheet.
+//
+// Everything money-shaped is the server's: plans and prices from
+// subscription_plans, transfer destinations from reward_payment_settings,
+// the coupon verdict and amount from coupon_codes — all through the
+// session function. The app sends a plan id, a method, an optional code
+// and the receipt image; it never sends a price or a status. When a door
+// is not configured yet (unseeded plans, empty destinations, the
+// billing migration not applied), the screen says so and offers the
+// website instead of inventing a number or a destination.
+import 'package:flutter/material.dart';
+
+import '../data/quizspace_repository.dart';
+import '../design/qs_motion.dart';
+import '../design/qs_tokens.dart';
+import '../design/qs_widgets.dart';
+import '../models/billing_models.dart';
+import '../services/receipt_picker.dart';
+import '../widgets/billing_widgets.dart';
+import '../widgets/parity_widgets.dart';
+
+class BillingScreen extends StatefulWidget {
+  const BillingScreen(
+      {super.key, required this.repository, this.initialCoupon});
+
+  final QuizSpaceRepository repository;
+
+  /// Coupon carried from an offer or the home strip, prefilled (and
+  /// validated once a plan is selected) exactly like the web handoff.
+  final String? initialCoupon;
+
+  @override
+  State<BillingScreen> createState() => _BillingScreenState();
+}
+
+class _BillingScreenState extends State<BillingScreen> {
+  BillingCatalog? _catalog;
+  List<BillingRequest> _requests = const [];
+  bool _loading = true;
+  bool _failed = false;
+  bool _requestsHasMore = false;
+  bool _loadingMoreRequests = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load({bool forceRefresh = false}) async {
+    if (mounted) {
+      setState(() {
+        _loading = _catalog == null;
+        _failed = false;
+      });
+    }
+    try {
+      final results = await Future.wait([
+        widget.repository.loadBillingCatalog(forceRefresh: forceRefresh),
+        widget.repository
+            .loadMyBillingRequests()
+            .catchError((_) => <BillingRequest>[]),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        _catalog = results[0] as BillingCatalog;
+        _requests = results[1] as List<BillingRequest>;
+        _requestsHasMore = _requests.length >= 20;
+      });
+    } catch (_) {
+      if (mounted && _catalog == null) setState(() => _failed = true);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _loadMoreRequests() async {
+    if (_loadingMoreRequests) return;
+    setState(() => _loadingMoreRequests = true);
+    try {
+      final page = await widget.repository
+          .loadMyBillingRequests(offset: _requests.length);
+      if (!mounted) return;
+      setState(() {
+        final known = _requests.map((request) => request.id).toSet();
+        _requests = [
+          ..._requests,
+          ...page.where((request) => !known.contains(request.id)),
+        ];
+        _requestsHasMore = page.length >= 20;
+        _loadingMoreRequests = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loadingMoreRequests = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return BillingView(
+      catalog: _catalog,
+      requests: _requests,
+      requestsHasMore: _requestsHasMore,
+      loadingMoreRequests: _loadingMoreRequests,
+      onLoadMoreRequests: _loadMoreRequests,
+      loading: _loading,
+      failed: _failed,
+      initialCoupon: widget.initialCoupon,
+      // Pull-to-refresh, retry and the after-submit reload all read live;
+      // only the first open may answer from the short catalog memory.
+      onRefresh: () => _load(forceRefresh: true),
+      onValidateCoupon: (code, planId) =>
+          widget.repository.validateCoupon(code: code, planId: planId),
+      onSubmit: ({
+        required planId,
+        required method,
+        couponCode,
+        receiptBase64,
+        required clientRequestId,
+      }) =>
+          widget.repository.submitBillingRequest(
+        planId: planId,
+        paymentMethod: method,
+        couponCode: couponCode,
+        receiptBase64: receiptBase64,
+        clientRequestId: clientRequestId,
+      ),
+      onRequestTrial: (days, clientRequestId) => widget.repository
+          .requestTrial(durationDays: days, clientRequestId: clientRequestId),
+    );
+  }
+}
+
+/// Pure billing view (form state local, server calls injected) so
+/// captures and widget tests render it without a repository.
+class BillingView extends StatefulWidget {
+  const BillingView({
+    super.key,
+    required this.catalog,
+    required this.requests,
+    this.requestsHasMore = false,
+    this.loadingMoreRequests = false,
+    this.onLoadMoreRequests,
+    required this.loading,
+    required this.failed,
+    required this.onRefresh,
+    required this.onValidateCoupon,
+    required this.onSubmit,
+    required this.onRequestTrial,
+    this.initialCoupon,
+    this.initialReceipt,
+  });
+
+  final BillingCatalog? catalog;
+  final List<BillingRequest> requests;
+  final bool requestsHasMore;
+  final bool loadingMoreRequests;
+  final VoidCallback? onLoadMoreRequests;
+  final bool loading;
+  final bool failed;
+  final Future<void> Function() onRefresh;
+  final Future<CouponVerdict> Function(String code, String planId)
+      onValidateCoupon;
+  final Future<BillingSubmitResult> Function({
+    required String planId,
+    required String method,
+    String? couponCode,
+    String? receiptBase64,
+    required String clientRequestId,
+  }) onSubmit;
+  final Future<BillingSubmitResult> Function(int days, String clientRequestId)
+      onRequestTrial;
+  final String? initialCoupon;
+
+  /// Capture/test seam: a receipt already picked.
+  final ReceiptPick? initialReceipt;
+
+  @override
+  State<BillingView> createState() => _BillingViewState();
+}
+
+class _BillingViewState extends State<BillingView> {
+  String? _selectedPlanId;
+  String _method = 'instapay';
+  final TextEditingController _couponController = TextEditingController();
+  CouponVerdict? _verdict;
+  String? _verdictCode;
+  bool _validating = false;
+  ReceiptPick? _receipt;
+  bool _pickingReceipt = false;
+  bool _submitting = false;
+  int? _trialBusyDays;
+  String? _note;
+  bool _noteIsError = false;
+
+  /// Wizard position: 0 plan + coupon, 1 payment method + destination,
+  /// 2 receipt + review (confirmation only for a full-discount coupon,
+  /// which jumps 0 -> 2 and back 2 -> 0).
+  int _step = 0;
+  String? _stepError;
+  bool _methodChosenByUser = false;
+  final GlobalKey _wizardKey = GlobalKey();
+
+  /// One idempotency key per form attempt: a retry after a network
+  /// failure reuses it (the server returns the stored request), a fresh
+  /// form after success gets a new one.
+  String _clientRequestId = newQuizAttemptKey();
+
+  @override
+  void initState() {
+    super.initState();
+    _preferSupportedMethod(widget.catalog);
+    _receipt = widget.initialReceipt;
+    final coupon = widget.initialCoupon?.trim() ?? '';
+    if (coupon.isNotEmpty) {
+      _couponController.text = coupon.toUpperCase();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _selectedPlan != null) _applyCoupon();
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _couponController.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant BillingView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // The catalog usually arrives after the first frame (loading state);
+    // until the user picks a method themselves, land on a destination
+    // the backend actually configured instead of a dead default.
+    if (!_methodChosenByUser) _preferSupportedMethod(widget.catalog);
+  }
+
+  void _preferSupportedMethod(BillingCatalog? catalog) {
+    final destinations = catalog?.paymentMethods;
+    if (destinations == null || destinations.supports(_method)) return;
+    if (destinations.hasInstapay) {
+      _method = 'instapay';
+    } else if (destinations.hasVodafone) {
+      _method = 'vodafone';
+    }
+  }
+
+  void _goToStep(int step) {
+    if (_submitting || step == _step) return;
+    setState(() {
+      _step = step;
+      _stepError = null;
+    });
+    _scrollToWizard();
+  }
+
+  void _scrollToWizard() {
+    // The nav sits under the step content, so the thumb is at the
+    // bottom when the step changes: bring the wizard head back into
+    // view instead of leaving the user mid-page on new content.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final wizardContext = _wizardKey.currentContext;
+      if (!mounted || wizardContext == null) return;
+      Scrollable.ensureVisible(
+        wizardContext,
+        alignment: 0,
+        duration: qsReduceMotion(context) ? Duration.zero : QsMotion.route,
+        curve: QsMotion.easeTravel,
+      );
+    });
+  }
+
+  /// Per-step validation before advancing. Returns the Arabic reason
+  /// to stay, or null when the step may be left.
+  String? _stepBlocker() {
+    final catalog = widget.catalog;
+    if (_step == 0) {
+      if (_selectedPlan == null) return 'اختار باقة الأول عشان نكمّل.';
+      if (_validating) {
+        return 'استنى لحظة لما نتحقق من الكوبون، وبعدين كمّل.';
+      }
+      final code = _couponController.text.trim().toUpperCase();
+      if (code.isNotEmpty) {
+        final verdict = _verdict;
+        if (verdict == null || (verdict.valid && _verdictCode != code)) {
+          return 'طبّق كود الخصم الأول عشان نعرف هتدفع كام، أو امسحه وكمّل من غيره.';
+        }
+        if (!verdict.valid) {
+          return '${verdict.reasonLabel} شيل الكود أو جرّب كود تاني عشان نكمّل.';
+        }
+      }
+      return null;
+    }
+    if (_step == 1) {
+      if (catalog == null || !catalog.paymentMethods.supports(_method)) {
+        return 'وجهة التحويل لطريقة الدفع دي لسه مش مفعّلة في التطبيق. اختار طريقة تانية أو كمّل على الموقع.';
+      }
+      return null;
+    }
+    return null;
+  }
+
+  void _nextStep() {
+    final blocker = _stepBlocker();
+    if (blocker != null) {
+      setState(() => _stepError = blocker);
+      return;
+    }
+    // A coupon covering the whole plan needs no transfer or receipt:
+    // payment is skipped entirely, straight to confirmation.
+    _goToStep(_step == 0 && _fullDiscount ? 2 : _step + 1);
+  }
+
+  void _previousStep() {
+    // Back from a full-discount confirmation returns to the plan,
+    // not to the payment step that was skipped.
+    _goToStep(_step == 2 && _fullDiscount ? 0 : _step - 1);
+  }
+
+  BillingPlan? get _selectedPlan {
+    final plans = widget.catalog?.paidPlans ?? const <BillingPlan>[];
+    for (final plan in plans) {
+      if (plan.id == _selectedPlanId) return plan;
+    }
+    return plans.isEmpty ? null : plans.first;
+  }
+
+  double? get _amountDue {
+    final plan = _selectedPlan;
+    if (plan == null) return null;
+    final verdict = _verdict;
+    if (verdict != null && verdict.valid) return verdict.amountAfter;
+    return plan.price;
+  }
+
+  bool get _fullDiscount => _verdict?.isFullDiscount ?? false;
+
+  void _selectPlan(BillingPlan plan) {
+    setState(() {
+      _selectedPlanId = plan.id;
+      // The verdict was for the old plan's price; it must not carry over.
+      _verdict = null;
+      _verdictCode = null;
+      _stepError = null;
+      _clientRequestId = newQuizAttemptKey();
+    });
+  }
+
+  Future<void> _applyCoupon() async {
+    final plan = _selectedPlan;
+    final code = _couponController.text.trim().toUpperCase();
+    if (plan == null || code.isEmpty || _validating) return;
+    setState(() {
+      _validating = true;
+      _note = null;
+      _stepError = null;
+    });
+    try {
+      final verdict = await widget.onValidateCoupon(code, plan.id);
+      if (!mounted) return;
+      setState(() {
+        _verdict = verdict;
+        _verdictCode = verdict.valid ? code : null;
+        _clientRequestId = newQuizAttemptKey();
+      });
+    } on MobileSessionException catch (error) {
+      if (mounted) {
+        setState(() {
+          _verdict = null;
+          _verdictCode = null;
+          _stepError = error.message;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _stepError = 'تعذر التحقق من الكوبون دلوقتي. جرّب تاني.';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _validating = false);
+    }
+  }
+
+  void _removeCoupon() {
+    setState(() {
+      _verdict = null;
+      _verdictCode = null;
+      _stepError = null;
+      _couponController.clear();
+      _clientRequestId = newQuizAttemptKey();
+    });
+  }
+
+  Future<void> _pickReceipt() async {
+    if (_pickingReceipt) return;
+    setState(() => _pickingReceipt = true);
+    try {
+      final picked = await pickReceiptImage(maxBytes: billingReceiptMaxBytes);
+      if (!mounted || picked == null) return;
+      setState(() {
+        _receipt = picked;
+        _stepError = null;
+        _clientRequestId = newQuizAttemptKey();
+      });
+    } on ReceiptPickException catch (error) {
+      if (mounted) {
+        setState(() {
+          _note = error.message;
+          _noteIsError = true;
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _pickingReceipt = false);
+    }
+  }
+
+  Future<void> _submit() async {
+    final plan = _selectedPlan;
+    final catalog = widget.catalog;
+    if (plan == null || catalog == null || _submitting) return;
+    if (!_fullDiscount) {
+      if (!catalog.paymentMethods.supports(_method)) {
+        setState(() {
+          _stepError =
+              'وجهة التحويل لطريقة الدفع دي لسه مش مفعّلة في التطبيق. ارجع واختار طريقة تانية أو كمّل على الموقع.';
+        });
+        return;
+      }
+      if (_receipt == null) {
+        setState(() {
+          _stepError =
+              'ارفع صورة إيصال التحويل الأول عشان الطلب يتراجع ويتفعّل.';
+        });
+        return;
+      }
+    }
+    setState(() {
+      _submitting = true;
+      _note = null;
+      _stepError = null;
+    });
+    try {
+      final result = await widget.onSubmit(
+        planId: plan.id,
+        method: _method,
+        couponCode: _verdictCode,
+        receiptBase64: _fullDiscount ? null : _receipt?.dataUrl,
+        clientRequestId: _clientRequestId,
+      );
+      if (!mounted) return;
+      setState(() {
+        _note = result.approved
+            ? 'اتفعّلت باقتك فورًا بالكوبون. أهلًا بيك في ${plan.displayName}.'
+            : 'اتسجّل طلبك وهو قيد المراجعة دلوقتي. أول ما الإدارة تراجع الإيصال هتتفعّل الباقة وهتلاقي الحالة تحت.';
+        _noteIsError = false;
+        _receipt = null;
+        _verdict = null;
+        _verdictCode = null;
+        _couponController.clear();
+        _step = 0;
+        _stepError = null;
+        _clientRequestId = newQuizAttemptKey();
+      });
+      _scrollToWizard();
+      await widget.onRefresh();
+    } on MobileSessionException catch (error) {
+      // The form keeps its receipt and coupon: a failed submit is a
+      // retry, not a restart, so the reason sits beside the nav.
+      if (mounted) {
+        setState(() => _stepError = error.message);
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _stepError = 'تعذر إرسال الطلب دلوقتي. بياناتك زي ما هي، جرّب تاني.';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
+
+  Future<void> _requestTrial(int days) async {
+    if (_trialBusyDays != null) return;
+    setState(() {
+      _trialBusyDays = days;
+      _note = null;
+    });
+    try {
+      await widget.onRequestTrial(days, newQuizAttemptKey());
+      if (!mounted) return;
+      setState(() {
+        _note =
+            'اتسجّل طلب التجربة ($days يوم) وهو قيد المراجعة. هتلاقي حالته في طلباتك تحت.';
+        _noteIsError = false;
+      });
+      await widget.onRefresh();
+    } on MobileSessionException catch (error) {
+      if (mounted) {
+        setState(() {
+          _note = error.message;
+          _noteIsError = true;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _note = 'تعذر إرسال طلب التجربة دلوقتي. جرّب تاني.';
+          _noteIsError = true;
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _trialBusyDays = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final catalog = widget.catalog;
+    return QsPaper(
+      child: RefreshIndicator(
+        onRefresh: widget.onRefresh,
+        color: t.accent,
+        backgroundColor: t.paperRaised,
+        child: ListView(
+          padding: const EdgeInsetsDirectional.fromSTEB(
+              QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.xl),
+          children: [
+            const ParityBackButton(),
+            const ParityHeader(
+              icon: Icons.workspace_premium_rounded,
+              title: 'الاشتراكات',
+              subtitle:
+                  'باقتك الحالية والباقات المتاحة، والدفع بتحويل ومراجعة زي الموقع.',
+            ),
+            const SizedBox(height: QsSpace.lg),
+            if (widget.loading && catalog == null)
+              const QsCatalogSkeleton(cards: 3, label: 'نجهّز الباقات لك…')
+            else if (widget.failed || catalog == null)
+              QsErrorState(
+                title: 'تعذر تحميل الاشتراكات',
+                body:
+                    'يمكن الاتصال أو الخدمة لسه بتتفعّل على السيرفر. اتأكد من الإنترنت وجرّب تاني، أو كمّل على الموقع.',
+                onRetry: () => widget.onRefresh(),
+              )
+            else ...[
+              if (catalog.membership != null) ...[
+                QsRise(
+                    child: _MembershipBanner(
+                        membership: catalog.membership!, plans: catalog.plans)),
+                const SizedBox(height: QsSpace.lg),
+              ],
+              if (catalog.paidPlans.isEmpty) ...[
+                if (_note != null) ...[
+                  _NoteBanner(note: _note!, isError: _noteIsError),
+                  const SizedBox(height: QsSpace.lg),
+                ],
+                const QsSectionHeader(
+                  title: 'الباقات',
+                  subtitle: 'الأسعار والمزايا زي ما هي منشورة من الإدارة.',
+                ),
+                const SizedBox(height: QsSpace.sm),
+                BillingWebDoor(
+                  reason: catalog.plansAvailable
+                      ? 'مفيش باقات مدفوعة منشورة في التطبيق دلوقتي. الباقات شغالة على الموقع، كمّل اشتراكك من هناك.'
+                      : 'تعذر قراءة الباقات من السيرفر دلوقتي. جرّب تحدّث الصفحة، أو كمّل اشتراكك على الموقع.',
+                ),
+              ] else
+                Column(
+                  key: _wizardKey,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _BillingStepIndicator(
+                      step: _step,
+                      paymentSkipped: _fullDiscount && _step == 2,
+                      onTapStep: _submitting ? null : _goToStep,
+                    ),
+                    if (_note != null) ...[
+                      const SizedBox(height: QsSpace.md),
+                      _NoteBanner(note: _note!, isError: _noteIsError),
+                    ],
+                    const SizedBox(height: QsSpace.lg),
+                    QsRise(
+                      key: ValueKey(_step),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (_step == 0) ...[
+                            const QsSectionHeader(
+                              title: 'اختار باقتك',
+                              subtitle:
+                                  'الأسعار والمزايا زي ما هي منشورة من الإدارة، وطبّق كود الخصم لو عندك واحد.',
+                            ),
+                            const SizedBox(height: QsSpace.sm),
+                            for (var i = 0; i < catalog.plans.length; i++)
+                              Padding(
+                                padding:
+                                    const EdgeInsets.only(bottom: QsSpace.sm),
+                                child: _PlanCard(
+                                  plan: catalog.plans[i],
+                                  selected:
+                                      _selectedPlan?.id == catalog.plans[i].id,
+                                  isCurrent:
+                                      catalog.membership?.isPremium == true &&
+                                          catalog.membership?.planId ==
+                                              catalog.plans[i].id,
+                                  onSelect: catalog.plans[i].isFree
+                                      ? null
+                                      : () => _selectPlan(catalog.plans[i]),
+                                ),
+                              ),
+                            const SizedBox(height: QsSpace.xs),
+                            _CouponBox(
+                              controller: _couponController,
+                              verdict: _verdict,
+                              validating: _validating,
+                              onApply: _applyCoupon,
+                              onRemove: _removeCoupon,
+                              onChanged: (_) {
+                                if (_stepError != null) {
+                                  setState(() => _stepError = null);
+                                }
+                              },
+                            ),
+                          ] else if (_step == 1) ...[
+                            const QsSectionHeader(
+                              title: 'الدفع',
+                              subtitle:
+                                  'اختار طريقة الدفع وحوّل المبلغ على الوجهة اللي تحت، وبعدين كمّل لرفع الإيصال. مفيش دفع تلقائي.',
+                            ),
+                            const SizedBox(height: QsSpace.sm),
+                            PaymentMethodPicker(
+                              method: _method,
+                              destinations: catalog.paymentMethods,
+                              onChanged: (method) => setState(() {
+                                _method = method;
+                                _methodChosenByUser = true;
+                                _stepError = null;
+                                _clientRequestId = newQuizAttemptKey();
+                              }),
+                            ),
+                            const SizedBox(height: QsSpace.sm),
+                            // Destination numbers/links and their copy
+                            // buttons come from the backend settings via
+                            // this card; nothing is typed in the app.
+                            PaymentDestinationCard(
+                              method: _method,
+                              destinations: catalog.paymentMethods,
+                              amountLabel: _amountDue == null
+                                  ? ''
+                                  : billingMoneyLabel(_amountDue!,
+                                      currency:
+                                          _selectedPlan?.currency ?? 'EGP'),
+                            ),
+                            if (!catalog.paymentMethods.hasAny) ...[
+                              const SizedBox(height: QsSpace.sm),
+                              const BillingWebDoor(
+                                reason:
+                                    'وجهات التحويل لسه مش مفعّلة في التطبيق، فالطلب هنا مش هيكمل. على الموقع هتلاقي نفس الباقات وطرق الدفع شغالة.',
+                              ),
+                            ],
+                          ] else ...[
+                            QsSectionHeader(
+                              title: _fullDiscount
+                                  ? 'تأكيد التفعيل'
+                                  : 'الإيصال والمراجعة',
+                              subtitle: _fullDiscount
+                                  ? 'راجع باقتك وأكّد، وهتتفعّل فورًا من غير تحويل.'
+                                  : 'ارفع صورة إيصال التحويل وراجع طلبك قبل ما تبعته للمراجعة.',
+                            ),
+                            const SizedBox(height: QsSpace.sm),
+                            if (_fullDiscount)
+                              QsCard(
+                                borderColor: t.success,
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    QsIconTile(
+                                        icon: Icons.celebration_rounded,
+                                        tone: t.success),
+                                    const SizedBox(width: QsSpace.sm),
+                                    Expanded(
+                                      child: Text(
+                                        'الكوبون بيغطي الباقة كلها، فمفيش تحويل ولا إيصال. '
+                                        'اضغط «فعّل الباقة بالكوبون» وهتتفعّل فورًا.',
+                                        style: QsType.small(t)
+                                            .copyWith(height: 1.65),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              )
+                            else
+                              ReceiptField(
+                                receipt: _receipt,
+                                busy: _pickingReceipt,
+                                onPick: _pickReceipt,
+                                onRemove: () => setState(() {
+                                  _receipt = null;
+                                  _stepError = null;
+                                }),
+                              ),
+                            const SizedBox(height: QsSpace.md),
+                            if (_selectedPlan != null)
+                              _ReviewSummary(
+                                plan: _selectedPlan!,
+                                verdict: _verdict,
+                                couponCode: _verdictCode,
+                                amountDue: _amountDue,
+                                method: _method,
+                                fullDiscount: _fullDiscount,
+                                receiptFileName: _receipt?.fileName,
+                              ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    if (_stepError != null) ...[
+                      const SizedBox(height: QsSpace.md),
+                      _NoteBanner(note: _stepError!, isError: true),
+                    ],
+                    const SizedBox(height: QsSpace.md),
+                    _BillingWizardNav(
+                      step: _step,
+                      fullDiscount: _fullDiscount,
+                      submitting: _submitting,
+                      onBack: _previousStep,
+                      onNext: _nextStep,
+                      onSubmit: _submit,
+                    ),
+                  ],
+                ),
+              if (catalog.trialOffers.isNotEmpty) ...[
+                const SizedBox(height: QsSpace.xl),
+                const QsSectionHeader(
+                  title: 'عروض تجريبية',
+                  subtitle: 'تجربة مجانية بطلب ومراجعة، مرة واحدة لكل حساب.',
+                ),
+                const SizedBox(height: QsSpace.sm),
+                if (!catalog.trialEligible)
+                  QsCard(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        QsIconTile(
+                            icon: Icons.info_outline_rounded, tone: t.inkSoft),
+                        const SizedBox(width: QsSpace.sm),
+                        Expanded(
+                          child: Text(
+                            catalog.trialReason == 'paid_active'
+                                ? 'عندك اشتراك مدفوع شغال، فالتجربة مش متاحة لحسابك دلوقتي.'
+                                : catalog.trialReason == 'trial_used'
+                                    ? 'حسابك استخدم التجربة المجانية قبل كده، فمش متاحة تاني.'
+                                    : 'التجربة مش متاحة لحسابك دلوقتي.',
+                            style: QsType.small(t).copyWith(height: 1.65),
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                else
+                  for (final days in catalog.trialOffers)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: QsSpace.sm),
+                      child: QsCard(
+                        padding: const EdgeInsets.all(QsSpace.md),
+                        child: Row(
+                          children: [
+                            QsIconTile(icon: Icons.star_rounded, size: 44),
+                            const SizedBox(width: QsSpace.sm),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text('تجربة $days يوم',
+                                      style: QsType.body(t).copyWith(
+                                          fontWeight: FontWeight.w900)),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    'طلب تفعيل بيراجعه فريق الإدارة، من غير دفع.',
+                                    style: QsType.micro(t),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: QsSpace.sm),
+                            SizedBox(
+                              width: 132,
+                              child: QsGhostButton(
+                                label: _trialBusyDays == days
+                                    ? 'بيتبعت…'
+                                    : 'اطلب التجربة',
+                                icon: Icons.star_rounded,
+                                height: 46,
+                                onPressed: _trialBusyDays != null
+                                    ? null
+                                    : () => _requestTrial(days),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+              ],
+              const SizedBox(height: QsSpace.xl),
+              const QsSectionHeader(
+                title: 'طلباتي',
+                subtitle: 'حالة كل طلب اشتراك أو تجربة بعتّه.',
+              ),
+              const SizedBox(height: QsSpace.sm),
+              if (widget.requests.isEmpty)
+                const QsEmptyState(
+                  icon: Icons.receipt_long_outlined,
+                  title: 'لسه مفيش طلبات',
+                  body:
+                      'أول طلب اشتراك أو تجربة تبعته هيظهر هنا بحالته: قيد المراجعة، اتقبل، أو اترفض وسببه.',
+                )
+              else
+                for (final request in widget.requests)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: QsSpace.sm),
+                    child: BillingHistoryRow(
+                      title: request.isTrial
+                          ? request.planName
+                          : 'اشتراك ${request.planName}',
+                      status: request.status,
+                      amountLabel: request.amount == null
+                          ? null
+                          : request.isPromoFree
+                              ? 'مجاني بالكوبون'
+                              : billingMoneyLabel(request.amount!),
+                      methodLabel:
+                          request.isTrial ? 'عرض تجريبي' : request.methodLabel,
+                      date: request.createdAt,
+                      note: request.status == 'rejected'
+                          ? (request.rejectReason ??
+                              'اترفض الطلب. اتأكد من الإيصال والمبلغ وجرّب تاني، أو كلّم الدعم.')
+                          : null,
+                      icon: request.isTrial
+                          ? Icons.star_rounded
+                          : Icons.workspace_premium_rounded,
+                    ),
+                  ),
+              if (widget.onLoadMoreRequests != null &&
+                  widget.requests.isNotEmpty)
+                QsShowMoreButton(
+                  hasMore: widget.requestsHasMore,
+                  loading: widget.loadingMoreRequests,
+                  onPressed: widget.onLoadMoreRequests,
+                  label: 'عرض المزيد من الطلبات',
+                  endLabel: 'ده كل سجل طلباتك',
+                ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The wizard's progress: three labelled segments (check once a step is
+/// behind the user, the current one filled) over a progress bar.
+/// Earlier steps are tappable to go back; a payment step skipped by a
+/// full-discount coupon is checked, worded as skipped, and not a door.
+class _BillingStepIndicator extends StatelessWidget {
+  const _BillingStepIndicator({
+    required this.step,
+    required this.paymentSkipped,
+    required this.onTapStep,
+  });
+
+  final int step;
+  final bool paymentSkipped;
+  final ValueChanged<int>? onTapStep;
+
+  static const _labels = ['اختيار الباقة', 'الدفع', 'الإيصال والتأكيد'];
+
+  @override
+  Widget build(BuildContext context) {
+    return QsCard(
+      padding: const EdgeInsets.all(QsSpace.md),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              for (var i = 0; i < _labels.length; i++) ...[
+                if (i > 0) const SizedBox(width: QsSpace.sm),
+                Expanded(
+                  child: _segment(context, i),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: QsSpace.md),
+          QsProgressBar(
+            value: step + 1,
+            total: _labels.length,
+            remainingLabel: 'الخطوة ${step + 1} من ${_labels.length}',
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _segment(BuildContext context, int i) {
+    final t = context.qs;
+    final skipped = paymentSkipped && i == 1;
+    final done = i < step || skipped;
+    final current = i == step;
+    final tappable = i < step && !skipped && onTapStep != null;
+    final label = 'الخطوة ${i + 1} من ${_labels.length}: ${_labels[i]}'
+        '${skipped ? ' — اتخطّت بالكوبون' : ''}';
+    return Semantics(
+      button: tappable,
+      selected: current,
+      label: label,
+      child: QsPressable(
+        borderRadius: QsRadius.tile,
+        onTap: tappable ? () => onTapStep!(i) : null,
+        semanticLabel: label,
+        child: AnimatedContainer(
+          duration: QsMotion.press,
+          curve: QsMotion.easeEnter,
+          constraints: const BoxConstraints(minHeight: 52),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+          decoration: BoxDecoration(
+            color: current
+                ? t.primaryFill
+                : done
+                    ? t.paperRaised
+                    : t.paperDeep,
+            borderRadius: BorderRadius.circular(QsRadius.tile),
+            border: Border.all(
+              color: current || done ? t.brass : t.lineStrong,
+              width: current ? 1.6 : 1,
+            ),
+            boxShadow: current ? t.hardShadow(dx: 2, dy: 2) : null,
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                skipped
+                    ? Icons.skip_next_rounded
+                    : done && !current
+                        ? Icons.check_rounded
+                        : Icons.circle_outlined,
+                size: 16,
+                color: current
+                    ? t.onPrimary
+                    : done
+                        ? t.accent
+                        : t.inkFaint,
+              ),
+              const SizedBox(height: 4),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  _labels[i],
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  softWrap: false,
+                  style: QsType.micro(t).copyWith(
+                    color: current
+                        ? t.onPrimary
+                        : done
+                            ? t.ink
+                            : t.inkSoft,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// السابق / التالي under every step; on the last step التالي becomes
+/// the submit itself, in the same place the thumb expects.
+class _BillingWizardNav extends StatelessWidget {
+  const _BillingWizardNav({
+    required this.step,
+    required this.fullDiscount,
+    required this.submitting,
+    required this.onBack,
+    required this.onNext,
+    required this.onSubmit,
+  });
+
+  final int step;
+  final bool fullDiscount;
+  final bool submitting;
+  final VoidCallback onBack;
+  final VoidCallback onNext;
+  final VoidCallback onSubmit;
+
+  @override
+  Widget build(BuildContext context) {
+    final isLast = step == 2;
+    return Row(
+      children: [
+        if (step > 0) ...[
+          SizedBox(
+            width: 96,
+            child: QsGhostButton(
+              label: 'السابق',
+              icon: Icons.arrow_forward_rounded,
+              onPressed: submitting ? null : onBack,
+            ),
+          ),
+          const SizedBox(width: QsSpace.sm),
+        ],
+        Expanded(
+          child: QsPrimaryButton(
+            label: isLast
+                ? fullDiscount
+                    ? 'فعّل الباقة بالكوبون'
+                    : 'ابعت طلب الاشتراك للمراجعة'
+                : 'التالي',
+            icon: isLast
+                ? fullDiscount
+                    ? Icons.workspace_premium_rounded
+                    : Icons.send_rounded
+                : Icons.arrow_back_rounded,
+            busy: isLast && submitting,
+            onPressed: submitting ? null : (isLast ? onSubmit : onNext),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Step 3 review: exactly what will be sent — plan, coupon verdict,
+/// method, receipt and the server-worded amount due — before submit.
+class _ReviewSummary extends StatelessWidget {
+  const _ReviewSummary({
+    required this.plan,
+    required this.verdict,
+    required this.couponCode,
+    required this.amountDue,
+    required this.method,
+    required this.fullDiscount,
+    required this.receiptFileName,
+  });
+
+  final BillingPlan plan;
+  final CouponVerdict? verdict;
+  final String? couponCode;
+  final double? amountDue;
+  final String method;
+  final bool fullDiscount;
+  final String? receiptFileName;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final currentVerdict = verdict;
+    return QsCard(
+      padding: const EdgeInsets.all(QsSpace.md),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('ملخص الطلب', style: QsType.cardTitle(t)),
+          const SizedBox(height: QsSpace.sm),
+          _SummaryRow(
+            label: 'الباقة',
+            value: '${plan.displayName} — ${plan.durationLabel}',
+          ),
+          _SummaryRow(
+            label: 'سعر الباقة',
+            value: billingMoneyLabel(plan.price, currency: plan.currency),
+          ),
+          if (currentVerdict != null && currentVerdict.valid)
+            _SummaryRow(
+              label: 'الكوبون',
+              value:
+                  '${couponCode ?? ''} — خصم ${currentVerdict.discountPercent}%',
+            ),
+          _SummaryRow(
+            label: 'طريقة الدفع',
+            value: fullDiscount
+                ? 'من غير دفع — الكوبون بيغطي الباقة كلها'
+                : paymentMethodLabel(method),
+          ),
+          if (!fullDiscount)
+            _SummaryRow(
+              label: 'الإيصال',
+              value: receiptFileName ?? 'لسه ما اترفعش',
+            ),
+          const Divider(height: QsSpace.lg),
+          _SummaryRow(
+            label: fullDiscount ? 'المبلغ المستحق' : 'المبلغ المطلوب تحويله',
+            value: fullDiscount
+                ? 'مجاني بالكوبون'
+                : amountDue == null
+                    ? '—'
+                    : billingMoneyLabel(amountDue!, currency: plan.currency),
+            emphasised: true,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SummaryRow extends StatelessWidget {
+  const _SummaryRow({
+    required this.label,
+    required this.value,
+    this.emphasised = false,
+  });
+
+  final String label;
+  final String value;
+  final bool emphasised;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final style = QsType.small(t).copyWith(
+      height: 1.6,
+      fontWeight: emphasised ? FontWeight.w900 : FontWeight.w700,
+      color: emphasised ? t.ink : null,
+    );
+    return Padding(
+      padding: const EdgeInsets.only(bottom: QsSpace.xs),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 132,
+            child: Text(label, style: QsType.micro(t).copyWith(height: 1.6)),
+          ),
+          const SizedBox(width: QsSpace.sm),
+          Expanded(child: QsBidiText(value, style: style)),
+        ],
+      ),
+    );
+  }
+}
+
+/// Current plan banner: status, plan name and the renewal date the
+/// server holds — never a locally guessed expiry.
+class _MembershipBanner extends StatelessWidget {
+  const _MembershipBanner({required this.membership, this.plans = const []});
+
+  final MembershipStatus membership;
+
+  /// Catalog plans, so the current plan reads by its Arabic name when
+  /// the server's plan_name is the English catalog label.
+  final List<BillingPlan> plans;
+
+  String get _planLabel {
+    for (final plan in plans) {
+      if (plan.id == membership.planId && membership.isPremium) {
+        return plan.displayName;
+      }
+    }
+    return membership.planLabel;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final heroFill = t.isDark ? t.paperRaised : t.primaryFill;
+    final onHero = t.isDark ? t.ink : t.onPrimary;
+    final renewal = membership.renewalDate;
+    return Container(
+      padding: const EdgeInsets.all(QsSpace.lg),
+      decoration: BoxDecoration(
+        color: heroFill,
+        borderRadius: BorderRadius.circular(QsRadius.card),
+        border: Border.all(color: t.brass),
+        boxShadow: t.hardShadow(),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            membership.isPremium
+                ? Icons.workspace_premium_rounded
+                : Icons.person_rounded,
+            size: 34,
+            color: t.isDark ? t.accent : t.brassBright,
+          ),
+          const SizedBox(width: QsSpace.sm),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'باقتك الحالية: $_planLabel',
+                  style: QsType.title(t).copyWith(color: onHero, fontSize: 20),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  membership.isLifetime || membership.isFounder
+                      ? 'عضوية دائمة، من غير تاريخ انتهاء.'
+                      : renewal != null
+                          ? membership.isExpired
+                              ? 'انتهت في ${parityDateLabel(renewal)}. جدّد من الباقات تحت وارجع بكامل المزايا.'
+                              : 'شغالة حتى ${parityDateLabel(renewal)}.'
+                          : membership.isPremium
+                              ? 'اشتراكك شغال.'
+                              : 'انت على الباقة المجانية. اختر باقة تحت لو عايز مزايا أكتر.',
+                  style: QsType.small(t).copyWith(
+                    color: onHero.withValues(alpha: .88),
+                    height: 1.6,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: QsSpace.sm),
+          QsPill(
+            label: membership.statusLabel,
+            icon: membership.isPremium
+                ? Icons.check_circle_rounded
+                : Icons.info_outline_rounded,
+            filled: true,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// One selectable plan: name, price from the server, feature list, and
+/// the current-plan stamp when it is the member's own.
+class _PlanCard extends StatelessWidget {
+  const _PlanCard({
+    required this.plan,
+    required this.selected,
+    required this.isCurrent,
+    required this.onSelect,
+  });
+
+  final BillingPlan plan;
+  final bool selected;
+  final bool isCurrent;
+  final VoidCallback? onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return QsCard(
+      padding: const EdgeInsets.all(QsSpace.md),
+      borderColor: selected ? t.brass : null,
+      onTap: onSelect,
+      semanticLabel: onSelect == null
+          ? '${plan.displayName}، مجانية'
+          : 'اختر ${plan.displayName} بسعر ${billingMoneyLabel(plan.price, currency: plan.currency)} ${plan.durationLabel}',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                plan.isFree
+                    ? Icons.person_outline_rounded
+                    : selected
+                        ? Icons.radio_button_checked_rounded
+                        : Icons.radio_button_unchecked_rounded,
+                size: 24,
+                color: selected ? t.accent : t.inkFaint,
+              ),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: Text(plan.displayName, style: QsType.cardTitle(t)),
+              ),
+              if (isCurrent)
+                const QsPill(
+                    label: 'باقتك الحالية',
+                    icon: Icons.check_circle_rounded,
+                    filled: true),
+            ],
+          ),
+          const SizedBox(height: QsSpace.xs),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              QsBidiText(
+                plan.isFree
+                    ? 'مجانية'
+                    : billingMoneyLabel(plan.price, currency: plan.currency),
+                style: QsType.metric(t).copyWith(fontSize: 26),
+              ),
+              if (!plan.isFree) ...[
+                const SizedBox(width: 6),
+                Text(plan.durationLabel, style: QsType.small(t)),
+              ],
+            ],
+          ),
+          if (plan.features.isNotEmpty) ...[
+            const SizedBox(height: QsSpace.sm),
+            for (final feature in plan.features)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(Icons.check_rounded, size: 16, color: t.success),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(feature,
+                          style: QsType.small(t).copyWith(height: 1.55)),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Coupon entry + the server verdict: discount and the amount after,
+/// worded before any transfer happens.
+class _CouponBox extends StatelessWidget {
+  const _CouponBox({
+    required this.controller,
+    required this.verdict,
+    required this.validating,
+    required this.onApply,
+    required this.onRemove,
+    this.onChanged,
+  });
+
+  final TextEditingController controller;
+  final CouponVerdict? verdict;
+  final bool validating;
+  final VoidCallback onApply;
+  final VoidCallback onRemove;
+  final ValueChanged<String>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final current = verdict;
+    return QsCard(
+      padding: const EdgeInsets.all(QsSpace.md),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              QsIconTile(icon: Icons.confirmation_number_rounded, size: 40),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: Text('عندك كود خصم؟', style: QsType.cardTitle(t)),
+              ),
+            ],
+          ),
+          const SizedBox(height: QsSpace.sm),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: controller,
+                  textCapitalization: TextCapitalization.characters,
+                  textDirection: TextDirection.ltr,
+                  textAlign: TextAlign.center,
+                  style: QsType.body(t).copyWith(fontWeight: FontWeight.w900),
+                  decoration: const InputDecoration(
+                    hintText: 'كود الكوبون',
+                  ),
+                  onChanged: onChanged,
+                  onSubmitted: (_) => onApply(),
+                ),
+              ),
+              const SizedBox(width: QsSpace.sm),
+              SizedBox(
+                width: 118,
+                child: QsGhostButton(
+                  label: validating ? 'بنتحقق…' : 'طبّق الكود',
+                  icon: Icons.percent_rounded,
+                  height: 50,
+                  onPressed: validating ? null : onApply,
+                ),
+              ),
+            ],
+          ),
+          if (current != null) ...[
+            const SizedBox(height: QsSpace.sm),
+            Container(
+              padding: const EdgeInsets.symmetric(
+                  horizontal: QsSpace.md, vertical: QsSpace.sm),
+              decoration: BoxDecoration(
+                color: (current.valid ? t.success : t.brick)
+                    .withValues(alpha: t.isDark ? .16 : .10),
+                borderRadius: BorderRadius.circular(QsRadius.tile),
+                border: Border.all(
+                  color: (current.valid ? t.success : t.brick)
+                      .withValues(alpha: .45),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    current.valid
+                        ? Icons.check_circle_rounded
+                        : Icons.error_outline_rounded,
+                    size: 18,
+                    color: current.valid ? t.success : t.brick,
+                  ),
+                  const SizedBox(width: QsSpace.xs),
+                  Expanded(
+                    child: QsBidiText(
+                      current.valid
+                          ? current.isFullDiscount
+                              ? 'خصم ${current.discountPercent}% — الباقة هتتفعّل مجانًا فورًا.'
+                              : 'خصم ${current.discountPercent}% — هتحوّل ${billingMoneyLabel(current.amountAfter)} بدل ${billingMoneyLabel(current.planPrice)}.'
+                          : current.reasonLabel,
+                      style: QsType.small(t)
+                          .copyWith(color: t.ink, fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                  if (current.valid)
+                    TextButton(
+                      onPressed: onRemove,
+                      child: const Text('شيل الكود'),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _NoteBanner extends StatelessWidget {
+  const _NoteBanner({required this.note, required this.isError});
+
+  final String note;
+  final bool isError;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final color = isError ? t.brick : t.success;
+    return Container(
+      padding: const EdgeInsets.symmetric(
+          horizontal: QsSpace.md, vertical: QsSpace.sm),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: t.isDark ? .16 : .10),
+        borderRadius: BorderRadius.circular(QsRadius.tile),
+        border: Border.all(color: color.withValues(alpha: .45)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            isError ? Icons.error_outline_rounded : Icons.check_circle_rounded,
+            size: 18,
+            color: color,
+          ),
+          const SizedBox(width: QsSpace.xs),
+          Expanded(
+            child: Text(
+              note,
+              style: QsType.small(t).copyWith(
+                  color: t.ink, fontWeight: FontWeight.w700, height: 1.6),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

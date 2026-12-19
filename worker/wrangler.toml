@@ -1,0 +1,72 @@
+name = "quiz-space-ai"
+main = "src/index.ts"
+compatibility_date = "2026-07-24"
+
+# Set secrets with `npx wrangler secret put <NAME>`; never add them here.
+# Required: INCEPTION_API_KEY, XKIRO_API_KEY, SUPABASE_URL, SUPABASE_ANON_KEY,
+# ALLOWED_ORIGIN
+# xKiro keys can be one pool: XKIRO_API_KEY_1..XKIRO_API_KEY_24 (one key per secret) or XKIRO_API_KEYS
+# (one comma- or newline-separated list). The pool is tried in that order and the original XKIRO_API_KEY
+# stays the last entry, so a deployment with one key behaves exactly as before. A key that answers 429, a
+# spent quota or a rejected key is parked in the worker's memory and the next key answers the request
+# (see src/providerKeys.ts).
+# Optional free-tier fallbacks, each switched on only by its own secret:
+# GROQ_API_KEY (Groq Cloud), ZAI_API_KEY (Z.AI / GLM Flash). Workers AI needs no key.
+
+[triggers]
+crons = ["*/15 * * * *"]
+
+# Shared provider health: one object holds which AI providers are up or parked, so a worker restart cannot
+# forget a spent quota. The object probes on its own alarm and the chain reads it before every attempt.
+[[durable_objects.bindings]]
+name = "PROVIDER_HEALTH"
+class_name = "ProviderHealth"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ProviderHealth"]
+
+# Workers AI: image generation and the OCR fallback. Runs on our own Cloudflare account, so it needs no
+# account id or API token of its own; the binding is the credential.
+[ai]
+binding = "AI"
+
+[[queues.producers]]
+queue = "quizspace-extraction-jobs"
+binding = "EXTRACTION_JOBS"
+
+[[queues.consumers]]
+queue = "quizspace-extraction-jobs"
+max_batch_size = 1
+max_batch_timeout = 1
+max_retries = 2
+max_concurrency = 3
+
+# Shared rate limits (Cloudflare Rate Limiting binding). Limits match RATE_LIMIT_POLICIES
+# in src/security/rateLimiter.ts. period must be 10 or 60 seconds. namespace_id values
+# are arbitrary unique integers per account. If a binding is removed the worker falls
+# back to the per-isolate in-memory limiter.
+[[ratelimits]]
+name = "RL_IP"
+namespace_id = "1001"
+simple = { limit = 20, period = 60 }
+
+[[ratelimits]]
+name = "RL_AI_GUEST"
+namespace_id = "1002"
+simple = { limit = 10, period = 60 }
+
+[[ratelimits]]
+name = "RL_AI_AUTH"
+namespace_id = "1003"
+simple = { limit = 30, period = 60 }
+
+[[ratelimits]]
+name = "RL_EXPENSIVE_GUEST"
+namespace_id = "1004"
+simple = { limit = 3, period = 60 }
+
+[[ratelimits]]
+name = "RL_EXPENSIVE_AUTH"
+namespace_id = "1005"
+simple = { limit = 8, period = 60 }

@@ -1,0 +1,22 @@
+import { chromium } from 'playwright';
+const browser = await chromium.launch({ channel: 'chrome', args: ['--no-sandbox','--disable-dev-shm-usage'] });
+const page = await browser.newPage({ viewport: { width: 1100, height: 900 }, deviceScaleFactor: 2 });
+const errs = []; page.on('pageerror', e => errs.push(String(e)));
+await page.goto('http://localhost:5199/wb-harness.html', { waitUntil: 'domcontentloaded' });
+await page.waitForSelector('svg[role="img"]', { timeout: 20000 });
+await page.evaluate(() => document.fonts.ready);
+await page.getByRole('button', { name: 'تشغيل', exact: true }).click().catch(()=>{});
+await page.waitForTimeout(1500);
+const info = await page.evaluate(() => {
+  const svg = document.querySelector('svg[role="img"]');
+  const card = svg.parentElement;
+  const r = el => { const b = el.getBoundingClientRect(); return { x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.width), h: Math.round(b.height) }; };
+  const cs = el => { const c = getComputedStyle(el); return { overflow: c.overflow, position: c.position, transform: c.transform }; };
+  const texts = [...svg.querySelectorAll('text')].map(t => ({ text: (t.textContent||'').slice(0,45), rect: r(t) }));
+  const vp = svg.querySelector('[data-testid="board-viewport"]');
+  return { svg: r(svg), card: r(card), cardStyle: cs(card), svgStyle: cs(svg), texts, viewportTransform: vp?.getAttribute('transform') };
+});
+console.log(JSON.stringify({ info, errs: errs.slice(0,3) }, null, 1));
+await page.screenshot({ path: '/downloads/probe-top.png', clip: { x: 0, y: 0, width: 1100, height: 460 } });
+await page.locator('svg[role="img"]').screenshot({ path: '/downloads/probe-board.png' });
+await browser.close();

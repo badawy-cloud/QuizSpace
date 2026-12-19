@@ -1,0 +1,767 @@
+// «لوحة المتصدرين» — the ranked board on the paper/ink/brass family: a
+// stamped podium for the top three, the rest as rows, and the member's own
+// row pinned at the foot of the screen (and marked in place) so they never
+// have to hunt for themselves.
+//
+// The ranking itself is the server's (`public.get_leaderboard`); the three
+// criteria re-sort the rows already loaded, exactly as before. Podium
+// avatars wear the member's equipped store frame when the payload names
+// one, inside the drawn brass ring and rank seal of their place.
+import 'package:flutter/material.dart';
+
+import '../data/quizspace_repository.dart';
+import '../design/qs_motion.dart';
+import '../design/qs_frames.dart';
+import '../design/qs_tokens.dart';
+import '../design/qs_widgets.dart';
+import '../models/profile_models.dart';
+import 'public_profile_screen.dart';
+
+enum LeaderboardCriteria { xp, accuracy, solved }
+
+class LeaderboardScreen extends StatefulWidget {
+  const LeaderboardScreen({super.key, required this.repository});
+
+  final QuizSpaceRepository repository;
+
+  @override
+  State<LeaderboardScreen> createState() => _LeaderboardScreenState();
+}
+
+class _LeaderboardScreenState extends State<LeaderboardScreen> {
+  List<LeaderboardUser> _users = const [];
+  String _ownUserId = '';
+  bool _loading = true;
+  String? _error;
+  LeaderboardCriteria _criteria = LeaderboardCriteria.xp;
+  int _limit = 35;
+  bool _hasMore = false;
+  bool _loadingMore = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  void _openProfile(LeaderboardUser user) {
+    if (user.userId.isEmpty) return;
+    Navigator.of(context).push(QsRoute(
+      builder: (_) => PublicProfileScreen(
+          repository: widget.repository, userId: user.userId),
+    ));
+  }
+
+  Future<void> _load() async {
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+    // The board and who "you" are on it are independent reads, so they
+    // travel together. A profile read that fails must not take the
+    // board down with it — the rows simply go unmarked.
+    final ownIdFuture = widget.repository
+        .loadOwnProfile()
+        .then((profile) => profile.id)
+        .catchError((_) => _ownUserId);
+    try {
+      final users =
+          await widget.repository.loadGlobalLeaderboard(limit: _limit);
+      final ownUserId = await ownIdFuture;
+      if (!mounted) return;
+      setState(() {
+        _users = users;
+        _ownUserId = ownUserId;
+        _hasMore = users.length >= _limit && _limit < 200;
+        _loading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _error =
+            'مش قادرين نجيب لوحة المتصدرين دلوقتي. اتأكد من الاتصال وجرّب تاني.';
+        _loading = false;
+      });
+    }
+  }
+
+  /// The board is a top-N read with no offset on the server, so «عرض
+  /// المزيد» asks for a taller board and replaces the rows — ranks stay
+  /// the server's, nothing duplicates.
+  Future<void> _loadMore() async {
+    if (_loadingMore) return;
+    setState(() => _loadingMore = true);
+    try {
+      final nextLimit = (_limit + 35).clamp(0, 200);
+      final users =
+          await widget.repository.loadGlobalLeaderboard(limit: nextLimit);
+      if (!mounted) return;
+      setState(() {
+        _limit = nextLimit;
+        _users = users;
+        _hasMore = users.length >= nextLimit && nextLimit < 200;
+        _loadingMore = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _loadingMore = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LeaderboardView(
+      users: _users,
+      ownUserId: _ownUserId,
+      loading: _loading,
+      errorMessage: _error,
+      onRetry: _load,
+      criteria: _criteria,
+      onCriteria: (criteria) => setState(() => _criteria = criteria),
+      onOpenProfile: _openProfile,
+      hasMore: _hasMore,
+      loadingMore: _loadingMore,
+      onLoadMore: _loadMore,
+    );
+  }
+}
+
+/// Pure view for the capture harness and tests.
+class LeaderboardView extends StatelessWidget {
+  const LeaderboardView({
+    super.key,
+    required this.users,
+    this.ownUserId = '',
+    required this.loading,
+    required this.errorMessage,
+    required this.onRetry,
+    required this.criteria,
+    required this.onCriteria,
+    this.onOpenProfile,
+    this.hasMore = false,
+    this.loadingMore = false,
+    this.onLoadMore,
+  });
+
+  final List<LeaderboardUser> users;
+
+  /// The signed-in member's id, so their row can be marked and pinned.
+  /// Empty when unknown — then nothing is marked, nothing is invented.
+  final String ownUserId;
+  final bool loading;
+  final String? errorMessage;
+  final VoidCallback onRetry;
+  final LeaderboardCriteria criteria;
+  final ValueChanged<LeaderboardCriteria> onCriteria;
+
+  /// Row tap opens the member's public profile. Null in captures that
+  /// only render the board.
+  final ValueChanged<LeaderboardUser>? onOpenProfile;
+
+  /// «عرض المزيد»: a taller board exists / is loading.
+  final bool hasMore;
+  final bool loadingMore;
+  final VoidCallback? onLoadMore;
+
+  static const _criteriaLabels = ['XP', 'الدقة', 'المحلولة'];
+
+  int _valueOf(LeaderboardUser user) => switch (criteria) {
+        LeaderboardCriteria.xp => user.xp,
+        LeaderboardCriteria.accuracy => user.accuracy,
+        LeaderboardCriteria.solved => user.quizzesSolved,
+      };
+
+  String get _suffix => switch (criteria) {
+        LeaderboardCriteria.xp => 'XP',
+        LeaderboardCriteria.accuracy => '%',
+        LeaderboardCriteria.solved => 'اختبار',
+      };
+
+  String get _criteriaName => switch (criteria) {
+        LeaderboardCriteria.xp => 'نقاط الخبرة',
+        LeaderboardCriteria.accuracy => 'الدقة',
+        LeaderboardCriteria.solved => 'الاختبارات المحلولة',
+      };
+
+  List<LeaderboardUser> get _sorted {
+    final list = [...users];
+    list.sort((a, b) {
+      final byValue = _valueOf(b).compareTo(_valueOf(a));
+      return byValue != 0 ? byValue : b.xp.compareTo(a.xp);
+    });
+    return list;
+  }
+
+  bool _isOwn(LeaderboardUser user) =>
+      ownUserId.isNotEmpty && user.userId == ownUserId;
+
+  @override
+  Widget build(BuildContext context) {
+    final sorted = _sorted;
+    final podium = sorted.take(3).toList();
+    final rest = sorted.skip(3).toList();
+    final ownIndex = sorted.indexWhere(_isOwn);
+    // Pinned only when the member is below the podium: on the podium they
+    // are already the first thing on the screen.
+    final pinned = ownIndex >= 3 ? sorted[ownIndex] : null;
+
+    final board = ListView(
+      padding: const EdgeInsetsDirectional.fromSTEB(
+          QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.xl),
+      children: [
+        QsRise(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const QsIconTile(icon: Icons.emoji_events_rounded, size: 44),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('لوحة المتصدرين', style: QsType.title(context.qs)),
+                    const SizedBox(height: 2),
+                    Text(
+                      'ترتيب المتعلمين على المنصة. اضغط على أي عضو عشان تشوف ملفه، وصفّك مثبّت تحت.',
+                      style: QsType.small(context.qs),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: QsSpace.md),
+        QsSegmentedTabs(
+          labels: _criteriaLabels,
+          selectedIndex: criteria.index,
+          onSelect: (index) => onCriteria(LeaderboardCriteria.values[index]),
+        ),
+        const SizedBox(height: QsSpace.md),
+        if (loading)
+          const QsCatalogSkeleton(cards: 3, label: 'نجهّز لوحة المتصدرين…')
+        else if (errorMessage != null)
+          QsErrorState(
+              title: 'تعذّر تحميل اللوحة',
+              body: errorMessage!,
+              onRetry: onRetry)
+        else if (sorted.isEmpty)
+          QsEmptyState(
+            icon: Icons.emoji_events_outlined,
+            title: 'لسه مفيش متصدرين',
+            body: 'أول ما يبدأ الناس يحلوا اختبارات، الترتيب هيظهر هنا.',
+            action: QsPrimaryButton(
+              label: 'حدّث اللوحة',
+              icon: Icons.refresh_rounded,
+              expand: false,
+              onPressed: onRetry,
+            ),
+          )
+        else ...[
+          Semantics(
+            label: 'الترتيب حسب $_criteriaName',
+            child: ExcludeSemantics(
+              child: Text('الترتيب حسب $_criteriaName',
+                  style: QsType.small(context.qs)
+                      .copyWith(fontWeight: FontWeight.w800)),
+            ),
+          ),
+          const SizedBox(height: QsSpace.sm),
+          // RTL: the first child sits at the start (right), so second place
+          // stands right of the winner and third to the left.
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              if (podium.length > 1)
+                Expanded(
+                  child: QsRise(
+                    index: 2,
+                    child: _PodiumCard(
+                      user: podium[1],
+                      rank: 2,
+                      value: _valueOf(podium[1]),
+                      suffix: _suffix,
+                      isOwn: _isOwn(podium[1]),
+                      onTap: onOpenProfile == null
+                          ? null
+                          : () => onOpenProfile!(podium[1]),
+                    ),
+                  ),
+                ),
+              if (podium.length > 1) const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: QsRise(
+                  index: 1,
+                  child: _PodiumCard(
+                    user: podium[0],
+                    rank: 1,
+                    value: _valueOf(podium[0]),
+                    suffix: _suffix,
+                    isOwn: _isOwn(podium[0]),
+                    onTap: onOpenProfile == null
+                        ? null
+                        : () => onOpenProfile!(podium[0]),
+                  ),
+                ),
+              ),
+              if (podium.length > 2) const SizedBox(width: QsSpace.sm),
+              if (podium.length > 2)
+                Expanded(
+                  child: QsRise(
+                    index: 3,
+                    child: _PodiumCard(
+                      user: podium[2],
+                      rank: 3,
+                      value: _valueOf(podium[2]),
+                      suffix: _suffix,
+                      isOwn: _isOwn(podium[2]),
+                      onTap: onOpenProfile == null
+                          ? null
+                          : () => onOpenProfile!(podium[2]),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          if (rest.isNotEmpty) ...[
+            const SizedBox(height: QsSpace.md),
+            for (var i = 0; i < rest.length; i++) ...[
+              if (i > 0) const SizedBox(height: 6),
+              QsRise(
+                index: 4 + i,
+                child: _RankRow(
+                  user: rest[i],
+                  rank: i + 4,
+                  value: _valueOf(rest[i]),
+                  suffix: _suffix,
+                  isOwn: _isOwn(rest[i]),
+                  onTap: onOpenProfile == null
+                      ? null
+                      : () => onOpenProfile!(rest[i]),
+                ),
+              ),
+            ],
+          ],
+          if (onLoadMore != null && !loading && errorMessage == null) ...[
+            const SizedBox(height: QsSpace.md),
+            QsShowMoreButton(
+              hasMore: hasMore,
+              loading: loadingMore,
+              onPressed: onLoadMore,
+              label: 'عرض المزيد من المتصدرين',
+              endLabel: users.isEmpty ? null : 'ده آخر الترتيب',
+            ),
+          ],
+        ],
+      ],
+    );
+
+    if (pinned == null || loading || errorMessage != null) return board;
+    return Column(
+      children: [
+        Expanded(child: board),
+        _PinnedOwnRow(
+          user: pinned,
+          rank: ownIndex + 1,
+          value: _valueOf(pinned),
+          suffix: _suffix,
+          onTap: onOpenProfile == null ? null : () => onOpenProfile!(pinned),
+        ),
+      ],
+    );
+  }
+}
+
+/// A name that may mix Arabic, Latin and digits, isolated so its order
+/// never flips inside the row, with the handle under it when there is one.
+class _NameBlock extends StatelessWidget {
+  const _NameBlock({
+    required this.user,
+    required this.nameColor,
+    required this.handleColor,
+    this.centered = false,
+  });
+
+  final LeaderboardUser user;
+  final Color nameColor;
+  final Color handleColor;
+  final bool centered;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final name = user.name.trim().isEmpty ? 'متعلم' : user.name.trim();
+    final handle = user.customId.trim();
+    return Column(
+      crossAxisAlignment:
+          centered ? CrossAxisAlignment.center : CrossAxisAlignment.start,
+      children: [
+        QsBidiText(
+          name,
+          maxLines: centered ? 2 : 1,
+          overflow: TextOverflow.ellipsis,
+          textAlign: centered ? TextAlign.center : TextAlign.start,
+          style: QsType.small(t)
+              .copyWith(color: nameColor, fontWeight: FontWeight.w800),
+        ),
+        if (handle.isNotEmpty) ...[
+          const SizedBox(height: 1),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: QsBidiText(
+              '@$handle',
+              maxLines: 1,
+              textAlign: centered ? TextAlign.center : TextAlign.start,
+              style: QsType.micro(t).copyWith(color: handleColor),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+/// The rolling value with its unit, bidi-safe as one island.
+class _Value extends StatelessWidget {
+  const _Value({
+    required this.value,
+    required this.suffix,
+    required this.color,
+    required this.semanticsLabel,
+    this.fontSize = 15,
+  });
+
+  final int value;
+  final String suffix;
+  final Color color;
+  final String semanticsLabel;
+  final double fontSize;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          QsOdometer(
+            value: value,
+            style: QsType.metric(t).copyWith(color: color, fontSize: fontSize),
+            semanticsLabel: semanticsLabel,
+          ),
+          const SizedBox(width: 3),
+          Text(
+            suffix,
+            style: QsType.micro(t)
+                .copyWith(color: color, fontWeight: FontWeight.w800),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// One podium place: stamped card, framed avatar with its rank seal, and a
+/// pedestal whose height is the rank. First place is the ink card.
+class _PodiumCard extends StatelessWidget {
+  const _PodiumCard({
+    required this.user,
+    required this.rank,
+    required this.value,
+    required this.suffix,
+    required this.isOwn,
+    this.onTap,
+  });
+
+  final LeaderboardUser user;
+  final int rank;
+  final int value;
+  final String suffix;
+  final bool isOwn;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final first = rank == 1;
+    final nameColor = first ? t.onPrimary : t.ink;
+    final handleColor = first ? t.onPrimary : t.inkSoft;
+    final pedestalHeight = switch (rank) { 1 => 46.0, 2 => 34.0, _ => 26.0 };
+    final displayName = user.name.trim().isEmpty ? 'متعلم' : user.name.trim();
+    final card = Semantics(
+      label:
+          'المركز $rank: $displayName${isOwn ? '، إنت' : ''}، $value $suffix',
+      child: ExcludeSemantics(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: double.infinity,
+              padding: EdgeInsetsDirectional.fromSTEB(QsSpace.sm,
+                  first ? QsSpace.md : QsSpace.sm, QsSpace.sm, QsSpace.sm),
+              decoration: BoxDecoration(
+                color: first ? t.primaryFill : t.paperRaised,
+                borderRadius: const BorderRadius.vertical(
+                    top: Radius.circular(QsRadius.card)),
+                border: Border.all(
+                  color: isOwn || first ? t.brass : t.lineStrong,
+                  width: isOwn ? 2 : (first ? 1.4 : 1),
+                ),
+                boxShadow: first ? t.hardShadow(dx: 2, dy: 2) : null,
+              ),
+              child: Column(
+                children: [
+                  if (first)
+                    Icon(Icons.workspace_premium_rounded,
+                        color: t.brassBright, size: 26),
+                  if (first) const SizedBox(height: 4),
+                  _FramedAvatar(user: user, rank: rank),
+                  const SizedBox(height: QsSpace.sm),
+                  _NameBlock(
+                    user: user,
+                    nameColor: nameColor,
+                    handleColor: handleColor,
+                    centered: true,
+                  ),
+                  const SizedBox(height: 4),
+                  _Value(
+                    value: value,
+                    suffix: suffix,
+                    color: first ? t.onPrimary : t.accent,
+                    semanticsLabel: '$value $suffix',
+                    fontSize: first ? 18 : 15,
+                  ),
+                  if (isOwn) ...[
+                    const SizedBox(height: 6),
+                    const QsPill(
+                        label: 'إنت', tone: QsPillTone.brass, filled: true),
+                  ],
+                ],
+              ),
+            ),
+            Container(
+              width: double.infinity,
+              height: pedestalHeight,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: first ? t.brass : t.paperDeep,
+                borderRadius: const BorderRadius.vertical(
+                    bottom: Radius.circular(QsRadius.tile)),
+                border: Border.all(color: first ? t.brass : t.lineStrong),
+              ),
+              child: Text(
+                '$rank',
+                style: QsType.metric(t).copyWith(
+                  fontSize: first ? 22 : 17,
+                  color: first ? t.onPrimary : t.inkSoft,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (onTap == null) return card;
+    return QsPressable(
+      borderRadius: QsRadius.card,
+      onTap: onTap,
+      semanticLabel: 'ملف $displayName العام',
+      child: card,
+    );
+  }
+}
+
+/// The avatar inside its rank frame: the member's equipped store frame
+/// when named, a brass ring, and a stamped rank seal at the corner.
+class _FramedAvatar extends StatelessWidget {
+  const _FramedAvatar({required this.user, required this.rank});
+
+  final LeaderboardUser user;
+  final int rank;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final first = rank == 1;
+    final radius = first ? 27.0 : 22.0;
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: first ? t.brassBright : t.brass,
+              width: first ? 2.4 : 1.6,
+            ),
+          ),
+          child: QsAvatar(
+            photoUrl: user.photoUrl,
+            frameAsset: QsFrames.assetFor(user.activeFrameId),
+            name: user.name,
+            radius: radius,
+            ringColor: first ? t.brassBright : t.brass,
+          ),
+        ),
+        PositionedDirectional(
+          end: -5,
+          bottom: -5,
+          child: Container(
+            width: 24,
+            height: 24,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: first ? t.brass : t.paperRaised,
+              shape: BoxShape.circle,
+              border: Border.all(color: t.brass),
+              boxShadow: t.hardShadow(dx: 1, dy: 1),
+            ),
+            child: Text(
+              '$rank',
+              style: QsType.micro(t).copyWith(
+                color: first ? t.onPrimary : t.accent,
+                fontWeight: FontWeight.w900,
+                fontSize: 12,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _RankRow extends StatelessWidget {
+  const _RankRow({
+    required this.user,
+    required this.rank,
+    required this.value,
+    required this.suffix,
+    required this.isOwn,
+    this.onTap,
+  });
+
+  final LeaderboardUser user;
+  final int rank;
+  final int value;
+  final String suffix;
+  final bool isOwn;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final displayName = user.name.trim().isEmpty ? 'متعلم' : user.name.trim();
+    final row = Semantics(
+      label:
+          'المركز $rank: $displayName${isOwn ? '، إنت' : ''}، $value $suffix',
+      child: ExcludeSemantics(
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 56),
+          padding: const EdgeInsetsDirectional.fromSTEB(
+              QsSpace.md, QsSpace.sm, QsSpace.md, QsSpace.sm),
+          decoration: BoxDecoration(
+            color: isOwn ? t.paperDeep : t.paperRaised,
+            borderRadius: BorderRadius.circular(QsRadius.panel),
+            border: Border.all(
+              color: isOwn ? t.brass : t.line,
+              width: isOwn ? 1.8 : 1,
+            ),
+            boxShadow: isOwn ? t.hardShadow(dx: 2, dy: 2) : null,
+          ),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 30,
+                child: QsBidiText(
+                  '$rank',
+                  style: QsType.metric(t).copyWith(
+                    fontSize: 16,
+                    color: isOwn ? t.accent : t.inkFaint,
+                  ),
+                ),
+              ),
+              QsAvatar(
+                photoUrl: user.photoUrl,
+                frameAsset: QsFrames.assetFor(user.activeFrameId),
+                name: user.name,
+                radius: 19,
+                ringColor: isOwn ? t.brass : t.lineStrong,
+              ),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: _NameBlock(
+                  user: user,
+                  nameColor: t.ink,
+                  handleColor: t.inkSoft,
+                ),
+              ),
+              if (isOwn) ...[
+                const QsPill(
+                    label: 'إنت', tone: QsPillTone.brass, filled: true),
+                const SizedBox(width: QsSpace.sm),
+              ],
+              _Value(
+                value: value,
+                suffix: suffix,
+                color: t.accent,
+                semanticsLabel: '$value $suffix',
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (onTap == null) return row;
+    return QsPressable(
+      borderRadius: QsRadius.panel,
+      onTap: onTap,
+      semanticLabel: 'ملف $displayName العام',
+      child: row,
+    );
+  }
+}
+
+/// The member's own row, pinned under the board so it is always in reach
+/// however far down the ranking they sit.
+class _PinnedOwnRow extends StatelessWidget {
+  const _PinnedOwnRow({
+    required this.user,
+    required this.rank,
+    required this.value,
+    required this.suffix,
+    this.onTap,
+  });
+
+  final LeaderboardUser user;
+  final int rank;
+  final int value;
+  final String suffix;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Container(
+      key: const Key('leaderboard-own-pinned'),
+      padding: const EdgeInsetsDirectional.fromSTEB(
+          QsSpace.page, QsSpace.sm, QsSpace.page, QsSpace.md),
+      decoration: BoxDecoration(
+        color: t.paper,
+        border: Border(top: BorderSide(color: t.lineStrong)),
+      ),
+      child: _RankRow(
+        user: user,
+        rank: rank,
+        value: value,
+        suffix: suffix,
+        isOwn: true,
+        onTap: onTap,
+      ),
+    );
+  }
+}

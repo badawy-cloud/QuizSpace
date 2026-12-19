@@ -1,0 +1,524 @@
+// «اختباراتي» — the member's own quizzes on the paper sheet: search, real
+// share, edit, delete, and the takers list, each tool doing what its icon
+// says. (The share icon used to open the takers sheet; that wiring bug is
+// what this rewrite fixes first.)
+//
+// Share mechanism: there is no share package in pubspec, and this slice
+// adds no dependency silently — so sharing is a [QsSheet] carrying the
+// quiz's public URL with copy-link (clipboard) and open-in-browser
+// (url_launcher, already a dependency) actions.
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../data/quizspace_repository.dart';
+import '../design/qs_motion.dart';
+import '../design/qs_tokens.dart';
+import '../design/qs_widgets.dart';
+import '../models/profile_models.dart';
+import 'bookmarks_screen.dart' show BookmarkToggle;
+import 'home_screen.dart';
+import 'quiz_creator_screen.dart';
+
+/// The quiz's public address — the same `#/quiz/<id>` route the web app
+/// serves and the app's deep-link parser accepts.
+String quizShareUrl(QuizModel quiz) =>
+    'https://quiz-space.live/#/quiz/${Uri.encodeComponent(quiz.id)}';
+
+class QuizLibraryScreen extends StatefulWidget {
+  const QuizLibraryScreen(
+      {super.key, required this.repository, this.onOpenQuiz});
+
+  final QuizSpaceRepository repository;
+  final ValueChanged<String>? onOpenQuiz;
+
+  @override
+  State<QuizLibraryScreen> createState() => _QuizLibraryScreenState();
+}
+
+class _QuizLibraryScreenState extends State<QuizLibraryScreen> {
+  ProfileModel? _profile;
+
+  /// Saved-quiz state for the card bookmark buttons, same wiring as
+  /// discover: no button until the server answers.
+  late final BookmarkToggle _bookmarks = BookmarkToggle(widget.repository);
+  Object? _error;
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+    _bookmarks.load(() {
+      if (mounted) setState(() {});
+    });
+  }
+
+  Future<void> _load() async {
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+    try {
+      final profile = await widget.repository.loadOwnProfile();
+      if (mounted) setState(() => _profile = profile);
+    } catch (error) {
+      if (mounted) setState(() => _error = error);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  void _showTakers(QuizModel quiz) {
+    QsSheet.show<void>(context,
+        builder: (_) =>
+            QuizTakersSheet(repository: widget.repository, quiz: quiz));
+  }
+
+  void _share(QuizModel quiz) {
+    QsSheet.show<void>(context, builder: (_) => QuizShareSheet(quiz: quiz));
+  }
+
+  /// The maker's own editor, exactly as Discover opens it: the creator
+  /// screen with the quiz loaded, and the list re-read on the way back.
+  Future<void> _edit(QuizModel quiz) async {
+    await Navigator.of(context).push(QsRoute(
+      builder: (_) => Scaffold(
+        body: QuizCreatorScreen(
+            repository: widget.repository, initialQuizId: quiz.id),
+      ),
+    ));
+    if (mounted) _load();
+  }
+
+  Future<void> _delete(QuizModel quiz) async {
+    final confirmed = await QsDialog.show<bool>(
+      context,
+      builder: (_) => _DeleteQuizDialog(quiz: quiz),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      final deleted = await widget.repository.deleteQuiz(quiz.id);
+      if (!mounted) return;
+      if (deleted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('اتحذف «${quiz.title}».')));
+        _load();
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('مقدرناش نحذفه. يمكن مش من اختباراتك.')));
+      }
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('الحذف مش متاح دلوقتي، جرّب تاني.')));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return QuizLibraryView(
+      profile: _profile,
+      loading: _loading,
+      errorMessage: _error == null
+          ? null
+          : (_error is MobileSessionException
+              ? (_error as MobileSessionException).message
+              : 'تعذر تحميل اختباراتك. تحقق من الاتصال وحاول مرة أخرى.'),
+      onRefresh: _load,
+      onOpenQuiz: widget.onOpenQuiz,
+      onShowTakers: _showTakers,
+      onShare: _share,
+      onEdit: _edit,
+      onDelete: _delete,
+      bookmarkedIds: _bookmarks.savedIds,
+      onToggleBookmark: _bookmarks.ready
+          ? (quiz) => _bookmarks.toggle(context, quiz, () {
+                if (mounted) setState(() {});
+              })
+          : null,
+    );
+  }
+}
+
+/// Pure list view, renderable without a repository for capture tests. The
+/// callbacks are the screen's wiring; share falls back to its own sheet so
+/// the icon never lies even in a bare harness.
+class QuizLibraryView extends StatefulWidget {
+  const QuizLibraryView({
+    super.key,
+    required this.profile,
+    required this.loading,
+    required this.errorMessage,
+    required this.onRefresh,
+    this.onOpenQuiz,
+    this.onShowTakers,
+    this.onShare,
+    this.onEdit,
+    this.onDelete,
+    this.bookmarkedIds,
+    this.onToggleBookmark,
+  });
+
+  final ProfileModel? profile;
+  final bool loading;
+  final String? errorMessage;
+  final Future<void> Function() onRefresh;
+  final ValueChanged<String>? onOpenQuiz;
+  final ValueChanged<QuizModel>? onShowTakers;
+  final ValueChanged<QuizModel>? onShare;
+  final ValueChanged<QuizModel>? onEdit;
+  final ValueChanged<QuizModel>? onDelete;
+
+  /// Saved ids for the bookmark buttons; null until loaded, and the
+  /// buttons stay hidden then.
+  final Set<String>? bookmarkedIds;
+  final ValueChanged<QuizModel>? onToggleBookmark;
+
+  @override
+  State<QuizLibraryView> createState() => _QuizLibraryViewState();
+}
+
+class _QuizLibraryViewState extends State<QuizLibraryView> {
+  final _searchController = TextEditingController();
+  String _query = '';
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  List<QuizModel> get _visible {
+    final all = widget.profile?.createdQuizzes ?? const <QuizModel>[];
+    final query = _query.trim().toLowerCase();
+    if (query.isEmpty) return all;
+    return all.where((quiz) {
+      return quiz.title.toLowerCase().contains(query) ||
+          quiz.description.toLowerCase().contains(query) ||
+          quiz.category.toLowerCase().contains(query);
+    }).toList(growable: false);
+  }
+
+  void _share(QuizModel quiz) {
+    final share = widget.onShare;
+    if (share != null) {
+      share(quiz);
+      return;
+    }
+    QsSheet.show<void>(context, builder: (_) => QuizShareSheet(quiz: quiz));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final quizzes = widget.profile?.createdQuizzes ?? const <QuizModel>[];
+    final visible = _visible;
+    final searching = _query.trim().isNotEmpty;
+    return QsPaper(
+      child: RefreshIndicator(
+        onRefresh: widget.onRefresh,
+        color: t.accent,
+        backgroundColor: t.paperRaised,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(
+              QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.xl),
+          children: [
+            QsRise(
+              child: Row(
+                children: [
+                  Expanded(
+                      child: Text('اختباراتي',
+                          style: QsType.hero(t).copyWith(fontSize: 24))),
+                  QsPill(
+                      label: qsIsolate('${quizzes.length}'),
+                      tone: QsPillTone.brass),
+                  const SizedBox(width: QsSpace.sm),
+                  QsPressable(
+                    borderRadius: QsRadius.chip,
+                    minHitSize: 44,
+                    semanticLabel: 'تحديث القائمة',
+                    onTap: () => widget.onRefresh(),
+                    child: Container(
+                      height: 40,
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      decoration: BoxDecoration(
+                        color: t.paperRaised,
+                        borderRadius: BorderRadius.circular(QsRadius.chip),
+                        border: Border.all(color: t.lineStrong),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.refresh_rounded,
+                              size: 15, color: t.accent),
+                          const SizedBox(width: 5),
+                          Text('تحديث القائمة',
+                              style: QsType.micro(t)
+                                  .copyWith(color: t.ink, fontSize: 12)),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 6),
+            QsRise(
+              index: 1,
+              child: Text(
+                'كل اختباراتك في مكان واحد — عدّل، شارك، وتابع الحالّين',
+                style: QsType.small(t),
+              ),
+            ),
+            const SizedBox(height: QsSpace.md),
+            QsRise(
+              index: 2,
+              child: QsSearchField(
+                controller: _searchController,
+                hint: 'دوّر في اختباراتك…',
+                onChanged: (value) => setState(() => _query = value),
+              ),
+            ),
+            const SizedBox(height: QsSpace.lg),
+            if (widget.loading)
+              const QsCatalogSkeleton(cards: 3)
+            else if (widget.errorMessage != null)
+              QsErrorState(
+                  title: 'تعذر تحميل اختباراتك',
+                  body: widget.errorMessage!,
+                  onRetry: () => widget.onRefresh())
+            else if (quizzes.isEmpty)
+              QsEmptyState(
+                icon: Icons.menu_book_rounded,
+                title: 'لسه مفيش اختبارات منشورة',
+                body:
+                    'استخدم تبويب إنشاء لعمل اختبار يدوي أو تجهيز اختبار من ملف.',
+                action: QsPrimaryButton(
+                    label: 'تحديث',
+                    icon: Icons.refresh_rounded,
+                    expand: false,
+                    onPressed: () => widget.onRefresh()),
+              )
+            else if (visible.isEmpty)
+              QsEmptyState(
+                icon: Icons.search_off_rounded,
+                title: 'مفيش اختبار بالاسم ده',
+                body: 'جرّب كلمة تانية، أو امسح البحث وشوف الكل.',
+                action: QsGhostButton(
+                  label: 'امسح البحث',
+                  icon: Icons.close_rounded,
+                  onPressed: () {
+                    _searchController.clear();
+                    setState(() => _query = '');
+                  },
+                ),
+              )
+            else ...[
+              if (searching) ...[
+                Text(
+                  '${qsIsolate('${visible.length}')} نتيجة للبحث',
+                  style: QsType.micro(t)
+                      .copyWith(color: t.inkSoft, fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: QsSpace.sm),
+              ],
+              for (var i = 0; i < visible.length; i++)
+                QsRise(
+                  index: 3 + i.clamp(0, 4),
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: QsSpace.md),
+                    child: QsQuizCard(
+                      quiz: visible[i],
+                      showCreatorTools: true,
+                      onOpen: widget.onOpenQuiz == null
+                          ? null
+                          : () => widget.onOpenQuiz!(visible[i].id),
+                      onShowTakers: widget.onShowTakers == null
+                          ? null
+                          : () => widget.onShowTakers!(visible[i]),
+                      onShare: () => _share(visible[i]),
+                      onEdit: widget.onEdit == null
+                          ? null
+                          : () => widget.onEdit!(visible[i]),
+                      onDelete: widget.onDelete == null
+                          ? null
+                          : () => widget.onDelete!(visible[i]),
+                      bookmarked:
+                          widget.bookmarkedIds?.contains(visible[i].id) ??
+                              false,
+                      onToggleBookmark: widget.onToggleBookmark == null
+                          ? null
+                          : () => widget.onToggleBookmark!(visible[i]),
+                    ),
+                  ),
+                ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The share sheet: the quiz's public link, copyable in one tap, openable
+/// in the browser. No platform share package exists in the app today, so
+/// this is the honest share door until one is approved.
+class QuizShareSheet extends StatefulWidget {
+  const QuizShareSheet({super.key, required this.quiz});
+
+  final QuizModel quiz;
+
+  @override
+  State<QuizShareSheet> createState() => _QuizShareSheetState();
+}
+
+class _QuizShareSheetState extends State<QuizShareSheet> {
+  bool _copied = false;
+
+  Future<void> _copy() async {
+    await Clipboard.setData(ClipboardData(text: quizShareUrl(widget.quiz)));
+    if (!mounted) return;
+    setState(() => _copied = true);
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('اتنسخ رابط الاختبار. الصقه في أي مكان.')));
+  }
+
+  Future<void> _open() async {
+    final uri = Uri.parse(quizShareUrl(widget.quiz));
+    final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    if (!opened && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('مش قادرين نفتح الرابط دلوقتي. انسخه وجرّب.')));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final url = quizShareUrl(widget.quiz);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+          QsSpace.page, QsSpace.sm, QsSpace.page, QsSpace.lg),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              QsIconTile(icon: Icons.ios_share_rounded),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('شارك الاختبار', style: QsType.title(t)),
+                    Text(widget.quiz.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: QsType.small(t)),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: QsSpace.md),
+          Container(
+            padding: const EdgeInsets.symmetric(
+                horizontal: QsSpace.md, vertical: 12),
+            decoration: BoxDecoration(
+              color: t.paper,
+              borderRadius: BorderRadius.circular(QsRadius.tile),
+              border: Border.all(color: t.line),
+            ),
+            child: Directionality(
+              textDirection: TextDirection.ltr,
+              child: QsBidiText(
+                url,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: QsType.small(t).copyWith(color: t.ink),
+              ),
+            ),
+          ),
+          const SizedBox(height: QsSpace.md),
+          QsPrimaryButton(
+            label: _copied ? 'اتنسخ الرابط' : 'انسخ الرابط',
+            icon: _copied ? Icons.check_rounded : Icons.link_rounded,
+            height: 50,
+            onPressed: _copy,
+          ),
+          const SizedBox(height: QsSpace.sm),
+          QsGhostButton(
+            label: 'افتح الرابط في المتصفح',
+            icon: Icons.open_in_new_rounded,
+            height: 48,
+            onPressed: _open,
+          ),
+          const SizedBox(height: QsSpace.sm),
+          Text(
+            'أي حد معاه الرابط يقدر يفتح الاختبار ويحلّه.',
+            textAlign: TextAlign.center,
+            style: QsType.micro(t),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The delete confirmation, on raised paper — the same door Discover uses.
+class _DeleteQuizDialog extends StatelessWidget {
+  const _DeleteQuizDialog({required this.quiz});
+
+  final QuizModel quiz;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('تحذف الاختبار؟', style: QsType.title(t)),
+        const SizedBox(height: QsSpace.sm),
+        Text('«${quiz.title}» هيتشال من كل مكان، ومش هينفع نرجّعه.',
+            style: QsType.small(t)),
+        const SizedBox(height: QsSpace.lg),
+        Row(
+          children: [
+            Expanded(
+              child: QsPressable(
+                borderRadius: QsRadius.chip,
+                semanticLabel: 'احذف',
+                onTap: () => Navigator.of(context).pop(true),
+                child: Container(
+                  height: 48,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: t.brick,
+                    borderRadius: BorderRadius.circular(QsRadius.chip),
+                    border: Border.all(color: t.brick),
+                  ),
+                  child: Text('احذف',
+                      style: QsType.button(t,
+                          color: t.isDark ? t.paper : t.paperRaised)),
+                ),
+              ),
+            ),
+            const SizedBox(width: QsSpace.sm),
+            Expanded(
+              child: QsGhostButton(
+                label: 'إلغاء',
+                height: 48,
+                onPressed: () => Navigator.of(context).pop(false),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}

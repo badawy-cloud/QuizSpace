@@ -1,0 +1,202 @@
+class QuizQuestionModel {
+  const QuizQuestionModel({
+    this.id = '',
+    this.type = 'mcq',
+    required this.text,
+    required this.options,
+    required this.correctAnswer,
+    this.correctIndex,
+    this.explanation = '',
+    this.imageUrl = '',
+  });
+
+  /// The question's own id, when the quiz was stored with one. Editing a quiz
+  /// keeps it so the answer key stays on the same row.
+  final String id;
+
+  /// The server's question type. An essay has no options and no key, and it is
+  /// a valid question: dropping it would play a different quiz from the one the
+  /// maker wrote.
+  final String type;
+
+  bool get isEssay => type.toLowerCase() == 'essay';
+
+  final String text;
+  final List<String> options;
+  final String correctAnswer;
+
+  /// The answer key as an option position, when the quiz carries one. The site
+  /// reads the same field, so preferring it keeps the app's feedback on the
+  /// same option the web marks.
+  final int? correctIndex;
+  final String explanation;
+  final String imageUrl;
+
+  factory QuizQuestionModel.fromMap(Map<String, dynamic> map) {
+    final rawOptions = map['options'];
+    final options = rawOptions is List
+        ? rawOptions.map((item) => item.toString().trim()).where((item) => item.isNotEmpty).take(8).toList(growable: false)
+        : const <String>[];
+    final rawIndex = map['correctIndex'] ?? map['correct_index'];
+    final parsedIndex = rawIndex is int ? rawIndex : int.tryParse('${rawIndex ?? ''}');
+    return QuizQuestionModel(
+      id: (map['id'] ?? '').toString().trim(),
+      type: (map['type'] ?? map['questionType'] ?? 'mcq').toString().toLowerCase(),
+      text: (map['question'] ?? map['questionText'] ?? map['text'] ?? '').toString().trim(),
+      options: options,
+      correctAnswer: (map['correctAnswer'] ?? map['correct_answer'] ?? '').toString().trim(),
+      correctIndex: parsedIndex != null && parsedIndex >= 0 && parsedIndex < options.length ? parsedIndex : null,
+      explanation: (map['explanation'] ?? '').toString().trim(),
+      imageUrl: (map['imageUrl'] ?? map['image_url'] ?? '').toString().trim(),
+    );
+  }
+
+  /// Whether [index] is the correct option. The index wins when the quiz has
+  /// one; otherwise the stored answer text is compared, which is what the app
+  /// created before this field existed.
+  bool isCorrectOption(int index) {
+    final key = correctIndex;
+    if (key != null && key >= 0 && key < options.length) return index == key;
+    if (correctAnswer.isEmpty) return false;
+    return options[index] == correctAnswer;
+  }
+
+  Map<String, dynamic> toMap() => {
+        'question': text,
+        'options': options,
+        'correctAnswer': correctAnswer,
+        if (explanation.isNotEmpty) 'explanation': explanation,
+        if (imageUrl.isNotEmpty) 'imageUrl': imageUrl,
+      };
+}
+
+class QuizDetailModel {
+  const QuizDetailModel({
+    required this.id,
+    required this.title,
+    required this.description,
+    required this.questions,
+    required this.category,
+    required this.timeLimit,
+    required this.creatorName,
+    required this.totalPlays,
+    required this.averageRating,
+    this.coverUrl = '',
+    this.essayGradingMode = 'manual',
+  });
+
+  final String id;
+  final String title;
+  final String description;
+  final List<QuizQuestionModel> questions;
+  final String category;
+  final int timeLimit;
+  final String creatorName;
+  final int totalPlays;
+  final double averageRating;
+
+  /// The quiz's own cover banner, when the creator uploaded one and the
+  /// server carries the column. Empty draws the paper default.
+  final String coverUrl;
+
+  /// `manual` (creator grades essays) or `ai`, the web creator's choice.
+  final String essayGradingMode;
+
+  factory QuizDetailModel.fromMap(Map<String, dynamic> map) {
+    final rawQuestions = map['questions'];
+    final questions = rawQuestions is List
+        ? rawQuestions
+            .whereType<Map>()
+            .map((item) => QuizQuestionModel.fromMap(Map<String, dynamic>.from(item)))
+            // A written question has no options by definition: it is kept, not
+            // filtered out as malformed.
+            .where((item) => item.text.isNotEmpty && (item.options.length >= 2 || item.isEssay))
+            .toList(growable: false)
+        : const <QuizQuestionModel>[];
+    return QuizDetailModel(
+      id: (map['id'] ?? '').toString(),
+      title: (map['title'] ?? 'اختبار بدون اسم').toString(),
+      description: (map['description'] ?? '').toString(),
+      questions: questions,
+      category: (map['category'] ?? 'عام').toString(),
+      timeLimit: _intValue(map['time_limit'] ?? map['timeLimit']),
+      creatorName: (map['creator_name'] ?? map['creatorName'] ?? '').toString(),
+      totalPlays: _intValue(map['total_plays'] ?? map['totalPlays']),
+      averageRating: _doubleValue(map['avg_rating'] ?? map['averageRating']),
+      coverUrl: (map['cover_url'] ?? map['coverUrl'] ?? '').toString().trim(),
+      essayGradingMode:
+          (map['essay_grading_mode'] ?? map['essayGradingMode'] ?? 'manual')
+                      .toString()
+                      .toLowerCase() ==
+                  'ai'
+              ? 'ai'
+              : 'manual',
+    );
+  }
+}
+
+int _intValue(dynamic value) {
+  if (value is int) return value;
+  if (value is num) return value.round();
+  return int.tryParse(value?.toString() ?? '') ?? 0;
+}
+
+double _doubleValue(dynamic value) {
+  if (value is num) return value.toDouble();
+  return double.tryParse(value?.toString() ?? '') ?? 0;
+}
+
+/// One question's entry in the site's review payload.
+class QuizReviewItem {
+  const QuizReviewItem({
+    required this.position,
+    required this.type,
+    required this.correctIndex,
+    required this.correctAnswer,
+    required this.explanation,
+  });
+
+  /// 1-based, as the server sends it.
+  final int position;
+  final String type;
+  final int correctIndex;
+  final String correctAnswer;
+  final String explanation;
+
+  bool get isEssay => type.toLowerCase() == 'essay';
+
+  /// The key as an option position, or null when the server could not resolve
+  /// one. Null is unknown, never "option 0".
+  int? get keyIndex => correctIndex >= 0 ? correctIndex : null;
+
+  factory QuizReviewItem.fromMap(Map<String, dynamic> map) => QuizReviewItem(
+        position: _intValue(map['position']),
+        type: (map['type'] ?? 'mcq').toString(),
+        correctIndex: _intValue(map['correct_index']),
+        correctAnswer: (map['correct_answer'] ?? '').toString().trim(),
+        explanation: (map['explanation'] ?? '').toString().trim(),
+      );
+}
+
+/// The review payload: what each question's answer was, after an attempt.
+class QuizReviewModel {
+  const QuizReviewModel({required this.quizId, required this.title, required this.items});
+
+  final String quizId;
+  final String title;
+  final List<QuizReviewItem> items;
+
+  factory QuizReviewModel.fromMap(Map<String, dynamic> map) {
+    final raw = map['questions'];
+    return QuizReviewModel(
+      quizId: (map['quiz_id'] ?? '').toString(),
+      title: (map['quiz_title'] ?? '').toString(),
+      items: raw is List
+          ? raw
+              .whereType<Map>()
+              .map((item) => QuizReviewItem.fromMap(Map<String, dynamic>.from(item)))
+              .toList(growable: false)
+          : const <QuizReviewItem>[],
+    );
+  }
+}

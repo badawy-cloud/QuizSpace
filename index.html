@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <script>
+      (function () {
+        try {
+          var pref = localStorage.getItem('quiz_theme_preference');
+          var theme = localStorage.getItem('quiz_theme');
+          var isDark = true;
+          if (pref === 'light') {
+            isDark = false;
+          } else if (pref === 'dark') {
+            isDark = true;
+          } else if (pref === 'system') {
+            isDark = !window.matchMedia || window.matchMedia('(prefers-color-scheme: dark)').matches;
+          } else if (theme === 'light') {
+            isDark = false;
+          } else if (theme === 'dark') {
+            isDark = true;
+          } else {
+            isDark = true;
+          }
+
+          var root = document.documentElement;
+          if (isDark) {
+            root.classList.add('dark');
+            root.dataset.theme = 'dark';
+            root.style.colorScheme = 'dark';
+          } else {
+            root.classList.remove('dark');
+            root.dataset.theme = 'light';
+            root.style.colorScheme = 'light';
+          }
+
+          var colorTheme = localStorage.getItem('quiz_color_theme') || 'petrol';
+          root.dataset.colorTheme = colorTheme;
+        } catch (e) {
+          document.documentElement.classList.add('dark');
+          document.documentElement.dataset.theme = 'dark';
+        }
+      })();
+    </script>
+    <script>
+      (function () {
+        var hostname = window.location.hostname.toLowerCase();
+        if (!/(^|\.)github\.io$/i.test(hostname)) return;
+        var oldBase = '/quiz-space';
+        var pathname = window.location.pathname;
+        if (pathname === oldBase || pathname.indexOf(oldBase + '/') === 0) {
+          pathname = pathname.slice(oldBase.length) || '/';
+        }
+        var target = 'https://www.quiz-space.live' + (pathname.charAt(0) === '/' ? pathname : '/' + pathname);
+        window.location.replace(target + window.location.search + window.location.hash);
+      })();
+    </script>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    
+    <!-- Primary SEO & Site Identity -->
+    <title>QuizSpace | منصة الاختبارات الذكية</title>
+    <meta name="description" content="Quiz Space منصة اختبارات ذكية تساعد الطلاب والمعلمين على إنشاء الاختبارات من النصوص والملفات، حلها، متابعة التقدم، ومشاركة التحديات التعليمية." />
+    <meta name="keywords" content="منصة اختبارات, اختبارات اونلاين, إنشاء اختبار, اختبارات تعليمية, ذكاء اصطناعي للتعليم, Quiz Space" />
+    <meta name="robots" content="index, follow, max-image-preview:large" />
+    <link rel="canonical" href="https://www.quiz-space.live/" />
+    <meta name="author" content="Quiz Space" />
+    <meta name="google-site-verification" content="4sEOuKEHEtLLg_YQIFF6LRH_nHU0XByVtA9n-wfpMIk" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "QuizSpace",
+        "alternateName": "فضاء الاختبارات الذكية",
+        "url": "https://www.quiz-space.live/",
+        "description": "Quiz Space منصة اختبارات ذكية تساعد الطلاب والمعلمين على إنشاء الاختبارات من النصوص والملفات، حلها، متابعة التقدم، ومشاركة التحديات التعليمية.",
+        "applicationCategory": "EducationalApplication",
+        "operatingSystem": "Web",
+        "inLanguage": ["ar", "en"],
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+      }
+    </script>
+
+    <!-- Open Graph Meta Tags for Facebook, WhatsApp & Social link previews -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Quiz Space" />
+    <meta property="og:title" content="Quiz Space | منصة الاختبارات الذكية والتعلم التفاعلي" />
+    <meta property="og:description" content="أنشئ اختبارات من النصوص والملفات، تدرب بذكاء، تابع تقدمك، وشارك التحديات التعليمية." />
+    <meta property="og:url" content="https://www.quiz-space.live/" />
+    <meta property="og:image" content="https://www.quiz-space.live/share-card.jpg" />
+    <meta property="og:image:alt" content="دعوة للانضمام إلى Quiz Space مع شعار المنصة" />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="675" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Quiz Space | تعلّم، نافس، وتصدّر" />
+    <meta name="twitter:description" content="منصتك الذكية لصناعة الاختبارات وحلها ومشاركة التحدي مع أصدقائك." />
+    <meta name="twitter:image" content="https://www.quiz-space.live/share-card.jpg" />
+    <meta name="twitter:image:alt" content="دعوة للانضمام إلى Quiz Space مع شعار المنصة" />
+
+    <!-- WhatsApp specific enhancements -->
+    <meta property="og:locale" content="ar_AR" />
+    <meta property="og:locale:alternate" content="en_US" />
+    
+    <!-- QuizSpace Brand Identity -->
+    <link rel="icon" type="image/svg+xml" href="/brand/favicon/qs-favicon-q-trace.svg" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/brand/favicon/qs-favicon-q-trace-32.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/brand/favicon/qs-favicon-q-trace-16.png" />
+    <link rel="apple-touch-icon" sizes="512x512" href="/brand/marks/qs-trace-dark-canvas-512.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Quiz Space" />
+    <meta name="theme-color" content="#0b0824" />
+  </head>
+  <body>
+    <!-- GitHub Pages SPA redirect handler -->
+    <script>
+      (function(l) {
+        if (l.search[1] === '/') {
+          var decoded = l.search.slice(1).split('&').map(function(s) {
+            return s.replace(/~and~/g, '&')
+          }).join('?');
+          window.history.replaceState(null, null,
+            l.pathname.slice(0, -1) + decoded + l.hash
+          );
+        }
+      }(window.location));
+    </script>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,74 @@
+import type { GeneratedQuestion } from '../types';
+
+/** What a person needs to know about a generated question before saving it. */
+export type QuestionReviewFlag = 'needs-review' | 'no-key' | 'key-from-table' | 'key-from-mark' | 'key-reviewed' | 'statement' | 'language' | 'unclear';
+
+/**
+ * The states one row can carry. Pure and order-stable so the editor, the run summary
+ * and the tests all read the same answer.
+ */
+export function questionReviewFlags(question: GeneratedQuestion): QuestionReviewFlag[] {
+  const flags: QuestionReviewFlag[] = [];
+  if (question.reviewRequired) flags.push('needs-review');
+  switch (question.answerSource) {
+    case 'key-table':
+      flags.push('key-from-table');
+      break;
+    case 'marked':
+      flags.push('key-from-mark');
+      break;
+    case 'reviewed':
+      flags.push('key-reviewed');
+      break;
+    case 'none':
+      flags.push('no-key', 'needs-review');
+      break;
+    default:
+      break;
+  }
+  if (question.questionShape === 'statement') flags.push('statement');
+  if ((question.languageMismatch || '').trim()) flags.push('language');
+  // A row whose own text looks wrong needs a person, whatever its key says.
+  if ((question.textUnclear || '').trim()) flags.push('unclear', 'needs-review');
+  return Array.from(new Set(flags));
+}
+
+export interface ReviewSummary {
+  total: number;
+  needsReview: number;
+  noKey: number;
+  fromKeyTable: number;
+  statements: number;
+  languageMismatch: number;
+  unclear: number;
+  essays: number;
+}
+
+/** The one line the editor shows above the questions after a run. */
+export function summariseReview(questions: GeneratedQuestion[]): ReviewSummary {
+  const summary: ReviewSummary = { total: 0, needsReview: 0, noKey: 0, fromKeyTable: 0, statements: 0, languageMismatch: 0, unclear: 0, essays: 0 };
+  for (const question of questions || []) {
+    summary.total += 1;
+    if (question?.type === 'essay') summary.essays += 1;
+    const flags = questionReviewFlags(question);
+    if (flags.includes('needs-review')) summary.needsReview += 1;
+    if (flags.includes('no-key')) summary.noKey += 1;
+    if (flags.includes('key-from-table')) summary.fromKeyTable += 1;
+    if (flags.includes('statement')) summary.statements += 1;
+    if (flags.includes('language')) summary.languageMismatch += 1;
+    if (flags.includes('unclear')) summary.unclear += 1;
+  }
+  return summary;
+}
+
+/** Row wording. The editor picks the language; the lib keeps the pair together. */
+export const REVIEW_FLAG_LABELS: Record<QuestionReviewFlag, { ar: string; en: string }> = {
+  'needs-review': { ar: 'محتاج مراجعة', en: 'Needs review' },
+  'no-key': { ar: 'مفيش إجابة محددة', en: 'No answer found' },
+  'key-from-table': { ar: 'الإجابة من جدول المفاتيح', en: 'Answer from the key table' },
+  'key-from-mark': { ar: 'الإجابة من علامة في الملف', en: 'Answer from a mark in the file' },
+  'key-reviewed': { ar: 'الإجابة اتفق عليها قراءتين', en: 'Answer agreed by two reads' },
+  statement: { ar: 'اتحوّل من جملة لسؤال', en: 'Turned from a statement into a question' },
+  language: { ar: 'لغته مختلفة عن لغة الملف', en: "Language differs from the file's" },
+  unclear: { ar: 'النص مش واضح، راجع السؤال ده', en: 'Text unclear, check this row' },
+};

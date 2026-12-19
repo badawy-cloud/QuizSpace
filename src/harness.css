@@ -1,0 +1,30 @@
+/* The site ships Cairo locally; the harness loads the same font files, not a
+   web font, so a screenshot shows the type the reader actually sees. */
+@import '@fontsource/cairo/400.css';
+@import '@fontsource/cairo/600.css';
+@import '@fontsource/cairo/700.css';
+@import '@fontsource/cairo/800.css';
+@import '@fontsource/cairo/900.css';
+@import "tailwindcss";
+
+html, body { margin: 0; }
+html.dark, html.dark body { background: #0B1E17; }
+html:not(.dark), html:not(.dark) body { background: #F7F0DF; }
+
+/* Mirrors src/index.css so the harness shows the game as the site does.
+   The games family's own sheet (src/components/games/games.css) needs no
+   mirror: every game component and the hub import it directly, so the
+   harness picks up the same tokens the site ships. */
+.sw-blob { position: absolute; border-radius: 999px; filter: blur(38px); opacity: .46; pointer-events: none; will-change: transform; mix-blend-mode: screen; }
+
+/* drifting topic fields (site + harness must stay in sync) */
+@keyframes sw-drift-a { 0% { transform: translate3d(0,0,0) scale(1); } 50% { transform: translate3d(-42px,30px,0) scale(1.14); } 100% { transform: translate3d(0,0,0) scale(1); } }
+@keyframes sw-drift-b { 0% { transform: translate3d(0,0,0) scale(1); } 50% { transform: translate3d(38px,-34px,0) scale(1.2); } 100% { transform: translate3d(0,0,0) scale(1); } }
+.sw-blob-a { animation: sw-drift-a 19s ease-in-out infinite; }
+.sw-blob-b { animation: sw-drift-b 25s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .sw-blob-a, .sw-blob-b { animation: none; } }
+
+/* card + list entrance (site + harness must stay in sync) */
+@keyframes hub-rise { from { opacity: 0; transform: translate3d(0,16px,0) scale(0.985); } to { opacity: 1; transform: translate3d(0,0,0) scale(1); } }
+.hub-enter { animation: hub-rise 560ms cubic-bezier(0.22, 0.68, 0.36, 1) both; }
+@media (prefers-reduced-motion: reduce) { .hub-enter { animation: none; } }

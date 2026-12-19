@@ -1,0 +1,1324 @@
+// «الذاكرة الفضائية» — brass-rimmed stamped medallions on the paper sheet.
+//
+// Ten levels: level one is the board the game always had (six pairs, 45
+// seconds), and the ladder trades pairs against time up to twelve pairs.
+// A start screen gates the deal and the clock — nothing is dealt and no
+// second runs until «ابدأ اللعب». Play and rewards are unlimited (owner's
+// ruling, 2026-12-13): no daily attempt count, no lockout, no allowance
+// gate anywhere on this screen. A cleared level claims its coins/XP and
+// its flat three stars in two independent tries, so one refusing can
+// never swallow the other; the stars are recorded at the ladder level,
+// which is also how progress reads back.
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../arcade/arcade_engine.dart';
+import '../arcade/game_logos.dart';
+import '../data/quizspace_repository.dart';
+import '../design/qs_game_type.dart';
+import '../design/qs_game_widgets.dart';
+import '../design/qs_motion.dart';
+import '../design/qs_plural.dart';
+import '../design/qs_tokens.dart';
+import '../models/reward_models.dart';
+
+class MemoryGameScreen extends StatefulWidget {
+  const MemoryGameScreen({
+    super.key,
+    required this.repository,
+    this.playIndex = 1,
+    this.seed,
+    this.initialLevel,
+  });
+
+  final QuizSpaceRepository repository;
+
+  /// Kept for call-site compatibility. It used to name the round of the
+  /// day for the star award; stars are recorded at the ladder level now,
+  /// so this no longer changes anything.
+  final int playIndex;
+
+  /// Makes the first deal repeatable for a capture or a test. Later deals
+  /// in the same visit shuffle differently, as a replay should.
+  final int? seed;
+
+  /// The level selected when the start screen opens. Null opens on the
+  /// next uncleared level once progress is known. A caller may name a
+  /// level past the unlock line (a capture of the big board does); the
+  /// level select still shows the true lock state.
+  final int? initialLevel;
+
+  @override
+  State<MemoryGameScreen> createState() => _MemoryGameScreenState();
+}
+
+enum _Phase { start, playing, finished }
+
+/// The device's copy of the highest cleared level, so the ladder opens at
+/// the right rung offline or signed out. The server's read wins when it
+/// answers; the two are combined by taking the higher.
+const String _clearedCacheKey = 'qs_cosmic_match_cleared';
+
+class _MemoryGameScreenState extends State<MemoryGameScreen> {
+  _Phase _phase = _Phase.start;
+
+  /// The level selected on the start screen / being played.
+  int _level = 1;
+
+  /// Highest level known cleared, from the local cache and the server.
+  int _cleared = 0;
+
+  /// True once either progress source has actually said something, so the
+  /// start screen never invents a cleared count.
+  bool _progressKnown = false;
+  bool _levelTouched = false;
+
+  List<MemoryCard> _deck = const [];
+  final List<int> _faceUp = [];
+  int _matchedPairs = 0;
+  int _combo = 1;
+  int _bestCombo = 1;
+  int _score = 0;
+  int _secondsLeft = 0;
+  bool _locked = false;
+  bool _won = false;
+  String? _feedback;
+  bool _feedbackGood = true;
+
+  /// Deals so far this visit; also the settle guard's round number, so a
+  /// slow payout can never write its notes onto a newer board.
+  int _deals = 0;
+  bool _settled = false;
+  bool _awarding = false;
+  MiniGamePlay? _play;
+  String? _claimNote;
+  int? _starsAwarded;
+  int? _totalStars;
+  String? _starsNote;
+
+  Timer? _timer;
+  Timer? _flipBackTimer;
+
+  MemoryLevelSpec get _spec => memoryLevelSpec(_level);
+  int get _unlocked => memoryUnlockedLevel(_cleared);
+
+  @override
+  void initState() {
+    super.initState();
+    _level = memoryLevelSpec(widget.initialLevel ?? 1).level;
+    // Total by construction: every read inside is fail-soft.
+    unawaited(_loadProgress());
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _flipBackTimer?.cancel();
+    super.dispose();
+  }
+
+  /// Reads where the player left off: the device cache first, then the
+  /// server. Either failing leaves the other standing; both failing
+  /// leaves level one open and no progress line shown. The board is
+  /// never gated on this.
+  Future<void> _loadProgress() async {
+    var cleared = 0;
+    var known = false;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final cached = prefs.getInt(_clearedCacheKey) ?? 0;
+      if (cached > 0) {
+        cleared = cached;
+        known = true;
+      }
+    } catch (_) {
+      // No cache is not an error worth a message; the server may answer.
+    }
+    try {
+      final progress = await widget.repository.loadGameProgress('cosmic_match');
+      if (progress != null) {
+        known = true;
+        if (progress.clearedLevels > cleared) {
+          cleared = progress.clearedLevels;
+        }
+      }
+    } catch (_) {
+      // Signed out or offline: the cache (or level one) carries the ladder.
+    }
+    if (!mounted) return;
+    setState(() {
+      if (cleared > _cleared) _cleared = cleared.clamp(0, memoryLevels.length);
+      _progressKnown = _progressKnown || known;
+      if (widget.initialLevel == null &&
+          !_levelTouched &&
+          _phase == _Phase.start) {
+        _level = _unlocked;
+      }
+    });
+  }
+
+  void _saveCleared() {
+    // Total by construction: a cache that cannot be written only means
+    // the next visit asks the server again.
+    unawaited(() async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setInt(_clearedCacheKey, _cleared);
+      } catch (_) {
+        // See above.
+      }
+    }());
+  }
+
+  void _selectLevel(int level) {
+    if (level > _unlocked && level != _level) return;
+    setState(() {
+      _levelTouched = true;
+      _level = level;
+    });
+  }
+
+  /// Deals a fresh board at [level] (the selected level by default) and
+  /// starts its clock. This is the only place either happens.
+  void _deal([int? level]) {
+    _timer?.cancel();
+    _flipBackTimer?.cancel();
+    final spec = memoryLevelSpec(level ?? _level);
+    final seed = widget.seed == null ? null : widget.seed! + _deals * 7919;
+    setState(() {
+      _level = spec.level;
+      _phase = _Phase.playing;
+      _deck = buildMemoryDeck(seed: seed, pairCount: spec.pairs);
+      _faceUp.clear();
+      _matchedPairs = 0;
+      _combo = 1;
+      _bestCombo = 1;
+      _score = 0;
+      _secondsLeft = spec.seconds;
+      _locked = false;
+      _won = false;
+      _feedback = null;
+      _settled = false;
+      _awarding = false;
+      _play = null;
+      _claimNote = null;
+      _starsAwarded = null;
+      _totalStars = null;
+      _starsNote = null;
+      _deals += 1;
+    });
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted || _phase != _Phase.playing) return;
+      setState(() => _secondsLeft -= 1);
+      if (_secondsLeft <= 0) {
+        _secondsLeft = 0;
+        _finish(won: false);
+      }
+    });
+  }
+
+  void _finish({required bool won}) {
+    if (_phase != _Phase.playing) return;
+    _timer?.cancel();
+    _flipBackTimer?.cancel();
+    setState(() {
+      _phase = _Phase.finished;
+      _won = won;
+      _locked = true;
+      _awarding = won;
+      if (won && _level > _cleared) _cleared = _level;
+      _progressKnown = _progressKnown || won;
+    });
+    if (!won) return;
+    _saveCleared();
+    // Total by construction: both payout tries catch their own errors.
+    unawaited(_settle());
+  }
+
+  /// Pays a cleared board exactly once: coins/XP first, stars second, in
+  /// independent tries so a refused claim still lets the stars land (and
+  /// the other way round). Every number shown afterwards is the server's.
+  Future<void> _settle() async {
+    if (_settled) return;
+    _settled = true;
+    final round = _deals;
+    final level = _level;
+    final score = _score;
+
+    bool current() => mounted && _deals == round && _phase == _Phase.finished;
+
+    try {
+      final play = await widget.repository
+          .claimMiniGamePlay(game: 'cosmic_match', score: score);
+      if (!current()) return;
+      setState(() {
+        if (play.ok) {
+          _play = play;
+        } else {
+          _claimNote = _refusalCopy(play);
+        }
+      });
+    } catch (error) {
+      if (!current()) return;
+      setState(() {
+        _claimNote = error is MobileSessionException &&
+                error.message.trim().isNotEmpty
+            ? error.message
+            : 'تعذر تسجيل مكافأة العملات دلوقتي، بس نتيجتك محفوظة وتقدر تلعب تاني.';
+      });
+    }
+
+    try {
+      final award = await widget.repository.awardGameStars(
+        game: 'cosmic_match',
+        level: level,
+        stars: arcadeStarsPerRound,
+      );
+      if (!current()) return;
+      setState(() {
+        _starsAwarded = (award['stars_awarded'] as num?)?.toInt() ?? 0;
+        _totalStars = (award['total_stars'] as num?)?.toInt();
+      });
+    } catch (error) {
+      if (!current()) return;
+      setState(() {
+        _starsNote =
+            error is MobileSessionException && error.message.trim().isNotEmpty
+                ? error.message
+                : 'تعذر تسجيل النجوم دلوقتي، بس مستواك اتفتح وتقدر تكمل لعب.';
+      });
+    } finally {
+      if (current()) setState(() => _awarding = false);
+    }
+  }
+
+  /// What a refused claim says here. The shared refusal copy still knows
+  /// a daily-limit sentence from before the unlimited ruling; a level
+  /// game never shows it.
+  String _refusalCopy(MiniGamePlay play) {
+    if (play.reason == 'daily_limit') {
+      return 'المكافأة ماتسجلتش المرة دي، بس اللعب مفتوح على طول وتقدر تحاول تاني.';
+    }
+    return play.refusalNote ??
+        'الجولة ماتسجلتش المرة دي، وتقدر تلعب تاني على طول.';
+  }
+
+  void _tap(int index) {
+    if (_phase != _Phase.playing || _locked) return;
+    final card = _deck[index];
+    if (card.matched || card.faceUp) return;
+    setState(() {
+      card.faceUp = true;
+      _faceUp.add(index);
+    });
+    if (_faceUp.length < 2) return;
+
+    final first = _deck[_faceUp[0]];
+    final second = _deck[_faceUp[1]];
+    if (first.pairId == second.pairId) {
+      final gain = matchScore(combo: _combo, secondsLeft: _secondsLeft);
+      setState(() {
+        first.matched = true;
+        second.matched = true;
+        _matchedPairs += 1;
+        _score += gain;
+        _combo += 1;
+        if (_combo > _bestCombo) _bestCombo = _combo;
+        _feedback =
+            'مطابقة! +$gain ${arabicPoints(gain)}، والكومبو بقى ×$_combo';
+        _feedbackGood = true;
+        _faceUp.clear();
+      });
+      if (_matchedPairs == _spec.pairs) _finish(won: true);
+      return;
+    }
+
+    setState(() {
+      _locked = true;
+      _feedback = 'مش زي بعض، الكومبو هيرجع ×1';
+      _feedbackGood = false;
+    });
+    _flipBackTimer?.cancel();
+    _flipBackTimer = Timer(const Duration(milliseconds: 700), () {
+      if (!mounted || _phase != _Phase.playing) return;
+      setState(() {
+        first.faceUp = false;
+        second.faceUp = false;
+        _faceUp.clear();
+        _combo = 1;
+        _locked = false;
+      });
+    });
+  }
+
+  void _backToStart() {
+    _timer?.cancel();
+    _flipBackTimer?.cancel();
+    setState(() {
+      _phase = _Phase.start;
+      _levelTouched = true;
+      if (_won && _level < memoryLevels.length) _level += 1;
+    });
+  }
+
+  void _leave() => Navigator.of(context).maybePop();
+
+  @override
+  Widget build(BuildContext context) {
+    return switch (_phase) {
+      _Phase.start => _buildStart(context),
+      _Phase.playing => _buildPlaying(context),
+      _Phase.finished => _buildFinished(context),
+    };
+  }
+
+  Widget _buildStart(BuildContext context) {
+    final t = context.qs;
+    final g = t.game;
+    final spec = _spec;
+    return QsGameStartScreen(
+      logo: const QsMemoryLogo(size: 84),
+      title: 'الذاكرة الفضائية',
+      howTo: 'اقلب الميداليات وطابق كل زوجين زي بعض قبل ما الوقت يخلص. '
+          'المطابقات ورا بعض بتزوّد الكومبو ونقطك.',
+      stats: [
+        QsGameStartStat(label: 'أزواج المستوى', value: Text('${spec.pairs}')),
+        QsGameStartStat(
+          label: 'وقت المستوى',
+          value: Text('${spec.seconds} ${arabicSeconds(spec.seconds)}'),
+        ),
+        if (_progressKnown && _cleared > 0)
+          QsGameStartStat(
+            label: 'خلصت',
+            value: Text('$_cleared من ${memoryLevels.length}'),
+          ),
+      ],
+      onStart: () => _deal(),
+      extra: Column(
+        children: [
+          _LevelSelect(
+            selected: _level,
+            cleared: _cleared,
+            unlocked: _unlocked,
+            onSelect: _selectLevel,
+          ),
+          const SizedBox(height: QsSpace.sm),
+          Text(
+            'المستوى $_level: ${spec.pairs} ${_pairsWord(spec.pairs)} '
+            'في ${spec.seconds} ${arabicSeconds(spec.seconds)}',
+            textAlign: TextAlign.center,
+            style: GameType.label(t, size: 13, color: g.inkSoft)
+                .copyWith(fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: QsSpace.md),
+          QsGameGhostButton(
+            label: 'العودة للردهة',
+            icon: const Icon(Icons.arrow_back_rounded),
+            onPressed: _leave,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPlaying(BuildContext context) {
+    final t = context.qs;
+    final g = t.game;
+    final spec = _spec;
+    return QsPaper(
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(
+            QsSpace.page, QsSpace.md, QsSpace.page, QsSpace.xl),
+        children: [
+          Row(
+            children: [
+              _RoundIconButton(
+                icon: Icons.arrow_back_rounded,
+                label: 'العودة للردهة',
+                onTap: _leave,
+              ),
+              const SizedBox(width: QsSpace.sm),
+              const QsMemoryLogo(size: 40),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('الذاكرة الفضائية',
+                        style: GameType.heading(t, size: 20, color: g.ink)),
+                    Text(
+                      'المستوى $_level · طابقت $_matchedPairs من ${spec.pairs}',
+                      style: GameType.label(t, size: 12, color: g.inkSoft),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: QsSpace.md),
+          Row(
+            children: [
+              Expanded(
+                child: _HudStat(
+                  label: 'الوقت',
+                  icon: Icons.timer_outlined,
+                  child: QsOdometer(
+                    value: _secondsLeft,
+                    semanticsLabel: 'الوقت $_secondsLeft',
+                    style: GameType.number(t,
+                        size: 22, color: _secondsLeft <= 10 ? g.brick : g.ink),
+                  ),
+                ),
+              ),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: _HudStat(
+                  label: arabicPoints(_score),
+                  icon: Icons.bolt_rounded,
+                  child: QsOdometer(
+                    value: _score,
+                    semanticsLabel: 'النقاط $_score',
+                    style: GameType.number(t, size: 22, color: g.ink),
+                  ),
+                ),
+              ),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: _HudStat(
+                  label: 'الكومبو',
+                  icon: Icons.local_fire_department_rounded,
+                  child: Directionality(
+                    textDirection: TextDirection.ltr,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text('×',
+                            style:
+                                GameType.number(t, size: 18, color: g.brass)),
+                        QsOdometer(
+                          value: _combo,
+                          semanticsLabel: 'الكومبو $_combo',
+                          style: GameType.number(t, size: 22, color: g.ink),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: QsSpace.sm),
+          _TimeBar(
+            fraction: spec.seconds == 0 ? 0 : _secondsLeft / spec.seconds,
+            urgent: _secondsLeft <= 10,
+          ),
+          SizedBox(
+            height: 30,
+            child: Center(
+              child: _feedback == null
+                  ? const SizedBox.shrink()
+                  : Text(
+                      _feedback!,
+                      key: ValueKey(_feedback),
+                      textAlign: TextAlign.center,
+                      style: GameType.label(t,
+                              size: 13,
+                              color: _feedbackGood ? g.success : g.brick)
+                          .copyWith(fontWeight: FontWeight.w800),
+                    ),
+            ),
+          ),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              const gap = QsSpace.sm;
+              final columns = spec.columns;
+              final width =
+                  (constraints.maxWidth - gap * (columns - 1)) / columns;
+              final height = width *
+                  (spec.pairs <= 6
+                      ? 1.12
+                      : spec.pairs <= 8
+                          ? 1.05
+                          : 1.02);
+              return Wrap(
+                spacing: gap,
+                runSpacing: gap,
+                children: [
+                  for (var i = 0; i < _deck.length; i++)
+                    SizedBox(
+                      width: width,
+                      height: height,
+                      child: QsRise(
+                        index: math.min(i, 8),
+                        child: _MedallionCard(
+                          key: Key('memory-card-$i'),
+                          card: _deck[i],
+                          onTap: () => _tap(i),
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFinished(BuildContext context) {
+    final t = context.qs;
+    final g = t.game;
+    final spec = _spec;
+    final hasNext = _won && _level < memoryLevels.length;
+    return QsPaper(
+      child: Stack(
+        children: [
+          Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(QsSpace.page),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 384),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    QsGameStamp(
+                      text: _won ? 'خلصت المستوى' : 'الوقت خلص',
+                      brass: !_won,
+                    ),
+                    const SizedBox(height: QsSpace.md),
+                    Text(
+                      _won
+                          ? 'طابقت كل الأزواج في المستوى $_level'
+                          : 'طابقت $_matchedPairs من ${spec.pairs} في المستوى $_level',
+                      textAlign: TextAlign.center,
+                      style: GameType.heading(t, size: 22, color: g.ink),
+                    ),
+                    const SizedBox(height: QsSpace.sm),
+                    QsOdometer(
+                      value: _score,
+                      semanticsLabel: 'النقاط $_score',
+                      style: GameType.number(t, size: 44, color: g.ink),
+                    ),
+                    Text(arabicPoints(_score),
+                        style: GameType.label(t, size: 13, color: g.inkSoft)),
+                    const SizedBox(height: QsSpace.md),
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: QsSpace.sm,
+                      runSpacing: QsSpace.sm,
+                      children: [
+                        _EndChip(
+                          icon: Icons.grid_view_rounded,
+                          text:
+                              '$_matchedPairs من ${spec.pairs} ${_pairsWord(spec.pairs)}',
+                        ),
+                        _EndChip(
+                          icon: Icons.local_fire_department_rounded,
+                          text: 'أعلى كومبو ×$_bestCombo',
+                        ),
+                        if (_won)
+                          _EndChip(
+                            icon: Icons.timer_outlined,
+                            text:
+                                'فضل $_secondsLeft ${arabicSeconds(_secondsLeft)}',
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: QsSpace.md),
+                    _ServerLines(
+                      won: _won,
+                      awarding: _awarding,
+                      play: _play,
+                      claimNote: _claimNote,
+                      starsAwarded: _starsAwarded,
+                      totalStars: _totalStars,
+                      starsNote: _starsNote,
+                    ),
+                    const SizedBox(height: QsSpace.lg),
+                    SizedBox(
+                      width: double.infinity,
+                      child: QsGameButton(
+                        label: hasNext
+                            ? 'المستوى اللي بعده'
+                            : _won
+                                ? 'العّب المستوى تاني'
+                                : 'حاول تاني',
+                        onPressed: () => _deal(hasNext ? _level + 1 : _level),
+                      ),
+                    ),
+                    if (hasNext) ...[
+                      const SizedBox(height: QsSpace.sm),
+                      SizedBox(
+                        width: double.infinity,
+                        child: QsGameGhostButton(
+                          label: 'العّب المستوى ده تاني',
+                          icon: const Icon(Icons.refresh_rounded),
+                          onPressed: () => _deal(_level),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: QsSpace.sm),
+                    SizedBox(
+                      width: double.infinity,
+                      child: QsGameGhostButton(
+                        label: 'اختار مستوى',
+                        icon: const Icon(Icons.grid_view_rounded),
+                        onPressed: _backToStart,
+                      ),
+                    ),
+                    const SizedBox(height: QsSpace.sm),
+                    SizedBox(
+                      width: double.infinity,
+                      child: QsGameGhostButton(
+                        label: 'العودة للردهة',
+                        icon: const Icon(Icons.arrow_back_rounded),
+                        onPressed: _leave,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (_won)
+            Positioned.fill(
+              child: QsPaperConfetti(
+                key: ValueKey('memory-confetti-$_deals'),
+                seed: widget.seed ?? 7,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+String _pairsWord(int count) =>
+    arabicCount(count, one: 'زوج', two: 'زوجان', few: 'أزواج', many: 'زوج');
+
+/// The ten rungs as stamped buttons: cleared carries a check, the next
+/// rung is open, the rest show their lock. Locked rungs are not
+/// selectable; cleared ones replay freely.
+class _LevelSelect extends StatelessWidget {
+  const _LevelSelect({
+    required this.selected,
+    required this.cleared,
+    required this.unlocked,
+    required this.onSelect,
+  });
+
+  final int selected;
+  final int cleared;
+  final int unlocked;
+  final ValueChanged<int> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final g = t.game;
+    return Column(
+      children: [
+        Text(
+          'اختار المستوى',
+          style: GameType.label(t, size: 13, color: g.inkSoft)
+              .copyWith(fontWeight: FontWeight.w800),
+        ),
+        const SizedBox(height: QsSpace.sm),
+        Wrap(
+          alignment: WrapAlignment.center,
+          spacing: QsSpace.sm,
+          runSpacing: QsSpace.sm,
+          children: [
+            for (final spec in memoryLevels)
+              _LevelButton(
+                key: Key('memory-level-${spec.level}'),
+                level: spec.level,
+                selected: spec.level == selected,
+                cleared: spec.level <= cleared,
+                locked: spec.level > unlocked && spec.level != selected,
+                onTap: () => onSelect(spec.level),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _LevelButton extends StatelessWidget {
+  const _LevelButton({
+    super.key,
+    required this.level,
+    required this.selected,
+    required this.cleared,
+    required this.locked,
+    required this.onTap,
+  });
+
+  final int level;
+  final bool selected;
+  final bool cleared;
+  final bool locked;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final g = t.game;
+    final label = 'المستوى $level'
+        '${cleared ? '، خلصته' : locked ? '، مقفول' : ''}';
+    return Semantics(
+      button: true,
+      selected: selected,
+      enabled: !locked,
+      label: label,
+      child: ExcludeSemantics(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: locked ? null : onTap,
+          child: Opacity(
+            opacity: locked ? 0.55 : 1,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: selected ? g.primaryFill : g.paperRaised,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: selected ? g.brass : g.lineStrong,
+                  width: selected ? 2 : 1,
+                ),
+                boxShadow: g.hardShadow(dx: 2, dy: 2),
+              ),
+              child: SizedBox(
+                width: 52,
+                height: 52,
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text(
+                      '$level',
+                      style: GameType.number(t,
+                          size: 18, color: selected ? g.onPrimary : g.ink),
+                    ),
+                    SizedBox(
+                      height: 13,
+                      child: cleared
+                          ? Icon(Icons.check_rounded,
+                              size: 13,
+                              color: selected ? g.onPrimary : g.success)
+                          : locked
+                              ? Icon(Icons.lock_rounded,
+                                  size: 12, color: g.inkFaint)
+                              : null,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// One HUD number on raised paper: icon and label over the rolling value.
+class _HudStat extends StatelessWidget {
+  const _HudStat(
+      {required this.label, required this.icon, required this.child});
+
+  final String label;
+  final IconData icon;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final g = t.game;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: g.paperRaised,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: g.line),
+        boxShadow: g.hardShadow(dx: 2, dy: 2),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+        child: Column(
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 14, color: g.brass),
+                const SizedBox(width: 4),
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GameType.label(t, size: 11, color: g.inkFaint)
+                        .copyWith(fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 2),
+            child,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The clock as a brass rule that drains; brick once time runs short.
+class _TimeBar extends StatelessWidget {
+  const _TimeBar({required this.fraction, required this.urgent});
+
+  final double fraction;
+  final bool urgent;
+
+  @override
+  Widget build(BuildContext context) {
+    final g = context.qsGame;
+    return ExcludeSemantics(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: g.paperDeep,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: g.line),
+        ),
+        child: SizedBox(
+          height: 8,
+          child: FractionallySizedBox(
+            alignment: AlignmentDirectional.centerStart,
+            widthFactor: fraction.clamp(0, 1),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: urgent ? g.brick : g.brass,
+                borderRadius: BorderRadius.circular(999),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _EndChip extends StatelessWidget {
+  const _EndChip({required this.icon, required this.text});
+
+  final IconData icon;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final g = t.game;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: g.paperRaised,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: g.line),
+        boxShadow: g.hardShadow(dx: 2, dy: 2),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 15, color: g.brass),
+            const SizedBox(width: 5),
+            Text(text,
+                style: GameType.label(t, size: 12, color: g.ink)
+                    .copyWith(fontWeight: FontWeight.w700)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The payout as the server reported it — coins, XP and stars only ever
+/// appear with the numbers the response carried, and a refusal or a
+/// failure says so in its own line without hiding the other half.
+class _ServerLines extends StatelessWidget {
+  const _ServerLines({
+    required this.won,
+    required this.awarding,
+    required this.play,
+    required this.claimNote,
+    required this.starsAwarded,
+    required this.totalStars,
+    required this.starsNote,
+  });
+
+  final bool won;
+  final bool awarding;
+  final MiniGamePlay? play;
+  final String? claimNote;
+  final int? starsAwarded;
+  final int? totalStars;
+  final String? starsNote;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final g = t.game;
+    final body = GameType.body(t, size: 14, color: g.inkSoft)
+        .copyWith(fontWeight: FontWeight.w600);
+    if (!won) {
+      return Text(
+        'مفيش مكافأة في الجولة دي، بس تقدر تحاول تاني على طول.',
+        textAlign: TextAlign.center,
+        style: body,
+      );
+    }
+    final lines = <Widget>[];
+    if (awarding) {
+      lines.add(Row(
+        mainAxisSize: MainAxisSize.min,
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          SizedBox(
+            width: 16,
+            height: 16,
+            child: CircularProgressIndicator(strokeWidth: 2, color: g.brass),
+          ),
+          const SizedBox(width: QsSpace.sm),
+          Text('بنسجل مكافأتك…', style: body),
+        ],
+      ));
+    }
+    final play = this.play;
+    if (play != null) {
+      lines.add(Text(
+        '+${play.coinsAwarded} ${arabicCoins(play.coinsAwarded)} '
+        'و+${play.xpAwarded} ${arabicXp(play.xpAwarded)}',
+        textAlign: TextAlign.center,
+        style: body.copyWith(color: g.ink, fontWeight: FontWeight.w800),
+      ));
+    }
+    if (claimNote != null) {
+      lines.add(Text(claimNote!, textAlign: TextAlign.center, style: body));
+    }
+    final awarded = starsAwarded;
+    if (awarded != null) {
+      final total = totalStars;
+      lines.add(Text(
+        awarded > 0
+            ? '+$awarded ${arabicStars(awarded)}'
+                '${total == null ? '' : '، رصيدك $total ${arabicStars(total)}'}'
+            : 'مفيش نجوم جديدة المرة دي'
+                '${total == null ? '' : '، رصيدك $total ${arabicStars(total)}'}',
+        textAlign: TextAlign.center,
+        style: body.copyWith(color: g.ink, fontWeight: FontWeight.w800),
+      ));
+    }
+    if (starsNote != null) {
+      lines.add(Text(starsNote!, textAlign: TextAlign.center, style: body));
+    }
+    return Column(
+      children: [
+        for (var i = 0; i < lines.length; i++) ...[
+          if (i > 0) const SizedBox(height: 4),
+          lines[i],
+        ],
+      ],
+    );
+  }
+}
+
+class _RoundIconButton extends StatelessWidget {
+  const _RoundIconButton({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final g = context.qsGame;
+    return Semantics(
+      button: true,
+      label: label,
+      child: ExcludeSemantics(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: g.paperRaised,
+              shape: BoxShape.circle,
+              border: Border.all(color: g.lineStrong),
+              boxShadow: g.hardShadow(dx: 2, dy: 2),
+            ),
+            child: SizedBox(
+              width: 48,
+              height: 48,
+              child: Icon(icon, size: 20, color: g.ink),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A brass-rimmed coin card. Face down it is a stamped medallion; face up
+/// the stamp is the pair's mark and name. The flip is a rotateY with the
+/// front counter-rotated past halfway; reduced motion swaps at once.
+class _MedallionCard extends StatefulWidget {
+  const _MedallionCard({super.key, required this.card, required this.onTap});
+
+  final MemoryCard card;
+  final VoidCallback onTap;
+
+  @override
+  State<_MedallionCard> createState() => _MedallionCardState();
+}
+
+class _MedallionCardState extends State<_MedallionCard> {
+  bool _pressed = false;
+
+  bool get _open => widget.card.faceUp || widget.card.matched;
+
+  void _setPressed(bool value) {
+    if (!mounted || value == _pressed) return;
+    setState(() => _pressed = value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final card = widget.card;
+    final label = card.matched
+        ? '${card.label}، اتطابقت'
+        : card.faceUp
+            ? card.label
+            : 'ميدالية مقلوبة';
+    final reduced = qsReduceMotion(context);
+    return Semantics(
+      button: true,
+      enabled: !card.matched,
+      label: label,
+      child: ExcludeSemantics(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          onTapDown: (_) => _setPressed(true),
+          onTapUp: (_) => _setPressed(false),
+          onTapCancel: () => _setPressed(false),
+          child: AnimatedScale(
+            scale: _pressed && !reduced ? 0.96 : 1,
+            duration: QsMotion.press,
+            curve: QsMotion.easeEnter,
+            // Declarative flip: the tween's end is the card's face, so a
+            // tap that mutates the deck card animates to the new face on
+            // the rebuild it causes. Reduced motion swaps at once.
+            child: TweenAnimationBuilder<double>(
+              tween: Tween<double>(
+                begin: _open ? 1 : 0,
+                end: _open ? 1 : 0,
+              ),
+              duration:
+                  reduced ? Duration.zero : const Duration(milliseconds: 340),
+              curve: QsMotion.easeTravel,
+              builder: (context, t, _) {
+                final front = t >= 0.5;
+                return Transform(
+                  alignment: Alignment.center,
+                  transform: Matrix4.identity()
+                    ..setEntry(3, 2, 0.001)
+                    ..rotateY(math.pi * t),
+                  child: front
+                      ? Transform(
+                          alignment: Alignment.center,
+                          transform: Matrix4.identity()..rotateY(math.pi),
+                          child: _CardFront(card: card),
+                        )
+                      : const _CardBack(),
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The coin's back: a brass rim, a stamped star, three rivets under it.
+class _CardBack extends StatelessWidget {
+  const _CardBack();
+
+  @override
+  Widget build(BuildContext context) {
+    final g = context.qsGame;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: g.paperDeep,
+        borderRadius: BorderRadius.circular(QsRadius.tile),
+        border: Border.all(color: g.brass, width: 1.5),
+        boxShadow: g.hardShadow(dx: 2, dy: 2),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final medallion =
+              (math.min(constraints.maxWidth, constraints.maxHeight) * 0.52)
+                  .clamp(34.0, 58.0);
+          return Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: g.paperRaised,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: g.brass, width: 2),
+                  ),
+                  child: SizedBox(
+                    width: medallion,
+                    height: medallion,
+                    child: Center(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(color: g.lineStrong),
+                        ),
+                        child: SizedBox(
+                          width: medallion - 10,
+                          height: medallion - 10,
+                          child: Icon(Icons.auto_awesome_rounded,
+                              size: medallion * 0.42, color: g.brass),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (var i = 0; i < 3; i++) ...[
+                      if (i > 0) const SizedBox(width: 5),
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                            color: g.brass, shape: BoxShape.circle),
+                        child: const SizedBox(width: 4, height: 4),
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// The coin's face: the pair's mark stamped in the medallion, its name
+/// under it. A matched pair firms its rim to success and wears a check.
+class _CardFront extends StatelessWidget {
+  const _CardFront({required this.card});
+
+  final MemoryCard card;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final g = t.game;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: g.paperRaised,
+        borderRadius: BorderRadius.circular(QsRadius.tile),
+        border: Border.all(
+          color: card.matched ? g.success : g.brass,
+          width: card.matched ? 2 : 1.5,
+        ),
+        boxShadow: g.hardShadow(dx: 2, dy: 2),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final medallion =
+              (math.min(constraints.maxWidth, constraints.maxHeight) * 0.46)
+                  .clamp(30.0, 52.0);
+          final labelSize = constraints.maxWidth >= 100
+              ? 13.0
+              : constraints.maxWidth >= 84
+                  ? 12.0
+                  : 10.5;
+          return Stack(
+            children: [
+              Center(
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: g.paperDeep,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: card.matched ? g.success : g.brass,
+                            width: 1.5,
+                          ),
+                        ),
+                        child: SizedBox(
+                          width: medallion,
+                          height: medallion,
+                          child: Icon(card.icon,
+                              size: medallion * 0.52, color: g.ink),
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Flexible(
+                        child: Text(
+                          card.label,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.center,
+                          style:
+                              GameType.label(t, size: labelSize, color: g.ink)
+                                  .copyWith(
+                                      fontWeight: FontWeight.w800,
+                                      height: 1.25),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              if (card.matched)
+                PositionedDirectional(
+                  top: 5,
+                  end: 5,
+                  child: DecoratedBox(
+                    decoration:
+                        BoxDecoration(color: g.success, shape: BoxShape.circle),
+                    child: SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: Icon(Icons.check_rounded,
+                          size: 12, color: g.paperRaised),
+                    ),
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}

@@ -1,0 +1,26 @@
+import { chromium } from 'playwright';
+const b = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox','--use-gl=swiftshader','--enable-unsafe-swiftshader'] });
+const ctx = await b.newContext({ viewport: { width: 900, height: 1000 }, deviceScaleFactor: 2, locale: 'ar-EG' });
+const p = await ctx.newPage();
+p.on('pageerror', e => console.log('PAGE EXCEPTION:', e.message));
+await p.goto('http://127.0.0.1:5199/harness.html?game=room', { waitUntil: 'networkidle' });
+await p.waitForSelector('[data-testid="chest-model"]', { timeout: 15000 }).catch(()=>console.log('no chest-model'));
+await p.waitForTimeout(2500);
+await p.screenshot({ path: '/downloads/emoji-room-closed.png' });
+const box = await p.locator('[data-testid="chest-model"]').boundingBox();
+if (box) await p.mouse.click(box.x + box.width/2, box.y + box.height/2);
+await p.waitForTimeout(2800);
+await p.screenshot({ path: '/downloads/emoji-room-open.png' });
+const txt = await p.evaluate(() => document.body.innerText.replace(/\n+/g,' | ').slice(0,600));
+console.log('ROOM TEXT:', txt);
+// mobile width, open state
+const m = await b.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, locale: 'ar-EG' });
+const mp = await m.newPage();
+await mp.goto('http://127.0.0.1:5199/harness.html?game=room', { waitUntil: 'networkidle' });
+await mp.waitForTimeout(3000);
+const mbox = await mp.locator('[data-testid="chest-model"]').boundingBox();
+if (mbox) await mp.mouse.click(mbox.x + mbox.width/2, mbox.y + mbox.height/2);
+await mp.waitForTimeout(2800);
+await mp.screenshot({ path: '/downloads/emoji-room-mobile.png' });
+console.log('done');
+await b.close();

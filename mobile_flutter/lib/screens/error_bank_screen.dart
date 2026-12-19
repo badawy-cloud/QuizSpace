@@ -1,0 +1,637 @@
+import 'package:flutter/material.dart';
+
+import '../data/quizspace_repository.dart';
+import '../design/qs_motion.dart';
+import '../design/qs_tokens.dart';
+import '../design/qs_widgets.dart';
+import '../models/parity_depth_models.dart';
+import 'quiz_solve_screen.dart';
+
+/// «بنك الأخطاء والمراجعة الذكية»: the wrong questions the server kept,
+/// a retry session over them, and the weakest-topic cards. Retry is local
+/// practice against the stored correct answer; answering right resolves
+/// the row on the server, the web's behaviour.
+class ErrorBankScreen extends StatefulWidget {
+  const ErrorBankScreen({super.key, required this.repository});
+
+  final QuizSpaceRepository repository;
+
+  @override
+  State<ErrorBankScreen> createState() => _ErrorBankScreenState();
+}
+
+class _ErrorBankScreenState extends State<ErrorBankScreen> {
+  List<ErrorBankItem> _items = const [];
+  SmartReviewData? _smart;
+  bool _loading = true;
+  String? _error;
+  bool _smartFailed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = _items.isEmpty;
+      _error = null;
+    });
+    try {
+      final items = await widget.repository.loadErrorBank();
+      if (!mounted) return;
+      setState(() {
+        _items = items;
+        _loading = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = error is MobileSessionException
+            ? error.message
+            : 'تعذر تحميل بنك الأخطاء. تحقق من الاتصال وحاول مرة أخرى.';
+      });
+    }
+    // Smart review fails soft beside the bank, never instead of it.
+    try {
+      final smart = await widget.repository.loadSmartReview();
+      if (mounted) {
+        setState(() {
+          _smart = smart;
+          _smartFailed = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _smartFailed = true);
+    }
+  }
+
+  void _note(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _resolve(ErrorBankItem item) async {
+    try {
+      final resolved = await widget.repository.resolveErrorBankItem(item.id);
+      if (!mounted) return;
+      if (resolved) {
+        setState(() =>
+            _items = _items.where((row) => row.id != item.id).toList());
+        _note('اتعلّم السؤال كاتصلح وخرج من البنك.');
+      }
+    } catch (error) {
+      _note(error is MobileSessionException
+          ? error.message
+          : 'تعذر تعليم السؤال كاتصلح. حاول مرة أخرى.');
+    }
+  }
+
+  Future<void> _clearResolved() async {
+    try {
+      final cleared = await widget.repository.clearResolvedErrorBank();
+      _note(cleared > 0
+          ? 'اتمسح $cleared سؤال متصلح من البنك.'
+          : 'مفيش أسئلة متصلحة تتمسح دلوقتي.');
+    } catch (error) {
+      _note(error is MobileSessionException
+          ? error.message
+          : 'تعذر مسح الأسئلة المتصلحة. حاول مرة أخرى.');
+    }
+  }
+
+  void _retry(ErrorBankItem item) {
+    QsSheet.show<void>(
+      context,
+      builder: (_) => ErrorRetrySheet(
+        item: item,
+        onResolved: () => _resolve(item),
+      ),
+    );
+  }
+
+  void _openQuiz(String quizId) {
+    Navigator.of(context).push(QsRoute(
+      builder: (_) =>
+          QuizSolveScreen(repository: widget.repository, quizId: quizId),
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Scaffold(
+      backgroundColor: t.paper,
+      appBar: AppBar(
+        backgroundColor: t.paperRaised,
+        title: const Text('بنك الأخطاء والمراجعة الذكية'),
+      ),
+      body: QsPaper(
+        child: _loading
+            ? const Padding(
+                padding: EdgeInsets.all(QsSpace.page),
+                child: QsPageSkeleton(label: 'بنفتح بنك أخطائك…'),
+              )
+            : _error != null
+                ? Padding(
+                    padding: const EdgeInsets.all(QsSpace.page),
+                    child: QsErrorState(
+                      title: 'تعذر فتح بنك الأخطاء',
+                      body: _error!,
+                      onRetry: _load,
+                    ),
+                  )
+                : ErrorBankView(
+                    items: _items,
+                    smart: _smart,
+                    smartFailed: _smartFailed,
+                    onRefresh: _load,
+                    onRetry: _retry,
+                    onResolve: _resolve,
+                    onClearResolved: _clearResolved,
+                    onOpenQuiz: _openQuiz,
+                  ),
+      ),
+    );
+  }
+}
+
+/// Pure error-bank view for captures.
+class ErrorBankView extends StatelessWidget {
+  const ErrorBankView({
+    super.key,
+    required this.items,
+    required this.smart,
+    required this.smartFailed,
+    required this.onRefresh,
+    required this.onRetry,
+    required this.onResolve,
+    required this.onClearResolved,
+    required this.onOpenQuiz,
+  });
+
+  final List<ErrorBankItem> items;
+  final SmartReviewData? smart;
+  final bool smartFailed;
+  final Future<void> Function() onRefresh;
+  final ValueChanged<ErrorBankItem> onRetry;
+  final ValueChanged<ErrorBankItem> onResolve;
+  final VoidCallback onClearResolved;
+  final ValueChanged<String> onOpenQuiz;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final smartData = smart;
+    return RefreshIndicator(
+      onRefresh: onRefresh,
+      color: t.accent,
+      backgroundColor: t.paperRaised,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(
+            QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.xl),
+        children: [
+          QsRise(
+            child: Text('غلطاتك، متجمعة عشان تتصلح',
+                style: QsType.hero(t).copyWith(fontSize: 24)),
+          ),
+          const SizedBox(height: 6),
+          QsRise(
+            index: 1,
+            child: Text(
+              'كل سؤال غلطت فيه بيتحفظ هنا. جرّبه تاني، ولو جاوبت صح بيخرج من البنك.',
+              style: QsType.small(t).copyWith(height: 1.6),
+            ),
+          ),
+          const SizedBox(height: QsSpace.lg),
+          if (smartData != null && smartData.hasData)
+            QsRise(
+              index: 2,
+              child: _SmartReviewCard(data: smartData, onOpenQuiz: onOpenQuiz),
+            )
+          else if (smartFailed)
+            QsRise(
+              index: 2,
+              child: QsCard(
+                child: Row(
+                  children: [
+                    Icon(Icons.insights_outlined, size: 19, color: t.accent),
+                    const SizedBox(width: QsSpace.sm),
+                    Expanded(
+                      child: Text(
+                        'المراجعة الذكية لسه بتتفعّل على السيرفر. بنك الأخطاء شغال عادي.',
+                        style: QsType.small(t).copyWith(height: 1.6),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          const SizedBox(height: QsSpace.lg),
+          QsRise(
+            index: 3,
+            child: Row(
+              children: [
+                Expanded(
+                    child: Text('أسئلة مستنية تتصلح',
+                        style: QsType.section(t))),
+                QsPill(
+                    label: qsIsolate('${items.length}'),
+                    tone: QsPillTone.brass,
+                    filled: true),
+              ],
+            ),
+          ),
+          const SizedBox(height: QsSpace.md),
+          if (items.isEmpty)
+            QsRise(
+              index: 4,
+              child: const QsEmptyState(
+                icon: Icons.fact_check_outlined,
+                title: 'البنك فاضي، وده خبر حلو',
+                body:
+                    'مفيش أسئلة غلط مستنية. أول ما تغلط في سؤال هيتحفظ هنا عشان ترجعله.',
+              ),
+            )
+          else
+            for (var index = 0; index < items.length; index++)
+              QsRise(
+                index: 4 + index.clamp(0, 4),
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: QsSpace.md),
+                  child: _ErrorBankCard(
+                    item: items[index],
+                    onRetry: () => onRetry(items[index]),
+                    onResolve: () => onResolve(items[index]),
+                    onOpenQuiz: items[index].quizId.isEmpty
+                        ? null
+                        : () => onOpenQuiz(items[index].quizId),
+                  ),
+                ),
+              ),
+          const SizedBox(height: QsSpace.sm),
+          QsGhostButton(
+            label: 'امسح الأسئلة المتصلحة',
+            icon: Icons.cleaning_services_rounded,
+            onPressed: onClearResolved,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SmartReviewCard extends StatelessWidget {
+  const _SmartReviewCard({required this.data, required this.onOpenQuiz});
+
+  final SmartReviewData data;
+  final ValueChanged<String> onOpenQuiz;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final change = data.accuracyChange;
+    return QsCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const QsIconTile(icon: Icons.insights_rounded, size: 38),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: Text('المراجعة الذكية',
+                    style: QsType.section(t).copyWith(fontSize: 18)),
+              ),
+              QsPill(label: 'آخر ${data.windowDays} يوم'),
+            ],
+          ),
+          const SizedBox(height: QsSpace.md),
+          Row(
+            children: [
+              Expanded(
+                child: _PeriodStat(
+                  label: 'آخر 28 يوم',
+                  completed: data.currentCompleted,
+                  accuracy: data.currentAccuracy,
+                ),
+              ),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: _PeriodStat(
+                  label: 'اللي قبلهم',
+                  completed: data.previousCompleted,
+                  accuracy: data.previousAccuracy,
+                ),
+              ),
+            ],
+          ),
+          if (data.previousCompleted > 0) ...[
+            const SizedBox(height: QsSpace.sm),
+            Text(
+              change >= 0
+                  ? 'دقتك زادت ${change.toStringAsFixed(1)} نقطة عن الفترة اللي فاتت. كمّل كده.'
+                  : 'دقتك نزلت ${change.abs().toStringAsFixed(1)} نقطة. المواضيع اللي تحت دي أولوية المراجعة.',
+              style: QsType.small(t).copyWith(
+                color: change >= 0 ? t.success : t.brick,
+                fontWeight: FontWeight.w800,
+                height: 1.6,
+              ),
+            ),
+          ],
+          if (data.cards.isNotEmpty) ...[
+            const SizedBox(height: QsSpace.md),
+            Text('أضعف مواضيعك دلوقتي',
+                style:
+                    QsType.small(t).copyWith(fontWeight: FontWeight.w800)),
+            const SizedBox(height: QsSpace.sm),
+            for (final card in data.cards)
+              Padding(
+                padding: const EdgeInsets.only(bottom: QsSpace.sm),
+                child: QsPressable(
+                  borderRadius: QsRadius.tile,
+                  onTap: card.quizIds.isEmpty
+                      ? () {}
+                      : () => onOpenQuiz(card.quizIds.first),
+                  semanticLabel: 'راجع موضوع ${card.topic}',
+                  child: Container(
+                    padding: const EdgeInsets.all(QsSpace.md),
+                    decoration: BoxDecoration(
+                      color: t.paperDeep,
+                      borderRadius: BorderRadius.circular(QsRadius.tile),
+                      border: Border.all(color: t.lineStrong),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(card.topic,
+                                  style: QsType.cardTitle(t)
+                                      .copyWith(fontSize: 15)),
+                            ),
+                            QsPill(
+                                label: qsIsolate(
+                                    '${card.accuracy.toStringAsFixed(0)}%')),
+                          ],
+                        ),
+                        const SizedBox(height: QsSpace.sm),
+                        QsProgressBar(
+                          value: card.accuracy.round(),
+                          total: 100,
+                          remainingLabel:
+                              '${card.attempts} محاولة في الموضوع ده',
+                        ),
+                        if (card.quizIds.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          Text('اضغط عشان تحل اختبار من الموضوع ده تاني.',
+                              style: QsType.micro(t)),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _PeriodStat extends StatelessWidget {
+  const _PeriodStat({
+    required this.label,
+    required this.completed,
+    required this.accuracy,
+  });
+
+  final String label;
+  final int completed;
+  final double accuracy;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Container(
+      padding: const EdgeInsets.all(QsSpace.md),
+      decoration: BoxDecoration(
+        color: t.paperDeep,
+        borderRadius: BorderRadius.circular(QsRadius.tile),
+        border: Border.all(color: t.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: QsType.micro(t)),
+          const SizedBox(height: 4),
+          Text(
+            qsIsolate('${accuracy.toStringAsFixed(0)}%'),
+            style: QsType.metric(t).copyWith(fontSize: 22),
+          ),
+          Text('$completed اختبار مكتمل', style: QsType.micro(t)),
+        ],
+      ),
+    );
+  }
+}
+
+class _ErrorBankCard extends StatelessWidget {
+  const _ErrorBankCard({
+    required this.item,
+    required this.onRetry,
+    required this.onResolve,
+    required this.onOpenQuiz,
+  });
+
+  final ErrorBankItem item;
+  final VoidCallback onRetry;
+  final VoidCallback onResolve;
+  final VoidCallback? onOpenQuiz;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return QsCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  item.quizTitle.isEmpty ? 'اختبار' : item.quizTitle,
+                  style: QsType.micro(t).copyWith(fontWeight: FontWeight.w800),
+                ),
+              ),
+              if (item.mistakeCount > 1)
+                QsPill(
+                    label: 'غلطت فيه ${item.mistakeCount} مرات',
+                    tone: QsPillTone.brick),
+            ],
+          ),
+          const SizedBox(height: QsSpace.sm),
+          Text(item.questionText,
+              style: QsType.cardTitle(t).copyWith(fontSize: 15.5, height: 1.6)),
+          if (item.userAnswer.isNotEmpty) ...[
+            const SizedBox(height: QsSpace.sm),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(Icons.close_rounded, size: 16, color: t.brick),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text('إجابتك: ${item.userAnswer}',
+                      style: QsType.small(t).copyWith(color: t.brick)),
+                ),
+              ],
+            ),
+          ],
+          const SizedBox(height: QsSpace.md),
+          Row(
+            children: [
+              Expanded(
+                child: QsPrimaryButton(
+                  label: 'جرّبه تاني',
+                  icon: Icons.replay_rounded,
+                  onPressed: onRetry,
+                ),
+              ),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: QsGhostButton(
+                  label: 'أنا صلحته',
+                  icon: Icons.check_rounded,
+                  onPressed: onResolve,
+                ),
+              ),
+            ],
+          ),
+          if (onOpenQuiz != null) ...[
+            const SizedBox(height: QsSpace.sm),
+            QsGhostButton(
+              label: 'افتح الاختبار كله',
+              icon: Icons.menu_book_outlined,
+              onPressed: onOpenQuiz,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// One retry: pick again, verdict at once, resolve on a correct pick.
+class ErrorRetrySheet extends StatefulWidget {
+  const ErrorRetrySheet({
+    super.key,
+    required this.item,
+    required this.onResolved,
+  });
+
+  final ErrorBankItem item;
+  final VoidCallback onResolved;
+
+  @override
+  State<ErrorRetrySheet> createState() => _ErrorRetrySheetState();
+}
+
+class _ErrorRetrySheetState extends State<ErrorRetrySheet> {
+  String? _picked;
+  bool _resolvedSent = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final item = widget.item;
+    final options = item.options.isEmpty
+        ? [if (item.correctAnswer.isNotEmpty) item.correctAnswer]
+        : item.options;
+    final correct = _picked != null && _picked == item.correctAnswer;
+    return SingleChildScrollView(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('جرّب السؤال تاني', style: QsType.title(t)),
+          const SizedBox(height: QsSpace.sm),
+          Text(item.questionText,
+              style: QsType.cardTitle(t).copyWith(height: 1.7)),
+          const SizedBox(height: QsSpace.md),
+          for (final option in options)
+            Padding(
+              padding: const EdgeInsets.only(bottom: QsSpace.sm),
+              child: QsPressable(
+                borderRadius: QsRadius.tile,
+                onTap: _picked == null
+                    ? () {
+                        setState(() => _picked = option);
+                        if (option == item.correctAnswer &&
+                            !_resolvedSent) {
+                          _resolvedSent = true;
+                          widget.onResolved();
+                        }
+                      }
+                    : () {},
+                semanticLabel: 'اختيار $option',
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 48),
+                  padding: const EdgeInsets.all(QsSpace.md),
+                  decoration: BoxDecoration(
+                    color: _picked == option
+                        ? (correct
+                            ? t.success.withValues(alpha: .16)
+                            : t.brick.withValues(alpha: .14))
+                        : t.paperDeep,
+                    borderRadius: BorderRadius.circular(QsRadius.tile),
+                    border: Border.all(
+                      color: _picked == option
+                          ? (correct ? t.success : t.brick)
+                          : t.lineStrong,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                          child: Text(option, style: QsType.small(t))),
+                      if (_picked == option)
+                        Icon(
+                          correct
+                              ? Icons.check_circle_rounded
+                              : Icons.cancel_rounded,
+                          size: 19,
+                          color: correct ? t.success : t.brick,
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          if (_picked != null) ...[
+            const SizedBox(height: QsSpace.sm),
+            Text(
+              correct
+                  ? 'صح كده. السؤال خرج من بنك أخطائك.'
+                  : 'لسه مش هي. الصح: ${item.correctAnswer}. هيفضل في البنك لحد ما تجيبه.',
+              style: QsType.small(t).copyWith(
+                color: correct ? t.success : t.brick,
+                fontWeight: FontWeight.w800,
+                height: 1.6,
+              ),
+            ),
+            const SizedBox(height: QsSpace.md),
+            QsPrimaryButton(
+              label: 'تمام',
+              onPressed: () => Navigator.of(context).pop(),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}

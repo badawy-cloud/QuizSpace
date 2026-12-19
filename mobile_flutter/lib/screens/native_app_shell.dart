@@ -1,0 +1,1175 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+
+import '../data/quizspace_repository.dart';
+import '../design/qs_frames.dart';
+import '../design/qs_motion.dart';
+import '../design/qs_tokens.dart';
+import '../design/qs_widgets.dart';
+import '../models/parity_depth3b_models.dart';
+import '../services/deep_link_service.dart';
+import '../services/parity_depth3b_stores.dart';
+import '../widgets/global_search_sheet.dart';
+import '../widgets/nav_drawer.dart';
+import '../widgets/onboarding_tour.dart';
+import 'achievements_screen.dart';
+import 'billing_screen.dart';
+import 'admin_overview_screen.dart';
+import 'analytics_screen.dart';
+import 'bookmarks_screen.dart';
+import 'categories_screen.dart';
+import 'classrooms_screen.dart';
+import 'community_screen.dart';
+import 'messages_screen.dart';
+import 'cosmo_screen.dart';
+import 'discover_screen.dart';
+import 'error_bank_screen.dart';
+import 'home_screen.dart';
+import 'daily_tasks_screen.dart';
+import 'leaderboard_screen.dart';
+import 'knowledge_duel_screen.dart';
+import 'legal_screen.dart';
+import 'mock_exam_screen.dart';
+import 'notifications_screen.dart';
+import 'offers_screen.dart';
+import 'platform_gate_screen.dart';
+import 'referral_screen.dart';
+import 'public_profile_screen.dart';
+import 'profile_customization_screen.dart';
+import 'profile_screen.dart';
+import 'quiz_creator_screen.dart';
+import 'quiz_library_screen.dart';
+import 'quiz_solve_screen.dart';
+import 'settings_screen.dart';
+import 'store_screen.dart';
+import 'arcade_screen.dart';
+import 'support_screen.dart';
+import 'whiteboard_screen.dart';
+
+/// App shell (Phase 3, Slice B): hybrid navigation designed for the
+/// phone, not mirrored from the web — a floating bottom bar for the four
+/// thumb destinations (الرئيسية، استكشاف، المكافآت والألعاب، حسابي), a
+/// grouped drawer carrying every destination, and a contextual
+/// top bar. The drawer, the bar and the header all read the one selected
+/// state here, so they can never disagree about where the person is.
+///
+/// The notification bell stands in the top bar now that a real inbox
+/// («الإشعارات») and its unread count stand behind it; the drawer row
+/// carries the same badge, fed by the same state.
+class NativeAppShell extends StatefulWidget {
+  const NativeAppShell({super.key, required this.repository, this.initialTab});
+
+  final QuizSpaceRepository repository;
+
+  /// The tab the shell opens on, by its id. The account's own screen is what a
+  /// deep link and a test both want to land on; without it the shell starts at
+  /// the top of the list.
+  final String? initialTab;
+
+  @override
+  State<NativeAppShell> createState() => _NativeAppShellState();
+}
+
+class _ShellTab {
+  const _ShellTab({
+    required this.id,
+    required this.label,
+    required this.title,
+    required this.icon,
+    required this.selectedIcon,
+    required this.page,
+  });
+
+  final String id;
+
+  /// The destination's name in the drawer (and the bottom bar, except
+  /// «حسابي», whose bar label is its title).
+  final String label;
+
+  /// Title the header shows while the tab is open.
+  final String title;
+  final IconData icon;
+  final IconData selectedIcon;
+  final Widget page;
+}
+
+/// Drawer groups, in order. Every tab appears exactly once across these
+/// groups plus the admin row; the bottom bar duplicates its four by
+/// design. Labels are the tabs' own — grouping is the only new wording.
+const _drawerGroups = <(String, List<String>)>[
+  (
+    'تعلّم',
+    [
+      'landing',
+      'explore',
+      'categories',
+      'create',
+      'my-quizzes',
+      'bookmarks',
+      'classrooms'
+    ]
+  ),
+  ('تواصل', ['community', 'messages', 'knowledge-duel']),
+  (
+    'تقدّمي',
+    [
+      'analytics',
+      'mock-exam',
+      'error-bank',
+      'leaderboard',
+      'achievements',
+      'rewards',
+      'daily-tasks',
+      'store',
+      'offers',
+      'billing'
+    ]
+  ),
+  ('أدوات', ['aichat', 'whiteboard']),
+  (
+    'حساب',
+    ['notifications', 'profile', 'customization', 'settings', 'support']
+  ),
+];
+
+/// The bottom bar's four thumb destinations, in bar order (start to end,
+/// so الرئيسية sits at the right in RTL).
+const _bottomTabIds = ['landing', 'explore', 'rewards', 'profile'];
+
+/// The only tabs the bottom bar stands on: its four destinations plus
+/// «create», the centre «+»'s own page. Every other tab (Cosmo
+/// included) gets the full height with no bar and no reserved strip,
+/// and the bar also leaves while the drawer is open.
+const _bottomBarTabIds = {'landing', 'explore', 'rewards', 'profile', 'create'};
+
+/// Extra words the global search filter matches per destination, so
+/// «نقاط» finds المكافآت and «فلوس» finds الاشتراكات.
+const _searchKeywords = <String, String>{
+  'landing': 'بيت رئيسي home',
+  'explore': 'اكتشف بحث اختبارات discover',
+  'categories': 'مواد موضوعات',
+  'create': 'صناعة جديد اسئلة',
+  'my-quizzes': 'مكتبتي اختباراتي',
+  'bookmarks': 'محفوظة مفضلة',
+  'classrooms': 'فصل معلم طلاب',
+  'community': 'منشورات ناس',
+  'messages': 'شات محادثات inbox',
+  'analytics': 'احصائيات تقارير',
+  'mock-exam': 'امتحان مؤقت تدريب',
+  'knowledge-duel': 'مبارزة تحدي مباشر',
+  'error-bank': 'اخطاء مراجعة ذكية',
+  'leaderboard': 'ترتيب متصدرين موسم',
+  'achievements': 'انجازات شارات مستويات',
+  'rewards': 'نقاط العاب مكافات',
+  'daily-tasks': 'مهام يومية سلسلة حافز',
+  'store': 'متجر شراء نقاط',
+  'offers': 'عروض كوبون خصم',
+  'billing': 'اشتراك باقة فلوس دفع',
+  'aichat': 'كوزمو مساعد ذكاء',
+  'whiteboard': 'سبورة رسم',
+  'notifications': 'تنبيهات اشعارات',
+  'settings': 'اعدادات مظهر جولة',
+  'support': 'دعم مساعدة',
+  'customization': 'تخصيص صورة غلاف معرف',
+  'profile': 'حسابي ملفي',
+  'admin': 'ادارة مشرف',
+};
+
+class _NativeAppShellState extends State<NativeAppShell>
+    with WidgetsBindingObserver {
+  final _scaffoldKey = GlobalKey<ScaffoldState>();
+  int _selectedIndex = 0;
+  StreamSubscription<String>? _deepLinkSubscription;
+  String? _lastHandledLink;
+
+  /// Tabs are built the first time they are opened and then kept alive. All
+  /// destinations used to be built at launch, so opening the app fired every
+  /// screen's first load at once, and every image on every tab was fetched
+  /// whether or not the tab was ever seen.
+  final Set<int> _visited = {0};
+
+  /// Visit counters for the two lists other screens mutate (saved quizzes
+  /// toggled on cards, inbox rows read elsewhere): re-entering rebuilds
+  /// them so they never show a stale list as current.
+  final Map<String, int> _visitCounts = {};
+
+  /// Tab-switch cross-fade: the page being left stays painted for one
+  /// [QsMotion.tabSwitch] while the new one travels in, then is hidden
+  /// (state kept). [_switchCount] rekeys the entering page's travel so it
+  /// replays on every switch; [_enterDx] is its starting offset, signed
+  /// by the direction of travel through the tab order.
+  int? _fadingIndex;
+  int _switchCount = 0;
+  double _enterDx = 0;
+  Timer? _fadeTimer;
+
+  /// The account as the header and drawer show it: cover, photo, equipped
+  /// frame, name, handle and plan. An empty cover draws the lattice
+  /// default, which is the designed fail-soft, not a blank band.
+  String? _coverUrl;
+  String? _photoUrl;
+  String? _frameAsset;
+  String _name = '';
+  String _handle = '';
+  String _planLabel = '';
+
+  /// The admin row is a drawer destination only for an admin. The tab is
+  /// in the list always so every other index stays put.
+  bool _isAdmin = false;
+
+  /// The account's own id, so a profile deep link can tell «حسابي» from
+  /// another member's public profile.
+  String _ownId = '';
+
+  /// Unread inbox count for the bell and the drawer row. One state, two
+  /// badges; the notifications screen reports changes back here.
+  int _unreadNotifications = 0;
+
+  /// Unread direct messages for the drawer row, fed by the messages
+  /// screen and refreshed on resume like the bell count.
+  int _unreadMessages = 0;
+
+  /// Installed version for the drawer footer, read once. Empty until it
+  /// lands (or if the platform cannot say), and the line is hidden then.
+  String _versionLabel = '';
+
+  /// Scroll-linked chrome: the header condenses past 24px, the bottom bar
+  /// hides on scroll-down and returns on scroll-up. Under reduced motion
+  /// the bar never hides and the header snaps.
+  bool _condensed = false;
+  bool _barVisible = true;
+  double _lastScrollOffset = 0;
+  double _scrollAccum = 0;
+
+  /// Bumped on every drawer open so the rows' stagger entrance replays
+  /// instead of only ever playing on the first open.
+  int _drawerOpenCount = 0;
+
+  /// While the drawer is open the bottom bar leaves the tree entirely,
+  /// so nothing of it peeks past the scrim or stays reachable.
+  bool _drawerOpen = false;
+
+  /// The platform gate bootstrap reported (maintenance / suspension).
+  /// Null until the first profile read lands; null reads as open, the
+  /// web's own treatment of an unread flag.
+  PlatformGate? _gate;
+  bool _gateRetrying = false;
+  String? _gateNote;
+
+  /// The first-run tour is offered once per shell, after the profile
+  /// lands and only past the post-register onboarding, so it never
+  /// stacks on the onboarding sheet or a gate screen.
+  bool _tourOffered = false;
+
+  late final List<_ShellTab> _tabs = [
+    _ShellTab(
+      id: 'landing',
+      label: 'الرئيسية',
+      title: 'الرئيسية',
+      icon: Icons.home_outlined,
+      selectedIcon: Icons.home_rounded,
+      page: HomeScreen(
+        repository: widget.repository,
+        onOpenQuiz: _openQuiz,
+        onCreateQuiz: () => _select('create'),
+      ),
+    ),
+    _ShellTab(
+      id: 'explore',
+      label: 'استكشاف',
+      title: 'استكشاف',
+      icon: Icons.public_outlined,
+      selectedIcon: Icons.public_rounded,
+      page: DiscoverScreen(repository: widget.repository),
+    ),
+    _ShellTab(
+      id: 'categories',
+      label: 'التصنيفات',
+      title: 'التصنيفات',
+      icon: Icons.layers_outlined,
+      selectedIcon: Icons.layers_rounded,
+      page: CategoriesScreen(
+          repository: widget.repository, onOpenQuiz: _openQuiz),
+    ),
+    _ShellTab(
+      id: 'create',
+      label: 'إنشاء اختبار',
+      title: 'إنشاء اختبار',
+      icon: Icons.auto_awesome_outlined,
+      selectedIcon: Icons.auto_awesome_rounded,
+      page: QuizCreatorScreen(repository: widget.repository),
+    ),
+    _ShellTab(
+      id: 'my-quizzes',
+      label: 'اختباراتي',
+      title: 'اختباراتي',
+      icon: Icons.menu_book_outlined,
+      selectedIcon: Icons.menu_book_rounded,
+      page: QuizLibraryScreen(
+          repository: widget.repository, onOpenQuiz: _openQuiz),
+    ),
+    _ShellTab(
+      id: 'bookmarks',
+      label: 'المحفوظة',
+      title: 'المحفوظة',
+      icon: Icons.bookmark_border_rounded,
+      selectedIcon: Icons.bookmark_rounded,
+      page:
+          BookmarksScreen(repository: widget.repository, onOpenQuiz: _openQuiz),
+    ),
+    _ShellTab(
+      id: 'classrooms',
+      label: 'الفصول',
+      title: 'الفصول',
+      icon: Icons.groups_outlined,
+      selectedIcon: Icons.groups_rounded,
+      page: ClassroomsScreen(
+          repository: widget.repository, onOpenQuiz: _openQuiz),
+    ),
+    _ShellTab(
+      id: 'community',
+      label: 'المجتمع',
+      title: 'المجتمع',
+      icon: Icons.forum_outlined,
+      selectedIcon: Icons.forum_rounded,
+      page: CommunityScreen(repository: widget.repository),
+    ),
+    _ShellTab(
+      id: 'messages',
+      label: 'الرسائل',
+      title: 'الرسائل',
+      icon: Icons.mail_outline_rounded,
+      selectedIcon: Icons.mail_rounded,
+      page: MessagesScreen(
+        repository: widget.repository,
+        onUnreadChanged: (count) {
+          if (mounted && count != _unreadMessages) {
+            setState(() => _unreadMessages = count);
+          }
+        },
+      ),
+    ),
+    _ShellTab(
+      id: 'analytics',
+      label: 'لوحة التحليلات',
+      title: 'لوحة التحليلات',
+      icon: Icons.insights_outlined,
+      selectedIcon: Icons.insights_rounded,
+      page: AnalyticsScreen(repository: widget.repository),
+    ),
+    _ShellTab(
+      id: 'mock-exam',
+      label: 'امتحان تجريبي',
+      title: 'امتحان تجريبي',
+      icon: Icons.timer_outlined,
+      selectedIcon: Icons.timer_rounded,
+      page: MockExamScreen(repository: widget.repository),
+    ),
+    _ShellTab(
+      id: 'knowledge-duel',
+      label: 'تحدي المعرفة',
+      title: 'تحدي المعرفة',
+      icon: Icons.sports_kabaddi_outlined,
+      selectedIcon: Icons.sports_kabaddi_rounded,
+      page: KnowledgeDuelScreen(repository: widget.repository),
+    ),
+    _ShellTab(
+      id: 'error-bank',
+      label: 'بنك الأخطاء',
+      title: 'بنك الأخطاء والمراجعة الذكية',
+      icon: Icons.fact_check_outlined,
+      selectedIcon: Icons.fact_check_rounded,
+      page: ErrorBankScreen(repository: widget.repository),
+    ),
+    _ShellTab(
+      id: 'admin',
+      label: 'لوحة الإدارة',
+      title: 'لوحة الإدارة',
+      icon: Icons.admin_panel_settings_outlined,
+      selectedIcon: Icons.admin_panel_settings_rounded,
+      page: AdminOverviewScreen(repository: widget.repository),
+    ),
+    _ShellTab(
+      id: 'leaderboard',
+      label: 'لوحة المتصدرين',
+      title: 'لوحة المتصدرين',
+      icon: Icons.emoji_events_outlined,
+      selectedIcon: Icons.emoji_events_rounded,
+      page: LeaderboardScreen(repository: widget.repository),
+    ),
+    _ShellTab(
+      id: 'achievements',
+      label: 'سجل الإنجازات',
+      title: 'سجل الإنجازات',
+      icon: Icons.workspace_premium_outlined,
+      selectedIcon: Icons.workspace_premium_rounded,
+      page: AchievementsScreen(repository: widget.repository),
+    ),
+    _ShellTab(
+      id: 'rewards',
+      label: 'المكافآت والألعاب',
+      title: 'المكافآت',
+      icon: Icons.sports_esports_outlined,
+      selectedIcon: Icons.sports_esports_rounded,
+      page: ArcadeScreen(repository: widget.repository),
+    ),
+    _ShellTab(
+      id: 'daily-tasks',
+      label: 'مهامي اليومية',
+      title: 'مهامي اليومية',
+      icon: Icons.task_alt_outlined,
+      selectedIcon: Icons.task_alt_rounded,
+      page: DailyTasksScreen(repository: widget.repository),
+    ),
+    _ShellTab(
+      id: 'store',
+      label: 'المتجر',
+      title: 'المتجر',
+      icon: Icons.storefront_outlined,
+      selectedIcon: Icons.storefront_rounded,
+      page: StoreScreen(repository: widget.repository),
+    ),
+    _ShellTab(
+      id: 'offers',
+      label: 'العروض',
+      title: 'العروض',
+      icon: Icons.local_offer_outlined,
+      selectedIcon: Icons.local_offer_rounded,
+      page: OffersScreen(repository: widget.repository),
+    ),
+    _ShellTab(
+      id: 'billing',
+      label: 'الاشتراكات',
+      title: 'الاشتراكات',
+      icon: Icons.workspace_premium_outlined,
+      selectedIcon: Icons.workspace_premium_rounded,
+      page: BillingScreen(repository: widget.repository),
+    ),
+    _ShellTab(
+      id: 'aichat',
+      label: 'المساعد كوزمو',
+      title: 'Cosmo',
+      icon: Icons.auto_fix_high_outlined,
+      selectedIcon: Icons.auto_fix_high_rounded,
+      page: CosmoScreen(repository: widget.repository),
+    ),
+    _ShellTab(
+      id: 'whiteboard',
+      label: 'السبورة الذكية',
+      title: 'السبورة',
+      icon: Icons.draw_outlined,
+      selectedIcon: Icons.draw_rounded,
+      page: const WhiteboardScreen(),
+    ),
+    _ShellTab(
+      id: 'notifications',
+      label: 'الإشعارات',
+      title: 'الإشعارات',
+      icon: Icons.notifications_none_rounded,
+      selectedIcon: Icons.notifications_rounded,
+      page: NotificationsScreen(
+        repository: widget.repository,
+        onOpenTarget: _openTarget,
+        onUnreadChanged: (count) {
+          if (mounted && count != _unreadNotifications) {
+            setState(() => _unreadNotifications = count);
+          }
+        },
+      ),
+    ),
+    _ShellTab(
+      id: 'settings',
+      label: 'الإعدادات',
+      title: 'الإعدادات',
+      icon: Icons.settings_outlined,
+      selectedIcon: Icons.settings_rounded,
+      page: SettingsScreen(
+        repository: widget.repository,
+        onReplayTour: _replayTour,
+      ),
+    ),
+    _ShellTab(
+      id: 'support',
+      label: 'الدعم الفني',
+      title: 'الدعم الفني',
+      icon: Icons.headset_mic_outlined,
+      selectedIcon: Icons.headset_mic_rounded,
+      page: const SupportScreen(),
+    ),
+    _ShellTab(
+      id: 'customization',
+      label: 'تخصيص الملف',
+      title: 'تخصيص الملف',
+      icon: Icons.tune_outlined,
+      selectedIcon: Icons.tune_rounded,
+      page: ProfileCustomizationScreen(repository: widget.repository),
+    ),
+    _ShellTab(
+      id: 'profile',
+      label: 'الملف',
+      title: 'حسابي',
+      icon: Icons.person_outline_rounded,
+      selectedIcon: Icons.person_rounded,
+      page: ProfileScreen(repository: widget.repository),
+    ),
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    final start = widget.initialTab;
+    if (start != null) {
+      final index = _tabs.indexWhere((tab) => tab.id == start);
+      if (index >= 0) {
+        _selectedIndex = index;
+        _visited.add(index);
+      }
+    }
+    _loadHeaderProfile();
+    _loadUnreadNotifications();
+    _loadUnreadMessages();
+    _loadVersion();
+    _deepLinkSubscription =
+        DeepLinkService.instance.links.listen(_handleDeepLink);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final pending = DeepLinkService.instance.takePendingLink();
+      if (pending != null) _handleDeepLink(pending);
+    });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _deepLinkSubscription?.cancel();
+    _fadeTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Back from the background the account may have changed elsewhere
+    // (web cover, frame, name); the chrome catches up on resume.
+    if (state == AppLifecycleState.resumed) {
+      _loadHeaderProfile();
+      _loadUnreadNotifications();
+      _loadUnreadMessages();
+    }
+  }
+
+  Future<void> _handleDeepLink(String rawLink) async {
+    final target = parseDeepLink(rawLink);
+    // Unknown or foreign links are a quiet no-op; the same link delivered
+    // twice (pending + stream) opens once.
+    if (target == null || rawLink == _lastHandledLink || !mounted) return;
+    _lastHandledLink = rawLink;
+    _openTarget(target);
+  }
+
+  void _notice(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  /// One router for shared links, push taps and inbox rows. Destinations
+  /// the app has open for real; sections that are still web-only say so
+  /// plainly instead of dead-ending or pretending.
+  void _openTarget(DeepLinkTarget target) {
+    switch (target.kind) {
+      case DeepLinkKind.quiz:
+        _openQuiz(target.value, challenge: target.challenge);
+      case DeepLinkKind.referral:
+        Navigator.of(context).push(QsRoute(
+          builder: (_) => ReferralScreen(
+            repository: widget.repository,
+            initialCode: target.value,
+          ),
+        ));
+      case DeepLinkKind.profile:
+        if (target.value.isEmpty || target.value == _ownId) {
+          _select('profile');
+        } else {
+          Navigator.of(context).push(QsRoute(
+            builder: (_) => PublicProfileScreen(
+                repository: widget.repository, userId: target.value),
+          ));
+        }
+      case DeepLinkKind.offer:
+        if (target.value.isEmpty) {
+          _select('offers');
+        } else {
+          Navigator.of(context).push(QsRoute(
+            builder: (_) => OfferDetailScreen(
+                repository: widget.repository, slug: target.value),
+          ));
+        }
+      case DeepLinkKind.classroomJoin:
+        Navigator.of(context).push(QsRoute(
+          builder: (_) => ClassroomsScreen(
+            repository: widget.repository,
+            initialJoinCode: target.value,
+            onOpenQuiz: _openQuiz,
+          ),
+        ));
+      case DeepLinkKind.legal:
+        final page = legalPageByKey(target.value);
+        Navigator.of(context).push(QsRoute(
+          builder: (_) =>
+              page == null ? const LegalScreen() : LegalPageScreen(page: page),
+        ));
+      case DeepLinkKind.tab:
+        if (target.value == 'admin' && !_isAdmin) {
+          _notice('القسم ده للإدارة بس.');
+        } else {
+          _select(target.value);
+        }
+    }
+  }
+
+  Future<void> _loadUnreadNotifications() async {
+    try {
+      final count = await widget.repository.loadUnreadNotificationCount();
+      if (mounted) setState(() => _unreadNotifications = count);
+    } catch (_) {
+      // No badge rather than a wrong one; the inbox itself reports the
+      // failure with a retry when opened.
+    }
+  }
+
+  Future<void> _loadUnreadMessages() async {
+    try {
+      final count = await widget.repository.loadDmUnreadCount();
+      if (mounted) setState(() => _unreadMessages = count);
+    } catch (_) {
+      // No badge rather than a wrong one; the inbox itself reports the
+      // failure with a retry when opened.
+    }
+  }
+
+  Future<void> _openQuiz(String quizId, {bool challenge = false}) async {
+    await Navigator.of(context).push(
+      QsRoute(
+          builder: (_) => QuizSolveScreen(
+              repository: widget.repository,
+              quizId: quizId,
+              challenge: challenge)),
+    );
+  }
+
+  /// The global search door: quizzes, members and destinations, routed
+  /// back through the shell so navigation stays one system.
+  void _openGlobalSearch() {
+    showGlobalSearchSheet(
+      context,
+      repository: widget.repository,
+      destinations: [
+        for (final tab in _tabs)
+          if (tab.id != 'admin' || _isAdmin)
+            GlobalSearchDestination(
+              tabId: tab.id,
+              label: tab.id == 'profile' ? tab.title : tab.label,
+              icon: tab.selectedIcon,
+              keywords: _searchKeywords[tab.id] ?? '',
+            ),
+      ],
+      onJumpToTab: _select,
+      onOpenQuiz: (quiz) => _openQuiz(quiz.id),
+      onOpenMember: (member) {
+        if (member.isSelf || member.uid == _ownId) {
+          _select('profile');
+        } else {
+          Navigator.of(context).push(QsRoute(
+            builder: (_) => PublicProfileScreen(
+                repository: widget.repository, userId: member.uid),
+          ));
+        }
+      },
+    );
+  }
+
+  /// Tour replay from settings/drawer: always from the first step, and
+  /// finishing re-syncs the server guide record best-effort.
+  Future<void> _replayTour() async {
+    if (!mounted) return;
+    await showOnboardingTour(
+      context,
+      onFinished: _syncTourDone,
+    );
+  }
+
+  void _syncTourDone() {
+    // Best-effort: the local record already counts as seen; the server
+    // copy only keeps the web guide in step.
+    widget.repository
+        .markGuideShown(TourProgressStore.guideTab)
+        .catchError((Object _) {});
+  }
+
+  /// First run: local progress decides, the server guide record can
+  /// only excuse the tour (already seen on another surface), never
+  /// force it. A member who has not finished post-register onboarding
+  /// meets the tour after it, on a later shell load.
+  Future<void> _maybeOfferTour(bool onboarded) async {
+    if (_tourOffered || !onboarded) return;
+    if (_gate?.maintenanceBlocks == true || _gate?.suspensionBlocks == true) {
+      return;
+    }
+    _tourOffered = true;
+    const store = TourProgressStore();
+    if (await store.isDone()) return;
+    try {
+      final tabs = await widget.repository.loadGuideIntroTabs();
+      if (tabs.contains(TourProgressStore.guideTab)) {
+        await store.markDone();
+        return;
+      }
+    } catch (_) {
+      // No server record yet (or offline): the local record decides.
+    }
+    if (!mounted) return;
+    final step = await store.savedStep();
+    if (!mounted) return;
+    await showOnboardingTour(
+      context,
+      startStep: step,
+      onFinished: _syncTourDone,
+    );
+  }
+
+  /// The gate screens' retry: re-read the platform state; reopening
+  /// swaps the shell back in, still-closed says so on the screen.
+  Future<void> _retryGate() async {
+    if (_gateRetrying) return;
+    setState(() {
+      _gateRetrying = true;
+      _gateNote = null;
+    });
+    try {
+      final gate = await widget.repository.loadPlatformGate();
+      if (!mounted) return;
+      setState(() {
+        _gate = gate;
+        _gateRetrying = false;
+        _gateNote = gate.maintenanceBlocks
+            ? 'لسه الصيانة شغالة. جرّب تاني بعد شوية.'
+            : gate.suspensionBlocks
+                ? 'الحساب لسه موقوف. لو ده بالغلط، الدعم يقدر يراجع الحالة.'
+                : null;
+      });
+      if (!gate.maintenanceBlocks && !gate.suspensionBlocks) {
+        _loadHeaderProfile();
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _gateRetrying = false;
+        _gateNote = 'تعذر التأكد من حالة المنصة دلوقتي. جرّب تاني.';
+      });
+    }
+  }
+
+  void _select(String id) {
+    final index = _tabs.indexWhere((tab) => tab.id == id);
+    if (index < 0 || index == _selectedIndex || !mounted) return;
+    final previous = _selectedIndex;
+    if (id == 'bookmarks' ||
+        id == 'notifications' ||
+        id == 'daily-tasks' ||
+        id == 'offers' ||
+        id == 'billing' ||
+        id == 'community' ||
+        id == 'messages' ||
+        id == 'classrooms') {
+      _visitCounts[id] = (_visitCounts[id] ?? 0) + 1;
+    }
+    setState(() {
+      _fadingIndex = previous;
+      _switchCount++;
+      // Higher index sits further toward the end side; in RTL the new
+      // page enters from the start side it was tapped toward.
+      _enterDx = index > previous ? 12 : -12;
+      _selectedIndex = index;
+      _visited.add(index);
+      _condensed = false;
+      _barVisible = true;
+      _lastScrollOffset = 0;
+      _scrollAccum = 0;
+    });
+    _fadeTimer?.cancel();
+    _fadeTimer =
+        Timer(QsMotion.tabSwitch + const Duration(milliseconds: 60), () {
+      if (mounted) setState(() => _fadingIndex = null);
+    });
+    // Leaving «حسابي» is when profile edits land; the header and drawer
+    // pick the new name/photo/frame up without waiting for a relaunch.
+    if (_tabs[previous].id == 'profile') _loadHeaderProfile();
+  }
+
+  Future<void> _loadHeaderProfile() async {
+    try {
+      final profile = await widget.repository.loadOwnProfile();
+      if (!mounted) return;
+      setState(() {
+        _coverUrl = profile.coverUrl.isEmpty ? null : profile.coverUrl;
+        _photoUrl = profile.photoUrl;
+        _frameAsset = QsFrames.assetFor(profile.activeFrameId);
+        _name = profile.name;
+        _handle = profile.customId;
+        _planLabel = profile.isFounder
+            ? 'مؤسس'
+            : profile.isPremium
+                ? 'ماسي'
+                : 'مجاني';
+        _isAdmin = profile.isAdmin;
+        _ownId = profile.id;
+        _gate = widget.repository.lastPlatformGate ?? _gate;
+      });
+      _maybeOfferTour(profile.onboarded);
+    } catch (_) {
+      // The chrome keeps the plain silhouette; the account screen reports
+      // the error if the session itself is broken.
+    }
+  }
+
+  Future<void> _loadVersion() async {
+    try {
+      final info = await PackageInfo.fromPlatform();
+      if (!mounted) return;
+      setState(() => _versionLabel =
+          'إصدار التطبيق ${info.version} (${info.buildNumber})');
+    } catch (_) {
+      // No version line rather than a wrong one.
+    }
+  }
+
+  Future<void> _signOut() async {
+    Navigator.of(context).pop();
+    await widget.repository.signOut();
+  }
+
+  bool _onScroll(ScrollNotification notification) {
+    // Only the page's own vertical scroll drives the chrome; nested
+    // rails and inner lists keep their own offsets and must not make
+    // the bar flicker.
+    if (notification.depth != 0 || notification.metrics.axis != Axis.vertical) {
+      return false;
+    }
+    final offset = notification.metrics.pixels;
+    final delta = offset - _lastScrollOffset;
+    _lastScrollOffset = offset;
+    if ((delta > 0) != (_scrollAccum > 0)) _scrollAccum = 0;
+    _scrollAccum += delta;
+
+    final condensed = offset > 24;
+    var barVisible = _barVisible;
+    // Scroll hide/show belongs to the bar's own tabs only; on any other
+    // tab there is no bar to move, and its state must not change under
+    // a screen that never showed it.
+    if (!_bottomBarTabIds.contains(_tabs[_selectedIndex].id) || _drawerOpen) {
+      // Leave barVisible as it stands.
+    } else if (_tabs[_selectedIndex].id == 'create') {
+      // The creator pins its own السابق/التالي bar above the bottom
+      // bar; hiding the bar on scroll left its reserved strip as a
+      // blank beige band under those buttons (Youssef, 2026-12-19).
+      barVisible = true;
+    } else if (qsReduceMotion(context)) {
+      barVisible = true;
+    } else if (offset < 40) {
+      barVisible = true;
+    } else if (_scrollAccum > 24 && offset > 140) {
+      barVisible = false;
+    } else if (_scrollAccum < -24) {
+      barVisible = true;
+    }
+    if (condensed != _condensed || barVisible != _barVisible) {
+      setState(() {
+        _condensed = condensed;
+        _barVisible = barVisible;
+      });
+    }
+    return false;
+  }
+
+  _ShellTab _tabById(String id) => _tabs.firstWhere((tab) => tab.id == id);
+
+  QsNavDestination _destination(_ShellTab tab, {bool stamped = false}) {
+    return QsNavDestination(
+      id: tab.id,
+      // «حسابي» is the account destination's name in the drawer too; the
+      // tab's stored label («الملف») is the web sidebar's wording.
+      label: tab.id == 'profile' ? tab.title : tab.label,
+      icon: tab.icon,
+      selectedIcon: tab.selectedIcon,
+      stamped: stamped,
+      badgeCount: tab.id == 'notifications'
+          ? _unreadNotifications
+          : tab.id == 'messages'
+              ? _unreadMessages
+              : 0,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final gate = _gate;
+    if (gate != null && (gate.maintenanceBlocks || gate.suspensionBlocks)) {
+      return Directionality(
+        textDirection: TextDirection.rtl,
+        child: PlatformGateView(
+          kind: gate.suspensionBlocks
+              ? PlatformGateKind.suspension
+              : PlatformGateKind.maintenance,
+          retrying: _gateRetrying,
+          retryNote: _gateNote,
+          onRetry: _retryGate,
+          onSupport: () => Navigator.of(context)
+              .push(QsRoute(builder: (_) => const SupportScreen())),
+          onSignOut: () => widget.repository.signOut(),
+        ),
+      );
+    }
+    final t = context.qs;
+    final selected = _tabs[_selectedIndex];
+    final bottomSelected = _bottomTabIds.indexOf(selected.id);
+    final showBottomBar =
+        _bottomBarTabIds.contains(selected.id) && !_drawerOpen;
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        key: _scaffoldKey,
+        backgroundColor: t.paper,
+        drawerScrimColor: (t.isDark ? t.paperDeep : t.ink)
+            .withValues(alpha: t.isDark ? .65 : .32),
+        drawerEdgeDragWidth: 28,
+        onDrawerChanged: (isOpened) {
+          setState(() {
+            _drawerOpen = isOpened;
+            if (isOpened) _drawerOpenCount++;
+          });
+        },
+        drawer: Drawer(
+          width: 300,
+          backgroundColor: t.paperRaised,
+          shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadiusDirectional.only(
+              topEnd: Radius.circular(QsRadius.cardLarge),
+              bottomEnd: Radius.circular(QsRadius.cardLarge),
+            ),
+          ),
+          child: QsNavDrawer(
+            key: ValueKey(_drawerOpenCount),
+            groups: [
+              for (final (label, ids) in _drawerGroups)
+                QsNavGroup(
+                  label: label,
+                  destinations: [
+                    for (final id in ids) _destination(_tabById(id)),
+                  ],
+                ),
+              if (_isAdmin)
+                QsNavGroup(
+                  label: 'الإدارة',
+                  destinations: [
+                    _destination(_tabById('admin'), stamped: true),
+                  ],
+                ),
+            ],
+            selectedId: selected.id,
+            onSelectId: (id) {
+              Navigator.of(context).pop();
+              _select(id);
+            },
+            profile: QsDrawerProfile(
+              name: _name,
+              handle: _handle,
+              planLabel: _planLabel,
+              photoUrl: _photoUrl,
+              frameAsset: _frameAsset,
+              coverUrl: _coverUrl,
+            ),
+            onProfile: () {
+              Navigator.of(context).pop();
+              _select('profile');
+            },
+            onSignOut: _signOut,
+            onLegal: () {
+              Navigator.of(context).pop();
+              Navigator.of(context)
+                  .push(QsRoute(builder: (_) => const LegalScreen()));
+            },
+            onReplayTour: () {
+              Navigator.of(context).pop();
+              _replayTour();
+            },
+            onReferral: () {
+              Navigator.of(context).pop();
+              Navigator.of(context).push(QsRoute(
+                builder: (_) => ReferralScreen(repository: widget.repository),
+              ));
+            },
+            versionLabel: _versionLabel,
+          ),
+        ),
+        body: SafeArea(
+          bottom: false,
+          child: Column(
+            children: [
+              QsHeaderBar(
+                title: selected.title,
+                photoUrl: _photoUrl,
+                frameAsset: _frameAsset,
+                name: _name.isEmpty ? null : _name,
+                showLogo: selected.id == 'landing',
+                condensed: _condensed,
+                // Search is the global door (quizzes, members,
+                // destinations); the bell and «اختباراتي»'s create door
+                // stand beside it.
+                actions: [
+                  QsHeaderAction(
+                    icon: Icons.search_rounded,
+                    label: 'بحث',
+                    onTap: _openGlobalSearch,
+                  ),
+                  if (selected.id != 'notifications')
+                    QsHeaderAction(
+                      icon: _unreadNotifications > 0
+                          ? Icons.notifications_active_rounded
+                          : Icons.notifications_none_rounded,
+                      label: 'الإشعارات',
+                      badgeCount: _unreadNotifications,
+                      onTap: () => _select('notifications'),
+                    ),
+                  if (selected.id == 'my-quizzes')
+                    QsHeaderAction(
+                      icon: Icons.add_rounded,
+                      label: 'إنشاء اختبار',
+                      onTap: () => _select('create'),
+                    ),
+                ],
+                onMenu: () => _scaffoldKey.currentState?.openDrawer(),
+                onProfile: () => _select('profile'),
+              ),
+              Expanded(
+                child: NotificationListener<ScrollNotification>(
+                  onNotification: _onScroll,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      for (var index = 0; index < _tabs.length; index++)
+                        if (_visited.contains(index))
+                          Positioned.fill(
+                            child: _TabPage(
+                              key: ValueKey(
+                                  '${_tabs[index].id}-${_visitCounts[_tabs[index].id] ?? 0}'),
+                              selected: index == _selectedIndex,
+                              fading: index == _fadingIndex,
+                              enterDx: _enterDx,
+                              switchCount: _switchCount,
+                              child: _tabs[index].page,
+                            ),
+                          ),
+                    ],
+                  ),
+                ),
+              ),
+              // The bar stands only on its main destinations (plus the
+              // centre «+»'s create page) and only while the drawer is
+              // closed. Anywhere else it is omitted entirely — no
+              // reserved strip — so the page above takes the full
+              // height (Cosmo's composer, the whiteboard).
+              // Where it does stand, its space is reserved, never
+              // overlaid, and the strip's height never animates:
+              // collapsing it resized the page viewport on every frame
+              // of the scroll hide/show, relayouting the scrolling list
+              // mid-fling. The bar slides and fades inside its reserved
+              // strip instead (QsBottomBar owns that motion).
+              if (showBottomBar)
+                ClipRect(
+                  child: QsBottomBar(
+                    items: [
+                      for (final id in _bottomTabIds)
+                        QsNavItem(
+                          icon: _tabById(id).icon,
+                          selectedIcon: _tabById(id).selectedIcon,
+                          label: id == 'profile'
+                              ? _tabById(id).title
+                              : _tabById(id).label,
+                        ),
+                    ],
+                    selectedIndex: bottomSelected,
+                    visible: _barVisible,
+                    onSelect: (index) => _select(_bottomTabIds[index]),
+                    // Youssef (2026-12-14): a «+» in the middle of the
+                    // bar, straight into creating a quiz.
+                    onCentreTap: () => _select('create'),
+                    centreActive: selected.id == 'create',
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// One kept-alive tab page during the shell's cross-fade. The selected
+/// page travels 12px in from the direction of the switch while fading
+/// in; the page being left fades out under it for one tabSwitch, then
+/// [Visibility] hides it with its state and animation kept. Hidden pages
+/// take no touches, no semantics and no ticker time.
+class _TabPage extends StatelessWidget {
+  const _TabPage({
+    super.key,
+    required this.selected,
+    required this.fading,
+    required this.enterDx,
+    required this.switchCount,
+    required this.child,
+  });
+
+  final bool selected;
+  final bool fading;
+  final double enterDx;
+  final int switchCount;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final reduced = qsReduceMotion(context);
+    Widget page = AnimatedOpacity(
+      opacity: selected ? 1 : 0,
+      duration: reduced ? QsMotion.reducedFade : QsMotion.tabSwitch,
+      curve: QsMotion.easeTravel,
+      // Both pages in a cross-fade composite from cached rasters;
+      // without the boundary each frame repainted two whole screens.
+      child: RepaintBoundary(child: child),
+    );
+    if (selected && !reduced) {
+      page = TweenAnimationBuilder<double>(
+        key: ValueKey(switchCount),
+        tween: Tween(begin: enterDx, end: 0),
+        duration: QsMotion.tabSwitch,
+        curve: QsMotion.easeTravel,
+        builder: (context, dx, child) =>
+            Transform.translate(offset: Offset(dx, 0), child: child),
+        child: page,
+      );
+    }
+    return Visibility(
+      visible: selected || fading,
+      maintainState: true,
+      maintainAnimation: true,
+      child: IgnorePointer(
+        ignoring: !selected,
+        child: ExcludeSemantics(
+          excluding: !selected,
+          child: TickerMode(enabled: selected || fading, child: page),
+        ),
+      ),
+    );
+  }
+}

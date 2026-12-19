@@ -1,0 +1,1066 @@
+// «تسجيل الدخول» — the first sheet of the app, on the same paper/ink/brass
+// material as everything behind it (Phase 3, Slice I). The old page had
+// its own 32-colour palette and a galaxy field; now the mark, the hero
+// and the form are stamped on the shared sheet, and every colour comes
+// from the tokens.
+//
+// Presentation only: sign-in, sign-up, Google, password reset and the
+// website-account link route behave exactly as before.
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/material.dart';
+import 'package:google_sign_in/google_sign_in.dart';
+
+import '../data/quizspace_repository.dart';
+import '../design/qs_motion.dart';
+import '../design/qs_splash.dart';
+import '../design/qs_tokens.dart';
+import '../design/qs_widgets.dart';
+import '../design/theme_pref.dart';
+import '../services/account_security_service.dart';
+import '../services/onboarding_store.dart';
+import '../widgets/account_widgets.dart';
+
+/// Which step of the auth sheet is showing. Sign-up lands on
+/// [verifyEmail] (the account stays signed out until the mail link is
+/// tapped — the server refuses unverified sessions), and «نسيت كلمة
+/// المرور؟» opens [recovery], the reset-link states.
+enum _AuthStage { form, verifyEmail, recovery }
+
+class AuthScreen extends StatefulWidget {
+  const AuthScreen({
+    super.key,
+    required this.repository,
+    this.securityService = const FirebaseAccountSecurityService(),
+    this.onboardingStore = const OnboardingStore(),
+    this.resendCooldown = qsResendCooldown,
+  });
+
+  final QuizSpaceRepository repository;
+
+  /// Verification resends; injectable so tests drive a fake.
+  final AccountSecurityService securityService;
+
+  /// The once-after-sign-up onboarding sheet's local store.
+  final OnboardingStore onboardingStore;
+
+  /// Resend cooldown for the verify/recovery steps.
+  final Duration resendCooldown;
+
+  @override
+  State<AuthScreen> createState() => _AuthScreenState();
+}
+
+class _AuthScreenState extends State<AuthScreen> {
+  final _formKey = GlobalKey<FormState>();
+  final _emailController = TextEditingController();
+  final _passwordController = TextEditingController();
+  bool _isRegister = false;
+  bool _loading = false;
+  bool _googleLoading = false;
+  bool _showPassword = false;
+  String? _error;
+
+  /// True when the sign-in failed in the way Firebase reports a password
+  /// that does not exist on this side. The account may simply belong to
+  /// the website, where sign-up goes through Supabase, so the screen
+  /// offers the one route that works: sign up here with the same email,
+  /// and the server links the two.
+  bool _offerWebsiteLink = false;
+  String? _success;
+  _AuthStage _stage = _AuthStage.form;
+
+  /// Recovery sub-state: the reset link has been sent at least once.
+  bool _recoverySent = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final notice = widget.repository.takePendingAuthNotice();
+    if (notice != null) {
+      _emailController.text = notice.email;
+      _isRegister = notice.kind == MobileAuthNoticeKind.success;
+      if (notice.kind == MobileAuthNoticeKind.success) {
+        _success = notice.message;
+      } else {
+        _error = notice.message;
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _emailController.dispose();
+    _passwordController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _signInWithGoogle() async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      _googleLoading = true;
+      _error = null;
+      _success = null;
+    });
+    String? nextError;
+    try {
+      await widget.repository.signInWithGoogle();
+    } on GoogleSignInException catch (error) {
+      nextError = googleSignInErrorMessage(error);
+    } on FirebaseAuthException catch (error) {
+      nextError = _firebaseErrorMessage(error.code, google: true);
+    } catch (_) {
+      nextError =
+          'تعذر فتح حساب Google. تأكد من وجود حساب على الهاتف وحاول مرة أخرى.';
+    } finally {
+      if (mounted) {
+        setState(() {
+          _googleLoading = false;
+          _error = nextError;
+        });
+      }
+    }
+  }
+
+  void _openRecovery() {
+    if (_loading || _googleLoading) return;
+    setState(() {
+      _stage = _AuthStage.recovery;
+      _recoverySent = false;
+      _error = null;
+      _success = null;
+    });
+  }
+
+  void _backToForm({bool register = false}) {
+    if (_loading) return;
+    setState(() {
+      _stage = _AuthStage.form;
+      _isRegister = register;
+      _recoverySent = false;
+      _error = null;
+      _success = null;
+      _offerWebsiteLink = false;
+    });
+  }
+
+  /// Sends (or resends) the Firebase reset link. There is no code to
+  /// type back — the link in the mail is the recovery.
+  Future<void> _sendRecoveryLink() async {
+    final email = _emailController.text.trim();
+    if (!email.contains('@') || !email.contains('.')) {
+      setState(
+          () => _error = 'اكتب بريدًا إلكترونيًا صحيحًا، زي name@example.com');
+      return;
+    }
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      await widget.repository.sendPasswordReset(email: email);
+      if (mounted) setState(() => _recoverySent = true);
+    } on FirebaseAuthException catch (error) {
+      if (mounted) setState(() => _error = _firebaseErrorMessage(error.code));
+    } catch (_) {
+      if (mounted) {
+        setState(() =>
+            _error = 'تعذر إرسال رابط الاستعادة. راجع اتصالك وحاول مرة أخرى.');
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  /// «أكّدت بريدي» — retrying the sign-in is the verification check
+  /// that counts, because the server re-reads the verified flag and
+  /// refuses the session until the mail link has been tapped.
+  Future<void> _checkVerified() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+      _success = null;
+    });
+    try {
+      await widget.repository.signIn(
+        email: _emailController.text,
+        password: _passwordController.text,
+      );
+      await _applyPendingOnboardingName();
+    } on FirebaseAuthException catch (error) {
+      if (mounted) {
+        setState(() => _error = error.code == 'email-not-verified'
+            ? 'لسه البريد مش مؤكّد. اضغط رابط التفعيل في الرسالة الأول، وبعدين ارجع واضغط الزر ده تاني.'
+            : _firebaseErrorMessage(error.code));
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'حصلت مشكلة مؤقتة في الاتصال. حاول مرة أخرى.');
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _resendVerification() async {
+    setState(() {
+      _error = null;
+      _success = null;
+    });
+    try {
+      await widget.securityService.resendVerificationForCredentials(
+        email: _emailController.text,
+        password: _passwordController.text,
+      );
+      if (mounted) {
+        setState(() => _success =
+            'اتبعتت رسالة تأكيد جديدة. افتحها واضغط رابط التفعيل، ودوّر في Spam لو مش ظاهرة.');
+      }
+    } on AccountSecurityException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    }
+  }
+
+  /// The onboarding sheet's display name reaches the account on the
+  /// first verified session, through the existing profile update.
+  /// Best-effort: a failure leaves the name pending for settings to
+  /// apply, and never blocks the sign-in that just succeeded.
+  Future<void> _applyPendingOnboardingName() async {
+    try {
+      final name = await widget.onboardingStore.pendingName();
+      if (name == null) return;
+      await widget.repository.updateOwnProfile(name: name);
+      await widget.onboardingStore.clearPendingName();
+    } catch (_) {}
+  }
+
+  /// Once after a fresh sign-up: the web modal's fields, skippable,
+  /// stored locally (see [OnboardingStore]).
+  Future<void> _maybeShowOnboarding() async {
+    if (await widget.onboardingStore.isDone()) return;
+    if (!mounted) return;
+    await showQsOnboardingSheet(context, store: widget.onboardingStore);
+  }
+
+  Future<void> _submit() async {
+    if (!_formKey.currentState!.validate()) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      _loading = true;
+      _error = null;
+      _success = null;
+    });
+
+    String? nextError;
+    String? nextSuccess;
+    try {
+      if (_isRegister) {
+        await widget.repository.signUp(
+          email: _emailController.text,
+          password: _passwordController.text,
+        );
+        // The new account is signed out until its email is verified;
+        // the verify step owns the wait, and the onboarding sheet
+        // shows once over it.
+        if (mounted) {
+          setState(() {
+            _stage = _AuthStage.verifyEmail;
+            _offerWebsiteLink = false;
+          });
+          await _maybeShowOnboarding();
+        }
+      } else {
+        await widget.repository.signIn(
+          email: _emailController.text,
+          password: _passwordController.text,
+        );
+        await _applyPendingOnboardingName();
+        if (mounted) setState(() => _offerWebsiteLink = false);
+      }
+    } on FirebaseAuthException catch (error) {
+      nextError = _firebaseErrorMessage(error.code, register: _isRegister);
+      // Only a sign-in can mean "this account lives on the website". A
+      // failed sign-up has its own reasons and must not point at this
+      // route.
+      final unknownHere = error.code == 'invalid-credential' ||
+          error.code == 'wrong-password' ||
+          error.code == 'user-not-found';
+      if (mounted) {
+        setState(() {
+          _offerWebsiteLink = !_isRegister && unknownHere;
+          // An unverified account gets the verify step, where the
+          // resend and the re-check live, not a dead-end error line.
+          if (!_isRegister && error.code == 'email-not-verified') {
+            _stage = _AuthStage.verifyEmail;
+            nextError = null;
+          }
+        });
+      }
+    } catch (_) {
+      nextError = 'حصلت مشكلة مؤقتة في الاتصال. حاول مرة أخرى.';
+    } finally {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _error = nextError;
+          _success = nextSuccess;
+        });
+      }
+    }
+  }
+
+  void _toggleMode() {
+    if (_loading || _googleLoading) return;
+    setState(() {
+      _isRegister = !_isRegister;
+      _error = null;
+      _success = null;
+      _offerWebsiteLink = false;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final busy = _loading || _googleLoading;
+    // With the keys up there is no room for the mark and the greeting:
+    // the header keeps only the mark and the form takes the space left.
+    final compact = MediaQuery.viewInsetsOf(context).bottom > 0;
+
+    return Scaffold(
+      backgroundColor: t.paper,
+      body: QsPaper(
+        child: Directionality(
+          textDirection: TextDirection.rtl,
+          child: SafeArea(
+            child: Stack(
+              children: [
+                SingleChildScrollView(
+                  padding: EdgeInsets.fromLTRB(
+                      22, compact ? 12 : 24, 22, QsSpace.lg),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 430),
+                      child: Column(
+                        children: [
+                          _Header(compact: compact),
+                          SizedBox(height: compact ? QsSpace.md : QsSpace.lg),
+                          QsRise(
+                            index: 1,
+                            child: QsCard(
+                              radius: QsRadius.cardLarge,
+                              padding:
+                                  const EdgeInsets.fromLTRB(18, 16, 18, 14),
+                              child: Column(
+                                children: [
+                                  if (_stage == _AuthStage.verifyEmail)
+                                    QsVerifyEmailPanel(
+                                      email: _emailController.text.trim(),
+                                      busy: _loading,
+                                      error: _error,
+                                      notice: _success,
+                                      resendCooldown: widget.resendCooldown,
+                                      onCheckVerified: _checkVerified,
+                                      onResend: _resendVerification,
+                                      onBack: () => _backToForm(),
+                                    )
+                                  else if (_stage == _AuthStage.recovery)
+                                    QsRecoveryPanel(
+                                      emailController: _emailController,
+                                      sent: _recoverySent,
+                                      busy: _loading,
+                                      error: _error,
+                                      resendCooldown: widget.resendCooldown,
+                                      onSend: _sendRecoveryLink,
+                                      onBack: () => _backToForm(),
+                                    )
+                                  else ...[
+                                    QsSegmentedTabs(
+                                      labels: const [
+                                        'تسجيل الدخول',
+                                        'حساب جديد'
+                                      ],
+                                      selectedIndex: _isRegister ? 1 : 0,
+                                      onSelect: (index) {
+                                        // Tapping the segment already lit is
+                                        // not a mode change.
+                                        if (!busy &&
+                                            (index == 1) != _isRegister) {
+                                          _toggleMode();
+                                        }
+                                      },
+                                    ),
+                                    const SizedBox(height: 18),
+                                    _AuthForm(
+                                      formKey: _formKey,
+                                      emailController: _emailController,
+                                      passwordController: _passwordController,
+                                      isRegister: _isRegister,
+                                      busy: busy,
+                                      showPassword: _showPassword,
+                                      onToggleShowPassword: () => setState(
+                                          () => _showPassword = !_showPassword),
+                                      onResetPassword: _openRecovery,
+                                      onSubmit: _submit,
+                                      error: _error,
+                                      success: _success,
+                                      offerWebsiteLink:
+                                          _offerWebsiteLink && !_isRegister,
+                                      onTakeWebsiteLink: _loading
+                                          ? null
+                                          : () => setState(() {
+                                                _isRegister = true;
+                                                _error = null;
+                                                _success = null;
+                                                _offerWebsiteLink = false;
+                                              }),
+                                    ),
+                                    const SizedBox(height: QsSpace.md),
+                                    QsPrimaryButton(
+                                      label: _isRegister
+                                          ? 'إنشاء حساب'
+                                          : 'تسجيل الدخول',
+                                      // The icon mirrors with direction: in
+                                      // RTL, forward points left.
+                                      icon: Icons.arrow_forward_rounded,
+                                      height: 56,
+                                      busy: _loading,
+                                      onPressed: busy ? null : _submit,
+                                    ),
+                                    _SwitchLine(
+                                      isRegister: _isRegister,
+                                      enabled: !busy,
+                                      onTap: _toggleMode,
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ),
+                          if (_stage == _AuthStage.form) ...[
+                            const SizedBox(height: QsSpace.lg),
+                            const _OrDivider(),
+                            const SizedBox(height: QsSpace.md),
+                            _GoogleButton(
+                              busy: busy,
+                              loading: _googleLoading,
+                              onPressed: busy ? null : _signInWithGoogle,
+                            ),
+                          ],
+                          const SizedBox(height: QsSpace.md),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(Icons.shield_outlined,
+                                  size: 16, color: t.inkFaint),
+                              const SizedBox(width: 7),
+                              Flexible(
+                                child: Text(
+                                  'تسجيل آمن بدون مفاتيح إدارية داخل التطبيق',
+                                  textAlign: TextAlign.center,
+                                  style: QsType.micro(t),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                PositionedDirectional(
+                  top: 10,
+                  end: 16,
+                  child: const _ThemeToggle(),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The mark on the sheet, the brand, and the one promise line. The hero
+/// rises word by word through a mask — whole Arabic words, so the joins
+/// inside each word never break.
+class _Header extends StatelessWidget {
+  const _Header({required this.compact});
+
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Column(
+      children: [
+        QsMark(
+          size: compact ? 44 : 76,
+          ring: t.brass,
+          accent: t.brick,
+          tail: t.ink,
+        ),
+        if (!compact) ...[
+          const SizedBox(height: QsSpace.sm),
+          QsBidiText(
+            'Quiz Space',
+            style: QsType.body(t).copyWith(
+                fontSize: 14.5, fontWeight: FontWeight.w800, color: t.inkSoft),
+          ),
+          const SizedBox(height: QsSpace.sm),
+          const _MaskRiseWords('ابدأ رحلة تعلّم جديدة'),
+          const SizedBox(height: QsSpace.xs),
+          Text(
+            'اختبارات وألعاب تعليمية بالعربية، تصمّمها وتشاركها في دقائق.',
+            textAlign: TextAlign.center,
+            style: QsType.small(t).copyWith(fontSize: 13.5, height: 1.55),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+/// Mask-rise for a hero line: each whole word starts below its own clip
+/// and rises into place, staggered, on the enter curve. Reduced motion
+/// shows the line settled. Screen readers hear the full line once.
+class _MaskRiseWords extends StatefulWidget {
+  const _MaskRiseWords(this.text);
+
+  final String text;
+
+  @override
+  State<_MaskRiseWords> createState() => _MaskRiseWordsState();
+}
+
+class _MaskRiseWordsState extends State<_MaskRiseWords>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 780),
+  )..forward();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final style = QsType.hero(t).copyWith(fontSize: 26);
+    if (qsReduceMotion(context)) {
+      return Text(widget.text, textAlign: TextAlign.center, style: style);
+    }
+    final words = widget.text.split(' ');
+    return Semantics(
+      label: widget.text,
+      child: ExcludeSemantics(
+        child: Wrap(
+          alignment: WrapAlignment.center,
+          spacing: 7,
+          children: [
+            for (var i = 0; i < words.length; i++)
+              ClipRect(
+                child: AnimatedBuilder(
+                  animation: _controller,
+                  builder: (context, child) {
+                    final start = i * 0.11;
+                    final v =
+                        Interval(start, start + 0.6, curve: QsMotion.easeEnter)
+                            .transform(_controller.value);
+                    return Opacity(
+                      opacity: v,
+                      child: Transform.translate(
+                        offset: Offset(0, 30 * (1 - v)),
+                        child: child,
+                      ),
+                    );
+                  },
+                  child: Text(words[i], style: style),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// One tap swaps the theme for the whole app, and the choice is
+/// remembered on the device. The icon reflects the resolved brightness —
+/// under «النظام» it shows what the system is showing, and the first tap
+/// lands on the opposite.
+class _ThemeToggle extends StatelessWidget {
+  const _ThemeToggle();
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final pref = ThemeScope.maybeOf(context);
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return QsPressable(
+      borderRadius: QsRadius.chip,
+      minHitSize: 44,
+      semanticLabel:
+          dark ? 'التبديل إلى الوضع الفاتح' : 'التبديل إلى الوضع الداكن',
+      onTap: pref == null
+          ? null
+          : () => pref.toggle(platformBrightness: Theme.of(context).brightness),
+      child: Container(
+        width: 44,
+        height: 44,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: t.paperRaised,
+          border: Border.all(color: t.lineStrong),
+          boxShadow: t.hardShadow(dx: 2, dy: 2),
+        ),
+        child: Center(
+          child: AnimatedSwitcher(
+            duration:
+                qsReduceMotion(context) ? Duration.zero : QsMotion.tabSwitch,
+            child: Icon(
+              dark ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
+              key: ValueKey<bool>(dark),
+              size: 20,
+              color: t.accent,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AuthForm extends StatelessWidget {
+  const _AuthForm({
+    required this.formKey,
+    required this.emailController,
+    required this.passwordController,
+    required this.isRegister,
+    required this.busy,
+    required this.showPassword,
+    required this.onToggleShowPassword,
+    required this.onResetPassword,
+    required this.onSubmit,
+    required this.error,
+    required this.success,
+    required this.offerWebsiteLink,
+    required this.onTakeWebsiteLink,
+  });
+
+  final GlobalKey<FormState> formKey;
+  final TextEditingController emailController;
+  final TextEditingController passwordController;
+  final bool isRegister;
+  final bool busy;
+  final bool showPassword;
+  final VoidCallback onToggleShowPassword;
+  final VoidCallback onResetPassword;
+  final VoidCallback onSubmit;
+  final String? error;
+  final String? success;
+  final bool offerWebsiteLink;
+  final VoidCallback? onTakeWebsiteLink;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final theme = Theme.of(context);
+    // The fields sit in the raised panel, so they take the page sheet as
+    // their fill — pressed into the card, not floating on it.
+    return Theme(
+      data: theme.copyWith(
+        inputDecorationTheme: theme.inputDecorationTheme.copyWith(
+          fillColor: t.paper,
+          hintStyle: QsType.small(t).copyWith(color: t.inkFaint),
+          errorStyle: QsType.micro(t).copyWith(color: t.brick, fontSize: 12),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(QsRadius.field),
+            borderSide: BorderSide(color: t.lineStrong, width: 1.2),
+          ),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(QsRadius.field),
+            borderSide: BorderSide(color: t.lineStrong, width: 1.2),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(QsRadius.field),
+            borderSide: BorderSide(color: t.accent, width: 1.6),
+          ),
+          errorBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(QsRadius.field),
+            borderSide: BorderSide(color: t.brick, width: 1.2),
+          ),
+          focusedErrorBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(QsRadius.field),
+            borderSide: BorderSide(color: t.brick, width: 1.6),
+          ),
+        ),
+      ),
+      child: Form(
+        key: formKey,
+        child: AutofillGroup(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const _FieldLabel(
+                  text: 'البريد الإلكتروني',
+                  icon: Icons.alternate_email_rounded),
+              const SizedBox(height: 8),
+              TextFormField(
+                controller: emailController,
+                keyboardType: TextInputType.emailAddress,
+                textDirection: TextDirection.ltr,
+                textInputAction: TextInputAction.next,
+                autofillHints: const [AutofillHints.email],
+                enabled: !busy,
+                style: QsType.body(t).copyWith(fontSize: 15),
+                decoration: const InputDecoration(hintText: 'name@example.com'),
+                validator: (value) {
+                  final email = value?.trim() ?? '';
+                  return email.contains('@') && email.contains('.')
+                      ? null
+                      : 'اكتب بريدًا إلكترونيًا صحيحًا، زي name@example.com';
+                },
+              ),
+              const SizedBox(height: 16),
+              const _FieldLabel(
+                  text: 'كلمة المرور', icon: Icons.lock_outline_rounded),
+              const SizedBox(height: 8),
+              TextFormField(
+                controller: passwordController,
+                obscureText: !showPassword,
+                textInputAction: TextInputAction.done,
+                autofillHints: const [AutofillHints.password],
+                enabled: !busy,
+                style: QsType.body(t).copyWith(fontSize: 15),
+                decoration: InputDecoration(
+                  hintText: isRegister
+                      ? qsPasswordRequirementMessage
+                      : 'اكتب كلمة المرور',
+                  suffixIcon: IconButton(
+                    tooltip: showPassword
+                        ? 'إخفاء كلمة المرور'
+                        : 'إظهار كلمة المرور',
+                    onPressed: busy ? null : onToggleShowPassword,
+                    constraints:
+                        const BoxConstraints(minWidth: 44, minHeight: 44),
+                    icon: Icon(
+                      showPassword
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined,
+                      color: t.inkSoft,
+                    ),
+                  ),
+                ),
+                validator: (value) {
+                  final password = value ?? '';
+                  if (!isRegister) {
+                    return password.isEmpty ? 'اكتب كلمة المرور.' : null;
+                  }
+                  return qsIsStrongPassword(password)
+                      ? null
+                      : qsPasswordRequirementMessage;
+                },
+                onFieldSubmitted: (_) => onSubmit(),
+              ),
+              if (isRegister) ...[
+                const SizedBox(height: QsSpace.xs),
+                ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: passwordController,
+                  builder: (context, value, _) =>
+                      QsPasswordChecklist(password: value.text),
+                ),
+              ],
+              if (!isRegister)
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TextButton(
+                    onPressed: busy ? null : onResetPassword,
+                    style: TextButton.styleFrom(
+                      foregroundColor: t.accent,
+                      minimumSize: const Size(0, 44),
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      textStyle: QsType.body(t).copyWith(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                          color: t.accent),
+                    ),
+                    child: const Text('نسيت كلمة المرور؟'),
+                  ),
+                ),
+              if (error != null && error!.isNotEmpty) ...[
+                const SizedBox(height: QsSpace.sm),
+                _MessageBanner(
+                    text: error!,
+                    color: t.brick,
+                    icon: Icons.error_outline_rounded),
+              ],
+              if (success != null) ...[
+                const SizedBox(height: QsSpace.sm),
+                _MessageBanner(
+                    text: success!,
+                    color: t.success,
+                    icon: Icons.mark_email_read_outlined),
+              ],
+              if (offerWebsiteLink) ...[
+                const SizedBox(height: QsSpace.sm),
+                Text(
+                  'لو حسابك اتعمل على الموقع، كلمة السر بتاعته مش بتشتغل هنا. سجّل هنا بنفس البريد، وأول ما تأكّد بريدك الحسابين بيتربطوا ويبقى نفس الحساب بنفس الاختبارات والنقاط.',
+                  style: QsType.small(t).copyWith(height: 1.6),
+                ),
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TextButton(
+                    style: TextButton.styleFrom(
+                      foregroundColor: t.accent,
+                      minimumSize: const Size(0, 44),
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      textStyle: QsType.body(t).copyWith(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w800,
+                          color: t.accent),
+                    ),
+                    onPressed: onTakeWebsiteLink,
+                    child: const Text('اربط حساب الموقع: سجّل بنفس البريد'),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The line under the button that swaps the tab, so the switch is where
+/// the thumb already is and not only at the top of the panel.
+class _SwitchLine extends StatelessWidget {
+  const _SwitchLine(
+      {required this.isRegister, required this.enabled, required this.onTap});
+
+  final bool isRegister;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return TextButton(
+      onPressed: enabled ? onTap : null,
+      style: TextButton.styleFrom(
+        foregroundColor: t.accent,
+        minimumSize: const Size(0, 44),
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+      ),
+      child: Text.rich(
+        TextSpan(
+          children: [
+            TextSpan(
+                text: isRegister ? 'لدي حساب بالفعل؟ ' : 'ليس لديك حساب؟ ',
+                style: QsType.small(t).copyWith(fontSize: 13)),
+            TextSpan(
+                text: isRegister ? 'سجّل الدخول' : 'أنشئ حساباً',
+                style: QsType.small(t).copyWith(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                    color: t.accent)),
+          ],
+        ),
+        textAlign: TextAlign.center,
+      ),
+    );
+  }
+}
+
+class _FieldLabel extends StatelessWidget {
+  const _FieldLabel({required this.text, required this.icon});
+
+  final String text;
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Row(
+      children: [
+        Icon(icon, size: 17, color: t.accent),
+        const SizedBox(width: 7),
+        Text(text,
+            style: QsType.body(t)
+                .copyWith(fontSize: 13, fontWeight: FontWeight.w800)),
+      ],
+    );
+  }
+}
+
+class _OrDivider extends StatelessWidget {
+  const _OrDivider();
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Row(
+      children: [
+        Expanded(child: Divider(color: t.lineStrong)),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Text('أو',
+              style: QsType.small(t).copyWith(fontWeight: FontWeight.w800)),
+        ),
+        Expanded(child: Divider(color: t.lineStrong)),
+      ],
+    );
+  }
+}
+
+/// The quiet second door: raised paper, ink label, the G in accent brass
+/// (no literal brand hex past the tokens).
+class _GoogleButton extends StatelessWidget {
+  const _GoogleButton(
+      {required this.busy, required this.loading, required this.onPressed});
+
+  final bool busy;
+  final bool loading;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return QsPressable(
+      borderRadius: QsRadius.tile,
+      semanticLabel: 'المتابعة باستخدام Google',
+      onTap: onPressed,
+      child: Container(
+        height: 54,
+        decoration: BoxDecoration(
+          color: t.paperRaised,
+          borderRadius: BorderRadius.circular(QsRadius.tile),
+          border: Border.all(color: t.lineStrong),
+          boxShadow: busy ? null : t.hardShadow(dx: 2, dy: 2),
+        ),
+        child: Center(
+          child: loading
+              ? SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(
+                      strokeWidth: 2.2, color: t.accent),
+                )
+              : Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text('G',
+                        style: TextStyle(
+                            fontFamily: QsType.family,
+                            color: t.accent,
+                            fontSize: 22,
+                            fontWeight: FontWeight.w900)),
+                    const SizedBox(width: 10),
+                    Flexible(
+                      child: Text(
+                        'المتابعة باستخدام Google',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: QsType.button(t),
+                      ),
+                    ),
+                  ],
+                ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MessageBanner extends StatelessWidget {
+  const _MessageBanner(
+      {required this.text, required this.color, required this.icon});
+
+  final String text;
+  final Color color;
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 12),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: t.isDark ? 0.16 : 0.10),
+        borderRadius: BorderRadius.circular(QsRadius.tile),
+        border: Border.all(color: color.withValues(alpha: 0.45)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, color: color, size: 19),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Text(text,
+                style: QsType.small(t).copyWith(color: color, height: 1.5)),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+String googleSignInErrorMessage(GoogleSignInException error) {
+  switch (error.code) {
+    case GoogleSignInExceptionCode.canceled:
+      return 'تم إلغاء اختيار حساب Google أو رفضه بسبب إعداد شهادة التطبيق. تأكد من إضافة بصمة SHA-1 في Firebase ثم جرّب مرة أخرى.';
+    case GoogleSignInExceptionCode.clientConfigurationError:
+      return 'إعداد Google للتطبيق غير مكتمل. نزّل النسخة الأخيرة بعد ضبط شهادة Android وجرّب مرة أخرى.';
+    case GoogleSignInExceptionCode.providerConfigurationError:
+      return 'خدمة Google غير متاحة على الجهاز حاليًا. تأكد من تحديث Google Play services ثم حاول مرة أخرى.';
+    case GoogleSignInExceptionCode.uiUnavailable:
+      return 'تعذر فتح اختيار حساب Google الآن. اقفل أي نافذة تسجيل مفتوحة وحاول مرة أخرى.';
+    case GoogleSignInExceptionCode.interrupted:
+      return 'انقطع تسجيل الدخول بحساب Google. جرّب مرة أخرى.';
+    case GoogleSignInExceptionCode.userMismatch:
+      return 'اختار حساب Google آخر أو سجّل خروجًا من الحساب الحالي ثم حاول مرة أخرى.';
+    case GoogleSignInExceptionCode.unknownError:
+      return 'تعذر تسجيل الدخول بحساب Google. تأكد من اتصال الإنترنت وحاول مرة أخرى.';
+  }
+}
+
+String _firebaseErrorMessage(String code,
+    {bool register = false, bool google = false}) {
+  if (code == 'email-not-verified') {
+    return 'الحساب غير مؤكّد. افتح رسالة التأكيد في بريدك ثم جرّب تسجيل الدخول.';
+  }
+  if (code == 'user-disabled') {
+    return 'الحساب متوقف حاليًا. تواصل مع الدعم من صفحة الدعم الفني.';
+  }
+  if (code == 'email-already-in-use') {
+    return 'البريد مسجّل بالفعل. بدّل إلى تسجيل الدخول.';
+  }
+  if (code == 'invalid-credential' ||
+      code == 'wrong-password' ||
+      code == 'user-not-found') {
+    return 'البريد الإلكتروني أو كلمة المرور غير صحيحة.';
+  }
+  if (code == 'weak-password') return qsPasswordRequirementMessage;
+  if (code == 'invalid-email') {
+    return 'اكتب بريدًا إلكترونيًا صحيحًا، زي name@example.com';
+  }
+  if (code == 'network-request-failed') {
+    return 'مفيش اتصال بالإنترنت. راجع الشبكة وحاول مرة أخرى.';
+  }
+  if (code == 'missing-google-id-token') {
+    return 'Google ما رجّعش رمز التحقق. حدّث التطبيق وحاول مرة أخرى.';
+  }
+  if (code == 'account-exists-with-different-credential') {
+    return 'البريد ده مرتبط بطريقة دخول أخرى. استخدم البريد وكلمة المرور أو اربط Google من نفس الحساب.';
+  }
+  if (google) {
+    return 'تعذر تسجيل الدخول بحساب Google. تأكد من إعداد Firebase وحاول مرة أخرى.';
+  }
+  return register
+      ? 'تعذر إنشاء الحساب الآن. راجع البيانات وحاول مرة أخرى.'
+      : 'تعذر تسجيل الدخول الآن. راجع البيانات وحاول مرة أخرى.';
+}

@@ -1,0 +1,3 @@
+guide-robot.glb: "Animated Robot" by Quaternius (October 2018 Animated Robot Pack).
+Source: https://poly.pizza/m/QCm7qe9uNJ  (marked Public Domain, CC0 1.0: https://creativecommons.org/publicdomain/zero/1.0/)
+Creator: https://quaternius.com/  Unmodified file, 401,024 bytes, 14 baked clips.

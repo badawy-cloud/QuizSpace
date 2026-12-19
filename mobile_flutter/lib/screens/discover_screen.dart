@@ -1,0 +1,654 @@
+// «اكتشف» — public quiz search, at the web ExploreSection's depth: the
+// five orders (لك / الأحدث / الأعلى تقييمًا / الأكثر حلًا / أبجدي), the
+// «لك» scoring from the member's completions, bookmarks and follows,
+// subject + tag filters remembered on the device (the web keeps them in
+// its URL), and the creator's name as a door to their public profile.
+//
+// Subject and tag chips are derived from the loaded page, so every chip
+// has results behind it; the old fixed category list («عام، علوم، لغات،
+// تاريخ») was invented, and no chip could ever return anything.
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import '../data/quizspace_repository.dart';
+import '../design/qs_motion.dart';
+import '../design/qs_tokens.dart';
+import '../design/qs_widgets.dart';
+import '../models/parity_depth3b_models.dart';
+import '../models/profile_models.dart';
+import '../services/explore_ranking.dart';
+import '../services/parity_depth3b_stores.dart';
+import 'admin_quiz_editor_screen.dart';
+import 'bookmarks_screen.dart' show BookmarkToggle;
+import 'home_screen.dart' show QuizTakersSheet;
+import 'knowledge_duel_screen.dart';
+import 'mock_exam_screen.dart';
+import 'quiz_creator_screen.dart';
+import 'public_profile_screen.dart';
+import 'quiz_solve_screen.dart';
+
+class DiscoverScreen extends StatefulWidget {
+  const DiscoverScreen({super.key, required this.repository});
+
+  final QuizSpaceRepository repository;
+
+  @override
+  State<DiscoverScreen> createState() => _DiscoverScreenState();
+}
+
+/// The web's five orders. The server sends the newest first; every order
+/// is computed here over the same rows (explore_ranking.dart ports the
+/// web's arithmetic), so there is no second answer to disagree with.
+typedef DiscoverSort = ExploreSort;
+
+class _DiscoverScreenState extends State<DiscoverScreen> {
+  final _searchController = TextEditingController();
+  Timer? _debounce;
+  List<QuizModel> _quizzes = const [];
+  bool _loading = true;
+  Object? _error;
+  String _category = _allCategories;
+  String _tag = _allTags;
+  ExploreSort _sort = ExploreSort.newest;
+  ExploreSignals _signals = const ExploreSignals();
+
+  static const _filtersStore = ExploreFiltersStore();
+
+  /// The signed-in account, for the card actions: who they are, and whether they
+  /// moderate. Read from the device's copy first so the buttons are there on the
+  /// first frame, then confirmed by a real read.
+  ProfileModel? _viewer;
+
+  /// Saved-quiz state for the card bookmark buttons. Until the server
+  /// answers, cards draw no save button rather than a lying one.
+  late final BookmarkToggle _bookmarks = BookmarkToggle(widget.repository);
+
+  static const _allCategories = 'الكل';
+  static const _allTags = 'كل الوسوم';
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+    _restoreFilters();
+    _loadSignals();
+    _loadViewer();
+    _bookmarks.load(() {
+      if (mounted) setState(() {});
+    });
+  }
+
+  Future<void> _loadViewer() async {
+    try {
+      final cached = await widget.repository.cachedOwnProfile();
+      if (mounted && cached != null) setState(() => _viewer = cached);
+    } catch (_) {
+      // No copy on this device: no card actions until the account is known.
+    }
+    try {
+      final fresh = await widget.repository.loadOwnProfile();
+      if (mounted) setState(() => _viewer = fresh);
+    } catch (_) {
+      // The cached answer, or none, stands.
+    }
+  }
+
+  /// The remembered order/subject/tag reopen where the member left
+  /// them. They apply over the page already loading — every order and
+  /// filter is client-side, so nothing waits on the memory read.
+  Future<void> _restoreFilters() async {
+    final filters = await _filtersStore.load();
+    if (!mounted) return;
+    setState(() {
+      _sort = exploreSortFromName(filters.sortName);
+      _category = filters.subject.isEmpty ? _allCategories : filters.subject;
+      _tag = filters.tag.isEmpty ? _allTags : filters.tag;
+    });
+  }
+
+  void _persistFilters() {
+    _filtersStore.save(ExploreFilters(
+      sortName: _sort.name,
+      subject: _category == _allCategories ? '' : _category,
+      tag: _tag == _allTags ? '' : _tag,
+    ));
+  }
+
+  /// «لك» signals; a failure ranks neutrally (popularity + freshness),
+  /// exactly as the web falls back.
+  Future<void> _loadSignals() async {
+    try {
+      final signals = await widget.repository.loadExploreSignals();
+      if (mounted) setState(() => _signals = signals);
+    } catch (_) {
+      // Neutral ranking stands.
+    }
+  }
+
+  /// The same conditions the web's card uses: a signed-in account may act on a
+  /// quiz it made, and an admin may act on any. Nothing is offered otherwise.
+  bool _canModerate(QuizModel quiz) => _viewer?.isAdmin == true;
+
+  /// One gate for the card actions. The maker on his own quiz, an admin on any,
+  /// and nobody else. Which editor the pencil opens is decided in [_edit], not
+  /// here: the same gate serves both editors.
+  bool _canActOn(QuizModel quiz) => _isMine(quiz) || _canModerate(quiz);
+
+  bool _isMine(QuizModel quiz) {
+    final me = _viewer?.id ?? '';
+    return me.isNotEmpty && quiz.creatorId.isNotEmpty && quiz.creatorId == me;
+  }
+
+  /// The web's two paths, in the same order. The maker's own delete is tried
+  /// first; the admin's is used only when the server says the quiz was not his
+  /// (it answers false) or refuses. Both write their own audit row, so a delete
+  /// leaves a name and a time whichever path it took.
+  Future<bool> _deleteThroughTheRightPath(QuizModel quiz) async {
+    try {
+      final deleted = await widget.repository.deleteQuiz(quiz.id);
+      if (deleted || !_canModerate(quiz)) return deleted;
+    } catch (_) {
+      if (!_canModerate(quiz)) rethrow;
+    }
+    return widget.repository.adminDeleteQuiz(quiz.id);
+  }
+
+  Future<void> _delete(QuizModel quiz) async {
+    final confirmed = await QsDialog.show<bool>(
+      context,
+      builder: (dialogContext) => _DeleteQuizDialog(quiz: quiz),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      final deleted = await _deleteThroughTheRightPath(quiz);
+      if (!mounted) return;
+      if (deleted) {
+        setState(() => _quizzes = [
+              for (final row in _quizzes)
+                if (row.id != quiz.id) row
+            ]);
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('اتحذف «${quiz.title}».')));
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('مقدرناش نحذفه. يمكن مش من اختباراتك.')));
+      }
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('الحذف مش متاح دلوقتي، جرّب تاني.')));
+    }
+  }
+
+  void _showTakers(QuizModel quiz) {
+    QsSheet.show<void>(context,
+        builder: (_) =>
+            QuizTakersSheet(repository: widget.repository, quiz: quiz));
+  }
+
+  Future<void> _edit(QuizModel quiz) async {
+    // Your own quiz is edited in your own editor: the creator screen opens with
+    // it loaded and saves it back through the server as the maker, and the list
+    // is re-read on the way back so a renamed quiz shows its new name.
+    if (_isMine(quiz)) {
+      await Navigator.of(context).push(QsRoute(
+        builder: (_) => Scaffold(
+          body: QuizCreatorScreen(
+              repository: widget.repository, initialQuizId: quiz.id),
+        ),
+      ));
+      if (mounted) _load();
+      return;
+    }
+    // Someone else's quiz is the admin editor's, and the gate above only lets an
+    // admin reach this branch.
+    Navigator.of(context).push(QsRoute(
+      builder: (_) => AdminQuizEditorScreen(
+          repository: widget.repository, initialQuizId: quiz.id),
+    ));
+  }
+
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  /// Subject chips come from the loaded page, so every chip has results
+  /// behind it. A remembered subject stays listed even when this page
+  /// has none of it, so the member can see and clear their own filter.
+  List<String> get _categories {
+    final seen = <String>{};
+    for (final quiz in _quizzes) {
+      final category = quiz.category.trim();
+      if (category.isNotEmpty) seen.add(category);
+    }
+    if (_category != _allCategories) seen.add(_category);
+    return [_allCategories, ...seen];
+  }
+
+  List<String> get _tags {
+    final tags = exploreTopTags(_quizzes);
+    if (_tag != _allTags && !tags.contains(_tag)) tags.add(_tag);
+    return [_allTags, ...tags];
+  }
+
+  List<RankedQuiz> get _visible {
+    var rows = _quizzes;
+    if (_category != _allCategories) {
+      rows = rows
+          .where((quiz) => quiz.category.trim() == _category)
+          .toList(growable: false);
+    }
+    if (_tag != _allTags) {
+      rows = rows
+          .where((quiz) => quiz.tags.contains(_tag))
+          .toList(growable: false);
+    }
+    return rankExploreQuizzes(rows, _sort, signals: _signals);
+  }
+
+  void _onSearchChanged(String value) {
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 400), () {
+      if (mounted) _load();
+    });
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final quizzes = await widget.repository
+          .loadPublicQuizzes(search: _searchController.text, limit: 40);
+      if (!mounted) return;
+      setState(() {
+        _quizzes = quizzes;
+      });
+    } catch (error) {
+      if (mounted) setState(() => _error = error);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  void _open(QuizModel quiz) {
+    Navigator.of(context).push(QsRoute(
+      builder: (_) =>
+          QuizSolveScreen(repository: widget.repository, quizId: quiz.id),
+    ));
+  }
+
+  void _openCreator(QuizModel quiz) {
+    if (quiz.creatorId.isEmpty) return;
+    if (_isMine(quiz)) return;
+    Navigator.of(context).push(QsRoute(
+      builder: (_) => PublicProfileScreen(
+          repository: widget.repository, userId: quiz.creatorId),
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final quizzes = _visible;
+    // No Scaffold and no AppBar: the shell already draws the header for this tab,
+    // and a second title bar under it read as two headers for one page.
+    // Header widgets are cheap objects; the quiz cards below build
+    // lazily near the viewport (40 eager cards with covers and QsRise
+    // controllers was the explore tab's first-frame cost).
+    final header = <Widget>[
+      if (Navigator.of(context).canPop()) ...[
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: const QsBackButton(),
+        ),
+        const SizedBox(height: QsSpace.md),
+      ],
+      // The two timed doors over the public bank: a mock exam built
+      // from these quizzes, and a 1v1 duel by invite code.
+      Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: _TimedDoor(
+              icon: Icons.timer_outlined,
+              title: 'امتحان تجريبي',
+              body: 'أسئلة من الاختبارات العامة بوقت وتصحيح فوري',
+              onTap: () => Navigator.of(context).push(QsRoute(
+                builder: (_) => MockExamScreen(repository: widget.repository),
+              )),
+            ),
+          ),
+          const SizedBox(width: QsSpace.sm),
+          Expanded(
+            child: _TimedDoor(
+              icon: Icons.sports_kabaddi_outlined,
+              title: 'تحدي المعرفة',
+              body: 'تحدي مباشر ضد صاحبك بكود دعوة',
+              onTap: () => Navigator.of(context).push(QsRoute(
+                builder: (_) =>
+                    KnowledgeDuelScreen(repository: widget.repository),
+              )),
+            ),
+          ),
+        ],
+      ),
+      const SizedBox(height: QsSpace.md),
+      QsSearchField(controller: _searchController, onChanged: _onSearchChanged),
+      const SizedBox(height: QsSpace.md),
+      // Five orders, wrapped rather than scrolled: an option a
+      // person has to swipe sideways to find is an option most will
+      // not know is there.
+      Row(
+        children: [
+          Icon(Icons.swap_vert_rounded, size: 18, color: t.inkSoft),
+          const SizedBox(width: 6),
+          Text('الترتيب', style: QsType.micro(t)),
+        ],
+      ),
+      const SizedBox(height: QsSpace.xs),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          for (final sort in ExploreSort.values)
+            _SortChip(
+              label: exploreSortLabels[sort]!,
+              active: sort == _sort,
+              onTap: () {
+                setState(() => _sort = sort);
+                _persistFilters();
+              },
+            ),
+        ],
+      ),
+      if (_categories.length > 1) ...[
+        const SizedBox(height: QsSpace.md),
+        Row(
+          children: [
+            Icon(Icons.school_outlined, size: 18, color: t.inkSoft),
+            const SizedBox(width: 6),
+            Text('الموضوع', style: QsType.micro(t)),
+          ],
+        ),
+        const SizedBox(height: QsSpace.xs),
+        QsFilterChips(
+          labels: _categories,
+          selected: _category,
+          onSelect: (value) {
+            setState(() => _category = value);
+            _persistFilters();
+          },
+        ),
+      ],
+      if (_tags.length > 1) ...[
+        const SizedBox(height: QsSpace.md),
+        Row(
+          children: [
+            Icon(Icons.sell_outlined, size: 18, color: t.inkSoft),
+            const SizedBox(width: 6),
+            Text('الوسم', style: QsType.micro(t)),
+          ],
+        ),
+        const SizedBox(height: QsSpace.xs),
+        QsFilterChips(
+          labels: _tags,
+          selected: _tag,
+          onSelect: (value) {
+            setState(() => _tag = value);
+            _persistFilters();
+          },
+        ),
+      ],
+      const SizedBox(height: QsSpace.lg),
+      if (!_loading && _error == null && quizzes.isNotEmpty) ...[
+        QsRise(
+          child: Row(
+            children: [
+              Icon(Icons.approval_outlined, size: 16, color: t.accent),
+              const SizedBox(width: 6),
+              Text(
+                '${qsIsolate('${quizzes.length}')} اختبار قدامك',
+                style: QsType.micro(t)
+                    .copyWith(color: t.inkSoft, fontWeight: FontWeight.w800),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: QsSpace.sm),
+      ],
+      if (_loading)
+        const QsCatalogSkeleton(cards: 4)
+      else if (_error != null)
+        QsErrorState(
+          title: 'تعذر تحميل الاختبارات العامة',
+          body: 'اتأكد من الاتصال وجرّب تاني.',
+          onRetry: _load,
+        )
+      else if (quizzes.isEmpty)
+        QsEmptyState(
+          icon: Icons.search_off_rounded,
+          title: 'مفيش اختبارات مطابقة',
+          body: _category == _allCategories && _tag == _allTags
+              ? 'جرّب كلمة بحث مختلفة.'
+              : 'جرّب تشيل فلتر الموضوع أو الوسم، أو كلمة بحث مختلفة.',
+          action: _category == _allCategories && _tag == _allTags
+              ? null
+              : QsGhostButton(
+                  label: 'مسح الفلاتر',
+                  icon: Icons.filter_alt_off_rounded,
+                  onPressed: () {
+                    setState(() {
+                      _category = _allCategories;
+                      _tag = _allTags;
+                    });
+                    _persistFilters();
+                  },
+                ),
+        ),
+    ];
+    final showCards = !_loading && _error == null && quizzes.isNotEmpty;
+    return QsPaper(
+        child: RefreshIndicator(
+      onRefresh: _load,
+      color: t.accent,
+      backgroundColor: t.paperRaised,
+      child: ListView.builder(
+        padding: const EdgeInsets.fromLTRB(
+            QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.xl),
+        itemCount: header.length + (showCards ? quizzes.length : 0),
+        itemBuilder: (context, index) {
+          if (index < header.length) return header[index];
+          final i = index - header.length;
+          final ranked = quizzes[i];
+          return QsRise(
+            key: ValueKey('discover-quiz-${ranked.quiz.id}'),
+            index: i.clamp(0, 5),
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: QsSpace.md),
+              // Source of the card flight into solve, whose question
+              // card carries the same tag. Only Discover tags its
+              // cards: the same quiz can sit in home/library tabs of
+              // the same shell route, and duplicate tags fault.
+              child: Hero(
+                tag: 'qs-quiz-card-${ranked.quiz.id}',
+                flightShuttleBuilder: (_, __, ___, ____, toContext) => Material(
+                    type: MaterialType.transparency, child: toContext.widget),
+                child: QsQuizCard(
+                  quiz: ranked.quiz,
+                  reasonLabel:
+                      _sort == ExploreSort.forYou ? ranked.reasonLabel : null,
+                  onOpen: () => _open(ranked.quiz),
+                  onCreatorTap:
+                      ranked.quiz.creatorId.isEmpty || _isMine(ranked.quiz)
+                          ? null
+                          : () => _openCreator(ranked.quiz),
+                  onShowTakers: _canActOn(ranked.quiz)
+                      ? () => _showTakers(ranked.quiz)
+                      : null,
+                  onDelete: _canActOn(ranked.quiz)
+                      ? () => _delete(ranked.quiz)
+                      : null,
+                  onEdit:
+                      _canActOn(ranked.quiz) ? () => _edit(ranked.quiz) : null,
+                  bookmarked: _bookmarks.isSaved(ranked.quiz.id),
+                  onToggleBookmark: _bookmarks.ready
+                      ? () => _bookmarks.toggle(context, ranked.quiz, () {
+                            if (mounted) setState(() {});
+                          })
+                      : null,
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    ));
+  }
+}
+
+/// The delete confirmation, on raised paper: what goes, that it cannot come
+/// back, and two honest doors — brick for the delete, ghost for keeping it.
+class _DeleteQuizDialog extends StatelessWidget {
+  const _DeleteQuizDialog({required this.quiz});
+
+  final QuizModel quiz;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('تحذف الاختبار؟', style: QsType.title(t)),
+        const SizedBox(height: QsSpace.sm),
+        Text('«${quiz.title}» هيتشال من كل مكان، ومش هينفع نرجّعه.',
+            style: QsType.small(t)),
+        const SizedBox(height: QsSpace.lg),
+        Row(
+          children: [
+            Expanded(
+              child: QsPressable(
+                borderRadius: QsRadius.chip,
+                semanticLabel: 'احذف',
+                onTap: () => Navigator.of(context).pop(true),
+                child: Container(
+                  height: 48,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: t.brick,
+                    borderRadius: BorderRadius.circular(QsRadius.chip),
+                    border: Border.all(color: t.brick),
+                  ),
+                  child: Text('احذف',
+                      style: QsType.button(t,
+                          color: t.isDark ? t.paper : t.paperRaised)),
+                ),
+              ),
+            ),
+            const SizedBox(width: QsSpace.sm),
+            Expanded(
+              child: QsGhostButton(
+                label: 'إلغاء',
+                height: 48,
+                onPressed: () => Navigator.of(context).pop(false),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+/// One order in the sort row: a pill that says what it will do, and shows when it
+/// is the one in use.
+class _SortChip extends StatelessWidget {
+  const _SortChip(
+      {required this.label, required this.active, required this.onTap});
+
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return QsPressable(
+      borderRadius: QsRadius.chip,
+      semanticLabel: label,
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: QsMotion.press,
+        curve: QsMotion.easeEnter,
+        constraints: const BoxConstraints(minHeight: 44),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        decoration: BoxDecoration(
+          color: active ? t.primaryFill : t.paperRaised,
+          borderRadius: BorderRadius.circular(QsRadius.chip),
+          border: Border.all(color: active ? t.brass : t.lineStrong),
+          boxShadow: active ? t.hardShadow(dx: 2, dy: 2) : null,
+        ),
+        child: Text(
+          label,
+          style: QsType.micro(t).copyWith(
+            color: active ? t.onPrimary : t.ink,
+            fontWeight: FontWeight.w800,
+            fontSize: 12.5,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// One timed door over the discover list: mock exam or knowledge duel.
+class _TimedDoor extends StatelessWidget {
+  const _TimedDoor({
+    required this.icon,
+    required this.title,
+    required this.body,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String title;
+  final String body;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return QsPressable(
+      borderRadius: QsRadius.panel,
+      semanticLabel: title,
+      onTap: onTap,
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 104),
+        padding: const EdgeInsets.all(QsSpace.md),
+        decoration: BoxDecoration(
+          color: t.paperRaised,
+          borderRadius: BorderRadius.circular(QsRadius.panel),
+          border: Border.all(color: t.lineStrong),
+          boxShadow: t.hardShadow(dx: 2, dy: 2),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            QsIconTile(icon: icon, size: 38),
+            const SizedBox(height: QsSpace.sm),
+            Text(title, style: QsType.cardTitle(t).copyWith(fontSize: 15)),
+            const SizedBox(height: 2),
+            Text(body, style: QsType.micro(t).copyWith(height: 1.5)),
+          ],
+        ),
+      ),
+    );
+  }
+}

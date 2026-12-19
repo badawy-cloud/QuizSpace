@@ -1,0 +1,60 @@
+/* One quiz card inside the React Bits Swipe Row. The card keeps its own surface;
+   the row only owns the collapse and the elevation that the card's own shadow
+   used to give it (the row clips, so that shadow would be cut). */
+
+.quiz-card-row.swipe-row {
+  border-radius: 24px;
+  box-shadow: 0 1px 2px 0 rgb(2 6 23 / 0.06);
+  /* The component's own height/opacity transition, plus the hover lift. */
+  transition:
+    height var(--sr-collapse) var(--sr-ease-out),
+    margin-bottom var(--sr-collapse) var(--sr-ease-out),
+    opacity var(--sr-collapse) var(--sr-ease-out),
+    transform 260ms var(--sr-ease-out),
+    box-shadow 260ms var(--sr-ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .quiz-card-row.swipe-row:hover {
+    transform: translateY(-4px);
+    box-shadow:
+      0 20px 25px -5px rgb(2 6 23 / 0.12),
+      0 8px 10px -6px rgb(2 6 23 / 0.1);
+  }
+
+  /* The card used to lift itself; inside the row that would leave a gap at the
+     clipped edge, so the row takes the lift instead. */
+  .quiz-card-row .my-quiz-card-wrapper:hover {
+    transform: none;
+  }
+}
+
+.quiz-card-row .swipe-row__clip {
+  background: transparent;
+  border-radius: 24px;
+}
+
+.quiz-card-row .swipe-row__surface {
+  align-items: stretch;
+  padding: 0;
+  background: transparent;
+}
+
+.quiz-card-row .quiz-card-row__content {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+}
+
+.quiz-card-row .quiz-card-row__content > * {
+  flex: 1 1 auto;
+}
+
+/* Before the card has been measured the row must not clip it to the 0px height
+   the component starts with. */
+.quiz-card-row--auto.swipe-row,
+.quiz-card-row--auto .swipe-row__clip,
+.quiz-card-row--auto .swipe-row__surface {
+  height: auto;
+}

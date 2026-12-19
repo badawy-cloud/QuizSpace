@@ -1,0 +1,327 @@
+name: Mobile Flutter Native CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'mobile_flutter/**'
+      - 'supabase/functions/mobile-firebase-session/**'
+      - 'supabase/functions/mobile-firebase-session-v2/**'
+      - '.github/workflows/mobile-native-ci.yml'
+  pull_request:
+    paths:
+      - 'mobile_flutter/**'
+      - 'supabase/functions/mobile-firebase-session/**'
+      - 'supabase/functions/mobile-firebase-session-v2/**'
+      - '.github/workflows/mobile-native-ci.yml'
+  workflow_dispatch:
+    inputs:
+      reference_layout:
+        description: 'Build the Secret Word reference layout for a signed preview APK'
+        required: false
+        default: false
+        type: boolean
+      version_code:
+        description: 'Optional versionCode for a preview build; empty keeps the workflow default'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-native-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze-test-debug-build:
+    name: Analyze, test, and debug-build Native Flutter
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile_flutter
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17 for Android Gradle
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.35.3'
+          channel: stable
+          cache: true
+
+      - name: Generate Android project files
+        run: flutter create --platforms=android --project-name badawy --org com.quizspace .
+
+      - name: Remove generated placeholder test
+        run: rm -f test/widget_test.dart
+
+      - name: Resolve packages
+        run: flutter pub get
+
+      - name: Configure Firebase Android project
+        env:
+          FIREBASE_ANDROID_CONFIG_JSON: ${{ secrets.FIREBASE_ANDROID_CONFIG_JSON }}
+        run: |
+          set -euo pipefail
+          test -n "$FIREBASE_ANDROID_CONFIG_JSON"
+          mkdir -p config
+          printf '%s' "$FIREBASE_ANDROID_CONFIG_JSON" > config/google-services.json
+          python3 tool/prepare_android_firebase.py
+
+      - name: Resolve Google server client ID without exposing it
+        shell: bash
+        run: |
+          set -euo pipefail
+          GOOGLE_SERVER_CLIENT_ID=$(python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          data = json.loads(Path('config/google-services.json').read_text(encoding='utf-8'))
+          packages = [item.get('client_info', {}).get('android_client_info', {}).get('package_name') for item in data.get('client', [])]
+          if 'com.quizspace.badawy' not in packages:
+              raise SystemExit('Firebase config does not contain the Native package com.quizspace.badawy')
+          ids = [oauth.get('client_id') for item in data.get('client', []) for oauth in item.get('oauth_client', []) if oauth.get('client_type') == 3 and oauth.get('client_id')]
+          if not ids:
+              raise SystemExit('Firebase config is missing the Web OAuth client required for Google ID tokens')
+          print(ids[0])
+          PY
+          )
+          echo "::add-mask::$GOOGLE_SERVER_CLIENT_ID"
+          echo "GOOGLE_SERVER_CLIENT_ID=$GOOGLE_SERVER_CLIENT_ID" >> "$GITHUB_ENV"
+
+      - name: Configure Android manifest and native bridges
+        run: |
+          python3 tool/patch_android_manifest.py android/app/src/main/AndroidManifest.xml
+          python3 tool/prepare_native_permissions.py
+
+      - name: Generate official QuizSpace launcher icon
+        run: dart run flutter_launcher_icons
+
+      - name: Generate dynamic launcher icon variants
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 tool/generate_app_icons.py
+
+      - name: Analyze Dart code
+        run: flutter analyze
+
+      - name: Run Dart and widget tests
+        run: flutter test
+
+      - name: Build debug APK without publishing
+        env:
+          SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          AI_WORKER_URL: ${{ secrets.VITE_AI_WORKER_URL }}
+        run: >-
+          flutter build apk --debug
+          --dart-define=SUPABASE_URL=$SUPABASE_URL
+          --dart-define=SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY
+          --dart-define=AI_WORKER_URL=$AI_WORKER_URL
+          --dart-define=GOOGLE_SERVER_CLIENT_ID=$GOOGLE_SERVER_CLIENT_ID
+
+      - name: Verify Android signing secret for device UAT
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/quizspace-upload-keystore.jks
+          actual_hash=$(sha256sum /tmp/quizspace-upload-keystore.jks | cut -d' ' -f1)
+          if [ "$actual_hash" != "de9382e0ca60f6191f7ae631f63c850ac27be179d2fdf2345057238d6d3c321b" ]; then
+            echo 'The Android keystore secret payload is corrupted or incomplete.'
+            exit 1
+          fi
+          if ! keytool -list -keystore /tmp/quizspace-upload-keystore.jks -storepass "$ANDROID_KEYSTORE_PASSWORD" >/dev/null 2>&1; then
+            echo 'The Android keystore payload is correct but its password secret is incorrect.'
+            exit 1
+          fi
+
+      - name: Configure Android release signing for device UAT
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          test -n "$ANDROID_KEYSTORE_BASE64"
+          test -n "$ANDROID_KEYSTORE_PASSWORD"
+          test -n "$ANDROID_KEY_PASSWORD"
+          test -n "$ANDROID_KEY_ALIAS"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/upload-keystore.jks
+          cat > android/key.properties <<EOF
+          storePassword=$ANDROID_KEYSTORE_PASSWORD
+          keyPassword=$ANDROID_KEY_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          storeFile=../upload-keystore.jks
+          EOF
+          python3 tool/prepare_android_signing.py
+
+      - name: Write R8 keep rules
+        run: python3 tool/prepare_android_proguard.py
+
+      - name: Verify the pinned release certificate matches the keystore
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          keytool -list -v -keystore android/upload-keystore.jks \
+            -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" \
+            | awk -F': ' '/SHA256:/ {print $2; exit}' > /tmp/keystore-cert.txt
+          python3 tool/verify_pinned_certificate.py --digest-file /tmp/keystore-cert.txt --source keystore
+
+      - name: Verify Android release hardening
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle_file=$(find android/app -maxdepth 1 -type f \( -name 'build.gradle' -o -name 'build.gradle.kts' \) | head -n1)
+          test -n "$gradle_file"
+          grep -Eq 'minifyEnabled true|isMinifyEnabled = true' "$gradle_file"
+          grep -Eq 'shrinkResources true|isShrinkResources = true' "$gradle_file"
+          echo 'R8 minification and resource shrinking are enabled for release.'
+
+      # Runs before anything is built: a bundle that no longer covers a host is a
+      # release that would fail on a phone, and the second half of the check is
+      # the one that matters, a proxy CA being refused.
+      - name: Verify the pinned hosts and refuse a proxy certificate
+        env:
+          AI_WORKER_URL: ${{ secrets.VITE_AI_WORKER_URL }}
+          SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+        run: |
+          set -euo pipefail
+          python3 tool/verify_pinned_hosts.py quiz-space.live api.github.com objects.githubusercontent.com --from-env SUPABASE_URL --from-env AI_WORKER_URL
+
+      # UAT only: arm64 alone keeps the artifact small enough to hand over as a
+      # plain .apk. The fat build stays on the release path, which this file
+      # does not touch.
+      - name: Build signed Native UAT APK without publishing
+        env:
+          SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          AI_WORKER_URL: ${{ secrets.VITE_AI_WORKER_URL }}
+          REFERENCE_LAYOUT: ${{ inputs.reference_layout }}
+          VERSION_CODE_OVERRIDE: ${{ inputs.version_code }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version_code=$((3000000 + GITHUB_RUN_NUMBER))
+          dart_defines=()
+          if [ "${REFERENCE_LAYOUT:-false}" = "true" ]; then
+            version_code=3001051
+            dart_defines+=(--dart-define=SECRET_WORD_REFERENCE_LAYOUT=true)
+          fi
+          # A preview is republished under the same channel-less tag, so its symbols need a
+          # versionCode of their own: the stored build-symbols object is keyed by it, and two
+          # different trees must never share one.
+          if [ -n "${VERSION_CODE_OVERRIDE:-}" ]; then
+            case "$VERSION_CODE_OVERRIDE" in
+              ''|*[!0-9]*) echo 'version_code must be a number' >&2; exit 1;;
+            esac
+            version_code="$VERSION_CODE_OVERRIDE"
+          fi
+          flutter build apk --release \
+            --target-platform android-arm64 \
+            --build-name=3.0.0 \
+            --build-number="$version_code" \
+            "${dart_defines[@]}" \
+            --dart-define=SUPABASE_URL="$SUPABASE_URL" \
+            --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" \
+            --dart-define=AI_WORKER_URL="$AI_WORKER_URL" \
+            --dart-define=GOOGLE_SERVER_CLIENT_ID="$GOOGLE_SERVER_CLIENT_ID" \
+            --obfuscate \
+            --split-debug-info=build/symbols
+
+      # Obfuscation needs somewhere for the symbol files to live: without them a
+      # Dart stack trace is a list of addresses. They go to a private bucket,
+      # keyed by versionCode, and never to the public release assets, which keep
+      # the APK and its sha256 only.
+      - name: Upload Dart symbols to the private symbols bucket
+        env:
+          SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "${SUPABASE_SERVICE_ROLE_KEY:-}" || { echo 'SUPABASE_SERVICE_ROLE_KEY is required: the symbols need a private home.'; exit 1; }
+          test -d build/symbols || { echo 'build/symbols is missing: the build did not split debug info.'; exit 1; }
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          aapt_path=$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -n1)
+          test -x "$aapt_path"
+          version_code=$($aapt_path dump badging "$apk" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -n1)
+          test -n "$version_code"
+          ( cd build/symbols && zip -q -r "/tmp/symbols-$version_code.zip" . )
+          object_path="native/$version_code/symbols-$version_code.zip"
+          # A reference-layout build always uses versionCode 3001051, so a rebuild writes the
+          # same object again. Without upsert Supabase answers 400 "the resource already
+          # exists", which fails the whole run after the APK is already built. The newer
+          # symbols replace the older ones for that versionCode.
+          curl -fsS --fail-with-body -X POST "$SUPABASE_URL/storage/v1/object/build-symbols/$object_path" \
+            -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
+            -H "Content-Type: application/zip" \
+            -H "x-upsert: true" \
+            --data-binary "@/tmp/symbols-$version_code.zip" > /dev/null
+          echo "symbols: build-symbols/$object_path"
+          echo "symbols sha256: $(sha256sum /tmp/symbols-$version_code.zip | cut -d' ' -f1)"
+
+      - name: Verify the APK signature, schemes, and pinned certificate
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          apksigner_path=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n1)
+          test -x "$apksigner_path"
+          "$apksigner_path" verify --verbose "$apk" | tee /tmp/apksigner.txt
+          grep -Eq 'Verified using v2 scheme .*: true' /tmp/apksigner.txt || { echo 'The APK is not v2-signed.'; exit 1; }
+          grep -Eq 'Verified using v3 scheme .*: true' /tmp/apksigner.txt || { echo 'The APK is not v3-signed.'; exit 1; }
+          "$apksigner_path" verify --print-certs "$apk" > /tmp/apk-certs.txt
+          # apksigner prints the certificate digest as plain hex while keytool
+          # prints it colon-separated, so match the label and let the checker
+          # normalise both sides instead of assuming a format.
+          found=$(grep -oE 'certificate SHA-256 digest: *[0-9A-Fa-f:]+' /tmp/apk-certs.txt | sed -n '1s/^certificate SHA-256 digest: *//p' || true)
+          if [ -z "$found" ]; then
+            echo 'apksigner printed no SHA-256 digest for the APK certificate:'
+            cat /tmp/apk-certs.txt
+            exit 1
+          fi
+          echo "APK certificate SHA-256 as apksigner printed it: $found"
+          printf '%s' "$found" > /tmp/apk-cert.txt
+          python3 tool/verify_pinned_certificate.py --digest-file /tmp/apk-cert.txt --source APK
+          echo "apk bytes: $(stat -c%s "$apk")"
+          sha256sum "$apk"
+
+
+      # Facts about the bytes that would ship, read from the merged manifest
+      # inside the APK rather than the source that was supposed to produce it.
+      - name: Verify the release package itself
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet androguard==4.1.4
+          python3 tool/verify_apk_manifest.py build/app/outputs/flutter-apk/app-release.apk
+
+      - name: Upload Native signed UAT APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: quizspace-native-signed-uat-${{ github.run_number }}
+          path: mobile_flutter/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload Native debug APK for device testing
+        uses: actions/upload-artifact@v4
+        with:
+          name: quizspace-native-debug-${{ github.run_number }}
+          path: mobile_flutter/build/app/outputs/flutter-apk/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7

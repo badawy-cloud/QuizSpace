@@ -1,0 +1,476 @@
+name: Mobile Flutter Release
+
+# Automatic channel (Youssef, 2026-12-14): a push to main that touches the
+# app builds and publishes a new flutter-vX.Y.Z prerelease by itself, so
+# the in-app update check reaches phones without a manual dispatch. The
+# patch number bumps from the newest flutter-v tag; versionCode keeps
+# the 3001500 + run scheme, so every auto release installs over the last.
+# Manual dispatch keeps its verified/preview gates exactly as before.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'mobile_flutter/**'
+      - '.github/workflows/mobile-release.yml'
+  workflow_dispatch:
+    inputs:
+      publish_native:
+        description: 'Publish only after the complete Native Flutter feature set passes UAT'
+        required: true
+        default: false
+        type: boolean
+      release_tag:
+        description: 'Flutter release tag; must be flutter-v3.x.y or higher'
+        required: true
+        default: 'flutter-v3.0.0'
+        type: string
+      release_verified:
+        description: 'Tick only after the full checklist is verified in a build; the release is refused otherwise'
+        required: true
+        default: false
+        type: boolean
+      preview:
+        description: 'Preview build for a phone to try: publishes without the verified checklist, and says so on the release'
+        required: false
+        default: false
+        type: boolean
+      release_notes:
+        description: 'What actually lands in this version, in Arabic, added to the release body (empty uses the standard body)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mobile-release
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    name: Analyze, test, build APK, and publish release
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile_flutter
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # A release reaches real phones the moment it is published, so a
+      # manual dispatch stays a decision rather than a forgotten step: it
+      # refuses to run unless the person cutting it says the checklist was
+      # verified in a build. Pushes to main are Youssef's automatic
+      # channel (2026-12-14) and skip this gate; analyze + the full test
+      # suite below still gate every publish.
+      - name: Require a verified release
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.release_verified != true && inputs.preview != true }}
+        run: |
+          echo "::error::Refusing to publish: tick release_verified only after the full checklist is verified in a build, or set preview to publish an unverified preview."
+          exit 1
+
+      # The runner's default JDK is now 25 and Gradle 8.12 refuses it: the
+      # assembleRelease step died in 18s on 9 Dec with just the JVM version in
+      # "What went wrong". Pin the JDK the Android toolchain expects.
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.35.3'
+          channel: stable
+          cache: true
+
+      - name: Calculate release version
+        id: release_meta
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ '${{ github.event_name }}' = 'push' ]; then
+            # Automatic release: bump the patch of the newest flutter-v
+            # tag. The concurrency group serialises runs, so two pushes
+            # can never claim the same tag.
+            latest_tag=$(gh api 'repos/koomn1/quiz-space/tags?per_page=100' \
+              --jq '[.[].name | select(test("^flutter-v[0-9]+\\.[0-9]+\\.[0-9]+$"))]
+                    | sort_by(split("-v")[1] | split(".") | map(tonumber))
+                    | last // "flutter-v3.3.0"')
+            latest_version="${latest_tag#flutter-v}"
+            IFS='.' read -r major minor patch <<< "$latest_version"
+            version_name="$major.$minor.$((patch + 1))"
+            release_tag="flutter-v$version_name"
+            echo "Automatic release: $latest_tag -> $release_tag"
+          else
+            if [ '${{ inputs.publish_native }}' != 'true' ]; then
+              echo 'Native release publishing is intentionally disabled until the complete Native app passes UAT.'
+              exit 1
+            fi
+            requested_tag='${{ inputs.release_tag }}'
+            release_tag="$requested_tag"
+            version_name="${release_tag#flutter-v}"
+          fi
+          if ! [[ "$release_tag" =~ ^flutter-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Release tag must look like flutter-v3.0.0"
+            exit 1
+          fi
+          major="${version_name%%.*}"
+          if [ "$major" -lt 3 ]; then
+            echo 'Refusing to publish a Native release below v3; v2.x releases may contain the rejected WebView wrapper.'
+            exit 1
+          fi
+          echo "release_tag=$release_tag" >> "$GITHUB_OUTPUT"
+          echo "version_name=$version_name" >> "$GITHUB_OUTPUT"
+          # This is the preview channel. Its versionCode base sits above the
+          # native-uat channel's (3000000 + run) so a preview is never "behind"
+          # the real app in the update check, and always installs over it as an
+          # upgrade. Native runs can grow for hundreds of releases before the two
+          # ranges could ever meet.
+          # The base is 3001500, not 3001000: hand-built previews in the 300105x band
+          # (3001051, 3001052) are published from this repo, and a release at
+          # 3001000 + run would collide with them and sit below one of them, which
+          # Android refuses to install over. Releases start above every preview.
+          echo "version_code=$((3001500 + GITHUB_RUN_NUMBER))" >> "$GITHUB_OUTPUT"
+
+      - name: Generate native Android project files
+        run: flutter create --platforms=android --project-name badawy --org com.quizspace .
+
+      - name: Remove generated placeholder test
+        run: rm -f test/widget_test.dart
+
+      - name: Resolve packages
+        run: flutter pub get
+
+      - name: Configure Firebase Android project
+        env:
+          FIREBASE_ANDROID_CONFIG_JSON: ${{ secrets.FIREBASE_ANDROID_CONFIG_JSON }}
+        run: |
+          set -euo pipefail
+          test -n "$FIREBASE_ANDROID_CONFIG_JSON"
+          mkdir -p config
+          printf '%s' "$FIREBASE_ANDROID_CONFIG_JSON" > config/google-services.json
+          python3 tool/prepare_android_firebase.py
+
+      - name: Resolve Google server client ID without exposing it
+        shell: bash
+        run: |
+          set -euo pipefail
+          GOOGLE_SERVER_CLIENT_ID=$(python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          data = json.loads(Path('config/google-services.json').read_text(encoding='utf-8'))
+          packages = [item.get('client_info', {}).get('android_client_info', {}).get('package_name') for item in data.get('client', [])]
+          if 'com.quizspace.badawy' not in packages:
+              raise SystemExit('Firebase config does not contain the Native package com.quizspace.badawy')
+          ids = [oauth.get('client_id') for item in data.get('client', []) for oauth in item.get('oauth_client', []) if oauth.get('client_type') == 3 and oauth.get('client_id')]
+          if not ids:
+              raise SystemExit('Firebase config is missing the Web OAuth client required for Google ID tokens')
+          print(ids[0])
+          PY
+          )
+          echo "::add-mask::$GOOGLE_SERVER_CLIENT_ID"
+          echo "GOOGLE_SERVER_CLIENT_ID=$GOOGLE_SERVER_CLIENT_ID" >> "$GITHUB_ENV"
+
+      - name: Verify Android signing secret
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/quizspace-upload-keystore.jks
+          actual_hash=$(sha256sum /tmp/quizspace-upload-keystore.jks | cut -d' ' -f1)
+          if [ "$actual_hash" != "de9382e0ca60f6191f7ae631f63c850ac27be179d2fdf2345057238d6d3c321b" ]; then
+            echo 'The Android keystore secret payload is corrupted or incomplete.'
+            exit 1
+          fi
+          if ! keytool -list -keystore /tmp/quizspace-upload-keystore.jks -storepass "$ANDROID_KEYSTORE_PASSWORD" >/dev/null 2>&1; then
+            echo 'The Android keystore payload is correct but its password secret is incorrect.'
+            exit 1
+          fi
+
+      - name: Configure Android release signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          test -n "$ANDROID_KEYSTORE_BASE64" || { echo 'ANDROID_KEYSTORE_BASE64 is required for update-safe releases.'; exit 1; }
+          test -n "$ANDROID_KEYSTORE_PASSWORD" || { echo 'ANDROID_KEYSTORE_PASSWORD is required.'; exit 1; }
+          test -n "$ANDROID_KEY_PASSWORD" || { echo 'ANDROID_KEY_PASSWORD is required.'; exit 1; }
+          test -n "$ANDROID_KEY_ALIAS" || { echo 'ANDROID_KEY_ALIAS is required.'; exit 1; }
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/upload-keystore.jks
+          cat > android/key.properties <<EOF
+          storePassword=$ANDROID_KEYSTORE_PASSWORD
+          keyPassword=$ANDROID_KEY_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          storeFile=../upload-keystore.jks
+          EOF
+          python3 tool/prepare_android_signing.py
+
+      - name: Write R8 keep rules
+        run: python3 tool/prepare_android_proguard.py
+
+      - name: Verify the pinned release certificate matches the keystore
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          keytool -list -v -keystore android/upload-keystore.jks \
+            -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" \
+            | awk -F': ' '/SHA256:/ {print $2; exit}' > /tmp/keystore-cert.txt
+          python3 tool/verify_pinned_certificate.py --digest-file /tmp/keystore-cert.txt --source keystore
+
+      - name: Verify Android release hardening
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle_file=$(find android/app -maxdepth 1 -type f \( -name 'build.gradle' -o -name 'build.gradle.kts' \) | head -n1)
+          test -n "$gradle_file"
+          grep -Eq 'minifyEnabled true|isMinifyEnabled = true' "$gradle_file"
+          grep -Eq 'shrinkResources true|isShrinkResources = true' "$gradle_file"
+          echo 'R8 minification and resource shrinking are enabled for release.'
+
+      # Runs before anything is built: a bundle that no longer covers a host is a
+      # release that would fail on a phone, and the second half of the check is
+      # the one that matters, a proxy CA being refused.
+      - name: Verify the pinned hosts and refuse a proxy certificate
+        env:
+          AI_WORKER_URL: ${{ secrets.VITE_AI_WORKER_URL }}
+          SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+        run: |
+          set -euo pipefail
+          python3 tool/verify_pinned_hosts.py quiz-space.live api.github.com objects.githubusercontent.com --from-env SUPABASE_URL --from-env AI_WORKER_URL
+
+      - name: Configure Android permissions and update deep link
+        run: python3 tool/patch_android_manifest.py android/app/src/main/AndroidManifest.xml
+
+      - name: Configure native Android permission bridge
+        run: python3 tool/prepare_native_permissions.py
+
+      - name: Generate official QuizSpace launcher icon
+        run: dart run flutter_launcher_icons
+
+      - name: Generate dynamic launcher icon variants
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 tool/generate_app_icons.py
+
+      - name: Analyze Dart code
+        run: flutter analyze
+
+      - name: Run Dart and widget tests
+        run: flutter test
+
+      - name: Build release APK
+        env:
+          SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          AI_WORKER_URL: ${{ secrets.VITE_AI_WORKER_URL }}
+        run: >-
+          flutter build apk --release
+          --build-name=${{ steps.release_meta.outputs.version_name }}
+          --build-number=${{ steps.release_meta.outputs.version_code }}
+          --dart-define=SUPABASE_URL=$SUPABASE_URL
+          --dart-define=SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY
+          --dart-define=AI_WORKER_URL=$AI_WORKER_URL
+          --dart-define=GOOGLE_SERVER_CLIENT_ID=$GOOGLE_SERVER_CLIENT_ID
+          --obfuscate
+          --split-debug-info=build/symbols
+
+      # Obfuscation needs somewhere for the symbol files to live: without them a
+      # Dart stack trace is a list of addresses. They go to a private bucket,
+      # keyed by versionCode, and never to the public release assets, which keep
+      # the APK and its sha256 only.
+      - name: Upload Dart symbols to the private symbols bucket
+        # Symbols only deobfuscate crash stacks; a missing bucket must not
+        # block publishing the release (2026-12-14: bucket absent, 400).
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "${SUPABASE_SERVICE_ROLE_KEY:-}" || { echo 'SUPABASE_SERVICE_ROLE_KEY is required: the symbols need a private home.'; exit 1; }
+          test -d build/symbols || { echo 'build/symbols is missing: the build did not split debug info.'; exit 1; }
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          aapt_path=$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -n1)
+          test -x "$aapt_path"
+          version_code=$($aapt_path dump badging "$apk" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -n1)
+          test -n "$version_code"
+          ( cd build/symbols && zip -q -r "/tmp/symbols-$version_code.zip" . )
+          object_path="native/$version_code/symbols-$version_code.zip"
+          curl -fsS -X POST "$SUPABASE_URL/storage/v1/object/build-symbols/$object_path" \
+            -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
+            -H "Content-Type: application/zip" \
+            --data-binary "@/tmp/symbols-$version_code.zip" > /dev/null
+          echo "symbols: build-symbols/$object_path"
+          echo "symbols sha256: $(sha256sum /tmp/symbols-$version_code.zip | cut -d' ' -f1)"
+
+      # The gate that stops a malformed or wrongly signed APK from ever being
+      # uploaded again: if apksigner does not verify the artifact, this job
+      # fails here and nothing is published. The digest and size are printed so
+      # a report of "package appears to be invalid" can be compared against the
+      # exact bytes we shipped.
+      - name: Verify the APK signature, schemes, and pinned certificate
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          apksigner_path=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n1)
+          test -x "$apksigner_path"
+          "$apksigner_path" verify --verbose "$apk" | tee /tmp/apksigner.txt
+          grep -Eq 'Verified using v2 scheme .*: true' /tmp/apksigner.txt || { echo 'The APK is not v2-signed.'; exit 1; }
+          grep -Eq 'Verified using v3 scheme .*: true' /tmp/apksigner.txt || { echo 'The APK is not v3-signed.'; exit 1; }
+          "$apksigner_path" verify --print-certs "$apk" > /tmp/apk-certs.txt
+          # apksigner prints the digest as plain hex while keytool prints it
+          # colon-separated, and the exact spacing has moved between build-tools.
+          # Take whatever follows the label and let the checker normalise both
+          # sides, so a formatting difference can never fail a release again.
+          found=$(grep -oE 'SHA-256 digest: *[0-9A-Fa-f:]+' /tmp/apk-certs.txt | head -n1 | sed 's/^SHA-256 digest: *//' || true)
+          if [ -z "$found" ]; then
+            echo 'apksigner printed no SHA-256 digest for the APK certificate:'
+            cat /tmp/apk-certs.txt
+            exit 1
+          fi
+          echo "APK certificate SHA-256 as apksigner printed it: $found"
+          printf '%s' "$found" > /tmp/apk-cert.txt
+          python3 tool/verify_pinned_certificate.py --digest-file /tmp/apk-cert.txt --source APK
+          echo "apk bytes: $(stat -c%s "$apk")"
+          sha256sum "$apk"
+
+      - name: Verify the release APK signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          apksigner_path=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n1)
+          test -x "$apksigner_path"
+          "$apksigner_path" verify --verbose --print-certs "$apk"
+          echo "apk bytes: $(stat -c%s "$apk")"
+          sha256sum "$apk"
+
+      - name: Verify signing continuity
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The Flutter channel has its own asset name, so its predecessor is the newest
+          # release carrying quizspace-flutter.apk. /releases/latest is the web wrapper's
+          # channel and is never consulted here.
+          # Unauthenticated api.github.com calls share a 60/hour limit per IP, and a
+          # shared runner IP hits it: that failed a release on 10 Dec with a 403
+          # after the build and signature checks had already passed. The workflow
+          # token lifts the limit and reads nothing the job cannot already see.
+          latest_url=$(curl -fsSL -H 'Accept: application/vnd.github+json' -H "Authorization: Bearer ${{ github.token }}" 'https://api.github.com/repos/koomn1/quiz-space/releases?per_page=30' | jq -r '[.[] | .assets[]? | select(.name == "quizspace-flutter.apk") | .browser_download_url] | first // empty')
+          if [ -z "$latest_url" ] || [ "$latest_url" = "null" ]; then
+            echo 'No previous APK release found; skipping continuity check.'
+            exit 0
+          fi
+          curl -fsSL "$latest_url" -o /tmp/previous-quizspace.apk
+          apksigner_path=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n1)
+          test -x "$apksigner_path"
+          current_cert=$("$apksigner_path" verify --print-certs build/app/outputs/flutter-apk/app-release.apk | awk -F': ' '/SHA-256 digest:/ {print $2; exit}')
+          previous_cert=$("$apksigner_path" verify --print-certs /tmp/previous-quizspace.apk | awk -F': ' '/SHA-256 digest:/ {print $2; exit}')
+          test -n "$current_cert" && test -n "$previous_cert"
+          if [ "$current_cert" != "$previous_cert" ]; then
+            echo 'Signing certificate changed; refusing to publish an APK that cannot update the installed app.'
+            exit 1
+          fi
+          echo 'Signing certificate matches the previous release.'
+
+          aapt_path=$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -n1)
+          test -x "$aapt_path"
+          current_code=$($aapt_path dump badging build/app/outputs/flutter-apk/app-release.apk | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -n1)
+          previous_code=$($aapt_path dump badging /tmp/previous-quizspace.apk | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -n1)
+          test -n "$current_code" && test -n "$previous_code"
+          if [ "$current_code" -le "$previous_code" ]; then
+            echo "Android versionCode must increase: current=$current_code previous=$previous_code"
+            exit 1
+          fi
+          echo "Android versionCode increases: current=$current_code previous=$previous_code"
+
+
+      # Facts about the bytes that would ship, read from the merged manifest
+      # inside the APK rather than the source that was supposed to produce it.
+      - name: Verify the release package itself
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet androguard==4.1.4
+          python3 tool/verify_apk_manifest.py build/app/outputs/flutter-apk/app-release.apk
+
+      - name: Prepare release files
+        id: release_files
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ../release-artifacts
+          cp build/app/outputs/flutter-apk/app-release.apk ../release-artifacts/quizspace-flutter.apk
+          (cd ../release-artifacts && sha256sum quizspace-flutter.apk > quizspace-flutter.apk.sha256)
+          echo "apk_path=release-artifacts/quizspace-flutter.apk" >> "$GITHUB_OUTPUT"
+          echo "checksum_path=release-artifacts/quizspace-flutter.apk.sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release_meta.outputs.release_tag }}
+          name: QuizSpace Flutter ${{ steps.release_meta.outputs.version_name }}${{ inputs.preview == true && ' (preview)' || '' }}
+          # Kept off /releases/latest: that feed is the web wrapper's update channel. Keep
+          # every flutter and native-uat release a prerelease: a non-prerelease one becomes
+          # "latest" and the wrapper's update prompt then finds no wrapper APK on it.
+          prerelease: true
+          generate_release_notes: true
+          files: |
+            ${{ steps.release_files.outputs.apk_path }}
+            ${{ steps.release_files.outputs.checksum_path }}
+          body: |
+            ${{ github.event_name == 'push' && 'إصدار تلقائي: اتبنى واتنشر لوحده بعد تعديل في ملفات التطبيق على main، وعدّى التحليل والاختبارات كاملة قبل النشر.' || inputs.preview == true && 'معاينة: النسخة دي اتبنت علشان تتجرّب على جهاز، ومحدش شغّلها ولا اتأكد منها قبل النشر. مش إصدار مستقر.' || 'هذا إصدار Flutter الأصلي، مش نسخة الويب.' }}
+
+            نسخة Android أصلية من QuizSpace.
+
+            الإصدار: `${{ steps.release_meta.outputs.version_name }}`.
+
+            ${{ inputs.release_notes }}
+
+            ${{ inputs.preview == true && 'دي معاينة مش إصدار معتمد. رقمها أعلى من النسخة اللي على الجهاز، فالتطبيق ممكن يعرضها كتحديث، لكنها للتجربة بس: لو ظهرت مشكلة ارجع للنسخة اللي قبلها. التطبيق يتحقق من SHA-256 قبل التثبيت.' || 'التطبيق يفحص هذا الـRelease تلقائيًا. عند وجود إصدار أعلى، يظهر تنبيه تحديث (اختياري أو إجباري حسب لوحة الإدارة)، ويُنزل APK داخل التطبيق، ويتحقق من SHA-256، ثم يفتح مثبت Android لتثبيت النسخة فوق القديمة.' }}
+
+            التثبيت الأول: نزّل `quizspace-flutter.apk` وافتحه بعد السماح بتثبيت التطبيقات من هذا المصدر.
+
+            لا يتم حذف بيانات Firebase أو بيانات التطبيق أثناء التحديث. تحديث APK العادي يحتاج تأكيد مثبت Android من المستخدم؛ التثبيت الصامت غير متاح للتطبيقات العادية.
+
+            versionCode: ${{ steps.release_meta.outputs.version_code }}
+
+      # Announce the release on the Telegram channel (Youssef, 2026-12-14).
+      # The bot token and channel id live only in repo secrets
+      # (TELEGRAM_BOT_TOKEN, TELEGRAM_CHANNEL_ID); without them this step
+      # logs a clear line and the release still stands.
+      - name: Announce on Telegram
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
+          RELEASE_TAG: ${{ steps.release_meta.outputs.release_tag }}
+          VERSION_NAME: ${{ steps.release_meta.outputs.version_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${TELEGRAM_BOT_TOKEN:-}" ] || [ -z "${TELEGRAM_CHANNEL_ID:-}" ]; then
+            echo 'Telegram announcement skipped: TELEGRAM_BOT_TOKEN / TELEGRAM_CHANNEL_ID secrets are not set.'
+            exit 0
+          fi
+          apk_url="https://github.com/koomn1/quiz-space/releases/download/$RELEASE_TAG/quizspace-flutter.apk"
+          release_url="https://github.com/koomn1/quiz-space/releases/tag/$RELEASE_TAG"
+          text=$(printf '🚀 تحديث جديد لتطبيق QuizSpace\n\nالإصدار: %s\n\nحمّل التحديث:\n%s\n\nصفحة الإصدار:\n%s\n\nلو التطبيق عندك أصلًا، هيظهر لك تنبيه التحديث جواه لوحده.' "$VERSION_NAME" "$apk_url" "$release_url")
+          curl -fsS -X POST "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendMessage" \
+            --data-urlencode "chat_id=$TELEGRAM_CHANNEL_ID" \
+            --data-urlencode "text=$text" \
+            --data-urlencode "disable_web_page_preview=true" > /dev/null
+          echo "Telegram announcement posted for $RELEASE_TAG."

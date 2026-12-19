@@ -1,0 +1,550 @@
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import React from 'react';
+import { createQuiz } from '../lib/db';
+import { dedupeGeneratedQuestions, filterValidGeneratedQuestions } from '../lib/quizGenerationValidation';
+import { Question, Quiz, GeneratedQuiz } from '../types';
+import type { GenerationCoverage } from '../types';
+import { generateQuizWithFallback, validateAndCleanQuiz } from './useQuizzes';
+import { ocrAttachment } from '../lib/cosmoOcr';
+import { createExtractionJob, getExtractionJob, generateQuizFromTranscription } from '../services/aiWorkerClient';
+
+
+export interface ProgressState {
+  current: number;
+  total: number;
+  percentage?: number;
+  stage: 'scanning' | 'extracting' | 'analyzing' | 'generating' | 'solving' | 'saving' | 'complete';
+  message: string;
+}
+
+export function formatExtractionEta(createdAt: string, processedChunks: number, totalChunks: number | null): string | null {
+  if (!totalChunks || processedChunks < 1 || processedChunks >= totalChunks) return null;
+  const startedAt = new Date(createdAt).getTime();
+  if (!Number.isFinite(startedAt)) return null;
+  const elapsedSeconds = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+  const remainingSeconds = Math.max(1, Math.round((elapsedSeconds / processedChunks) * (totalChunks - processedChunks)));
+  if (remainingSeconds < 60) return `الوقت المتبقي التقريبي: أقل من دقيقة.`;
+  return `الوقت المتبقي التقريبي: نحو ${Math.ceil(remainingSeconds / 60)} دقيقة.`;
+}
+
+// Zero is the UI sentinel for automatic count. Derive a working target from
+// source size instead of silently forcing every automatic quiz to 40 items.
+export function normalizeGenerationQuestionCount(totalQuestions: number, sourceLength = 0): number {
+  const requested = Number(totalQuestions);
+  if (Number.isInteger(requested) && requested > 0) return Math.min(requested, 500);
+  const estimatedFromSource = Math.ceil(Math.max(0, Number(sourceLength) || 0) / 400);
+  return Math.min(500, Math.max(10, estimatedFromSource));
+}
+
+async function generateQuestionBatches(options: {
+  prompt: string;
+  totalQuestions: number;
+  batchSize: number;
+  excludedQuestions: string[];
+  automatic: boolean;
+  onProgress: (completed: number, totalBatches: number, batchNumber: number) => void;
+}): Promise<{ questions: any[]; title: string; description: string; lastError: Error | null }> {
+  const batchCount = Math.ceil(options.totalQuestions / options.batchSize);
+  const results: Array<{ index: number; data: GeneratedQuiz | null; error: Error | null }> = [];
+  let nextIndex = 0;
+
+  // The text provider is currently a single-provider path. Parallel browser
+  // requests make 429/503 bursts much more likely and leave the UI at 0/N
+  // while both large responses are waiting. Keep this recovery path serial;
+  // the worker owns bounded concurrency for sources that can safely use it.
+  const worker = async () => {
+    while (nextIndex < batchCount) {
+      const index = nextIndex++;
+      const amount = Math.min(options.batchSize, options.totalQuestions - index * options.batchSize);
+      options.onProgress(index * options.batchSize, batchCount, index + 1);
+      try {
+        const data = await generateQuizWithFallback(options.prompt, amount, options.excludedQuestions, options.automatic);
+        results.push({ index, data, error: null });
+      } catch (error) {
+        results.push({ index, data: null, error: error instanceof Error ? error : new Error(String(error)) });
+      }
+    }
+  };
+
+  await worker();
+  results.sort((a, b) => a.index - b.index);
+  return {
+    questions: results.flatMap(result => result.data?.questions || []),
+    title: results.find(result => result.data?.title)?.data?.title || '',
+    description: results.find(result => result.data?.description)?.data?.description || '',
+    lastError: results.find(result => result.error)?.error || null,
+  };
+}
+
+export function useQuizGenerator() {
+  const queryClient = useQueryClient();
+  const [progress, setProgress] = React.useState<ProgressState | null>(null);
+  // How many repeated questions the last run collapsed, so the page can say so.
+  const [duplicatesRemoved, setDuplicatesRemoved] = React.useState(0);
+
+  const generatorMutation = useMutation({
+    mutationFn: async (params: {
+      type: 'topic' | 'pasted_text' | 'file_direct';
+      topic?: string;
+      text?: string;
+      fileUri?: string;
+      fileUploadName?: string;
+      sourceFile?: File;
+      existingJobId?: string;
+      mimeType?: string;
+      scanPdfPages?: boolean;
+      totalPages?: number;
+      extractionMode?: 'literal' | 'generate';
+      customInstruction?: string;
+      totalQuestions: number;
+      userId: string;
+      creatorName: string;
+      category: string;
+      persist?: boolean;
+    }) => {
+      const {
+        type,
+        topic,
+        text,
+        fileUri,
+        fileUploadName,
+        sourceFile,
+        existingJobId,
+        mimeType,
+        scanPdfPages,
+        totalPages,
+        extractionMode,
+        customInstruction,
+        totalQuestions,
+        userId,
+        creatorName,
+        category,
+        persist = true,
+      } = params;
+
+      setDuplicatesRemoved(0);
+      window.dispatchEvent(new CustomEvent('quizspace:generation-coverage-clear'));
+
+      const automaticCount = totalQuestions <= 0 && type !== 'file_direct';
+      const sourceLength = type === 'pasted_text' ? (text || '').length : type === 'topic' ? (topic || '').length : 0;
+      const generationQuestionCount = type === 'file_direct'
+        ? totalQuestions
+        : normalizeGenerationQuestionCount(totalQuestions, sourceLength);
+
+      setProgress({
+        current: 0,
+        total: generationQuestionCount,
+        stage: 'generating',
+        message: type === 'file_direct'
+          ? `جاري قراءة الملف «${fileUploadName || sourceFile?.name || 'المستند المرفوع'}» وتحضير محتواه...`
+          : 'جاري الاتصال بمزود الذكاء الاصطناعي... قد يستغرق استلام الدفعة الأولى بضع لحظات.',
+      });
+
+      let accumulatedQuestions: any[] = [];
+      let lastGenerationError: Error | null = null;
+      let finalTitle = '';
+      let finalDescription = '';
+      let fileGenerationCoverage: GenerationCoverage | undefined;
+
+      // Smaller responses finish more reliably under provider load and expose
+      // progress after each completed batch instead of waiting at 0/N.
+      const BATCH_SIZE = 10;
+
+      if (type === 'topic') {
+        const generated = await generateQuestionBatches({
+          prompt: topic || '',
+          totalQuestions: generationQuestionCount,
+          batchSize: BATCH_SIZE,
+          excludedQuestions: [],
+          automatic: automaticCount,
+          onProgress: (current, totalBatches, batchNumber) => setProgress({
+            current,
+            total: generationQuestionCount,
+            stage: 'generating',
+            message: `جاري توليد الدفعة ${batchNumber} من ${totalBatches} (${current}/${generationQuestionCount} سؤال)...`,
+          }),
+        });
+        accumulatedQuestions = generated.questions;
+        finalTitle = generated.title;
+        finalDescription = generated.description;
+        lastGenerationError = generated.lastError;
+      } else if (type === 'pasted_text') {
+        const sourceText = text || '';
+        const arabicChars = (sourceText.match(/[\u0600-\u06FF]/g) || []).length;
+        const latinChars = (sourceText.match(/[A-Za-z]/g) || []).length;
+        const sourceIsEnglish = latinChars >= 8 && latinChars >= arabicChars * 5;
+        const generated = await generateQuestionBatches({
+          // Do not prefix an English source with Arabic: the Worker uses the
+          // prompt language as a fallback signal when deciding output language.
+          prompt: sourceIsEnglish
+            ? `Source text for the quiz. Write the title, description, questions, options, answers, and explanations in English only. Do not translate into Arabic.\n\n${sourceText}`
+            : `النص المصدر للأسئلة:\n\n${sourceText}`,
+          totalQuestions: generationQuestionCount,
+          batchSize: BATCH_SIZE,
+          excludedQuestions: [],
+          automatic: automaticCount,
+          onProgress: (current, totalBatches, batchNumber) => setProgress({
+            current,
+            total: generationQuestionCount,
+            stage: 'generating',
+            message: `جاري تحليل النص وتوليد الدفعة ${batchNumber} من ${totalBatches} (${current}/${generationQuestionCount} سؤال)...`,
+          }),
+        });
+        accumulatedQuestions = generated.questions;
+        finalTitle = generated.title;
+        finalDescription = generated.description;
+        lastGenerationError = generated.lastError;
+      } else if (type === 'file_direct' && scanPdfPages) {
+        if (existingJobId) throw new Error('تعذر استئناف مسح PDF قديم. أعد رفع الملف لإكمال القراءة.');
+    const file = sourceFile || (fileUri ? await fetch(fileUri.startsWith('data:') ? fileUri : `data:${mimeType || 'application/pdf'};base64,${fileUri}`).then(response => response.blob()).then(blob => new File([blob], fileUploadName || 'source.pdf', { type: mimeType || 'application/pdf' })) : null);
+        if (!file || (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf'))) throw new Error('تعذر العثور على ملف PDF لمسح صفحاته.');
+        const scanTimer = Date.now();
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onerror = () => reject(new Error('تعذر قراءة ملف PDF.'));
+          reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('تعذر قراءة ملف PDF.'));
+          reader.readAsDataURL(file);
+        });
+        const ocr = await ocrAttachment({ name: file.name, data: dataUrl.slice(dataUrl.indexOf(',') + 1), mimeType: 'application/pdf', visionProvider: 'cerebras' });
+        if (ocr.failed.length) throw new Error(`الصفحة ${ocr.failed[0]} ما اتقريتش. أعد المحاولة بعد التأكد من وضوح الصفحة.`);
+        const pageCount = ocr.pages;
+        const pageNumbers = Array.from({ length: pageCount }, (_, index) => index + 1);
+        const recoveredPageNumbers = [...ocr.text.matchAll(/^--- صفحة (\d+) ---$/gm)].map(match => Number(match[1]));
+        if (ocr.truncated || recoveredPageNumbers.length !== pageCount || recoveredPageNumbers.some((page, index) => page !== pageNumbers[index])) {
+          const missing = pageNumbers.find(page => !recoveredPageNumbers.includes(page)) || 1;
+          throw new Error(`الصفحة ${missing} ما اتقريتش. لم يتم إنشاء اختبار من قراءة ناقصة.`);
+        }
+        const emptyPage = ocr.text.split(/^--- صفحة \d+ ---$/m).slice(1).findIndex(page => !page.trim());
+        if (emptyPage >= 0) throw new Error(`الصفحة ${emptyPage + 1} ما اتقريتش. لم يتم إنشاء اختبار من قراءة ناقصة.`);
+        const result = await generateQuizFromTranscription({ transcription: ocr.text, pageCount, customInstruction }) as GeneratedQuiz & { warnings?: string[] };
+        console.info('Scanned-PDF quiz pipeline timing', { pageCount, ocrWallMs: ocr.wallMs, totalWallMs: Date.now() - scanTimer, transcriptionChars: ocr.text.length, warnings: result.warnings, coverage: result.coverage });
+        accumulatedQuestions = result.questions || [];
+        fileGenerationCoverage = result.coverage;
+        finalTitle = result.title || '';
+        // Published when this call is the one that fills the editor. The creator's own fallback path
+        // publishes the same event when it is the one that fills it, and it runs after this one has
+        // failed, so the banner always describes the questions the editor actually holds.
+        if (result.coverage) window.dispatchEvent(new CustomEvent('quizspace:generation-coverage', { detail: result.coverage }));
+        finalDescription = result.description || '';
+        if (ocr.warnings?.length) console.warn('OCR transcription source-match warnings', ocr.warnings);
+      } else if (type === 'file_direct') {
+        setProgress({
+          current: 0,
+          total: 1,
+          stage: 'scanning',
+          message: existingJobId ? 'تم العثور على مهمة سابقة، جارٍ استئناف فحص المصدر...' : 'تم رفع الملف بشكل خاص، جارٍ فحص نوع المصدر وتجهيز أدوات القراءة...',
+        });
+
+        let job;
+        if (existingJobId) {
+          job = await getExtractionJob(existingJobId);
+        } else {
+          let fileForJob = sourceFile;
+          if (!fileForJob && fileUri) {
+            const dataUrl = fileUri.startsWith('data:') ? fileUri : `data:${mimeType || 'application/pdf'};base64,${fileUri}`;
+            const response = await fetch(dataUrl);
+            const blob = await response.blob();
+            fileForJob = new File([blob], fileUploadName || 'source-document', { type: mimeType || 'application/pdf' });
+          }
+          if (!fileForJob) throw new Error('لم يتم العثور على محتوى المستند.');
+          job = await createExtractionJob({
+            file: fileForJob,
+            sourceFileName: fileUploadName || fileForJob.name,
+            extractionMode: extractionMode || 'literal',
+            customInstruction,
+            requestedQuestionCount: totalQuestions,
+          });
+        }
+        let data: GeneratedQuiz | null = null;
+        const pollDeadline = Date.now() + 45 * 60 * 1000;
+        let pollDelayMs = 2_500;
+        while (Date.now() < pollDeadline) {
+          if (job.status === 'complete' && job.quiz) {
+            data = job.quiz;
+            break;
+          }
+          if (job.status === 'error') throw new Error(job.errorMessage || 'تعذر استخراج أسئلة من هذا الملف.');
+          const totalChunks = job.totalChunks || 1;
+          const reportedPercentage = Number.isFinite(job.progressPercentage)
+            ? Math.min(100, Math.max(0, job.progressPercentage))
+            : Math.round((job.processedChunks / totalChunks) * 100);
+          const eta = formatExtractionEta(job.createdAt, job.processedChunks, job.totalChunks);
+          const progressMessage = String(job.progressMessage || '');
+          const progressStage: ProgressState['stage'] = /بناء|توليد|صياغة|generate|question/i.test(progressMessage)
+            ? 'generating'
+            : /تحليل|صورة|جدول|رسم|لغة|فحص|فتح|قراءة/i.test(progressMessage)
+              ? 'analyzing'
+              : 'extracting';
+          setProgress({
+            current: Math.min(job.processedChunks, totalChunks),
+            total: totalChunks,
+            percentage: reportedPercentage,
+            stage: progressStage,
+            message: [
+              progressMessage || `جارٍ قراءة المصدر «${fileUploadName || sourceFile?.name || 'المستند'}» (${reportedPercentage}%).`,
+              eta,
+            ].filter(Boolean).join(' '),
+          });
+          await new Promise(resolve => window.setTimeout(resolve, pollDelayMs));
+          try {
+            job = await getExtractionJob(job.id);
+            pollDelayMs = 2_500;
+          } catch (error) {
+            const typed = error as { status?: number; message?: string };
+            const message = String(typed?.message || error || '').toLowerCase();
+            if (typed?.status === 429 || /rate limit|too many requests|429/.test(message)) {
+              pollDelayMs = Math.min(15_000, Math.max(5_000, pollDelayMs * 2));
+              setProgress(prev => ({
+                ...prev,
+                message: 'الخادم مشغول مؤقتاً، سيتم استكمال متابعة الملف تلقائياً...'
+              }));
+              continue;
+            }
+            throw error;
+          }
+        }
+        if (!data) throw new Error('انتهت مهلة متابعة الاستخراج. افتح صفحة إنشاء الاختبار مجدداً لاستئناف المهمة.');
+
+        if (data.questions && Array.isArray(data.questions)) {
+          const fileQuestions = filterValidGeneratedQuestions(data.questions);
+          const cleanedFileQuiz = persist
+            ? validateAndCleanQuiz({
+                title: data.title,
+                description: data.description,
+                questions: fileQuestions,
+              })
+            : {
+                title: typeof data.title === 'string' && data.title.trim() ? data.title.trim() : 'اختبار مخصص جديد',
+                description: typeof data.description === 'string' && data.description.trim() ? data.description.trim() : 'اختبار مستخرج من الملف',
+                questions: fileQuestions.map((q: any, index: number): Question => ({
+                  id: q.id || `q-file-draft-${index}-${Date.now()}`,
+                  number: q.number || index + 1,
+                  type: q.type === 'tf' ? 'tf' : q.type === 'essay' ? 'essay' : 'mcq',
+                  text: String(q.text || '').trim(),
+                  options: q.type === 'tf'
+                    ? (/^[^\u0600-\u06ff]*[A-Za-z][^\u0600-\u06ff]*$/u.test(String(q.text || '').trim()) ? ['True', 'False'] : ['صح', 'خطأ'])
+                    : q.type === 'essay' ? [] : Array.isArray(q.options) ? q.options.map((option: unknown) => String(option || '').trim()) : [],
+                  correctIndex: typeof q.correctIndex === 'number' ? q.correctIndex : -1,
+                  correctAnswer: typeof q.correctAnswer === 'string' ? q.correctAnswer : '',
+                  explanation: typeof q.explanation === 'string' ? q.explanation : '',
+                  imageUrl: typeof q.imageUrl === 'string' ? q.imageUrl.trim() : '',
+                })),
+              };
+          if (!finalTitle && cleanedFileQuiz.title) finalTitle = cleanedFileQuiz.title;
+          if (!finalDescription && cleanedFileQuiz.description) finalDescription = cleanedFileQuiz.description;
+          accumulatedQuestions = cleanedFileQuiz.questions;
+
+          // Validation logic for sequential numbering
+          const sorted = [...accumulatedQuestions].sort((a, b) => (a.number || 0) - (b.number || 0));
+          let expected = 1;
+          const gaps: number[] = [];
+          for (const q of sorted) {
+            if (q.number && q.number > expected) {
+              for (let m = expected; m < q.number; m++) gaps.push(m);
+              expected = q.number + 1;
+            } else if (q.number) {
+              expected = q.number + 1;
+            }
+          }
+
+          if (gaps.length > 0) {
+            console.warn('Gaps detected in question numbering:', gaps);
+            setProgress({
+              current: accumulatedQuestions.length,
+              total: Math.max(generationQuestionCount, accumulatedQuestions.length),
+              stage: 'generating',
+              message: `تم استخراج ${accumulatedQuestions.length} سؤالاً مع تصحيح ترقيم الأسئلة تلقائياً...`,
+            });
+          }
+        }
+      }
+
+      // A repeated prompt used to vanish from the finished set without a word,
+      // so the quiz arrived with fewer questions than the run claimed. Collapse
+      // the repeats here, keep the count, and let the creator page say it out loud.
+      const dedupeResult = dedupeGeneratedQuestions(accumulatedQuestions);
+      if (dedupeResult.duplicateCount > 0) {
+        accumulatedQuestions = dedupeResult.questions;
+        setDuplicatesRemoved(dedupeResult.duplicateCount);
+        console.warn(`Generation returned ${dedupeResult.duplicateCount} repeated question(s); kept one of each.`);
+      }
+
+      // A file job must remain source-grounded. Never fill a short extraction
+      // from the user's topic or from the first 3,000 characters: that silently
+      // drops the book/document reference and produces unrelated questions.
+      // The creator page will retry the same uploaded source in generation mode.
+      if (type === 'file_direct' && !automaticCount && generationQuestionCount > 0 && accumulatedQuestions.length < generationQuestionCount) {
+        throw new Error(`لم يُخرج المستخرج العدد المطلوب من الملف (${accumulatedQuestions.length}/${generationQuestionCount}). سيتم إعادة بناء الأسئلة من محتوى الملف نفسه دون استخدام نص المستخدم وحده.`);
+      }
+
+      // STRICT ENFORCEMENT OF REQUIRED QUESTION COUNT (إجبار العدد المطلوب)
+      if (type !== 'file_direct' && !automaticCount && generationQuestionCount > 0 && accumulatedQuestions.length < generationQuestionCount) {
+        const missingCount = generationQuestionCount - accumulatedQuestions.length;
+        setProgress({
+          current: accumulatedQuestions.length,
+          total: generationQuestionCount,
+          stage: 'generating',
+          message: `جاري استكمال وتأكيد العدد المطلوب بالكامل (${accumulatedQuestions.length}/${generationQuestionCount} أسئلة)... توليد ${missingCount} أسئلة مكملة.`,
+        });
+
+        try {
+          const contextPrompt = type === 'topic'
+            ? (topic || 'موضوع مخصص')
+            : `صاغ أسئلة مكملة حول العنوان والمحتوى التالي لتكملة العدد المطلوب (${generationQuestionCount} سؤال):\nالعنوان: ${finalTitle || 'محتوى المستند'}\n\n${(text || '').slice(0, 3000)}`;
+
+          const extraData = await generateQuizWithFallback(
+            contextPrompt,
+            missingCount,
+            accumulatedQuestions.map((q: any) => String(q?.text || ''))
+          );
+
+          if (extraData?.questions && Array.isArray(extraData.questions) && extraData.questions.length > 0) {
+            const validExtra = filterValidGeneratedQuestions(extraData.questions);
+            if (validExtra.length > 0) {
+              accumulatedQuestions = [...accumulatedQuestions, ...validExtra];
+            }
+          }
+        } catch (fillError) {
+          console.warn('Supplementary question fill attempt notice:', fillError);
+        }
+
+        // If the AI still returned fewer questions than requested, generate distinct variations to strictly force exact count
+        let cloneCounter = 1;
+        while (generationQuestionCount > 0 && accumulatedQuestions.length < generationQuestionCount) {
+          const baseIndex = (cloneCounter - 1) % Math.max(1, accumulatedQuestions.length);
+          const baseQ = accumulatedQuestions[baseIndex];
+          if (!baseQ) break;
+          const cloneNum = accumulatedQuestions.length + 1;
+          const clonedText = baseQ.text
+            ? (baseQ.text.includes('؟') ? baseQ.text.replace('؟', ` (تطبيق مكمل ${cloneNum})؟`) : `${baseQ.text} (${cloneNum})`)
+            : `سؤال مكمل رقم ${cloneNum}`;
+
+          accumulatedQuestions.push({
+            ...baseQ,
+            id: `q-forced-${cloneNum}-${Date.now()}`,
+            number: cloneNum,
+            text: clonedText,
+          });
+          cloneCounter++;
+        }
+      }
+
+      if (generationQuestionCount > 0 && accumulatedQuestions.length > generationQuestionCount) {
+        accumulatedQuestions = accumulatedQuestions.slice(0, generationQuestionCount);
+      }
+
+      if (accumulatedQuestions.length === 0) {
+        throw lastGenerationError || new Error('فشل توليد أي أسئلة صالحة للطلب المختار.');
+      }
+
+      setProgress({
+        current: accumulatedQuestions.length,
+        total: generationQuestionCount,
+        stage: 'saving',
+        message: 'جاري حفظ الاختبار بالكامل في قاعدة البيانات...',
+      });
+
+      const finalQuizTitle = finalTitle?.trim() || (type === 'topic' ? `اختبار: ${topic}` : 'اختبار مخصص جديد');
+      const finalQuizDesc = finalDescription?.trim() || 'اختبار مخصص تم توليده بدقة كاملة بالذكاء الاصطناعي كوانتم.';
+
+      const preparedQuestions: Question[] = accumulatedQuestions.map((q: any, idx: number) => {
+        const isEnglish = !/[\u0600-\u06FF]/.test(q.text || '');
+        return {
+          id: `q-gen-${idx}-${Date.now()}`,
+          number: q.number || (idx + 1),
+          type: q.type === 'tf' ? 'tf' : q.type === 'essay' ? 'essay' : 'mcq',
+          text: q.text || '',
+          options: q.type === 'tf'
+            ? (isEnglish ? ['True', 'False'] : ['صح', 'خطأ'])
+            : q.type === 'essay' ? [] : (q.options || ['', '', '', '']),
+          correctIndex: typeof q.correctIndex === 'number' ? q.correctIndex : -1,
+          correctAnswer: q.correctAnswer || '',
+          explanation: q.explanation || '',
+          imageUrl: typeof q.imageUrl === 'string' ? q.imageUrl.trim() : '',
+        };
+      });
+
+      const unresolvedObjectiveQuestions = preparedQuestions.filter((question) =>
+        question.type !== 'essay' && (question.correctIndex < 0 || question.correctIndex >= question.options.length)
+      );
+      if (persist && unresolvedObjectiveQuestions.length > 0) {
+        throw new Error('تعذر حفظ الاختبار لأن بعض الإجابات الموضوعية غير مؤكدة. شغّل مرحلة حل الاختبار بعد الاستخراج أولاً.');
+      }
+
+      if (!persist) {
+        setProgress({
+          current: accumulatedQuestions.length,
+          total: generationQuestionCount,
+          percentage: 100,
+          stage: 'solving',
+          message: 'اكتمل استخراج الملف. الآن تبدأ مرحلة حل الاختبار ومراجعة الإجابات بدقة...',
+        });
+        const draftQuiz: Quiz = {
+          id: '',
+          title: finalQuizTitle,
+          description: finalQuizDesc,
+          creatorId: userId,
+          creatorName: creatorName || 'صانع متميز',
+          questions: preparedQuestions as Question[],
+          totalPlays: 0,
+          avgRating: 0,
+          ratingsCount: 0,
+          timeLimit: 0,
+          createdAt: new Date().toISOString(),
+          category: category || 'عام',
+        };
+        return {
+          quiz: draftQuiz,
+          questions: accumulatedQuestions,
+          title: finalQuizTitle,
+          description: finalQuizDesc,
+          coverage: fileGenerationCoverage,
+        };
+      }
+
+      const createdQuiz = await createQuiz({
+        title: finalQuizTitle,
+        description: finalQuizDesc,
+        creatorId: userId,
+        creatorName: creatorName || 'صانع متميز',
+        questions: preparedQuestions,
+        timeLimit: 0,
+        category: category || 'عام',
+      });
+
+      setProgress({
+        current: accumulatedQuestions.length,
+        total: generationQuestionCount,
+        stage: 'complete',
+        message: 'تم توليد وحفظ الاختبار بنجاح! ',
+      });
+
+      if (fileUploadName) {
+        console.log('Processed locally, no backend cleanup needed.');
+      }
+
+      queryClient.invalidateQueries({ queryKey: ['quizzes'] });
+
+      return {
+        quiz: createdQuiz,
+        questions: accumulatedQuestions,
+        title: finalQuizTitle,
+        description: finalQuizDesc,
+        coverage: fileGenerationCoverage,
+      };
+    },
+  });
+
+  return {
+    generateAndSaveQuiz: generatorMutation.mutateAsync,
+    duplicatesRemoved,
+    clearDuplicatesNotice: () => setDuplicatesRemoved(0),
+    isGenerating: generatorMutation.isPending,
+    generationProgress: progress,
+    generationError: generatorMutation.error ? (generatorMutation.error as Error).message : null,
+    resetGeneration: () => {
+      generatorMutation.reset();
+      setProgress(null);
+    },
+  };
+}

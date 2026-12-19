@@ -1,0 +1,829 @@
+import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../data/quizspace_repository.dart';
+import '../design/qs_motion.dart';
+import '../design/qs_tokens.dart';
+import '../design/qs_widgets.dart';
+import '../models/admin_models.dart';
+import 'admin_broadcast_screen.dart';
+import 'admin_essay_screen.dart';
+import 'admin_payments_screen.dart';
+import 'admin_quiz_editor_screen.dart';
+import 'admin_reports_screen.dart';
+
+/// How many keyless questions one page of the worklist shows. The server
+/// returns up to fifty; the rest wait behind «عرض المزيد» instead of
+/// making the overview a mile long.
+const int _problemsPageSize = 8;
+
+/// What stays on the website, named exactly with its reason. The
+/// phone now carries the daily queues (essay grading, payment and
+/// store approvals, content reports, broadcast, maintenance); these
+/// are the desks that need a wide screen, bulk tools, or a permission
+/// contract of their own before they can live here honestly.
+const List<(String, String)> _webOnlyAreas = [
+  ('إدارة المستخدمين والحظر', 'بحث وتصفية وإيقاف حسابات على نطاق واسع'),
+  (
+    'خطط الاشتراك والكوبونات والعروض',
+    'تحرير أسعار ومدد وأكواد، مش قرار قبول/رفض'
+  ),
+  ('مراقبة الفصول الدراسية', 'تتبع فصول وأعضاء من غير ما تكون معلمها'),
+  ('مراقبة الذكاء الاصطناعي', 'سجلات ورسوم أداء محتاجة شاشة واسعة'),
+  ('كتالوج المكافآت والإطارات', 'تحرير منتجات وأسعار وصور'),
+  ('شارات التحقق', 'مراجعة طلبات توثيق بمرفقات'),
+  ('بوابة تسجيل الأعضاء', 'معروضة هنا للقراءة، والتبديل من الموقع'),
+  ('إصدارات التطبيق', 'نشر ومتابعة نسخ الأندرويد'),
+];
+
+/// The super admin's home screen: the platform numbers, and the work that is
+/// actually waiting. A keyless objective question is the one admin job the
+/// server cannot settle by itself, so the list sits here and opens the editor
+/// on the quiz it belongs to.
+class AdminOverviewScreen extends StatefulWidget {
+  const AdminOverviewScreen({super.key, required this.repository});
+
+  final QuizSpaceRepository repository;
+
+  @override
+  State<AdminOverviewScreen> createState() => _AdminOverviewScreenState();
+}
+
+class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
+  AdminOverview? _overview;
+  AdminQueueCounts? _queues;
+  List<Map<String, dynamic>> _problems = const [];
+  bool _loading = true;
+  String? _error;
+  String? _problemsError;
+  int _visibleProblems = _problemsPageSize;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  /// First load shows the skeleton; a refresh (pull or button) keeps the
+  /// numbers on screen and rolls the odometers to the new values.
+  Future<void> _load() async {
+    if (_overview == null) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+    try {
+      final overview = await widget.repository.loadAdminOverview();
+      if (mounted) {
+        setState(() {
+          _overview = overview;
+          _error = null;
+        });
+      }
+    } catch (error) {
+      if (mounted && _overview == null) {
+        setState(() => _error = error is MobileSessionException
+            ? error.message
+            : 'تعذر تحميل لوحة الإدارة. اسحب لتحت أو اضغط إعادة المحاولة.');
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+    try {
+      final problems = await widget.repository.loadAdminQuizKeyProblems();
+      if (mounted) {
+        setState(() {
+          _problems = problems;
+          _problemsError = null;
+          if (_visibleProblems > problems.length) {
+            _visibleProblems = _problemsPageSize;
+          }
+        });
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() => _problemsError = error is MobileSessionException
+            ? error.message
+            : 'تعذر تحميل الأسئلة الناقصة. اسحب لتحت للمحاولة تاني.');
+      }
+    }
+    // Queue counters fail soft on their own: a queue whose table or
+    // migration is not there yet shows no badge, not a broken panel.
+    try {
+      final queues = await widget.repository.loadAdminQueues();
+      if (mounted) setState(() => _queues = queues);
+    } catch (_) {
+      if (mounted && _queues == null) {
+        setState(() => _queues = const AdminQueueCounts());
+      }
+    }
+  }
+
+  Future<void> _openQueue(Widget screen) async {
+    await Navigator.of(context).push(QsRoute<void>(builder: (_) => screen));
+    if (mounted) await _load();
+  }
+
+  Future<void> _openEditor({String? quizId}) async {
+    await Navigator.of(context).push(QsRoute<void>(
+      builder: (_) => AdminQuizEditorScreen(
+          repository: widget.repository, initialQuizId: quizId),
+    ));
+    // Keys fixed (or a quiz deleted) in the editor change this list, so
+    // the worklist re-reads instead of showing yesterday's problems.
+    if (mounted) await _load();
+  }
+
+  Future<void> _openWebsite() async {
+    var opened = false;
+    try {
+      opened = await launchUrl(Uri.parse('https://quiz-space.live/#/admin'),
+          mode: LaunchMode.externalApplication);
+    } catch (_) {
+      opened = false;
+    }
+    if (!opened && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(
+            'مقدرناش نفتح الموقع. افتح ${qsIsolate('quiz-space.live')} من المتصفح وسجّل دخولك كأدمن.'),
+      ));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('لوحة السوبر أدمن'),
+        leading: IconButton(
+          onPressed: () => Navigator.of(context).maybePop(),
+          tooltip: 'رجوع',
+          // Back points at the start side. The icon mirrors itself in
+          // RTL, so arrow_back is the one that lands pointing right.
+          icon: const Icon(Icons.arrow_back_rounded),
+        ),
+        actions: [
+          IconButton(
+              onPressed: _load,
+              tooltip: 'تحديث',
+              icon: const Icon(Icons.refresh_rounded)),
+        ],
+      ),
+      body: QsPaper(
+        child: _loading && _overview == null
+            ? const _AdminOverviewSkeleton()
+            : _error != null && _overview == null
+                ? Padding(
+                    padding: const EdgeInsets.all(QsSpace.page),
+                    child: QsErrorState(
+                      title: 'لوحة الإدارة ما اتفتحتش',
+                      body: _error!,
+                      onRetry: _load,
+                    ),
+                  )
+                : RefreshIndicator(
+                    color: t.accent,
+                    backgroundColor: t.paperRaised,
+                    onRefresh: _load,
+                    child: ListView(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      padding: const EdgeInsetsDirectional.fromSTEB(
+                          QsSpace.page, QsSpace.lg, QsSpace.page, 32),
+                      children: [
+                        QsRise(index: 0, child: _OverviewHeader()),
+                        const SizedBox(height: QsSpace.md),
+                        QsRise(
+                            index: 1, child: _MetricRow(overview: _overview)),
+                        const SizedBox(height: QsSpace.md),
+                        QsRise(
+                          index: 2,
+                          child: _KeyProblemsCard(
+                            problems: _problems,
+                            error: _problemsError,
+                            visibleCount: _visibleProblems,
+                            onShowMore: () => setState(
+                                () => _visibleProblems += _problemsPageSize),
+                            onRetry: _load,
+                            onOpenQuiz: (quizId) => _openEditor(quizId: quizId),
+                          ),
+                        ),
+                        const SizedBox(height: QsSpace.md),
+                        QsRise(
+                          index: 3,
+                          child: _QueuesCard(
+                            queues: _queues,
+                            onOpenEssay: () => _openQueue(AdminEssayQueueScreen(
+                                repository: widget.repository)),
+                            onOpenPayments: () => _openQueue(
+                                AdminPaymentsScreen(
+                                    repository: widget.repository)),
+                            onOpenReports: () => _openQueue(AdminReportsScreen(
+                                repository: widget.repository)),
+                            onOpenBroadcast: () => _openQueue(
+                                AdminBroadcastScreen(
+                                    repository: widget.repository)),
+                          ),
+                        ),
+                        const SizedBox(height: QsSpace.md),
+                        QsRise(
+                            index: 4,
+                            child:
+                                _EditorEntryCard(onOpen: () => _openEditor())),
+                        const SizedBox(height: QsSpace.md),
+                        QsRise(
+                            index: 5,
+                            child: _WebOnlyCard(onOpenWebsite: _openWebsite)),
+                      ],
+                    ),
+                  ),
+      ),
+    );
+  }
+}
+
+/// The page's one big line, plus the honest rule under it.
+class _OverviewHeader extends StatelessWidget {
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('مؤشرات المنصة', style: QsType.hero(t)),
+        const SizedBox(height: 6),
+        Text(
+          'الأرقام من الخادم، وكل صلاحية إدارية يتم تأكيدها على الخادم قبل التنفيذ.',
+          style: QsType.small(t).copyWith(height: 1.5),
+        ),
+      ],
+    );
+  }
+}
+
+/// The three counters, odometer-rolled, in one row of stamped tiles.
+/// The row is delta-ready: a future «+N النهارده» line slots under the
+/// label without moving the number.
+class _MetricRow extends StatelessWidget {
+  const _MetricRow({required this.overview});
+
+  final AdminOverview? overview;
+
+  @override
+  Widget build(BuildContext context) {
+    // IntrinsicHeight, not stretch: the row lives in a ListView, where
+    // the height is unbounded and stretch would force infinity.
+    return IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: _AdminMetric(
+              label: 'المستخدمون',
+              value: overview?.users ?? 0,
+              icon: Icons.people_alt_outlined,
+            ),
+          ),
+          const SizedBox(width: QsSpace.sm),
+          Expanded(
+            child: _AdminMetric(
+              label: 'الاختبارات',
+              value: overview?.quizzes ?? 0,
+              icon: Icons.library_books_outlined,
+            ),
+          ),
+          const SizedBox(width: QsSpace.sm),
+          Expanded(
+            child: _AdminMetric(
+              label: 'المحاولات المحفوظة',
+              value: overview?.completions ?? 0,
+              icon: Icons.task_alt_rounded,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AdminMetric extends StatelessWidget {
+  const _AdminMetric(
+      {required this.label, required this.value, required this.icon});
+
+  final String label;
+  final int value;
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return QsCard(
+      padding: const EdgeInsets.symmetric(
+          horizontal: QsSpace.sm, vertical: QsSpace.md),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          QsIconTile(icon: icon, size: 36),
+          const SizedBox(height: QsSpace.sm),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: AlignmentDirectional.centerStart,
+            child: QsOdometer(
+              value: value,
+              semanticsLabel: '$label $value',
+              style: QsType.metric(t).copyWith(fontSize: 23),
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(label,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: QsType.micro(t)),
+        ],
+      ),
+    );
+  }
+}
+
+/// One quiz's slice of the visible worklist page.
+class _ProblemGroup {
+  const _ProblemGroup(
+      {required this.quizId, required this.title, required this.problems});
+
+  final String quizId;
+  final String title;
+  final List<Map<String, dynamic>> problems;
+}
+
+/// Groups the visible page by quiz, first-seen order kept. A quiz whose
+/// problems straddle a page boundary simply heads the next page too.
+List<_ProblemGroup> _groupProblems(List<Map<String, dynamic>> visible) {
+  final groups = <_ProblemGroup>[];
+  final byKey = <String, _ProblemGroup>{};
+  for (final problem in visible) {
+    final quizId = (problem['quiz_id'] ?? '').toString();
+    final title = (problem['quiz_title'] ?? '').toString();
+    final key = quizId.isNotEmpty ? quizId : title;
+    var group = byKey[key];
+    if (group == null) {
+      group = _ProblemGroup(quizId: quizId, title: title, problems: []);
+      byKey[key] = group;
+      groups.add(group);
+    }
+    group.problems.add(problem);
+  }
+  return groups;
+}
+
+/// The key-problems worklist: grouped by quiz, paged eight at a time,
+/// and stamped clean when there is nothing waiting.
+class _KeyProblemsCard extends StatelessWidget {
+  const _KeyProblemsCard({
+    required this.problems,
+    required this.error,
+    required this.visibleCount,
+    required this.onShowMore,
+    required this.onRetry,
+    required this.onOpenQuiz,
+  });
+
+  final List<Map<String, dynamic>> problems;
+  final String? error;
+  final int visibleCount;
+  final VoidCallback onShowMore;
+  final VoidCallback onRetry;
+  final ValueChanged<String> onOpenQuiz;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    if (error != null) {
+      return QsCard(
+        borderColor: t.brick,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(children: [
+              QsIconTile(
+                  icon: Icons.error_outline_rounded, tone: t.brick, size: 40),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: Text('تعذر تحميل الأسئلة الناقصة',
+                    style: QsType.cardTitle(t)),
+              ),
+            ]),
+            const SizedBox(height: QsSpace.sm),
+            Text(error!, style: QsType.small(t).copyWith(height: 1.5)),
+            const SizedBox(height: QsSpace.md),
+            QsGhostButton(
+                label: 'حاول تاني',
+                icon: Icons.refresh_rounded,
+                onPressed: onRetry),
+          ],
+        ),
+      );
+    }
+    if (problems.isEmpty) {
+      return QsCard(
+        child: Column(
+          children: [
+            const SizedBox(height: QsSpace.xs),
+            const QsStamp(text: 'كل المفاتيح سليمة', brass: true),
+            const SizedBox(height: QsSpace.md),
+            Text(
+              'كل أسئلة البنك عندها مفتاح إجابة، ومفيش سؤال محتاج تصحيح دلوقتي.',
+              textAlign: TextAlign.center,
+              style: QsType.small(t).copyWith(height: 1.5),
+            ),
+            const SizedBox(height: QsSpace.xs),
+          ],
+        ),
+      );
+    }
+
+    final visible = problems.take(visibleCount).toList(growable: false);
+    final groups = _groupProblems(visible);
+    final remaining = problems.length - visible.length;
+    return QsCard(
+      borderColor: t.brick,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(children: [
+            QsIconTile(
+                icon: Icons.report_gmailerrorred_rounded,
+                tone: t.brick,
+                size: 40),
+            const SizedBox(width: QsSpace.sm),
+            Expanded(
+              child: Text('${problems.length} سؤال من غير مفتاح إجابة',
+                  style: QsType.cardTitle(t)),
+            ),
+          ]),
+          const SizedBox(height: QsSpace.sm),
+          Text(
+            'اضغط على أي سؤال لتفتحه في المحرر وتحدد إجابته الصحيحة. الخادم يرفض الحفظ لو المفتاح لسه مش معروف.',
+            style: QsType.small(t).copyWith(height: 1.5),
+          ),
+          const SizedBox(height: QsSpace.sm),
+          for (final group in groups) ...[
+            const Divider(),
+            Padding(
+              padding: const EdgeInsets.only(top: QsSpace.sm, bottom: 2),
+              child: Row(children: [
+                Expanded(
+                  child: Text(
+                    group.title.isEmpty ? 'اختبار من غير اسم' : group.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: QsType.body(t)
+                        .copyWith(fontWeight: FontWeight.w800, fontSize: 13),
+                  ),
+                ),
+                const SizedBox(width: QsSpace.sm),
+                QsPill(
+                    label: '${group.problems.length} سؤال',
+                    tone: QsPillTone.brick),
+              ]),
+            ),
+            for (final problem in group.problems)
+              _ProblemRow(
+                text: (problem['text'] ?? '').toString(),
+                onTap: () => onOpenQuiz(group.quizId),
+              )
+          ],
+          if (remaining > 0) ...[
+            const SizedBox(height: QsSpace.md),
+            QsGhostButton(
+              label: 'عرض المزيد — باقي $remaining سؤال',
+              icon: Icons.expand_more_rounded,
+              onPressed: onShowMore,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _ProblemRow extends StatelessWidget {
+  const _ProblemRow({required this.text, required this.onTap});
+
+  final String text;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return QsPressable(
+      borderRadius: QsRadius.tile,
+      onTap: onTap,
+      semanticLabel: 'افتح في المحرر: $text',
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 44),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 7),
+          child: Row(children: [
+            Expanded(
+              child: Text(
+                text,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: QsType.small(t).copyWith(color: t.ink, height: 1.45),
+              ),
+            ),
+            const SizedBox(width: QsSpace.sm),
+            Icon(Icons.edit_rounded, size: 18, color: t.accent),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+/// The door into the quiz editor — the overview's one hero action.
+class _EditorEntryCard extends StatelessWidget {
+  const _EditorEntryCard({required this.onOpen});
+
+  final VoidCallback onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return QsCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(children: [
+            const QsIconTile(icon: Icons.edit_note_rounded, size: 40),
+            const SizedBox(width: QsSpace.sm),
+            Expanded(
+              child: Text('محرر الاختبارات ومفاتيح الإجابة',
+                  style: QsType.cardTitle(t)),
+            ),
+          ]),
+          const SizedBox(height: QsSpace.sm),
+          Text(
+            'عدّل عنوان أي اختبار ووصفه وأسئلته، وحدد الإجابة الصحيحة لأي سؤال، أو احذف اختبار نهائيًا. الحفظ والحذف يمروا على الخادم.',
+            style: QsType.small(t).copyWith(height: 1.5),
+          ),
+          const SizedBox(height: QsSpace.md),
+          QsPrimaryButton(
+            label: 'افتح المحرر',
+            // Forward in RTL points left; the icon mirrors itself.
+            icon: Icons.arrow_forward_rounded,
+            onPressed: onOpen,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The daily desks: four queues with their waiting counters. A null
+/// counter (queue not readable yet) hides the badge instead of
+/// printing a zero the server never said.
+class _QueuesCard extends StatelessWidget {
+  const _QueuesCard({
+    required this.queues,
+    required this.onOpenEssay,
+    required this.onOpenPayments,
+    required this.onOpenReports,
+    required this.onOpenBroadcast,
+  });
+
+  final AdminQueueCounts? queues;
+  final VoidCallback onOpenEssay;
+  final VoidCallback onOpenPayments;
+  final VoidCallback onOpenReports;
+  final VoidCallback onOpenBroadcast;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final payments = queues?.paymentsPending;
+    final store = queues?.storeOrdersPending;
+    final moneyCount = payments == null && store == null
+        ? null
+        : (payments ?? 0) + (store ?? 0);
+    return QsCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(children: [
+            const QsIconTile(icon: Icons.inbox_rounded, size: 40),
+            const SizedBox(width: QsSpace.sm),
+            Expanded(
+              child: Text('شغل الإدارة اليومي', style: QsType.cardTitle(t)),
+            ),
+          ]),
+          const SizedBox(height: QsSpace.sm),
+          Text(
+            'القوائم اللي بتستنى قرارك كل يوم، من الهاتف. كل قرار بيتنفذ على الخادم بعد تأكيد صلاحيتك هناك، وبيتسجل باسمك.',
+            style: QsType.small(t).copyWith(height: 1.5),
+          ),
+          const SizedBox(height: QsSpace.sm),
+          _QueueRow(
+            icon: Icons.rate_review_rounded,
+            title: 'تصحيح الأسئلة المقالية',
+            body: 'إجابات معلّقة مستنية درجة نهائية وملاحظة.',
+            count: queues?.essayPending,
+            onTap: onOpenEssay,
+          ),
+          const Divider(),
+          _QueueRow(
+            icon: Icons.payments_rounded,
+            title: 'اعتماد المدفوعات والمتجر',
+            body: 'طلبات اشتراك وطلبات نقاط نقدية، بالإيصال قبل القرار.',
+            count: moneyCount,
+            onTap: onOpenPayments,
+          ),
+          const Divider(),
+          _QueueRow(
+            icon: Icons.flag_rounded,
+            title: 'بلاغات المحتوى',
+            body: 'منشورات ورسائل مُبلَّغ عنها، بنصها قدامك للحسم.',
+            count: queues?.reportsOpen,
+            onTap: onOpenReports,
+          ),
+          const Divider(),
+          _QueueRow(
+            icon: Icons.campaign_rounded,
+            title: 'البث ووضع الصيانة',
+            body: 'إشعار لكل الأعضاء، ومفتاح صيانة المنصة.',
+            count: null,
+            onTap: onOpenBroadcast,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _QueueRow extends StatelessWidget {
+  const _QueueRow({
+    required this.icon,
+    required this.title,
+    required this.body,
+    required this.count,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String title;
+  final String body;
+  final int? count;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return QsPressable(
+      borderRadius: QsRadius.tile,
+      onTap: onTap,
+      semanticLabel: count == null || count == 0
+          ? 'افتح $title'
+          : 'افتح $title، $count منتظر',
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 56),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Row(
+            children: [
+              QsIconTile(icon: icon, size: 38),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title,
+                        style: QsType.body(t)
+                            .copyWith(fontWeight: FontWeight.w800)),
+                    Text(body, style: QsType.micro(t).copyWith(height: 1.45)),
+                  ],
+                ),
+              ),
+              const SizedBox(width: QsSpace.sm),
+              if (count != null && count! > 0)
+                QsPill(
+                    label: '$count منتظر', tone: QsPillTone.brick, filled: true)
+              else if (count == 0)
+                const QsPill(label: 'نضيفة', tone: QsPillTone.brass),
+              const SizedBox(width: 4),
+              Icon(Icons.arrow_forward_rounded, size: 18, color: t.accent),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The honest card: exactly what is not built here yet, and where it lives.
+class _WebOnlyCard extends StatelessWidget {
+  const _WebOnlyCard({required this.onOpenWebsite});
+
+  final VoidCallback onOpenWebsite;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return QsCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(children: [
+            const QsIconTile(icon: Icons.construction_outlined, size: 40),
+            const SizedBox(width: QsSpace.sm),
+            Expanded(
+              child: Text('لسه على الموقع بس', style: QsType.cardTitle(t)),
+            ),
+          ]),
+          const SizedBox(height: QsSpace.sm),
+          Text(
+            'شغل كل يوم بقى هنا: تصحيح المقالي، اعتماد المدفوعات والمتجر، بلاغات المحتوى، البث، والصيانة. اللي تحت ده لسه على الموقع، وكل قسم مكتوب جنبه ليه:',
+            style: QsType.small(t).copyWith(height: 1.5),
+          ),
+          const SizedBox(height: QsSpace.sm),
+          for (final (area, reason) in _webOnlyAreas) ...[
+            const Divider(),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 7),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Text(area,
+                        style: QsType.small(t).copyWith(
+                            color: t.ink, fontWeight: FontWeight.w800)),
+                  ),
+                  const SizedBox(width: QsSpace.sm),
+                  Expanded(
+                    child: Text(reason,
+                        style: QsType.micro(t).copyWith(height: 1.45)),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: QsSpace.md),
+          QsGhostButton(
+            label: 'افتح على الموقع',
+            icon: Icons.open_in_new_rounded,
+            onPressed: onOpenWebsite,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Shape-matched loading: hero line, three metric tiles, two cards.
+class _AdminOverviewSkeleton extends StatelessWidget {
+  const _AdminOverviewSkeleton();
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return SingleChildScrollView(
+      padding: const EdgeInsetsDirectional.fromSTEB(
+          QsSpace.page, QsSpace.lg, QsSpace.page, 32),
+      child: QsShimmer(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const QsSkeletonBox(height: 30, width: 190, radius: 12),
+            const SizedBox(height: QsSpace.sm),
+            const QsSkeletonBox(height: 14, radius: 7),
+            const SizedBox(height: QsSpace.lg),
+            Row(children: const [
+              Expanded(child: QsSkeletonBox(height: 118)),
+              SizedBox(width: QsSpace.sm),
+              Expanded(child: QsSkeletonBox(height: 118)),
+              SizedBox(width: QsSpace.sm),
+              Expanded(child: QsSkeletonBox(height: 118)),
+            ]),
+            const SizedBox(height: QsSpace.md),
+            const QsSkeletonBox(height: 210),
+            const SizedBox(height: QsSpace.md),
+            const QsSkeletonBox(height: 160),
+            const SizedBox(height: QsSpace.lg),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                        strokeWidth: 2, color: t.accent)),
+                const SizedBox(width: 8),
+                Text('نجهّز لوحة الإدارة…', style: QsType.micro(t)),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

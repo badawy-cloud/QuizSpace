@@ -1,0 +1,20 @@
+# Shorebird code-push configuration.
+# https://docs.shorebird.dev
+#
+# PLACEHOLDER — NOT A REAL APP ID. This file is ready for `shorebird
+# init`, which registers the app under the owner's Shorebird account and
+# replaces the app_id below with the real one. Until then Shorebird is
+# inert: a normal `flutter build` ignores this file, and no release or
+# patch can be created against a placeholder. The app_id is not a
+# secret; commit the real one when init writes it. Full steps:
+# docs/SHOREBIRD.md.
+app_id: PLACEHOLDER-RUN-SHOREBIRD-INIT
+
+# auto_update: the app checks for a patch in the background on launch
+# and applies it on the next restart. No code in the app drives this;
+# setting it to false would need package:shorebird_code_push.
+auto_update: true
+
+# Build releases and patches with the Flutter version this project is
+# developed and tested against, not the newest Shorebird supports.
+flutter_version: 3.35.3

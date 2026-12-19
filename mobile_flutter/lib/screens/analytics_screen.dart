@@ -1,0 +1,1455 @@
+// «التحليلات» — the numbers behind the profile, drawn on the paper/ink/
+// brass family. The charts are hand-painted CustomPainters (no chart
+// package): an accuracy trend over the latest attempts and the spread of
+// scores, both reading the saved completions the account already loads.
+//
+// Completions arrive newest-first (the list below reads «أحدث محاولة»
+// first), so the trend reverses its slice to run oldest → newest; in RTL
+// that is right → left, the direction the eye already travels.
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+
+import '../data/quizspace_repository.dart';
+import '../design/qs_motion.dart';
+import '../design/qs_tokens.dart';
+import '../design/qs_widgets.dart';
+import '../models/parity_depth3_models.dart';
+import '../models/profile_models.dart';
+
+/// Percent of one attempt, 0 when it somehow has no questions.
+int analyticsPercent(CompletionModel item) => item.totalQuestions > 0
+    ? (item.score / item.totalQuestions * 100).round()
+    : 0;
+
+/// The trend line's points: the latest [count] attempts, oldest first.
+List<int> analyticsTrendPercents(List<CompletionModel> completions,
+    {int count = 12}) {
+  final latest = completions.take(count).toList().reversed;
+  return [for (final item in latest) analyticsPercent(item)];
+}
+
+/// Score spread in four bands: under 50, 50–69, 70–84, 85 and up.
+List<int> analyticsScoreBuckets(List<CompletionModel> completions) {
+  final buckets = [0, 0, 0, 0];
+  for (final item in completions) {
+    final percent = analyticsPercent(item);
+    buckets[percent < 50
+        ? 0
+        : percent < 70
+            ? 1
+            : percent < 85
+                ? 2
+                : 3]++;
+  }
+  return buckets;
+}
+
+class AnalyticsScreen extends StatefulWidget {
+  const AnalyticsScreen({super.key, required this.repository});
+
+  final QuizSpaceRepository repository;
+
+  @override
+  State<AnalyticsScreen> createState() => _AnalyticsScreenState();
+}
+
+class _AnalyticsScreenState extends State<AnalyticsScreen> {
+  ProfileModel? _profile;
+  bool _loading = true;
+  bool _failed = false;
+
+  /// Depth reads fail soft beside the summary: a refused category table
+  /// never takes the trend and buckets down with it.
+  AnalyticsDepth? _depth;
+  bool _depthFailed = false;
+  List<TeacherQuiz> _teacherQuizzes = const [];
+  bool _teacherHasMore = false;
+  bool _loadingMoreTeacher = false;
+  TeacherQuizProgress? _teacherProgress;
+  String? _teacherQuizId;
+  bool _teacherLoading = false;
+  String? _teacherError;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _failed = false;
+      });
+    }
+    // Depth and teacher reads are independent of the profile, so they
+    // start now instead of after it; both fail soft on their own.
+    _loadDepth();
+    try {
+      final profile = await widget.repository.loadOwnProfile();
+      if (!mounted) return;
+      setState(() {
+        _profile = profile;
+        _loading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _failed = true;
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _loadDepth() async {
+    Future<void> depth() async {
+      try {
+        final result = await widget.repository.loadAnalyticsDepth();
+        if (!mounted) return;
+        setState(() {
+          _depth = result;
+          _depthFailed = false;
+        });
+      } catch (_) {
+        if (mounted) setState(() => _depthFailed = true);
+      }
+    }
+
+    Future<void> teacher() async {
+      try {
+        final quizzes = await widget.repository.loadTeacherQuizzes();
+        if (!mounted) return;
+        setState(() {
+          _teacherQuizzes = quizzes;
+          _teacherHasMore = quizzes.length >= 100;
+        });
+      } catch (_) {
+        // No teacher section rather than a wrong one; the summary stands.
+      }
+    }
+
+    await Future.wait([depth(), teacher()]);
+  }
+
+  Future<void> _loadMoreTeacherQuizzes() async {
+    if (_loadingMoreTeacher) return;
+    setState(() => _loadingMoreTeacher = true);
+    try {
+      final page = await widget.repository
+          .loadTeacherQuizzes(offset: _teacherQuizzes.length);
+      if (!mounted) return;
+      setState(() {
+        final known = _teacherQuizzes.map((quiz) => quiz.id).toSet();
+        _teacherQuizzes = [
+          ..._teacherQuizzes,
+          ...page.where((quiz) => !known.contains(quiz.id)),
+        ];
+        _teacherHasMore = page.length >= 100;
+        _loadingMoreTeacher = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loadingMoreTeacher = false);
+    }
+  }
+
+  Future<void> _openTeacherQuiz(String quizId) async {
+    if (_teacherLoading) return;
+    setState(() {
+      _teacherQuizId = quizId;
+      _teacherLoading = true;
+      _teacherError = null;
+    });
+    try {
+      final progress = await widget.repository.loadTeacherQuizProgress(quizId);
+      if (!mounted) return;
+      setState(() {
+        _teacherProgress = progress;
+        _teacherLoading = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _teacherLoading = false;
+        _teacherError = error is MobileSessionException
+            ? error.message
+            : 'تعذر تحميل تقدم الطلاب دلوقتي. حاول مرة أخرى.';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnalyticsView(
+      profile: _profile,
+      loading: _loading,
+      failed: _failed,
+      onRetry: _load,
+      depth: _depth,
+      depthFailed: _depthFailed,
+      teacherQuizzes: _teacherQuizzes,
+      teacherProgress: _teacherProgress,
+      teacherQuizId: _teacherQuizId,
+      teacherLoading: _teacherLoading,
+      teacherError: _teacherError,
+      onOpenTeacherQuiz: _openTeacherQuiz,
+      teacherHasMore: _teacherHasMore,
+      loadingMoreTeacher: _loadingMoreTeacher,
+      onLoadMoreTeacher: _loadMoreTeacherQuizzes,
+    );
+  }
+}
+
+/// Pure view for the capture harness and tests. Also opens as a route from
+/// «حسابي», so the back affordance appears only when there is a pop.
+class AnalyticsView extends StatelessWidget {
+  const AnalyticsView({
+    super.key,
+    required this.profile,
+    required this.loading,
+    required this.failed,
+    required this.onRetry,
+    this.depth,
+    this.depthFailed = false,
+    this.teacherQuizzes = const [],
+    this.teacherProgress,
+    this.teacherQuizId,
+    this.teacherLoading = false,
+    this.teacherError,
+    this.onOpenTeacherQuiz,
+    this.teacherHasMore = false,
+    this.loadingMoreTeacher = false,
+    this.onLoadMoreTeacher,
+  });
+
+  final ProfileModel? profile;
+  final bool loading;
+  final bool failed;
+  final VoidCallback onRetry;
+
+  /// Category breakdown + attempts table; null while loading or refused.
+  final AnalyticsDepth? depth;
+  final bool depthFailed;
+
+  /// The teacher view: own quizzes, and the opened one's student progress.
+  final List<TeacherQuiz> teacherQuizzes;
+  final TeacherQuizProgress? teacherProgress;
+  final String? teacherQuizId;
+  final bool teacherLoading;
+  final String? teacherError;
+  final ValueChanged<String>? onOpenTeacherQuiz;
+  final bool teacherHasMore;
+  final bool loadingMoreTeacher;
+  final VoidCallback? onLoadMoreTeacher;
+
+  static const _padding = EdgeInsetsDirectional.fromSTEB(
+      QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.xl);
+
+  @override
+  Widget build(BuildContext context) {
+    // The view prints its own sheet: as a shell tab the shell's paper is
+    // already there, but pushed as a route there was nothing behind the
+    // list and the heading sat ink-on-black.
+    return QsPaper(child: _content(context));
+  }
+
+  Widget _content(BuildContext context) {
+    if (loading) {
+      return ListView(
+        padding: _padding,
+        children: [QsCatalogSkeleton(cards: 4, label: 'بنجهّز تحليلاتك…')],
+      );
+    }
+    if (failed) {
+      return ListView(
+        padding: _padding,
+        children: [
+          QsErrorState(
+            title: 'تعذّر تحميل التحليلات',
+            body: 'مش قادرين نجيب أرقامك دلوقتي. اتأكد من الاتصال وجرّب تاني.',
+            onRetry: onRetry,
+          ),
+        ],
+      );
+    }
+    final me = profile;
+    if (me == null || me.completions.isEmpty) {
+      if (teacherQuizzes.isNotEmpty) {
+        return ListView(
+          padding: _padding,
+          children: [
+            if (Navigator.of(context).canPop()) const _BackRow(),
+            const QsSectionHeader(
+              title: 'ملخص الأداء',
+              subtitle:
+                  'حل اختبار واحد على الأقل، وهتلاقي دقتك واتجاه مستواك هنا.',
+            ),
+            const SizedBox(height: QsSpace.lg),
+            _TeacherSection(
+              quizzes: teacherQuizzes,
+              progress: teacherProgress,
+              selectedQuizId: teacherQuizId,
+              loading: teacherLoading,
+              error: teacherError,
+              onOpen: onOpenTeacherQuiz,
+              hasMore: teacherHasMore,
+              loadingMore: loadingMoreTeacher,
+              onLoadMore: onLoadMoreTeacher,
+            ),
+          ],
+        );
+      }
+      return ListView(
+        padding: _padding,
+        children: [
+          if (Navigator.of(context).canPop()) const _BackRow(),
+          QsEmptyState(
+            icon: Icons.insights_rounded,
+            title: 'لسه مفيش أرقام نقرأها',
+            body:
+                'حل اختبار واحد على الأقل، وهتلاقي دقتك واتجاه مستواك وتوزيع درجاتك مرسومين هنا.',
+            action: QsPrimaryButton(
+              label: 'حدّث التحليلات',
+              icon: Icons.refresh_rounded,
+              expand: false,
+              onPressed: onRetry,
+            ),
+          ),
+        ],
+      );
+    }
+    return _AnalyticsBody(
+      profile: me,
+      depth: depth,
+      depthFailed: depthFailed,
+      teacherQuizzes: teacherQuizzes,
+      teacherProgress: teacherProgress,
+      teacherQuizId: teacherQuizId,
+      teacherLoading: teacherLoading,
+      teacherError: teacherError,
+      onOpenTeacherQuiz: onOpenTeacherQuiz,
+      teacherHasMore: teacherHasMore,
+      loadingMoreTeacher: loadingMoreTeacher,
+      onLoadMoreTeacher: onLoadMoreTeacher,
+      onRetry: onRetry,
+    );
+  }
+}
+
+class _BackRow extends StatelessWidget {
+  const _BackRow();
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: QsSpace.md),
+      child: Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: const QsBackButton(),
+      ),
+    );
+  }
+}
+
+class _AnalyticsBody extends StatelessWidget {
+  const _AnalyticsBody({
+    required this.profile,
+    this.depth,
+    this.depthFailed = false,
+    this.teacherQuizzes = const [],
+    this.teacherProgress,
+    this.teacherQuizId,
+    this.teacherLoading = false,
+    this.teacherError,
+    this.onOpenTeacherQuiz,
+    this.teacherHasMore = false,
+    this.loadingMoreTeacher = false,
+    this.onLoadMoreTeacher,
+    this.onRetry,
+  });
+
+  final ProfileModel profile;
+  final AnalyticsDepth? depth;
+  final bool depthFailed;
+  final List<TeacherQuiz> teacherQuizzes;
+  final TeacherQuizProgress? teacherProgress;
+  final String? teacherQuizId;
+  final bool teacherLoading;
+  final String? teacherError;
+  final ValueChanged<String>? onOpenTeacherQuiz;
+  final bool teacherHasMore;
+  final bool loadingMoreTeacher;
+  final VoidCallback? onLoadMoreTeacher;
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final completions = profile.completions;
+    final totalQuestions =
+        completions.fold<int>(0, (sum, item) => sum + item.totalQuestions);
+    final totalCorrect =
+        completions.fold<int>(0, (sum, item) => sum + item.score);
+    final overall =
+        totalQuestions > 0 ? (totalCorrect / totalQuestions * 100).round() : 0;
+    final trend = analyticsTrendPercents(completions);
+    final buckets = analyticsScoreBuckets(completions);
+
+    return ListView(
+      padding: AnalyticsView._padding,
+      children: [
+        if (Navigator.of(context).canPop()) const _BackRow(),
+        const QsRise(
+          child: QsSectionHeader(
+            title: 'ملخص الأداء',
+            subtitle: 'قراءة مباشرة من محاولاتك المحفوظة في حسابك.',
+          ),
+        ),
+        const SizedBox(height: QsSpace.md),
+        QsRise(
+          index: 1,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: _StatTile(
+                  icon: Icons.track_changes_rounded,
+                  label: 'الدقة الإجمالية',
+                  value: overall,
+                  suffix: '%',
+                ),
+              ),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: _StatTile(
+                  icon: Icons.assignment_turned_in_outlined,
+                  label: 'عدد المحاولات المحفوظة',
+                  value: completions.length,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: QsSpace.sm),
+        QsRise(
+          index: 2,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: _StatTile(
+                  icon: Icons.check_circle_outline_rounded,
+                  label: 'إجابات صحيحة',
+                  value: totalCorrect,
+                  tone: context.qs.success,
+                ),
+              ),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: _StatTile(
+                  icon: Icons.quiz_outlined,
+                  label: 'أسئلة تمت رؤيتها',
+                  value: totalQuestions,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: QsSpace.lg),
+        QsRise(index: 3, child: _TrendCard(trend: trend)),
+        const SizedBox(height: QsSpace.sm),
+        QsRise(index: 4, child: _BucketsCard(buckets: buckets)),
+        if (depth != null && depth!.categories.isNotEmpty) ...[
+          const SizedBox(height: QsSpace.lg),
+          _CategorySection(categories: depth!.categories),
+        ] else if (depthFailed) ...[
+          const SizedBox(height: QsSpace.lg),
+          _DepthFailedNote(onRetry: onRetry),
+        ],
+        if (teacherQuizzes.isNotEmpty) ...[
+          const SizedBox(height: QsSpace.lg),
+          _TeacherSection(
+            quizzes: teacherQuizzes,
+            progress: teacherProgress,
+            selectedQuizId: teacherQuizId,
+            loading: teacherLoading,
+            error: teacherError,
+            onOpen: onOpenTeacherQuiz,
+            hasMore: teacherHasMore,
+            loadingMore: loadingMoreTeacher,
+            onLoadMore: onLoadMoreTeacher,
+          ),
+        ],
+        const SizedBox(height: QsSpace.lg),
+        if (depth != null && depth!.attempts.isNotEmpty) ...[
+          QsSectionHeader(
+            title: 'جدول المحاولات',
+            subtitle:
+                'أحدث ${depth!.attempts.length} محاولة محفوظة، الأحدث الأول، بالمادة والنتيجة.',
+          ),
+          const SizedBox(height: QsSpace.md),
+          for (var i = 0; i < depth!.attempts.length; i++)
+            QsRise(
+              index: 5 + i,
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: QsSpace.sm),
+                child: _AttemptTile(attempt: depth!.attempts[i]),
+              ),
+            ),
+        ] else ...[
+          QsSectionHeader(
+            title: 'آخر المحاولات',
+            subtitle:
+                'أحدث ${completions.take(30).length} محاولة محفوظة، الأحدث الأول.',
+          ),
+          const SizedBox(height: QsSpace.md),
+          for (var i = 0; i < completions.take(30).length; i++)
+            QsRise(
+              index: 5 + i,
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: QsSpace.sm),
+                child: _CompletionTile(item: completions[i]),
+              ),
+            ),
+        ],
+      ],
+    );
+  }
+}
+
+/// One honest number on a stamped tile; the digits roll, never jump.
+class _StatTile extends StatelessWidget {
+  const _StatTile({
+    required this.icon,
+    required this.label,
+    required this.value,
+    this.suffix = '',
+    this.tone,
+  });
+
+  final IconData icon;
+  final String label;
+  final int value;
+  final String suffix;
+  final Color? tone;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return QsCard(
+      padding: const EdgeInsets.all(QsSpace.md),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          QsIconTile(icon: icon, tone: tone),
+          const SizedBox(width: QsSpace.sm),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: AlignmentDirectional.centerStart,
+                        child: QsOdometer(
+                          value: value,
+                          semanticsLabel: '$label $value$suffix',
+                        ),
+                      ),
+                    ),
+                    if (suffix.isNotEmpty) ...[
+                      const SizedBox(width: 3),
+                      Text(suffix,
+                          style: QsType.micro(t).copyWith(
+                              color: t.accent, fontWeight: FontWeight.w800)),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 2),
+                Text(label,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: QsType.micro(t)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Accuracy over the latest attempts, ink line on paper with brass points.
+class _TrendCard extends StatelessWidget {
+  const _TrendCard({required this.trend});
+
+  /// Oldest first, percents 0–100.
+  final List<int> trend;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final rtl = Directionality.of(context) == TextDirection.rtl;
+    final summary = trend.isEmpty
+        ? 'مفيش محاولات بعد'
+        : 'اتجاه الدقة في آخر ${trend.length} محاولة: '
+            'بدأت ${trend.first}% ووصلت ${trend.last}%، '
+            'وأعلى نقطة ${trend.reduce(math.max)}%';
+    return QsCard(
+      padding: const EdgeInsets.all(QsSpace.md),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text('اتجاه الدقة',
+                    style: QsType.small(t)
+                        .copyWith(color: t.ink, fontWeight: FontWeight.w800)),
+              ),
+              QsPill(
+                label: qsIsolate('آخر ${trend.length} محاولة'),
+                tone: QsPillTone.neutral,
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text('كل نقطة محاولة، والأحدث عند الطرف الأخير من الخط.',
+              style: QsType.micro(t)),
+          const SizedBox(height: QsSpace.sm),
+          Semantics(
+            label: summary,
+            child: ExcludeSemantics(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // The scale, as real text so it follows the theme and the
+                  // text size instead of being baked into the painting.
+                  SizedBox(
+                    width: 34,
+                    height: 132,
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        for (final mark in const ['100%', '50%', '0%'])
+                          QsBidiText(mark,
+                              style: QsType.micro(t)
+                                  .copyWith(color: t.inkFaint, fontSize: 10.5)),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: QsSpace.sm),
+                  Expanded(
+                    child: TweenAnimationBuilder<double>(
+                      tween: Tween(begin: 0, end: 1),
+                      duration: qsReduceMotion(context)
+                          ? Duration.zero
+                          : QsMotion.scramble,
+                      curve: QsMotion.easeEnter,
+                      builder: (context, progress, _) => CustomPaint(
+                        key: const Key('analytics-trend-chart'),
+                        size: const Size(double.infinity, 132),
+                        painter: _TrendPainter(
+                          percents: trend,
+                          progress: progress,
+                          rtl: rtl,
+                          ink: t.ink,
+                          brass: t.brass,
+                          accent: t.accent,
+                          grid: t.line,
+                          paper: t.paperRaised,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: Text('الأقدم',
+                    style: QsType.micro(t).copyWith(color: t.inkFaint)),
+              ),
+              Text('الأحدث',
+                  style: QsType.micro(t)
+                      .copyWith(color: t.accent, fontWeight: FontWeight.w800)),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TrendPainter extends CustomPainter {
+  const _TrendPainter({
+    required this.percents,
+    required this.progress,
+    required this.rtl,
+    required this.ink,
+    required this.brass,
+    required this.accent,
+    required this.grid,
+    required this.paper,
+  });
+
+  final List<int> percents;
+  final double progress;
+  final bool rtl;
+  final Color ink;
+  final Color brass;
+  final Color accent;
+  final Color grid;
+  final Color paper;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const padTop = 8.0;
+    const padBottom = 8.0;
+    const padSide = 8.0;
+    final plotW = size.width - padSide * 2;
+    final plotH = size.height - padTop - padBottom;
+
+    // Gridlines at 0 / 50 / 100, hairlines on the sheet.
+    final gridPaint = Paint()
+      ..color = grid
+      ..strokeWidth = 1;
+    for (final fraction in const [0.0, 0.5, 1.0]) {
+      final y = padTop + plotH * (1 - fraction);
+      canvas.drawLine(
+          Offset(padSide, y), Offset(size.width - padSide, y), gridPaint);
+    }
+    if (percents.isEmpty) return;
+
+    Offset pointAt(int index) {
+      final step = percents.length == 1 ? 0.0 : index / (percents.length - 1);
+      // Oldest at the start side: right in RTL, left in LTR.
+      final x =
+          rtl ? size.width - padSide - plotW * step : padSide + plotW * step;
+      final y = padTop + plotH * (1 - percents[index].clamp(0, 100) / 100);
+      return Offset(x, y);
+    }
+
+    final points = [for (var i = 0; i < percents.length; i++) pointAt(i)];
+
+    // The wash under the line, revealed with the same progress.
+    if (points.length > 1) {
+      final line = Path()..moveTo(points.first.dx, points.first.dy);
+      for (final point in points.skip(1)) {
+        line.lineTo(point.dx, point.dy);
+      }
+      final revealed = _reveal(line, progress);
+      final wash = Path.from(revealed)
+        ..lineTo(points.last.dx, padTop + plotH)
+        ..lineTo(points.first.dx, padTop + plotH)
+        ..close();
+      canvas.drawPath(wash, Paint()..color = accent.withValues(alpha: .14));
+      canvas.drawPath(
+        revealed,
+        Paint()
+          ..color = ink
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.4
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
+    }
+
+    // Brass points, the newest one stamped larger.
+    final shown = (points.length * progress).ceil().clamp(1, points.length);
+    for (var i = 0; i < shown; i++) {
+      final newest = i == points.length - 1;
+      canvas.drawCircle(
+        points[i],
+        newest ? 5.5 : 3.6,
+        Paint()..color = newest ? brass : paper,
+      );
+      canvas.drawCircle(
+        points[i],
+        newest ? 5.5 : 3.6,
+        Paint()
+          ..color = newest ? accent : ink
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = newest ? 2 : 1.6,
+      );
+    }
+  }
+
+  /// The first [progress] of [path] by length — the line draws itself in
+  /// the direction time runs, never sideways.
+  Path _reveal(Path path, double progress) {
+    if (progress >= 1) return path;
+    final metric = path.computeMetrics().first;
+    return metric.extractPath(0, metric.length * progress.clamp(0, 1));
+  }
+
+  @override
+  bool shouldRepaint(_TrendPainter old) =>
+      old.percents != percents ||
+      old.progress != progress ||
+      old.rtl != rtl ||
+      old.ink != ink ||
+      old.brass != brass ||
+      old.accent != accent ||
+      old.grid != grid ||
+      old.paper != paper;
+}
+
+/// How the scores spread: four stamped bars, counts on top, bands below.
+class _BucketsCard extends StatelessWidget {
+  const _BucketsCard({required this.buckets});
+
+  final List<int> buckets;
+
+  static const _labels = ['أقل من 50%', '50–69%', '70–84%', '85% فأكثر'];
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final total = buckets.fold<int>(0, (sum, count) => sum + count);
+    final summary = [
+      for (var i = 0; i < buckets.length; i++)
+        '${_labels[i]}: ${buckets[i]} محاولة',
+    ].join('، ');
+    return QsCard(
+      padding: const EdgeInsets.all(QsSpace.md),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text('توزيع الدرجات',
+                    style: QsType.small(t)
+                        .copyWith(color: t.ink, fontWeight: FontWeight.w800)),
+              ),
+              QsPill(
+                label: qsIsolate('$total محاولة'),
+                tone: QsPillTone.neutral,
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text('محاولاتك متقسمة حسب الدرجة، من الأقل للأعلى.',
+              style: QsType.micro(t)),
+          const SizedBox(height: QsSpace.sm),
+          Semantics(
+            label: 'توزيع الدرجات: $summary',
+            child: ExcludeSemantics(
+              child: Column(
+                children: [
+                  TweenAnimationBuilder<double>(
+                    tween: Tween(begin: 0, end: 1),
+                    duration: qsReduceMotion(context)
+                        ? Duration.zero
+                        : QsMotion.scramble,
+                    curve: QsMotion.easeEnter,
+                    builder: (context, progress, _) => CustomPaint(
+                      key: const Key('analytics-buckets-chart'),
+                      size: const Size(double.infinity, 118),
+                      painter: _BucketsPainter(
+                        buckets: buckets,
+                        progress: progress,
+                        rtl: Directionality.of(context) == TextDirection.rtl,
+                        fills: [t.brick, t.brass, t.accent, t.success],
+                        edge: t.lineStrong,
+                        baseline: t.line,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      for (var i = 0; i < buckets.length; i++)
+                        Expanded(
+                          child: Column(
+                            children: [
+                              QsBidiText(
+                                '${buckets[i]}',
+                                textAlign: TextAlign.center,
+                                style: QsType.small(t).copyWith(
+                                    color: t.ink, fontWeight: FontWeight.w900),
+                              ),
+                              QsBidiText(
+                                _labels[i],
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                textAlign: TextAlign.center,
+                                style: QsType.micro(t).copyWith(fontSize: 10.5),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BucketsPainter extends CustomPainter {
+  const _BucketsPainter({
+    required this.buckets,
+    required this.progress,
+    required this.rtl,
+    required this.fills,
+    required this.edge,
+    required this.baseline,
+  });
+
+  final List<int> buckets;
+  final double progress;
+  final bool rtl;
+  final List<Color> fills;
+  final Color edge;
+  final Color baseline;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const padTop = 10.0;
+    final plotH = size.height - padTop;
+    final slot = size.width / buckets.length;
+    final barW = math.min(46.0, slot * .58);
+    final peak = buckets.fold<int>(0, math.max);
+
+    canvas.drawLine(
+      Offset(0, size.height - .5),
+      Offset(size.width, size.height - .5),
+      Paint()
+        ..color = baseline
+        ..strokeWidth = 1,
+    );
+
+    for (var i = 0; i < buckets.length; i++) {
+      // Lowest band at the start side, highest at the end: in RTL the
+      // bars climb toward the left, the way the trend line runs.
+      final order = rtl ? buckets.length - 1 - i : i;
+      final centerX = slot * order + slot / 2;
+      final fraction = peak == 0 ? 0.0 : buckets[i] / peak;
+      // A band with attempts never shrinks to an invisible sliver; an
+      // empty band is a pressed-in slot, honest about the zero.
+      final height =
+          buckets[i] == 0 ? 5.0 : math.max(14.0, plotH * fraction) * progress;
+      final rect = Rect.fromLTWH(
+        centerX - barW / 2,
+        size.height - height,
+        barW,
+        height,
+      );
+      final rrect = RRect.fromRectAndCorners(
+        rect,
+        topLeft: const Radius.circular(7),
+        topRight: const Radius.circular(7),
+      );
+      canvas.drawRRect(
+        rrect,
+        Paint()
+          ..color = buckets[i] == 0
+              ? edge.withValues(alpha: .25)
+              : fills[i].withValues(alpha: .88),
+      );
+      canvas.drawRRect(
+        rrect,
+        Paint()
+          ..color = edge
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_BucketsPainter old) =>
+      old.buckets != buckets ||
+      old.progress != progress ||
+      old.rtl != rtl ||
+      old.fills != fills ||
+      old.edge != edge ||
+      old.baseline != baseline;
+}
+
+class _CompletionTile extends StatelessWidget {
+  const _CompletionTile({required this.item});
+
+  final CompletionModel item;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final percentage = analyticsPercent(item);
+    final strong = percentage >= 80;
+    final date = item.createdAt;
+    return QsCard(
+      padding: const EdgeInsetsDirectional.fromSTEB(
+          QsSpace.md, QsSpace.sm, QsSpace.md, QsSpace.sm),
+      radius: QsRadius.panel,
+      child: Row(
+        children: [
+          QsIconTile(
+            icon: strong ? Icons.check_rounded : Icons.trending_up_rounded,
+            tone: strong ? t.success : null,
+          ),
+          const SizedBox(width: QsSpace.sm),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    QsBidiText(
+                      '${item.score} / ${item.totalQuestions}',
+                      style: QsType.cardTitle(t).copyWith(fontSize: 15.5),
+                    ),
+                    const SizedBox(width: QsSpace.sm),
+                    Expanded(
+                      child: Text(
+                        date == null
+                            ? 'محاولة محفوظة'
+                            : qsIsolate(
+                                '${date.day}/${date.month}/${date.year}'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: QsType.micro(t),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                QsProgressBar(
+                  value: percentage,
+                  total: 100,
+                  showLabel: false,
+                  height: 6,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: QsSpace.sm),
+          QsPill(
+            label: qsIsolate('$percentage%'),
+            tone: strong ? QsPillTone.ink : QsPillTone.brass,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+String _analyticsDate(DateTime? date) => date == null
+    ? 'محاولة محفوظة'
+    : qsIsolate('${date.day}/${date.month}/${date.year}');
+
+/// The category breakdown: accuracy per subject with its attempt count,
+/// so a weak subject reads at a glance instead of hiding in the average.
+class _CategorySection extends StatelessWidget {
+  const _CategorySection({required this.categories});
+
+  final List<AnalyticsCategory> categories;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const QsSectionHeader(
+          title: 'مستواك في كل مادة',
+          subtitle: 'دقتك في كل تصنيف من محاولاتك المحفوظة، الأنشط الأول.',
+        ),
+        const SizedBox(height: QsSpace.md),
+        QsCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (var i = 0; i < categories.length; i++) ...[
+                if (i > 0) Divider(color: t.line, height: QsSpace.lg),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(categories[i].category,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: QsType.cardTitle(t).copyWith(fontSize: 15)),
+                    ),
+                    QsPill(
+                      label: qsIsolate('${categories[i].accuracy}%'),
+                      tone: categories[i].accuracy >= 80
+                          ? QsPillTone.ink
+                          : QsPillTone.brass,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                QsProgressBar(
+                  value: categories[i].accuracy,
+                  total: 100,
+                  showLabel: false,
+                  height: 7,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '${qsIsolate('${categories[i].questions}')} سؤالًا في ${categories[i].attempts} محاولة',
+                  style: QsType.micro(t),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _DepthFailedNote extends StatelessWidget {
+  const _DepthFailedNote({this.onRetry});
+
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return QsCard(
+      child: Row(
+        children: [
+          const QsIconTile(icon: Icons.insights_rounded),
+          const SizedBox(width: QsSpace.sm),
+          Expanded(
+            child: Text(
+              'تفاصيل المواد والمحاولات مش متاحة دلوقتي، والملخص اللي فوق شغال.',
+              style: QsType.small(t).copyWith(height: 1.6),
+            ),
+          ),
+          if (onRetry != null)
+            QsGhostButton(label: 'حاول تاني', onPressed: onRetry),
+        ],
+      ),
+    );
+  }
+}
+
+/// One attempts-table row: quiz title, subject, score, percent, date.
+class _AttemptTile extends StatelessWidget {
+  const _AttemptTile({required this.attempt});
+
+  final AnalyticsAttempt attempt;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final strong = attempt.percent >= 80;
+    return QsCard(
+      padding: const EdgeInsetsDirectional.fromSTEB(
+          QsSpace.md, QsSpace.sm, QsSpace.md, QsSpace.sm),
+      radius: QsRadius.panel,
+      child: Row(
+        children: [
+          QsIconTile(
+            icon: strong ? Icons.check_rounded : Icons.trending_up_rounded,
+            tone: strong ? t.success : null,
+          ),
+          const SizedBox(width: QsSpace.sm),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  attempt.quizTitle.isEmpty
+                      ? 'اختبار محفوظ'
+                      : attempt.quizTitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: QsType.cardTitle(t).copyWith(fontSize: 15),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '${attempt.category} · ${qsIsolate('${attempt.score} / ${attempt.totalQuestions}')} · ${_analyticsDate(attempt.createdAt)}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: QsType.micro(t),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: QsSpace.sm),
+          QsPill(
+            label: qsIsolate('${attempt.percent}%'),
+            tone: strong ? QsPillTone.ink : QsPillTone.brass,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The teacher view: your quizzes, and for the opened one each student's
+/// progress — the classroom roster when the quiz belongs to a class, the
+/// students who actually sat it otherwise.
+class _TeacherSection extends StatelessWidget {
+  const _TeacherSection({
+    required this.quizzes,
+    required this.progress,
+    required this.selectedQuizId,
+    required this.loading,
+    required this.error,
+    required this.onOpen,
+    this.hasMore = false,
+    this.loadingMore = false,
+    this.onLoadMore,
+  });
+
+  final List<TeacherQuiz> quizzes;
+  final TeacherQuizProgress? progress;
+  final String? selectedQuizId;
+  final bool loading;
+  final String? error;
+  final ValueChanged<String>? onOpen;
+  final bool hasMore;
+  final bool loadingMore;
+  final VoidCallback? onLoadMore;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const QsSectionHeader(
+          title: 'تقدم طلابك',
+          subtitle:
+              'اختر اختبارًا من اختباراتك عشان تشوف مين خلّص ونتيجة كل طالب.',
+        ),
+        const SizedBox(height: QsSpace.md),
+        Wrap(
+          spacing: QsSpace.sm,
+          runSpacing: QsSpace.sm,
+          children: [
+            for (final quiz in quizzes)
+              _TeacherQuizChip(
+                quiz: quiz,
+                selected: quiz.id == selectedQuizId,
+                onTap: onOpen == null ? null : () => onOpen!(quiz.id),
+              ),
+          ],
+        ),
+        if (onLoadMore != null) ...[
+          const SizedBox(height: QsSpace.md),
+          QsShowMoreButton(
+            hasMore: hasMore,
+            loading: loadingMore,
+            onPressed: onLoadMore,
+            label: 'عرض المزيد من اختباراتك',
+            endLabel: 'دي كل اختباراتك',
+          ),
+        ],
+        if (loading) ...[
+          const SizedBox(height: QsSpace.md),
+          Row(
+            children: [
+              SizedBox(
+                width: 16,
+                height: 16,
+                child:
+                    CircularProgressIndicator(strokeWidth: 2, color: t.accent),
+              ),
+              const SizedBox(width: QsSpace.sm),
+              Text('بنحمّل تقدم الطلاب…', style: QsType.small(t)),
+            ],
+          ),
+        ] else if (error != null) ...[
+          const SizedBox(height: QsSpace.md),
+          Text(error!,
+              style: QsType.small(t)
+                  .copyWith(color: t.brick, fontWeight: FontWeight.w800)),
+        ] else if (progress != null) ...[
+          const SizedBox(height: QsSpace.md),
+          _TeacherProgressCard(progress: progress!),
+        ],
+      ],
+    );
+  }
+}
+
+class _TeacherQuizChip extends StatelessWidget {
+  const _TeacherQuizChip({
+    required this.quiz,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final TeacherQuiz quiz;
+  final bool selected;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return QsPressable(
+      borderRadius: QsRadius.chip,
+      semanticLabel: quiz.title,
+      onTap: onTap,
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 44, maxWidth: 300),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: selected ? t.primaryFill : t.paperRaised,
+          borderRadius: BorderRadius.circular(QsRadius.chip),
+          border: Border.all(color: selected ? t.brass : t.lineStrong),
+          boxShadow: selected ? t.hardShadow(dx: 2, dy: 2) : null,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              quiz.inClassroom ? Icons.groups_rounded : Icons.quiz_outlined,
+              size: 17,
+              color: selected ? t.onPrimary : t.brass,
+            ),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                quiz.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: QsType.micro(t).copyWith(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w800,
+                  color: selected ? t.onPrimary : t.ink,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TeacherProgressCard extends StatelessWidget {
+  const _TeacherProgressCard({required this.progress});
+
+  final TeacherQuizProgress progress;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final students = progress.students;
+    return QsCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            progress.quizTitle,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: QsType.cardTitle(t).copyWith(fontSize: 16),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            progress.inClassroom
+                ? 'قائمة الفصل وحالة كل طالب في الاختبار.'
+                : 'الطلاب اللي حلّوا الاختبار ده فعليًا، بأحدث نتيجة لكل طالب.',
+            style: QsType.small(t).copyWith(height: 1.6),
+          ),
+          const SizedBox(height: QsSpace.sm),
+          Wrap(
+            spacing: QsSpace.sm,
+            runSpacing: QsSpace.sm,
+            children: [
+              QsPill(label: '${progress.completedCount} خلّصوا'),
+              QsPill(
+                  label: '${progress.students.length} طالب',
+                  tone: QsPillTone.neutral),
+              if (progress.averagePercent != null)
+                QsPill(
+                    label: 'متوسط ${qsIsolate('${progress.averagePercent}%')}',
+                    tone: QsPillTone.brass),
+              QsPill(
+                  label: '${progress.attemptsCount} محاولة',
+                  tone: QsPillTone.neutral),
+            ],
+          ),
+          const SizedBox(height: QsSpace.sm),
+          if (students.isEmpty)
+            Text(
+              progress.inClassroom
+                  ? 'الفصل لسه مفيهوش طلاب مسجلين.'
+                  : 'لسه محدش حل الاختبار ده. شاركه وهيظهر هنا تقدم كل طالب.',
+              style: QsType.small(t).copyWith(height: 1.6),
+            )
+          else
+            for (var i = 0; i < students.length; i++) ...[
+              if (i > 0) Divider(color: t.line, height: QsSpace.lg),
+              _StudentRow(student: students[i]),
+            ],
+        ],
+      ),
+    );
+  }
+}
+
+class _StudentRow extends StatelessWidget {
+  const _StudentRow({required this.student});
+
+  final TeacherStudentProgress student;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final done = student.completed;
+    return Row(
+      children: [
+        QsIconTile(
+          icon: done ? Icons.check_rounded : Icons.hourglass_empty_rounded,
+          tone: done ? t.success : null,
+          size: 38,
+        ),
+        const SizedBox(width: QsSpace.sm),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                student.studentName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: QsType.cardTitle(t)
+                    .copyWith(fontSize: 14.5, color: done ? t.ink : t.inkSoft),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                done
+                    ? '${qsIsolate('${student.score ?? 0} / ${student.totalQuestions ?? 0}')} · ${student.attemptsCount} محاولة · ${_analyticsDate(student.completedAt)}'
+                    : 'لسه مابدأش الاختبار',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: QsType.micro(t),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: QsSpace.sm),
+        if (done)
+          QsPill(
+            label: qsIsolate('${student.percent ?? 0}%'),
+            tone: (student.percent ?? 0) >= 80
+                ? QsPillTone.ink
+                : QsPillTone.brass,
+          )
+        else
+          const QsPill(label: 'في الانتظار', tone: QsPillTone.neutral),
+      ],
+    );
+  }
+}

@@ -1,0 +1,319 @@
+import 'package:flutter/material.dart';
+
+import '../data/quizspace_repository.dart';
+import '../design/qs_motion.dart';
+import '../design/qs_tokens.dart';
+import '../design/qs_widgets.dart';
+import '../models/admin_models.dart';
+import 'admin_widgets.dart';
+
+/// Broadcast + maintenance: the two platform-wide switches that make
+/// sense from a phone. The broadcast contract is the web RPC's own —
+/// title and body to every member except the sender, no narrower
+/// target exists — behind a confirm sheet and a tight server rate
+/// limit. Maintenance flips only that switch; the registration gate
+/// is shown read-only and stays on the web.
+class AdminBroadcastScreen extends StatefulWidget {
+  const AdminBroadcastScreen({super.key, required this.repository});
+
+  final QuizSpaceRepository repository;
+
+  @override
+  State<AdminBroadcastScreen> createState() => _AdminBroadcastScreenState();
+}
+
+class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
+  final TextEditingController _titleController = TextEditingController();
+  final TextEditingController _bodyController = TextEditingController();
+  AdminPlatformSettings? _settings;
+  bool _settingsLoading = true;
+  String? _settingsError;
+  bool _sending = false;
+  bool _toggling = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSettings();
+  }
+
+  @override
+  void dispose() {
+    _titleController.dispose();
+    _bodyController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadSettings() async {
+    setState(() {
+      _settingsLoading = true;
+      _settingsError = null;
+    });
+    try {
+      final settings = await widget.repository.loadAdminPlatformSettings();
+      if (mounted) setState(() => _settings = settings);
+    } catch (error) {
+      if (mounted) {
+        setState(() => _settingsError =
+            adminErrorText(error, 'تعذر تحميل حالة المنصة دلوقتي. جرّب تاني.'));
+      }
+    } finally {
+      if (mounted) setState(() => _settingsLoading = false);
+    }
+  }
+
+  Future<void> _send() async {
+    final title = _titleController.text.trim();
+    final body = _bodyController.text.trim();
+    if (title.isEmpty || body.isEmpty || _sending) return;
+    final confirmed = await showAdminConfirm(
+      context,
+      title: 'إرسال لكل الأعضاء؟',
+      body:
+          '«$title» هيوصل إشعارًا في صندوق كل عضو على المنصة (عداك انت)، ومش هيتسترجع. الحد على الخادم 5 بثوث في اليوم.',
+      confirmLabel: 'ابعت للكل',
+      icon: Icons.campaign_rounded,
+    );
+    if (!confirmed || !mounted) return;
+    setState(() => _sending = true);
+    try {
+      final recipients = await widget.repository
+          .broadcastAdminNotification(title: title, body: body);
+      if (!mounted) return;
+      _titleController.clear();
+      _bodyController.clear();
+      adminSnack(context, 'اتبعت الإشعار ووصل لـ$recipients عضو.');
+    } catch (error) {
+      if (mounted) {
+        adminSnack(context,
+            adminErrorText(error, 'تعذر إرسال الإشعار دلوقتي. جرّب تاني.'));
+      }
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  Future<void> _toggleMaintenance(bool enabled) async {
+    if (_toggling) return;
+    final confirmed = await showAdminConfirm(
+      context,
+      title: enabled ? 'تشغيل وضع الصيانة؟' : 'إيقاف وضع الصيانة؟',
+      body: enabled
+          ? 'الموقع هيعرض شاشة الصيانة للأعضاء لحد ما توقفه. بوابة التسجيل مش هتتلمس.'
+          : 'المنصة هترجع متاحة للأعضاء على الموقع فورًا.',
+      confirmLabel: enabled ? 'شغّل الصيانة' : 'أوقف الصيانة',
+      icon: Icons.construction_rounded,
+      danger: enabled,
+    );
+    if (!confirmed || !mounted) return;
+    setState(() => _toggling = true);
+    try {
+      final settings = await widget.repository.setAdminMaintenance(enabled);
+      if (!mounted) return;
+      setState(() => _settings = settings);
+      adminSnack(
+          context,
+          settings.maintenanceMode
+              ? 'وضع الصيانة اشتغل على المنصة.'
+              : 'وضع الصيانة وقف، المنصة متاحة.');
+    } catch (error) {
+      if (mounted) {
+        adminSnack(context,
+            adminErrorText(error, 'تعذر تبديل وضع الصيانة دلوقتي. جرّب تاني.'));
+      }
+    } finally {
+      if (mounted) setState(() => _toggling = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AdminQueueScaffold(
+      title: 'البث والصيانة',
+      onRefresh: _loadSettings,
+      child: ListView(
+        padding: const EdgeInsetsDirectional.fromSTEB(
+            QsSpace.page, QsSpace.lg, QsSpace.page, 32),
+        children: [
+          const QsRise(
+            index: 0,
+            child: AdminQueueHeader(
+              title: 'كلمة للمنصة كلها',
+              body:
+                  'إشعار عام يوصل كل الأعضاء، ومفتاح صيانة يقفل الموقع وقت الشغل عليه. الاتنين بيتنفذوا على الخادم وبيتسجلوا باسمك.',
+            ),
+          ),
+          const SizedBox(height: QsSpace.md),
+          QsRise(index: 1, child: _broadcastCard(context)),
+          const SizedBox(height: QsSpace.md),
+          QsRise(index: 2, child: _maintenanceCard(context)),
+        ],
+      ),
+    );
+  }
+
+  Widget _broadcastCard(BuildContext context) {
+    final t = context.qs;
+    return QsCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const QsIconTile(icon: Icons.campaign_rounded, size: 40),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child:
+                    Text('إشعار عام لكل الأعضاء', style: QsType.cardTitle(t)),
+              ),
+            ],
+          ),
+          const SizedBox(height: QsSpace.sm),
+          Text(
+            'الهدف الوحيد اللي عقد الموقع يعرفه هو كل الأعضاء — مفيش استهداف لفئة أو فصل من هنا، ومش هنمثل إن فيه.',
+            style: QsType.small(t).copyWith(height: 1.5),
+          ),
+          const SizedBox(height: QsSpace.md),
+          ValueListenableBuilder<TextEditingValue>(
+            valueListenable: _titleController,
+            builder: (context, titleValue, _) =>
+                ValueListenableBuilder<TextEditingValue>(
+              valueListenable: _bodyController,
+              builder: (context, bodyValue, _) {
+                final ready = titleValue.text.trim().isNotEmpty &&
+                    bodyValue.text.trim().isNotEmpty;
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    TextField(
+                      controller: _titleController,
+                      maxLength: 120,
+                      style:
+                          QsType.body(t).copyWith(fontWeight: FontWeight.w800),
+                      decoration: adminFieldDecoration(t,
+                          label: 'عنوان الإشعار',
+                          hint: 'مثال: تحديث جديد وصل',
+                          counter: qsIsolate(
+                              '${titleValue.text.trim().length} / 120')),
+                    ),
+                    const SizedBox(height: QsSpace.sm),
+                    TextField(
+                      controller: _bodyController,
+                      maxLines: 4,
+                      minLines: 3,
+                      maxLength: 800,
+                      style: QsType.body(t).copyWith(height: 1.55),
+                      decoration: adminFieldDecoration(t,
+                          label: 'نص الإشعار',
+                          hint: 'اكتب الخبر باختصار، سطرين يكفوا.',
+                          counter: qsIsolate(
+                              '${bodyValue.text.trim().length} / 800')),
+                    ),
+                    const SizedBox(height: QsSpace.md),
+                    QsPrimaryButton(
+                      label: 'راجع وابعت للكل',
+                      icon: Icons.campaign_rounded,
+                      busy: _sending,
+                      onPressed: ready && !_sending ? _send : null,
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _maintenanceCard(BuildContext context) {
+    final t = context.qs;
+    final settings = _settings;
+    return QsCard(
+      borderColor: settings?.maintenanceMode == true ? t.brick : null,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              QsIconTile(
+                  icon: Icons.construction_rounded,
+                  tone: settings?.maintenanceMode == true ? t.brick : null,
+                  size: 40),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: Text('وضع الصيانة', style: QsType.cardTitle(t)),
+              ),
+              if (settings != null)
+                QsPill(
+                  label: settings.maintenanceMode ? 'شغال دلوقتي' : 'مقفول',
+                  tone: settings.maintenanceMode
+                      ? QsPillTone.brick
+                      : QsPillTone.brass,
+                  filled: settings.maintenanceMode,
+                ),
+            ],
+          ),
+          const SizedBox(height: QsSpace.sm),
+          if (_settingsLoading && settings == null)
+            Row(
+              children: [
+                SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                        strokeWidth: 2, color: t.accent)),
+                const SizedBox(width: 8),
+                Text('نجيب حالة المنصة…', style: QsType.micro(t)),
+              ],
+            )
+          else if (_settingsError != null && settings == null) ...[
+            Text(_settingsError!, style: QsType.small(t).copyWith(height: 1.5)),
+            const SizedBox(height: QsSpace.md),
+            QsGhostButton(
+              label: 'حاول تاني',
+              icon: Icons.refresh_rounded,
+              height: 46,
+              onPressed: _loadSettings,
+            ),
+          ] else if (settings != null) ...[
+            Text(
+              settings.maintenanceMode
+                  ? 'الموقع بيعرض شاشة الصيانة للأعضاء دلوقتي. وقّفها لما الشغل يخلص.'
+                  : 'المنصة متاحة للأعضاء. شغّل الصيانة بس وقت ما تكون بتشتغل على الموقع فعلًا.',
+              style: QsType.small(t).copyWith(height: 1.5),
+            ),
+            const SizedBox(height: QsSpace.md),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    settings.maintenanceMode
+                        ? 'الصيانة شغالة'
+                        : 'تشغيل وضع الصيانة',
+                    style: QsType.body(t).copyWith(fontWeight: FontWeight.w800),
+                  ),
+                ),
+                Switch(
+                  value: settings.maintenanceMode,
+                  onChanged: _toggling ? null : _toggleMaintenance,
+                ),
+              ],
+            ),
+            const Divider(),
+            AdminFact(
+              label: 'تسجيل الأعضاء',
+              value: settings.allowRegistrations
+                  ? 'مفتوح (بيتغيّر من الموقع)'
+                  : 'مقفل (بيتغيّر من الموقع)',
+            ),
+            if (adminRelativeTime(settings.updatedAt).isNotEmpty)
+              AdminFact(
+                  label: 'آخر تعديل',
+                  value: adminRelativeTime(settings.updatedAt)),
+          ],
+        ],
+      ),
+    );
+  }
+}

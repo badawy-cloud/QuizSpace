@@ -1,0 +1,8 @@
+# The lint set this app is held to.
+#
+# CI runs `flutter create` before it analyzes, and that step writes this file
+# when the repo does not carry one, so CI analyzes with flutter_lints while a
+# plain local `flutter analyze` has no lint set at all. That is how a change can
+# pass locally and fail CI on an info. Carrying the file here is what makes the
+# two agree.
+include: package:flutter_lints/flutter.yaml

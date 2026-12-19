@@ -1,0 +1,24 @@
+/* The library's hold-to-delete pill. The vendored HoldButton takes its colours
+   as inline --hb-* styles, so the palette arrives through these variables: the
+   dark theme then changes it without the component knowing about themes. */
+
+.quiz-hold-delete-wrap {
+  display: inline-flex;
+}
+
+.quiz-hold-delete.hold-button {
+  --quiz-hold-bg: rgb(254 242 242);
+  --quiz-hold-ink: #b91c1c;
+  border: 1px solid rgb(254 202 202);
+  font-weight: 800;
+}
+
+.quiz-hold-delete.hold-button:not(:disabled):hover {
+  border-color: rgb(252 165 165);
+}
+
+.dark .quiz-hold-delete.hold-button {
+  --quiz-hold-bg: rgb(69 10 10 / 0.35);
+  --quiz-hold-ink: #fca5a5;
+  border-color: rgb(127 29 29 / 0.6);
+}

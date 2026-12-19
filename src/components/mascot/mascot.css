@@ -1,0 +1,100 @@
+/* حركة كوزمو الماسكوت: صورة شفافة لكل حالة والحركة تحويلات فوقها،
+   حوالين قاعدة الشخصية (transform-origin تحت) زي نسخة الأبلكيشن. */
+.qs-mascot {
+  display: inline-block;
+  flex: none;
+  overflow: visible;
+  transform-origin: 50% 100%;
+}
+.qs-mascot-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  user-select: none;
+  /* تبديل الحالة: دخول ناعم بتكبير خفيف */
+  animation: qs-mascot-swap 0.22s ease-out;
+  transform-origin: 50% 100%;
+}
+@keyframes qs-mascot-swap {
+  from { opacity: 0; transform: scale(0.92); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+/* تنفّس هادي */
+.qs-mascot--idle,
+.qs-mascot--waiting,
+.qs-mascot--empty {
+  animation: qs-mascot-breathe 2.6s ease-in-out infinite;
+}
+@keyframes qs-mascot-breathe {
+  0%, 100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(-1.5%) scale(1.008); }
+}
+
+/* تلويح متمايل */
+.qs-mascot--welcome {
+  animation: qs-mascot-wave 1.2s ease-in-out infinite;
+}
+@keyframes qs-mascot-wave {
+  0%, 100% { transform: rotate(-2.6deg); }
+  50% { transform: rotate(2.6deg) translateY(-1%); }
+}
+
+/* ميلان التفكير */
+.qs-mascot--thinking {
+  animation: qs-mascot-think 2.6s ease-in-out infinite;
+}
+@keyframes qs-mascot-think {
+  0%, 100% { transform: rotate(-1.7deg); }
+  50% { transform: rotate(1.7deg); }
+}
+
+/* نطّة الفرح + نبضة التصفيق */
+.qs-mascot--celebrate {
+  animation: qs-mascot-clap 0.62s ease-in-out infinite;
+}
+@keyframes qs-mascot-clap {
+  0%, 100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(-4.5%) scale(1.035); }
+}
+.qs-mascot--win,
+.qs-mascot--streak,
+.qs-mascot--success {
+  animation: qs-mascot-bounce 0.9s ease-in-out infinite;
+}
+@keyframes qs-mascot-bounce {
+  0%, 100% { transform: translateY(0) rotate(-1.1deg); }
+  50% { transform: translateY(-6%) rotate(1.1deg); }
+}
+
+/* هزّة الغلط والخطأ */
+.qs-mascot--wrong,
+.qs-mascot--error {
+  animation: qs-mascot-shake 0.55s ease-in-out 3;
+}
+@keyframes qs-mascot-shake {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-1.8%); }
+  75% { transform: translateX(1.8%); }
+}
+
+/* تمايل الزعل */
+.qs-mascot--sad,
+.qs-mascot--lose {
+  animation: qs-mascot-sway 3.2s ease-in-out infinite;
+}
+@keyframes qs-mascot-sway {
+  0%, 100% { transform: rotate(-1deg) translateY(1%); }
+  50% { transform: rotate(1deg) translateY(1%); }
+}
+
+/* تقليل الحركة: وضعية ثابتة واضحة، مفيش أي أنيميشن */
+@media (prefers-reduced-motion: reduce) {
+  .qs-mascot,
+  .qs-mascot-img {
+    animation: none !important;
+  }
+}
+
+.qs-mascot-video { object-fit: cover; border-radius: 18%; }

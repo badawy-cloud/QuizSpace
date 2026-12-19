@@ -1,0 +1,186 @@
+import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+/// The launcher-icon variants. [id] is the wire name shared with the
+/// Android activity-aliases (`ic_launcher_<id>` resources, `.icon.<Name>`
+/// components) and with the persisted preference — renaming one means
+/// renaming it in the manifest, MainActivity and the icon generator too.
+enum AppIconVariant {
+  defaultIcon('default', 'الافتراضية'),
+  winter('winter', 'الشتاء'),
+  spring('spring', 'الربيع'),
+  summer('summer', 'الصيف'),
+  autumn('autumn', 'الخريف'),
+  ramadan('ramadan', 'رمضان'),
+  eidFitr('eid_fitr', 'عيد الفطر'),
+  eidAdha('eid_adha', 'عيد الأضحى'),
+  newYear('new_year', 'رأس السنة');
+
+  const AppIconVariant(this.id, this.label);
+
+  final String id;
+  final String label;
+
+  String get previewAsset => 'assets/app_icons/icon_$id.png';
+
+  static AppIconVariant fromId(String? id) => values.firstWhere(
+        (variant) => variant.id == id,
+        orElse: () => AppIconVariant.defaultIcon,
+      );
+}
+
+/// Which icon a date calls for, when the automatic mode is on.
+///
+/// Priority: New Year, then the two Eids, then Ramadan, then the season
+/// (northern hemisphere — Egypt). The Hijri dates are the Umm al-Qura
+/// expected dates; moon sighting can move an occasion by a day, which is
+/// why each window opens a day early and the manual picker always wins.
+/// The table covers 2026–2028; after that the seasons and New Year keep
+/// working and the Hijri occasions simply stop matching until the table
+/// is extended (one row per year, below).
+abstract final class AppIconSchedule {
+  /// (Ramadan begins, Eid al-Fitr, Eid al-Adha) per Gregorian year,
+  /// Umm al-Qura expected dates.
+  static final _hijri = <int, (DateTime, DateTime, DateTime)>{
+    2026: (DateTime(2026, 2, 18), DateTime(2026, 3, 20), DateTime(2026, 5, 27)),
+    2027: (DateTime(2027, 2, 8), DateTime(2027, 3, 9), DateTime(2027, 5, 16)),
+    2028: (DateTime(2028, 1, 28), DateTime(2028, 2, 26), DateTime(2028, 5, 5)),
+  };
+
+  static AppIconVariant variantForDate(DateTime date) {
+    final day = DateTime(date.year, date.month, date.day);
+    bool within(DateTime start, int days) =>
+        !day.isBefore(start) && day.isBefore(start.add(Duration(days: days)));
+
+    // New Year: 30 Dec – 2 Jan, across the year boundary.
+    if ((day.month == 12 && day.day >= 30) ||
+        (day.month == 1 && day.day <= 2)) {
+      return AppIconVariant.newYear;
+    }
+    final hijri = _hijri[day.year];
+    if (hijri != null) {
+      final (ramadan, eidFitr, eidAdha) = hijri;
+      // Eid al-Fitr: the day itself plus two days of Eid, opening a day
+      // early for sighting differences. Checked before Ramadan so the
+      // Ramadan window (which runs up to it) hands over cleanly.
+      if (within(eidFitr.subtract(const Duration(days: 1)), 4)) {
+        return AppIconVariant.eidFitr;
+      }
+      // Eid al-Adha: from the Day of Arafah through the third day of
+      // Tashreeq.
+      if (within(eidAdha.subtract(const Duration(days: 1)), 5)) {
+        return AppIconVariant.eidAdha;
+      }
+      // Ramadan: a day early through the eve of Eid al-Fitr.
+      if (within(ramadan.subtract(const Duration(days: 1)),
+          eidFitr.difference(ramadan).inDays)) {
+        return AppIconVariant.ramadan;
+      }
+    }
+    return switch (day.month) {
+      12 || 1 || 2 => AppIconVariant.winter,
+      3 || 4 || 5 => AppIconVariant.spring,
+      6 || 7 || 8 => AppIconVariant.summer,
+      _ => AppIconVariant.autumn,
+    };
+  }
+}
+
+/// Reads and switches the launcher icon through the native alias channel,
+/// and remembers the choice on the device.
+///
+/// The persisted state is two keys: whether automatic mode is on, and the
+/// last variant applied. Automatic mode is off until the person turns it
+/// on in settings — an icon that changes itself uninvited reads as a
+/// different app. Picking a variant by hand turns automatic mode off, so
+/// a manual choice is never overridden on the next launch.
+class AppIconService {
+  AppIconService({MethodChannel? channel})
+      : _channel = channel ?? const MethodChannel(channelName);
+
+  static const channelName = 'io.quizspace.mobile/app-icon';
+  static const _autoKey = 'app_icon_auto';
+  static const _variantKey = 'app_icon_variant';
+
+  final MethodChannel _channel;
+
+  Future<bool> autoEnabled() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getBool(_autoKey) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// The variant the launcher is showing now, asked from Android itself;
+  /// falls back to the remembered choice when the channel cannot answer
+  /// (tests, non-Android).
+  Future<AppIconVariant> currentVariant() async {
+    try {
+      final id = await _channel.invokeMethod<String>('getCurrentIcon');
+      if (id != null) return AppIconVariant.fromId(id);
+    } catch (_) {
+      // Fall through to the remembered choice.
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return AppIconVariant.fromId(prefs.getString(_variantKey));
+    } catch (_) {
+      return AppIconVariant.defaultIcon;
+    }
+  }
+
+  /// Switches the launcher icon. Returns false when Android refused or
+  /// the channel is absent, so the UI can say so instead of pretending.
+  Future<bool> _apply(AppIconVariant variant) async {
+    try {
+      final ok =
+          await _channel.invokeMethod<bool>('setIcon', {'variant': variant.id});
+      if (ok != true) return false;
+    } catch (_) {
+      return false;
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_variantKey, variant.id);
+    } catch (_) {
+      // The icon switched; only remembering it failed.
+    }
+    return true;
+  }
+
+  /// A manual pick: applies [variant] and turns automatic mode off.
+  Future<bool> selectManually(AppIconVariant variant) async {
+    final ok = await _apply(variant);
+    if (ok) await _setAuto(false);
+    return ok;
+  }
+
+  /// Turns automatic mode on or off. Turning it on applies today's icon
+  /// immediately; turning it off leaves the current icon where it is.
+  Future<bool> setAuto(bool enabled, {DateTime? today}) async {
+    await _setAuto(enabled);
+    if (!enabled) return true;
+    return _apply(AppIconSchedule.variantForDate(today ?? DateTime.now()));
+  }
+
+  Future<void> _setAuto(bool enabled) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_autoKey, enabled);
+    } catch (_) {}
+  }
+
+  /// On launch: if automatic mode is on and the season or occasion has
+  /// moved since the icon was last applied, switch it. Silent and
+  /// best-effort — the launcher icon must never delay or break a launch.
+  Future<void> applyAutoOnLaunch({DateTime? today}) async {
+    try {
+      if (!await autoEnabled()) return;
+      final wanted = AppIconSchedule.variantForDate(today ?? DateTime.now());
+      if (wanted == await currentVariant()) return;
+      await _apply(wanted);
+    } catch (_) {}
+  }
+}

@@ -1,0 +1,67 @@
+import { describe, expect, it } from 'vitest';
+import { attachLabeledAnswers } from './modelAnswerLines';
+
+describe('attachLabeledAnswers', () => {
+  it('gives an essay its model answer from the labelled line', () => {
+    const section = [
+      'اشرح دور الكلوروفيل في البناء الضوئي.',
+      'الإجابة النموذجية: يمتص الكلوروفيل ضوء الشمس ويحوله إلى طاقة كيميائية.',
+    ].join('\n');
+    const rows: any[] = [{ text: 'اشرح دور الكلوروفيل في البناء الضوئي.', type: 'essay', options: [], correctIndex: 0 }];
+    const { rows: out, report } = attachLabeledAnswers(rows, section);
+    expect(out).toHaveLength(1);
+    expect(out[0].correctAnswer).toContain('يمتص الكلوروفيل');
+    expect(out[0].answerSource).toBe('marked');
+    expect(report.attached).toBe(1);
+  });
+
+  it('marks the option a labelled answer points at instead of adding it as a new option', () => {
+    const section = [
+      'أي تركيب يمتص الضوء في الورقة؟',
+      'أ) الكلوروفيل',
+      'ب) الجدار الخلوي',
+      'الإجابة النموذجية: الكلوروفيل',
+    ].join('\n');
+    const rows: any[] = [{ text: 'أي تركيب يمتص الضوء في الورقة؟', type: 'mcq', options: ['الكلوروفيل', 'الجدار الخلوي'], correctIndex: -1 }];
+    const { rows: out } = attachLabeledAnswers(rows, section);
+    expect(out[0].correctIndex).toBe(0);
+    expect(out[0].answerSource).toBe('marked');
+    expect(out[0].options).toHaveLength(2);
+  });
+
+  it('reads a true/false key label', () => {
+    const section = ['الشمس كوكب في المجموعة الشمسية.', 'الإجابة: خطأ'].join('\n');
+    const rows: any[] = [{ text: 'الشمس كوكب في المجموعة الشمسية.', type: 'tf', options: ['صح', 'خطأ'], correctIndex: -1 }];
+    const { rows: out } = attachLabeledAnswers(rows, section);
+    expect(out[0].correctIndex).toBe(1);
+    expect(out[0].answerSource).toBe('marked');
+  });
+
+  it('removes a label that arrived as a question and names it', () => {
+    const section = ['الإجابة النموذجية: يمتد الكولوروفيل حول ضوء الشمس.', 'ما هي وظيفة الجذور؟'].join('\n');
+    const rows: any[] = [
+      { text: 'الإجابة النموذجية: يمتد الكولوروفيل حول ضوء الشمس.', type: 'essay', options: [], correctIndex: 0 },
+      { text: 'ما هي وظيفة الجذور؟', type: 'essay', options: [], correctIndex: 0 },
+    ];
+    const { rows: out, report } = attachLabeledAnswers(rows, section);
+    expect(out).toHaveLength(1);
+    expect(out[0].text).toContain('وظيفة الجذور');
+    expect(report.dropped).toBe(1);
+    expect(report.droppedSamples[0]).toContain('الإجابة النموذجية');
+  });
+
+  it('does not overwrite a key that is already there', () => {
+    const section = ['أي تركيب يمتص الضوء؟', 'الإجابة النموذجية: الكلوروفيل'].join('\n');
+    const rows: any[] = [{ text: 'أي تركيب يمتص الضوء؟', type: 'mcq', options: ['الكلوروفيل', 'الجدار'], correctIndex: 1 }];
+    const { rows: out } = attachLabeledAnswers(rows, section);
+    expect(out[0].correctIndex).toBe(1);
+  });
+
+  it('says nothing about a section with no label', () => {
+    const section = 'ما هي وظيفة الجذور؟\nتمتص الماء والأملاح من التربة.';
+    const rows: any[] = [{ text: 'ما هي وظيفة الجذور؟', type: 'essay', options: [], correctIndex: 0 }];
+    const { rows: out, report } = attachLabeledAnswers(rows, section);
+    expect(out).toHaveLength(1);
+    expect(report).toEqual({ attached: 0, dropped: 0, droppedSamples: [] });
+  });
+});

@@ -1,0 +1,343 @@
+import { describe, expect, it } from 'vitest';
+import {
+  applyRequestedQuestionCount,
+  deriveQuizTitle,
+  isGenericQuizTitle,
+  normalizeAnswerText,
+  normalizeQuestions,
+  normalizeTrueFalseOptions,
+  questionFingerprint,
+  repairGeneratedQuestions,
+  repairGeneratedQuestionsDetailed,
+  resolveCorrectIndex,
+  sourceFileBaseName,
+  validateGeneratedQuestions,
+  validateStrictQuizPayload,
+} from './schemas';
+import { extractBalancedJson, parseJson } from './aiPipeline';
+
+describe('worker/src/extraction/schemas: Normalization & Parsing', () => {
+  describe('extractBalancedJson & parseJson', () => {
+    it('extracts balanced JSON objects and arrays from text', () => {
+      const text = 'Some preamble {"key": "value", "list": [1, 2, {"nested": true}]} extra text';
+      const extracted = extractBalancedJson(text, text.indexOf('{'));
+      expect(extracted).toBe('{"key": "value", "list": [1, 2, {"nested": true}]}');
+      expect(JSON.parse(extracted!)).toEqual({ key: 'value', list: [1, 2, { nested: true }] });
+    });
+
+    it('returns null on unclosed brackets or strings', () => {
+      expect(extractBalancedJson('{"unclosed": [1, 2}', 0)).toBeNull();
+      expect(extractBalancedJson('not json', 0)).toBeNull();
+    });
+
+    it('parses markdown fenced json blocks correctly', () => {
+      const fenced = '```json\n{"questions": [{"text": "Q1"}]}\n```';
+      expect(parseJson(fenced)).toEqual({ questions: [{ text: 'Q1' }] });
+    });
+
+    it('repairs trailing commas in JSON objects and arrays', () => {
+      const trailingCommaJson = 'Leading note {"title": "Test", "questions": [{"number": 1,},],} trailing note';
+      const parsed = parseJson(trailingCommaJson);
+      expect(parsed.title).toBe('Test');
+      expect(parsed.questions).toHaveLength(1);
+    });
+
+    it('throws when no valid JSON is found', () => {
+      expect(() => parseJson('Just plain unstructured chat text')).toThrow('AI returned invalid JSON.');
+    });
+  });
+
+  describe('normalizeAnswerText', () => {
+    it('normalizes diacritics, punctuation, spacing, and casing', () => {
+      expect(normalizeAnswerText('  سُؤَالٌ!  ')).toBe('سؤال');
+      expect(normalizeAnswerText('Option (A): TRUE.')).toBe('option a true');
+      expect(normalizeAnswerText('   Multiple   Spaces   ')).toBe('multiple spaces');
+    });
+  });
+
+  describe('normalizeTrueFalseOptions', () => {
+    it('harmonizes options to Latin True/False when question is Latin and options are Arabic', () => {
+      expect(normalizeTrueFalseOptions('Is the earth round?', ['صح', 'خطأ'])).toEqual(['True', 'False']);
+    });
+
+    it('harmonizes options to Arabic صح/خطأ when question is Arabic and options are Latin', () => {
+      expect(normalizeTrueFalseOptions('هل الأرض كروية؟', ['True', 'False'])).toEqual(['صح', 'خطأ']);
+    });
+
+    it('preserves matching language options', () => {
+      expect(normalizeTrueFalseOptions('هل الأرض كروية؟', ['صح', 'خطأ'])).toEqual(['صح', 'خطأ']);
+      expect(normalizeTrueFalseOptions('Is earth round?', ['True', 'False'])).toEqual(['True', 'False']);
+    });
+  });
+
+  describe('resolveCorrectIndex', () => {
+    const options = ['Paris', 'London', 'Berlin', 'Madrid'];
+
+    it('uses valid numeric correctIndex if within bounds', () => {
+      expect(resolveCorrectIndex({ correctIndex: 2 }, options, 'mcq')).toBe(2);
+    });
+
+    it('resolves correctIndex from correctAnswer text match', () => {
+      expect(resolveCorrectIndex({ correctAnswer: 'London' }, options, 'mcq')).toBe(1);
+      expect(resolveCorrectIndex({ correctAnswer: '  berlin. ' }, options, 'mcq')).toBe(2);
+    });
+
+    it('resolves True/False index from boolean words', () => {
+      const tfOptions = ['True', 'False'];
+      expect(resolveCorrectIndex({ correctAnswer: 'yes' }, tfOptions, 'tf')).toBe(0);
+      expect(resolveCorrectIndex({ correctAnswer: 'صحيح' }, tfOptions, 'tf')).toBe(0);
+      expect(resolveCorrectIndex({ correctAnswer: 'no' }, tfOptions, 'tf')).toBe(1);
+      expect(resolveCorrectIndex({ correctAnswer: 'خطأ' }, tfOptions, 'tf')).toBe(1);
+    });
+
+    it('returns -1 when no index or matching answer is found', () => {
+      expect(resolveCorrectIndex({ correctAnswer: 'Tokyo' }, options, 'mcq')).toBe(-1);
+      expect(resolveCorrectIndex({}, options, 'mcq')).toBe(-1);
+    });
+  });
+
+  describe('normalizeQuestions', () => {
+    it('extracts questions from diverse container keys (questions, items, data, quiz.questions)', () => {
+      const raw1 = { questions: [{ text: 'Q1', options: ['A', 'B'], correctIndex: 0 }] };
+      const raw2 = { items: [{ prompt: 'Q2', choices: ['C', 'D'], correctIndex: 1 }] };
+      const raw3 = { data: [{ questionText: 'Q3', type: 'essay' }] };
+      const raw4 = { quiz: { questions: [{ question: 'Q4', kind: 'tf', options: ['True', 'False'], correctIndex: 0 }] } };
+
+      expect(normalizeQuestions(raw1)).toHaveLength(1);
+      expect(normalizeQuestions(raw2)).toHaveLength(1);
+      expect(normalizeQuestions(raw3)).toHaveLength(1);
+      expect(normalizeQuestions(raw4)).toHaveLength(1);
+    });
+
+    it('deduplicates identical question texts', () => {
+      const duplicateList = [
+        { text: 'What is biology?', options: ['A', 'B'], correctIndex: 0 },
+        { text: '  What is biology?  ', options: ['A', 'B'], correctIndex: 0 },
+      ];
+      expect(normalizeQuestions(duplicateList)).toHaveLength(1);
+    });
+
+    it('filters questions by allowedTypes', () => {
+      const mixed = [
+        { text: 'Q1 MCQ', type: 'mcq', options: ['A', 'B'], correctIndex: 0 },
+        { text: 'Q2 Essay', type: 'essay' },
+        { text: 'Q3 TF', type: 'tf', options: ['True', 'False'], correctIndex: 0 },
+      ];
+      expect(normalizeQuestions(mixed, ['mcq'])).toHaveLength(1);
+      expect(normalizeQuestions(mixed, ['essay'])).toHaveLength(1);
+      expect(normalizeQuestions(mixed, ['mcq', 'tf'])).toHaveLength(2);
+    });
+
+    it('enforces empty options and -1 correctIndex on essay questions', () => {
+      const essay = [{ text: 'Write an essay about AI', type: 'essay', options: ['A', 'B'], correctIndex: 0 }];
+      const normalized = normalizeQuestions(essay);
+      expect(normalized[0].options).toEqual([]);
+      expect(normalized[0].correctIndex).toBe(-1);
+    });
+  });
+
+  describe('validateStrictQuizPayload', () => {
+    it('rejects a question missing the required type field', () => {
+      const result = validateStrictQuizPayload({ questions: [{ number: 1, text: 'Q', options: ['A', 'B'], correctIndex: 0, correctAnswer: 'A', explanation: '' }] });
+      expect(result.valid).toBe(false);
+      expect(result.errors).toContain('question 1 missing type');
+    });
+
+    it('keeps structural validation strict while allowing answer-key repair to run per question', () => {
+      const invalidKey = { number: 1, text: 'Q', type: 'mcq', options: ['A', 'B'], correctIndex: 8, correctAnswer: 'B', explanation: '' };
+      expect(validateStrictQuizPayload({ questions: [invalidKey] }).valid).toBe(false);
+      expect(validateStrictQuizPayload({ questions: [invalidKey] }, ['mcq'], { allowQuestionAnswerRepair: true }).valid).toBe(true);
+    });
+
+    it.each([
+      ['out-of-range index', { correctIndex: 8, correctAnswer: 'B' }, 1, 'B'],
+      ['non-integer index', { correctIndex: 0.5, correctAnswer: 'B' }, 1, 'B'],
+      ['single option', { options: ['A'], correctIndex: 0, correctAnswer: 'A' }, null, null],
+      ['answer mismatch', { correctIndex: 0, correctAnswer: 'B' }, 1, 'B'],
+    ])('old strict behavior rejects %s; tolerant pass keeps the rest and repairs or drops only the bad item', (_label, overrides, expectedIndex, expectedAnswer) => {
+      const base = { number: 1, text: 'bad', type: 'mcq', options: ['A', 'B'], correctIndex: 0, correctAnswer: 'A', explanation: '' };
+      const malformed = { ...base, ...overrides, number: 1, text: `bad ${_label}` };
+      const good = { ...base, number: 2, text: 'good', correctIndex: 1, correctAnswer: 'B' };
+      expect(validateStrictQuizPayload({ questions: [malformed, good] }).valid).toBe(false);
+      expect(validateStrictQuizPayload({ questions: [malformed, good] }, ['mcq'], { allowQuestionAnswerRepair: true }).valid).toBe(true);
+      const questions = repairGeneratedQuestions(normalizeQuestions({ questions: [malformed, good] }, ['mcq']));
+      expect(questions).toHaveLength(expectedIndex === null ? 1 : 2);
+      if (expectedIndex !== null) expect(questions[0]).toMatchObject({ correctIndex: expectedIndex, correctAnswer: expectedAnswer });
+      expect(questions.at(-1)?.text).toBe('good');
+    });
+  });
+
+  describe('validateGeneratedQuestions', () => {
+    it('accepts valid MCQ and essay questions', () => {
+      const valid = [
+        { text: 'What is 2+2?', type: 'mcq', options: ['3', '4'], correctIndex: 1, correctAnswer: '4' },
+        { text: 'Explain gravity', type: 'essay' },
+      ];
+      expect(validateGeneratedQuestions(valid)).toHaveLength(2);
+    });
+
+    it('rejects MCQ questions with mismatched correctAnswer and options[correctIndex]', () => {
+      const invalid = [
+        { text: 'What is 2+2?', type: 'mcq', options: ['3', '4'], correctIndex: 1, correctAnswer: '3' },
+      ];
+      expect(validateGeneratedQuestions(invalid)).toHaveLength(0);
+    });
+
+    it('rejects MCQ questions with fewer than 2 options or out-of-bounds correctIndex', () => {
+      expect(validateGeneratedQuestions([{ text: 'Q', type: 'mcq', options: ['Only One'], correctIndex: 0, correctAnswer: 'Only One' }])).toHaveLength(0);
+      expect(validateGeneratedQuestions([{ text: 'Q', type: 'mcq', options: ['A', 'B'], correctIndex: 5, correctAnswer: 'A' }])).toHaveLength(0);
+      expect(validateGeneratedQuestions([{ text: 'Q', type: 'mcq', options: ['A', 'B'], correctIndex: -1, correctAnswer: 'A' }])).toHaveLength(0);
+    });
+
+    it('repairs an out-of-range key by matching the answer text and keeps other questions', () => {
+      const result = repairGeneratedQuestions([
+        { number: 1, text: 'bad index', type: 'mcq', options: ['wrong', 'right'], correctIndex: 9, correctAnswer: 'right' },
+        { number: 2, text: 'good', type: 'mcq', options: ['x', 'y'], correctIndex: 1, correctAnswer: 'y' },
+      ]);
+      expect(result).toHaveLength(2);
+      expect(result[0]).toMatchObject({ correctIndex: 1, correctAnswer: 'right' });
+    });
+
+    it('repairs a non-integer key by matching the answer text', () => {
+      expect(repairGeneratedQuestions([{ text: 'Q', type: 'mcq', options: ['A', 'B'], correctIndex: 0.5, correctAnswer: 'B' }])[0]).toMatchObject({ correctIndex: 1, correctAnswer: 'B' });
+    });
+
+    it('drops only a question with one option and keeps valid neighbours', () => {
+      const result = repairGeneratedQuestions([
+        { text: 'one option', type: 'mcq', options: ['A'], correctIndex: 0, correctAnswer: 'A' },
+        { text: 'kept', type: 'mcq', options: ['A', 'B'], correctIndex: 0, correctAnswer: 'A' },
+      ]);
+      expect(result.map(q => q.text)).toEqual(['kept']);
+    });
+
+    it('repairs a mismatched answer/index by resolving the answer text', () => {
+      expect(repairGeneratedQuestions([{ text: 'Q', type: 'mcq', options: ['A', 'B'], correctIndex: 0, correctAnswer: 'B' }])[0]).toMatchObject({ correctIndex: 1, correctAnswer: 'B' });
+    });
+
+    it('repairs 1-based and string indexes when the answer text is absent', () => {
+      expect(repairGeneratedQuestions([{ text: 'one-based', type: 'mcq', options: ['A', 'B'], correctIndex: 2, correctAnswer: '' }])[0]).toMatchObject({ correctIndex: 1, correctAnswer: 'B' });
+      expect(repairGeneratedQuestions([{ text: 'string', type: 'mcq', options: ['A', 'B'], correctIndex: '1', correctAnswer: '' }])[0]).toMatchObject({ correctIndex: 1, correctAnswer: 'B' });
+    });
+
+
+
+    it('repairs index/answer disagreement by honoring a valid off-by-one answer letter over a wrong index', () => {
+      const result = repairGeneratedQuestionsDetailed([
+        { text: 'Arabic B', type: 'mcq', options: ['أول', 'ثان', 'ثالث', 'رابع'], correctIndex: 0, correctAnswer: 'ب' },
+        { text: 'Latin D', type: 'mcq', options: ['A', 'B', 'C', 'D'], correctIndex: 1, correctAnswer: 'D' },
+      ]);
+      expect(result.questions.map(q => q.correctIndex)).toEqual([1, 3]);
+      expect(result.repairedCount).toBe(2);
+    });
+
+    it('repairs Arabic and Latin option labels and spaced option text, reporting per-reason counts', () => {
+      const result = repairGeneratedQuestionsDetailed([
+        { text: 'Arabic letter', type: 'mcq', options: ['الأولى', 'الثانية', 'الثالثة', 'الرابعة'], correctIndex: -1, correctAnswer: 'ب' },
+        { text: 'Latin letter', type: 'mcq', options: ['alpha', 'beta', 'gamma', 'delta'], correctIndex: -1, correctAnswer: ' C ' },
+        { text: 'Whitespace', type: 'mcq', options: ['North   bank', 'South bank'], correctIndex: 0, correctAnswer: '  south   bank  ' },
+        { text: 'True false Arabic', type: 'tf', options: ['صح', 'خطأ'], correctIndex: -1, correctAnswer: '  صَحّ  ' },
+        { text: 'True false English', type: 'tf', options: ['True', 'False'], correctIndex: -1, correctAnswer: ' FALSE ' },
+      ]);
+      expect(result.questions.map(question => question.correctIndex)).toEqual([1, 2, 1, 0, 1]);
+      expect(result.repairedCount).toBe(5);
+      expect(result.droppedTooFewOptions).toBe(0);
+      expect(result.droppedUnresolvableAnswerKey).toBe(0);
+    });
+
+    it('drops only unrepairable keys and returns an Arabic error when none are repairable', () => {
+      expect(repairGeneratedQuestions([
+        { text: 'good', type: 'mcq', options: ['A', 'B'], correctIndex: 1, correctAnswer: 'B' },
+        { text: 'bad', type: 'mcq', options: ['A', 'B'], correctIndex: 7, correctAnswer: 'unmatched' },
+      ])).toHaveLength(1);
+      expect(repairGeneratedQuestions([{ text: 'bad', type: 'mcq', options: ['A', 'B'], correctIndex: 7, correctAnswer: 'unmatched' }])).toHaveLength(0);
+    });
+  });
+
+  describe('questionFingerprint', () => {
+    it('produces deterministic 8-hex-character hash based on question text and options', () => {
+      const q1 = { text: 'What is photosynthesis?', options: ['Process in plants', 'Animal digestion'] };
+      const q2 = { text: 'what is photosynthesis? ', options: ['process in plants', 'animal digestion'] };
+      const fp1 = questionFingerprint(q1);
+      const fp2 = questionFingerprint(q2);
+      expect(fp1).toBe(fp2);
+      expect(fp1).toMatch(/^[0-9a-f]{8}$/);
+    });
+
+    it('produces different hashes for different questions', () => {
+      const fp1 = questionFingerprint({ text: 'Question 1', options: ['A', 'B'] });
+      const fp2 = questionFingerprint({ text: 'Question 2', options: ['A', 'B'] });
+      expect(fp1).not.toBe(fp2);
+    });
+  });
+
+  describe('deriveQuizTitle & isGenericQuizTitle', () => {
+    it('derives the title from a heading whose words the document goes on to use', () => {
+      // A heading earns the title by being the document's subject, which is what recurring words
+      // show; a line that appears once could be a fragment of the page.
+      const text = '\nAdvanced Organic Chemistry\n\nAdvanced Organic Chemistry covers alkanes and alkenes.\n1. What is an alkane?\nA. A\nB. B';
+      expect(deriveQuizTitle('lecture_notes.pdf', text)).toBe('Advanced Organic Chemistry');
+    });
+
+    it('falls back to a coverage title with no file name when no heading recurs', () => {
+      const text = '1. What is 2+2?\nA. 3\nB. 4';
+      expect(deriveQuizTitle('Medical_Genetics_Final_Exam.pdf', text)).toBe('اختبار من محتوى الملف');
+    });
+
+    it('identifies known generic titles', () => {
+      expect(isGenericQuizTitle('Extracted Quiz')).toBe(true);
+      expect(isGenericQuizTitle('اختبار مستخرج')).toBe(true);
+      expect(isGenericQuizTitle('اختبار مستخرج من الملف')).toBe(true);
+      expect(isGenericQuizTitle('')).toBe(true);
+      expect(isGenericQuizTitle('Cell Biology Exam')).toBe(false);
+    });
+
+    it('cleans sourceFileBaseName correctly', () => {
+      expect(sourceFileBaseName('uploads/biology-ch1.v2.docx')).toBe('biology ch1 v2');
+      expect(sourceFileBaseName(null)).toBe('');
+    });
+  });
+
+  describe('applyRequestedQuestionCount', () => {
+    it('does not truncate questions for generate mode or literal mode', () => {
+      const questions = [{ text: 'Q1' }, { text: 'Q2' }, { text: 'Q3' }];
+      expect(applyRequestedQuestionCount(questions, 'literal', 1)).toHaveLength(3);
+      expect(applyRequestedQuestionCount(questions, 'generate', 1)).toHaveLength(3);
+    });
+  });
+});
+
+describe('solved-sheet answer keys', () => {
+  // Shape taken from a real solved MCQ sheet: the correct option carries a tick in its text
+  // layer, the header reads "✓ Shaded Option = Correct Answer".
+  const solved = {
+    number: 1,
+    text: 'In animal production, the welfare of an individual is its state with regard to its attempts to:',
+    type: 'mcq',
+    options: ['Compete with other animals', 'Increase its body weight', 'Cope with its environment   ✓', 'Reproduce more offspring'],
+    correctIndex: -1,
+    correctAnswer: '',
+    explanation: '',
+  };
+
+  it('uses the single marked option as the answer key and removes the tick from the text', () => {
+    const result = repairGeneratedQuestionsDetailed([solved]);
+    expect(result.questions).toHaveLength(1);
+    expect(result.questions[0].correctIndex).toBe(2);
+    expect(result.questions[0].correctAnswer).toBe('Cope with its environment');
+    expect(result.questions[0].options.join(' ')).not.toContain('✓');
+    expect(result.droppedUnresolvableAnswerKey).toBe(0);
+  });
+
+  it('does not guess when more than one option carries a marker', () => {
+    const ambiguous = { ...solved, options: ['Compete ✓', 'Increase ✓', 'Cope', 'Reproduce'] };
+    const result = repairGeneratedQuestionsDetailed([ambiguous]);
+    expect(result.questions).toHaveLength(0);
+    expect(result.droppedUnresolvableAnswerKey).toBe(1);
+  });
+
+  it('accepts a missing explanation while answers are being repaired', () => {
+    const payload = { questions: [{ number: 1, text: 'What is welfare?', type: 'mcq', options: ['A state', 'A weight'], correctIndex: 0, correctAnswer: 'A state' }] };
+    expect(validateStrictQuizPayload(payload, ['mcq'], { allowQuestionAnswerRepair: true }).valid).toBe(true);
+    expect(validateStrictQuizPayload(payload, ['mcq']).valid).toBe(false);
+  });
+});

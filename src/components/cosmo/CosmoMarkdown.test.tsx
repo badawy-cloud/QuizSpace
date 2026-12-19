@@ -1,0 +1,120 @@
+// @vitest-environment jsdom
+import React from 'react';
+import { afterEach, describe, expect, it } from 'vitest';
+import { cleanup, render } from '@testing-library/react';
+import { FormattedText, renderInlineMd } from './CosmoMarkdown';
+import type { CosmoPalette } from './CosmoPalette';
+
+afterEach(cleanup);
+
+const THEME = {
+  IS_DARK: true,
+  FG: '#e2e8f0',
+  MUTED: '#94a3b8',
+  BORDER: '#2AC3BB40',
+  BORDER_SOFT: '#ffffff14',
+  CARD: '#0b1220',
+} as unknown as CosmoPalette;
+
+const inlineText = (line: string) => {
+  const { container } = render(<div>{renderInlineMd(line, 'k', THEME)}</div>);
+  return container.textContent || '';
+};
+
+const bubbleText = (text: string) => {
+  const { container } = render(<FormattedText text={text} fg={THEME.FG} theme={THEME} />);
+  return container.textContent || '';
+};
+
+const bubbleHtml = (text: string) => {
+  const { container } = render(<FormattedText text={text} fg={THEME.FG} theme={THEME} />);
+  return container.innerHTML;
+};
+
+describe('Cosmo markdown inline markers', () => {
+  it('renders bold and leaves no asterisks', () => {
+    expect(inlineText('**العنوان**: اختبار الأحياء')).toBe('العنوان: اختبار الأحياء');
+    expect(inlineText('هذا **نص** عادي')).toBe('هذا نص عادي');
+  });
+
+  it('drops an unclosed bold marker instead of printing it', () => {
+    expect(inlineText('**نص غير مغلق')).toBe('نص غير مغلق');
+    expect(inlineText('انتهى هنا **')).toBe('انتهى هنا ');
+  });
+
+  it('keeps bold whose text contains an asterisk', () => {
+    expect(inlineText('السعر **2*3** ريال')).toBe('السعر 2*3 ريال');
+  });
+
+  it('renders triple asterisks as bold text, with no stray marker', () => {
+    expect(inlineText('***مهم***')).toBe('مهم');
+    expect(inlineText('هذا ***مهم*** جدًا')).toBe('هذا مهم جدًا');
+  });
+
+  it('keeps italic and code working', () => {
+    expect(inlineText('هذا *مائل* هنا')).toBe('هذا مائل هنا');
+    expect(inlineText('شغّل `npm test` الآن')).toBe('شغّل npm test الآن');
+  });
+});
+
+describe('Cosmo markdown bubbles', () => {
+  it('renders bold that wraps across a newline as bold, not as literal asterisks', () => {
+    const text = '**العنوان الطويل الذي ينكسر\nعلى سطرين في الشاشة** ثم بقية الكلام';
+    expect(bubbleText(text)).not.toContain('**');
+    expect(bubbleHtml(text)).toContain('<strong');
+    expect(bubbleText(text)).toContain('العنوان الطويل الذي ينكسر على سطرين في الشاشة');
+  });
+
+  it('does not merge a structural line into an open bold span', () => {
+    const text = '**ملاحظة\n- **الأرض**: عشب\n- **السماء**: زرقاء';
+    const rendered = bubbleText(text);
+    expect(rendered).not.toContain('**');
+    expect(bubbleHtml(text)).toContain('<strong');
+  });
+
+  it('shows no asterisks for the shapes a model actually writes', () => {
+    const reply = [
+      'الصورة دي لقطة شاشة لاختبار أحياء:',
+      '',
+      '- **العنوان**: اختبار الأحياء - الفصل الثالث',
+      '- **السؤال**: أي مما يلي يمثل وحدة بناء',
+      'الجسم في الكائنات الحية؟',
+      '- **الإجابة**: ب. الخلية',
+      '',
+      '***ملاحظة***: النص اللي فوق مقروء بالكامل.',
+      'وسعر النسخة **2*3** جنيه لو حبيت.',
+    ].join('\n');
+    const rendered = bubbleText(reply);
+    expect(rendered).not.toContain('**');
+    expect(rendered).not.toContain('***');
+    expect(bubbleHtml(reply)).toContain('<strong');
+    expect(rendered).toContain('الإجابة: ب. الخلية');
+  });
+});
+
+describe('Cosmo reply formatting the bubble renders', () => {
+  it('renders ==نص== as coloured text, not literal equals signs', () => {
+    const { container } = render(<FormattedText text={'النتيجة هي ==الخلية== في كل الحالات.'} fg={THEME.FG} theme={THEME} />);
+    expect(container.textContent).toBe('النتيجة هي الخلية في كل الحالات.');
+    const hl = container.querySelector('span[style*="rgb(42, 195, 187)"]');
+    expect(hl, 'the highlighted phrase carries the accent colour').toBeTruthy();
+    expect(hl?.textContent).toBe('الخلية');
+  });
+
+  it('renders a pipe table as a real table with a header row', () => {
+    const reply = ['| النوع | العدد |', '|---|---|', '| اختيار من متعدد | 23 |', '| مقالي | 0 |'].join('\n');
+    const { container } = render(<FormattedText text={reply} fg={THEME.FG} theme={THEME} />);
+    expect(container.querySelectorAll('table').length).toBe(1);
+    expect(container.querySelectorAll('th').length).toBe(2);
+    expect(container.querySelectorAll('tbody tr').length).toBe(2);
+    expect(container.textContent).not.toContain('|---|');
+  });
+
+  it('keeps a table readable when a cell carries bold and colour', () => {
+    const reply = ['| البند | القيمة |', '|---|---|', '| **النتيجة** | ==ناجح== |'].join('\n');
+    const { container } = render(<FormattedText text={reply} fg={THEME.FG} theme={THEME} />);
+    expect(container.querySelectorAll('table').length).toBe(1);
+    expect(container.querySelector('td strong')?.textContent).toBe('النتيجة');
+    expect(container.textContent).not.toContain('==');
+  });
+});

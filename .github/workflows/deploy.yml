@@ -1,0 +1,511 @@
+name: Build & Deploy
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Newest push wins, enforced twice.
+#
+# Every push builds; only publishing is serialised, and only the newest tree may publish.
+#
+# There is deliberately no workflow-level concurrency group. A group keeps one running and one
+# pending run, and GitHub drops the older pending run when a third push arrives, so with several
+# lanes pushing, builds get thrown away (that is how badf1207 and then 43fa5d36 were lost on
+# 2026-12-13). Instead each deploy surface has its own job group with cancel-in-progress off, so
+# publishing jobs queue in arrival order and none is interrupted mid-upload, and every push's build
+# still runs to completion.
+#
+# Publishing is gated on being the newest commit, and the question is asked twice: once at the start
+# (`tip`) and once after the build, immediately before anything publishes (`tip-now`). The second ask
+# is what stops an older tree landing on top of a newer one: the deploy for f12411c4 passed the start
+# check, finished after a newer commit, and published over it. A superseded run now skips its deploy
+# jobs instead of being killed, so a wasted build costs time, not a lost deploy.
+
+jobs:
+  tip:
+    name: Is this the newest commit on main?
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      current: ${{ steps.check.outputs.current }}
+    steps:
+      - name: Compare this run with main
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          head=""
+          for attempt in 1 2 3; do
+            # `|| true` is load-bearing: GitHub runs this step under `bash -e`, so with pipefail a
+            # 5xx or a timeout in the pipeline would end the step at attempt one, before the retries
+            # and the "cannot read main, deploy anyway" branch below could ever run. That is exactly
+            # what happened on 21bb2db: one 503 turned into a red run with every deploy skipped.
+            head=$(curl -fsS --max-time 20 -H "Authorization: Bearer $GITHUB_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${{ github.repository }}/commits/main" \
+              | python3 -c "import json,sys; print(json.load(sys.stdin)['sha'])" 2>/dev/null || true)
+            [ -n "$head" ] && break
+            echo "attempt $attempt could not read main's head; retrying in $((attempt * 5))s"
+            sleep $((attempt * 5))
+          done
+          echo "main: ${head:-unreadable}"
+          echo "this run: ${{ github.sha }}"
+          if [ -z "$head" ]; then
+            # The API did not answer, so we cannot tell whether this commit is still the tip. Deploy
+            # rather than skip: the deploy jobs queue in arrival order, so a newer run still lands
+            # last, while a skipped run would leave production on an older tree until the next push.
+            echo "::warning::Could not read main's head; deploying this run rather than dropping it."
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          elif [ "$head" = "${{ github.sha }}" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "current=false" >> "$GITHUB_OUTPUT"
+            echo "A newer commit is already on main. Its own run deploys the newer tree, so this run stops before touching production."
+          fi
+
+  build:
+    name: Build Frontend
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.21.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install Dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate Android App Links verification file
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: python3 scripts/generate_android_assetlinks.py
+
+      - name: Build Frontend
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_AI_WORKER_URL: ${{ secrets.VITE_AI_WORKER_URL }}
+          VITE_VAPID_PUBLIC_KEY: ${{ secrets.VITE_VAPID_PUBLIC_KEY || 'BGeggKssxQJez09uO0tV0PBfer-lBMHXNxkuqeUdCJ0EJWziVvi0v0Mf-Y5R_b_hB26GTgc4bWkpJZJ0lOz7NgI' }}
+        run: pnpm build
+
+      - name: Upload GitHub Pages Artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  tip-now:
+    # The publish-moment tip check. The `tip` job above asks at the start of the run, and a run that
+    # was the tip then can stop being the tip while it builds: on 2026-12-13 the deploy for f12411c4
+    # passed the start check, finished ten minutes after a newer commit, and published its older tree
+    # over it. This job asks the same question again after the build, immediately before anything
+    # publishes, and every deploy job requires both answers. A superseded run now skips publishing
+    # instead of being killed mid-flight, so a wasted build costs time, not a lost deploy.
+    name: Is this still the newest commit on main?
+    needs: [build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      current: ${{ steps.check.outputs.current }}
+    steps:
+      - name: Compare this run with main again
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          head=""
+          for attempt in 1 2 3; do
+            head=$(curl -fsS --max-time 20 -H "Authorization: Bearer $GITHUB_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${{ github.repository }}/commits/main" \
+              | python3 -c "import json,sys; print(json.load(sys.stdin)['sha'])" 2>/dev/null || true)
+            [ -n "$head" ] && break
+            echo "attempt $attempt could not read main's head; retrying in $((attempt * 5))s"
+            sleep $((attempt * 5))
+          done
+          echo "main: ${head:-unreadable}"
+          echo "this run: ${{ github.sha }}"
+          if [ -z "$head" ]; then
+            # Unreadable is not "superseded". Deploy, and let the newest run land last.
+            echo "::warning::Could not read main's head at publish time; deploying rather than dropping."
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          elif [ "$head" = "${{ github.sha }}" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::main moved to $head; this run skips publishing so the newer tree keeps the site."
+            echo "current=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  deploy-pages:
+    name: Deploy GitHub Pages
+    needs: [build, tip, tip-now]
+    if: success() && needs.tip.outputs.current == 'true' && needs.tip-now.outputs.current == 'true'
+    concurrency:
+      group: deploy-github-pages
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+      deployments: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    outputs:
+      page_url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Cancel stuck deployments
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          REPO="${{ github.repository }}"
+          DEPLOYMENTS=$(curl -s -H "Authorization: Bearer $GITHUB_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$REPO/deployments?environment=github-pages&per_page=10")
+          echo "$DEPLOYMENTS" | python3 -c "
+          import json,sys,urllib.request,os
+          token = os.environ['GITHUB_TOKEN']
+          repo = os.environ.get('REPO','$REPO')
+          deps = json.load(sys.stdin)
+          for d in deps:
+            dep_id = d['id']
+            req = urllib.request.Request(
+              f'https://api.github.com/repos/$REPO/deployments/{dep_id}/statuses',
+              headers={'Authorization': f'Bearer {token}', 'Accept': 'application/vnd.github+json'}
+            )
+            try:
+              statuses = json.loads(urllib.request.urlopen(req).read())
+              latest = statuses[0]['state'] if statuses else 'unknown'
+              if latest in ('in_progress', 'queued', 'pending'):
+                print(f'Cancelling stuck deployment {dep_id} (state: {latest})')
+                data = json.dumps({'state':'inactive'}).encode()
+                cancel_req = urllib.request.Request(
+                  f'https://api.github.com/repos/$REPO/deployments/{dep_id}/statuses',
+                  data=data, method='POST',
+                  headers={'Authorization': f'Bearer {token}', 'Accept': 'application/vnd.github+json', 'Content-Type': 'application/json'}
+                )
+                urllib.request.urlopen(cancel_req)
+                print(f'Marked {dep_id} as inactive')
+            except Exception as e:
+              print(f'Skipping {dep_id}: {e}')
+          " 2>/dev/null || true
+          sleep 3
+
+      - name: Deploy Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+  deploy-share-pages:
+    name: Deploy Clean Share Pages
+    needs: [build, tip, tip-now]
+    if: success() && needs.tip.outputs.current == 'true' && needs.tip-now.outputs.current == 'true'
+    concurrency:
+      group: deploy-share-pages
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Share Page Dependencies
+        run: npm install --global wrangler@4.119.0
+      - name: Ensure Share Pages Project Exists
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: wrangler pages project create quiz-space-share --production-branch main || true
+      - name: Generate Android App Links verification for share pages
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ASSETLINKS_OUTPUT: share-pages/.well-known/assetlinks.json
+        run: python3 scripts/generate_android_assetlinks.py
+
+      - name: Deploy Clean Share Pages
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: wrangler pages deploy share-pages --project-name quiz-space-share --branch main
+
+  deploy-app-pages:
+    name: Deploy Full App to Cloudflare Pages
+    needs: [build, tip, tip-now]
+    if: success() && needs.tip.outputs.current == 'true' && needs.tip-now.outputs.current == 'true'
+    concurrency:
+      group: deploy-app-pages
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.21.0
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - name: Install Dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Generate Android App Links verification file
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: python3 scripts/generate_android_assetlinks.py
+
+      - name: Build Root App for Cloudflare Pages
+        env:
+          DEPLOY_TARGET: cloudflare-pages
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_AI_WORKER_URL: ${{ secrets.VITE_AI_WORKER_URL }}
+          VITE_VAPID_PUBLIC_KEY: ${{ secrets.VITE_VAPID_PUBLIC_KEY || 'BGeggKssxQJez09uO0tV0PBfer-lBMHXNxkuqeUdCJ0EJWziVvi0v0Mf-Y5R_b_hB26GTgc4bWkpJZJ0lOz7NgI' }}
+        run: pnpm build
+      - name: Install Cloudflare Wrangler
+        run: npm install --global wrangler@4.119.0
+      - name: Ensure Full App Pages Project Exists
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: wrangler pages project create quiz-space-app --production-branch main || true
+      - name: Deploy Full App to Cloudflare Pages (production)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: wrangler pages deploy dist --project-name quiz-space-app
+
+  e2e-public:
+    name: Public Profile Asset E2E
+    needs: [deploy-pages, deploy-app-pages]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.21.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install Dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright Chromium
+        run: |
+          # Avoid stale Google Chrome package indexes on hosted runners.
+          sudo grep -RIl 'dl.google.com/linux/chrome' /etc/apt/sources.list.d /etc/apt/sources.list 2>/dev/null | sudo xargs -r rm -f || true
+          pnpm exec playwright install --with-deps chromium
+
+      - name: Run Public Profile Asset E2E
+        env:
+          PLAYWRIGHT_BASE_URL: https://quiz-space-app.pages.dev/
+        run: pnpm exec playwright test --grep "published profile asset delivery"
+
+  deploy-worker:
+    name: Deploy AI Worker
+    needs: [build, tip, tip-now]
+    if: success() && needs.tip.outputs.current == 'true' && needs.tip-now.outputs.current == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    # Wrangler cannot touch a Worker while another deploy is creating a version of it: the secret
+    # sync fails with "the latest version of your Worker isn't currently deployed", and this job
+    # then never reaches `wrangler deploy` at all. One worker deploy at a time.
+    concurrency:
+      group: deploy-worker
+      cancel-in-progress: false
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Worker Dependencies
+        working-directory: worker
+        run: npm install
+
+      - name: Ensure Extraction Queue Exists
+        working-directory: worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler queues create quizspace-extraction-jobs --config wrangler.toml || true
+
+      - name: Deploy AI Worker
+        working-directory: worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler deploy --config wrangler.toml
+
+      # After the deploy, not before: a secret that fails to sync must not be the reason new code
+      # never reaches the worker. Secrets apply to the deployed worker as soon as they are set.
+      - name: Sync AI Worker provider secrets
+        working-directory: worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          INCEPTION_API_KEY: ${{ secrets.INCEPTION_API_KEY }}
+          MUNSIT_API_KEY: ${{ secrets.MUNSIT_API_KEY }}
+          SPEECHIFY_API_KEY: ${{ secrets.SPEECHIFY_API_KEY }}
+          WHISPER_API_KEY: ${{ secrets.WHISPER_API_KEY }}
+          XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          set -euo pipefail
+          sync_secret() {
+            name="$1"
+            value="${!name:-}"
+            if [ -n "$value" ]; then
+              printf '%s' "$value" | npx wrangler secret put "$name" --config wrangler.toml >/dev/null
+            fi
+          }
+          sync_secret INCEPTION_API_KEY
+          sync_secret MUNSIT_API_KEY
+          sync_secret SPEECHIFY_API_KEY
+          sync_secret WHISPER_API_KEY
+          sync_secret XKIRO_API_KEY
+          sync_secret TAVILY_API_KEY
+          sync_secret SUPABASE_SERVICE_ROLE_KEY
+
+  build-ios-ipa:
+    name: Build iOS IPA
+    needs: [build, tip, tip-now]
+    if: success() && needs.tip.outputs.current == 'true' && needs.tip-now.outputs.current == 'true'
+    # One macOS build at a time, and none at all for a commit main has already moved past: a
+    # superseded run skips this job instead of having it cancelled halfway, so its run ends as a
+    # plain success with the deploys skipped rather than as a cancelled run.
+    concurrency:
+      group: ios-release
+      cancel-in-progress: false
+    runs-on: macos-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.21.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install Dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Web Assets for Capacitor
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_AI_WORKER_URL: ${{ secrets.VITE_AI_WORKER_URL }}
+          VITE_VAPID_PUBLIC_KEY: ${{ secrets.VITE_VAPID_PUBLIC_KEY || 'BGeggKssxQJez09uO0tV0PBfer-lBMHXNxkuqeUdCJ0EJWziVvi0v0Mf-Y5R_b_hB26GTgc4bWkpJZJ0lOz7NgI' }}
+        run: pnpm build
+
+      - name: Add and Sync Capacitor iOS Platform
+        run: |
+          pnpm exec cap add ios
+          pnpm exec cap sync ios
+
+      - name: Build Unsigned iOS Archive
+        run: |
+          set -euo pipefail
+          if [ -f ios/App/App.xcworkspace/contents.xcworkspacedata ]; then
+            project_flag=(-workspace ios/App/App.xcworkspace)
+          elif [ -f ios/App/App.xcodeproj/project.pbxproj ]; then
+            project_flag=(-project ios/App/App.xcodeproj)
+          else
+            echo "Capacitor iOS project was not generated" >&2
+            find ios -maxdepth 3 -print >&2 || true
+            exit 1
+          fi
+          xcodebuild \
+            "${project_flag[@]}" \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath "$RUNNER_TEMP/QuizSpace.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            archive
+
+      - name: Package Unsigned IPA
+        run: |
+          set -euo pipefail
+          app_path="$RUNNER_TEMP/QuizSpace.xcarchive/Products/Applications/App.app"
+          test -d "$app_path"
+          mkdir -p "$RUNNER_TEMP/Payload"
+          cp -R "$app_path" "$RUNNER_TEMP/Payload/App.app"
+          ditto -c -k --sequesterRsrc --keepParent \
+            "$RUNNER_TEMP/Payload" \
+            "$RUNNER_TEMP/QuizSpace-unsigned.ipa"
+
+      - name: Upload iOS IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: quizspace-ios-unsigned-${{ github.run_number }}
+          path: ${{ runner.temp }}/QuizSpace-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14

@@ -1,0 +1,359 @@
+/* Hallmark · macrostructure: paper-and-ink letterpress games family · theme: custom deep ink green + brass · enrichment: none, material is the design */
+/* Critique: one family, distinct material per game; every colour below the token block is a token. */
+/*
+ * The games section's shared skin: paper, ink and brass.
+ *
+ * One token set, two themes. The site marks dark mode with `.dark` on <html>,
+ * so the light values are the default and `.dark .qs-games` re-inks the same
+ * names — a game component never branches on the theme to pick a colour, it
+ * just paints with the tokens and the room it sits in decides. «صيّاد الكلمات»
+ * is the reference the family was drawn from: letterpress tiles, a hard offset
+ * shadow with no blur, brass rims and a marker highlight.
+ *
+ * Motion is one language across the games (see the design brief): squash on
+ * press, staggered entrances, odometer rolls, scramble-decode titles, a shake
+ * for wrong and a pop for right. Only transform, opacity and filter move.
+ */
+
+.qs-games {
+  --qs-paper: #F7F0DF;
+  --qs-paper-raised: #FCF7EA;
+  --qs-paper-deep: #EFE3C8;
+  --qs-ink: #123B2F;
+  --qs-ink-soft: #2E5748;
+  --qs-ink-faint: #5C7568;
+  --qs-brass: #A87F33;
+  --qs-brass-bright: #C9A24B;
+  --qs-brick: #B3402A;
+  --qs-success: #1E7A4F;
+  --qs-line: rgba(18, 59, 47, 0.16);
+  --qs-line-strong: rgba(18, 59, 47, 0.34);
+  --qs-marker: rgba(201, 162, 75, 0.45);
+  --qs-shadow-hard: rgba(18, 59, 47, 0.28);
+  --qs-scrim: rgba(18, 59, 47, 0.32);
+  --qs-on-ink: #F7F0DF;
+  --qs-on-brass: #123B2F;
+  --qs-ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+  --qs-ease-exit: cubic-bezier(0.7, 0, 0.84, 0);
+  --qs-ease-travel: cubic-bezier(0.65, 0, 0.35, 1);
+  color: var(--qs-ink);
+}
+
+.dark .qs-games {
+  --qs-paper: #0B1E17;
+  --qs-paper-raised: #12291F;
+  --qs-paper-deep: #08150F;
+  --qs-ink: #F1E8D2;
+  --qs-ink-soft: #C9BC9C;
+  --qs-ink-faint: #9AA88F;
+  --qs-brass: #D4AF5A;
+  --qs-brass-bright: #E8C97E;
+  --qs-brick: #E07856;
+  --qs-success: #4CC38A;
+  --qs-line: rgba(241, 232, 210, 0.16);
+  --qs-line-strong: rgba(241, 232, 210, 0.36);
+  --qs-marker: rgba(212, 175, 90, 0.38);
+  --qs-shadow-hard: rgba(0, 0, 0, 0.55);
+  --qs-scrim: rgba(2, 10, 7, 0.68);
+  --qs-on-ink: #0B1E17;
+  --qs-on-brass: #0B1E17;
+}
+
+/* The sheet every game room is printed on: paper with a whisper of grain.
+   The grain is two repeating gradients, not an image, so it costs no request
+   and re-inks itself in dark mode through the line token. */
+.qs-paper {
+  background-color: var(--qs-paper);
+  background-image:
+    repeating-linear-gradient(0deg, transparent 0 3px, var(--qs-line) 3px 4px),
+    repeating-linear-gradient(90deg, transparent 0 3px, var(--qs-line) 3px 4px);
+  background-size: 7px 7px;
+  background-blend-mode: soft-light;
+  color: var(--qs-ink);
+}
+
+.qs-card {
+  background: var(--qs-paper-raised);
+  border: 1px solid var(--qs-line-strong);
+  border-radius: 20px;
+  box-shadow: 3px 3px 0 var(--qs-shadow-hard);
+  color: var(--qs-ink);
+}
+
+/* Lobby station cards. Opaque paper, a brass edge that firms up on hover, and
+   a press squash — the jelly dip borrowed from the UI Moments gallery's
+   squash idea, reimplemented here as one transform transition. */
+.qs-game-card {
+  background: var(--qs-paper-raised);
+  border: 1px solid var(--qs-line-strong);
+  border-radius: 24px;
+  box-shadow: 4px 4px 0 var(--qs-shadow-hard);
+  color: var(--qs-ink);
+  transition: transform 160ms var(--qs-ease-enter), border-color 160ms var(--qs-ease-enter);
+}
+.qs-game-card:hover { border-color: var(--qs-brass); transform: translateY(-2px); }
+.qs-game-card:active { transform: scale(0.985); }
+
+.qs-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--qs-line-strong);
+  border-radius: 999px;
+  background: var(--qs-paper-raised);
+  color: var(--qs-ink);
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.qs-stat {
+  background: var(--qs-paper-raised);
+  border: 1px solid var(--qs-line);
+  border-radius: 16px;
+  color: var(--qs-ink);
+  box-shadow: 2px 2px 0 var(--qs-shadow-hard);
+}
+.qs-stat-label { color: var(--qs-ink-faint); }
+
+/* The one hero action every start screen and lobby card ends in. Ink-filled
+   with a brass edge and the letterpress offset; the squash is the press
+   feedback, inside 150ms so the finger never waits for the button. */
+.qs-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 52px;
+  padding: 12px 28px;
+  border-radius: 16px;
+  border: 1px solid var(--qs-brass);
+  background: var(--qs-ink);
+  color: var(--qs-paper);
+  font-weight: 900;
+  font-size: 17px;
+  cursor: pointer;
+  box-shadow: 3px 3px 0 var(--qs-shadow-hard);
+  transition: transform 130ms var(--qs-ease-enter), filter 130ms var(--qs-ease-enter);
+}
+.dark .qs-btn-primary { background: var(--qs-brass); color: var(--qs-on-brass); border-color: var(--qs-brass-bright); }
+.qs-btn-primary:hover { filter: brightness(1.08); }
+.qs-btn-primary:active { transform: scaleX(1.03) scaleY(0.94); }
+.qs-btn-primary:disabled { opacity: 0.55; cursor: not-allowed; }
+
+.qs-btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 8px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--qs-line-strong);
+  background: var(--qs-paper-raised);
+  color: var(--qs-ink);
+  font-weight: 800;
+  font-size: 13px;
+  cursor: pointer;
+  box-shadow: 2px 2px 0 var(--qs-shadow-hard);
+  transition: transform 130ms var(--qs-ease-enter), border-color 130ms var(--qs-ease-enter);
+}
+.qs-btn-ghost:hover { border-color: var(--qs-brass); }
+.qs-btn-ghost:active { transform: scale(0.96); }
+.qs-btn-ghost:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.qs-games button:focus-visible,
+.qs-games [role='button']:focus-visible,
+.qs-games a:focus-visible {
+  outline: 3px solid var(--qs-brass-bright);
+  outline-offset: 2px;
+}
+
+/* Letterpress tile: raised paper, one ink edge, hard offset. The press is a
+   squash, not a shrink, so the letter feels stamped rather than scaled. */
+.qs-tile {
+  background: var(--qs-paper-raised);
+  border: 1px solid var(--qs-line-strong);
+  border-radius: 14px;
+  box-shadow: 0 3px 0 var(--qs-shadow-hard);
+  color: var(--qs-ink);
+  transition: transform 120ms var(--qs-ease-enter), opacity 160ms var(--qs-ease-exit), border-color 120ms var(--qs-ease-enter);
+}
+button.qs-tile { cursor: pointer; }
+button.qs-tile:hover:not(:disabled) { border-color: var(--qs-brass); }
+button.qs-tile:active:not(:disabled) { transform: scaleX(1.05) scaleY(0.92) translateY(2px); box-shadow: 0 1px 0 var(--qs-shadow-hard); }
+.qs-tile-used { opacity: 0.28; transform: scale(0.94); pointer-events: none; }
+
+.qs-slot {
+  background: var(--qs-paper-deep);
+  border: 1.5px dashed var(--qs-line-strong);
+  border-radius: 14px;
+  color: var(--qs-ink);
+  transition: transform 160ms var(--qs-ease-enter), border-color 160ms var(--qs-ease-enter);
+}
+.qs-slot-filled {
+  background: var(--qs-paper-raised);
+  border-style: solid;
+  border-color: var(--qs-brass);
+  box-shadow: 0 3px 0 var(--qs-shadow-hard);
+}
+
+/* Category hint wears a marker stroke, the way a word is highlighted on paper. */
+.qs-marker {
+  background-image: linear-gradient(transparent 55%, var(--qs-marker) 55%, var(--qs-marker) 92%, transparent 92%);
+  padding-inline: 4px;
+}
+
+/* Ink stamp for the peak-end moment: double rule, slight tilt, stamped in. */
+.qs-stamp {
+  display: inline-block;
+  border: 2.5px solid var(--qs-brick);
+  outline: 1px solid var(--qs-brick);
+  outline-offset: 3px;
+  border-radius: 8px;
+  color: var(--qs-brick);
+  font-weight: 900;
+  padding: 4px 14px;
+  transform: rotate(-4deg);
+  animation: qs-stamp-in 320ms var(--qs-ease-enter) both;
+}
+.qs-stamp-brass { border-color: var(--qs-brass); outline-color: var(--qs-brass); color: var(--qs-brass); }
+@keyframes qs-stamp-in {
+  0% { opacity: 0; transform: rotate(-10deg) scale(1.6); }
+  60% { opacity: 1; transform: rotate(-3deg) scale(0.96); }
+  100% { opacity: 1; transform: rotate(-4deg) scale(1); }
+}
+
+.qs-start-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: var(--qs-paper);
+  background-image:
+    repeating-linear-gradient(0deg, transparent 0 3px, var(--qs-line) 3px 4px),
+    repeating-linear-gradient(90deg, transparent 0 3px, var(--qs-line) 3px 4px);
+  background-size: 7px 7px;
+  background-blend-mode: soft-light;
+  overflow-y: auto;
+}
+.qs-start-overlay > * { margin: auto; }
+
+.qs-end-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: var(--qs-scrim);
+  animation: qs-fade-in 200ms var(--qs-ease-enter) both;
+}
+.qs-end-panel {
+  background: var(--qs-paper-raised);
+  border: 1px solid var(--qs-brass);
+  border-radius: 24px;
+  box-shadow: 5px 5px 0 var(--qs-shadow-hard);
+  color: var(--qs-ink);
+  animation: qs-pop-in 300ms var(--qs-ease-enter) both;
+}
+
+@keyframes qs-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes qs-pop-in {
+  from { opacity: 0; transform: scale(0.92) translateY(10px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+/* Staggered entrances: set --qs-i per item, the cascade stays under 300ms
+   for the counts the games actually render. */
+.qs-rise { animation: qs-rise 420ms var(--qs-ease-enter) both; animation-delay: calc(var(--qs-i, 0) * 45ms); }
+@keyframes qs-rise {
+  from { opacity: 0; transform: translateY(14px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.qs-shake { animation: qs-shake 300ms var(--qs-ease-travel) both; }
+@keyframes qs-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-7px); }
+  45% { transform: translateX(6px); }
+  70% { transform: translateX(-4px); }
+  88% { transform: translateX(2px); }
+}
+
+.qs-pop { animation: qs-pop 260ms var(--qs-ease-enter) both; }
+@keyframes qs-pop {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.12); }
+  100% { transform: scale(1); }
+}
+
+/* Odometer digits: a column of 0-9 rolled by transform, tabular so the width
+   never breathes while the number moves. */
+.qs-odometer { display: inline-flex; direction: ltr; font-variant-numeric: tabular-nums; }
+.qs-odo-digit { display: inline-block; height: 1em; overflow: hidden; line-height: 1; }
+.qs-odo-strip {
+  display: flex;
+  flex-direction: column;
+  transition: transform 320ms var(--qs-ease-travel);
+}
+.qs-odo-strip > span { height: 1em; line-height: 1; text-align: center; }
+
+/* Timer bar drains by scaleX from the reading-start edge. */
+.qs-timer-track {
+  height: 10px;
+  border-radius: 999px;
+  border: 1px solid var(--qs-line-strong);
+  background: var(--qs-paper-deep);
+  overflow: hidden;
+}
+.qs-timer-fill {
+  height: 100%;
+  width: 100%;
+  border-radius: 999px;
+  background: var(--qs-brass);
+  transform-origin: right center;
+  transition: transform 120ms linear, background-color 200ms var(--qs-ease-enter);
+}
+.qs-timer-low { background: var(--qs-brick); }
+
+/* Brass-rimmed medallion card back for the memory game. */
+.qs-medallion {
+  background: var(--qs-paper-raised);
+  border: 2px solid var(--qs-brass);
+  border-radius: 18px;
+  box-shadow: 3px 3px 0 var(--qs-shadow-hard), inset 0 0 0 4px var(--qs-paper), inset 0 0 0 5px var(--qs-line-strong);
+  color: var(--qs-ink);
+}
+.qs-medallion-front {
+  background: var(--qs-paper-raised);
+  border: 2px solid var(--qs-line-strong);
+  border-radius: 18px;
+  box-shadow: 3px 3px 0 var(--qs-shadow-hard);
+  color: var(--qs-ink);
+}
+.qs-medallion-matched { border-color: var(--qs-success); }
+
+/* Anticipation dip before a big move (the wheel's launch). */
+.qs-dip { transition: transform 180ms var(--qs-ease-enter); }
+.qs-dipping { transform: scale(0.965) rotate(-1.2deg); }
+
+.qs-heart { color: var(--qs-brick); transition: transform 200ms var(--qs-ease-enter), opacity 200ms var(--qs-ease-exit); }
+.qs-heart-lost { opacity: 0.25; transform: scale(0.8); }
+
+.qs-logo { color: var(--qs-ink); flex-shrink: 0; }
+
+@media (prefers-reduced-motion: reduce) {
+  .qs-games *, .qs-games *::before, .qs-games *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    transition-duration: 0.01ms !important;
+  }
+  .qs-stamp { transform: rotate(-4deg); }
+  .qs-game-card:hover, .qs-game-card:active { transform: none; }
+}

@@ -1,0 +1,26 @@
+import { chromium } from 'playwright';
+const b = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox'] });
+const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, locale: 'ar-EG' });
+const p = await ctx.newPage();
+p.on('console', m => { if (m.type()==='error') console.log('CONSOLE', m.text()); });
+p.on('pageerror', e => console.log('PAGE EXCEPTION:', e.message));
+await p.goto('http://127.0.0.1:5199/harness.html?date=2026-12-09&level=0', { waitUntil: 'networkidle' });
+await p.waitForSelector('[data-testid="secret-word-game"]');
+await p.waitForTimeout(400);
+const w = await p.evaluate(() => {
+  const lvl = window.__harnessLevel;
+  const pl = lvl.placements.find(x => x.cells.length >= 3);
+  return { word: pl.word, cells: pl.cells };
+});
+const center = async ([r,c]) => { const bx = await p.locator(`[data-cell="${r}-${c}"]`).boundingBox(); return { x: bx.x+bx.width/2, y: bx.y+bx.height/2 }; };
+const A = await center(w.cells[0]); const Z = await center(w.cells[w.cells.length-1]);
+console.log('word', w.word, w.cells[0], w.cells[w.cells.length-1]);
+await p.mouse.click(A.x, A.y);
+await p.waitForTimeout(200);
+const ringA = await p.evaluate(([r,c]) => document.querySelector(`[data-cell="${r}-${c}"]`)?.className, w.cells[0]);
+console.log('after first click class:', ringA);
+await p.mouse.click(Z.x, Z.y);
+await p.waitForTimeout(400);
+const marks = await p.evaluate(() => [...document.querySelectorAll('[data-mark]')].map(n=>n.getAttribute('data-mark')));
+console.log('marks:', JSON.stringify(marks));
+await b.close();

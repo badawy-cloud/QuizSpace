@@ -1,0 +1,15 @@
+allowBuilds:
+  '@firebase/util': true
+  core-js: true
+  esbuild: true
+  protobufjs: true
+  workerd: true
+
+overrides:
+  nanoid: 3.3.18
+  mammoth>@xmldom/xmldom: 0.8.15
+  dompurify: 3.4.17
+  '@grpc/grpc-js': 1.13.6
+  re2js: 2.8.7
+  source-map-js: 1.2.2
+  vite: 6.4.5

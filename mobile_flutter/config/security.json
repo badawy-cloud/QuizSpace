@@ -1,0 +1,4 @@
+{
+  "pinning": true,
+  "note": "Remote switch for transport pinning in the native app. Set pinning to false to let builds connect with the platform trust store while a certificate problem is sorted out. Read at launch by lib/security/security_flags.dart; docs/SECURITY.md explains the trade-off."
+}

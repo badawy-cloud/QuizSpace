@@ -1,0 +1,97 @@
+/**
+ * Daily usage caps for Cosmo. The numbers are constants here, not client input, and not env vars a user could reach:
+ * every model call costs money (Cohere, Cloudflare, Supabase), and one account must not be able to burn the day.
+ * The counts are read from ai_performance_logs, which already records every Cosmo request and every stored file, so
+ * there is no new table and no new schema.
+ */
+import type { Env } from './platform';
+import { fetchWithTimeout } from './services/fetchTimeout';
+
+/** Requests per user per UTC day. */
+export const COSMO_DAILY_REQUESTS = 120;
+/** Files Cosmo may generate per user per UTC day. */
+export const COSMO_DAILY_FILES = 30;
+/** Largest upload a user can send with one request (bytes). */
+export const COSMO_MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+/** base64 of the upload cap, which is how the client sends attachment bytes. */
+export const COSMO_MAX_UPLOAD_B64 = Math.ceil(COSMO_MAX_UPLOAD_BYTES / 3) * 4;
+
+export const COSMO_LIMIT_REQUESTS_TEXT = `وصلت للحد اليومي لطلبات كوزمو (${COSMO_DAILY_REQUESTS} طلب في اليوم). الحد بيتجدد بعد منتصف الليل بتوقيت UTC. لو محتاج حاجة ضرورية دلوقتي، اختصر طلبك في رسالة واحدة.`;
+export const COSMO_LIMIT_FILES_TEXT = `وصلت للحد اليومي لإنشاء الملفات (${COSMO_DAILY_FILES} ملف في اليوم). الحد بيتجدد بعد منتصف الليل بتوقيت UTC، وكل ملف جديد بياخد من الحد.`;
+export const COSMO_LIMIT_UPLOAD_TEXT = `الملف أكبر من الحد المسموح للرفع (${Math.round(COSMO_MAX_UPLOAD_BYTES / (1024 * 1024))} ميجابايت). اضغط الملف أو ارفع جزءًا منه وحاول تاني.`;
+
+export interface CosmoUsage { requests: number; files: number }
+
+function startOfUtcDay(now = new Date()): string {
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())).toISOString();
+}
+
+async function countToday(env: Env, userId: string, operation: string): Promise<number | null> {
+  if (!env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_URL.includes('placeholder')) return null;
+  const key = env.SUPABASE_SERVICE_ROLE_KEY as string;
+  const url = `${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/ai_performance_logs?select=id&user_id=eq.${encodeURIComponent(userId)}&operation=eq.${operation}&created_at=gte.${encodeURIComponent(startOfUtcDay())}`;
+  const res = await fetchWithTimeout(url, { headers: { apikey: key, Authorization: `Bearer ${key}`, Prefer: 'count=exact', Range: '0-0' } }, 5_000);
+  if (!res.ok) return null;
+  const range = res.headers.get('content-range') || '';
+  const total = Number(range.split('/')[1]);
+  return Number.isFinite(total) ? total : null;
+}
+
+/** Today's usage for one user, or null when it cannot be counted. */
+export async function cosmoUsageToday(env: Env, userId: string): Promise<CosmoUsage | null> {
+  const [requests, files] = await Promise.all([countToday(env, userId, 'cosmo_chat'), countToday(env, userId, 'cosmo_file')]);
+  if (requests === null || files === null) return null;
+  return { requests, files };
+}
+
+export type QuotaVerdict = { ok: true; usage: CosmoUsage | null } | { ok: false; status: number; code: string; message: string };
+
+/**
+ * Refuses a request that would go over a daily cap. When the count itself cannot be read the request is allowed and
+ * the failure is logged: an unreachable counter must not take the assistant down for everyone.
+ */
+export async function checkCosmoQuota(env: Env, userId: string, kind: 'request' | 'file'): Promise<QuotaVerdict> {
+  let usage: CosmoUsage | null = null;
+  try {
+    usage = await cosmoUsageToday(env, userId);
+  } catch (error) {
+    console.error('cosmo quota count threw, failing open', { user_id: userId, kind, error });
+  }
+  if (!usage) {
+    // Loud on purpose: a sustained Supabase problem must show up as a burst of errors, not as silence.
+    if (env.SUPABASE_URL && !env.SUPABASE_URL.includes('placeholder')) {
+      console.error('cosmo quota unavailable, allowing the request (fail-open)', { user_id: userId, kind });
+    }
+    return { ok: true, usage: null };
+  }
+  if (kind === 'request' && usage.requests >= COSMO_DAILY_REQUESTS) {
+    return { ok: false, status: 429, code: 'cosmo_daily_requests', message: COSMO_LIMIT_REQUESTS_TEXT };
+  }
+  if (kind === 'file' && usage.files >= COSMO_DAILY_FILES) {
+    return { ok: false, status: 429, code: 'cosmo_daily_files', message: COSMO_LIMIT_FILES_TEXT };
+  }
+  return { ok: true, usage };
+}
+
+/** Records one generated file against the user's daily cap. */
+export async function logCosmoFileGenerated(env: Env, authHeader: string, userId: string): Promise<void> {
+  if (!env.SUPABASE_URL || env.SUPABASE_URL.includes('placeholder')) return;
+  // Counted against the uid the worker resolved, with the worker's own credential: a phone's
+  // Firebase token is not a PostgREST credential, so this row used to be lost on every phone and
+  // its file counter never moved.
+  const bearer = env.SUPABASE_SERVICE_ROLE_KEY ? `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` : authHeader;
+  try {
+    await fetchWithTimeout(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/ai_performance_logs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', apikey: env.SUPABASE_ANON_KEY, Authorization: bearer },
+      body: JSON.stringify({ user_id: userId, operation: 'cosmo_file', provider: 'cosmo', status: 'success', latency_ms: 0 }),
+    }, 5_000);
+  } catch (error) {
+    console.warn('cosmo file counter write failed', error);
+  }
+}
+
+/** Upload cap check. The client sends attachment bytes as base64 inside the JSON body. */
+export function uploadTooLarge(base64Length: number): boolean {
+  return base64Length > COSMO_MAX_UPLOAD_B64;
+}

@@ -1,0 +1,16 @@
+import { chromium } from 'playwright';
+const browser = await chromium.launch({ channel: 'chrome', args: ['--no-sandbox','--disable-dev-shm-usage'] });
+const page = await browser.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2 });
+const errs = []; page.on('pageerror', e => errs.push(String(e)));
+await page.goto('http://localhost:5199/wb-harness.html?strokes=1', { waitUntil: 'domcontentloaded' });
+await page.waitForSelector('svg[role="img"]', { timeout: 20000 });
+await page.evaluate(() => document.fonts.ready);
+await page.getByRole('button', { name: 'تشغيل', exact: true }).click().catch(()=>{});
+await page.waitForTimeout(2600);
+const stats = await page.evaluate(() => ({ strokeGroups: document.querySelectorAll('[data-testid="stroke-text"]').length, texts: document.querySelectorAll('svg[role="img"] text').length, paths: document.querySelectorAll('[data-testid="stroke-text"] path').length }));
+await page.screenshot({ path: '/downloads/wb-flag-mid.png', clip: { x: 0, y: 80, width: 1100, height: 620 } });
+await page.waitForTimeout(5000);
+const done = await page.evaluate(() => ({ strokeGroups: document.querySelectorAll('[data-testid="stroke-text"]').length, paths: document.querySelectorAll('[data-testid="stroke-text"] path').length, texts: document.querySelectorAll('svg[role="img"] text').length }));
+await page.screenshot({ path: '/downloads/wb-flag-done.png', clip: { x: 0, y: 80, width: 1100, height: 620 } });
+console.log(JSON.stringify({ stats, done, errs: errs.slice(0,3) }));
+await browser.close();

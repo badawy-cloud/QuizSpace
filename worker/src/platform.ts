@@ -1,0 +1,103 @@
+import type { ExtractionJobRow } from './types';
+
+export interface RateLimitBinding {
+  limit(options: { key: string }): Promise<{ success: boolean }>;
+}
+
+export interface Env {
+  /** Primary text-generation provider. */
+  INCEPTION_API_KEY?: string;
+  /**
+   * xKiro keys. The pool is every key this deployment has: `XKIRO_API_KEY_1`..`XKIRO_API_KEY_24` (one key per
+   * secret), then `XKIRO_API_KEYS` (one comma- or newline-separated list), then this original single key. One key
+   * here and nothing else is a pool of one and behaves exactly as it did before the pool existed.
+   */
+  XKIRO_API_KEY?: string;
+  XKIRO_API_KEYS?: string;
+  /** Free fallback chain (see providerChain.ts). Both are optional: without them the chain is exactly what it was. */
+  GROQ_API_KEY?: string;
+  ZAI_API_KEY?: string;
+  /** Temporary admin provider-eval route (worker/src/routes/adminProviderEvalRoute.ts); not in the serving chain. */
+  MISTRAL_API_KEY?: string;
+  CEREBRAS_API_KEY?: string;
+  /** Munsit Arabic TTS key (owner-funded credits); lessons fall back to the browser voice without it. */
+  MUNSIT_API_KEY?: string;
+  SPEECHIFY_API_KEY?: string;
+  WHISPER_API_KEY?: string;
+  WHISPER_STT_URL?: string;
+  WHISPER_STT_MODEL?: string;
+  /** Server-only web search key; never expose this to the React bundle. */
+  TAVILY_API_KEY?: string;
+  SUPABASE_URL: string;
+  SUPABASE_ANON_KEY: string;
+  /** Optional server-only key used only by queue consumers; never sent to clients. */
+  SUPABASE_SERVICE_ROLE_KEY?: string;
+  RESEND_API_KEY?: string;
+  /** '1' sends offer emails to every opted-in user. Anything else limits them to OFFER_EMAIL_TEST_UIDS. */
+  OFFER_EMAIL_BROADCAST?: string;
+  /** Comma-separated user ids that receive offer emails while broadcast is off. */
+  OFFER_EMAIL_TEST_UIDS?: string;
+  /** Cap of offer emails per cron run (daily Resend quota guard). Default 80. */
+  OFFER_EMAIL_MAX_PER_RUN?: string;
+  ALLOWED_ORIGIN: string;
+  /** Optional Cloudflare Rate Limiting bindings. When absent, the per-isolate in-memory limiter is used. */
+  RL_IP?: RateLimitBinding;
+  RL_AI_GUEST?: RateLimitBinding;
+  RL_AI_AUTH?: RateLimitBinding;
+  RL_EXPENSIVE_GUEST?: RateLimitBinding;
+  RL_EXPENSIVE_AUTH?: RateLimitBinding;
+  EXTRACTION_JOBS: {
+    send(message: ExtractionQueueMessage): Promise<void>;
+  };
+  /** Cloudflare Workers AI binding: image generation, and the OCR fallback when the main reader fails. */
+  AI?: { run(model: string, input: unknown): Promise<any> };
+  /** Shared provider health (Durable Object). Without the binding the chain falls back to its isolate cooldown. */
+  PROVIDER_HEALTH?: {
+    idFromName(name: string): unknown;
+    get(id: unknown): { fetch(input: string | Request, init?: RequestInit): Promise<Response> };
+  };
+}
+
+export interface WorkerExecutionContext {
+  waitUntil(promise: Promise<unknown>): void;
+}
+
+export interface ExtractionQueueMessage {
+  jobId: string;
+  /** Legacy queue messages may carry a user token; new messages rely on the server key. */
+  authHeader?: string;
+  chunkId?: string;
+  taskId?: string;
+}
+
+export function supabaseBaseUrl(env: Env): string {
+  return env.SUPABASE_URL.replace(/\/$/, '');
+}
+
+export function publicExtractionJob(job: ExtractionJobRow) {
+  const questions = Array.isArray(job.questions_json) ? job.questions_json : [];
+  const reviewRequiredQuestions = questions.filter((question: any) => question && typeof question === 'object' && Number(question.correctIndex) < 0).length;
+  return {
+    id: job.id,
+    status: job.status,
+    progressPercentage: job.progress_percentage,
+    processedChunks: job.processed_chunks,
+    totalChunks: job.total_chunks,
+    progressMessage: job.progress_message,
+    sourceFileName: job.source_file_name,
+    extractedQuestions: questions.length,
+    completedQuestions: job.status === 'complete' ? questions.length : 0,
+    reviewRequiredQuestions,
+    estimatedSecondsRemaining: null,
+    quiz: job.status === 'complete' && Array.isArray(job.questions_json)
+      ? {
+          title: job.quiz_title || 'اختبار مستخرج',
+          description: job.quiz_description || '',
+          questions: job.questions_json,
+        }
+      : null,
+    errorMessage: job.status === 'error' ? job.error_message : null,
+    createdAt: job.created_at,
+    updatedAt: job.updated_at,
+  };
+}

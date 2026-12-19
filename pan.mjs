@@ -1,0 +1,22 @@
+import { chromium } from 'playwright';
+const browser = await chromium.launch({ channel: 'chrome', args: ['--no-sandbox','--disable-dev-shm-usage'] });
+const page = await browser.newPage({ viewport: { width: 1100, height: 900 }, deviceScaleFactor: 2 });
+await page.goto('http://localhost:5199/wb-harness.html', { waitUntil: 'domcontentloaded' });
+await page.waitForSelector('svg[role="img"]');
+await page.evaluate(() => document.fonts.ready);
+const box = await page.locator('svg[role="img"]').boundingBox();
+await page.mouse.move(box.x + box.width/2, box.y + box.height/2);
+await page.mouse.down();
+await page.mouse.move(box.x + box.width/2, box.y + box.height/2 - 200, { steps: 12 });
+await page.mouse.up();
+await page.waitForTimeout(400);
+const info = await page.evaluate(() => {
+  const svg = document.querySelector('svg[role="img"]');
+  const vp = svg.querySelector('[data-testid="board-viewport"]');
+  const card = svg.parentElement;
+  const r = el => { const b = el.getBoundingClientRect(); return { x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.width), h: Math.round(b.height) }; };
+  return { transform: vp.getAttribute('transform'), card: r(card), svg: r(svg), firstText: r(svg.querySelector('text')) };
+});
+console.log(JSON.stringify(info));
+await page.screenshot({ path: '/downloads/probe-pan.png', clip: { x: 0, y: 0, width: 1100, height: 400 } });
+await browser.close();

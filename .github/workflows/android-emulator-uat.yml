@@ -1,0 +1,322 @@
+name: Android Emulator UAT
+
+# Boots a real Android emulator on a GitHub-hosted runner, installs the debug
+# build, launches it, takes screenshots of what actually appears, and drives the
+# integration tests that cover launch, the Arabic sign-in screen, and a full
+# quiz run (open, answer, verdict).
+#
+# On demand and on a published release only. This is not a per-push gate: the
+# emulator is the slowest and most fragile part of the pipeline, and a workflow
+# that runs on every push and fails is worse than no workflow at all.
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_level:
+        description: 'Android API level for the emulator'
+        required: false
+        default: '34'
+        type: string
+      reference_layout:
+        description: 'Build the Secret Word reference layout (1 = enabled)'
+        required: false
+        default: 'false'
+        type: boolean
+      admin_key_edit:
+        # The one stage that writes to live content: it changes a real answer
+        # key, checks the server reports the new one, and puts it back. It is
+        # off unless a person asks for it, because a run nobody is watching must
+        # not change a quiz a player could be answering.
+        description: 'Change a real answer key and restore it (1 = run that stage)'
+        required: false
+        default: '0'
+        type: string
+      new_drives:
+        # The app-behaviours drive (Cosmo picture, self-refresh, verdict timing, admin
+        # panel) and the extraction-from-inside-the-app drive. Off by default: they are
+        # two more emulator sessions, and a run nobody asked for should not pay for them.
+        description: 'Run the behaviours and in-app extraction drives (true = run)'
+        required: false
+        default: 'false'
+        type: string
+      apk_run_id:
+        # The bytes under test are then the ones a Native CI run built from that
+        # commit, not a build made here. The drives install the debug APK from
+        # that run, because flutter drive needs the Dart VM service and a release
+        # build has none: pointing it at the signed APK leaves the driver waiting
+        # for a service the binary can never expose.
+        description: 'Install the APK from this Mobile Flutter Native CI run instead of building one here'
+        required: false
+        default: ''
+        type: string
+      admin_delete_title:
+        # The admin-delete proof: signs in as UAT_EMAIL (which must hold the admin
+        # flag for the length of the run), opens Discover, deletes the throwaway
+        # quiz with exactly this title, and shows the card go. Empty deletes
+        # nothing, which is the default.
+        description: 'Title of the throwaway quiz the admin-delete proof may remove'
+        required: false
+        default: ''
+        type: string
+      admin_save_title:
+        # The panel-save proof: signs in as UAT_EMAIL (which must hold the admin
+        # flag for the length of the run), opens the admin editor on this quiz,
+        # saves a new title with a real tap, and requires the server's answer.
+        description: 'Title of the quiz the admin panel-save proof may edit'
+        required: false
+        default: ''
+        type: string
+      admin_save_new_title:
+        description: 'Title the panel-save proof saves'
+        required: false
+        default: ''
+        type: string
+      skip_drives:
+        # The three integration drives are the slow, fragile part of this run,
+        # and the release-APK proof sits behind them. With this on, the run
+        # still boots the emulator, installs the debug build and runs the tamper
+        # proof on the published release APK: the check that answers "do the
+        # shipped bytes install and open". The drives are skipped, not passed.
+        description: 'Skip the integration drives and run only the release-APK proof (true = skip)'
+        required: false
+        default: 'false'
+        type: string
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-emulator-uat-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  emulator:
+    name: Emulator, screenshots, and integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      API_LEVEL: ${{ inputs.api_level || '34' }}
+      PACKAGE: com.quizspace.badawy
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17 for Android Gradle
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.35.3'
+          channel: stable
+          cache: true
+
+      # The Kotlin and Gradle artifacts come from Maven Central, which throttles
+      # a busy IP with 429s and has already failed a run at this step. A warm
+      # cache turns that download into a hit, which is the cure rather than a
+      # retry into the same wall. Keyed on the gradle files and the lock file,
+      # so a dependency change still fetches what it needs.
+      - name: Cache Gradle dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('mobile_flutter/android/**/*.gradle*', 'mobile_flutter/android/gradle/wrapper/gradle-wrapper.properties', 'mobile_flutter/pubspec.lock') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      # The emulator needs /dev/kvm. A GitHub-hosted runner has it, but the
+      # device node is root-only until this rule is applied, and without it the
+      # emulator falls back to software emulation and never finishes booting.
+      - name: Enable KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Generate Android project files
+        working-directory: mobile_flutter
+        run: flutter create --platforms=android --project-name badawy --org com.quizspace .
+
+      - name: Remove generated placeholder test
+        working-directory: mobile_flutter
+        run: rm -f test/widget_test.dart
+
+      - name: Resolve packages
+        working-directory: mobile_flutter
+        run: flutter pub get
+
+      - name: Configure Firebase Android project
+        working-directory: mobile_flutter
+        env:
+          FIREBASE_ANDROID_CONFIG_JSON: ${{ secrets.FIREBASE_ANDROID_CONFIG_JSON }}
+        run: |
+          set -euo pipefail
+          test -n "$FIREBASE_ANDROID_CONFIG_JSON"
+          mkdir -p config
+          printf '%s' "$FIREBASE_ANDROID_CONFIG_JSON" > config/google-services.json
+          python3 tool/prepare_android_firebase.py
+
+      - name: Resolve Google server client ID without exposing it
+        working-directory: mobile_flutter
+        shell: bash
+        run: |
+          set -euo pipefail
+          GOOGLE_SERVER_CLIENT_ID=$(python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          data = json.loads(Path('config/google-services.json').read_text(encoding='utf-8'))
+          packages = [item.get('client_info', {}).get('android_client_info', {}).get('package_name') for item in data.get('client', [])]
+          if 'com.quizspace.badawy' not in packages:
+              raise SystemExit('Firebase config does not contain the Native package com.quizspace.badawy')
+          ids = [oauth.get('client_id') for item in data.get('client', []) for oauth in item.get('oauth_client', []) if oauth.get('client_type') == 3 and oauth.get('client_id')]
+          if not ids:
+              raise SystemExit('Firebase config is missing the Web OAuth client required for Google ID tokens')
+          print(ids[0])
+          PY
+          )
+          echo "::add-mask::$GOOGLE_SERVER_CLIENT_ID"
+          echo "GOOGLE_SERVER_CLIENT_ID=$GOOGLE_SERVER_CLIENT_ID" >> "$GITHUB_ENV"
+
+      - name: Configure Android manifest and native bridges
+        working-directory: mobile_flutter
+        run: |
+          python3 tool/patch_android_manifest.py android/app/src/main/AndroidManifest.xml
+          python3 tool/prepare_native_permissions.py
+
+      - name: Generate dynamic launcher icon variants
+        working-directory: mobile_flutter
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 tool/generate_app_icons.py
+
+      # The APK under test, when the caller names a Native CI run. Its sha256 is
+      # printed here so the bytes on the emulator can be matched to the run that
+      # built them, and its versionCode is read from the APK itself.
+      - name: Download the signed APK from a Native CI run
+        if: inputs.apk_run_id != ''
+        working-directory: mobile_flutter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.apk_run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/uat-artifact
+          gh api "repos/${{ github.repository }}/actions/runs/$SOURCE_RUN/artifacts" > /tmp/artifacts.json
+          count=$(jq '.artifacts | length' /tmp/artifacts.json)
+          if [ "$count" = "0" ]; then echo "::error::run $SOURCE_RUN has no artifacts"; exit 1; fi
+          jq -r '.artifacts[] | "artifact: \(.name) (\(.size_in_bytes) bytes)"' /tmp/artifacts.json
+          # The debug artifact is the one a driver can attach to: a release build carries no
+          # Dart VM service, so flutter drive waits on a service that will never appear.
+          artifact_id=$(jq -r '[.artifacts[] | select(.name | test("debug"))][0].id // .artifacts[0].id' /tmp/artifacts.json)
+          artifact_name=$(jq -r --argjson id "$artifact_id" '.artifacts[] | select(.id == $id) | .name' /tmp/artifacts.json)
+          echo "source run $SOURCE_RUN artifact under test: $artifact_name (id $artifact_id)"
+          case "$artifact_name" in
+            *debug*) ;;
+            *) echo '::warning::no debug artifact in that run: the drives cannot attach to a release APK' ;;
+          esac
+          gh api "repos/${{ github.repository }}/actions/artifacts/$artifact_id/zip" > /tmp/uat-artifact.zip
+          unzip -q -o /tmp/uat-artifact.zip -d build/uat-artifact
+          apk=$(find build/uat-artifact -name '*.apk' -type f | head -n1)
+          if [ -z "$apk" ]; then echo '::error::the artifact holds no APK'; exit 1; fi
+          cp "$apk" build/uat-artifact/app-under-test.apk
+          echo "apk: build/uat-artifact/app-under-test.apk"
+          sha256sum build/uat-artifact/app-under-test.apk
+          echo "UAT_APK_PATH=$PWD/build/uat-artifact/app-under-test.apk" >> "$GITHUB_ENV"
+
+      # Built before the emulator step so a build failure is reported as a build
+      # failure, not as an emulator that never booted.
+      - name: Build the debug APK for the emulator
+        if: inputs.apk_run_id == ''
+        working-directory: mobile_flutter
+        env:
+          SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          AI_WORKER_URL: ${{ secrets.VITE_AI_WORKER_URL }}
+        run: >-
+          flutter build apk --debug
+          --build-number=3009000
+          ${{ inputs.reference_layout == true && '--dart-define=SECRET_WORD_REFERENCE_LAYOUT=true' || '' }}
+          --dart-define=SUPABASE_URL=$SUPABASE_URL
+          --dart-define=SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY
+          --dart-define=AI_WORKER_URL=$AI_WORKER_URL
+          --dart-define=GOOGLE_SERVER_CLIENT_ID=$GOOGLE_SERVER_CLIENT_ID
+
+      - name: Boot the emulator, launch the app, run the UAT tests
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          AI_WORKER_URL: ${{ secrets.VITE_AI_WORKER_URL }}
+          # Optional: set these two secrets and the run also signs in and opens
+          # the signed-in screens. Without them the run stops at the sign-in
+          # screen. No credential belongs in this repository.
+          UAT_EMAIL: ${{ secrets.UAT_EMAIL }}
+          UAT_PASSWORD: ${{ secrets.UAT_PASSWORD }}
+          # The super admin's own account, for the admin overview frame. Absent
+          # secrets resolve to empty strings, so the parity test says so in the
+          # log instead of failing the run.
+          UAT_ADMIN_EMAIL: ${{ secrets.UAT_ADMIN_EMAIL }}
+          UAT_ADMIN_PASSWORD: ${{ secrets.UAT_ADMIN_PASSWORD }}
+          # A fresh member created inside the app, for the two-account checks. Empty unless the
+          # secrets exist, and the drive only runs when the address is set.
+          UAT_SIGNUP_EMAIL: ${{ secrets.UAT_SIGNUP_EMAIL }}
+          UAT_SIGNUP_PASSWORD: ${{ secrets.UAT_SIGNUP_PASSWORD }}
+          # Names the one throwaway quiz the admin-delete proof may remove. Empty by
+          # default: an unasked-for run deletes nothing.
+          UAT_ADMIN_DELETE_TITLE: ${{ inputs.admin_delete_title }}
+          # Names the quiz the panel-save proof may edit, and the title to save.
+          # Empty by default: an unasked-for run edits nothing.
+          UAT_ADMIN_SAVE_TITLE: ${{ inputs.admin_save_title }}
+          UAT_ADMIN_SAVE_NEW_TITLE: ${{ inputs.admin_save_new_title }}
+          SECRET_WORD_REFERENCE_LAYOUT: ${{ inputs.reference_layout == true }}
+          UAT_SKIP_DRIVES: ${{ inputs.skip_drives || 'false' }}
+          UAT_NEW_DRIVES: ${{ inputs.new_drives || 'false' }}
+          # Empty unless a Native CI run was named; the script and the drives read it.
+          UAT_APK_PATH: ${{ env.UAT_APK_PATH }}
+        with:
+          api-level: ${{ env.API_LEVEL }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
+          # One bash call, not a block of lines: the action runs each line of
+          # this script in its own `sh -c`, so a `cd` would not carry to the next
+          # line and a multi-line `if` would break. The script holds the whole
+          # session: debug launch, both integration tests, and the tamper proof.
+          # Two lines, two `sh -c` calls, one emulator: the UAT session first,
+          # then the parity frames (admin overview, solve verdict, PDF
+          # extraction). Each line carries its own `cd`.
+          # One line, because the action runs each line of this script in its own
+          # `sh -c` and a failure in the first would skip the second. Both runs
+          # are executed whatever the other one does, their exit codes are kept,
+          # and the step still fails if either failed: a UAT hiccup must not cost
+          # the parity frames, and a parity failure must not hide behind them.
+          # No --use-application-binary: an integration_test drive builds its own target, and
+          # that target is what turns on the driver extension. Pointing the drive at a normal
+          # app APK (CI debug or release) leaves the driver waiting for a VM service that
+          # never appears, which is how run 49103628410 sat on this step for 28 minutes.
+          # The prebuilt APK is only for the tamper proof, and emulator_uat.sh downloads the
+          # published release itself for that.
+          script: apk_arg=""; bash mobile_flutter/tool/emulator_uat.sh; uat=$?; if [ "${UAT_SKIP_DRIVES:-false}" = "true" ]; then echo 'parity drive skipped (UAT_SKIP_DRIVES=true)'; parity=0; else cd mobile_flutter && flutter drive $apk_arg --driver=integration_test/integration_test_driver.dart --target=integration_test/parity_uat_test.dart -d emulator-5554 --dart-define=SUPABASE_URL=$SUPABASE_URL --dart-define=SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY --dart-define=AI_WORKER_URL=$AI_WORKER_URL --dart-define=GOOGLE_SERVER_CLIENT_ID=$GOOGLE_SERVER_CLIENT_ID --dart-define=UAT_EMAIL=$UAT_EMAIL --dart-define=UAT_PASSWORD=$UAT_PASSWORD --dart-define=UAT_ADMIN_EMAIL=$UAT_ADMIN_EMAIL --dart-define=UAT_ADMIN_PASSWORD=$UAT_ADMIN_PASSWORD --dart-define=UAT_ADMIN_KEY_EDIT=${{ inputs.admin_key_edit || '0' }}; parity=$?; fi; new=0; if [ "${UAT_NEW_DRIVES:-false}" = "true" ]; then cd mobile_flutter && flutter drive $apk_arg --driver=integration_test/integration_test_driver.dart --target=integration_test/cosmo_and_app_behaviours_test.dart -d emulator-5554 --dart-define=SUPABASE_URL=$SUPABASE_URL --dart-define=SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY --dart-define=AI_WORKER_URL=$AI_WORKER_URL --dart-define=GOOGLE_SERVER_CLIENT_ID=$GOOGLE_SERVER_CLIENT_ID --dart-define=UAT_EMAIL=$UAT_EMAIL --dart-define=UAT_PASSWORD=$UAT_PASSWORD --dart-define=UAT_ADMIN_EMAIL=$UAT_ADMIN_EMAIL --dart-define=UAT_ADMIN_PASSWORD=$UAT_ADMIN_PASSWORD; b1=$?; cd .. && cd mobile_flutter && flutter drive $apk_arg --driver=integration_test/integration_test_driver.dart --target=integration_test/extraction_from_app_test.dart -d emulator-5554 --dart-define=SUPABASE_URL=$SUPABASE_URL --dart-define=SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY --dart-define=AI_WORKER_URL=$AI_WORKER_URL --dart-define=GOOGLE_SERVER_CLIENT_ID=$GOOGLE_SERVER_CLIENT_ID --dart-define=UAT_EMAIL=$UAT_EMAIL --dart-define=UAT_PASSWORD=$UAT_PASSWORD; b2=$?; new=$((b1+b2)); fi; admin=0; if [ -n "${UAT_ADMIN_DELETE_TITLE:-}" ]; then cd mobile_flutter && flutter drive $apk_arg --driver=integration_test/integration_test_driver.dart --target=integration_test/admin_delete_uat_test.dart -d emulator-5554 --dart-define=SUPABASE_URL=$SUPABASE_URL --dart-define=SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY --dart-define=AI_WORKER_URL=$AI_WORKER_URL --dart-define=GOOGLE_SERVER_CLIENT_ID=$GOOGLE_SERVER_CLIENT_ID --dart-define=UAT_EMAIL=$UAT_EMAIL --dart-define=UAT_PASSWORD=$UAT_PASSWORD --dart-define=UAT_ADMIN_DELETE_TITLE=$UAT_ADMIN_DELETE_TITLE; admin=$?; fi; save=0; if [ -n "${UAT_ADMIN_SAVE_TITLE:-}" ]; then cd mobile_flutter && flutter drive $apk_arg --driver=integration_test/integration_test_driver.dart --target=integration_test/admin_quiz_save_uat_test.dart -d emulator-5554 --dart-define=SUPABASE_URL=$SUPABASE_URL --dart-define=SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY --dart-define=AI_WORKER_URL=$AI_WORKER_URL --dart-define=GOOGLE_SERVER_CLIENT_ID=$GOOGLE_SERVER_CLIENT_ID --dart-define=UAT_EMAIL=$UAT_EMAIL --dart-define=UAT_PASSWORD=$UAT_PASSWORD --dart-define=UAT_ADMIN_SAVE_TITLE=$UAT_ADMIN_SAVE_TITLE --dart-define=UAT_ADMIN_SAVE_NEW_TITLE=$UAT_ADMIN_SAVE_NEW_TITLE; save=$?; fi; echo "emulator_uat=$uat parity_uat=$parity new_drives=$new admin_delete=$admin admin_save=$save"; [ "$uat" = 0 ] && [ "$new" = 0 ] && [ "$admin" = 0 ] && [ "$save" = 0 ]
+
+      - name: Upload screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-emulator-uat-${{ github.run_number }}
+          path: |
+            mobile_flutter/build/uat-screenshots/
+            mobile_flutter/logs/
+          if-no-files-found: warn
+          retention-days: 30

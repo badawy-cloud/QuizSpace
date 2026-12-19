@@ -1,0 +1,108 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({ rpc: vi.fn() }));
+
+vi.mock('./supabaseClient', () => ({
+  isSupabaseConfigured: true,
+  supabase: { rpc: mocks.rpc },
+}));
+
+import {
+  claimGamePlay,
+  fetchGameAllowance,
+  isUnlimitedLevelGame,
+  playRefusalNote,
+  UNLIMITED_LEVEL_GAMES,
+} from './miniGamesServer';
+
+describe('mini game plays are the server\'s', () => {
+  beforeEach(() => {
+    mocks.rpc.mockReset();
+  });
+
+  it('sends only the score and reads back what the database paid', async () => {
+    mocks.rpc.mockResolvedValue({
+      data: {
+        ok: true,
+        score: 400,
+        coins_awarded: 100,
+        xp_awarded: 160,
+        coins: 110,
+        points: 1176,
+        level: 3,
+        xp: 11420,
+        allowance: { unlimited: true, remainingPlays: -1, maxDailyPlays: -1, playsToday: 4, canPlay: true },
+      },
+      error: null,
+    });
+
+    const outcome = await claimGamePlay('secret_word', 400.4);
+
+    expect(mocks.rpc).toHaveBeenCalledWith('claim_mini_game_play', { p_game: 'secret_word', p_score: 400 });
+    expect(outcome).toMatchObject({
+      ok: true,
+      coinsAwarded: 100,
+      xpAwarded: 160,
+      coins: 110,
+      xp: 11420,
+      allowance: { unlimited: true, remainingPlays: -1, maxDailyPlays: -1, playsToday: 4, canPlay: true },
+    });
+  });
+
+  it('reports a pre-migration daily-limit refusal without presenting a cap as the rule', async () => {
+    mocks.rpc.mockResolvedValue({
+      data: { ok: false, reason: 'daily_limit', allowance: { remainingPlays: 0, maxDailyPlays: 3, canPlay: false } },
+      error: null,
+    });
+
+    const outcome = await claimGamePlay('cosmic_match', 500);
+
+    expect(outcome.ok).toBe(false);
+    expect(outcome.reason).toBe('daily_limit');
+    expect(outcome.coinsAwarded).toBe(0);
+    expect(outcome.allowance?.remainingPlays).toBe(0);
+    // Level games are unlimited: the note says the payout could not be made
+    // and play stays open, never «خلصت محاولات النهارده».
+    const note = playRefusalNote(outcome.reason);
+    expect(note).toBe('تعذر صرف مكافأة الجولة دي دلوقتي، وتقدر تلعب تاني على طول.');
+    expect(note).not.toContain('محاولات');
+  });
+
+  it('keeps every level game unlimited and the one-shot wheel out of the set', () => {
+    for (const game of ['secret_word', 'cosmic_match', 'word_hunter', 'missing_letters', 'sequence_challenge']) {
+      expect(isUnlimitedLevelGame(game)).toBe(true);
+    }
+    expect(isUnlimitedLevelGame('spin_wheel')).toBe(false);
+    expect(UNLIMITED_LEVEL_GAMES.has('spin_wheel')).toBe(false);
+  });
+
+  it('treats a failed call as nothing paid', async () => {
+    mocks.rpc.mockResolvedValue({ data: null, error: { message: 'boom', code: '500' } });
+
+    const outcome = await claimGamePlay('secret_word', 100);
+
+    expect(outcome.ok).toBe(false);
+    expect(outcome.reason).toBe('unavailable');
+    expect(outcome.coins).toBe(0);
+  });
+
+  it('never asks the server for a level game allowance', async () => {
+    await expect(fetchGameAllowance('cosmic_match')).resolves.toBeNull();
+    await expect(fetchGameAllowance('word_hunter')).resolves.toBeNull();
+    await expect(fetchGameAllowance('secret_word')).resolves.toBeNull();
+    expect(mocks.rpc).not.toHaveBeenCalled();
+  });
+
+  it('still reads the allowance for a one-shot game out of the server map', async () => {
+    mocks.rpc.mockResolvedValue({
+      data: { spin_wheel: { remainingPlays: 1, maxDailyPlays: 1, canPlay: true } },
+      error: null,
+    });
+
+    await expect(fetchGameAllowance('spin_wheel')).resolves.toEqual({
+      remainingPlays: 1,
+      maxDailyPlays: 1,
+      canPlay: true,
+    });
+  });
+});

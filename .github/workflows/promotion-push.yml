@@ -1,0 +1,29 @@
+name: Scheduled Promotion Push
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  send-promotion:
+    # The daily engagement reminder no longer runs here: it is a pg_cron job in Supabase
+    # (job name daily-engagement-reminder) so it fires at 14:00 Cairo every day, once.
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Send rotating promotion
+        env:
+          SUPABASE_FUNCTION_URL: ${{ secrets.SUPABASE_FUNCTION_URL }}
+          SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          PROMOTION_CRON_SECRET: ${{ secrets.PROMOTION_CRON_SECRET }}
+        run: node scripts/send_scheduled_promotion.mjs
+

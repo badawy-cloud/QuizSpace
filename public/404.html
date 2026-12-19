@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ar">
+<head>
+  <meta charset="utf-8">
+  <title>جارٍ تحويل Quiz Space</title>
+  <script>
+    (function () {
+      var location = window.location;
+      // On the app's own host this file is only reached when a path resolved to nothing, so reload the app at
+      // the root instead of dead-ending on a redirect stub. The root itself never reloads, so a real outage
+      // cannot turn into a loop.
+      if (!/(^|\.)github\.io$/i.test(location.hostname) && (location.pathname !== '/' || location.search)) {
+        location.replace('https://www.quiz-space.live/' + location.hash);
+        return;
+      }
+      // Only the old GitHub Pages host redirects on from here.
+      if (!/(^|\.)github\.io$/i.test(location.hostname)) return;
+      var pathname = location.pathname;
+      var oldBase = '/quiz-space';
+
+      if (pathname === oldBase || pathname.indexOf(oldBase + '/') === 0) {
+        pathname = pathname.slice(oldBase.length) || '/';
+      }
+
+      var target = 'https://www.quiz-space.live' + (pathname.charAt(0) === '/' ? pathname : '/' + pathname);
+      location.replace(target + location.search + location.hash);
+    })();
+  </script>
+</head>
+<body>
+  <p>جارٍ تحويلك إلى Quiz Space...</p>
+</body>
+</html>
