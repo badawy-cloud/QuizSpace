@@ -422,6 +422,10 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          # Draft until a person publishes it: a published release becomes an
+          # app_releases row through sync-native-releases within a minute, so the
+          # APK goes to a phone for a real install test first, then it goes live.
+          draft: true
           tag_name: ${{ steps.release_meta.outputs.release_tag }}
           name: QuizSpace Flutter ${{ steps.release_meta.outputs.version_name }}${{ inputs.preview == true && ' (preview)' || '' }}
           # Kept off /releases/latest: that feed is the web wrapper's update channel. Keep
