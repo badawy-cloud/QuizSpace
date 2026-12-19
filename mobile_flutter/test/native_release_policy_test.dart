@@ -28,36 +28,33 @@ void main() {
     expect(two.latest!.run, 12);
   });
 
-  test('the third newer release forces the update', () {
+  test('being several releases behind stays optional', () {
     final d = decideUpdate(
         installedVersionCode: 3000000 + 10,
         releases: [row(11), row(12), row(13)]);
-    expect(d.kind, UpdateKind.mandatory);
+    expect(d.kind, UpdateKind.optional);
     expect(d.behind, 3);
+    expect(d.latest!.run, 13);
   });
 
-  test(
-      'after the third, every newer release stays mandatory until the user updates',
+  test('only an admin-marked release forces, however far behind the install is',
       () {
-    final rows = [row(11), row(12), row(13, mandatory: true), row(14), row(15)];
+    // Five releases newer, none marked: an optional card, not a block.
+    final optional = [row(11), row(12), row(13), row(14), row(15)];
     expect(
-        decideUpdate(installedVersionCode: 3000000 + 10, releases: rows).kind,
+        decideUpdate(installedVersionCode: 3000000 + 10, releases: optional).kind,
+        UpdateKind.optional);
+    // One admin-marked release anywhere in the newer set forces the update.
+    final marked = [row(11), row(12), row(13, mandatory: true), row(14), row(15)];
+    expect(
+        decideUpdate(installedVersionCode: 3000000 + 10, releases: marked).kind,
         UpdateKind.mandatory);
-    // skipping the forced release does not dodge it: three or more behind is forced even if the rows are optional
+    // Once the install is past it, the releases above are optional again.
     expect(
-        decideUpdate(
-            installedVersionCode: 3000000 + 10,
-            releases: [row(11), row(12), row(13), row(14)]).kind,
-        UpdateKind.mandatory);
-    // after updating to the forced release the counter is back to zero and the next two are optional
-    expect(
-        decideUpdate(installedVersionCode: 3000000 + 13, releases: rows).kind,
+        decideUpdate(installedVersionCode: 3000000 + 13, releases: marked).kind,
         UpdateKind.optional);
     expect(
-        decideUpdate(installedVersionCode: 3000000 + 14, releases: rows).kind,
-        UpdateKind.optional);
-    expect(
-        decideUpdate(installedVersionCode: 3000000 + 15, releases: rows).kind,
+        decideUpdate(installedVersionCode: 3000000 + 15, releases: marked).kind,
         UpdateKind.none);
   });
 
@@ -140,8 +137,8 @@ void main() {
           UpdateKind.none);
     });
 
-    test('the three-behind rule counts only the installed channel', () {
-      // two flutter releases newer plus any number of native ones is still only two behind
+    test('the behind count is per channel and never forces', () {
+      // two flutter releases newer plus any number of native ones is only two behind
       final rows = [
         fl(3001047),
         fl(3001048),
@@ -152,10 +149,11 @@ void main() {
       ];
       expect(decideUpdate(installedVersionCode: 3001046, releases: rows).kind,
           UpdateKind.optional);
-      // three flutter releases newer is forced
+      // three flutter releases newer: counted, still optional
       final three = [fl(3001047), fl(3001048), fl(3001049)];
-      expect(decideUpdate(installedVersionCode: 3001046, releases: three).kind,
-          UpdateKind.mandatory);
+      final d = decideUpdate(installedVersionCode: 3001046, releases: three);
+      expect(d.kind, UpdateKind.optional);
+      expect(d.behind, 3);
     });
 
     test('forcing a release on one channel leaves the other alone', () {
