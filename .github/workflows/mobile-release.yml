@@ -4,7 +4,7 @@ name: Mobile Flutter Release
 # app builds and publishes a new flutter-vX.Y.Z prerelease by itself, so
 # the in-app update check reaches phones without a manual dispatch. The
 # patch number bumps from the newest flutter-v tag; versionCode keeps
-# the 3001500 + run scheme, so every auto release installs over the last.
+# the 3002000 + run scheme, so every auto release installs over the last.
 # Manual dispatch keeps its verified/preview gates exactly as before.
 on:
   push:
@@ -131,11 +131,11 @@ jobs:
           # the real app in the update check, and always installs over it as an
           # upgrade. Native runs can grow for hundreds of releases before the two
           # ranges could ever meet.
-          # The base is 3001500, not 3001000: hand-built previews in the 300105x band
+          # The base is 3002000, not 3001000: hand-built previews in the 300105x band
           # (3001051, 3001052) are published from this repo, and a release at
           # 3001000 + run would collide with them and sit below one of them, which
           # Android refuses to install over. Releases start above every preview.
-          echo "version_code=$((3001500 + GITHUB_RUN_NUMBER))" >> "$GITHUB_OUTPUT"
+          echo "version_code=$((3002000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_OUTPUT"
 
       - name: Generate native Android project files
         run: flutter create --platforms=android --project-name badawy --org com.quizspace .
@@ -185,7 +185,7 @@ jobs:
           set -euo pipefail
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/quizspace-upload-keystore.jks
           actual_hash=$(sha256sum /tmp/quizspace-upload-keystore.jks | cut -d' ' -f1)
-          if [ "$actual_hash" != "bede85ab6376368033894cee1d17547576ae02e512d29d5776894439f27e4a67" ]; then
+          if [ "$actual_hash" != "9dac0e83dabfebc2507396cf83711601d348ccfb0e04a6cd529af942857026dc" ]; then
             echo 'The Android keystore secret payload is corrupted or incomplete.'
             exit 1
           fi
