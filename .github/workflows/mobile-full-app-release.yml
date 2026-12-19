@@ -177,7 +177,7 @@ jobs:
         run: |
           set -euo pipefail
           current_apk='android/app/build/outputs/apk/release/app-release.apk'
-          api='https://api.github.com/repos/koomn1/quiz-space'
+          api='https://api.github.com/repos/badawy-cloud/QuizSpace'
 
           # releases/latest is the newest by publish date and can be a Flutter
           # release, which carries no quizspace-mobile.apk: on 9 Dec that left the

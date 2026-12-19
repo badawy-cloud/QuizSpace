@@ -21,7 +21,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// remote answer is honoured and cached the moment it can be read), but a
 /// network attacker who merely blocks the flag changes nothing.
 const String securityFlagsUrl =
-    'https://raw.githubusercontent.com/koomn1/quiz-space/main/mobile_flutter/config/security.json';
+    'https://raw.githubusercontent.com/badawy-cloud/QuizSpace/main/mobile_flutter/config/security.json';
 
 class SecurityFlags {
   const SecurityFlags({required this.pinningEnabled, required this.source});

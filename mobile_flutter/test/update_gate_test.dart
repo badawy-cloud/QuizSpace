@@ -33,10 +33,10 @@ AppUpdateInfo update({required bool mandatory, int releasesBehind = 0}) =>
       version: '200',
       tagName: 'native-uat-200',
       apkUrl:
-          'https://github.com/koomn1/quiz-space/releases/download/native-uat-200/a.apk',
+          'https://github.com/badawy-cloud/QuizSpace/releases/download/native-uat-200/a.apk',
       checksumUrl: 'https://github.com/x.sha256',
       releaseUrl:
-          'https://github.com/koomn1/quiz-space/releases/tag/native-uat-200',
+          'https://github.com/badawy-cloud/QuizSpace/releases/tag/native-uat-200',
       notes: '',
       buildNumber: 200,
       mandatory: mandatory,

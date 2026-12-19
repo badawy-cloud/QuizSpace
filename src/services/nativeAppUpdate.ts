@@ -29,7 +29,7 @@ export interface LatestMobileRelease {
   checksumSha256?: string;
 }
 
-const RELEASES_URL = 'https://api.github.com/repos/koomn1/quiz-space/releases/latest';
+const RELEASES_URL = 'https://api.github.com/repos/badawy-cloud/QuizSpace/releases/latest';
 const MIN_NATIVE_VERSION: [number, number, number] = [3, 0, 0];
 const TRUSTED_DOWNLOAD_HOSTS = new Set(['github.com', 'objects.githubusercontent.com']);
 

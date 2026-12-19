@@ -4,7 +4,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 // sequence number and the rule's default state. The source of truth is GitHub's public tag list, so the
 // caller sends nothing and cannot register anything GitHub does not show. Idempotent and throttled.
 
-const REPO = 'koomn1/quiz-space';
+const REPO = 'badawy-cloud/QuizSpace';
 const API = `https://api.github.com/repos/${REPO}`;
 const MIN_INTERVAL_MS = 60_000;
 

@@ -8,17 +8,17 @@ void main() {
     test('accepts a complete native-uat release', () {
       final update = AppUpdateInfo.fromNativeRelease({
         'tag_name': 'native-uat-146',
-        'html_url': 'https://github.com/koomn1/quiz-space/releases/tag/native-uat-146',
+        'html_url': 'https://github.com/badawy-cloud/QuizSpace/releases/tag/native-uat-146',
         'body': 'سبورة نيتف.',
         'assets': [
-          {'name': 'quizspace-native-uat-146.apk', 'browser_download_url': 'https://github.com/koomn1/quiz-space/releases/download/native-uat-146/quizspace-native-uat-146.apk'},
-          {'name': 'quizspace-native-uat-146.apk.sha256', 'browser_download_url': 'https://github.com/koomn1/quiz-space/releases/download/native-uat-146/quizspace-native-uat-146.apk.sha256'},
+          {'name': 'quizspace-native-uat-146.apk', 'browser_download_url': 'https://github.com/badawy-cloud/QuizSpace/releases/download/native-uat-146/quizspace-native-uat-146.apk'},
+          {'name': 'quizspace-native-uat-146.apk.sha256', 'browser_download_url': 'https://github.com/badawy-cloud/QuizSpace/releases/download/native-uat-146/quizspace-native-uat-146.apk.sha256'},
         ],
       });
 
       expect(update.version, '146');
       expect(update.buildNumber, 146);
-      expect(update.apkUrl, contains('/koomn1/quiz-space/releases/download/'));
+      expect(update.apkUrl, contains('/badawy-cloud/QuizSpace/releases/download/'));
       expect(update.checksumUrl, endsWith('.apk.sha256'));
     });
 

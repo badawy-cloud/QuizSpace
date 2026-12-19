@@ -15,7 +15,7 @@ import 'package:quizspace_mobile/services/profile_store.dart';
 void main() {
   group('H1 update URL allowlist', () {
     const apk =
-        'https://github.com/koomn1/quiz-space/releases/download/flutter-v3.4.0/quizspace-flutter.apk';
+        'https://github.com/badawy-cloud/QuizSpace/releases/download/flutter-v3.4.0/quizspace-flutter.apk';
     const sum = '$apk.sha256';
 
     test('accepts this repo\'s release assets and the redirect host', () {
@@ -33,18 +33,18 @@ void main() {
           isTrustedUpdateUrl(
               'https://github.com/attacker/quiz-space/releases/download/v1/a.apk'),
           isFalse);
-      expect(isTrustedUpdateUrl('https://github.com.evil.example/koomn1/quiz-space/releases/a.apk'),
+      expect(isTrustedUpdateUrl('https://github.com.evil.example/badawy-cloud/QuizSpace/releases/a.apk'),
           isFalse);
       expect(isTrustedUpdateUrl('https://evil.example/a.apk'), isFalse);
       expect(
           isTrustedUpdateUrl(
-              'https://user@github.com/koomn1/quiz-space/releases/download/v1/a.apk'),
+              'https://user@github.com/badawy-cloud/QuizSpace/releases/download/v1/a.apk'),
           isFalse);
       expect(
           isTrustedUpdateUrl(
-              'https://github.com:8443/koomn1/quiz-space/releases/download/v1/a.apk'),
+              'https://github.com:8443/badawy-cloud/QuizSpace/releases/download/v1/a.apk'),
           isFalse);
-      expect(isTrustedUpdateUrl('https://raw.githubusercontent.com/koomn1/quiz-space/main/a.apk'),
+      expect(isTrustedUpdateUrl('https://raw.githubusercontent.com/badawy-cloud/QuizSpace/main/a.apk'),
           isFalse);
     });
 

@@ -265,7 +265,7 @@ class AppUpdateService {
   Future<List<NativeReleaseRow>?> _readGithubReleases(ReleaseChannel channel, int current) async {
     try {
       final prefix = channel == ReleaseChannel.flutter ? 'flutter-v' : 'native-uat-';
-      final refs = await _getJsonList('https://api.github.com/repos/koomn1/quiz-space/git/matching-refs/tags/$prefix');
+      final refs = await _getJsonList('https://api.github.com/repos/badawy-cloud/QuizSpace/git/matching-refs/tags/$prefix');
       if (refs == null) return null;
       final installedName = (await PackageInfo.fromPlatform()).version;
       final out = <NativeReleaseRow>[];
@@ -276,7 +276,7 @@ class AppUpdateService {
         if (channel == ReleaseChannel.native) {
           final run = AppUpdateInfo.parseRunFromTag(tag);
           if (run == null || run <= current - 3000000) continue;
-          final release = await _getJsonObject('https://api.github.com/repos/koomn1/quiz-space/releases/tags/$tag');
+          final release = await _getJsonObject('https://api.github.com/repos/badawy-cloud/QuizSpace/releases/tags/$tag');
           if (release == null || release['draft'] == true) continue;
           try {
             final info = AppUpdateInfo.fromNativeRelease(release);
@@ -287,7 +287,7 @@ class AppUpdateService {
         } else {
           final name = RegExp(r'^flutter-v(\d+\.\d+\.\d+)$').firstMatch(tag)?.group(1);
           if (name == null || compareVersions(name, installedName) <= 0) continue;
-          final release = await _getJsonObject('https://api.github.com/repos/koomn1/quiz-space/releases/tags/$tag');
+          final release = await _getJsonObject('https://api.github.com/repos/badawy-cloud/QuizSpace/releases/tags/$tag');
           if (release == null || release['draft'] == true) continue;
           final assets = (release['assets'] as List<dynamic>? ?? const []).whereType<Map<String, dynamic>>();
           String? asset(String n) {

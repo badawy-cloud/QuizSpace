@@ -37,9 +37,9 @@ class _StubService extends AppUpdateService {
 AppUpdateInfo _update({required bool mandatory}) => AppUpdateInfo(
       version: '3.2.3',
       tagName: 'flutter-v3.2.3',
-      apkUrl: 'https://github.com/koomn1/quiz-space/releases/download/flutter-v3.2.3/quizspace-flutter.apk',
-      checksumUrl: 'https://github.com/koomn1/quiz-space/releases/download/flutter-v3.2.3/quizspace-flutter.apk.sha256',
-      releaseUrl: 'https://github.com/koomn1/quiz-space/releases/tag/flutter-v3.2.3',
+      apkUrl: 'https://github.com/badawy-cloud/QuizSpace/releases/download/flutter-v3.2.3/quizspace-flutter.apk',
+      checksumUrl: 'https://github.com/badawy-cloud/QuizSpace/releases/download/flutter-v3.2.3/quizspace-flutter.apk.sha256',
+      releaseUrl: 'https://github.com/badawy-cloud/QuizSpace/releases/tag/flutter-v3.2.3',
       notes: 'ألعاب أكتر، ولوحة أسرع.',
       buildNumber: 1051,
       mandatory: mandatory,

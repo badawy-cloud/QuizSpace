@@ -173,7 +173,7 @@ void main() {
 
     test('a row from before the channel column is native', () {
       final r = NativeReleaseRow.fromJson(
-          {'run': 5, 'apk_url': 'https://github.com/koomn1/quiz-space/releases/download/native-uat-5/a.apk', 'checksum_url': 'https://github.com/koomn1/quiz-space/releases/download/native-uat-5/a.apk.sha256'});
+          {'run': 5, 'apk_url': 'https://github.com/badawy-cloud/QuizSpace/releases/download/native-uat-5/a.apk', 'checksum_url': 'https://github.com/badawy-cloud/QuizSpace/releases/download/native-uat-5/a.apk.sha256'});
       expect(r.channel, ReleaseChannel.native);
       expect(r.versionCode, 3000005);
     });

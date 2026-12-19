@@ -97,7 +97,7 @@ jobs:
             # Automatic release: bump the patch of the newest flutter-v
             # tag. The concurrency group serialises runs, so two pushes
             # can never claim the same tag.
-            latest_tag=$(gh api 'repos/koomn1/quiz-space/tags?per_page=100' \
+            latest_tag=$(gh api 'repos/badawy-cloud/QuizSpace/tags?per_page=100' \
               --jq '[.[].name | select(test("^flutter-v[0-9]+\\.[0-9]+\\.[0-9]+$"))]
                     | sort_by(split("-v")[1] | split(".") | map(tonumber))
                     | last // "flutter-v3.3.0"')
@@ -370,7 +370,7 @@ jobs:
           # shared runner IP hits it: that failed a release on 10 Dec with a 403
           # after the build and signature checks had already passed. The workflow
           # token lifts the limit and reads nothing the job cannot already see.
-          latest_url=$(curl -fsSL -H 'Accept: application/vnd.github+json' -H "Authorization: Bearer ${{ github.token }}" 'https://api.github.com/repos/koomn1/quiz-space/releases?per_page=30' | jq -r '[.[] | .assets[]? | select(.name == "quizspace-flutter.apk") | .browser_download_url] | first // empty')
+          latest_url=$(curl -fsSL -H 'Accept: application/vnd.github+json' -H "Authorization: Bearer ${{ github.token }}" 'https://api.github.com/repos/badawy-cloud/QuizSpace/releases?per_page=30' | jq -r '[.[] | .assets[]? | select(.name == "quizspace-flutter.apk") | .browser_download_url] | first // empty')
           if [ -z "$latest_url" ] || [ "$latest_url" = "null" ]; then
             echo 'No previous APK release found; skipping continuity check.'
             exit 0
@@ -466,8 +466,8 @@ jobs:
             echo 'Telegram announcement skipped: TELEGRAM_BOT_TOKEN / TELEGRAM_CHANNEL_ID secrets are not set.'
             exit 0
           fi
-          apk_url="https://github.com/koomn1/quiz-space/releases/download/$RELEASE_TAG/quizspace-flutter.apk"
-          release_url="https://github.com/koomn1/quiz-space/releases/tag/$RELEASE_TAG"
+          apk_url="https://github.com/badawy-cloud/QuizSpace/releases/download/$RELEASE_TAG/quizspace-flutter.apk"
+          release_url="https://github.com/badawy-cloud/QuizSpace/releases/tag/$RELEASE_TAG"
           text=$(printf '🚀 تحديث جديد لتطبيق QuizSpace\n\nالإصدار: %s\n\nحمّل التحديث:\n%s\n\nصفحة الإصدار:\n%s\n\nلو التطبيق عندك أصلًا، هيظهر لك تنبيه التحديث جواه لوحده.' "$VERSION_NAME" "$apk_url" "$release_url")
           curl -fsS -X POST "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendMessage" \
             --data-urlencode "chat_id=$TELEGRAM_CHANNEL_ID" \

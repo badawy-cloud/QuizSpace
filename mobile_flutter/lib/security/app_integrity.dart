@@ -24,7 +24,7 @@ const String tamperedBuildMessage =
     'النسخة دي من التطبيق اتعدّلت، ومش هنوصل حسابك بالخادم منها. نزّل النسخة الرسمية من صفحة الإصدارات.';
 
 /// Where a fresh APK can always be fetched, whatever state the app is in.
-const String officialReleasesUrl = 'https://github.com/koomn1/quiz-space/releases';
+const String officialReleasesUrl = 'https://github.com/badawy-cloud/QuizSpace/releases';
 
 enum IntegrityVerdict {
   /// The running APK carries the release certificate.

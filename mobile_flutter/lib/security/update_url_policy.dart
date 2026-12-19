@@ -28,7 +28,7 @@ Set<String> get _extraHosts => _extraHostsDefine
 /// True when [rawUrl] is an https URL this app may download an update (or its
 /// checksum) from:
 ///
-///   * `github.com/koomn1/quiz-space/releases/...` — the release assets as
+///   * `github.com/badawy-cloud/QuizSpace/releases/...` — the release assets as
 ///     `browser_download_url` and the `app_releases` table carry them;
 ///   * `objects.githubusercontent.com` — where GitHub redirects those
 ///     downloads, in case a stored row carries the resolved URL;
@@ -44,7 +44,7 @@ bool isTrustedUpdateUrl(String rawUrl, {Set<String>? extraHosts}) {
   if (uri.hasPort && uri.port != 443) return false;
   final host = uri.host.toLowerCase();
   if (host == 'github.com') {
-    return uri.path.startsWith('/koomn1/quiz-space/releases/');
+    return uri.path.startsWith('/badawy-cloud/QuizSpace/releases/');
   }
   if (host == 'objects.githubusercontent.com') return true;
   return (extraHosts ?? _extraHosts).contains(host);
