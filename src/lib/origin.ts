@@ -138,12 +138,13 @@ export async function initAppOrigin(): Promise<string> {
  * Allows pointing to an external free backend server (like Render, Koyeb, or Railway)
  * via VITE_API_BASE_URL, otherwise defaults to local host.
  */
-export function getPublicQuizShareUrl(quizId: string, quizTitle: string, isChallenge = false): string {
+export function getPublicQuizShareUrl(quizId: string, quizTitle: string, isChallenge = false, lang?: 'ar' | 'en'): string {
   const appBase = getAppBaseUrl();
   // Keep the AI Worker host private. The clean share host renders quiz-specific
   // metadata server-side, then sends human visitors to the actual app.
   const shareHost = 'https://quiz-space-share.pages.dev';
-  const query = `quiz=${encodeURIComponent(quizId)}&title=${encodeURIComponent(quizTitle.trim().slice(0, 160))}${isChallenge ? '&challenge=true' : ''}&base=${encodeURIComponent(appBase)}`;
+  const shareLang = lang || (typeof localStorage !== 'undefined' && localStorage.getItem('quiz_language') === 'en' ? 'en' : 'ar');
+  const query = `quiz=${encodeURIComponent(quizId)}&title=${encodeURIComponent(quizTitle.trim().slice(0, 160))}&lang=${shareLang}${isChallenge ? '&challenge=true' : ''}&base=${encodeURIComponent(appBase)}`;
   return `${shareHost}/share/quiz?${query}`;
 }
 

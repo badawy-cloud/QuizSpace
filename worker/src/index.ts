@@ -182,7 +182,7 @@ async function providerText(
 }
 
 async function renderQuizSharePage(request: Request, env: Env): Promise<Response> {
-  // Delegated to sharePageService: select=title,description&limit=1, quiz-share-card.jpg, og:title, og:image, isAllowedShareBase
+  // Delegated to sharePageService: select=title,description&limit=1, share/quiz-{lang}.png, og:title, og:image, isAllowedShareBase
   return delegateRenderQuizSharePage(request, env);
 }
 

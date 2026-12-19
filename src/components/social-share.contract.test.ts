@@ -11,12 +11,12 @@ const originSource = read('src/lib/origin.ts');
 
 describe('social sharing preview contract', () => {
   it('shares the quiz title in the deep link and social messages', () => {
-    expect(shareModal).toContain('getPublicQuizShareUrl(quizId, quizTitle, isChallengeMode)');
+    expect(shareModal).toContain('getPublicQuizShareUrl(quizId, quizTitle, isChallengeMode, lang)');
     expect(shareModal).toContain('api.whatsapp.com/send?text=');
     expect(shareModal).toContain('quizTitle');
     expect(shareModal).toContain('facebook.com/sharer/sharer.php?u=');
     expect(shareModal).toContain('&quote=${encodeURIComponent(shareText)}');
-    expect(shareModal).toContain('quiz-share-card.jpg');
+    expect(shareModal).toContain('/share/quiz-${lang}.png');
   });
 
   it('shares using the active app base and social targets', () => {
@@ -40,16 +40,16 @@ describe('social sharing preview contract', () => {
     expect(workerSource).toContain('async function renderQuizSharePage');
     expect(workerSource).toContain('select=title,description&limit=1');
     expect(workerSource).toContain('og:title');
-    expect(workerSource).toContain('quiz-share-card.jpg');
+    expect(workerSource).toContain('share/quiz-');
     expect(workerSource).toContain('og:image');
     expect(workerSource).toContain('isAllowedShareBase');
   });
 
   it('provides crawler-readable image metadata for the site and static fallback share page', () => {
-    expect(siteHtml).toContain('https://www.quiz-space.live/share-card.jpg');
+    expect(siteHtml).toContain('https://www.quiz-space.live/share/site-ar.png');
     expect(siteHtml).not.toContain('https://koomn1.github.io/quiz-space/share-card.jpg');
     expect(siteHtml).toContain('og:image:alt');
-    expect(quizHtml).toContain('https://www.quiz-space.live/quiz-share-card.jpg');
+    expect(quizHtml).toContain('https://www.quiz-space.live/share/quiz-ar.png');
     expect(quizHtml).toContain('twitter:title');
     expect(quizHtml).toContain("params.get('title')");
   });

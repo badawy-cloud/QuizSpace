@@ -14,7 +14,7 @@ type SeoCopy = {
 };
 
 const siteUrl = 'https://www.quiz-space.live/';
-const imageUrl = `${siteUrl}share-card.jpg`;
+const imageUrlFor = (lang: SeoLanguage) => `${siteUrl}share/site-${lang}.png`;
 
 const copy: Record<SeoLanguage, Record<string, SeoCopy>> = {
   ar: {
@@ -85,6 +85,7 @@ export default function SEO({ activeTab, lang }: SEOProps) {
     upsertMeta('property', 'og:title', page.title);
     upsertMeta('property', 'og:description', page.description);
     upsertMeta('property', 'og:url', canonical);
+    const imageUrl = imageUrlFor(lang);
     upsertMeta('property', 'og:image', imageUrl);
     upsertMeta('property', 'og:image:alt', isAr ? 'شعار ومنصة Quiz Space للاختبارات الذكية' : 'Quiz Space AI quiz and learning platform');
     upsertMeta('property', 'og:locale', isAr ? 'ar_AR' : 'en_US');

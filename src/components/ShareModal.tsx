@@ -53,7 +53,7 @@ export default function ShareModal({
     closeTooltip: isAr ? 'إغلاق التبويب' : 'Close'
   };
 
-  const shareUrl = getPublicQuizShareUrl(quizId, quizTitle, isChallengeMode);
+  const shareUrl = getPublicQuizShareUrl(quizId, quizTitle, isChallengeMode, lang);
 
   const shareText = isChallengeMode
     ? (isAr
@@ -194,7 +194,7 @@ export default function ShareModal({
         {/* Share Poster Preview */}
         <div className="overflow-hidden rounded-2xl border border-primary/20 bg-slate-950 shadow-lg">
           <img
-            src={`${getAppBaseUrl()}/quiz-share-card.jpg`}
+            src={`${getAppBaseUrl()}/share/quiz-${lang}.png`}
             alt={isAr ? `صورة مشاركة الكويز: ${quizTitle}` : `Quiz sharing image: ${quizTitle}`}
             className="w-full aspect-[1200/630] object-cover"
           />
