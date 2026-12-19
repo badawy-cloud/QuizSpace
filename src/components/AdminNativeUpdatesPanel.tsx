@@ -83,7 +83,7 @@ export default function AdminNativeUpdatesPanel({ isAr }: Props) {
         <h3 className="text-xl font-black text-slate-900 dark:text-white">{isAr ? 'تحديثات تطبيق الموبايل' : 'Mobile app updates'}</h3>
         <p className="mt-1 text-xs font-semibold text-slate-600 dark:text-slate-400">
           {isAr
-            ? 'كل تحديث اختياري ما لم تحدده إجبارياً. التأخر مش سبب لإجبار حد على التحديث: مهما تخطى المستخدم من إصدارات، الاختياري يفضل اختياري ويتقفل عادي. الإجباري يمنع استخدام التطبيق حتى يتم التحديث.'
+            ? 'كل تحديث اختياري ما لم تحدده إجبارياً. أي مستخدم متأخر ثلاثة تحديثات أو أكثر على قناته يُجبر على التحديث تلقائياً حتى لو كانت الصفوف اختيارية. الإجباري يمنع استخدام التطبيق حتى يتم التحديث.'
             : 'Each update is optional unless you mark it mandatory. Being behind is not a reason to force an update: however many releases a user has skipped, an optional one stays optional and can be dismissed. Mandatory blocks the app until it is updated.'}
         </p>
       </div>
