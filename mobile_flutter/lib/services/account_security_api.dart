@@ -309,6 +309,15 @@ class AccountSecurityApi {
         needsVerification: false,
         notReady: true,
       );
+    } catch (_) {
+      // Firebase/keystore unavailable (or any surprise): never block
+      // the app on the security heartbeat.
+      return const SecurityGateState(
+        twoFactorEnabled: false,
+        trusted: true,
+        needsVerification: false,
+        notReady: true,
+      );
     }
   }
 

@@ -291,6 +291,7 @@ void main() {
       // Unified security cards replace the old web-only rows. With no
       // Firebase/server in the test they say so honestly instead of
       // pretending the tools work.
+      await tester.pump(const Duration(seconds: 7));
       await tester.scrollUntilVisible(
           find.textContaining('أدوات الأمان الموحدة'), 300,
           scrollable: find.byType(Scrollable).first);

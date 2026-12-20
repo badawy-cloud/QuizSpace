@@ -79,8 +79,13 @@ class _QsUnifiedSecurityCardsState extends State<QsUnifiedSecurityCards> {
 
   Future<void> _load() async {
     try {
-      await _api.register();
-      final result = await _api.sessions();
+      // A hung keystore/network must not leave the card spinning: after
+      // the deadline it says the tools are still being switched on.
+      final result = await () async {
+        await _api.register();
+        return _api.sessions();
+      }()
+          .timeout(const Duration(seconds: 6));
       if (!mounted) return;
       setState(() {
         _sessions = result.sessions;
@@ -139,7 +144,10 @@ class _QsUnifiedSecurityCardsState extends State<QsUnifiedSecurityCards> {
                   strokeWidth: 2.2, color: t.accent),
             ),
             const SizedBox(width: QsSpace.sm),
-            Text('بنقرأ حالة الأمان والجلسات...', style: QsType.small(t)),
+            Expanded(
+              child: Text('بنقرأ حالة الأمان والجلسات...',
+                  style: QsType.small(t)),
+            ),
           ],
         ),
       );
