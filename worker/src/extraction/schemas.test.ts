@@ -244,12 +244,19 @@ describe('worker/src/extraction/schemas: Normalization & Parsing', () => {
       expect(result.droppedUnresolvableAnswerKey).toBe(0);
     });
 
-    it('drops only unrepairable keys and returns an Arabic error when none are repairable', () => {
-      expect(repairGeneratedQuestions([
+    it('keeps a readable row whose key matches nothing, with its answer left open', () => {
+      const both = repairGeneratedQuestions([
         { text: 'good', type: 'mcq', options: ['A', 'B'], correctIndex: 1, correctAnswer: 'B' },
         { text: 'bad', type: 'mcq', options: ['A', 'B'], correctIndex: 7, correctAnswer: 'unmatched' },
-      ])).toHaveLength(1);
-      expect(repairGeneratedQuestions([{ text: 'bad', type: 'mcq', options: ['A', 'B'], correctIndex: 7, correctAnswer: 'unmatched' }])).toHaveLength(0);
+      ]);
+      expect(both).toHaveLength(2);
+      expect(both[1].correctIndex).toBeNull();
+      expect(both[1].correctAnswer).toBe('');
+      expect(both[1].reviewRequired).toBe(true);
+      // A question deleted from his paper is worse than one he has to answer himself.
+      expect(repairGeneratedQuestions([{ text: 'bad', type: 'mcq', options: ['A', 'B'], correctIndex: 7, correctAnswer: 'unmatched' }])).toHaveLength(1);
+      // Only an unreadable row is dropped.
+      expect(repairGeneratedQuestions([{ text: 'bad', type: 'mcq', options: ['A'], correctIndex: 0, correctAnswer: 'A' }])).toHaveLength(0);
     });
   });
 
@@ -328,11 +335,13 @@ describe('solved-sheet answer keys', () => {
     expect(result.droppedUnresolvableAnswerKey).toBe(0);
   });
 
-  it('does not guess when more than one option carries a marker', () => {
+  it('does not guess when more than one option carries a marker, and keeps the row open', () => {
     const ambiguous = { ...solved, options: ['Compete ✓', 'Increase ✓', 'Cope', 'Reproduce'] };
     const result = repairGeneratedQuestionsDetailed([ambiguous]);
-    expect(result.questions).toHaveLength(0);
-    expect(result.droppedUnresolvableAnswerKey).toBe(1);
+    expect(result.questions).toHaveLength(1);
+    expect(result.questions[0].correctIndex).toBeNull();
+    expect(result.questions[0].reviewRequired).toBe(true);
+    expect(result.answerUnresolved).toBe(1);
   });
 
   it('accepts a missing explanation while answers are being repaired', () => {
@@ -361,7 +370,7 @@ describe('a row whose answer text the options do not contain', () => {
     expect(result.droppedUnresolvableAnswerKey).toBe(0);
   });
 
-  it('still drops a row with no usable index and no matching answer', () => {
+  it('keeps a row with no usable index and no matching answer, without an answer', () => {
     const broken = {
       number: 1,
       text: 'سؤال',
@@ -371,7 +380,9 @@ describe('a row whose answer text the options do not contain', () => {
       correctAnswer: 'إجابة ليست بين الخيارات',
     };
     const result = repairGeneratedQuestionsDetailed([broken]);
-    expect(result.questions).toHaveLength(0);
-    expect(result.droppedUnresolvableAnswerKey).toBe(1);
+    expect(result.questions).toHaveLength(1);
+    expect(result.questions[0].correctIndex).toBeNull();
+    expect(result.questions[0].reviewRequired).toBe(true);
+    expect(result.answerUnresolved).toBe(1);
   });
 });

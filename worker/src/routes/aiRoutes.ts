@@ -682,6 +682,8 @@ export async function handleAiRoutes(
     let repairedQuestions = 0;
     let droppedTooFewOptions = 0;
     let droppedUnresolvableAnswerKey = 0;
+    // Rows kept with their answer left open because the key matched no option.
+    let answersUnresolved = 0;
     let droppedUnsupportedGrounding = 0;
     // Rows whose stem the document cannot support: the model wrote them from its own head, or copied
     // the prompt's example back out. Counted apart from the grounding guard so the two are readable.
@@ -923,6 +925,7 @@ export async function handleAiRoutes(
           attemptRepaired += firstRepair.repairedCount;
           attemptDroppedOptions += firstRepair.droppedTooFewOptions;
           attemptDroppedKeys += firstRepair.droppedUnresolvableAnswerKey;
+          answersUnresolved += firstRepair.answerUnresolved;
           if (!firstRepair.questions.length) {
             // A section that yields no usable question is not a success. Retry it once, otherwise a
             // single empty or unparsable model answer sinks the whole file with no second attempt.
@@ -1167,6 +1170,7 @@ export async function handleAiRoutes(
       answersFromKeyTable,
       answerKeyConflicts,
       answerKeySkipped,
+      answersUnresolved,
       sourceLanguage,
       languageMismatchRows,
       languageMismatchSamples,

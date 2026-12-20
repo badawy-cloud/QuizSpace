@@ -301,12 +301,15 @@ export interface RepairedQuestionsResult {
   questions: any[];
   repairedCount: number;
   droppedTooFewOptions: number;
+  /** Kept rows whose answer matched no option: the question stands, its answer is left open. */
+  answerUnresolved: number;
   droppedUnresolvableAnswerKey: number;
 }
 
 export function repairGeneratedQuestionsDetailed(questions: any[]): RepairedQuestionsResult {
   let repairedCount = 0;
   let droppedTooFewOptions = 0;
+  let answerUnresolved = 0;
   let droppedUnresolvableAnswerKey = 0;
   const kept = questions.flatMap((question) => {
     if (!question?.text) return [];
@@ -345,15 +348,18 @@ export function repairGeneratedQuestionsDetailed(questions: any[]): RepairedQues
       correctIndex = markedOptions[0];
     }
     if (!Number.isInteger(correctIndex) || correctIndex < 0 || correctIndex >= question.options.length) {
-      droppedUnresolvableAnswerKey += 1;
-      return [];
+      // The key did not match any option. The question itself is readable, so it is kept with its answer
+      // left open and the row flagged for review: a question he can answer himself is worth more than a
+      // question deleted from his paper. Only an unreadable row (no text, too few options) is dropped.
+      answerUnresolved += 1;
+      return [{ ...question, correctIndex: null, correctAnswer: '', answerSource: 'none', reviewRequired: true }];
     }
 
     const correctAnswer = question.options[correctIndex];
     if (question.correctIndex !== correctIndex || question.correctAnswer !== correctAnswer) repairedCount += 1;
     return [{ ...question, correctIndex, correctAnswer }];
   });
-  return { questions: kept, repairedCount, droppedTooFewOptions, droppedUnresolvableAnswerKey };
+  return { questions: kept, repairedCount, droppedTooFewOptions, answerUnresolved, droppedUnresolvableAnswerKey };
 }
 
 export function repairGeneratedQuestions(questions: any[]): any[] {
