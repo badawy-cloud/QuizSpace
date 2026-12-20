@@ -30,20 +30,14 @@ function words(text: unknown): string[] {
   return normalizeBlockText(text).split(' ').filter(word => word.length > 1);
 }
 
-function findStemLine(lines: string[], stem: string): number {
+function locate(source: string, stem: string): number {
   const parts = words(stem);
   if (parts.length < 2) return -1;
   const head = parts.slice(0, Math.min(5, parts.length)).join(' ');
-  const tail = parts.slice(-Math.min(5, parts.length)).join(' ');
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = normalizeBlockText(lines[index]);
-    if (!line) continue;
-    if (line.includes(head) || line.includes(tail)) return index;
-  }
-  return -1;
+  const at = source.indexOf(head);
+  if (at >= 0) return at;
+  return source.indexOf(parts.slice(-Math.min(5, parts.length)).join(' '));
 }
-
-const QUESTION_START = /^\s*(\d{1,3})\s*[.)\-\u060C]/u;
 
 export interface OptionProvenanceDrop {
   index: number;
@@ -77,23 +71,31 @@ export function enforceOptionProvenance<T extends Record<string, any>>(
   const groundedShare = options.groundedShare ?? 0.5;
   const windowChars = options.windowChars ?? 1200;
   const optionShare = options.optionShare ?? 0.6;
-  const rawLines = String(sectionText ?? '').split(/\r?\n/);
-  if (!rawLines.length || !Array.isArray(rows) || !rows.length) return { dropped: [] };
-  const stemLines = rows.map(row => findStemLine(rawLines, String(row?.text ?? '')));
-  const boundary = new Set<number>();
-  rawLines.forEach((line, index) => { if (QUESTION_START.test(line)) boundary.add(index); });
-  stemLines.forEach(index => { if (index >= 0) boundary.add(index); });
+  // Offsets in the normalised text, not lines: a scan's transcription arrives as one long run of
+  // words, so a line range would make every row's block the whole document and nothing would fire.
+  const source = normalizeBlockText(sectionText);
+  if (!source || !Array.isArray(rows) || !rows.length) return { dropped: [] };
+  const stemPositions = rows.map(row => locate(source, String(row?.text ?? '')));
   const dropped: OptionProvenanceDrop[] = [];
   rows.forEach((row, index) => {
     const list = Array.isArray(row?.options) ? row.options.map((option: unknown) => String(option ?? '')) : [];
     if (list.length < minimumOptions) return;
-    const at = stemLines[index];
+    const at = stemPositions[index];
     if (at < 0) return;
-    let end = rawLines.length;
-    for (let line = at + 1; line < rawLines.length; line += 1) {
-      if (boundary.has(line)) { end = line; break; }
-    }
-    const block = normalizeBlockText(rawLines.slice(at, end).join(' ')).slice(0, windowChars);
+    const nextStem = stemPositions
+      .filter(position => position > at)
+      .sort((left, right) => left - right)[0];
+    // The next numbered question is the block's other end. Without it the last row on a page would
+    // reach to the end of the text and take its neighbours' options with it.
+    const number = Number(row?.number);
+    const nextNumbered = Number.isInteger(number) && number > 0
+      ? source.indexOf(' ' + (number + 1) + ' ', at + 1)
+      : -1;
+    const bounds = [at + windowChars];
+    if (typeof nextStem === 'number') bounds.push(nextStem);
+    if (nextNumbered > 0) bounds.push(nextNumbered);
+    const end = Math.min(...bounds);
+    const block = source.slice(at, Math.max(end, at + 80));
     const grounded = list.filter(option => {
       const parts = words(option);
       if (!parts.length) return false;

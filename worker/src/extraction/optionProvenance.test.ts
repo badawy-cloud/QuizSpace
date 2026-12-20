@@ -17,6 +17,7 @@ const section = [
 describe('enforceOptionProvenance', () => {
   it('keeps a row whose options sit under its own stem', () => {
     const rows = [{
+      number: 1,
       text: 'المدة الطبيعية لدورة الشبق في الأبقار؟',
       options: ['أ) 21 يومًا', 'ب) 15 يومًا', 'ج) 30 يومًا', 'د) 45 يومًا'],
     }];
@@ -27,6 +28,7 @@ describe('enforceOptionProvenance', () => {
 
   it('takes the options away when they came from another question', () => {
     const rows = [{
+      number: 1,
       text: 'المدة الطبيعية لدورة الشبق في الأبقار؟',
       options: ['أ) التهاب الضرع', 'ب) الزنك', 'ج) الموسفور', 'د) مشيمة متعددة الأطباق'],
     }];
@@ -39,8 +41,8 @@ describe('enforceOptionProvenance', () => {
 
   it('judges each row against its own block, not the whole page', () => {
     const rows = [
-      { text: 'المرض الذي يصيب الضرع ويسبب تغير لون اللبن؟', options: ['أ) التهاب الضرع', 'ب) الزنك', 'ج) الموسفور', 'د) مشيمة متعددة الأطباق'] },
-      { text: 'المدة الطبيعية لدورة الشبق في الأبقار؟', options: ['أ) التهاب الضرع', 'ب) الزنك', 'ج) الموسفور', 'د) مشيمة متعددة الأطباق'] },
+      { number: 2, text: 'المرض الذي يصيب الضرع ويسبب تغير لون اللبن؟', options: ['أ) التهاب الضرع', 'ب) الزنك', 'ج) الموسفور', 'د) مشيمة متعددة الأطباق'] },
+      { number: 1, text: 'المدة الطبيعية لدورة الشبق في الأبقار؟', options: ['أ) التهاب الضرع', 'ب) الزنك', 'ج) الموسفور', 'د) مشيمة متعددة الأطباق'] },
     ];
     enforceOptionProvenance(rows, section);
     expect(rows[0].options).toHaveLength(4);
