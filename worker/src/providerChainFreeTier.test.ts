@@ -238,6 +238,7 @@ describe('free provider fallbacks behind the paid chain', () => {
     stubProviderFetch((url) => jsonResponse({ error: 'rate limited' }, 429));
     const env = { ...baseEnv, XKIRO_API_KEY: 'xkiro-key', INCEPTION_API_KEY: 'inception-key' } as Env;
 
-    await expect(generateWithProviderChain(env, TEXT_MESSAGES)).rejects.toThrow(/xkiro[\s\S]*inception/);
+    // Inception is asked first for text now, so it is named first in the failure.
+    await expect(generateWithProviderChain(env, TEXT_MESSAGES)).rejects.toThrow(/inception[\s\S]*xkiro/);
   });
 });

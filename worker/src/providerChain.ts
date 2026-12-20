@@ -767,7 +767,11 @@ export async function generateWithProviderChain(env: Env, messages: ProviderMess
     // how it writes. preferInception is kept on the call sites but no longer changes the order - the
     // text chain starts at Inception whether or not a caller asks for it. The rest of the chain is
     // untouched, so a dead or exhausted Inception still falls through exactly as before.
-    : [[callInception, 'inception', INCEPTION_MODEL], [callXkiro, 'xkiro', XKIRO_VISION_MODEL]];
+    // A caller that explicitly asks for xKiro (preferXkiro) still gets it first; everything else
+    // starts at Inception.
+    : options.preferXkiro
+      ? [[callXkiro, 'xkiro', XKIRO_VISION_MODEL], [callInception, 'inception', INCEPTION_MODEL]]
+      : [[callInception, 'inception', INCEPTION_MODEL], [callXkiro, 'xkiro', XKIRO_VISION_MODEL]];
   // Free tiers sit behind the paid chain: they answer when a quota is spent, and a deployment with no free key behaves
   // exactly as it did before they existed. Text ends on Workers AI, which needs no key at all.
   if (multimodal) {

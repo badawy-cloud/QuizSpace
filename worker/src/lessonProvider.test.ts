@@ -20,11 +20,14 @@ describe('text requests that prefer the xKiro vision model', () => {
     const r = await generateWithProviderChain(env, [{ role: 'user', content: 'hi' }], { preferXkiro: true });
     expect(r.provider).toBe('inception');
   });
-  it('uses xKiro first for plain text requests too', async () => {
+  it('uses Inception first for plain text requests, with xKiro behind it', async () => {
+    // The owner asked for Inception first everywhere text is written, so a plain text call no longer
+    // starts at xKiro. Asking for xKiro explicitly (preferXkiro) still starts there.
     const fetchMock = vi.fn(async () => ok('{}'));
     vi.stubGlobal('fetch', fetchMock);
     const r = await generateWithProviderChain(env, [{ role: 'user', content: 'hi' }]);
-    expect(r.provider).toBe('xkiro');
+    expect(r.provider).toBe('inception');
+    expect(String((fetchMock.mock.calls[0] as any)[0])).toContain('inceptionlabs');
   });
   it('keeps text-only chat and files on Inception when asked, with xKiro as fallback', async () => {
     const fetchMock = vi.fn(async (url: string) => (url.includes('inceptionlabs') ? ok('') : ok('{"c":3}')));

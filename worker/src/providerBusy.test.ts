@@ -28,9 +28,23 @@ describe('isProviderBusy', () => {
 });
 
 describe('generateSectionText', () => {
-  it('rethrows a failure that is not about pace, without asking another provider', async () => {
-    const env: any = {};
-    await expect(generateSectionText(env, [{ role: 'user', content: 'hi' }])).rejects.toThrow(/Cerebras is unavailable/);
+  it('takes the same chain as every other text call: Inception first', async () => {
+    // The composer used to call Cerebras ahead of the chain. It now starts where every text call
+    // starts, so the first request goes to Inception.
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      calls.push(String(url));
+      return new Response(JSON.stringify({ choices: [{ message: { content: '{"a":1}' } }] }), { status: 200 });
+    }));
+    const env: any = { INCEPTION_API_KEY: 'i', XKIRO_API_KEY: 'x' };
+    const answer = await generateSectionText(env, [{ role: 'user', content: 'hi' }]);
+    expect(answer.provider).toBe('inception');
+    expect(calls[0]).toContain('inceptionlabs');
+    vi.unstubAllGlobals();
+  });
+
+  it('says plainly when no provider is configured at all', async () => {
+    await expect(generateSectionText({} as any, [{ role: 'user', content: 'hi' }])).rejects.toThrow(/No AI provider is configured/);
   });
 });
 
