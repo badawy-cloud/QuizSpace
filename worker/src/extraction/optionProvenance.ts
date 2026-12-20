@@ -69,8 +69,6 @@ export interface OptionProvenanceOptions {
   groundedShare?: number;
   /** How far a block may run when the next stem is far away or absent. */
   windowChars?: number;
-  /** Share of one option's own words that must appear in the block for that option to count. */
-  optionShare?: number;
 }
 
 /** Mutates the rows in place and reports what it took away. */
@@ -82,7 +80,6 @@ export function enforceOptionProvenance(
   const minimumOptions = options.minimumOptions ?? 2;
   const groundedShare = options.groundedShare ?? 0.5;
   const windowChars = options.windowChars ?? 1200;
-  const optionShare = options.optionShare ?? 0.6;
   // Offsets in the normalised text, not lines: a scan's transcription arrives as one long run of
   // words, so a line range would make every row's block the whole document and nothing would fire.
   const source = normalizeBlockText(sectionText);
@@ -128,8 +125,11 @@ export function enforceOptionProvenance(
     const grounded = list.filter(option => {
       const parts = words(option);
       if (!parts.length) return false;
-      const hits = parts.filter(part => block.includes(part)).length;
-      return hits / parts.length >= optionShare;
+      // The option has to appear as a phrase, in order, not as scattered words: "60 يوماً" is not
+      // proven by a block that happens to contain "60" here and "يوماً" elsewhere, which is what the
+      // word-by-word test accepted on every foreign option set it was given.
+      const phrase = parts.slice(0, Math.min(3, parts.length)).join(' ');
+      return block.includes(phrase);
     });
     if (grounded.length / list.length >= groundedShare) return;
     dropped.push({
