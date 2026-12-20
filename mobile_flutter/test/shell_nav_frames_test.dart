@@ -25,6 +25,7 @@ import 'package:quizspace_mobile/screens/categories_screen.dart';
 import 'package:quizspace_mobile/screens/cosmo_screen.dart';
 import 'package:quizspace_mobile/screens/home_screen.dart';
 import 'package:quizspace_mobile/screens/native_app_shell.dart';
+import 'package:quizspace_mobile/screens/profile_screen.dart';
 import 'package:quizspace_mobile/widgets/nav_drawer.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -405,11 +406,21 @@ void main() {
       expect(tester.getRect(find.byType(CosmoScreen)).bottom, 844);
     });
 
-    testWidgets('on a main tab the bar keeps its reserved strip',
+    testWidgets('on a main tab the bar floats, reserving no strip',
         (tester) async {
       await pumpShell(tester, app(stub: _Stub()));
       expect(find.byType(QsBottomBar), findsOneWidget);
-      expect(tester.getRect(find.byType(HomeScreen)).bottom, lessThan(844));
+      // The page takes the full height under the floating bar. The old
+      // reserved strip stayed behind as an empty beige band whenever
+      // the bar hid on scroll (creator 2026-12-19, profile 2026-12-20).
+      expect(tester.getRect(find.byType(HomeScreen)).bottom, 844);
+    });
+
+    testWidgets('profile reaches the bottom edge, no beige strip',
+        (tester) async {
+      await pumpShell(tester, app(stub: _Stub(), initialTab: 'profile'));
+      expect(find.byType(QsBottomBar), findsOneWidget);
+      expect(tester.getRect(find.byType(ProfileScreen)).bottom, 844);
     });
 
     testWidgets('drawer open hides the bar, closing brings it back',

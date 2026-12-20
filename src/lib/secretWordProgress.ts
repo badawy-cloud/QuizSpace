@@ -1,6 +1,7 @@
 import { invalidateProfileStats } from './db';
 import { supabase } from './supabaseClient';
 import { highestClearedOf, nextStageAfter } from './secretWordRules';
+import { enqueueOfflineEvent, isOnline, registerOfflineHandler } from './offlineQueue';
 
 /**
  * A member's place in the ladder, as the database keeps it.
@@ -146,6 +147,20 @@ export async function clearSecretWordStage(
     progress: null,
   });
 
+  if (!isOnline()) {
+    // The stage is cleared on the board; the server records and pays
+    // it when the connection returns. Stage-gated on the server, so a
+    // replay cannot pay a stage twice.
+    enqueueOfflineEvent('secret_word_clear', {
+      stage,
+      score,
+      hintsUsed,
+      wrongAttempts,
+      dedupe_key: `secret_word_stage_${stage}`,
+    });
+    return refused('unavailable');
+  }
+
   try {
     const { data, error } = await supabase.rpc('secret_word_clear_stage', {
       p_stage: Math.max(1, Math.round(Number(stage) || 0)),
@@ -193,3 +208,15 @@ export async function acknowledgeSecretWordAd(stage: number): Promise<SecretWord
     return null;
   }
 }
+
+
+registerOfflineHandler('secret_word_clear', async (event) => {
+  const outcome = await clearSecretWordStage(
+    Number(event.payload.stage || 0),
+    Number(event.payload.score || 0),
+    Number(event.payload.hintsUsed || 0),
+    Number(event.payload.wrongAttempts || 0),
+  );
+  if (outcome.ok || outcome.alreadyCleared) return 'done';
+  return outcome.reason === 'unavailable' && !isOnline() ? 'retry' : 'retry-counted';
+});

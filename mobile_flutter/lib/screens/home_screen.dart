@@ -618,7 +618,7 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
       // below the fold it sat.
       child: ListView.builder(
         padding: const EdgeInsets.fromLTRB(
-            QsSpace.page, QsSpace.md, QsSpace.page, QsSpace.xl),
+            QsSpace.page, QsSpace.md, QsSpace.page, QsSpace.bottomBarClearance),
         itemCount: header.length + (emptyState != null ? 1 : quizzes.length),
         itemBuilder: (context, index) {
           if (index < header.length) return header[index];

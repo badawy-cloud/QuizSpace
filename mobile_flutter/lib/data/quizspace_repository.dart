@@ -8,6 +8,7 @@ import 'dart:math' as math;
 
 import 'package:firebase_auth/firebase_auth.dart' as firebase;
 import 'package:google_sign_in/google_sign_in.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/admin_models.dart';
 import '../models/billing_models.dart';
@@ -24,7 +25,10 @@ import '../models/profile_models.dart';
 import '../models/quiz_models.dart';
 import '../security/app_integrity.dart';
 import '../security/pinned_http.dart';
+import '../services/connectivity_service.dart';
 import '../services/creator_draft_store.dart';
+import '../services/offline_queue.dart';
+import '../services/quiz_offline_pack.dart';
 import '../services/onboarding_store.dart';
 import '../services/profile_store.dart';
 
@@ -77,6 +81,19 @@ class MobileSessionException implements Exception {
   String toString() => message;
 }
 
+/// The request never got a server answer because the connection is down.
+/// [ambiguous] is true when the request may still have landed (a
+/// timeout): idempotent writes (a quiz attempt with its attempt key,
+/// capped stars, a stage-gated clear) may queue and retry, but a
+/// mini-game play — which the server pays per call with no dedupe key —
+/// must not be replayed after an ambiguous failure, or one run could
+/// pay twice.
+class OfflineNetworkException extends MobileSessionException {
+  const OfflineNetworkException(super.message, {this.ambiguous = false});
+
+  final bool ambiguous;
+}
+
 enum MobileAuthNoticeKind { success, error }
 
 /// A fresh idempotency key for one quiz attempt.
@@ -103,7 +120,113 @@ class MobileAuthNotice {
 
 class QuizSpaceRepository {
   QuizSpaceRepository(
-      {required this.supabaseUrl, required this.supabaseAnonKey});
+      {required this.supabaseUrl, required this.supabaseAnonKey}) {
+    _registerOfflineHandlers();
+    ConnectivityService.instance.online.addListener(_onConnectivityChanged);
+  }
+
+  void _onConnectivityChanged() {
+    if (!ConnectivityService.instance.isOnline) return;
+    final uid = _currentUid;
+    if (uid != null && uid.isNotEmpty) {
+      unawaited(OfflineQueue.instance.flush(uid));
+    }
+  }
+
+  /// The outbox drains through the same raw calls the screens use, minus
+  /// the queueing wrapper, so a flush can never re-queue itself.
+  void _registerOfflineHandlers() {
+    final queue = OfflineQueue.instance;
+    queue.registerHandler('mini_game_play', (event) async {
+      try {
+        await _claimMiniGamePlayNow(
+          game: (event.payload['game'] ?? '').toString(),
+          score: (event.payload['score'] as num?)?.toInt() ?? 0,
+        );
+        // Paid or refused, the server judged this run.
+        return OfflineFlushOutcome.done;
+      } on OfflineNetworkException catch (error) {
+        // A timeout may mean the run already paid; dropping the event
+        // is the price of never paying one run twice.
+        return error.ambiguous
+            ? OfflineFlushOutcome.drop
+            : OfflineFlushOutcome.retryLater;
+      } on MobileSessionException {
+        return OfflineFlushOutcome.retryLaterCounted;
+      }
+    });
+    queue.registerHandler('game_stars', (event) async {
+      try {
+        await _awardGameStarsNow(
+          game: (event.payload['game'] ?? '').toString(),
+          level: (event.payload['level'] as num?)?.toInt() ?? 0,
+          stars: (event.payload['stars'] as num?)?.toInt() ?? 0,
+        );
+        return OfflineFlushOutcome.done;
+      } on OfflineNetworkException {
+        // Stars are capped per level on the server, so a replay after
+        // an ambiguous failure cannot pay past the cap.
+        return OfflineFlushOutcome.retryLater;
+      } on MobileSessionException {
+        return OfflineFlushOutcome.retryLaterCounted;
+      }
+    });
+    queue.registerHandler('secret_word_clear', (event) async {
+      try {
+        await _clearSecretWordStageNow(
+          stage: (event.payload['stage'] as num?)?.toInt() ?? 0,
+          score: (event.payload['score'] as num?)?.toInt() ?? 0,
+          hintsUsed: (event.payload['hints_used'] as num?)?.toInt() ?? 0,
+          wrongAttempts:
+              (event.payload['wrong_attempts'] as num?)?.toInt() ?? 0,
+        );
+        return OfflineFlushOutcome.done;
+      } on OfflineNetworkException {
+        return OfflineFlushOutcome.retryLater;
+      } on MobileSessionException {
+        return OfflineFlushOutcome.retryLaterCounted;
+      }
+    });
+    queue.registerHandler('quiz_attempt', (event) async {
+      try {
+        final rawAnswers = event.payload['answers'];
+        final rawEssays = event.payload['essay_answers'];
+        await _submitQuizAttemptNow(
+          quizId: (event.payload['quiz_id'] ?? '').toString(),
+          answers: [
+            if (rawAnswers is List)
+              for (final answer in rawAnswers) answer?.toString(),
+          ],
+          clientAttemptKey:
+              (event.payload['client_attempt_key'] ?? '').toString(),
+          essayAnswers: {
+            if (rawEssays is Map)
+              for (final entry in rawEssays.entries)
+                if (int.tryParse(entry.key.toString()) != null)
+                  int.parse(entry.key.toString()): entry.value.toString(),
+          },
+        );
+        return OfflineFlushOutcome.done;
+      } on OfflineNetworkException {
+        // The attempt key makes this replay idempotent on the server.
+        return OfflineFlushOutcome.retryLater;
+      } on MobileSessionException {
+        return OfflineFlushOutcome.retryLaterCounted;
+      }
+    });
+  }
+
+  /// Queues one intent for the signed-in account. False when nobody is
+  /// signed in, so callers surface the original failure instead of
+  /// pretending the result is saved.
+  Future<bool> _enqueueOffline(
+      String type, Map<String, dynamic> payload) async {
+    final uid = _currentUid;
+    if (uid == null || uid.isEmpty) return false;
+    await OfflineQueue.instance
+        .enqueue(type: type, ownerUid: uid, payload: payload);
+    return true;
+  }
 
   final String supabaseUrl;
   final String supabaseAnonKey;
@@ -317,10 +440,42 @@ class QuizSpaceRepository {
     return AdminOverview.fromMap(overview);
   }
 
-  /// The server's verdict on one committed answer. The answer key never reaches
-  /// the phone: check_quiz_answer decides and returns right or wrong only, so
-  /// the app can colour the pick without carrying the answer sheet.
+  /// The verdict on one committed answer. Online the server decides
+  /// (check_quiz_answer). Offline — or when the check cannot reach the
+  /// server — the entered quiz's own pack answers locally, so solving
+  /// never waits on a connection. See QuizOfflinePack for the scoped
+  /// trade-off Youssef asked for.
   Future<bool?> checkAnswer({
+    required String quizId,
+    required int questionIndex,
+    required int selectedIndex,
+  }) async {
+    if (ConnectivityService.instance.isOffline) {
+      final local = await _localVerdict(quizId, questionIndex, selectedIndex);
+      if (local != null) return local;
+    }
+    try {
+      return await _checkAnswerNow(
+        quizId: quizId,
+        questionIndex: questionIndex,
+        selectedIndex: selectedIndex,
+      );
+    } on OfflineNetworkException {
+      final local = await _localVerdict(quizId, questionIndex, selectedIndex);
+      if (local != null) return local;
+      rethrow;
+    }
+  }
+
+  Future<bool?> _localVerdict(
+      String quizId, int questionIndex, int selectedIndex) async {
+    final uid = _currentUid;
+    if (uid == null || uid.isEmpty) return null;
+    final pack = await QuizOfflinePackStore.instance.load(quizId.trim(), uid);
+    return pack?.verdict(questionIndex, selectedIndex);
+  }
+
+  Future<bool?> _checkAnswerNow({
     required String quizId,
     required int questionIndex,
     required int selectedIndex,
@@ -1798,8 +1953,28 @@ class QuizSpaceRepository {
   }
 
   /// Stars for a finished arcade game. The caps (three a level, nine a day per
-  /// game) are the database's, not the app's.
+  /// game) are the database's, not the app's. Offline, the intent queues
+  /// on the phone and the server judges it when the connection returns.
   Future<Map<String, dynamic>> awardGameStars(
+      {required String game, required int level, required int stars}) async {
+    if (ConnectivityService.instance.isOffline) {
+      if (await _enqueueOffline(
+          'game_stars', {'game': game, 'level': level, 'stars': stars})) {
+        return const {'queued_offline': true, 'stars_awarded': 0};
+      }
+    }
+    try {
+      return await _awardGameStarsNow(game: game, level: level, stars: stars);
+    } on OfflineNetworkException {
+      if (await _enqueueOffline(
+          'game_stars', {'game': game, 'level': level, 'stars': stars})) {
+        return const {'queued_offline': true, 'stars_awarded': 0};
+      }
+      rethrow;
+    }
+  }
+
+  Future<Map<String, dynamic>> _awardGameStarsNow(
       {required String game, required int level, required int stars}) async {
     final payload =
         await _invokeMobileSession(action: 'award_game_stars', extra: {
@@ -1832,6 +2007,36 @@ class QuizSpaceRepository {
     required int hintsUsed,
     required int wrongAttempts,
   }) async {
+    final intent = {
+      'stage': stage,
+      'score': score,
+      'hints_used': hintsUsed,
+      'wrong_attempts': wrongAttempts,
+      // Clearing the same stage twice offline is one clear.
+      'dedupe_key': 'secret_word_stage_$stage',
+    };
+    if (ConnectivityService.instance.isOffline) {
+      if (await _enqueueOffline('secret_word_clear', intent)) return null;
+    }
+    try {
+      return await _clearSecretWordStageNow(
+        stage: stage,
+        score: score,
+        hintsUsed: hintsUsed,
+        wrongAttempts: wrongAttempts,
+      );
+    } on OfflineNetworkException {
+      if (await _enqueueOffline('secret_word_clear', intent)) return null;
+      rethrow;
+    }
+  }
+
+  Future<SecretWordProgress?> _clearSecretWordStageNow({
+    required int stage,
+    required int score,
+    required int hintsUsed,
+    required int wrongAttempts,
+  }) async {
     final payload =
         await _invokeMobileSession(action: 'secret_word_clear_stage', extra: {
       'stage': stage,
@@ -1848,12 +2053,55 @@ class QuizSpaceRepository {
   /// stars those levels paid, from the same ledger rows the web reads. Null
   /// when the server sends no progress; callers fail soft and open level one.
   Future<GameProgress?> loadGameProgress(String game) async {
-    final payload = await _invokeMobileSession(action: 'game_progress', extra: {
-      'game': game,
-    });
-    final progress = _asMap(payload['progress']);
-    if (progress == null) return null;
-    return GameProgress.fromMap(progress);
+    try {
+      final payload =
+          await _invokeMobileSession(action: 'game_progress', extra: {
+        'game': game,
+      });
+      final progress = _asMap(payload['progress']);
+      if (progress == null) return null;
+      final parsed = GameProgress.fromMap(progress);
+      unawaited(_cacheGameProgress(game, parsed));
+      return parsed;
+    } on OfflineNetworkException {
+      // Offline the game opens where the member left off, from the last
+      // progress the server reported to this phone.
+      final cached = await _cachedGameProgress(game);
+      if (cached != null) return cached;
+      rethrow;
+    }
+  }
+
+  Future<void> _cacheGameProgress(String game, GameProgress progress) async {
+    final uid = _currentUid;
+    if (uid == null || uid.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        'qs_game_progress_${uid}_$game',
+        jsonEncode({
+          'game': game,
+          'cleared_levels': progress.clearedLevels,
+          'stars': progress.stars,
+          'total_stars': progress.totalStars,
+        }),
+      );
+    } catch (_) {}
+  }
+
+  Future<GameProgress?> _cachedGameProgress(String game) async {
+    final uid = _currentUid;
+    if (uid == null || uid.isEmpty) return null;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('qs_game_progress_${uid}_$game');
+      if (raw == null || raw.isEmpty) return null;
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        return GameProgress.fromMap(Map<String, dynamic>.from(decoded));
+      }
+    } catch (_) {}
+    return null;
   }
 
   /// Today's allowance per game, as the database counts it. Level games come
@@ -1880,6 +2128,39 @@ class QuizSpaceRepository {
   /// never as a thrown error.
   Future<MiniGamePlay> claimMiniGamePlay(
       {required String game, required int score}) async {
+    const queued = MiniGamePlay(
+      ok: false,
+      reason: 'queued_offline',
+      coinsAwarded: 0,
+      xpAwarded: 0,
+      coins: 0,
+      xp: 0,
+      allowance: null,
+    );
+    if (ConnectivityService.instance.isOffline) {
+      if (await _enqueueOffline(
+          'mini_game_play', {'game': game, 'score': score})) {
+        return queued;
+      }
+    }
+    try {
+      return await _claimMiniGamePlayNow(game: game, score: score);
+    } on OfflineNetworkException catch (error) {
+      // A socket failure means the run almost certainly never reached
+      // the server, so queueing it is safe. A timeout is ambiguous —
+      // the run may already have paid — and this claim has no dedupe
+      // key, so it is never replayed.
+      if (!error.ambiguous &&
+          await _enqueueOffline(
+              'mini_game_play', {'game': game, 'score': score})) {
+        return queued;
+      }
+      rethrow;
+    }
+  }
+
+  Future<MiniGamePlay> _claimMiniGamePlayNow(
+      {required String game, required int score}) async {
     final payload =
         await _invokeMobileSession(action: 'claim_mini_game_play', extra: {
       'game': game,
@@ -1896,6 +2177,12 @@ class QuizSpaceRepository {
   /// cycle, the streak and the payout; a second call the same UTC day comes
   /// back with claimed false and no coins.
   Future<DailyGiftResult> claimDailyGift() async {
+    // One-shot station: never queued offline. The server rolls the
+    // prize once a day; a queued claim could spend tomorrow's box.
+    if (ConnectivityService.instance.isOffline) {
+      throw const MobileSessionException(
+          'صندوق الغموض محتاج إنترنت، عشان السيرفر هو اللي بيفتحه مرة واحدة في اليوم.');
+    }
     final payload = await _invokeMobileSession(action: 'claim_daily_gift');
     final gift = _asMap(payload['gift']);
     if (gift == null) {
@@ -1908,6 +2195,11 @@ class QuizSpaceRepository {
   /// learns which slice won, and a second spin the same UTC day comes back with
   /// claimed false and alreadyClaimed true.
   Future<LuckyWheelResult> claimLuckyWheel() async {
+    // One-shot station: never queued offline, same reason as the box.
+    if (ConnectivityService.instance.isOffline) {
+      throw const MobileSessionException(
+          'عجلة الحظ محتاجة إنترنت، عشان السيرفر هو اللي بيلفها مرة واحدة في اليوم.');
+    }
     final payload = await _invokeMobileSession(action: 'claim_lucky_wheel');
     final wheel = _asMap(payload['wheel']);
     if (wheel == null) {
@@ -2051,6 +2343,10 @@ class QuizSpaceRepository {
       await const ProfileStore().clearAll();
       await const OnboardingStore().clearAll();
       await const CreatorDraftStore().clear();
+      // Offline quiz packs carry answer keys; they leave with the
+      // account. The outbox stays: those runs were really played and
+      // flush when their owner signs back in.
+      await QuizOfflinePackStore.instance.clearAll();
     } catch (_) {
       // Clearing must never trap someone in an account they asked to leave;
       // the uid-scoped profile read still refuses another account's copy.
@@ -2315,13 +2611,48 @@ class QuizSpaceRepository {
     if (normalizedQuizId.isEmpty) {
       throw const MobileSessionException('رقم الاختبار غير صحيح.');
     }
-    final payload = await _invokeMobileSession(
-        action: 'quiz_detail', quizId: normalizedQuizId);
-    final quiz = _asMap(payload['quiz']);
-    if (quiz == null) {
-      throw const MobileSessionException('بيانات الاختبار غير مكتملة.');
+    try {
+      final payload = await _invokeMobileSession(
+          action: 'quiz_detail', quizId: normalizedQuizId);
+      final quiz = _asMap(payload['quiz']);
+      if (quiz == null) {
+        throw const MobileSessionException('بيانات الاختبار غير مكتملة.');
+      }
+      // Entering a quiz pulls its questions and answers onto the phone
+      // at once, in the background, so it can be solved later or
+      // offline and checked immediately (Youssef, 2026-12-20).
+      unawaited(_prefetchQuizOfflinePack(normalizedQuizId));
+      return QuizDetailModel.fromMap(quiz);
+    } on OfflineNetworkException {
+      final uid = _currentUid;
+      if (uid != null && uid.isNotEmpty) {
+        final pack =
+            await QuizOfflinePackStore.instance.load(normalizedQuizId, uid);
+        if (pack != null) return QuizDetailModel.fromMap(pack.quiz);
+      }
+      rethrow;
     }
-    return QuizDetailModel.fromMap(quiz);
+  }
+
+  /// Fetches and stores the entered quiz with its key. Fail-soft: a
+  /// pack that cannot be fetched (an older server without the action,
+  /// a connection that just dropped) simply means this quiz stays
+  /// online-only, exactly as before.
+  Future<void> _prefetchQuizOfflinePack(String quizId) async {
+    final uid = _currentUid;
+    if (uid == null || uid.isEmpty) return;
+    try {
+      final payload = await _invokeMobileSession(
+          action: 'quiz_offline_pack', quizId: quizId);
+      final quiz = _asMap(payload['quiz']);
+      if (quiz == null) return;
+      await QuizOfflinePackStore.instance.save(QuizOfflinePack(
+        quizId: quizId,
+        ownerUid: uid,
+        fetchedAtMs: DateTime.now().millisecondsSinceEpoch,
+        quiz: quiz,
+      ));
+    } catch (_) {}
   }
 
   Future<QuizDetailModel> createQuiz({
@@ -2821,6 +3152,92 @@ class QuizSpaceRepository {
     if (normalizedQuizId.isEmpty) {
       throw const MobileSessionException('رقم الاختبار غير صحيح.');
     }
+    final attemptKey = (clientAttemptKey ?? '').trim().isEmpty
+        ? newQuizAttemptKey()
+        : clientAttemptKey!.trim();
+    if (ConnectivityService.instance.isOffline) {
+      final queued = await _queueQuizAttempt(
+        quizId: normalizedQuizId,
+        answers: answers,
+        attemptKey: attemptKey,
+        essayAnswers: essayAnswers,
+      );
+      if (queued != null) return queued;
+    }
+    try {
+      return await _submitQuizAttemptNow(
+        quizId: normalizedQuizId,
+        answers: answers,
+        rating: rating,
+        feedback: feedback,
+        clientAttemptKey: attemptKey,
+        essayAnswers: essayAnswers,
+      );
+    } on OfflineNetworkException {
+      // The attempt key is idempotent on the server, so queueing after
+      // any network failure — even an ambiguous timeout — cannot store
+      // the attempt twice.
+      final queued = await _queueQuizAttempt(
+        quizId: normalizedQuizId,
+        answers: answers,
+        attemptKey: attemptKey,
+        essayAnswers: essayAnswers,
+      );
+      if (queued != null) return queued;
+      rethrow;
+    }
+  }
+
+  /// Stores the attempt in the outbox and answers with the provisional
+  /// local result, so the member sees their score now and the server
+  /// grades the same answers when the connection returns.
+  Future<Map<String, dynamic>?> _queueQuizAttempt({
+    required String quizId,
+    required List<String?> answers,
+    required String attemptKey,
+    required Map<int, String> essayAnswers,
+  }) async {
+    final stored = await _enqueueOffline('quiz_attempt', {
+      'quiz_id': quizId,
+      'answers': answers,
+      'client_attempt_key': attemptKey,
+      'essay_answers': {
+        for (final entry in essayAnswers.entries) '${entry.key}': entry.value,
+      },
+      'dedupe_key': 'quiz_attempt_$attemptKey',
+    });
+    if (!stored) return null;
+    var score = 0;
+    var total = 0;
+    final uid = _currentUid;
+    if (uid != null && uid.isNotEmpty) {
+      final pack = await QuizOfflinePackStore.instance.load(quizId, uid);
+      if (pack != null) {
+        final local = pack.localScore(answers);
+        score = local.score;
+        total = local.total;
+      }
+    }
+    return {
+      'id': 'offline-queued-$attemptKey',
+      'score': score,
+      'total_questions': total,
+      'queued_offline': true,
+    };
+  }
+
+  Future<Map<String, dynamic>> _submitQuizAttemptNow({
+    required String quizId,
+    required List<String?> answers,
+    int? rating,
+    String feedback = '',
+    String? clientAttemptKey,
+    Map<int, String> essayAnswers = const {},
+  }) async {
+    final normalizedQuizId = quizId.trim();
+    if (normalizedQuizId.isEmpty) {
+      throw const MobileSessionException('رقم الاختبار غير صحيح.');
+    }
     final attemptKey = (clientAttemptKey ?? '').trim();
     final payload = await _invokeMobileSession(
       action: 'submit_attempt',
@@ -3194,8 +3611,7 @@ class QuizSpaceRepository {
   /// The member's own quizzes for the teacher picker.
   Future<List<TeacherQuiz>> loadTeacherQuizzes({int offset = 0}) async {
     final payload = await _invokeParity('teacher_quizzes',
-        extra: {'offset': offset},
-        failure: 'تعذر تحميل اختباراتك دلوقتي.');
+        extra: {'offset': offset}, failure: 'تعذر تحميل اختباراتك دلوقتي.');
     return _asListOfMaps(payload['quizzes'])
         .map(TeacherQuiz.fromMap)
         .where((quiz) => quiz.id.isNotEmpty)
@@ -3247,7 +3663,20 @@ class QuizSpaceRepository {
       throw const MobileSessionException('إعداد التطبيق غير مكتمل.');
     }
 
-    final token = await user.getIdToken(true);
+    final String? token;
+    try {
+      token = await user.getIdToken(true);
+    } on firebase.FirebaseAuthException catch (error) {
+      // Forcing a token refresh with no connection fails here, before
+      // any request exists. That is an offline failure, not a session
+      // failure, and the outbox treats it as one.
+      if (error.code == 'network-request-failed') {
+        ConnectivityService.instance.reportOffline();
+        throw const OfflineNetworkException(
+            'تعذر الاتصال بالخادم. تحقق من الإنترنت وحاول مرة أخرى.');
+      }
+      rethrow;
+    }
     if (token == null || token.isEmpty) {
       throw const MobileSessionException(
           'تعذر تأمين جلسة الحساب. سجّل الدخول مرة أخرى.');
@@ -3284,6 +3713,8 @@ class QuizSpaceRepository {
         if (decoded is Map) body = Map<String, dynamic>.from(decoded);
       }
 
+      // The server answered, whatever it said: the road is open.
+      ConnectivityService.instance.reportOnline();
       if (httpResponse.statusCode < 200 || httpResponse.statusCode >= 300) {
         final serverMessage = (body['error'] ?? '').toString().trim();
         throw MobileSessionException(
@@ -3300,11 +3731,18 @@ class QuizSpaceRepository {
     } on HandshakeException {
       throw const MobileSessionException(pinnedTransportMessage);
     } on SocketException {
-      throw const MobileSessionException(
+      ConnectivityService.instance.reportOffline();
+      throw const OfflineNetworkException(
           'تعذر الاتصال بالخادم. تحقق من الإنترنت وحاول مرة أخرى.');
     } on TimeoutException {
-      throw const MobileSessionException(
-          'الخادم اتأخر في الرد. حاول مرة أخرى.');
+      // Ambiguous: the request may have landed. Callers that queue
+      // decide from this flag whether a replay is safe. A slow server
+      // is not an offline phone, so this only asks for a probe instead
+      // of declaring offline and flashing the banner.
+      unawaited(ConnectivityService.instance.checkNow());
+      throw const OfflineNetworkException(
+          'الخادم اتأخر في الرد. حاول مرة أخرى.',
+          ambiguous: true);
     } on FormatException {
       throw const MobileSessionException(
           'وصل رد غير مكتمل من الخادم. حاول مرة أخرى.');

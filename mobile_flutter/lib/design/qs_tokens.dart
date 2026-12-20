@@ -387,6 +387,11 @@ abstract final class QsSpace {
   static const lg = 18.0;
   static const xl = 24.0;
   static const page = 16.0;
+
+  /// Bottom scroll clearance on the main destinations, where the
+  /// floating bottom bar overlays the page: the last card must be able
+  /// to scroll fully clear of the bar (its height plus breathing room).
+  static const bottomBarClearance = 118.0;
 }
 
 /// Letterpress elevation: a hard offset with no blur. The soft web shadow

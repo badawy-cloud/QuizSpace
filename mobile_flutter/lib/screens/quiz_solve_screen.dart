@@ -254,6 +254,16 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
         _result = result;
         _submitting = false;
       });
+      if (result['queued_offline'] == true) {
+        // Solved with no connection: the score above is the phone's
+        // provisional count from the entered quiz's pack, and the
+        // attempt itself syncs (and is graded by the server) when the
+        // internet returns. The review read would only fail offline.
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text(
+                'حليت بدون إنترنت. نتيجتك محفوظة على الجهاز وهتتزامن أول ما الاتصال يرجع.')));
+        return;
+      }
       if (result['essays_stored'] == false) {
         // The attempt landed, the written answers did not. Say so instead of
         // showing a review that looks like the student wrote nothing.

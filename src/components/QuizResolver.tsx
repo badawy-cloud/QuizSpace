@@ -1174,10 +1174,26 @@ export default function QuizResolver({
     nextAnswers[currentIdx] = idx;
     setUserAnswers(nextAnswers);
 
-    // Ask the server whether this pick is right. The key itself never reaches
-    // the browser, and a failed check leaves the pick visible with a clear
-    // "could not verify" state instead of a frozen question.
-    if (!isDailyQuiz) {
+    // Offline, the entered quiz's on-device pack answers at once: its
+    // questions and key were pulled when the quiz was entered, exactly
+    // so solving and checking never wait on a connection.
+    const offlineQuestion = quiz.questions[currentIdx];
+    if (!isDailyQuiz && typeof navigator !== 'undefined' && navigator.onLine === false
+        && offlineQuestion && offlineQuestion.type !== 'essay'
+        && Number.isInteger(offlineQuestion.correctIndex) && offlineQuestion.correctIndex >= 0) {
+      setAnswerVerdicts((previous) => ({
+        ...previous,
+        [currentIdx]: {
+          correct: idx === offlineQuestion.correctIndex,
+          correctIndex: offlineQuestion.correctIndex,
+          pending: false,
+          failed: false,
+        },
+      }));
+    } else if (!isDailyQuiz) {
+    // Ask the server whether this pick is right. Online the key stays
+    // off the solving page, and a failed check leaves the pick visible
+    // with a clear "could not verify" state instead of a frozen question.
       const askedIndex = currentIdx;
       setAnswerVerdicts((previous) => ({
         ...previous,

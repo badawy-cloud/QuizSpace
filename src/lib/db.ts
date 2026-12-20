@@ -14,6 +14,8 @@ import { availableBadgeTiers, availableBadgeColors, availableNameColors, normali
 import { normalizeKnowledgeDuelPayload, normalizeLearningSeasonPayload, normalizeMotivationUsageSummary, normalizePersonalLearningImprovement, normalizeSmartReviewPayload } from './motivationData';
 import { resolveProfileImageUrl } from '../constants/profileAssets';
 import { isGuestIdentity } from './guestIdentity';
+import { enqueueOfflineEvent, isOnline, registerOfflineHandler } from './offlineQueue';
+import { cacheEnteredQuiz, loadCachedQuiz, prefetchQuizOfflinePack } from './quizOfflinePack';
 import {
   QUIZ_QUESTION_MEDIA_BUCKET,
   QUIZ_QUESTION_MEDIA_MAX_BYTES,
@@ -998,6 +1000,14 @@ export async function getPlayerQuiz(id: string): Promise<Quiz | null> {
 export async function getQuizById(id: string, options?: { play?: boolean }): Promise<Quiz | null> {
   if (!id) return null;
 
+  // Offline, an entered quiz opens from its on-device pack — questions
+  // and answers together, so solving and checking both work with no
+  // connection. A quiz never entered online has nothing to open.
+  if (options?.play && !isOnline() && !String(id).startsWith('daily-')) {
+    const cached = loadCachedQuiz(id);
+    if (cached) return cached;
+  }
+
   // Daily quizzes are private payloads. Never query public.quizzes for a daily id,
   // otherwise an old published row can win before the current session snapshot.
   const isPrivateDailyQuiz = String(id).startsWith('daily-');
@@ -1008,7 +1018,14 @@ export async function getQuizById(id: string, options?: { play?: boolean }): Pro
     // read stays exactly as it was for those quizzes.
     if (options?.play) {
       const served = await getPlayerQuiz(id);
-      if (served) return served;
+      if (served) {
+        // Entering the quiz pulls it onto the device at once, answers
+        // included, so it can be solved later or offline (Youssef,
+        // 2026-12-20). The copy being solved stays keyless online.
+        cacheEnteredQuiz(served);
+        void prefetchQuizOfflinePack(served);
+        return served;
+      }
     }
     // Owners receive their answer key through an owner-checked RPC. Everyone
     // else falls through to the sanitized public question payload.
@@ -1347,6 +1364,24 @@ export async function submitQuizAttempt(
   }
 ): Promise<any> {
   if (!isSupabaseConfigured) throw new Error('Supabase is not configured; quiz progress cannot be saved.');
+  if (!isOnline()) {
+    // Solved offline: the attempt queues with its idempotency key and
+    // the server grades the same answers when the connection returns.
+    // The row handed back now is provisional — the score the page
+    // counted from the entered quiz's pack — and says so.
+    const attemptKey = data.clientAttemptKey || `attempt-${Date.now()}`;
+    enqueueOfflineEvent('quiz_attempt', {
+      quizId,
+      data: { ...data, clientAttemptKey: attemptKey },
+      dedupe_key: `quiz_attempt_${attemptKey}`,
+    });
+    return [{
+      id: `offline-queued-${attemptKey}`,
+      score: data.score,
+      total_questions: data.totalQuestions ?? data.answers.length,
+      queued_offline: true,
+    }];
+  }
   // Guest labels are local-only identities, never Supabase auth.uid values.
   // Route them before resolving the authenticated session so a stale render
   // cannot send a guest attempt to the authenticated RPC.
@@ -1836,6 +1871,12 @@ export async function awardGameStars(
   stars: number,
 ): Promise<{ starsAwarded: number; totalStars: number } | null> {
   if (!isSupabaseConfigured) return null;
+  if (!isOnline()) {
+    // Stars are capped per level on the server, so queueing the intent
+    // offline and replaying it on reconnect cannot pay past the cap.
+    enqueueOfflineEvent('game_stars', { game, level, stars });
+    return null;
+  }
   const { data, error } = await supabase.rpc('award_game_stars', {
     p_game: game,
     p_level: level,
@@ -5809,3 +5850,30 @@ export async function clearResolvedQuizErrorBank(): Promise<void> {
   const { error } = await supabase.rpc('clear_resolved_quiz_error_bank');
   if (error) throw error;
 }
+
+
+// The outbox drains through the same calls the pages use, minus their
+// queueing branches (the flush only runs while online).
+registerOfflineHandler('game_stars', async (event) => {
+  const result = await awardGameStars(
+    String(event.payload.game || ''),
+    Number(event.payload.level || 0),
+    Number(event.payload.stars || 0),
+  );
+  return result ? 'done' : 'retry-counted';
+});
+
+registerOfflineHandler('quiz_attempt', async (event) => {
+  try {
+    const result = await submitQuizAttempt(
+      String(event.payload.quizId || ''),
+      event.payload.data as Parameters<typeof submitQuizAttempt>[1],
+    );
+    const row = Array.isArray(result) ? result[0] : result;
+    // Re-queued because the connection dropped again mid-flush.
+    if (row?.queued_offline) return 'retry';
+    return 'done';
+  } catch {
+    return isOnline() ? 'retry-counted' : 'retry';
+  }
+});

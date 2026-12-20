@@ -403,7 +403,7 @@ class ArcadeView extends StatelessWidget {
     return QsPaper(
       child: ListView.builder(
         padding: const EdgeInsetsDirectional.fromSTEB(
-            QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.xl),
+            QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.bottomBarClearance),
         itemCount: cards.length + 2,
         itemBuilder: (context, index) {
           if (index == 0) {

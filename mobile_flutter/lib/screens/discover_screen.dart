@@ -460,7 +460,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       backgroundColor: t.paperRaised,
       child: ListView.builder(
         padding: const EdgeInsets.fromLTRB(
-            QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.xl),
+            QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.bottomBarClearance),
         itemCount: header.length + (showCards ? quizzes.length : 0),
         itemBuilder: (context, index) {
           if (index < header.length) return header[index];

@@ -18,10 +18,14 @@ import 'screens/guest_landing_screen.dart';
 import 'screens/support_screen.dart';
 import 'screens/native_app_shell.dart';
 import 'security/app_integrity.dart';
-import 'security/pinned_http.dart';
+import 'security/pinned_http.dart'
+    show createPinnedHttpPackageClient, setPinningAllowed;
 import 'security/security_flags.dart';
 import 'security/secure_session_storage.dart';
+import 'widgets/offline_banner.dart';
 import 'widgets/update_gate.dart';
+import 'services/connectivity_service.dart';
+import 'services/offline_queue.dart';
 import 'services/app_icon_service.dart';
 import 'services/deep_link_service.dart';
 import 'services/push_service.dart';
@@ -59,6 +63,12 @@ Future<void> main() async {
 
   unawaited(loadSecurityFlags()
       .then((flags) => setPinningAllowed(flags.pinningEnabled)));
+
+  // The connection watch starts with the app: the offline banner and
+  // the outbox flush both ride on it. The app itself no longer waits
+  // for a connection to open — offline it browses, plays and solves,
+  // and everything syncs when the connection returns.
+  ConnectivityService.instance.start();
 
   const supabaseUrl = String.fromEnvironment('SUPABASE_URL');
   const supabaseAnonKey = String.fromEnvironment('SUPABASE_ANON_KEY');
@@ -102,7 +112,7 @@ class QuizSpaceApp extends StatelessWidget {
 
   Widget _home() {
     if (configurationMissing) return const _ConfigurationScreen();
-    return const _InternetRequiredGate(child: UpdateGate(child: _AuthGate()));
+    return const UpdateGate(child: _AuthGate());
   }
 
   @override
@@ -146,7 +156,7 @@ class QuizSpaceApp extends StatelessWidget {
           // per-page Material + top safe area on top of this floor.
           child: Material(
             color: context.qs.paper,
-            child: child ?? const SizedBox.shrink(),
+            child: OfflineBanner(child: child ?? const SizedBox.shrink()),
           ),
         ),
       ),
@@ -185,7 +195,12 @@ class _AuthGateState extends State<_AuthGate> {
     );
     _push = PushService(repository: _repository);
     _user = _repository.currentUser;
-    if (_user != null) _push.start();
+    if (_user != null) {
+      _push.start();
+      // Results played offline in a previous run sync now if the
+      // connection is already back.
+      unawaited(OfflineQueue.instance.flush(_user!.uid));
+    }
     _authSubscription = _repository.authChanges.listen(_onAuthChanged);
     _initializing = false;
   }
@@ -196,6 +211,7 @@ class _AuthGateState extends State<_AuthGate> {
       _push.stop();
     } else {
       _push.start();
+      unawaited(OfflineQueue.instance.flush(user.uid));
     }
     setState(() {
       _user = user;
@@ -241,87 +257,6 @@ class _AuthGateState extends State<_AuthGate> {
     }
 
     return NativeAppShell(repository: _repository);
-  }
-}
-
-class _InternetRequiredGate extends StatefulWidget {
-  const _InternetRequiredGate({required this.child});
-
-  final Widget child;
-
-  @override
-  State<_InternetRequiredGate> createState() => _InternetRequiredGateState();
-}
-
-class _InternetRequiredGateState extends State<_InternetRequiredGate> {
-  bool _checking = true;
-  bool _online = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _checkConnection();
-  }
-
-  Future<void> _checkConnection() async {
-    if (mounted) setState(() => _checking = true);
-    var online = false;
-    final client =
-        createPinnedHttpClient(connectionTimeout: const Duration(seconds: 5));
-    try {
-      final request = await client
-          .getUrl(Uri.parse('https://quiz-space.live/'))
-          .timeout(const Duration(seconds: 7));
-      final response =
-          await request.close().timeout(const Duration(seconds: 7));
-      await response.drain<void>();
-      online = true;
-    } catch (_) {
-      online = false;
-    } finally {
-      client.close(force: true);
-    }
-    if (mounted) {
-      setState(() {
-        _online = online;
-        _checking = false;
-      });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (_checking) {
-      return const _AuthLoadingView(label: 'بنتأكد من الاتصال بالإنترنت...');
-    }
-    if (_online) return widget.child;
-    final t = context.qs;
-    return Scaffold(
-      backgroundColor: t.paper,
-      body: SafeArea(
-        child: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(28),
-            child: Column(mainAxisSize: MainAxisSize.min, children: [
-              const QsLogo(size: 86),
-              const SizedBox(height: 20),
-              Text('الاتصال بالإنترنت مطلوب',
-                  textAlign: TextAlign.center, style: QsType.title(t)),
-              const SizedBox(height: 10),
-              Text(
-                  'QuizSpace بيحمّل بيانات الحساب والاختبارات مباشرة من السيرفر. اتصل بالإنترنت ثم جرّب تاني.',
-                  textAlign: TextAlign.center,
-                  style: QsType.small(t)),
-              const SizedBox(height: 20),
-              QsPrimaryButton(
-                  label: 'إعادة المحاولة',
-                  icon: Icons.refresh_rounded,
-                  onPressed: _checkConnection),
-            ]),
-          ),
-        ),
-      ),
-    );
   }
 }
 

@@ -1,4 +1,5 @@
 import { supabase } from './supabaseClient';
+import { enqueueOfflineEvent, isOnline, registerOfflineHandler } from './offlineQueue';
 import { invalidateProfileStats } from './db';
 import type { MiniGameId } from '../types';
 
@@ -40,7 +41,7 @@ export interface GameAllowance {
   playsToday?: number;
 }
 
-export type PlayRefusal = 'daily_limit' | 'unauthenticated' | 'unknown_game' | 'unavailable';
+export type PlayRefusal = 'daily_limit' | 'unauthenticated' | 'unknown_game' | 'unavailable' | 'queued_offline';
 
 export interface PlayOutcome {
   ok: boolean;
@@ -113,6 +114,16 @@ export async function fetchGameAllowance(gameId: MiniGameId): Promise<GameAllowa
  * time this resolves.
  */
 export async function claimGamePlay(gameId: MiniGameId, score: number): Promise<PlayOutcome> {
+  // Offline the run is real but the payout is the server's: queue the
+  // intent and let it sync when the connection returns. Level games
+  // stay unlimited; only the one-shot stations never queue.
+  if (!isOnline()) {
+    enqueueOfflineEvent('mini_game_play', {
+      game: gameId,
+      score: Math.max(0, Math.round(Number(score) || 0)),
+    });
+    return { ...REFUSED, reason: 'queued_offline' };
+  }
   try {
     const { data, error } = await supabase.rpc('claim_mini_game_play', {
       p_game: gameId,
@@ -162,6 +173,8 @@ export function playRefusalNote(reason: PlayRefusal | null): string | null {
       return 'تعذر صرف مكافأة الجولة دي دلوقتي، وتقدر تلعب تاني على طول.';
     case 'unauthenticated':
       return 'سجل الدخول عشان المكافأة تتحفظ في حسابك.';
+    case 'queued_offline':
+      return 'نتيجتك محفوظة على الجهاز، وهتتزامن وتتحسب مكافأتها أول ما الإنترنت يرجع.';
     case 'unavailable':
       // The page did not hear back. It cannot claim the play was not recorded or paid: the
       // row and the payout can both have committed before the response was lost.
@@ -170,3 +183,17 @@ export function playRefusalNote(reason: PlayRefusal | null): string | null {
       return null;
   }
 }
+
+// The outbox drains through the same claim the games use, minus the
+// queueing branch (the flush only runs while online). A refusal is the
+// server judging the run, so the event is finished either way; only a
+// dead road keeps it waiting.
+registerOfflineHandler('mini_game_play', async (event) => {
+  const outcome = await claimGamePlay(
+    String(event.payload.game || '') as MiniGameId,
+    Number(event.payload.score || 0),
+  );
+  if (outcome.reason === 'queued_offline') return 'retry';
+  if (outcome.reason === 'unavailable') return 'retry-counted';
+  return 'done';
+});

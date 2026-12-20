@@ -239,6 +239,8 @@ class MiniGamePlay {
         return 'مكافأة العملات لسه بتتجهز على السيرفر، ونتيجتك ونجومك محفوظين.';
       case 'unavailable':
         return 'تعذّر تسجيل الجولة الآن، ولم يُضف شيء لحسابك.';
+      case 'queued_offline':
+        return 'نتيجتك محفوظة على الجهاز، وهتتزامن وتتحسب مكافأتها أول ما الإنترنت يرجع.';
       default:
         return null;
     }

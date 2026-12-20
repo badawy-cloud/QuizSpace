@@ -871,9 +871,9 @@ class _NativeAppShellState extends State<NativeAppShell>
     if (!_bottomBarTabIds.contains(_tabs[_selectedIndex].id) || _drawerOpen) {
       // Leave barVisible as it stands.
     } else if (_tabs[_selectedIndex].id == 'create') {
-      // The creator pins its own السابق/التالي bar above the bottom
-      // bar; hiding the bar on scroll left its reserved strip as a
-      // blank beige band under those buttons (Youssef, 2026-12-19).
+      // The creator pins its own السابق/التالي bar above the floating
+      // bottom bar; the bar stays put there so the two never trade
+      // places mid-form (Youssef, 2026-12-19).
       barVisible = true;
     } else if (qsReduceMotion(context)) {
       barVisible = true;
@@ -1068,46 +1068,65 @@ class _NativeAppShellState extends State<NativeAppShell>
                               fading: index == _fadingIndex,
                               enterDx: _enterDx,
                               switchCount: _switchCount,
-                              child: _tabs[index].page,
+                              // The creator's own السابق/التالي bar pins
+                              // to its page bottom; the floating bar
+                              // overlays the page, so the creator page
+                              // stops above it instead of underneath.
+                              child: _tabs[index].id == 'create'
+                                  ? Padding(
+                                      padding: EdgeInsets.only(
+                                        bottom: QsSpace.bottomBarClearance -
+                                            QsSpace.xl +
+                                            MediaQuery.paddingOf(context)
+                                                .bottom,
+                                      ),
+                                      child: _tabs[index].page,
+                                    )
+                                  : _tabs[index].page,
                             ),
                           ),
+                      // The bar floats over the page on its main
+                      // destinations (plus the centre «+»'s create page)
+                      // and only while the drawer is closed. It reserves
+                      // no strip: the old reserved space stayed behind
+                      // as an empty beige band whenever the bar hid on
+                      // scroll — first under the creator (2026-12-19),
+                      // then on the profile (2026-12-20). Now hiding
+                      // the bar simply reveals the page underneath, and
+                      // the main screens carry bottom scroll clearance
+                      // so their last card can clear the floating bar.
+                      if (showBottomBar)
+                        PositionedDirectional(
+                          start: 0,
+                          end: 0,
+                          bottom: 0,
+                          child: ClipRect(
+                            child: QsBottomBar(
+                              items: [
+                                for (final id in _bottomTabIds)
+                                  QsNavItem(
+                                    icon: _tabById(id).icon,
+                                    selectedIcon: _tabById(id).selectedIcon,
+                                    label: id == 'profile'
+                                        ? _tabById(id).title
+                                        : _tabById(id).label,
+                                  ),
+                              ],
+                              selectedIndex: bottomSelected,
+                              visible: _barVisible,
+                              onSelect: (index) =>
+                                  _select(_bottomTabIds[index]),
+                              // Youssef (2026-12-14): a «+» in the middle
+                              // of the bar, straight into creating a quiz.
+                              onCentreTap: () => _select('create'),
+                              centreActive: selected.id == 'create',
+                            ),
+                          ),
+                        ),
                     ],
                   ),
                 ),
               ),
-              // The bar stands only on its main destinations (plus the
-              // centre «+»'s create page) and only while the drawer is
-              // closed. Anywhere else it is omitted entirely — no
-              // reserved strip — so the page above takes the full
-              // height (Cosmo's composer, the whiteboard).
-              // Where it does stand, its space is reserved, never
-              // overlaid, and the strip's height never animates:
-              // collapsing it resized the page viewport on every frame
-              // of the scroll hide/show, relayouting the scrolling list
-              // mid-fling. The bar slides and fades inside its reserved
-              // strip instead (QsBottomBar owns that motion).
-              if (showBottomBar)
-                ClipRect(
-                  child: QsBottomBar(
-                    items: [
-                      for (final id in _bottomTabIds)
-                        QsNavItem(
-                          icon: _tabById(id).icon,
-                          selectedIcon: _tabById(id).selectedIcon,
-                          label: id == 'profile'
-                              ? _tabById(id).title
-                              : _tabById(id).label,
-                        ),
-                    ],
-                    selectedIndex: bottomSelected,
-                    visible: _barVisible,
-                    onSelect: (index) => _select(_bottomTabIds[index]),
-                    // Youssef (2026-12-14): a «+» in the middle of the
-                    // bar, straight into creating a quiz.
-                    onCentreTap: () => _select('create'),
-                    centreActive: selected.id == 'create',
-                  ),
-                ),
             ],
           ),
         ),

@@ -1,0 +1,196 @@
+import 'dart:convert';
+
+import 'package:shared_preferences/shared_preferences.dart';
+
+/// One entered quiz, kept on the phone with its answer key so it can be
+/// solved and checked with no connection at all.
+///
+/// Youssef asked for this explicitly (2026-12-20): «الإجابات تتسحب من
+/// قاعدة البيانات أول ما المستخدم يدخل الاختبار، عشان ممكن يحل بعدين
+/// أو أوفلاين». The trade-off is stated plainly: a key on the device can
+/// be read by whoever holds the device. It is kept as narrow as that
+/// request allows — only the quiz actually entered, only for the account
+/// that entered it, a handful of quizzes at most, and gone after a week
+/// or on sign-out. The server still grades the stored attempt when it
+/// syncs; the local key only drives the instant right/wrong colours and
+/// the provisional score shown offline.
+class QuizOfflinePack {
+  const QuizOfflinePack({
+    required this.quizId,
+    required this.ownerUid,
+    required this.fetchedAtMs,
+    required this.quiz,
+  });
+
+  final String quizId;
+  final String ownerUid;
+  final int fetchedAtMs;
+
+  /// The raw quiz map as the server sent it, questions carrying
+  /// correctIndex / correctAnswer.
+  final Map<String, dynamic> quiz;
+
+  List<Map<String, dynamic>> get questions {
+    final raw = quiz['questions'];
+    if (raw is! List) return const [];
+    return [
+      for (final row in raw)
+        if (row is Map) Map<String, dynamic>.from(row),
+    ];
+  }
+
+  bool get hasKey => questions.any((q) => correctIndexOf(q) != null);
+
+  /// The correct option position for one raw question, or null when the
+  /// question carries no usable key (an essay, or a keyless row).
+  static int? correctIndexOf(Map<String, dynamic> question) {
+    final options = question['options'];
+    if (options is! List || options.isEmpty) return null;
+    final rawIndex = question['correctIndex'] ?? question['correct_index'];
+    final parsed =
+        rawIndex is int ? rawIndex : int.tryParse('${rawIndex ?? ''}');
+    if (parsed != null && parsed >= 0 && parsed < options.length) {
+      return parsed;
+    }
+    final answer =
+        (question['correctAnswer'] ?? question['correct_answer'] ?? '')
+            .toString()
+            .trim();
+    if (answer.isEmpty) return null;
+    final byText = options.indexWhere((o) => o.toString().trim() == answer);
+    return byText >= 0 ? byText : null;
+  }
+
+  /// Instant verdict for one pick, or null when this pack cannot judge
+  /// it (essay / keyless) — never a guess dressed as a verdict.
+  bool? verdict(int questionIndex, int selectedIndex) {
+    final all = questions;
+    if (questionIndex < 0 || questionIndex >= all.length) return null;
+    final key = correctIndexOf(all[questionIndex]);
+    if (key == null) return null;
+    return selectedIndex == key;
+  }
+
+  /// Provisional offline score over the objective questions, counted
+  /// the way the server counts: essays are not objective picks, so they
+  /// sit outside both numbers until a person grades them.
+  ({int score, int total}) localScore(List<String?> answers) {
+    var score = 0;
+    var total = 0;
+    final all = questions;
+    for (var i = 0; i < all.length; i++) {
+      final key = correctIndexOf(all[i]);
+      if (key == null) continue;
+      total++;
+      final chosen = i < answers.length ? answers[i] : null;
+      if (chosen == null) continue;
+      final options = all[i]['options'];
+      if (options is List && options.indexOf(chosen) == key) score++;
+    }
+    return (score: score, total: total);
+  }
+
+  Map<String, dynamic> toMap() => {
+        'quiz_id': quizId,
+        'owner_uid': ownerUid,
+        'fetched_at_ms': fetchedAtMs,
+        'quiz': quiz,
+      };
+
+  static QuizOfflinePack? fromMap(Map<String, dynamic> map) {
+    final quizId = (map['quiz_id'] ?? '').toString();
+    final ownerUid = (map['owner_uid'] ?? '').toString();
+    final quiz = map['quiz'];
+    if (quizId.isEmpty || ownerUid.isEmpty || quiz is! Map) return null;
+    return QuizOfflinePack(
+      quizId: quizId,
+      ownerUid: ownerUid,
+      fetchedAtMs: (map['fetched_at_ms'] as num?)?.toInt() ?? 0,
+      quiz: Map<String, dynamic>.from(quiz),
+    );
+  }
+}
+
+/// The shelf of packs on this phone: per-quiz entries, newest kept,
+/// expired and other accounts' packs invisible.
+class QuizOfflinePackStore {
+  QuizOfflinePackStore({SharedPreferences? prefs}) : _injectedPrefs = prefs;
+
+  static final QuizOfflinePackStore instance = QuizOfflinePackStore();
+
+  static const String _indexKey = 'qs_quiz_packs_index_v1';
+  static const String _packPrefix = 'qs_quiz_pack_v1_';
+
+  /// Only the last few entered quizzes ride on the phone.
+  static const int maxPacks = 10;
+
+  /// A week is plenty for «أحل بعدين»; older than that the key leaves.
+  static const Duration maxAge = Duration(days: 7);
+
+  final SharedPreferences? _injectedPrefs;
+
+  Future<SharedPreferences> _prefs() async {
+    final injected = _injectedPrefs;
+    if (injected != null) return injected;
+    return SharedPreferences.getInstance();
+  }
+
+  Future<List<String>> _index(SharedPreferences prefs) async {
+    final raw = prefs.getString(_indexKey);
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        return [for (final id in decoded) id.toString()];
+      }
+    } catch (_) {}
+    return [];
+  }
+
+  Future<void> save(QuizOfflinePack pack) async {
+    final prefs = await _prefs();
+    await prefs.setString(
+        '$_packPrefix${pack.quizId}', jsonEncode(pack.toMap()));
+    final index = await _index(prefs);
+    index.remove(pack.quizId);
+    index.add(pack.quizId);
+    while (index.length > maxPacks) {
+      final evicted = index.removeAt(0);
+      await prefs.remove('$_packPrefix$evicted');
+    }
+    await prefs.setString(_indexKey, jsonEncode(index));
+  }
+
+  /// The pack for [quizId] if this account entered it recently enough.
+  Future<QuizOfflinePack?> load(String quizId, String ownerUid) async {
+    if (quizId.isEmpty || ownerUid.isEmpty) return null;
+    final prefs = await _prefs();
+    final raw = prefs.getString('$_packPrefix$quizId');
+    if (raw == null || raw.isEmpty) return null;
+    QuizOfflinePack? pack;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        pack = QuizOfflinePack.fromMap(Map<String, dynamic>.from(decoded));
+      }
+    } catch (_) {
+      pack = null;
+    }
+    if (pack == null || pack.ownerUid != ownerUid) return null;
+    final age = DateTime.now().millisecondsSinceEpoch - pack.fetchedAtMs;
+    if (age > maxAge.inMilliseconds) {
+      await prefs.remove('$_packPrefix$quizId');
+      return null;
+    }
+    return pack;
+  }
+
+  /// Sign-out takes every key off the phone with it.
+  Future<void> clearAll() async {
+    final prefs = await _prefs();
+    for (final quizId in await _index(prefs)) {
+      await prefs.remove('$_packPrefix$quizId');
+    }
+    await prefs.remove(_indexKey);
+  }
+}

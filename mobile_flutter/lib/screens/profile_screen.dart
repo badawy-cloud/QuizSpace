@@ -550,7 +550,7 @@ class _ProfileViewState extends State<ProfileView> {
         child: ListView(
           controller: _scroll,
           physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.only(bottom: QsSpace.xl),
+          padding: const EdgeInsets.only(bottom: QsSpace.bottomBarClearance),
           children: [
             if (widget.loading)
               const _ProfileSkeleton()

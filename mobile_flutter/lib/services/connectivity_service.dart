@@ -1,0 +1,114 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import '../security/pinned_http.dart';
+
+/// Whether the phone can actually reach Quiz Space right now.
+///
+/// There is no connectivity plugin in this app, and a radio-state plugin
+/// would only say a network exists, not that it answers (a captive portal
+/// or a dead router both look "connected"). So this probes the site itself
+/// over the pinned transport — the same check the old internet gate ran
+/// once at launch, now kept running: fast while offline so the banner and
+/// the sync queue react the moment the connection returns, slow while
+/// online so it costs almost no data. A failed API call also reports
+/// offline immediately ([reportOffline]), so the banner appears with the
+/// failure instead of up to one probe interval later.
+class ConnectivityService {
+  ConnectivityService({Future<bool> Function()? probe})
+      : _probe = probe ?? _probeSite;
+
+  static final ConnectivityService instance = ConnectivityService();
+
+  final Future<bool> Function() _probe;
+
+  /// True online, false offline, null until the first probe lands. The
+  /// banner only ever shows on an explicit false, so a cold start never
+  /// flashes an offline warning before it knows.
+  final ValueNotifier<bool?> online = ValueNotifier<bool?>(null);
+
+  bool get isOffline => online.value == false;
+  bool get isOnline => online.value == true;
+
+  Timer? _timer;
+  bool _probing = false;
+  bool _started = false;
+
+  static const Duration _offlineInterval = Duration(seconds: 6);
+  static const Duration _onlineInterval = Duration(seconds: 25);
+
+  void start() {
+    if (_started) return;
+    _started = true;
+    unawaited(checkNow());
+  }
+
+  void stop() {
+    _started = false;
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  /// Probes now and reschedules the next probe from the result. Safe to
+  /// call on app resume and after a failed request.
+  Future<bool> checkNow() async {
+    if (_probing) return isOnline;
+    _probing = true;
+    var reachable = false;
+    try {
+      reachable = await _probe();
+    } catch (_) {
+      reachable = false;
+    } finally {
+      _probing = false;
+    }
+    _set(reachable);
+    return reachable;
+  }
+
+  /// A real request just failed at the socket: believe it at once, then
+  /// let the probe loop find the moment the connection comes back.
+  void reportOffline() {
+    _set(false);
+  }
+
+  /// A real request just landed: the connection is back whatever the
+  /// last probe said.
+  void reportOnline() {
+    _set(true);
+  }
+
+  void _set(bool value) {
+    if (online.value != value) online.value = value;
+    _schedule();
+  }
+
+  void _schedule() {
+    if (!_started) return;
+    _timer?.cancel();
+    _timer = Timer(isOffline ? _offlineInterval : _onlineInterval, () {
+      unawaited(checkNow());
+    });
+  }
+
+  static Future<bool> _probeSite() async {
+    final client =
+        createPinnedHttpClient(connectionTimeout: const Duration(seconds: 5));
+    try {
+      final request = await client
+          .openUrl('HEAD', Uri.parse('https://quiz-space.live/'))
+          .timeout(const Duration(seconds: 6));
+      final response =
+          await request.close().timeout(const Duration(seconds: 6));
+      await response.drain<void>();
+      // Any HTTP answer at all means the road to the server is open;
+      // the status is the server's business, not the connection's.
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      client.close(force: true);
+    }
+  }
+}

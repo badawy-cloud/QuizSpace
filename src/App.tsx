@@ -27,6 +27,7 @@ import { AuthModal } from './components/AuthModal';
 import WelcomeAuthOverlay from './components/WelcomeAuthOverlay';
 import PopupBlockedModal from './components/PopupBlockedModal';
 import NetworkFailedModal from './components/NetworkFailedModal';
+import OfflineBanner from './components/OfflineBanner';
 import { PremiumCursor } from './components/PremiumCursor';
 import { PostRegisterOnboardingModal } from './components/PostRegisterOnboardingModal';
 import OverlayPortal from './components/OverlayPortal';
@@ -819,6 +820,7 @@ export default function App() {
   return (
         <>
           <ToastHost />
+          <OfflineBanner lang={lang} />
           <SEO activeTab={activeTab} lang={lang} />
           {/* The box's reveal is mounted here, at the top of the app, not inside the shell below:
               the claim refreshes the profile, and that refresh swaps the shell for the loading
