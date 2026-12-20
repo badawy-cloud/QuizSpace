@@ -1235,12 +1235,16 @@ export async function handleAiRoutes(
       // One sentence with no numbers told nobody whether the model returned nothing, the guard
       // dropped everything, or every section failed. Carry the counters and the dominant reason.
       const diagnosis = describeEmptyGeneration(coverage);
+      // The sentence says how many parts failed, never why. The last part's own error names the cause,
+      // so it travels with the stored message instead of being lost with the request.
+      const partDetail = String(lastSectionError || '').trim().slice(0, 300);
+      const failureText = `تعذر إنشاء أسئلة من محتوى الملف. لم تُنتَج أسئلة موثوقة من أي جزء. ${diagnosis.sentence}${partDetail ? ` آخر خطأ في جزء: ${partDetail}` : ''}`;
       await finishFlowJob(env, authHeader, flowJobId, {
         status: 'error',
-        error: `تعذر إنشاء أسئلة من محتوى الملف. لم تُنتَج أسئلة موثوقة من أي جزء. ${diagnosis.sentence}`,
+        error: failureText,
       });
       return json({
-        error: `تعذر إنشاء أسئلة من محتوى الملف. لم تُنتَج أسئلة موثوقة من أي جزء. ${diagnosis.sentence}`,
+        error: failureText,
         reason: diagnosis.reason,
         coverage,
         lastSectionError,
