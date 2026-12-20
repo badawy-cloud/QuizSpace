@@ -300,6 +300,8 @@ export interface EmptyGenerationCoverage {
   sectionCount: number;
   sectionsProcessed: number;
   sectionsFailed: number;
+  /** Parts the read went through that came back with no usable question of their own. */
+  sectionsEmpty?: number;
   questionsProposed: number;
   droppedByReason: {
     tooFewOptions: number;
@@ -316,7 +318,7 @@ export interface EmptyGenerationCoverage {
  * reason, so the next failure explains itself.
  */
 export function describeEmptyGeneration(coverage: EmptyGenerationCoverage): { reason: string; sentence: string } {
-  const { sectionCount, sectionsFailed, questionsProposed, droppedByReason } = coverage;
+  const { sectionCount, sectionsFailed, sectionsEmpty, questionsProposed, droppedByReason } = coverage;
   const parts = sectionCount === 1 ? 'جزء واحد' : `${sectionCount} أجزاء`;
   if (!sectionCount) {
     return {
@@ -342,9 +344,10 @@ export function describeEmptyGeneration(coverage: EmptyGenerationCoverage): { re
   if (droppedByReason.tooFewOptions) reasons.push(`${droppedByReason.tooFewOptions} لأن خياراتها أقل من خيارين`);
   if (droppedByReason.duplicates) reasons.push(`${droppedByReason.duplicates} لأنها مكررة`);
   const failed = sectionsFailed ? ` وفشل تحليل ${sectionsFailed} من ${sectionCount}.` : '';
+  const empty = sectionsEmpty ? ` ورجع ${sectionsEmpty} من ${sectionCount} بلا أي سؤال.` : '';
   const list = reasons.length ? `واستُبعدت كلها: ${reasons.join('، ')}.` : 'واستُبعدت كلها.';
   return {
     reason: sectionsFailed === sectionCount ? 'sections_failed' : 'all_dropped',
-    sentence: `اقترح النموذج ${questionsProposed} سؤالًا من ${parts}، ${list}${failed}`,
+    sentence: `اقترح النموذج ${questionsProposed} سؤالًا من ${parts}، ${list}${failed}${empty}`,
   };
 }
