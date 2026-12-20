@@ -21,7 +21,7 @@ import { parseAnswerKeyTable, reconcileAnswerKeys } from '../transcriptionAnswer
 import { detectOutputLanguage, findLanguageMismatches, languageExamples, literalExamples } from '../transcriptionLanguage';
 import { findStatementRows } from '../transcriptionQuestionShape';
 import { generateSectionText, isProviderBusy, providerMeetsTier, providerRetryAfterMs } from '../providerChain';
-import { startFlowJob, finishFlowJob } from '../extractionFlowJob';
+import { startFlowJob, finishFlowJob, reportFlowJobProgress } from '../extractionFlowJob';
 import { capRowsToPaperNumbering, dropFailedOptionRows } from '../extraction/scanRowLimits';
 import { readQuestionNumber } from '../extraction/questionPaperAnalyser';
 import { auditGeneratedSection } from '../extraction/aiPipeline';
@@ -1045,8 +1045,6 @@ export async function handleAiRoutes(
             droppedTooFewOptions += attemptDroppedOptions;
             droppedUnresolvableAnswerKey += attemptDroppedKeys;
             droppedUnsupportedGrounding += attemptDroppedGrounding;
-        droppedUntraceableStems += attemptDroppedUntraceable;
-          droppedUntraceableStems += attemptDroppedUntraceable;
             droppedUntraceableStems += attemptDroppedUntraceable;
             droppedDuplicateText += normalizedDuplicateCount;
             sectionsProcessed += 1;
@@ -1088,7 +1086,6 @@ export async function handleAiRoutes(
           droppedTooFewOptions += attemptDroppedOptions;
           droppedUnresolvableAnswerKey += attemptDroppedKeys;
           droppedUnsupportedGrounding += attemptDroppedGrounding;
-        droppedUntraceableStems += attemptDroppedUntraceable;
           droppedUntraceableStems += attemptDroppedUntraceable;
           droppedDuplicateText += normalizedDuplicateCount;
           sectionsProcessed += 1;
@@ -1114,6 +1111,12 @@ export async function handleAiRoutes(
         droppedUntraceableStems += attemptDroppedUntraceable;
         console.warn('Transcription section skipped after retries', { section: section.index, error: sectionError });
       }
+      // Every part reports where the run is, including a failed one: the page's panel and the job row
+      // both need to show that the file is moving, so a slow scan is never mistaken for a stuck one.
+      await reportFlowJobProgress(env, authHeader, flowJobId, {
+        processed: sectionsProcessed,
+        total: sections.length,
+      });
     }
 
     const deduplicated = deduplicateSimilarQuestions(candidateQuestions);

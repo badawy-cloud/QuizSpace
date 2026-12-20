@@ -140,6 +140,39 @@ export async function readFlowCache(
   }
 }
 
+/**
+ * Write the run's progress to its row while it runs.
+ *
+ * The row used to be created at the start and touched again only when the run finished, so a long
+ * scan showed 5% for its whole life: the page had nothing to show, and from outside a slow run and
+ * a hung one looked exactly the same. This writes the part count after every part. Bookkeeping must
+ * never fail the run it describes, so a refusal here only costs the update.
+ */
+export async function reportFlowJobProgress(
+  env: FlowJobEnv,
+  authHeader: string,
+  jobId: string | null,
+  progress: { processed: number; total: number; message?: string },
+): Promise<void> {
+  if (!jobId || !progress.total) return;
+  const percentage = Math.max(5, Math.min(95, 5 + Math.round((progress.processed / progress.total) * 90)));
+  try {
+    const response = await fetch(`${baseUrl(env)}/rest/v1/extraction_jobs?id=eq.${encodeURIComponent(jobId)}`, {
+      method: 'PATCH',
+      headers: headers(env, authHeader),
+      body: JSON.stringify({
+        progress_percentage: percentage,
+        progress_message: (progress.message || `تم تحليل ${progress.processed} من ${progress.total} أجزاء.`).slice(0, 200),
+        processed_chunks: progress.processed,
+        total_chunks: progress.total,
+      }),
+    });
+    if (!response.ok) console.warn('Create-flow progress update refused', { status: response.status });
+  } catch (error) {
+    console.warn('Create-flow progress update failed', error);
+  }
+}
+
 export async function finishFlowJob(
   env: FlowJobEnv,
   authHeader: string,
