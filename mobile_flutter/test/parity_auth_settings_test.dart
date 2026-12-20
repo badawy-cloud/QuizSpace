@@ -21,7 +21,6 @@ import 'package:quizspace_mobile/design/theme_pref.dart';
 import 'package:quizspace_mobile/screens/auth_screen.dart';
 import 'package:quizspace_mobile/screens/settings_screen.dart';
 import 'package:quizspace_mobile/services/account_security_service.dart';
-import 'package:quizspace_mobile/widgets/security_section.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _FakeSecurity implements AccountSecurityService {
