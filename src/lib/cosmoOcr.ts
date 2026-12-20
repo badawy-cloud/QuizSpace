@@ -3,8 +3,9 @@
  * The worker transcribes only those images, so mixed handouts preserve both page order and the source's exact text.
  */
 import * as pdfjsLib from 'pdfjs-dist';
+import { OPS } from 'pdfjs-dist';
 import pdfjsWorkerUrl from 'pdfjs-dist/build/pdf.worker.mjs?url';
-import { pdfItemsToText, buildPdfTextLines } from '../../worker/src/pdfTextLines';
+import { pdfItemsToText, buildPdfTextLines, redFlagsForItems } from '../../worker/src/pdfTextLines';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorkerUrl;
 
@@ -19,7 +20,7 @@ export interface OcrPageInput { page: number; text?: string; data?: string; mime
  * reads answers from this: a bold option is the marked answer on a paper that marks by weight, and the
  * weight cannot be recovered from the text alone.
  */
-export interface OcrLine { text: string; bold: boolean }
+export interface OcrLine { text: string; bold: boolean; red?: boolean }
 
 export interface OcrOutcome { text: string; pages: number; textPages: number[]; imagePages: number[]; failed: number[]; providers: string[]; models: string[]; truncated: boolean; warnings?: string[]; wallMs?: number; lines?: OcrLine[] }
 
@@ -68,7 +69,7 @@ async function perPageInputs(att: OcrSource, collectedLines: OcrLine[]): Promise
       if (text.trim()) {
         // Font weight per line, from the file itself. `getOperatorList` has to run first: before it,
         // every font in the page is unresolved and every line would look regular.
-        await page.getOperatorList();
+        const opList = await page.getOperatorList();
         const fontNames = new Map<number, string>();
         (content.items as Array<Record<string, unknown>>).forEach((item, index) => {
           try {
@@ -79,13 +80,28 @@ async function perPageInputs(att: OcrSource, collectedLines: OcrLine[]): Promise
           }
         });
         const items = content.items as Array<Record<string, unknown>>;
+        // The answer mark's colour, placed by the text matrix: a key printed in red marks its answers
+        // that way far more often than in bold, and colour never reaches the text itself.
+        let redFlags: boolean[] = [];
+        try {
+          redFlags = redFlagsForItems(items as Array<{ transform?: number[] }>, opList.fnArray as number[], opList.argsArray as unknown[][], {
+            showText: [OPS.showText, OPS.showSpacedText],
+            rgb: [OPS.setFillRGBColor],
+            gray: [OPS.setFillGray],
+            cmyk: [OPS.setFillCMYKColor],
+            matrix: [OPS.setTextMatrix],
+          });
+        } catch {
+          redFlags = [];
+        }
         const built = buildPdfTextLines(items.map((item, index) => ({
           str: typeof item.str === 'string' ? item.str : '',
           transform: Array.isArray(item.transform) ? item.transform as number[] : undefined,
           width: typeof item.width === 'number' ? item.width : undefined,
           bold: /bold|semibold|black|heavy|extrabold|demi/iu.test((fontNames.get(index) || '').replace(/^[A-Z]{6}\+/, '')),
+          red: redFlags[index] === true,
         })));
-        for (const line of built) if (line.text.trim()) collectedLines.push({ text: line.text.trim(), bold: line.bold });
+        for (const line of built) if (line.text.trim()) collectedLines.push({ text: line.text.trim(), bold: line.bold, red: line.red });
         pages.push({ page: pageNumber, text });
       }
       else pages.push(await renderPdfPage(pdf, pageNumber));

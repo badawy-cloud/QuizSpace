@@ -643,9 +643,9 @@ export async function handleAiRoutes(
     // OCR transcription. A deterministic analyser reads them; a model is asked only about the blocks
     // the analyser could not settle. Behind a flag so the old path stays one line away.
     const textLayerLines = Array.isArray((body as any).lines)
-      ? ((body as any).lines as Array<{ text?: unknown; bold?: unknown }>)
+      ? ((body as any).lines as Array<{ text?: unknown; bold?: unknown; red?: unknown }>)
         .filter(line => typeof line?.text === 'string' && String(line.text).trim())
-        .map(line => ({ text: String(line.text), bold: Boolean(line.bold) }))
+        .map(line => ({ text: String(line.text), bold: Boolean(line.bold), red: Boolean(line.red) }))
       : null;
     const textLayerOn = String((env as any).EXTRACTION_TEXT_LAYER || '0') === '1' && Boolean(textLayerLines && textLayerLines.length);
     let analyserSummary: Record<string, unknown> | null = null;

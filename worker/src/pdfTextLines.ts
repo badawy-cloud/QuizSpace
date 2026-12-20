@@ -5,6 +5,8 @@ export interface PdfTextItemLike {
   width?: number;
   /** Set by a caller that already knows the weight of this item, such as the browser's pdfjs read. */
   bold?: boolean;
+  /** The file drew this item in red. */
+  red?: boolean;
 }
 
 const ARABIC_RE = /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/u;
@@ -22,6 +24,8 @@ const LINE_TOLERANCE = 3;
  */
 export interface PdfTextLine {
   text: string;
+  /** The line was printed in red: on a key that is the marked answer. */
+  red: boolean;
   /**
    * The line was set in a heavier face than the page's body text.
    *
@@ -40,7 +44,7 @@ export interface PdfTextLine {
  * `isBold` is asked about each item; a line is bold when most of its items are.
  */
 export function buildPdfTextLines(items: PdfTextItemLike[], isBold?: (item: PdfTextItemLike) => boolean): PdfTextLine[] {
-  const placed: Array<{ str: string; x: number; y: number; right: number; size: number; order: number; bold: boolean }> = [];
+  const placed: Array<{ str: string; x: number; y: number; right: number; size: number; order: number; bold: boolean; red: boolean }> = [];
   items.forEach((item, order) => {
     const str = String(item.str ?? '');
     if (!str) return;
@@ -54,6 +58,7 @@ export function buildPdfTextLines(items: PdfTextItemLike[], isBold?: (item: PdfT
       size: Array.isArray(t) ? Math.hypot(Number(t[0]) || 0, Number(t[1]) || 0) : 0,
       order,
       bold: Boolean(isBold ? isBold(item) : item.bold),
+      red: Boolean(item.red),
     });
   });
   if (placed.length === 0) return [];
@@ -90,9 +95,14 @@ export function buildPdfTextLines(items: PdfTextItemLike[], isBold?: (item: PdfT
       text += it.str;
     });
     const boldCount = line.items.filter(item => item.bold).length;
+    // A key often colours only the answer's own words, leaving its label black ("C) Progesterone"), so
+    // red is measured over the line's characters rather than its item count.
+    const chars = line.items.filter(item => item.str.trim()).reduce((total, item) => total + item.str.trim().length, 0);
+    const redChars = line.items.filter(item => item.red).reduce((total, item) => total + item.str.trim().length, 0);
     return {
       text: PRESENTATION_RE.test(text) || rtl ? normalizeLine(text) : text.replace(/\s+/g, ' ').trim(),
       bold: boldCount * 2 >= line.items.length,
+      red: chars > 0 && redChars * 3 >= chars,
     };
   });
   return out.filter(line => line.text);
@@ -120,4 +130,84 @@ export function looksReadable(text: string): boolean {
   if (words.length < 5) return false;
   const single = words.filter(w => w.length === 1 && ARABIC_RE.test(w)).length;
   return single / words.length < 0.35;
+}
+
+/**
+ * Which text items the page drew in red, matched by position.
+ *
+ * Colour never reaches the text: it is set once per run with a fill-colour operator, and the `showText`
+ * calls that follow inherit it. The operator list cannot be walked in step with the text items either:
+ * pdf.js merges adjacent runs into one item (dr-mona page 1: 55 items against 97 showText calls), so
+ * counting in order puts the colour on the wrong option. Each `showText` is therefore placed by the text
+ * matrix in force when it runs, and each item takes the colour of the nearest run within a small
+ * tolerance. An item with no run near it stays black, which is the safe reading.
+ */
+export function redFlagsForItems(
+  items: Array<{ transform?: number[] }>,
+  fnArray: number[],
+  argsArray: unknown[][],
+  codes: { showText: number[]; rgb: number[]; gray: number[]; cmyk: number[]; matrix: number[] },
+  tolerance = 2,
+): boolean[] {
+  const runs: Array<{ x: number; y: number; red: boolean }> = [];
+  let matrix: number[] = [1, 0, 0, 1, 0, 0];
+  let red = false;
+  for (let i = 0; i < fnArray.length; i += 1) {
+    const fn = fnArray[i];
+    const args = (argsArray[i] || []) as unknown[];
+    if (codes.matrix.includes(fn)) {
+      // pdf.js hands the matrix over as a single object with numeric keys (a Float32Array in transit),
+      // not as six positional arguments.
+      const first = args[0] as ArrayLike<unknown> | undefined;
+      const firstLength = first ? Number((first as { length?: number }).length || 0) : 0;
+      const raw = firstLength >= 6 ? first! : (args as unknown as ArrayLike<unknown>);
+      if (Number((raw as { length?: number }).length || 0) >= 6) matrix = [0, 1, 2, 3, 4, 5].map(index => Number(raw[index]) || 0);
+    } else if (codes.rgb.includes(fn) || codes.gray.includes(fn) || codes.cmyk.includes(fn)) {
+      red = isRedFill(args);
+    } else if (codes.showText.includes(fn)) {
+      runs.push({ x: matrix[4], y: matrix[5], red });
+    }
+  }
+  return items.map(item => {
+    const t = item.transform;
+    if (!Array.isArray(t) || !runs.length) return false;
+    const x = Number(t[4]) || 0;
+    const y = Number(t[5]) || 0;
+    let best: { red: boolean; distance: number } | null = null;
+    for (const run of runs) {
+      const distance = Math.hypot(run.x - x, run.y - y);
+      if (distance <= tolerance && (!best || distance < best.distance)) best = { red: run.red, distance };
+    }
+    return best ? best.red : false;
+  });
+}
+
+/**
+ * Read a fill-colour operator. The PDF spec writes components as numbers, but pdf.js normalises the
+ * common case to a CSS colour string ("#ff0000"), so both shapes have to be read.
+ */
+function isRedFill(args: unknown[]): boolean {
+  const first = args[0];
+  if (typeof first === 'string') {
+    const hex = /^#?([0-9a-f]{6})$/iu.exec(first.trim());
+    if (!hex) return false;
+    const value = Number.parseInt(hex[1], 16);
+    return isRedRgb(((value >> 16) & 255) / 255, ((value >> 8) & 255) / 255, (value & 255) / 255);
+  }
+  const values = args.map(value => (Number.isFinite(value as number) ? Number(value) : 0));
+  if (values.length >= 4) return isRedCmyk(values[0], values[1], values[2], values[3]);
+  if (values.length === 3) return isRedRgb(values[0], values[1], values[2]);
+  return false;
+}
+
+/** Red is a hue decision, not a brightness one: it has to be clearly the reddest channel. */
+function isRedRgb(r: number, g: number, b: number): boolean {
+  const [rr, gg, bb] = [r, g, b].map(value => (Number.isFinite(value) ? Number(value) : 0));
+  return rr > 0.5 && rr - Math.max(gg, bb) > 0.25 && gg < 0.6 && bb < 0.6;
+}
+
+function isRedCmyk(c: number, m: number, y: number, k: number): boolean {
+  const values = [c, m, y, k].map(value => (Number.isFinite(value) ? Number(value) : 0));
+  const [cc, mm, yy, kk] = values;
+  return mm > 0.5 && yy < 0.35 && cc < 0.35 && kk < 0.5;
 }

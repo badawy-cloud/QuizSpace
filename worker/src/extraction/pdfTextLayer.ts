@@ -10,13 +10,15 @@
  * returns nothing for every span. The font object's `bold` flag is undefined in this build, so the
  * BaseFont name is what says SemiBold / Bold / Black / Heavy.
  */
-import { getDocument } from 'unpdf/pdfjs';
+import { getDocument, OPS } from 'unpdf/pdfjs';
 import { extractPdfTextContent } from '../documentExtraction';
-import { buildPdfTextLines } from '../pdfTextLines';
+import { redFlagsForItems, buildPdfTextLines } from '../pdfTextLines';
 
 export interface PdfLine {
   text: string;
   bold: boolean;
+  /** The file printed this line in red. */
+  red?: boolean;
 }
 
 export interface PdfTextLayer {
@@ -54,7 +56,7 @@ export async function readPdfTextLayer(data: Uint8Array): Promise<PdfTextLayer |
     for (let n = 1; n <= pages; n += 1) {
       const page = await pdf.getPage(n);
       // Fonts resolve only after the page's operator list has been read.
-      await page.getOperatorList();
+      const opList = await page.getOperatorList();
       const content = await page.getTextContent();
       type Item = { str?: string; fontName?: string; transform?: number[]; width?: number };
       const items = content.items as Item[];
@@ -69,12 +71,26 @@ export async function readPdfTextLayer(data: Uint8Array): Promise<PdfTextLayer |
       });
       // The body line builder decides what a line is; bold is read on the same lines, not on a second
       // reading of the page, so the text and its weight always line up.
-      const built = buildPdfTextLines(items, item => isBoldFontName(names.get(items.indexOf(item)) || ''));
+      // The answer mark's colour lives in the operator list, placed by the text matrix, and is read on the
+      // same items the lines are built from.
+      let redFlags: boolean[] = [];
+      try {
+        redFlags = redFlagsForItems(items, opList.fnArray as number[], opList.argsArray as unknown[][], {
+          showText: [OPS.showText, OPS.showSpacedText],
+          rgb: [OPS.setFillRGBColor],
+          gray: [OPS.setFillGray],
+          cmyk: [OPS.setFillCMYKColor],
+          matrix: [OPS.setTextMatrix],
+        });
+      } catch {
+        redFlags = [];
+      }
+      const built = buildPdfTextLines(items.map((item, index) => ({ ...item, bold: isBoldFontName(names.get(index) || ''), red: redFlags[index] === true })));
       pageText.push(built.map(line => line.text).join('\n'));
       for (const line of built) {
         const text = line.text.trim();
         if (!text) continue;
-        lines.push({ text, bold: line.bold });
+        lines.push({ text, bold: line.bold, red: line.red });
         if (line.bold) boldLines.push(text);
       }
     }

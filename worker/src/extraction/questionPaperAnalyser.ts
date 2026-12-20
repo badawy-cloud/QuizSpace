@@ -191,19 +191,19 @@ export interface AnalyserOptions {
    * data. Preferred over a plain string: matching bold by text alone marks every question that happens
    * to share an option's wording, and exam papers repeat their option sets on purpose.
    */
-  lines?: Array<{ text: string; bold: boolean }>;
+  lines?: Array<{ text: string; bold: boolean; red?: boolean }>;
   /** Kept for callers that only have the text: bold matched by wording, which is ambiguous. */
   boldLines?: string[];
 }
 
-type AnalyserLine = { text: string; bold: boolean };
+type AnalyserLine = { text: string; bold: boolean; red?: boolean };
 
 export function analyseQuestionPaper(
   transcription: string | AnalyserLine[],
   options: AnalyserOptions = {},
 ): AnalyserResult {
   const inputLines: AnalyserLine[] = Array.isArray(transcription)
-    ? transcription.map(line => ({ text: normalizeAnalyserText(line.text), bold: Boolean(line.bold) }))
+    ? transcription.map(line => ({ text: normalizeAnalyserText(line.text), bold: Boolean(line.bold), red: Boolean(line.red) }))
     : normalizeAnalyserText(transcription).split(/\r?\n/).map(line => ({ text: line, bold: false }));
   // A line that carries the stem and then something else ("...الأبقار؟ ملج") is one line only because
   // the renderer put both on the same baseline. The question mark ends the stem, so the rest belongs on
@@ -313,6 +313,8 @@ export function analyseQuestionPaper(
     // whole option block in a heavier face (dr-mona does, and its red answer mark is not in the text at
     // all) marks nothing by weight, and taking the last bold line as the answer confirmed a wrong one.
     const boldOptions: string[] = [];
+    // A key printed in red marks its answer that way far more often than by weight.
+    const redOptions: string[] = [];
     for (const line of block.lines) {
       const leading = takeLeadingMark(line.text);
       const option = stripOptionMarker(leading.rest);
@@ -328,6 +330,7 @@ export function analyseQuestionPaper(
         });
         // The file set this option in a heavier face: on a paper that marks by weight, that is the answer.
         if (line.bold) boldOptions.push(text);
+        if (line.red) redOptions.push(text);
         continue;
       }
       // A stem that already ends in a question mark is complete. The next plain line is a fragment the
@@ -375,7 +378,15 @@ export function analyseQuestionPaper(
     let correctIndex: number | null = null;
     let answerSource: AnalyserQuestion['answerSource'] = 'none';
     const boldOption = !shapeSegmented && boldOptions.length === 1 ? boldOptions[0] : null;
-    if (boldOption) {
+    // Exactly one red option is the paper saying "this is the answer". Several red options are a design
+    // choice, not a key, and settle nothing.
+    const redOption = redOptions.length === 1 ? redOptions[0] : null;
+    const redAt = redOption ? options_list.findIndex(option => option.text === redOption) : -1;
+    if (redAt >= 0) {
+      options_list[redAt].marked = true;
+      correctIndex = redAt;
+      answerSource = 'marked';
+    } else if (boldOption) {
       const at = options_list.findIndex(option => option.text === boldOption);
       if (at >= 0) options_list[at].marked = true;
     } else if (!Array.isArray(transcription)) {
@@ -389,8 +400,10 @@ export function analyseQuestionPaper(
       correctIndex = markedAt;
       // A shape-segmented paper is one whose structure we could not read from its own numbering, so a
       // mark found in it is not enough to call an answer settled: the row goes back for review instead.
-      if (shapeSegmented) correctIndex = null;
-      answerSource = shapeSegmented ? 'none' : 'marked';
+      // A red option is the exception: the paper itself printed the answer, which is a mark we can see.
+      const trusted = !shapeSegmented || redAt >= 0;
+      if (!trusted) correctIndex = null;
+      answerSource = trusted ? 'marked' : 'none';
     } else if (!shapeSegmented && key.has(block.number) && options_list.length) {
       // A shape-segmented block carries a number this code invented, so a key entry cannot belong to it.
       const wanted = letterIndex(key.get(block.number) as string);
