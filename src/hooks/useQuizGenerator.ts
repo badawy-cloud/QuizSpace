@@ -219,7 +219,12 @@ export function useQuizGenerator() {
         if (emptyPage >= 0) throw new Error(`الصفحة ${emptyPage + 1} ما اتقريتش. لم يتم إنشاء اختبار من قراءة ناقصة.`);
         // The text pages' own lines, with the file's font weight, so the route can read the answers from the
         // document instead of asking a model to guess them. Absent for a file that was all images.
-        const textLayerLines = ocr.lines && ocr.lines.length ? ocr.lines : null;
+        // A file counts as having its own text only when most of its pages carry one. A scan often
+        // has a stray text layer on a cover page or a stamped footer, and reading a whole scan
+        // because of that one page is what sent dozens of parts into a single request.
+        const textPages = Array.isArray((ocr as any).textPages) ? (ocr as any).textPages.length : 0;
+        const textLayerDominant = Boolean(ocr.lines && ocr.lines.length) && textPages >= Math.ceil(pageCount * 0.5);
+        const textLayerLines = textLayerDominant ? ocr.lines : null;
         let result: GeneratedQuiz & { warnings?: string[]; coverage?: any };
         if (textLayerLines) {
           // A file with its own text is read whole: the analyser needs every line at once to pair a
