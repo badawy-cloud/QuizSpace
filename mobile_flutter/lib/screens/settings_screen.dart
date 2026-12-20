@@ -1,10 +1,17 @@
-// «الإعدادات» — appearance, the notification switches, the permissions entry
-// point and the build information, on the paper/ink/brass sheet (Phase 3,
-// Slice I).
+// «الإعدادات» — grouped cards on the paper/ink/brass sheet: appearance,
+// the app icon, the notification switches, account security, privacy,
+// legal pages and the build information.
 //
-// The theme selector reads and writes the same [ThemePref] the drawer
-// footer does, through [ThemeScope], so the two selectors can never
-// disagree: pick «داكن» here and the drawer's pill is already there.
+// Appearance and notifications edit as one draft. Picking a theme or an
+// accent previews it live across the whole app (ThemePref.preview,
+// nothing written), flipping a notification switch only moves the
+// draft, and the floating draft bar offers the two exits: «تجاهل» puts
+// everything back, «مراجعة» lists each change old → new and saves from
+// there. Saving runs the exact writes the screen always ran — the theme
+// keys on the device, the two local notification flags, and the account
+// copy through the repository — just once, together, instead of on
+// every tap. The drawer footer and the auth moon still commit the theme
+// at once, as they always did.
 //
 // The version line says exactly what it knows: the version name and build
 // number of the APK installed on this device, read from [PackageInfo]. It
@@ -35,6 +42,22 @@ import 'referral_screen.dart';
 String settingsVersionLabel(String version, String buildNumber) =>
     'إصدار التطبيق $version ($buildNumber)';
 
+String _themeModeLabel(ThemeMode mode) => switch (mode) {
+      ThemeMode.light => 'فاتح',
+      ThemeMode.dark => 'داكن',
+      ThemeMode.system => 'النظام',
+    };
+
+/// One line of the review sheet: what changed, from what, to what.
+class _DraftChange {
+  const _DraftChange(this.icon, this.title, this.from, this.to);
+
+  final IconData icon;
+  final String title;
+  final String from;
+  final String to;
+}
+
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({
     super.key,
@@ -63,10 +86,21 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
+  // The draft the switches show.
   bool _notifications = true;
   bool _emailAlerts = true;
   bool _rankUpdates = true;
   bool _weeklySummary = false;
+
+  // The last saved values the draft is diffed against. They start equal
+  // to the draft defaults, so the bar never flashes before _load lands.
+  bool _savedNotifications = true;
+  bool _savedEmailAlerts = true;
+  bool _savedRankUpdates = true;
+  bool _savedWeeklySummary = false;
+
+  bool _savingDraft = false;
+
   // Null until the package metadata resolves. When it never resolves the
   // line is dropped rather than left sitting on a "reading..." placeholder.
   String? _versionLabel;
@@ -108,6 +142,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _weeklySummary = remote?.weeklyReports ??
           prefs?.getBool('native_weekly_summary_enabled') ??
           false;
+      _savedNotifications = _notifications;
+      _savedEmailAlerts = _emailAlerts;
+      _savedRankUpdates = _rankUpdates;
+      _savedWeeklySummary = _weeklySummary;
       _versionLabel = versionLabel;
     });
   }
@@ -125,38 +163,127 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } catch (_) {}
   }
 
+  bool get _notificationsDirty =>
+      _notifications != _savedNotifications ||
+      _emailAlerts != _savedEmailAlerts ||
+      _rankUpdates != _savedRankUpdates ||
+      _weeklySummary != _savedWeeklySummary;
+
+  List<_DraftChange> _draftChanges(ThemePref? pref) {
+    String onOff(bool value) => value ? 'مفعّل' : 'موقوف';
+    return [
+      if (pref != null && pref.mode != pref.committedMode)
+        _DraftChange(
+          Icons.contrast_rounded,
+          'المظهر',
+          _themeModeLabel(pref.committedMode),
+          _themeModeLabel(pref.mode),
+        ),
+      if (pref != null && pref.accent != pref.committedAccent)
+        _DraftChange(
+          Icons.palette_outlined,
+          'لون التمييز',
+          pref.committedAccent.label,
+          pref.accent.label,
+        ),
+      if (_notifications != _savedNotifications)
+        _DraftChange(Icons.notifications_active_outlined, 'تنبيهات QuizSpace',
+            onOff(_savedNotifications), onOff(_notifications)),
+      if (_emailAlerts != _savedEmailAlerts)
+        _DraftChange(Icons.mail_outline_rounded, 'تنبيهات البريد',
+            onOff(_savedEmailAlerts), onOff(_emailAlerts)),
+      if (_rankUpdates != _savedRankUpdates)
+        _DraftChange(Icons.emoji_events_outlined, 'تحديثات الترتيب',
+            onOff(_savedRankUpdates), onOff(_rankUpdates)),
+      if (_weeklySummary != _savedWeeklySummary)
+        _DraftChange(Icons.insights_outlined, 'ملخص أسبوعي',
+            onOff(_savedWeeklySummary), onOff(_weeklySummary)),
+    ];
+  }
+
+  void _discardDraft(ThemePref? pref) {
+    if (_savingDraft) return;
+    pref?.discardPreview();
+    setState(() {
+      _notifications = _savedNotifications;
+      _emailAlerts = _savedEmailAlerts;
+      _rankUpdates = _savedRankUpdates;
+      _weeklySummary = _savedWeeklySummary;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('اتجاهلت التعديلات، وكل حاجة زي ما كانت.')),
+    );
+  }
+
+  Future<void> _reviewDraft(ThemePref? pref) async {
+    final changes = _draftChanges(pref);
+    if (changes.isEmpty || _savingDraft) return;
+    final save = await QsSheet.show<bool>(
+      context,
+      // QsSheet wraps the builder in its own surface and handle.
+      builder: (_) => _DraftReviewSheet(changes: changes),
+    );
+    if (save == true && mounted) await _applyDraft(pref);
+  }
+
+  /// The one save behind the review sheet. Notifications go first: if
+  /// the account copy cannot be written, the theme preview stays a
+  /// preview and the bar stays up, so nothing half-saves. The writes
+  /// themselves are the ones this screen always made.
+  Future<void> _applyDraft(ThemePref? pref) async {
+    if (_savingDraft) return;
+    setState(() => _savingDraft = true);
+    var savedNotifications = false;
+    try {
+      if (_notificationsDirty) {
+        await _setPreference('native_notifications_enabled', _notifications);
+        await _setPreference('native_weekly_summary_enabled', _weeklySummary);
+        final saved = await widget.repository
+            .saveNotificationPreferences(NotificationPreferences(
+          emailAlerts: _emailAlerts,
+          rankUpdates: _rankUpdates,
+          weeklyReports: _weeklySummary,
+          pushEnabled: _notifications,
+        ));
+        if (!mounted) return;
+        setState(() {
+          // The account's answer is the new baseline, exactly as the
+          // per-tap save used to adopt it.
+          _notifications = saved.pushEnabled;
+          _emailAlerts = saved.emailAlerts;
+          _rankUpdates = saved.rankUpdates;
+          _weeklySummary = saved.weeklyReports;
+          _savedNotifications = saved.pushEnabled;
+          _savedEmailAlerts = saved.emailAlerts;
+          _savedRankUpdates = saved.rankUpdates;
+          _savedWeeklySummary = saved.weeklyReports;
+        });
+        savedNotifications = true;
+      }
+      await pref?.commitPreview();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(savedNotifications
+            ? 'اتحفظت تفضيلات الإشعارات على حسابك.'
+            : 'اتحفظت التعديلات.'),
+      ));
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text(
+                'تعذر حفظ التعديلات على الحساب دلوقتي. التعديلات لسه قدامك، جرّب تاني.')));
+      }
+    } finally {
+      if (mounted) setState(() => _savingDraft = false);
+    }
+  }
+
   Future<void> _setPreference(String key, bool value) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(key, value);
     } catch (_) {
-      // The account copy is still saved by _saveRemotePreferences().
-    }
-  }
-
-  Future<void> _saveRemotePreferences() async {
-    try {
-      final saved = await widget.repository
-          .saveNotificationPreferences(NotificationPreferences(
-        emailAlerts: _emailAlerts,
-        rankUpdates: _rankUpdates,
-        weeklyReports: _weeklySummary,
-        pushEnabled: _notifications,
-      ));
-      if (!mounted) return;
-      setState(() {
-        _notifications = saved.pushEnabled;
-        _weeklySummary = saved.weeklyReports;
-      });
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('اتحفظت تفضيلات الإشعارات على حسابك.')));
-      }
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('اتحفظت محليًا، لكن تعذر مزامنتها مع الحساب الآن.')));
-      }
+      // The account copy is still saved by _applyDraft().
     }
   }
 
@@ -170,243 +297,287 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final pref = ThemeScope.maybeOf(context);
+    if (pref == null) return _buildSheet(context, null);
+    // The draft bar and the appearance card read the preview straight
+    // off the pref, so a commit from the drawer resolves them here too.
+    return ListenableBuilder(
+      listenable: pref,
+      builder: (context, _) => _buildSheet(context, pref),
+    );
+  }
+
+  Widget _buildSheet(BuildContext context, ThemePref? pref) {
     final t = context.qs;
     final canPop = Navigator.of(context).canPop();
-    final pref = ThemeScope.maybeOf(context);
+    final changes = _draftChanges(pref);
+    final dirty = changes.isNotEmpty;
     var index = 0;
     QsRise rise(Widget child) => QsRise(index: index++, child: child);
 
     return QsPaper(
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(
-            QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.xl),
+      child: Stack(
         children: [
-          if (canPop) ...[
-            Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: const QsBackButton(),
+          ListView(
+            padding: EdgeInsets.fromLTRB(
+              QsSpace.page,
+              QsSpace.lg,
+              QsSpace.page,
+              // Room to scroll the last card clear of the draft bar
+              // while it is up.
+              dirty ? 132 : QsSpace.xl,
             ),
-            const SizedBox(height: QsSpace.md),
-          ],
-          if (pref != null) ...[
-            rise(const QsSectionHeader(
-              title: 'المظهر',
-              subtitle: 'اختار شكل التطبيق، أو سيبه يمشي مع نظام الهاتف.',
-            )),
-            const SizedBox(height: QsSpace.sm),
-            rise(_ThemeSelectorCard(pref: pref)),
-            const SizedBox(height: QsSpace.xl),
-          ],
-          rise(const QsSectionHeader(
-            title: 'أيقونة التطبيق',
-            subtitle:
-                'غيّر شكل الأيقونة على الشاشة الرئيسية، أو سيبها تتغير مع المناسبات.',
-          )),
-          const SizedBox(height: QsSpace.sm),
-          rise(const AppIconPicker()),
-          const SizedBox(height: QsSpace.xl),
-          rise(const QsSectionHeader(
-              title: 'التنبيهات', subtitle: 'اختار اللي يوصلك من QuizSpace.')),
-          const SizedBox(height: QsSpace.sm),
-          rise(
-            QsCard(
-              padding: EdgeInsets.zero,
-              child: Column(
-                children: [
-                  _SettingSwitch(
-                    value: _notifications,
-                    onChanged: (value) {
-                      setState(() => _notifications = value);
-                      _setPreference('native_notifications_enabled', value);
-                      _saveRemotePreferences();
-                    },
-                    title: 'تنبيهات QuizSpace',
-                    subtitle: 'تفعيل أو إيقاف التنبيهات من داخل التطبيق',
-                    icon: Icons.notifications_active_outlined,
+            children: [
+              if (canPop) ...[
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: const QsBackButton(),
+                ),
+                const SizedBox(height: QsSpace.md),
+              ],
+              if (pref != null) ...[
+                rise(const _GroupHeader(
+                  icon: Icons.palette_outlined,
+                  title: 'المظهر',
+                  subtitle:
+                      'جرّب الشكل ولون التمييز على طول، واحفظ من شريط المراجعة.',
+                )),
+                const SizedBox(height: QsSpace.sm),
+                rise(_AppearanceCard(pref: pref)),
+                const SizedBox(height: QsSpace.xl),
+              ],
+              rise(const _GroupHeader(
+                icon: Icons.apps_rounded,
+                title: 'أيقونة التطبيق',
+                subtitle:
+                    'غيّر شكل الأيقونة على الشاشة الرئيسية، أو سيبها تتغير مع المناسبات.',
+              )),
+              const SizedBox(height: QsSpace.sm),
+              rise(const AppIconPicker()),
+              const SizedBox(height: QsSpace.xl),
+              rise(const _GroupHeader(
+                icon: Icons.notifications_active_outlined,
+                title: 'التنبيهات',
+                subtitle: 'اختار اللي يوصلك من QuizSpace، وبعدين راجع واحفظ.',
+              )),
+              const SizedBox(height: QsSpace.sm),
+              rise(
+                QsCard(
+                  padding: EdgeInsets.zero,
+                  child: Column(
+                    children: [
+                      _SettingSwitch(
+                        value: _notifications,
+                        changed: _notifications != _savedNotifications,
+                        onChanged: (value) =>
+                            setState(() => _notifications = value),
+                        title: 'تنبيهات QuizSpace',
+                        subtitle: 'تفعيل أو إيقاف التنبيهات من داخل التطبيق',
+                        icon: Icons.notifications_active_outlined,
+                      ),
+                      Divider(height: 1, color: t.line),
+                      _SettingSwitch(
+                        value: _emailAlerts,
+                        changed: _emailAlerts != _savedEmailAlerts,
+                        onChanged: (value) =>
+                            setState(() => _emailAlerts = value),
+                        title: 'تنبيهات البريد',
+                        subtitle: 'رسائل عند إنشاء أو تحديث اختبار',
+                        icon: Icons.mail_outline_rounded,
+                      ),
+                      Divider(height: 1, color: t.line),
+                      _SettingSwitch(
+                        value: _rankUpdates,
+                        changed: _rankUpdates != _savedRankUpdates,
+                        onChanged: (value) =>
+                            setState(() => _rankUpdates = value),
+                        title: 'تحديثات الترتيب',
+                        subtitle: 'تنبيهات تغيّر ترتيبك في المتصدرين',
+                        icon: Icons.emoji_events_outlined,
+                      ),
+                      Divider(height: 1, color: t.line),
+                      _SettingSwitch(
+                        value: _weeklySummary,
+                        changed: _weeklySummary != _savedWeeklySummary,
+                        onChanged: (value) =>
+                            setState(() => _weeklySummary = value),
+                        title: 'ملخص أسبوعي',
+                        subtitle: 'تذكير اختياري بنشاطك التعليمي',
+                        icon: Icons.insights_outlined,
+                      ),
+                    ],
                   ),
-                  Divider(height: 1, color: t.line),
-                  _SettingSwitch(
-                    value: _emailAlerts,
-                    onChanged: (value) {
-                      setState(() => _emailAlerts = value);
-                      _saveRemotePreferences();
-                    },
-                    title: 'تنبيهات البريد',
-                    subtitle: 'رسائل عند إنشاء أو تحديث اختبار',
-                    icon: Icons.mail_outline_rounded,
-                  ),
-                  Divider(height: 1, color: t.line),
-                  _SettingSwitch(
-                    value: _rankUpdates,
-                    onChanged: (value) {
-                      setState(() => _rankUpdates = value);
-                      _saveRemotePreferences();
-                    },
-                    title: 'تحديثات الترتيب',
-                    subtitle: 'تنبيهات تغيّر ترتيبك في المتصدرين',
-                    icon: Icons.emoji_events_outlined,
-                  ),
-                  Divider(height: 1, color: t.line),
-                  _SettingSwitch(
-                    value: _weeklySummary,
-                    onChanged: (value) {
-                      setState(() => _weeklySummary = value);
-                      _setPreference('native_weekly_summary_enabled', value);
-                      _saveRemotePreferences();
-                    },
-                    title: 'ملخص أسبوعي',
-                    subtitle: 'تذكير اختياري بنشاطك التعليمي',
-                    icon: Icons.insights_outlined,
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: QsSpace.xl),
-          rise(QsSecuritySection(service: widget.securityService)),
-          const SizedBox(height: QsSpace.xl),
-          rise(const QsSectionHeader(title: 'الخصوصية والصلاحيات')),
-          const SizedBox(height: QsSpace.sm),
-          rise(
-            QsCard(
-              padding: const EdgeInsets.symmetric(
-                  horizontal: QsSpace.md, vertical: QsSpace.md),
-              onTap: _openPermissions,
-              semanticLabel: 'إدارة صلاحيات الهاتف',
-              child: Row(
-                children: [
-                  QsIconTile(
-                      icon: Icons.admin_panel_settings_outlined,
-                      tone: t.accent),
-                  const SizedBox(width: QsSpace.sm),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('إدارة صلاحيات الهاتف',
-                            style:
-                                QsType.cardTitle(t).copyWith(fontSize: 15.5)),
-                        const SizedBox(height: 2),
-                        Text('نطلب كل صلاحية وقت الحاجة فقط.',
-                            style: QsType.micro(t)),
-                      ],
-                    ),
-                  ),
-                  Icon(Icons.chevron_left_rounded, color: t.inkFaint),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: QsSpace.xl),
-          if (widget.onReplayTour != null) ...[
-            rise(const QsSectionHeader(title: 'التعرف على التطبيق')),
-            const SizedBox(height: QsSpace.sm),
-            rise(
-              QsCard(
-                padding: EdgeInsets.zero,
-                child: Column(
-                  children: [
-                    _DoorRow(
-                      icon: Icons.tour_outlined,
-                      title: 'جولة تعريفية',
-                      subtitle: 'خمس خطوات سريعة على أهم أبواب التطبيق.',
-                      onTap: widget.onReplayTour!,
-                    ),
-                    Divider(height: 1, color: t.line),
-                    _DoorRow(
-                      icon: Icons.group_add_outlined,
-                      title: 'ادعُ صاحبك',
-                      subtitle: 'كودك ورابطك، ونقاط ليك وللي تدعيه.',
-                      onTap: () => Navigator.of(context).push(QsRoute(
-                          builder: (_) =>
-                              ReferralScreen(repository: widget.repository))),
-                    ),
-                  ],
                 ),
               ),
-            ),
-            const SizedBox(height: QsSpace.xl),
-          ],
-          rise(const QsSectionHeader(
-              title: 'الشروط والسياسات',
-              subtitle: 'نفس النصوص المنشورة على الموقع.')),
-          const SizedBox(height: QsSpace.sm),
-          rise(
-            QsCard(
-              padding: EdgeInsets.zero,
-              child: Column(
-                children: [
-                  for (var i = 0; i < legalPages.length; i++) ...[
-                    if (i > 0) Divider(height: 1, color: t.line),
-                    _LegalRow(
-                      page: legalPages[i],
-                      onTap: () => Navigator.of(context).push(QsRoute(
-                          builder: (_) =>
-                              LegalPageScreen(page: legalPages[i]))),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: QsSpace.xl),
-          rise(const QsSectionHeader(title: 'عن التطبيق')),
-          const SizedBox(height: QsSpace.sm),
-          rise(
-            QsCard(
-              padding: const EdgeInsets.symmetric(
-                  horizontal: QsSpace.md, vertical: QsSpace.md),
-              child: Row(
-                children: [
-                  Container(
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(QsRadius.tile),
-                      border: Border.all(color: t.lineStrong),
-                    ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(QsRadius.tile),
-                      child: Image.asset('assets/quizspace-icon.png',
-                          width: 46, height: 46),
-                    ),
+              const SizedBox(height: QsSpace.xl),
+              rise(QsSecuritySection(service: widget.securityService)),
+              const SizedBox(height: QsSpace.xl),
+              rise(const _GroupHeader(
+                icon: Icons.admin_panel_settings_outlined,
+                title: 'الخصوصية والصلاحيات',
+              )),
+              const SizedBox(height: QsSpace.sm),
+              rise(
+                QsCard(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: QsSpace.md, vertical: QsSpace.md),
+                  onTap: _openPermissions,
+                  semanticLabel: 'إدارة صلاحيات الهاتف',
+                  child: Row(
+                    children: [
+                      QsIconTile(
+                          icon: Icons.admin_panel_settings_outlined,
+                          tone: t.accent),
+                      const SizedBox(width: QsSpace.sm),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('إدارة صلاحيات الهاتف',
+                                style: QsType.cardTitle(t)
+                                    .copyWith(fontSize: 15.5)),
+                            const SizedBox(height: 2),
+                            Text('نطلب كل صلاحية وقت الحاجة فقط.',
+                                style: QsType.micro(t)),
+                          ],
+                        ),
+                      ),
+                      Icon(Icons.chevron_left_rounded, color: t.inkFaint),
+                    ],
                   ),
-                  const SizedBox(width: QsSpace.sm),
-                  Expanded(
+                ),
+              ),
+              const SizedBox(height: QsSpace.xl),
+              if (widget.onReplayTour != null) ...[
+                rise(const _GroupHeader(
+                  icon: Icons.tour_outlined,
+                  title: 'التعرف على التطبيق',
+                )),
+                const SizedBox(height: QsSpace.sm),
+                rise(
+                  QsCard(
+                    padding: EdgeInsets.zero,
                     child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        QsBidiText('Quiz Space',
-                            style:
-                                QsType.cardTitle(t).copyWith(fontSize: 15.5)),
-                        const SizedBox(height: 2),
-                        if (_versionLabel != null)
-                          QsBidiText(_versionLabel!,
-                              style: QsType.micro(t)
-                                  .copyWith(color: t.ink, fontSize: 12.5)),
-                        Text('ده رقم النسخة المثبتة على جهازك دلوقتي.',
-                            style: QsType.micro(t)),
+                        _DoorRow(
+                          icon: Icons.tour_outlined,
+                          title: 'جولة تعريفية',
+                          subtitle: 'خمس خطوات سريعة على أهم أبواب التطبيق.',
+                          onTap: widget.onReplayTour!,
+                        ),
+                        Divider(height: 1, color: t.line),
+                        _DoorRow(
+                          icon: Icons.group_add_outlined,
+                          title: 'ادعُ صاحبك',
+                          subtitle: 'كودك ورابطك، ونقاط ليك وللي تدعيه.',
+                          onTap: () => Navigator.of(context).push(QsRoute(
+                              builder: (_) => ReferralScreen(
+                                  repository: widget.repository))),
+                        ),
                       ],
                     ),
                   ),
-                ],
+                ),
+                const SizedBox(height: QsSpace.xl),
+              ],
+              rise(const _GroupHeader(
+                icon: Icons.description_outlined,
+                title: 'الشروط والسياسات',
+                subtitle: 'نفس النصوص المنشورة على الموقع.',
+              )),
+              const SizedBox(height: QsSpace.sm),
+              rise(
+                QsCard(
+                  padding: EdgeInsets.zero,
+                  child: Column(
+                    children: [
+                      for (var i = 0; i < legalPages.length; i++) ...[
+                        if (i > 0) Divider(height: 1, color: t.line),
+                        _LegalRow(
+                          page: legalPages[i],
+                          onTap: () => Navigator.of(context).push(QsRoute(
+                              builder: (_) =>
+                                  LegalPageScreen(page: legalPages[i]))),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
               ),
-            ),
+              const SizedBox(height: QsSpace.xl),
+              rise(const _GroupHeader(
+                icon: Icons.info_outline_rounded,
+                title: 'عن التطبيق',
+              )),
+              const SizedBox(height: QsSpace.sm),
+              rise(
+                QsCard(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: QsSpace.md, vertical: QsSpace.md),
+                  child: Row(
+                    children: [
+                      Container(
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(QsRadius.tile),
+                          border: Border.all(color: t.lineStrong),
+                        ),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(QsRadius.tile),
+                          child: Image.asset('assets/quizspace-icon.png',
+                              width: 46, height: 46),
+                        ),
+                      ),
+                      const SizedBox(width: QsSpace.sm),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            QsBidiText('Quiz Space',
+                                style: QsType.cardTitle(t)
+                                    .copyWith(fontSize: 15.5)),
+                            const SizedBox(height: 2),
+                            if (_versionLabel != null)
+                              QsBidiText(_versionLabel!,
+                                  style: QsType.micro(t)
+                                      .copyWith(color: t.ink, fontSize: 12.5)),
+                            Text('ده رقم النسخة المثبتة على جهازك دلوقتي.',
+                                style: QsType.micro(t)),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: QsSpace.xl),
+              rise(
+                OutlinedButton.icon(
+                  onPressed: widget.repository.signOut,
+                  icon: const Icon(Icons.logout_rounded, size: 19),
+                  label: const Text('تسجيل الخروج'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size.fromHeight(52),
+                    foregroundColor: t.brick,
+                    backgroundColor: t.paperRaised,
+                    side: BorderSide(
+                        color: t.brick.withValues(alpha: t.isDark ? .55 : .45)),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(QsRadius.tile)),
+                    textStyle: QsType.button(t, color: t.brick),
+                  ),
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: QsSpace.xl),
-          rise(
-            OutlinedButton.icon(
-              onPressed: widget.repository.signOut,
-              icon: const Icon(Icons.logout_rounded, size: 19),
-              label: const Text('تسجيل الخروج'),
-              style: OutlinedButton.styleFrom(
-                minimumSize: const Size.fromHeight(52),
-                foregroundColor: t.brick,
-                backgroundColor: t.paperRaised,
-                side: BorderSide(
-                    color: t.brick.withValues(alpha: t.isDark ? .55 : .45)),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(QsRadius.tile)),
-                textStyle: QsType.button(t, color: t.brick),
-              ),
+          PositionedDirectional(
+            start: QsSpace.page,
+            end: QsSpace.page,
+            bottom: QsSpace.md + MediaQuery.paddingOf(context).bottom,
+            child: _DraftBar(
+              changeCount: changes.length,
+              saving: _savingDraft,
+              onDiscard: () => _discardDraft(pref),
+              onReview: () => _reviewDraft(pref),
             ),
           ),
         ],
@@ -415,85 +586,613 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 }
 
-/// فاتح / داكن / النظام — the same segmented control, labels and icons as
-/// the drawer footer, bound to the same [ThemePref]. Under «النظام» the
-/// card names what the system is showing right now, so the choice never
-/// reads as a mystery third theme.
-class _ThemeSelectorCard extends StatelessWidget {
-  const _ThemeSelectorCard({required this.pref});
+/// A settings group heading: the group's icon in its tile, the title in
+/// the display face, one quiet line under it. The card below it is the
+/// group; the heading never sits inside the card.
+class _GroupHeader extends StatelessWidget {
+  const _GroupHeader({required this.icon, required this.title, this.subtitle});
+
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        QsIconTile(icon: icon, tone: t.accent, size: 38),
+        const SizedBox(width: QsSpace.sm),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title, style: QsType.section(t)),
+              if (subtitle != null) ...[
+                const SizedBox(height: 2),
+                Text(subtitle!, style: QsType.small(t)),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// فاتح / داكن / النظام plus the accent swatches, both previewing live
+/// through [ThemePref.preview] — the whole app, this card included,
+/// re-inks as you tap, and nothing is written until the review sheet
+/// saves. Under «النظام» the card names what the system is showing
+/// right now, so the choice never reads as a mystery third theme.
+class _AppearanceCard extends StatelessWidget {
+  const _AppearanceCard({required this.pref});
 
   final ThemePref pref;
 
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
+    final resolvedDark = Theme.of(context).brightness == Brightness.dark;
     return QsCard(
       padding: const EdgeInsets.all(QsSpace.md),
-      child: ListenableBuilder(
-        listenable: pref,
-        builder: (context, _) {
-          final resolvedDark = Theme.of(context).brightness == Brightness.dark;
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _AppearancePreview(pref: pref, resolvedDark: resolvedDark),
+          const SizedBox(height: QsSpace.md),
+          QsSegmentedTabs(
+            labels: const ['فاتح', 'داكن', 'النظام'],
+            icons: const [
+              Icons.light_mode_rounded,
+              Icons.dark_mode_rounded,
+              Icons.brightness_auto_rounded,
+            ],
+            selectedIndex: switch (pref.mode) {
+              ThemeMode.light => 0,
+              ThemeMode.dark => 1,
+              ThemeMode.system => 2,
+            },
+            onSelect: (index) => pref.preview(
+              mode: switch (index) {
+                0 => ThemeMode.light,
+                1 => ThemeMode.dark,
+                _ => ThemeMode.system,
+              },
+            ),
+          ),
+          const SizedBox(height: QsSpace.md),
+          Row(
             children: [
-              QsSegmentedTabs(
-                labels: const ['فاتح', 'داكن', 'النظام'],
-                icons: const [
-                  Icons.light_mode_rounded,
-                  Icons.dark_mode_rounded,
-                  Icons.brightness_auto_rounded,
-                ],
-                selectedIndex: switch (pref.mode) {
-                  ThemeMode.light => 0,
-                  ThemeMode.dark => 1,
-                  ThemeMode.system => 2,
-                },
-                onSelect: (index) => pref.set(switch (index) {
-                  0 => ThemeMode.light,
-                  1 => ThemeMode.dark,
-                  _ => ThemeMode.system,
-                }),
-              ),
-              const SizedBox(height: QsSpace.sm),
-              Row(
-                children: [
-                  Icon(
-                    pref.mode == ThemeMode.system
-                        ? Icons.brightness_auto_rounded
-                        : resolvedDark
-                            ? Icons.dark_mode_rounded
-                            : Icons.light_mode_rounded,
-                    size: 16,
-                    color: t.accent,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      switch (pref.mode) {
-                        ThemeMode.light =>
-                          'المظهر الفاتح ثابت، مهما كان نظام الهاتف.',
-                        ThemeMode.dark =>
-                          'المظهر الداكن ثابت، مهما كان نظام الهاتف.',
-                        ThemeMode.system => resolvedDark
-                            ? 'النظام دلوقتي داكن، والتطبيق ماشي معاه.'
-                            : 'النظام دلوقتي فاتح، والتطبيق ماشي معاه.',
-                      },
-                      style: QsType.micro(t).copyWith(fontSize: 12),
-                    ),
-                  ),
-                ],
+              Icon(Icons.palette_outlined, size: 16, color: t.accent),
+              const SizedBox(width: 6),
+              Text('لون التمييز',
+                  style: QsType.cardTitle(t).copyWith(fontSize: 14.5)),
+              const Spacer(),
+              AnimatedSwitcher(
+                duration: qsReduceMotion(context)
+                    ? Duration.zero
+                    : QsMotion.tabSwitch,
+                child: Text(
+                  pref.accent.label,
+                  key: ValueKey<QsAccent>(pref.accent),
+                  style:
+                      QsType.micro(t).copyWith(fontSize: 12.5, color: t.accent),
+                ),
               ),
             ],
-          );
-        },
+          ),
+          const SizedBox(height: QsSpace.sm),
+          Row(
+            children: [
+              for (final accent in QsAccent.values)
+                Expanded(
+                  child: _AccentChoice(
+                    accent: accent,
+                    selected: accent == pref.accent,
+                    isDark: resolvedDark,
+                    onTap: () => pref.preview(accent: accent),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: QsSpace.sm),
+          Row(
+            children: [
+              Icon(
+                pref.mode == ThemeMode.system
+                    ? Icons.brightness_auto_rounded
+                    : resolvedDark
+                        ? Icons.dark_mode_rounded
+                        : Icons.light_mode_rounded,
+                size: 16,
+                color: t.accent,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: AnimatedSwitcher(
+                  duration: qsReduceMotion(context)
+                      ? Duration.zero
+                      : QsMotion.tabSwitch,
+                  child: Text(
+                    pref.hasPreview
+                        ? 'دي معاينة مباشرة على التطبيق كله، لسه ما اتحفظتش.'
+                        : switch (pref.mode) {
+                            ThemeMode.light =>
+                              'المظهر الفاتح ثابت، مهما كان نظام الهاتف.',
+                            ThemeMode.dark =>
+                              'المظهر الداكن ثابت، مهما كان نظام الهاتف.',
+                            ThemeMode.system => resolvedDark
+                                ? 'النظام دلوقتي داكن، والتطبيق ماشي معاه.'
+                                : 'النظام دلوقتي فاتح، والتطبيق ماشي معاه.',
+                          },
+                    key: ValueKey<String>(
+                        '${pref.mode}-${pref.hasPreview}-$resolvedDark'),
+                    style: QsType.micro(t).copyWith(fontSize: 12),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
 }
 
+/// A pressed-in miniature of the app — sheet, lines, hero button and a
+/// switch — painted from the previewed tokens, so the draft is visible
+/// in one glance even before the eye takes in the whole screen.
+class _AppearancePreview extends StatelessWidget {
+  const _AppearancePreview({required this.pref, required this.resolvedDark});
+
+  final ThemePref pref;
+  final bool resolvedDark;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final preview =
+        (resolvedDark ? QsTokens.dark : QsTokens.light).withAccent(pref.accent);
+    final duration = qsReduceMotion(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 420);
+    return AnimatedContainer(
+      duration: duration,
+      curve: Curves.easeInOutCubic,
+      padding: const EdgeInsets.all(QsSpace.md),
+      decoration: BoxDecoration(
+        color: preview.paper,
+        borderRadius: BorderRadius.circular(QsRadius.tile),
+        border: Border.all(color: preview.lineStrong),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              AnimatedContainer(
+                duration: duration,
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: preview.paperRaised,
+                  border: Border.all(color: preview.brass, width: 1.6),
+                ),
+                child:
+                    Icon(Icons.quiz_outlined, size: 17, color: preview.accent),
+              ),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    AnimatedContainer(
+                      duration: duration,
+                      width: 92,
+                      height: 9,
+                      decoration: BoxDecoration(
+                        color: preview.ink,
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    AnimatedContainer(
+                      duration: duration,
+                      width: 58,
+                      height: 7,
+                      decoration: BoxDecoration(
+                        color: preview.inkFaint,
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              // Miniature switch, on, in the previewed accent.
+              AnimatedContainer(
+                duration: duration,
+                width: 40,
+                height: 23,
+                padding: const EdgeInsets.all(2.5),
+                decoration: BoxDecoration(
+                  color: preview.brass,
+                  borderRadius: BorderRadius.circular(99),
+                ),
+                child: Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: AnimatedContainer(
+                    duration: duration,
+                    width: 18,
+                    height: 18,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: preview.onBrass,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: QsSpace.md),
+          Row(
+            children: [
+              Expanded(
+                child: AnimatedContainer(
+                  duration: duration,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: preview.primaryFill,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: preview.brass),
+                  ),
+                  child: Center(
+                    child: Text(
+                      'ابدأ اختبار',
+                      style: QsType.micro(preview).copyWith(
+                        color: preview.onPrimary,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: QsSpace.sm),
+              AnimatedContainer(
+                duration: duration,
+                height: 36,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                decoration: BoxDecoration(
+                  color: preview.paperRaised,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: preview.lineStrong),
+                ),
+                child: Center(
+                  child: Text(
+                    'ألعاب',
+                    style:
+                        QsType.micro(preview).copyWith(color: preview.accent),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: QsSpace.sm),
+          Row(
+            children: [
+              Icon(Icons.visibility_outlined, size: 14, color: t.inkFaint),
+              const SizedBox(width: 5),
+              Expanded(
+                child: Text('معاينة مباشرة',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: QsType.micro(t)),
+              ),
+              const SizedBox(width: QsSpace.sm),
+              Flexible(
+                child: AnimatedSwitcher(
+                  duration: qsReduceMotion(context)
+                      ? Duration.zero
+                      : QsMotion.tabSwitch,
+                  child: Text(
+                    '${_themeModeLabel(pref.mode)} · ${pref.accent.label}',
+                    key: ValueKey<String>('${pref.mode}-${pref.accent}'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: QsType.micro(t).copyWith(color: t.accent),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// One accent swatch: a stamped disc that rings and checks itself when
+/// picked, its name under it. The whole column is the 44dp+ target.
+class _AccentChoice extends StatelessWidget {
+  const _AccentChoice({
+    required this.accent,
+    required this.selected,
+    required this.isDark,
+    required this.onTap,
+  });
+
+  final QsAccent accent;
+  final bool selected;
+  final bool isDark;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final reduced = qsReduceMotion(context);
+    final duration = reduced ? Duration.zero : QsMotion.tabSwitch;
+    return QsPressable(
+      borderRadius: QsRadius.tile,
+      semanticLabel: 'لون التمييز ${accent.label}',
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Column(
+          children: [
+            AnimatedContainer(
+              duration: duration,
+              curve: QsMotion.easeTravel,
+              width: 46,
+              height: 46,
+              padding: const EdgeInsets.all(3),
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: selected ? t.ink : t.lineStrong,
+                  width: selected ? 2.2 : 1,
+                ),
+              ),
+              child: AnimatedContainer(
+                duration: duration,
+                curve: QsMotion.easeTravel,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: accent.swatch(isDark: isDark),
+                ),
+                child: AnimatedScale(
+                  duration: duration,
+                  curve: QsMotion.easeEnter,
+                  scale: selected ? 1 : 0,
+                  child: Icon(
+                    Icons.check_rounded,
+                    size: 19,
+                    color: isDark ? QsTokens.dark.paper : QsTokens.light.ink,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 5),
+            AnimatedDefaultTextStyle(
+              duration: duration,
+              style: QsType.micro(t).copyWith(
+                fontSize: 12,
+                color: selected ? t.ink : t.inkSoft,
+                fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+              ),
+              child: Text(accent.label,
+                  maxLines: 1, overflow: TextOverflow.ellipsis),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The floating draft bar: rises in while there is something unsaved,
+/// names how much, and carries the two exits. It never blocks the
+/// sheet under it once it has settled away.
+class _DraftBar extends StatelessWidget {
+  const _DraftBar({
+    required this.changeCount,
+    required this.saving,
+    required this.onDiscard,
+    required this.onReview,
+  });
+
+  final int changeCount;
+  final bool saving;
+  final VoidCallback onDiscard;
+  final VoidCallback onReview;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final visible = changeCount > 0;
+    final reduced = qsReduceMotion(context);
+    return IgnorePointer(
+      ignoring: !visible,
+      child: ExcludeSemantics(
+        excluding: !visible,
+        child: AnimatedSlide(
+          duration: reduced ? Duration.zero : QsMotion.sheet,
+          curve: visible ? QsMotion.easeEnter : QsMotion.easeExit,
+          offset: visible ? Offset.zero : const Offset(0, 1.6),
+          child: AnimatedOpacity(
+            duration: reduced ? Duration.zero : QsMotion.fadeIn,
+            opacity: visible ? 1 : 0,
+            child: Container(
+              padding: const EdgeInsetsDirectional.fromSTEB(
+                  QsSpace.md, QsSpace.sm, QsSpace.sm, QsSpace.sm),
+              decoration: BoxDecoration(
+                color: t.ink,
+                borderRadius: BorderRadius.circular(QsRadius.card),
+                border: Border.all(color: t.brass),
+                boxShadow: t.hardShadow(dx: 3, dy: 4),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.edit_note_rounded, size: 20, color: t.brassBright),
+                  const SizedBox(width: QsSpace.sm),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'تعديلات غير محفوظة',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: QsType.body(t).copyWith(
+                            color: t.paper,
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        Text(
+                          changeCount == 0
+                              ? 'اتحفظت التعديلات'
+                              : changeCount == 1
+                                  ? 'تغيير واحد مستني المراجعة'
+                                  : '$changeCount تغييرات مستنية المراجعة',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: QsType.micro(t)
+                              .copyWith(color: t.paper.withValues(alpha: .75)),
+                        ),
+                      ],
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: saving ? null : onDiscard,
+                    style: TextButton.styleFrom(
+                      foregroundColor: t.paper,
+                      minimumSize: const Size(0, 44),
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      textStyle: QsType.button(t, color: t.paper)
+                          .copyWith(fontSize: 13.5),
+                    ),
+                    child: const Text('تجاهل'),
+                  ),
+                  const SizedBox(width: 4),
+                  FilledButton(
+                    onPressed: saving ? null : onReview,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: t.brass,
+                      foregroundColor: t.onBrass,
+                      minimumSize: const Size(0, 44),
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(QsRadius.tile)),
+                      textStyle: QsType.button(t, color: t.onBrass)
+                          .copyWith(fontSize: 13.5),
+                    ),
+                    child: saving
+                        ? SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                                strokeWidth: 2, color: t.onBrass),
+                          )
+                        : const Text('مراجعة'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The review sheet: every draft change, old → new, then the save.
+/// «رجوع» closes without touching the draft.
+class _DraftReviewSheet extends StatelessWidget {
+  const _DraftReviewSheet({required this.changes});
+
+  final List<_DraftChange> changes;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    // The sheet route sits above the screen's own Directionality in
+    // some embeddings; the review always reads right to left.
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(
+            QsSpace.page, QsSpace.sm, QsSpace.page, QsSpace.lg),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('مراجعة التعديلات', style: QsType.title(t)),
+            const SizedBox(height: 4),
+            Text(
+              'دي التعديلات اللي هتتحفظ. المظهر بيتثبت على الجهاز، والتنبيهات على حسابك.',
+              style: QsType.small(t).copyWith(height: 1.55),
+            ),
+            const SizedBox(height: QsSpace.md),
+            for (var i = 0; i < changes.length; i++) ...[
+              if (i > 0) Divider(height: 1, color: t.line),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 10),
+                child: Row(
+                  children: [
+                    QsIconTile(icon: changes[i].icon, tone: t.accent, size: 38),
+                    const SizedBox(width: QsSpace.sm),
+                    Expanded(
+                      child: Text(changes[i].title,
+                          style: QsType.cardTitle(t).copyWith(fontSize: 15)),
+                    ),
+                    Text(changes[i].from,
+                        style: QsType.micro(t).copyWith(fontSize: 12.5)),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      // Forward in RTL points left, toward the new value.
+                      child: Icon(Icons.arrow_forward_rounded,
+                          size: 15, color: t.accent),
+                    ),
+                    Text(
+                      changes[i].to,
+                      style: QsType.micro(t).copyWith(
+                        fontSize: 12.5,
+                        color: t.accent,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: QsSpace.md),
+            QsPrimaryButton(
+              label: 'حفظ التعديلات',
+              icon: Icons.check_rounded,
+              onPressed: () => Navigator.of(context).pop(true),
+            ),
+            const SizedBox(height: QsSpace.sm),
+            QsGhostButton(
+              label: 'رجوع من غير حفظ',
+              onPressed: () => Navigator.of(context).pop(false),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// One notification row: the whole row is the switch, the thumb travels
+/// in the accent, and a changed-but-unsaved row carries its «اتغيّر»
+/// stamp until the review saves or discards it.
 class _SettingSwitch extends StatelessWidget {
   const _SettingSwitch({
     required this.value,
+    required this.changed,
     required this.onChanged,
     required this.title,
     required this.subtitle,
@@ -501,6 +1200,7 @@ class _SettingSwitch extends StatelessWidget {
   });
 
   final bool value;
+  final bool changed;
   final ValueChanged<bool> onChanged;
   final String title;
   final String subtitle;
@@ -509,14 +1209,67 @@ class _SettingSwitch extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    return SwitchListTile.adaptive(
-      value: value,
-      onChanged: onChanged,
-      contentPadding:
-          const EdgeInsets.symmetric(horizontal: QsSpace.md, vertical: 4),
-      secondary: QsIconTile(icon: icon, tone: t.accent, size: 38),
-      title: Text(title, style: QsType.cardTitle(t).copyWith(fontSize: 15)),
-      subtitle: Text(subtitle, style: QsType.micro(t)),
+    return QsPressable(
+      borderRadius: QsRadius.tile,
+      squashX: 1.005,
+      squashY: 0.985,
+      onTap: () => onChanged(!value),
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 64),
+        padding: const EdgeInsets.symmetric(
+            horizontal: QsSpace.md, vertical: QsSpace.sm),
+        child: Row(
+          children: [
+            QsIconTile(
+              icon: icon,
+              tone: value ? t.accent : t.inkFaint,
+              size: 38,
+            ),
+            const SizedBox(width: QsSpace.sm),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: QsType.cardTitle(t).copyWith(fontSize: 15)),
+                      ),
+                      AnimatedSwitcher(
+                        duration: qsReduceMotion(context)
+                            ? Duration.zero
+                            : QsMotion.tabSwitch,
+                        child: changed
+                            ? Padding(
+                                key: const ValueKey<bool>(true),
+                                padding:
+                                    const EdgeInsetsDirectional.only(start: 7),
+                                child: QsPill(
+                                  label: 'اتغيّر',
+                                  tone: QsPillTone.brass,
+                                ),
+                              )
+                            : const SizedBox.shrink(key: ValueKey<bool>(false)),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Text(subtitle, style: QsType.micro(t)),
+                ],
+              ),
+            ),
+            const SizedBox(width: QsSpace.sm),
+            QsAnimatedSwitch(
+              value: value,
+              semanticLabel: title,
+              onChanged: onChanged,
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

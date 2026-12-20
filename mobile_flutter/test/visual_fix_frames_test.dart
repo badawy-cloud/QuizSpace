@@ -26,6 +26,7 @@ import 'package:quizspace_mobile/design/qs_fonts.dart';
 import 'package:quizspace_mobile/design/qs_markdown.dart';
 import 'package:quizspace_mobile/design/qs_motion.dart';
 import 'package:quizspace_mobile/design/qs_tokens.dart';
+import 'package:quizspace_mobile/design/qs_widgets.dart';
 import 'package:quizspace_mobile/design/theme_pref.dart';
 import 'package:quizspace_mobile/models/inbox_models.dart';
 import 'package:quizspace_mobile/models/profile_models.dart';
@@ -291,10 +292,14 @@ void main() {
           mode: mode,
           screen: SettingsScreen(repository: _Stub()),
           screenType: SettingsScreen);
-      // The grey box: SwitchListTile needs a Material ancestor.
-      expect(find.byType(SwitchListTile), findsWidgets);
-      await tester.scrollUntilVisible(find.text('تنبيهات QuizSpace'), 300,
+      // The switches render as the house animated switch now; the grey
+      // box this guarded against was Material-only widgets throwing.
+      expect(find.byType(QsAnimatedSwitch), findsWidgets);
+      // The appearance card grew a live preview, so the notification
+      // group starts below the fold; scroll it into the sheet.
+      await tester.scrollUntilVisible(find.text('تنبيهات QuizSpace'), 240,
           scrollable: find.byType(Scrollable).first);
+      await tester.pump(const Duration(milliseconds: 400));
       expect(find.text('تنبيهات QuizSpace'), findsOneWidget);
     });
 

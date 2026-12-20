@@ -20,10 +20,79 @@ import 'qs_fonts.dart';
 /// large marks, never small body text in light mode; readable brass text
 /// in light is [brassDeep] (4.9:1), and [accent] carries that role per
 /// brightness so callers never branch.
+/// The accent family the person picked in settings. Brass is the house
+/// sheet; orange and turquoise are the auth waves' two colours, offered
+/// as accents so the first screen and the app can match; brick is the
+/// stamp red, softened. The choice re-inks the brass roles only — paper
+/// and ink never move, so every screen stays the same sheet.
+enum QsAccent { brass, orange, turquoise, brick }
+
+extension QsAccentChoice on QsAccent {
+  /// Arabic name, as settings and the review sheet print it.
+  String get label => switch (this) {
+        QsAccent.brass => 'النحاسي',
+        QsAccent.orange => 'البرتقالي',
+        QsAccent.turquoise => 'الفيروزي',
+        QsAccent.brick => 'الطوبي',
+      };
+
+  String get storageValue => name;
+
+  /// Tolerant parse: anything unrecognised is the house brass.
+  static QsAccent parseStored(String? value) => switch (value) {
+        'orange' => QsAccent.orange,
+        'turquoise' => QsAccent.turquoise,
+        'brick' => QsAccent.brick,
+        _ => QsAccent.brass,
+      };
+
+  /// The swatch colour for a picker dot or a wave layer, per brightness.
+  Color swatch({required bool isDark}) =>
+      _QsAccentPalette.of(this, isDark: isDark).base;
+}
+
+/// One accent's three brass-role values for one brightness. [deep] is
+/// the readable-on-light-paper step; in dark the bright step carries
+/// that role, exactly as brass itself does.
+@immutable
+class _QsAccentPalette {
+  const _QsAccentPalette(this.base, this.bright, this.deep);
+
+  final Color base;
+  final Color bright;
+  final Color deep;
+
+  static _QsAccentPalette of(QsAccent accent, {required bool isDark}) {
+    if (isDark) {
+      return switch (accent) {
+        QsAccent.brass => const _QsAccentPalette(
+            Color(0xFFD4AF5A), Color(0xFFE8C97E), Color(0xFFD4AF5A)),
+        QsAccent.orange => const _QsAccentPalette(
+            Color(0xFFE8833A), Color(0xFFF6A55C), Color(0xFFE8833A)),
+        QsAccent.turquoise => const _QsAccentPalette(
+            Color(0xFF2AB7B5), Color(0xFF5ED3CF), Color(0xFF2AB7B5)),
+        QsAccent.brick => const _QsAccentPalette(
+            Color(0xFFE07856), Color(0xFFF09A7E), Color(0xFFE07856)),
+      };
+    }
+    return switch (accent) {
+      QsAccent.brass => const _QsAccentPalette(
+          Color(0xFFA87F33), Color(0xFFC9A24B), Color(0xFF86621F)),
+      QsAccent.orange => const _QsAccentPalette(
+          Color(0xFFD96C27), Color(0xFFF08A3C), Color(0xFFA84E12)),
+      QsAccent.turquoise => const _QsAccentPalette(
+          Color(0xFF0E9594), Color(0xFF2AB7B5), Color(0xFF076B6E)),
+      QsAccent.brick => const _QsAccentPalette(
+          Color(0xFFB3402A), Color(0xFFD96A4E), Color(0xFF94331F)),
+    };
+  }
+}
+
 @immutable
 class QsTokens extends ThemeExtension<QsTokens> {
   const QsTokens({
     required this.isDark,
+    this.accentChoice = QsAccent.brass,
     required this.paper,
     required this.paperRaised,
     required this.paperDeep,
@@ -49,6 +118,9 @@ class QsTokens extends ThemeExtension<QsTokens> {
   });
 
   final bool isDark;
+
+  /// Which accent family re-inked the brass roles of this sheet.
+  final QsAccent accentChoice;
 
   // --- Semantic roles (new code reads these) ---
 
@@ -188,16 +260,124 @@ class QsTokens extends ThemeExtension<QsTokens> {
     game: QsGameTokens.dark,
   );
 
-  @override
-  QsTokens copyWith({bool? isDark}) {
-    if (isDark == null || isDark == this.isDark) return this;
-    return isDark ? QsTokens.dark : QsTokens.light;
+  /// This sheet re-inked with [choice]: the brass roles, the marker and
+  /// (in dark, where brass fills the hero action) the primary fill move;
+  /// paper, ink and every other role stay. The games sheet follows, so
+  /// a game room never disagrees with the app around it.
+  QsTokens withAccent(QsAccent choice) {
+    final palette = _QsAccentPalette.of(choice, isDark: isDark);
+    return _copy(
+      accentChoice: choice,
+      brass: palette.base,
+      brassBright: palette.bright,
+      brassDeep: palette.deep,
+      marker: palette.bright.withValues(alpha: isDark ? 0.38 : 0.45),
+      primaryFill: isDark ? palette.base : primaryFill,
+      game: game.withAccent(choice),
+    );
+  }
+
+  QsTokens _copy({
+    bool? isDark,
+    QsAccent? accentChoice,
+    Color? paper,
+    Color? paperRaised,
+    Color? paperDeep,
+    Color? paperLifted,
+    Color? ink,
+    Color? inkSoft,
+    Color? inkFaint,
+    Color? brass,
+    Color? brassBright,
+    Color? brassDeep,
+    Color? brick,
+    Color? success,
+    Color? line,
+    Color? lineStrong,
+    Color? marker,
+    Color? shadowHard,
+    Color? scrim,
+    Color? onInk,
+    Color? onBrass,
+    Color? primaryFill,
+    Color? onPrimary,
+    QsGameTokens? game,
+  }) {
+    return QsTokens(
+      isDark: isDark ?? this.isDark,
+      accentChoice: accentChoice ?? this.accentChoice,
+      paper: paper ?? this.paper,
+      paperRaised: paperRaised ?? this.paperRaised,
+      paperDeep: paperDeep ?? this.paperDeep,
+      paperLifted: paperLifted ?? this.paperLifted,
+      ink: ink ?? this.ink,
+      inkSoft: inkSoft ?? this.inkSoft,
+      inkFaint: inkFaint ?? this.inkFaint,
+      brass: brass ?? this.brass,
+      brassBright: brassBright ?? this.brassBright,
+      brassDeep: brassDeep ?? this.brassDeep,
+      brick: brick ?? this.brick,
+      success: success ?? this.success,
+      line: line ?? this.line,
+      lineStrong: lineStrong ?? this.lineStrong,
+      marker: marker ?? this.marker,
+      shadowHard: shadowHard ?? this.shadowHard,
+      scrim: scrim ?? this.scrim,
+      onInk: onInk ?? this.onInk,
+      onBrass: onBrass ?? this.onBrass,
+      primaryFill: primaryFill ?? this.primaryFill,
+      onPrimary: onPrimary ?? this.onPrimary,
+      game: game ?? this.game,
+    );
   }
 
   @override
+  QsTokens copyWith({bool? isDark, QsAccent? accentChoice}) {
+    var next = this;
+    if (isDark != null && isDark != this.isDark) {
+      // The other sheet, carrying this sheet's accent across.
+      next = (isDark ? QsTokens.dark : QsTokens.light)
+          .withAccent(this.accentChoice);
+    }
+    if (accentChoice != null && accentChoice != next.accentChoice) {
+      next = next.withAccent(accentChoice);
+    }
+    return next;
+  }
+
+  /// A real colour lerp, so a theme or accent change cross-fades through
+  /// [AnimatedTheme] instead of snapping at the halfway point. Only the
+  /// discrete facts ([isDark], [accentChoice]) step at the middle.
+  @override
   QsTokens lerp(ThemeExtension<QsTokens>? other, double t) {
     if (other is! QsTokens) return this;
-    return t < .5 ? this : other;
+    Color mix(Color a, Color b) => Color.lerp(a, b, t) ?? b;
+    return _copy(
+      isDark: t < .5 ? isDark : other.isDark,
+      accentChoice: t < .5 ? accentChoice : other.accentChoice,
+      paper: mix(paper, other.paper),
+      paperRaised: mix(paperRaised, other.paperRaised),
+      paperDeep: mix(paperDeep, other.paperDeep),
+      paperLifted: mix(paperLifted, other.paperLifted),
+      ink: mix(ink, other.ink),
+      inkSoft: mix(inkSoft, other.inkSoft),
+      inkFaint: mix(inkFaint, other.inkFaint),
+      brass: mix(brass, other.brass),
+      brassBright: mix(brassBright, other.brassBright),
+      brassDeep: mix(brassDeep, other.brassDeep),
+      brick: mix(brick, other.brick),
+      success: mix(success, other.success),
+      line: mix(line, other.line),
+      lineStrong: mix(lineStrong, other.lineStrong),
+      marker: mix(marker, other.marker),
+      shadowHard: mix(shadowHard, other.shadowHard),
+      scrim: mix(scrim, other.scrim),
+      onInk: mix(onInk, other.onInk),
+      onBrass: mix(onBrass, other.onBrass),
+      primaryFill: mix(primaryFill, other.primaryFill),
+      onPrimary: mix(onPrimary, other.onPrimary),
+      game: game.lerp(other.game, t),
+    );
   }
 }
 
@@ -220,6 +400,7 @@ class QsTokens extends ThemeExtension<QsTokens> {
 @immutable
 class QsGameTokens {
   const QsGameTokens({
+    this.isDark = false,
     required this.paper,
     required this.paperRaised,
     required this.paperDeep,
@@ -240,6 +421,8 @@ class QsGameTokens {
     required this.primaryFill,
     required this.onPrimary,
   });
+
+  final bool isDark;
 
   /// The sheet a game room is printed on (`--qs-paper`).
   final Color paper;
@@ -324,6 +507,7 @@ class QsGameTokens {
 
   /// Dark sheet: ink-green black paper, cream ink, brighter brass.
   static const dark = QsGameTokens(
+    isDark: true,
     paper: Color(0xFF0B1E17),
     paperRaised: Color(0xFF12291F),
     paperDeep: Color(0xFF08150F),
@@ -351,6 +535,90 @@ class QsGameTokens {
   List<BoxShadow> hardShadow({double dx = 3, double dy = 3}) => [
         BoxShadow(color: shadowHard, offset: Offset(dx, dy)),
       ];
+
+  /// The games sheet re-inked with the app's accent choice; see
+  /// [QsTokens.withAccent].
+  QsGameTokens withAccent(QsAccent choice) {
+    final palette = _QsAccentPalette.of(choice, isDark: isDark);
+    return _copy(
+      brass: palette.base,
+      brassBright: palette.bright,
+      marker: palette.bright.withValues(alpha: isDark ? 0.38 : 0.45),
+      primaryFill: isDark ? palette.base : primaryFill,
+    );
+  }
+
+  QsGameTokens _copy({
+    bool? isDark,
+    Color? paper,
+    Color? paperRaised,
+    Color? paperDeep,
+    Color? ink,
+    Color? inkSoft,
+    Color? inkFaint,
+    Color? brass,
+    Color? brassBright,
+    Color? brick,
+    Color? success,
+    Color? line,
+    Color? lineStrong,
+    Color? marker,
+    Color? shadowHard,
+    Color? scrim,
+    Color? onInk,
+    Color? onBrass,
+    Color? primaryFill,
+    Color? onPrimary,
+  }) {
+    return QsGameTokens(
+      isDark: isDark ?? this.isDark,
+      paper: paper ?? this.paper,
+      paperRaised: paperRaised ?? this.paperRaised,
+      paperDeep: paperDeep ?? this.paperDeep,
+      ink: ink ?? this.ink,
+      inkSoft: inkSoft ?? this.inkSoft,
+      inkFaint: inkFaint ?? this.inkFaint,
+      brass: brass ?? this.brass,
+      brassBright: brassBright ?? this.brassBright,
+      brick: brick ?? this.brick,
+      success: success ?? this.success,
+      line: line ?? this.line,
+      lineStrong: lineStrong ?? this.lineStrong,
+      marker: marker ?? this.marker,
+      shadowHard: shadowHard ?? this.shadowHard,
+      scrim: scrim ?? this.scrim,
+      onInk: onInk ?? this.onInk,
+      onBrass: onBrass ?? this.onBrass,
+      primaryFill: primaryFill ?? this.primaryFill,
+      onPrimary: onPrimary ?? this.onPrimary,
+    );
+  }
+
+  QsGameTokens lerp(QsGameTokens other, double t) {
+    Color mix(Color a, Color b) => Color.lerp(a, b, t) ?? b;
+    return _copy(
+      isDark: t < .5 ? isDark : other.isDark,
+      paper: mix(paper, other.paper),
+      paperRaised: mix(paperRaised, other.paperRaised),
+      paperDeep: mix(paperDeep, other.paperDeep),
+      ink: mix(ink, other.ink),
+      inkSoft: mix(inkSoft, other.inkSoft),
+      inkFaint: mix(inkFaint, other.inkFaint),
+      brass: mix(brass, other.brass),
+      brassBright: mix(brassBright, other.brassBright),
+      brick: mix(brick, other.brick),
+      success: mix(success, other.success),
+      line: mix(line, other.line),
+      lineStrong: mix(lineStrong, other.lineStrong),
+      marker: mix(marker, other.marker),
+      shadowHard: mix(shadowHard, other.shadowHard),
+      scrim: mix(scrim, other.scrim),
+      onInk: mix(onInk, other.onInk),
+      onBrass: mix(onBrass, other.onBrass),
+      primaryFill: mix(primaryFill, other.primaryFill),
+      onPrimary: mix(onPrimary, other.onPrimary),
+    );
+  }
 }
 
 /// Paper grain density: one deterministic dot grid, re-inked from the line
@@ -503,9 +771,11 @@ abstract final class QsType {
 
 /// Builds the app themes from the paper/ink/brass sheet.
 abstract final class QsTheme {
-  static ThemeData light() => _build(QsTokens.light);
+  static ThemeData light({QsAccent accent = QsAccent.brass}) =>
+      _build(QsTokens.light.withAccent(accent));
 
-  static ThemeData dark() => _build(QsTokens.dark);
+  static ThemeData dark({QsAccent accent = QsAccent.brass}) =>
+      _build(QsTokens.dark.withAccent(accent));
 
   static ThemeData _build(QsTokens t) {
     final scheme = ColorScheme.fromSeed(
@@ -592,12 +862,11 @@ abstract final class QsTheme {
       switchTheme: SwitchThemeData(
         thumbColor: WidgetStateProperty.resolveWith(
           (states) =>
-              states.contains(WidgetState.selected) ? t.onPrimary : t.inkSoft,
+              states.contains(WidgetState.selected) ? t.onBrass : t.inkSoft,
         ),
         trackColor: WidgetStateProperty.resolveWith(
-          (states) => states.contains(WidgetState.selected)
-              ? t.primaryFill
-              : t.paperDeep,
+          (states) =>
+              states.contains(WidgetState.selected) ? t.brass : t.paperDeep,
         ),
       ),
       checkboxTheme: CheckboxThemeData(

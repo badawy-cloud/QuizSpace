@@ -6,6 +6,15 @@
 //
 // Presentation only: sign-in, sign-up, Google, password reset and the
 // website-account link route behave exactly as before.
+//
+// The sheet carries two wave families, orange and turquoise: sign-in
+// rests orange-dominant, sign-up turquoise-dominant, and swapping modes
+// morphs the waves (colour, phase and depth) over one travel instead
+// of cutting. The verify/recovery steps rest at the even blend. The
+// waves settle when the travel ends — no ambient loop repainting the
+// first screen forever — and reduced motion rests them at once.
+import 'dart:math' as math;
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:google_sign_in/google_sign_in.dart';
@@ -328,154 +337,180 @@ class _AuthScreenState extends State<AuthScreen> {
 
     return Scaffold(
       backgroundColor: t.paper,
-      body: QsPaper(
-        child: Directionality(
-          textDirection: TextDirection.rtl,
-          child: SafeArea(
-            child: Stack(
-              children: [
-                SingleChildScrollView(
-                  padding: EdgeInsets.fromLTRB(
-                      22, compact ? 12 : 24, 22, QsSpace.lg),
-                  child: Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 430),
-                      child: Column(
-                        children: [
-                          _Header(compact: compact),
-                          SizedBox(height: compact ? QsSpace.md : QsSpace.lg),
-                          QsRise(
-                            index: 1,
-                            child: QsCard(
-                              radius: QsRadius.cardLarge,
-                              padding:
-                                  const EdgeInsets.fromLTRB(18, 16, 18, 14),
-                              child: Column(
-                                children: [
-                                  if (_stage == _AuthStage.verifyEmail)
-                                    QsVerifyEmailPanel(
-                                      email: _emailController.text.trim(),
-                                      busy: _loading,
-                                      error: _error,
-                                      notice: _success,
-                                      resendCooldown: widget.resendCooldown,
-                                      onCheckVerified: _checkVerified,
-                                      onResend: _resendVerification,
-                                      onBack: () => _backToForm(),
-                                    )
-                                  else if (_stage == _AuthStage.recovery)
-                                    QsRecoveryPanel(
-                                      emailController: _emailController,
-                                      sent: _recoverySent,
-                                      busy: _loading,
-                                      error: _error,
-                                      resendCooldown: widget.resendCooldown,
-                                      onSend: _sendRecoveryLink,
-                                      onBack: () => _backToForm(),
-                                    )
-                                  else ...[
-                                    QsSegmentedTabs(
-                                      labels: const [
-                                        'تسجيل الدخول',
-                                        'حساب جديد'
+      body: Stack(
+        children: [
+          const Positioned.fill(
+            child: QsPaper(child: SizedBox.expand()),
+          ),
+          Positioned.fill(
+            child: QsAuthWaves(
+              key: const Key('qs-auth-waves'),
+              targetBlend:
+                  _stage == _AuthStage.form ? (_isRegister ? 1 : 0) : 0.5,
+              compact: compact,
+            ),
+          ),
+          Directionality(
+            textDirection: TextDirection.rtl,
+            child: SafeArea(
+              child: Stack(
+                children: [
+                  SingleChildScrollView(
+                    padding: EdgeInsets.fromLTRB(
+                        22, compact ? 12 : 24, 22, QsSpace.lg),
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 430),
+                        child: Column(
+                          children: [
+                            _Header(compact: compact, isRegister: _isRegister),
+                            SizedBox(height: compact ? QsSpace.md : QsSpace.lg),
+                            QsRise(
+                              index: 1,
+                              child: QsCard(
+                                radius: QsRadius.cardLarge,
+                                padding:
+                                    const EdgeInsets.fromLTRB(18, 16, 18, 14),
+                                // The card grows into sign-up (the password
+                                // checklist) and settles back for sign-in on
+                                // the same travel as the waves, instead of
+                                // jumping a checklist-height in one frame.
+                                child: AnimatedSize(
+                                  duration: qsReduceMotion(context)
+                                      ? Duration.zero
+                                      : const Duration(milliseconds: 360),
+                                  curve: QsMotion.easeTravel,
+                                  alignment: Alignment.topCenter,
+                                  child: Column(
+                                    children: [
+                                      if (_stage == _AuthStage.verifyEmail)
+                                        QsVerifyEmailPanel(
+                                          email: _emailController.text.trim(),
+                                          busy: _loading,
+                                          error: _error,
+                                          notice: _success,
+                                          resendCooldown: widget.resendCooldown,
+                                          onCheckVerified: _checkVerified,
+                                          onResend: _resendVerification,
+                                          onBack: () => _backToForm(),
+                                        )
+                                      else if (_stage == _AuthStage.recovery)
+                                        QsRecoveryPanel(
+                                          emailController: _emailController,
+                                          sent: _recoverySent,
+                                          busy: _loading,
+                                          error: _error,
+                                          resendCooldown: widget.resendCooldown,
+                                          onSend: _sendRecoveryLink,
+                                          onBack: () => _backToForm(),
+                                        )
+                                      else ...[
+                                        QsSegmentedTabs(
+                                          labels: const [
+                                            'تسجيل الدخول',
+                                            'حساب جديد'
+                                          ],
+                                          selectedIndex: _isRegister ? 1 : 0,
+                                          onSelect: (index) {
+                                            // Tapping the segment already lit is
+                                            // not a mode change.
+                                            if (!busy &&
+                                                (index == 1) != _isRegister) {
+                                              _toggleMode();
+                                            }
+                                          },
+                                        ),
+                                        const SizedBox(height: 18),
+                                        _AuthForm(
+                                          formKey: _formKey,
+                                          emailController: _emailController,
+                                          passwordController:
+                                              _passwordController,
+                                          isRegister: _isRegister,
+                                          busy: busy,
+                                          showPassword: _showPassword,
+                                          onToggleShowPassword: () => setState(
+                                              () => _showPassword =
+                                                  !_showPassword),
+                                          onResetPassword: _openRecovery,
+                                          onSubmit: _submit,
+                                          error: _error,
+                                          success: _success,
+                                          offerWebsiteLink:
+                                              _offerWebsiteLink && !_isRegister,
+                                          onTakeWebsiteLink: _loading
+                                              ? null
+                                              : () => setState(() {
+                                                    _isRegister = true;
+                                                    _error = null;
+                                                    _success = null;
+                                                    _offerWebsiteLink = false;
+                                                  }),
+                                        ),
+                                        const SizedBox(height: QsSpace.md),
+                                        QsPrimaryButton(
+                                          label: _isRegister
+                                              ? 'إنشاء حساب'
+                                              : 'تسجيل الدخول',
+                                          // The icon mirrors with direction: in
+                                          // RTL, forward points left.
+                                          icon: Icons.arrow_forward_rounded,
+                                          height: 56,
+                                          busy: _loading,
+                                          onPressed: busy ? null : _submit,
+                                        ),
+                                        _SwitchLine(
+                                          isRegister: _isRegister,
+                                          enabled: !busy,
+                                          onTap: _toggleMode,
+                                        ),
                                       ],
-                                      selectedIndex: _isRegister ? 1 : 0,
-                                      onSelect: (index) {
-                                        // Tapping the segment already lit is
-                                        // not a mode change.
-                                        if (!busy &&
-                                            (index == 1) != _isRegister) {
-                                          _toggleMode();
-                                        }
-                                      },
-                                    ),
-                                    const SizedBox(height: 18),
-                                    _AuthForm(
-                                      formKey: _formKey,
-                                      emailController: _emailController,
-                                      passwordController: _passwordController,
-                                      isRegister: _isRegister,
-                                      busy: busy,
-                                      showPassword: _showPassword,
-                                      onToggleShowPassword: () => setState(
-                                          () => _showPassword = !_showPassword),
-                                      onResetPassword: _openRecovery,
-                                      onSubmit: _submit,
-                                      error: _error,
-                                      success: _success,
-                                      offerWebsiteLink:
-                                          _offerWebsiteLink && !_isRegister,
-                                      onTakeWebsiteLink: _loading
-                                          ? null
-                                          : () => setState(() {
-                                                _isRegister = true;
-                                                _error = null;
-                                                _success = null;
-                                                _offerWebsiteLink = false;
-                                              }),
-                                    ),
-                                    const SizedBox(height: QsSpace.md),
-                                    QsPrimaryButton(
-                                      label: _isRegister
-                                          ? 'إنشاء حساب'
-                                          : 'تسجيل الدخول',
-                                      // The icon mirrors with direction: in
-                                      // RTL, forward points left.
-                                      icon: Icons.arrow_forward_rounded,
-                                      height: 56,
-                                      busy: _loading,
-                                      onPressed: busy ? null : _submit,
-                                    ),
-                                    _SwitchLine(
-                                      isRegister: _isRegister,
-                                      enabled: !busy,
-                                      onTap: _toggleMode,
-                                    ),
-                                  ],
-                                ],
-                              ),
-                            ),
-                          ),
-                          if (_stage == _AuthStage.form) ...[
-                            const SizedBox(height: QsSpace.lg),
-                            const _OrDivider(),
-                            const SizedBox(height: QsSpace.md),
-                            _GoogleButton(
-                              busy: busy,
-                              loading: _googleLoading,
-                              onPressed: busy ? null : _signInWithGoogle,
-                            ),
-                          ],
-                          const SizedBox(height: QsSpace.md),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(Icons.shield_outlined,
-                                  size: 16, color: t.inkFaint),
-                              const SizedBox(width: 7),
-                              Flexible(
-                                child: Text(
-                                  'تسجيل آمن بدون مفاتيح إدارية داخل التطبيق',
-                                  textAlign: TextAlign.center,
-                                  style: QsType.micro(t),
+                                    ],
+                                  ),
                                 ),
                               ),
+                            ),
+                            if (_stage == _AuthStage.form) ...[
+                              const SizedBox(height: QsSpace.lg),
+                              const _OrDivider(),
+                              const SizedBox(height: QsSpace.md),
+                              _GoogleButton(
+                                busy: busy,
+                                loading: _googleLoading,
+                                onPressed: busy ? null : _signInWithGoogle,
+                              ),
                             ],
-                          ),
-                        ],
+                            const SizedBox(height: QsSpace.md),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(Icons.shield_outlined,
+                                    size: 16, color: t.inkFaint),
+                                const SizedBox(width: 7),
+                                Flexible(
+                                  child: Text(
+                                    'تسجيل آمن بدون مفاتيح إدارية داخل التطبيق',
+                                    textAlign: TextAlign.center,
+                                    style: QsType.micro(t),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
-                ),
-                PositionedDirectional(
-                  top: 10,
-                  end: 16,
-                  child: const _ThemeToggle(),
-                ),
-              ],
+                  PositionedDirectional(
+                    top: 10,
+                    end: 16,
+                    child: const _ThemeToggle(),
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
+        ],
       ),
     );
   }
@@ -485,9 +520,10 @@ class _AuthScreenState extends State<AuthScreen> {
 /// rises word by word through a mask — whole Arabic words, so the joins
 /// inside each word never break.
 class _Header extends StatelessWidget {
-  const _Header({required this.compact});
+  const _Header({required this.compact, required this.isRegister});
 
   final bool compact;
+  final bool isRegister;
 
   @override
   Widget build(BuildContext context) {
@@ -508,12 +544,39 @@ class _Header extends StatelessWidget {
                 fontSize: 14.5, fontWeight: FontWeight.w800, color: t.inkSoft),
           ),
           const SizedBox(height: QsSpace.sm),
-          const _MaskRiseWords('ابدأ رحلة تعلّم جديدة'),
-          const SizedBox(height: QsSpace.xs),
-          Text(
-            'اختبارات وألعاب تعليمية بالعربية، تصمّمها وتشاركها في دقائق.',
-            textAlign: TextAlign.center,
-            style: QsType.small(t).copyWith(fontSize: 13.5, height: 1.55),
+          // The greeting swaps with the mode on the waves' travel: the
+          // old line fades down, the new one rises through its mask.
+          AnimatedSwitcher(
+            duration: qsReduceMotion(context)
+                ? Duration.zero
+                : const Duration(milliseconds: 420),
+            switchInCurve: QsMotion.easeEnter,
+            switchOutCurve: QsMotion.easeExit,
+            transitionBuilder: (child, animation) => FadeTransition(
+              opacity: animation,
+              child: SlideTransition(
+                position: Tween<Offset>(
+                  begin: const Offset(0, 0.18),
+                  end: Offset.zero,
+                ).animate(animation),
+                child: child,
+              ),
+            ),
+            child: Column(
+              key: ValueKey<bool>(isRegister),
+              children: [
+                _MaskRiseWords(
+                    isRegister ? 'ابدأ رحلة تعلّم جديدة' : 'أهلاً بعودتك'),
+                const SizedBox(height: QsSpace.xs),
+                Text(
+                  isRegister
+                      ? 'اختبارات وألعاب تعليمية بالعربية، تصمّمها وتشاركها في دقائق.'
+                      : 'كمّل من حيث وقفت: اختباراتك ونقاطك مستنياك.',
+                  textAlign: TextAlign.center,
+                  style: QsType.small(t).copyWith(fontSize: 13.5, height: 1.55),
+                ),
+              ],
+            ),
           ),
         ],
       ],
@@ -856,21 +919,25 @@ class _SwitchLine extends StatelessWidget {
         minimumSize: const Size(0, 44),
         padding: const EdgeInsets.symmetric(horizontal: 6),
       ),
-      child: Text.rich(
-        TextSpan(
-          children: [
-            TextSpan(
-                text: isRegister ? 'لدي حساب بالفعل؟ ' : 'ليس لديك حساب؟ ',
-                style: QsType.small(t).copyWith(fontSize: 13)),
-            TextSpan(
-                text: isRegister ? 'سجّل الدخول' : 'أنشئ حساباً',
-                style: QsType.small(t).copyWith(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w800,
-                    color: t.accent)),
-          ],
+      child: AnimatedSwitcher(
+        duration: qsReduceMotion(context) ? Duration.zero : QsMotion.tabSwitch,
+        child: Text.rich(
+          TextSpan(
+            children: [
+              TextSpan(
+                  text: isRegister ? 'لدي حساب بالفعل؟ ' : 'ليس لديك حساب؟ ',
+                  style: QsType.small(t).copyWith(fontSize: 13)),
+              TextSpan(
+                  text: isRegister ? 'سجّل الدخول' : 'أنشئ حساباً',
+                  style: QsType.small(t).copyWith(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w800,
+                      color: t.accent)),
+            ],
+          ),
+          key: ValueKey<bool>(isRegister),
+          textAlign: TextAlign.center,
         ),
-        textAlign: TextAlign.center,
       ),
     );
   }
@@ -1007,6 +1074,212 @@ class _MessageBanner extends StatelessWidget {
       ),
     );
   }
+}
+
+/// The orange/turquoise wave families behind the auth sheet.
+///
+/// [targetBlend] 0 rests orange-dominant (sign-in), 1 turquoise-dominant
+/// (sign-up), 0.5 even (verify/recovery). A change travels the blend —
+/// colour, phase and depth together — over 900ms on the travel curve,
+/// then the painter rests: there is no ambient loop. The first frame
+/// sweeps in from just off-blend so the sheet arrives already moving.
+/// Reduced motion rests at the target at once. Decorative only: no
+/// semantics, no hit testing.
+class QsAuthWaves extends StatefulWidget {
+  const QsAuthWaves({
+    super.key,
+    required this.targetBlend,
+    this.compact = false,
+  });
+
+  final double targetBlend;
+
+  /// Keyboard up: the top family shallows so the form owns the sheet.
+  final bool compact;
+
+  @override
+  State<QsAuthWaves> createState() => _QsAuthWavesState();
+}
+
+class _QsAuthWavesState extends State<QsAuthWaves>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _travel = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 900),
+  );
+
+  late double _from = widget.targetBlend - 0.45;
+  late double _to = widget.targetBlend;
+
+  double get _blend {
+    final v = QsMotion.easeTravel.transform(_travel.value);
+    return _from + (_to - _from) * v;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _travel.forward();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (qsReduceMotion(context)) {
+      _travel.stop();
+      _from = _to = widget.targetBlend;
+      _travel.value = 1;
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant QsAuthWaves oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.targetBlend == oldWidget.targetBlend) return;
+    if (qsReduceMotion(context)) {
+      _from = _to = widget.targetBlend;
+      _travel.value = 1;
+      return;
+    }
+    // Retarget from wherever the blend is mid-travel, so a fast
+    // double-tap on the segments never jumps.
+    _from = _blend;
+    _to = widget.targetBlend;
+    _travel.forward(from: 0);
+  }
+
+  @override
+  void dispose() {
+    _travel.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final reduced = qsReduceMotion(context);
+    return IgnorePointer(
+      child: ExcludeSemantics(
+        child: RepaintBoundary(
+          child: TweenAnimationBuilder<double>(
+            tween: Tween<double>(end: widget.compact ? 0.42 : 1),
+            duration: reduced ? Duration.zero : QsMotion.tabSwitch,
+            curve: QsMotion.easeTravel,
+            builder: (context, depth, _) => AnimatedBuilder(
+              animation: _travel,
+              builder: (context, _) => CustomPaint(
+                size: Size.infinite,
+                painter: _AuthWavePainter(
+                  blend: _blend.clamp(0.0, 1.0),
+                  phase: _blend * 3.2,
+                  depth: depth,
+                  isDark: t.isDark,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Three translucent layers per edge. The top family leads with the
+/// dominant colour, the bottom family with the other, so the two modes
+/// read as the same sheet turned over. Solid fills only — no gradient.
+class _AuthWavePainter extends CustomPainter {
+  const _AuthWavePainter({
+    required this.blend,
+    required this.phase,
+    required this.depth,
+    required this.isDark,
+  });
+
+  /// 0 orange-dominant, 1 turquoise-dominant.
+  final double blend;
+
+  /// Horizontal travel of the crests, tied to the blend so the waves
+  /// move exactly while the mode is changing.
+  final double phase;
+
+  /// Top-family depth factor (keyboard shallowing), 0.42–1.
+  final double depth;
+
+  final bool isDark;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final orange = QsAccent.orange.swatch(isDark: isDark);
+    final turquoise = QsAccent.turquoise.swatch(isDark: isDark);
+    final dominant = Color.lerp(orange, turquoise, blend)!;
+    final secondary = Color.lerp(turquoise, orange, blend)!;
+    final alphaScale = isDark ? 1.3 : 1.0;
+    const alphas = [0.22, 0.15, 0.09];
+
+    void family(
+        {required bool top, required Color lead, required Color other}) {
+      // Back layer first, front layer last.
+      for (var i = 2; i >= 0; i--) {
+        final base = top
+            ? size.height * 0.085 * depth + i * 26 * depth
+            : size.height - (size.height * 0.07 + i * 24);
+        final amplitude = (15 + i * 7) * (top ? depth : 1);
+        final wavelength = size.width / (1.25 + i * 0.22);
+        final layerPhase = phase * (top ? 1 : -0.8) + i * 1.35;
+        double yAt(double x) =>
+            base +
+            math.sin(x / wavelength * math.pi * 2 + layerPhase) * amplitude +
+            math.sin(x / (wavelength * 0.53) * math.pi * 2 - layerPhase) *
+                amplitude *
+                0.35;
+        final path = Path();
+        if (top) {
+          path.moveTo(0, 0);
+          path.lineTo(0, yAt(0));
+        } else {
+          path.moveTo(0, size.height);
+          path.lineTo(0, yAt(0));
+        }
+        for (var x = 0.0; x <= size.width; x += 7) {
+          path.lineTo(x, yAt(x));
+        }
+        path.lineTo(size.width, top ? 0 : size.height);
+        path.close();
+        canvas.drawPath(
+          path,
+          Paint()
+            ..color = (i.isEven ? lead : other)
+                .withValues(alpha: alphas[i] * alphaScale),
+        );
+        if (i == 0) {
+          // The front crest carries a hairline of its own colour, so
+          // the family reads as drawn waves, not a colour wash.
+          final crest = Path()..moveTo(0, yAt(0));
+          for (var x = 0.0; x <= size.width; x += 7) {
+            crest.lineTo(x, yAt(x));
+          }
+          canvas.drawPath(
+            crest,
+            Paint()
+              ..color = lead.withValues(alpha: 0.38 * alphaScale)
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 1.6,
+          );
+        }
+      }
+    }
+
+    family(top: true, lead: dominant, other: secondary);
+    family(top: false, lead: secondary, other: dominant);
+  }
+
+  @override
+  bool shouldRepaint(_AuthWavePainter oldDelegate) =>
+      oldDelegate.blend != blend ||
+      oldDelegate.phase != phase ||
+      oldDelegate.depth != depth ||
+      oldDelegate.isDark != isDark;
 }
 
 String googleSignInErrorMessage(GoogleSignInException error) {

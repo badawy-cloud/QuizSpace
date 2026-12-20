@@ -133,9 +133,14 @@ class QuizSpaceApp extends StatelessWidget {
     return MaterialApp(
       title: 'QuizSpace',
       debugShowCheckedModeBanner: false,
-      theme: QsTheme.light(),
-      darkTheme: QsTheme.dark(),
+      theme: QsTheme.light(accent: pref.accent),
+      darkTheme: QsTheme.dark(accent: pref.accent),
       themeMode: pref.mode,
+      // A theme or accent change (including a settings live preview)
+      // cross-fades the whole sheet instead of snapping: the token
+      // extension lerps colour by colour over this window.
+      themeAnimationDuration: const Duration(milliseconds: 420),
+      themeAnimationCurve: Curves.easeInOutCubic,
       // Every route inherits the status bar icons of the active theme, so a
       // screen cannot forget them and none of them gets the platform scrim.
       // The product is Arabic, so the direction is the app's, not the phone's:

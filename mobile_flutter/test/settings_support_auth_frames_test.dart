@@ -110,9 +110,11 @@ void main() {
         listenable: pref,
         builder: (context, _) => MaterialApp(
           debugShowCheckedModeBanner: false,
-          theme: QsTheme.light(),
-          darkTheme: QsTheme.dark(),
+          theme: QsTheme.light(accent: pref.accent),
+          darkTheme: QsTheme.dark(accent: pref.accent),
           themeMode: pref.mode,
+          themeAnimationDuration: const Duration(milliseconds: 420),
+          themeAnimationCurve: Curves.easeInOutCubic,
           home: Builder(
             builder: (context) => MediaQuery(
               data: MediaQuery.of(context).copyWith(
@@ -162,7 +164,7 @@ void main() {
       expect(settingsVersionLabel('1.0.0', '1'), 'إصدار التطبيق 1.0.0 (1)');
     });
 
-    testWidgets('theme selector writes the pref and stays in sync',
+    testWidgets('theme selector previews live, saves on review, stays in sync',
         (tester) async {
       SharedPreferences.setMockInitialValues({});
       final pref = await ThemePref.load();
@@ -186,14 +188,30 @@ void main() {
 
       await tester.tap(find.text('داكن'));
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(milliseconds: 500));
+      // The preview is live across the app but nothing is written yet:
+      // the draft bar carries the save.
       expect(pref.mode, ThemeMode.dark);
+      expect(pref.committedMode, ThemeMode.system);
+      expect(pref.hasPreview, isTrue);
       final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getString('theme_mode'), 'dark',
-          reason: 'the choice is written, like the drawer footer writes it');
-      expect(
-          Theme.of(tester.element(find.byType(SettingsScreen))).brightness,
+      expect(prefs.getString('theme_mode'), isNull,
+          reason: 'a preview writes nothing until the review saves');
+      expect(Theme.of(tester.element(find.byType(SettingsScreen))).brightness,
           Brightness.dark);
+      expect(find.text('تعديلات غير محفوظة'), findsOneWidget);
+
+      await tester.tap(find.text('مراجعة'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('مراجعة التعديلات'), findsOneWidget);
+      await tester.tap(find.text('حفظ التعديلات'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(pref.hasPreview, isFalse);
+      expect(pref.committedMode, ThemeMode.dark);
+      expect(prefs.getString('theme_mode'), 'dark',
+          reason: 'the review save writes the same key the drawer writes');
 
       // The drawer footer binds the same pref: a change made there (here,
       // directly on the pref) moves this selector without a rebuild hack.
@@ -217,14 +235,13 @@ void main() {
           child: Scaffold(body: SettingsScreen(repository: _Stub())),
         ),
       );
-      await tester.scrollUntilVisible(
-          find.textContaining('إصدار التطبيق'), 200,
+      await tester.scrollUntilVisible(find.textContaining('إصدار التطبيق'), 200,
           scrollable: find.byType(Scrollable).first);
       await tester.pump(const Duration(milliseconds: 400));
-      expect(find.textContaining('إصدار التطبيق 3.2.0 (3001234)'),
-          findsOneWidget);
-      expect(find.text('ده رقم النسخة المثبتة على جهازك دلوقتي.'),
-          findsOneWidget);
+      expect(
+          find.textContaining('إصدار التطبيق 3.2.0 (3001234)'), findsOneWidget);
+      expect(
+          find.text('ده رقم النسخة المثبتة على جهازك دلوقتي.'), findsOneWidget);
     });
   });
 
@@ -273,8 +290,8 @@ void main() {
         ),
       );
       final email = tester.widget<QsBidiText>(find
-          .byWidgetPredicate((w) =>
-              w is QsBidiText && w.text == 'youssefbadawy5002@gmail.com')
+          .byWidgetPredicate(
+              (w) => w is QsBidiText && w.text == 'youssefbadawy5002@gmail.com')
           .first);
       expect(email.isolate, isTrue);
       expect(find.text('الأسرع ردًا'), findsOneWidget);
@@ -336,8 +353,7 @@ void main() {
             child: Scaffold(body: SettingsScreen(repository: _Stub())),
           ),
         );
-        await capture(
-            tester, 'settings-390-${dark ? 'dark' : 'light'}-text13');
+        await capture(tester, 'settings-390-${dark ? 'dark' : 'light'}-text13');
       });
     }
 

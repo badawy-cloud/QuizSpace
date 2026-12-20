@@ -659,7 +659,9 @@ class QsSegmentedTabs extends StatelessWidget {
                 top: 0,
                 bottom: 0,
                 width: segment,
-                child: Container(
+                child: AnimatedContainer(
+                  duration: reduced ? Duration.zero : QsMotion.tabSwitch,
+                  curve: QsMotion.easeTravel,
                   decoration: BoxDecoration(
                     color: t.primaryFill,
                     borderRadius: BorderRadius.circular(QsRadius.chip),
@@ -681,26 +683,43 @@ class QsSegmentedTabs extends StatelessWidget {
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
                               if (icons != null && i < icons!.length) ...[
-                                Icon(
-                                  icons![i],
-                                  size: 16,
-                                  color: i == selectedIndex
-                                      ? t.onPrimary
-                                      : t.inkSoft,
+                                // The glyph re-inks with the travelling
+                                // pill instead of snapping ahead of it.
+                                TweenAnimationBuilder<Color?>(
+                                  tween: ColorTween(
+                                    end: i == selectedIndex
+                                        ? t.onPrimary
+                                        : t.inkSoft,
+                                  ),
+                                  duration: reduced
+                                      ? Duration.zero
+                                      : QsMotion.tabSwitch,
+                                  curve: QsMotion.easeTravel,
+                                  builder: (context, color, _) => Icon(
+                                    icons![i],
+                                    size: 16,
+                                    color: color,
+                                  ),
                                 ),
                                 const SizedBox(width: 5),
                               ],
                               Flexible(
-                                child: Text(
-                                  labels[i],
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
+                                child: AnimatedDefaultTextStyle(
+                                  duration: reduced
+                                      ? Duration.zero
+                                      : QsMotion.tabSwitch,
+                                  curve: QsMotion.easeTravel,
                                   style: QsType.micro(t).copyWith(
                                     fontSize: 12.5,
                                     fontWeight: FontWeight.w800,
                                     color: i == selectedIndex
                                         ? t.onPrimary
                                         : t.inkSoft,
+                                  ),
+                                  child: Text(
+                                    labels[i],
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
                                   ),
                                 ),
                               ),
@@ -714,6 +733,102 @@ class QsSegmentedTabs extends StatelessWidget {
             ],
           );
         },
+      ),
+    );
+  }
+}
+
+/// The house switch: a pressed-in track, a stamped thumb that travels
+/// with a check/close cross-fade, re-inked by the accent when on. The
+/// whole 44dp-tall control is the target; the row around it usually is
+/// too. Semantics carry the toggled state, so a screen reader hears
+/// «مفعّل»/«موقوف» from the platform, not from a label we invent.
+class QsAnimatedSwitch extends StatelessWidget {
+  const QsAnimatedSwitch({
+    super.key,
+    required this.value,
+    required this.onChanged,
+    this.semanticLabel,
+  });
+
+  final bool value;
+
+  /// Null disables the switch (it dims into the sheet, thumb still).
+  final ValueChanged<bool>? onChanged;
+
+  /// Names what is being switched, for the toggled announcement.
+  final String? semanticLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final reduced = qsReduceMotion(context);
+    final enabled = onChanged != null;
+    final duration = reduced ? Duration.zero : QsMotion.tabSwitch;
+    return Semantics(
+      label: semanticLabel,
+      toggled: value,
+      enabled: enabled,
+      child: QsPressable(
+        borderRadius: QsRadius.chip,
+        minHitSize: 44,
+        onTap: enabled ? () => onChanged!(!value) : null,
+        child: AnimatedContainer(
+          duration: duration,
+          curve: QsMotion.easeTravel,
+          width: 52,
+          height: 30,
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(
+            color: !enabled
+                ? t.paperDeep
+                : value
+                    ? t.brass
+                    : t.paperDeep,
+            borderRadius: BorderRadius.circular(QsRadius.chip),
+            border: Border.all(
+              color: value && enabled ? t.brass : t.lineStrong,
+            ),
+          ),
+          child: AnimatedAlign(
+            duration: duration,
+            curve: QsMotion.easeTravel,
+            alignment: value
+                ? AlignmentDirectional.centerEnd
+                : AlignmentDirectional.centerStart,
+            child: AnimatedContainer(
+              duration: duration,
+              curve: QsMotion.easeTravel,
+              width: 24,
+              height: 24,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: value && enabled ? t.onBrass : t.paperRaised,
+                border: Border.all(color: t.lineStrong),
+                boxShadow: t.hardShadow(dx: 1, dy: 1),
+              ),
+              child: AnimatedSwitcher(
+                duration: duration,
+                switchInCurve: QsMotion.easeEnter,
+                switchOutCurve: QsMotion.easeExit,
+                transitionBuilder: (child, animation) => ScaleTransition(
+                  scale: animation,
+                  child: FadeTransition(opacity: animation, child: child),
+                ),
+                child: Icon(
+                  value ? Icons.check_rounded : Icons.close_rounded,
+                  key: ValueKey<bool>(value),
+                  size: 14,
+                  color: !enabled
+                      ? t.inkFaint
+                      : value
+                          ? t.accent
+                          : t.inkFaint,
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }

@@ -92,8 +92,11 @@ void main() {
     await _pump(tester, _Stub(signInError: 'invalid-credential'));
     await _signIn(tester);
 
+    // The card grows to fit the offer (AnimatedSize); let it settle so
+    // the link is inside the card's hit area, as a reader would.
+    await tester.pump(const Duration(milliseconds: 600));
     await tester.tap(find.text('اربط حساب الموقع: سجّل بنفس البريد'));
-    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 600));
 
     expect(find.text('إنشاء حساب'), findsWidgets);
     expect(find.text('member@example.com'), findsOneWidget,

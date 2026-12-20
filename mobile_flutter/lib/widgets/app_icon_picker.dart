@@ -88,18 +88,44 @@ class _AppIconPickerState extends State<AppIconPicker> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          SwitchListTile.adaptive(
-            value: _auto,
-            onChanged: _busy ? null : _setAuto,
-            contentPadding: EdgeInsets.zero,
-            secondary: QsIconTile(
-                icon: Icons.auto_awesome_rounded, tone: t.accent, size: 38),
-            title: Text('تتغير لوحدها مع المناسبات',
-                style: QsType.cardTitle(t).copyWith(fontSize: 15)),
-            subtitle: Text(
-              'الفصول الأربعة ورمضان والعيدين ورأس السنة. '
-              'تواريخ رمضان والعيدين تقريبية وممكن تختلف يوم.',
-              style: QsType.micro(t),
+          QsPressable(
+            borderRadius: QsRadius.tile,
+            squashX: 1.005,
+            squashY: 0.985,
+            onTap: _busy ? null : () => _setAuto(!_auto),
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 64),
+              padding: const EdgeInsets.symmetric(vertical: QsSpace.xs),
+              child: Row(
+                children: [
+                  QsIconTile(
+                      icon: Icons.auto_awesome_rounded,
+                      tone: _auto ? t.accent : t.inkFaint,
+                      size: 38),
+                  const SizedBox(width: QsSpace.sm),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('تتغير لوحدها مع المناسبات',
+                            style: QsType.cardTitle(t).copyWith(fontSize: 15)),
+                        const SizedBox(height: 2),
+                        Text(
+                          'الفصول الأربعة ورمضان والعيدين ورأس السنة. '
+                          'تواريخ رمضان والعيدين تقريبية وممكن تختلف يوم.',
+                          style: QsType.micro(t),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: QsSpace.sm),
+                  QsAnimatedSwitch(
+                    value: _auto,
+                    semanticLabel: 'تتغير لوحدها مع المناسبات',
+                    onChanged: _busy ? null : _setAuto,
+                  ),
+                ],
+              ),
             ),
           ),
           const SizedBox(height: QsSpace.sm),
@@ -179,7 +205,11 @@ class _IconChoice extends StatelessWidget {
           Stack(
             clipBehavior: Clip.none,
             children: [
-              Container(
+              AnimatedContainer(
+                duration: qsReduceMotion(context)
+                    ? Duration.zero
+                    : QsMotion.tabSwitch,
+                curve: QsMotion.easeTravel,
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(18),
                   border: Border.all(
