@@ -333,6 +333,13 @@ export function repairGeneratedQuestionsDetailed(questions: any[]): RepairedQues
       ? question.options.findIndex((option: unknown) => normalizeAnswerText(option) === answer)
       : -1;
     if (correctIndex < 0) correctIndex = resolveCorrectIndex({ ...question, correctAnswer: answerValue }, question.options, question.type === 'tf' ? 'tf' : 'mcq');
+    // The row can arrive with the answer as an index and as text the options do not literally contain
+    // (a scan read often does exactly that). The index was computed here and then ignored, so the row
+    // was dropped as an unresolvable key even though its own index named a valid option.
+    if ((!Number.isInteger(correctIndex) || correctIndex < 0 || correctIndex >= question.options.length)
+      && Number.isInteger(explicitIndex) && explicitIndex >= 0 && explicitIndex < question.options.length) {
+      correctIndex = explicitIndex;
+    }
     if ((!Number.isInteger(correctIndex) || correctIndex < 0 || correctIndex >= question.options.length) && markedOptions.length === 1) {
       // The sheet marked exactly one option as correct, so that marker is the answer key.
       correctIndex = markedOptions[0];

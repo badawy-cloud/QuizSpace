@@ -341,3 +341,37 @@ describe('solved-sheet answer keys', () => {
     expect(validateStrictQuizPayload(payload, ['mcq']).valid).toBe(false);
   });
 });
+
+describe('a row whose answer text the options do not contain', () => {
+  it('keeps the row when its own index names a valid option', () => {
+    // What a scan read looks like: the answer is an index plus a phrase, and the phrase is not
+    // literally one of the options, so matching on text alone found nothing.
+    const scanned = {
+      number: 1,
+      text: 'أهم إجراء وقائي ضد حمى الوادي المتصدع في القطعان؟',
+      type: 'mcq',
+      options: ['الهرمون الثالث', 'الهرمون الثاني', 'الهرمون الرابع', 'الهرمون الأول'],
+      correctIndex: 2,
+      correctAnswer: 'إجراء وقائي في القطعان',
+    };
+    const result = repairGeneratedQuestionsDetailed([scanned]);
+    expect(result.questions).toHaveLength(1);
+    expect(result.questions[0].correctIndex).toBe(2);
+    expect(result.questions[0].correctAnswer).toBe('الهرمون الرابع');
+    expect(result.droppedUnresolvableAnswerKey).toBe(0);
+  });
+
+  it('still drops a row with no usable index and no matching answer', () => {
+    const broken = {
+      number: 1,
+      text: 'سؤال',
+      type: 'mcq',
+      options: ['أ', 'ب', 'ج', 'د'],
+      correctIndex: 9,
+      correctAnswer: 'إجابة ليست بين الخيارات',
+    };
+    const result = repairGeneratedQuestionsDetailed([broken]);
+    expect(result.questions).toHaveLength(0);
+    expect(result.droppedUnresolvableAnswerKey).toBe(1);
+  });
+});
