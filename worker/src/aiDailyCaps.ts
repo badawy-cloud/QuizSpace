@@ -162,12 +162,27 @@ async function countToday(env: Env, userId: string, kind: AiCapKind): Promise<nu
  * Refuses a request that would go over its daily cap. Fails open, loudly, when it cannot count,
  * unless the caller passes failClosed for an expensive route (see the header).
  */
+/**
+ * Accounts listed in AI_CAP_BYPASS_USER_IDS skip the cap entirely. It is configuration, not a rule
+ * about a person: the ids live in the Worker's environment, so no account id is in the source and a
+ * real user's ceiling is exactly what it was. A test account that spends hundreds of model calls a
+ * day would otherwise hit a limit meant for one member's bill.
+ */
+function isCapBypassed(env: Env, userId: string): boolean {
+  const list = String(env.AI_CAP_BYPASS_USER_IDS || '')
+    .split(',')
+    .map(entry => entry.trim())
+    .filter(Boolean);
+  return list.includes(userId);
+}
+
 export async function checkAiDailyCap(
   env: Env,
   userId: string,
   kind: AiCapKind,
   options: { failClosed?: boolean } = {},
 ): Promise<AiCapVerdict> {
+  if (isCapBypassed(env, userId)) return { ok: true, used: null };
   const used = await countToday(env, userId, kind);
   if (used === null) {
     if (options.failClosed) {

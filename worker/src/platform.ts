@@ -32,6 +32,9 @@ export interface Env {
   SUPABASE_ANON_KEY: string;
   /** Optional server-only key used only by queue consumers; never sent to clients. */
   SUPABASE_SERVICE_ROLE_KEY?: string;
+  /** Comma-separated user ids that skip the daily AI caps. Configuration, never source: the ids live
+   *  in the Worker's vars/secrets, so no account id is committed and every other account is untouched. */
+  AI_CAP_BYPASS_USER_IDS?: string;
   RESEND_API_KEY?: string;
   /** Shared with the account-security Edge Function; enables the daily
    * scheduled-account-deletion sweep. Same value in both places. */
