@@ -148,6 +148,25 @@ export function getPublicQuizShareUrl(quizId: string, quizTitle: string, isChall
   return `${shareHost}/share/quiz?${query}`;
 }
 
+export function getShareImageUrl(kind: 'quiz' | 'coupon' | 'result' | 'site', lang: 'ar' | 'en', params: Record<string, string> = {}): string {
+  const query = new URLSearchParams({ kind, lang, ...params });
+  return `https://quiz-space-share.pages.dev/share/image?${query.toString()}`;
+}
+
+export function getCouponShareUrl(code: string, percent?: number, lang?: 'ar' | 'en'): string {
+  const shareLang = lang || (typeof localStorage !== 'undefined' && localStorage.getItem('quiz_language') === 'en' ? 'en' : 'ar');
+  const query = new URLSearchParams({ lang: shareLang, code: code.trim().slice(0, 32) });
+  if (percent) query.set('percent', String(percent));
+  return `https://quiz-space-share.pages.dev/share/coupon?${query.toString()}`;
+}
+
+export function getResultShareUrl(quizId: string, quizTitle: string, score?: string, lang?: 'ar' | 'en'): string {
+  const shareLang = lang || (typeof localStorage !== 'undefined' && localStorage.getItem('quiz_language') === 'en' ? 'en' : 'ar');
+  const query = new URLSearchParams({ lang: shareLang, quiz: quizId, title: quizTitle.trim().slice(0, 120) });
+  if (score) query.set('score', score.slice(0, 16));
+  return `https://quiz-space-share.pages.dev/share/result?${query.toString()}`;
+}
+
 export function getApiUrl(path: string): string {
   const workerBase =
     (import.meta as any).env?.VITE_AI_WORKER_URL ||

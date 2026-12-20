@@ -51,8 +51,8 @@
       document.documentElement.dir = isAr ? 'rtl' : 'ltr';
       document.querySelector('meta[property="og:description"]').setAttribute('content', description);
       document.querySelector('meta[name="twitter:description"]').setAttribute('content', description);
-      document.querySelector('meta[property="og:image"]').setAttribute('content', appBase + '/share/quiz-' + lang + '.png');
-      document.querySelector('meta[name="twitter:image"]').setAttribute('content', appBase + '/share/quiz-' + lang + '.png');
+      document.querySelector('meta[property="og:image"]').setAttribute('content', 'https://quiz-space-share.pages.dev/share/image?kind=quiz&lang=' + lang + '&title=' + encodeURIComponent(safeTitle));
+      document.querySelector('meta[name="twitter:image"]').setAttribute('content', 'https://quiz-space-share.pages.dev/share/image?kind=quiz&lang=' + lang + '&title=' + encodeURIComponent(safeTitle));
       document.getElementById('share-title').textContent = safeTitle;
       document.getElementById('share-description').textContent = challenge ? (isAr ? 'استعد للتحدي ونافس أصدقاءك.' : 'Get ready for the challenge and compete with your friends.') : (isAr ? 'حل الاختبار الآن وشارك نتيجتك.' : 'Take the quiz now and share your result.');
       document.getElementById('fallback').href = appBase + '/';

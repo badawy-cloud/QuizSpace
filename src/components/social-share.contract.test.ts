@@ -7,6 +7,7 @@ const shareModal = read('src/components/ShareModal.tsx');
 const siteHtml = read('index.html');
 const quizHtml = read('public/share/quiz.html');
 const workerSource = read('worker/src/index.ts');
+const shareService = read('worker/src/services/sharePageService.ts');
 const originSource = read('src/lib/origin.ts');
 
 describe('social sharing preview contract', () => {
@@ -16,11 +17,11 @@ describe('social sharing preview contract', () => {
     expect(shareModal).toContain('quizTitle');
     expect(shareModal).toContain('facebook.com/sharer/sharer.php?u=');
     expect(shareModal).toContain('&quote=${encodeURIComponent(shareText)}');
-    expect(shareModal).toContain('/share/quiz-${lang}.png');
+    expect(shareModal).toContain("getShareImageUrl('quiz', lang, { title: quizTitle })");
   });
 
   it('shares using the active app base and social targets', () => {
-    expect(shareModal).toContain('getAppBaseUrl()');
+    expect(shareModal).toContain('getShareImageUrl');
     expect(shareModal).toContain('api.whatsapp.com/send?text=');
     expect(shareModal).toContain('facebook.com/sharer/sharer.php?u=');
   });
@@ -40,7 +41,7 @@ describe('social sharing preview contract', () => {
     expect(workerSource).toContain('async function renderQuizSharePage');
     expect(workerSource).toContain('select=title,description&limit=1');
     expect(workerSource).toContain('og:title');
-    expect(workerSource).toContain('share/quiz-');
+    expect(shareService).toContain('/share/image?kind=quiz');
     expect(workerSource).toContain('og:image');
     expect(workerSource).toContain('isAllowedShareBase');
   });

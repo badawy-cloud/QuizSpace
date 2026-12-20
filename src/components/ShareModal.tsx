@@ -6,7 +6,7 @@ import { showAppMessage } from './Toast';
 
 import React from 'react';
 import { X, Copy, Check, Twitter, Facebook, Linkedin, MessageCircle, Send, ExternalLink, Share2 } from 'lucide-react';
-import { getAppBaseUrl, getPublicQuizShareUrl } from '../lib/origin';
+import { getPublicQuizShareUrl, getShareImageUrl } from '../lib/origin';
 import { LiquidGlassSwitch } from './LiquidGlassSwitch';
 import OverlayPortal from './OverlayPortal';
 
@@ -194,7 +194,7 @@ export default function ShareModal({
         {/* Share Poster Preview */}
         <div className="overflow-hidden rounded-2xl border border-primary/20 bg-slate-950 shadow-lg">
           <img
-            src={`${getAppBaseUrl()}/share/quiz-${lang}.png`}
+            src={getShareImageUrl('quiz', lang, { title: quizTitle })}
             alt={isAr ? `صورة مشاركة الكويز: ${quizTitle}` : `Quiz sharing image: ${quizTitle}`}
             className="w-full aspect-[1200/630] object-cover"
           />

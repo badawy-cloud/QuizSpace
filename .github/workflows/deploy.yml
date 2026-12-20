@@ -172,7 +172,9 @@ jobs:
         with:
           node-version: "22"
       - name: Install Share Page Dependencies
-        run: npm install --global wrangler@4.119.0
+        run: |
+          npm install --global wrangler@4.119.0
+          cd share-pages && npm install --no-audit --no-fund
       - name: Ensure Share Pages Project Exists
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
