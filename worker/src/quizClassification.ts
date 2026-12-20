@@ -168,7 +168,7 @@ async function callClassifier(
       temperature: 0,
       timeoutMs: 25_000,
       noReasoning: true,
-      preferFree: true,
+      preferInception: true,
       response_format: { type: 'json_object' },
     });
     return result.text;

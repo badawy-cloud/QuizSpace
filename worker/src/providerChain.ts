@@ -746,17 +746,10 @@ export function providerRetryAfterMs(error: unknown): number | undefined {
  * are the point, so a busy primary is a reason to ask someone else, not to drop a section.
  */
 export async function generateSectionText(env: Env, messages: ProviderMessage[], options: ProviderOptions = {}): Promise<{ text: string; provider: string; model: string }> {
-  // Cerebras is called ahead of the chain, so the declared floor has to hold here too: a provider
-  // below it must not answer just because it is the one that is tried first.
-  if (!providerMeetsTier(env, 'cerebras', options.minTier)) {
-    return generateWithProviderChain(env, messages, options);
-  }
-  try {
-    return await generateCerebrasText(env, messages, options);
-  } catch (error) {
-    if (!isProviderBusy(error)) throw error;
-    return generateWithProviderChain(env, messages, options);
-  }
+  // The extraction composer used to call Cerebras ahead of the chain, which made it the one text path
+  // that did not start at Inception. It now takes the same chain as everything else: Inception first,
+  // then the rest, with the tier floor and the shared health check applied as usual.
+  return generateWithProviderChain(env, messages, options);
 }
 
 export async function generateWithProviderChain(env: Env, messages: ProviderMessage[], options: ProviderOptions = {}): Promise<ProviderAnswer> {
@@ -770,9 +763,11 @@ export async function generateWithProviderChain(env: Env, messages: ProviderMess
         // A 429 from the primary reader must not end the turn: this is the fallback that exists for it.
         ...(env.AI ? [[callWorkersAiVision, 'workers-ai', WORKERS_AI_VISION_MODEL] as [ProviderCall, string, string]] : []),
       ]
-    : options.preferInception
-      ? [[callInception, 'inception', INCEPTION_MODEL], [callXkiro, 'xkiro', XKIRO_VISION_MODEL]]
-      : [[callXkiro, 'xkiro', XKIRO_VISION_MODEL], [callInception, 'inception', INCEPTION_MODEL]];
+    // Inception first for every text call, site-wide: the owner has a large quota there and prefers
+    // how it writes. preferInception is kept on the call sites but no longer changes the order - the
+    // text chain starts at Inception whether or not a caller asks for it. The rest of the chain is
+    // untouched, so a dead or exhausted Inception still falls through exactly as before.
+    : [[callInception, 'inception', INCEPTION_MODEL], [callXkiro, 'xkiro', XKIRO_VISION_MODEL]];
   // Free tiers sit behind the paid chain: they answer when a quota is spent, and a deployment with no free key behaves
   // exactly as it did before they existed. Text ends on Workers AI, which needs no key at all.
   if (multimodal) {
