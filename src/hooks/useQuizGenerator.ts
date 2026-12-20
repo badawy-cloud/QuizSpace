@@ -249,8 +249,12 @@ export function useQuizGenerator() {
               message: `جارٍ استخراج أسئلة الصفحة ${index + 1} من ${parts.length}...`,
             });
             try {
+              // Each request is its own one-page document: the marker says page 1 and the count says 1,
+              // because the route checks the two against each other and rejects a page 7 marker with a
+              // count of 1. Pages are also spaced out: eleven requests back to back is what earns a 429.
+              if (index > 0) await new Promise(resolve => window.setTimeout(resolve, 900));
               const part = await generateQuizFromTranscription({
-                transcription: `--- صفحة ${index + 1} ---\n${parts[index]}`,
+                transcription: `--- صفحة 1 ---\n${parts[index]}`,
                 pageCount: 1,
                 customInstruction,
               }) as GeneratedQuiz & { warnings?: string[]; coverage?: any };
