@@ -138,6 +138,28 @@ export function readQuestionNumber(line: string): { number: number; rest: string
   return { number: Number(straight[1]), rest: straight[2].trim() };
 }
 
+/**
+ * Rewrite a question number written with the dash in front of it into the shape the reader knows.
+ *
+ * A Word file often numbers its questions `-1In animal production...` and `-2 When coping...`: the
+ * dash comes first and the number is glued to the stem. Neither shape is a question number to the
+ * reader, so a whole opening block can be read as unnumbered preamble and never extracted. Only a
+ * line that is clearly a stem is rewritten - the text after the number has to be a sentence - so a
+ * dash bullet such as `- 5 days` or a range such as `-2 to 3 days` is left exactly as it is.
+ */
+export function repairLeadingDashNumbering(text: string): string {
+  if (!text || text.indexOf('-') < 0) return text;
+  return text.split(/(\r?\n)/).map(part => {
+    if (/^\r?\n$/.test(part)) return part;
+    const match = part.match(/^\s*[-\u2013]\s*(\d{1,3})(?!\d)\s*(.+)$/u);
+    if (!match) return part;
+    const rest = match[2].trim();
+    const looksLikeStem = rest.length >= 12 && (/[:?]/.test(rest) || rest.length >= 40);
+    if (!looksLikeStem) return part;
+    return `${match[1]}- ${rest}`;
+  }).join('');
+}
+
 /** Whether the text looks like a numbered question paper at all. */
 export function looksNumbered(value: string): boolean {
   const lines = normalizeAnalyserText(value).split(/\r?\n/);

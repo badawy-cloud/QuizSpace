@@ -11,7 +11,7 @@ import { dedupeOnStem, deduplicateSimilarQuestions } from '../transcriptionQuest
 import { describeEmptyGeneration, filterGroundedQuestions } from '../transcriptionGrounding';
 import { enforceOptionProvenance } from '../extraction/optionProvenance';
 import { filterUntraceableStems } from '../extraction/stemTraceability';
-import { analyseQuestionPaper, analyserToPipelineQuestions } from '../extraction/questionPaperAnalyser';
+import { repairLeadingDashNumbering, analyseQuestionPaper, analyserToPipelineQuestions } from '../extraction/questionPaperAnalyser';
 import { buildTranscriptionQuizPrompt } from '../transcriptionQuizPrompt';
 import { isGenericQuizTitle, normalizeQuestions, repairGeneratedQuestionsDetailed, validateStrictQuizPayload } from '../extraction/schemas';
 import { chooseTitleWithModelFallback } from '../extraction/titleFallback';
@@ -617,7 +617,10 @@ export async function handleAiRoutes(
     meta.setAiOperation('generation');
     meta.setAiProvider('cerebras');
     meta.setAiModel('gpt-oss-120b');
-    const transcription = typeof body.transcription === 'string' ? body.transcription : '';
+    // A paper numbered with the dash in front of the number («-1In animal production...») reads as an
+    // unnumbered preamble, and a whole opening block can go missing. The number is put back in front
+    // of the line before anything reads it; a dash bullet or a range is left alone.
+    const transcription = repairLeadingDashNumbering(typeof body.transcription === 'string' ? body.transcription : '');
     const pageCount = Number(body.pageCount);
     if (!transcription.trim() || transcription.length > 1_000_000 || !Number.isInteger(pageCount) || pageCount < 1 || pageCount > 50) {
       return json({ error: 'Invalid page transcription.' }, 400, headers);
