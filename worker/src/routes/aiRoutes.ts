@@ -7,7 +7,7 @@ import { parseAllowedQuestionTypes } from '../extraction/prompts';
 import { findUnclearRows } from '../extraction/textSanity';
 import { attachLabeledAnswers } from '../extraction/modelAnswerLines';
 import { groundEssayAnswer } from '../extraction/essayAnswerGrounding';
-import { deduplicateSimilarQuestions } from '../transcriptionQuestionDedup';
+import { dedupeOnStem, deduplicateSimilarQuestions } from '../transcriptionQuestionDedup';
 import { describeEmptyGeneration, filterGroundedQuestions } from '../transcriptionGrounding';
 import { enforceOptionProvenance } from '../extraction/optionProvenance';
 import { filterUntraceableStems } from '../extraction/stemTraceability';
@@ -1117,7 +1117,10 @@ export async function handleAiRoutes(
     }
 
     const deduplicated = deduplicateSimilarQuestions(candidateQuestions);
-    let questions = deduplicated.questions;
+    // Then the stems: a scan read in sections returns the same question from more than one section,
+    // and the near-duplicate pass keeps a pair whose answers differ. One stem, one row.
+    const stemDeduped = dedupeOnStem(deduplicated.questions as any[]);
+    let questions = stemDeduped.questions as typeof deduplicated.questions;
     // A scanned file is a model's reading of an image, so nothing in it is a document-verified answer:
     // every row asks for a person, whatever the row's own key claims. The editor reads reviewRequired
     // and shows the review flag instead of a confirmed answer.
@@ -1170,7 +1173,7 @@ export async function handleAiRoutes(
         ? unclear.suggestion
         : `${unclear.token} → ${unclear.suggestion}`;
     }
-    const droppedDuplicates = deduplicated.duplicatesDropped + droppedDuplicateText;
+    const droppedDuplicates = deduplicated.duplicatesDropped + stemDeduped.dropped + droppedDuplicateText;
     const droppedTotal = droppedTooFewOptions + droppedUnresolvableAnswerKey + droppedUnsupportedGrounding + droppedUntraceableStems + droppedDuplicates;
     const coverage = {
       sourceChars: transcription.length,

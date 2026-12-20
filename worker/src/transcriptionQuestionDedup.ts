@@ -68,3 +68,35 @@ export function deduplicateSimilarQuestions<T extends Record<string, any>>(quest
   }
   return { questions: kept.map((question, index) => ({ ...question, number: index + 1 })), duplicatesDropped: duplicatePairs.length, duplicatePairs };
 }
+
+/**
+ * Two rows with the same stem are one question read twice.
+ *
+ * A scan is read section by section, and each section renumbers from one, so the same question can
+ * come back from two sections with its options in a different order and its answer attached to only
+ * one of them. The near-duplicate pass above compares answers and content, which keeps a pair whose
+ * answers differ; a reader still sees the same question twice. This pass keys on the stem alone and
+ * keeps the copy that carries an answer.
+ */
+export function dedupeOnStem<T extends Record<string, any>>(questions: T[]): { questions: T[]; dropped: number } {
+  const kept: T[] = [];
+  const indexByStem = new Map<string, number>();
+  for (const question of Array.isArray(questions) ? questions : []) {
+    const stem = normalizeArabicQuestionContent(question?.text);
+    if (!stem) {
+      kept.push(question);
+      continue;
+    }
+    const at = indexByStem.get(stem);
+    if (at === undefined) {
+      indexByStem.set(stem, kept.length);
+      kept.push(question);
+      continue;
+    }
+    const existing = kept[at] as any;
+    const existingAnswered = existing?.correctIndex !== null && existing?.correctIndex !== undefined;
+    const candidateAnswered = (question as any)?.correctIndex !== null && (question as any)?.correctIndex !== undefined;
+    if (!existingAnswered && candidateAnswered) kept[at] = question;
+  }
+  return { questions: kept, dropped: Math.max(0, (questions?.length || 0) - kept.length) };
+}
