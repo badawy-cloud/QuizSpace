@@ -18,6 +18,7 @@ import { questionReviewFlags, REVIEW_FLAG_LABELS } from '../lib/questionReviewSt
 import { QuestionReviewSummary } from '../components/QuestionReviewSummary';
 import { ScannedFileFallback } from '../components/ScannedFileFallback';
 import { isQuestionRow } from '../lib/questionRowShape';
+import { answerIsConfirmed } from '../lib/questionReviewState';
 import { useQuizGenerator } from '../hooks/useQuizGenerator';
 import { ocrAttachment } from '../lib/cosmoOcr';
 import { generateQuizFromTranscription, requestQuizTitle } from '../services/aiWorkerClient';
@@ -2745,7 +2746,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
                         <div className="min-w-0 flex-1">
                           <div className="mb-2.5 flex flex-wrap items-center gap-2">
                             <span className="rounded-full border border-white/15 bg-white/10 px-3 py-1 text-xs font-extrabold text-slate-200">{question.type === 'mcq' ? 'اختيار من متعدد' : question.type === 'tf' ? 'صح / خطأ' : 'مقالي'}</span>
-                            <span className={`rounded-full border px-3 py-1 text-xs font-extrabold ${hasAnswer ? 'border-emerald-400/40 bg-emerald-500/20 text-emerald-300' : 'border-rose-400/40 bg-rose-500/20 text-rose-300'}`}>{hasAnswer ? 'إجابة مؤكدة' : 'يحتاج مراجعة'}</span>
+                            <span className={`rounded-full border px-3 py-1 text-xs font-extrabold ${answerIsConfirmed(question) ? 'border-emerald-400/40 bg-emerald-500/20 text-emerald-300' : 'border-rose-400/40 bg-rose-500/20 text-rose-300'}`}>{answerIsConfirmed(question) ? 'إجابة مؤكدة' : 'يحتاج مراجعة'}</span>
                           </div>
                           <BidiText as="p" className="whitespace-pre-wrap text-right text-base font-extrabold leading-8 text-white">{cleanQuizText(question.text)}</BidiText>
                           {question.type === 'mcq' && (

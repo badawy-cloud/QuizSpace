@@ -24,6 +24,8 @@ export interface Question {
   languageMismatch?: string;
   /** Set when the row's text does not look right, so a person should read it before it ships. */
   textUnclear?: string;
+  /** Set when the row came out of a model reading a scan rather than the file's own text. */
+  ocrReview?: boolean;
 }
 
 export interface Quiz {
@@ -597,10 +599,29 @@ export interface GeneratedQuestion {
   languageMismatch?: string;
   /** Set when the row's text does not look right, so a person should read it before it ships. */
   textUnclear?: string;
+  /** Set when the row came out of a model reading a scan rather than the file's own text. */
+  ocrReview?: boolean;
 }
 
-/** How the correct answer was established, so the editor can say where a key came from. */
-export type AnswerSource = 'marked' | 'key-table' | 'reviewed' | 'none';
+/**
+ * How the correct answer was established, so the editor can say where a key came from.
+ *
+ * Only the first group is evidence from the document itself: a mark inside the option, the file's own
+ * font weight, a printed key entry, a key table, or the answer phrase found in the source. The second
+ * group is a model's word for it — audited, repaired, guessed — and a model reading a photograph is
+ * exactly what must not be shown as a confirmed answer.
+ */
+export type AnswerSource =
+  | 'marked'
+  | 'font'
+  | 'label'
+  | 'key'
+  | 'key-table'
+  | 'grounded'
+  | 'reviewed'
+  | 'audited'
+  | 'unsupported'
+  | 'none';
 
 export interface GenerationCoverage {
   sourceChars: number;

@@ -33,6 +33,28 @@ export function questionReviewFlags(question: GeneratedQuestion): QuestionReview
   return Array.from(new Set(flags));
 }
 
+/**
+ * Whether the editor may call this answer confirmed.
+ *
+ * The badge used to say "إجابة مؤكدة" whenever an answer was present, so a model's reading of a
+ * photographed paper — including one option list copied onto every question — was shown as confirmed.
+ * A confirmed answer has to be evidence from the document: a mark inside the option, the file's font
+ * weight, a printed key entry, a key table, or the answer phrase found in the source. A model's own
+ * audit, a repair, or a scan reading is never enough, and a row flagged for review is never confirmed.
+ */
+const CONFIRMED_SOURCES = new Set(['marked', 'font', 'label', 'key', 'key-table', 'grounded']);
+
+export function answerIsConfirmed(question: GeneratedQuestion): boolean {
+  if (question.reviewRequired || question.ocrReview) return false;
+  if ((question.textUnclear || '').trim()) return false;
+  if ((question.languageMismatch || '').trim()) return false;
+  if (!CONFIRMED_SOURCES.has(String(question.answerSource || ''))) return false;
+  const options = Array.isArray(question.options) ? question.options : [];
+  if (question.type === 'essay') return Boolean(String(question.correctAnswer || '').trim());
+  const index = typeof question.correctIndex === 'number' ? question.correctIndex : -1;
+  return index >= 0 && Boolean(String(options[index] || '').trim());
+}
+
 export interface ReviewSummary {
   total: number;
   needsReview: number;
