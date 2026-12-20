@@ -205,8 +205,24 @@ export function analyseQuestionPaper(
   const inputLines: AnalyserLine[] = Array.isArray(transcription)
     ? transcription.map(line => ({ text: normalizeAnalyserText(line.text), bold: Boolean(line.bold) }))
     : normalizeAnalyserText(transcription).split(/\r?\n/).map(line => ({ text: line, bold: false }));
-  const text = inputLines.map(line => line.text).join('\n');
-  const lines = inputLines.filter(line => !PAGE_MARKER.test(line.text.trim()));
+  // A line that carries the stem and then something else ("...الأبقار؟ ملج") is one line only because
+  // the renderer put both on the same baseline. The question mark ends the stem, so the rest belongs on
+  // its own line: without this the stem keeps the fragment and stops matching the paper's own question.
+  const splitAfterQuestion = (list: AnalyserLine[]): AnalyserLine[] => {
+    const out: AnalyserLine[] = [];
+    for (const line of list) {
+      const at = line.text.indexOf('؟');
+      if (at >= 10 && line.text.slice(at + 1).trim()) {
+        out.push({ text: line.text.slice(0, at + 1).trim(), bold: line.bold });
+        out.push({ text: line.text.slice(at + 1).trim(), bold: line.bold });
+        continue;
+      }
+      out.push(line);
+    }
+    return out;
+  };
+  const lines = splitAfterQuestion(inputLines.filter(line => !PAGE_MARKER.test(line.text.trim())));
+  const text = lines.map(line => line.text).join('\n');
   const key = parseKey(text);
   // Whitespace is the one thing two extractions of the same line never agree on, so the bold set is
   // compared with the spaces removed.
@@ -263,6 +279,16 @@ export function analyseQuestionPaper(
         if (line.bold) boldOption = text;
         continue;
       }
+      // A stem that already ends in a question mark is complete. The next plain line is a fragment the
+      // renderer put on the same baseline ("...الأبقار؟ ملج") or the start of the next question; joining
+      // it onto the stem is what made 13 rows stop matching the paper's own wording.
+      // A stem that already ends in a question mark is complete, so a following fragment ("ملج") is not
+      // part of it. A line that carries an option marker is kept: a bidi run can scramble an option line
+      // ("ملجأ( م 36.0/كجم") so that its marker is not at the start, and the inline splitter below still
+      // finds the options inside the joined text.
+      if (stemLines.length
+        && /[؟?]\s*$/u.test(stemLines[stemLines.length - 1])
+        && !/[أ-ي]\s*[\)\.\(]\s/u.test(line.text)) continue;
       stemLines.push(line.text);
     }
     let stem = stripMarks(stemLines.join(' ')).trim();
