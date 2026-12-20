@@ -689,6 +689,7 @@ export async function handleAiRoutes(
     let unverifiedRows = 0;
     // Rows read from a scanned file: kept, but every one marked for the reader to check.
     let scannedReviewRows = 0;
+    let scannedOptionDefects: { rows: number; providers: Record<string, number> } | null = null;
     const unsupportedAnswerSamples: Array<{ index: number; answer: string }> = [];
     const untraceableStemSamples: Array<{ question: string; reason: string; missing: string[] }> = [];
     let droppedDuplicateText = 0;
@@ -950,14 +951,18 @@ export async function handleAiRoutes(
           const traceable = filterUntraceableStems(firstRepair.questions, transcription, {
             exampleText: literalMode ? literalExamples(sourceLanguage) : languageExamples(sourceLanguage),
             strict: !primaryServed,
-            requireOptionPhrases: literalMode && textLayerOn,
+            // A scan's options are checked too: a model that collapses every question onto one option
+            // list is caught here, because those options are not in the reading. On a scan the row is
+            // flagged rather than deleted (soft above); a text-layer file keeps its strict path.
+            requireOptionPhrases: literalMode,
             soft: !textLayerOn,
           });
           for (const soft of traceable.flagged) {
-            const row = traceable.questions[soft.index - 1];
+            const row = traceable.questions[soft.index - 1] as any;
             if (!row) continue;
             row.reviewRequired = true;
             row.ocrReview = true;
+            if (soft.reason === 'option-not-in-source') row.optionNotInSource = true;
             scannedReviewRows += 1;
           }
           attemptDroppedUntraceable = traceable.dropped.length;
@@ -1065,6 +1070,27 @@ export async function handleAiRoutes(
 
     const deduplicated = deduplicateSimilarQuestions(candidateQuestions);
     const questions = deduplicated.questions;
+    // A scanned file is a model's reading of an image, so nothing in it is a document-verified answer:
+    // every row asks for a person, whatever the row's own key claims. The editor reads reviewRequired
+    // and shows the review flag instead of a confirmed answer.
+    if (!textLayerOn && questions.length) {
+      for (const row of questions as any[]) {
+        row.reviewRequired = true;
+        row.ocrReview = true;
+      }
+      scannedReviewRows = Math.max(scannedReviewRows, questions.length);
+      // Which provider produced rows whose options the reading does not contain, so the tier table can
+      // record a provider that collapses option lists instead of trusting it on stems alone.
+      const optionDefectProviders: Record<string, number> = {};
+      for (const row of questions as any[]) {
+        if (row.optionNotInSource !== true) continue;
+        const provider = String(row.generatedBy || 'unknown').split('/')[0];
+        optionDefectProviders[provider] = (optionDefectProviders[provider] || 0) + 1;
+      }
+      scannedOptionDefects = Object.keys(optionDefectProviders).length
+        ? { rows: Object.values(optionDefectProviders).reduce((sum, count) => sum + count, 0), providers: optionDefectProviders }
+        : null;
+    }
     // A transcription can mangle a word before any model sees it, and every later stage then treats
     // the corrupted sentence as the source. This flags such a row for a person; it never drops or
     // rewrites one, and a clean file gains no new badge.
@@ -1118,7 +1144,7 @@ export async function handleAiRoutes(
       ...(scannedReviewRows
         ? {
           warnings: ['هذه الأسئلة مستخرجة من ملف مصوّر (سكان)، وقراءتها تقديرية. راجع كل سؤال وإجابته قبل النشر.'],
-          scannedReview: { rows: scannedReviewRows },
+          scannedReview: { rows: scannedReviewRows, ...(scannedOptionDefects ? { optionDefects: scannedOptionDefects } : {}) },
         }
         : {}),
       questionsProposed: proposedQuestions,
