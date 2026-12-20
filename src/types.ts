@@ -618,6 +618,12 @@ export interface GenerationCoverage {
   questionsDropped: number;
   droppedByReason: { tooFewOptions: number; unresolvableAnswerKey: number; unsupportedGrounding: number; duplicates: number };
   questionsReturned: number;
+  /**
+   * Whole sentences the run wants the reader to see, already in their language. A scanned file puts
+   * the sentence saying the read is approximate here, and it has to reach the screen: it was written
+   * into the response and nothing rendered it.
+   */
+  warnings?: string[];
 }
 
 export interface GeneratedQuiz {

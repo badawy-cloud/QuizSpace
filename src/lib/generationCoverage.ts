@@ -35,6 +35,8 @@ export function mergeGenerationCoverage(
       duplicates: total(coverage => coverage.droppedByReason?.duplicates),
     },
     groundingDropSamples: parts.flatMap(coverage => coverage.groundingDropSamples || []).slice(0, 40),
+    // Every part that wants to say something gets to say it, once.
+    warnings: [...new Set(parts.flatMap(coverage => coverage.warnings || []))],
     // The count the reader sees beside it is the editor's own, so this has to be the merged count and
     // not the sum of what each call claimed to return.
     questionsReturned: mergedQuestionCount,

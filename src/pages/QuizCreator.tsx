@@ -3050,7 +3050,21 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
 
           {/* When the site cannot read the file, hand the person a way through instead of an error. */}
           {wizardStep === 1 && (
-            <ScannedFileFallback isAr={isAr} onImport={(imported) => setQuestions(imported)} />
+            <ScannedFileFallback
+              isAr={isAr}
+              onImport={(imported) => {
+                // The import used to fill the editor and leave the reader on step one with nothing to
+                // press: the questions were in state and no screen said so. Land them in the editor.
+                setQuestions(imported);
+                goToEditor();
+                showToast(
+                  'success',
+                  isAr
+                    ? `أُضيفت ${imported.length} سؤالًا إلى المحرر. راجع كل سؤال قبل النشر.`
+                    : `Added ${imported.length} questions to the editor. Review each one before publishing.`,
+                );
+              }}
+            />
           )}
 
           {wizardStep === 1 && hasResumableWork && !resumeRequested && (
@@ -4501,9 +4515,12 @@ A computer is a digital electronic machine...
                   const failedPart = generationCoverage.sectionsFailed > 0
                     ? ` ${generationCoverage.sectionsFailed} جزء ماقرأناهوش، فأسئلته ناقصة من العدد ده — جرّب ترفع الملف تاني.`
                     : '';
+                  // A run that wants to explain itself says it in its own words: the scanned-file
+                  // sentence lives here, and it used to stop at the console.
+                  const noticePart = (generationCoverage.warnings || []).map(warning => ` ${warning}`).join('');
                   // One number, the published one, which this component keeps equal to the editor's
                   // own array. The editor count is not printed beside it any more: there is only one.
-                  return `${readPart}${emptyPart} وأعدنا ${generationCoverage.questionsReturned} سؤالًا.${droppedPart}${failedPart} راجعهم قبل الحفظ.`;
+                  return `${readPart}${emptyPart} وأعدنا ${generationCoverage.questionsReturned} سؤالًا.${droppedPart}${failedPart}${noticePart} راجعهم قبل الحفظ.`;
                 })()}
               </div>
             )}
