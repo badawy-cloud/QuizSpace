@@ -7,6 +7,7 @@ import type { GenerationCoverage } from '../types';
 import { generateQuizWithFallback, validateAndCleanQuiz } from './useQuizzes';
 import { ocrAttachment } from '../lib/cosmoOcr';
 import { createExtractionJob, getExtractionJob, generateQuizFromTranscription } from '../services/aiWorkerClient';
+import { mergeGenerationCoverage } from '../lib/generationCoverage';
 
 
 export interface ProgressState {
@@ -218,7 +219,51 @@ export function useQuizGenerator() {
         if (emptyPage >= 0) throw new Error(`الصفحة ${emptyPage + 1} ما اتقريتش. لم يتم إنشاء اختبار من قراءة ناقصة.`);
         // The text pages' own lines, with the file's font weight, so the route can read the answers from the
         // document instead of asking a model to guess them. Absent for a file that was all images.
-        const result = await generateQuizFromTranscription({ transcription: ocr.text, pageCount, customInstruction, ...(ocr.lines && ocr.lines.length ? { lines: ocr.lines } : {}) }) as GeneratedQuiz & { warnings?: string[] };
+        const textLayerLines = ocr.lines && ocr.lines.length ? ocr.lines : null;
+        let result: GeneratedQuiz & { warnings?: string[]; coverage?: any };
+        if (textLayerLines) {
+          // A file with its own text is read whole: the analyser needs every line at once to pair a
+          // stem with its own options, and that path is the one that reads a paper completely.
+          result = await generateQuizFromTranscription({ transcription: ocr.text, pageCount, customInstruction, lines: textLayerLines }) as GeneratedQuiz & { warnings?: string[]; coverage?: any };
+        } else {
+          // A scan is read a page at a time. Sent whole, its transcription sections into dozens of
+          // parts, which no single request can finish: the connection dies mid-file, the worker is
+          // killed with it, and the generation is spent for nothing. One page is one request, and a
+          // page that fails costs its own rows instead of the file.
+          const pageTexts = ocr.text.split(/^--- صفحة \d+ ---$/m).slice(1);
+          const parts = pageTexts.length ? pageTexts : [ocr.text];
+          const merged: any = { title: '', description: '', questions: [], warnings: [] as string[] };
+          const partCoverages: any[] = [];
+          let failedPages = 0;
+          for (let index = 0; index < parts.length; index += 1) {
+            setProgress({
+              current: index,
+              total: parts.length,
+              percentage: Math.round((index / parts.length) * 100),
+              stage: 'extracting',
+              message: `جارٍ استخراج أسئلة الصفحة ${index + 1} من ${parts.length}...`,
+            });
+            try {
+              const part = await generateQuizFromTranscription({
+                transcription: `--- صفحة ${index + 1} ---\n${parts[index]}`,
+                pageCount: 1,
+                customInstruction,
+              }) as GeneratedQuiz & { warnings?: string[]; coverage?: any };
+              if (part.coverage) partCoverages.push(part.coverage);
+              if (!merged.title && part.title) merged.title = part.title;
+              if (!merged.description && part.description) merged.description = part.description;
+              if (Array.isArray(part.questions)) merged.questions.push(...part.questions);
+              if (part.warnings?.length) merged.warnings.push(...part.warnings);
+            } catch (error) {
+              failedPages += 1;
+              merged.warnings.push(`تعذر استخراج أسئلة الصفحة ${index + 1}: ${error instanceof Error ? error.message : String(error)}`);
+            }
+          }
+          if (!merged.questions.length) throw new Error(merged.warnings[0] || 'تعذر استخراج أسئلة من صفحات الملف.');
+          if (failedPages) merged.warnings.push(`تعذر استخراج أسئلة ${failedPages} من ${parts.length} صفحات.`);
+          result = merged;
+          result.coverage = partCoverages.length ? mergeGenerationCoverage(partCoverages, merged.questions.length) : undefined;
+        }
         console.info('Scanned-PDF quiz pipeline timing', { pageCount, ocrWallMs: ocr.wallMs, totalWallMs: Date.now() - scanTimer, transcriptionChars: ocr.text.length, warnings: result.warnings, coverage: result.coverage });
         accumulatedQuestions = result.questions || [];
         fileGenerationCoverage = result.coverage;

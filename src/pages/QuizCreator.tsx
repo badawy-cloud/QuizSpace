@@ -2017,6 +2017,15 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
         && uploadedFile.size >= 30_000
         && extractedQuestionCount < 10;
       if ((!hasUsableQuestions || lowCoverageLiteralResult || lowCoverageGeneratedResult) && activeExtractionMode === 'literal') {
+        // The person uploaded their own paper and asked for its questions. If the read came back
+        // short, the page writes new questions from the content instead - a different product from
+        // what they asked for, so it is said out loud and not only in a progress line.
+        showToast(
+          'info',
+          isAr
+            ? `الملف أعطى ${extractedQuestionCount} سؤالًا فقط، فانتقلنا إلى توليد أسئلة جديدة من محتواه بدلًا من استخراج أسئلته. ستجد الأسئلة المولّدة في المسودة، ومصدرها شرح الملف لا أسئلته.`
+            : `The file gave only ${extractedQuestionCount} question(s), so new questions are being written from its content instead of extracted from it. The draft will hold generated questions, not the paper's own.`,
+        );
         setExtractionMode('generate');
         setOcrProgress(prev => prev ? {
           ...prev,
