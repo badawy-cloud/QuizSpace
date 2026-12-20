@@ -1,0 +1,281 @@
+// Google Drive backup from the app, same narrow scope and same file
+// format as the website: drive.file, so Quiz Space only ever sees the
+// files it created itself, in the member's own Drive. The snapshot
+// itself is built/restored by the account-security Edge Function; this
+// service only moves the file with the member's own Google token.
+// Note: drive.file visibility is per OAuth client, so copies the
+// website created may not list here (different Google client) — the
+// file format is identical and local export/import bridges the two.
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:google_sign_in/google_sign_in.dart';
+
+import '../security/pinned_http.dart';
+
+class DriveBackupException implements Exception {
+  const DriveBackupException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+class DriveBackupFileInfo {
+  const DriveBackupFileInfo({
+    required this.id,
+    required this.name,
+    this.createdTime,
+    this.description,
+    this.sizeBytes,
+  });
+
+  final String id;
+  final String name;
+  final DateTime? createdTime;
+  final String? description;
+  final int? sizeBytes;
+}
+
+class DriveBackupService {
+  DriveBackupService();
+
+  static const String driveFileScope =
+      'https://www.googleapis.com/auth/drive.file';
+  static const String folderName = 'Quiz Space Backups';
+  static const String _driveApi = 'https://www.googleapis.com/drive/v3/files';
+  static const String _driveUpload =
+      'https://www.googleapis.com/upload/drive/v3/files';
+
+  String? _accessToken;
+  String? _folderId;
+  bool _initialized = false;
+
+  bool get connected => _accessToken != null;
+
+  Future<void> _ensureInitialized() async {
+    if (_initialized) return;
+    const defined = String.fromEnvironment('GOOGLE_SERVER_CLIENT_ID');
+    final serverClientId = defined.isEmpty
+        ? '14310881484-jf8mf8hj33boe7jmc0lajp4fbi74nh12.apps.googleusercontent.com'
+        : defined;
+    await GoogleSignIn.instance.initialize(serverClientId: serverClientId);
+    _initialized = true;
+  }
+
+  /// Asks Google for the drive.file scope. The member picks the account
+  /// and can refuse; nothing is stored server-side.
+  Future<void> connect() async {
+    await _ensureInitialized();
+    try {
+      final authorization = await GoogleSignIn.instance.authorizationClient
+          .authorizeScopes(const [driveFileScope]);
+      _accessToken = authorization.accessToken;
+    } on GoogleSignInException catch (error) {
+      throw DriveBackupException(switch (error.code) {
+        GoogleSignInExceptionCode.canceled =>
+          'أُلغي ربط Drive قبل منح الإذن. جرّب تاني واضغط «السماح».',
+        _ =>
+          'تعذر ربط Google Drive. تأكد إن حساب Google مسجل على الجهاز وحاول تاني.',
+      });
+    }
+    if (_accessToken == null || _accessToken!.isEmpty) {
+      throw const DriveBackupException(
+          'لم تُمنح صلاحية الوصول إلى Google Drive، فلم يُحفظ شيء.');
+    }
+    _folderId = await _ensureFolder();
+  }
+
+  void disconnect() {
+    _accessToken = null;
+    _folderId = null;
+  }
+
+  Future<Map<String, dynamic>> _request(
+    String method,
+    Uri uri, {
+    Object? jsonBody,
+    List<int>? rawBody,
+    String? contentType,
+  }) async {
+    final token = _accessToken;
+    if (token == null) {
+      throw const DriveBackupException('اربط Google Drive الأول.');
+    }
+    final client =
+        createPinnedHttpClient(connectionTimeout: const Duration(seconds: 8));
+    try {
+      final request = await client.openUrl(method, uri)
+          .timeout(const Duration(seconds: 15));
+      request.headers
+        ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
+        ..set(HttpHeaders.acceptHeader, 'application/json');
+      if (jsonBody != null) {
+        request.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
+        request.add(utf8.encode(jsonEncode(jsonBody)));
+      } else if (rawBody != null) {
+        if (contentType != null) {
+          request.headers.set(HttpHeaders.contentTypeHeader, contentType);
+        }
+        request.add(rawBody);
+      }
+      final response =
+          await request.close().timeout(const Duration(seconds: 30));
+      final text = await response.transform(utf8.decoder).join();
+      if (response.statusCode == 403 &&
+          (text.contains('SERVICE_DISABLED') ||
+              text.contains('accessNotConfigured') ||
+              text.contains('drive.googleapis.com'))) {
+        disconnect();
+        throw const DriveBackupException(
+            'خدمة Google Drive متوقفة في مشروع التطبيق على Google Cloud. '
+            'لازم يتفعّل Google Drive API للمشروع، وبعدها جرّب من جديد. '
+            'لحد ما يتفعّل، استخدم تنزيل ملف النسخة تحت.');
+      }
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        disconnect();
+        throw const DriveBackupException(
+            'انتهت صلاحية الاتصال بـ Google Drive أو الإذن ناقص. أعد الربط واختر «السماح» لصلاحية Drive.');
+      }
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw const DriveBackupException(
+            'تعذر إكمال العملية مع Google Drive. حاول مرة أخرى.');
+      }
+      if (text.trim().isEmpty) return <String, dynamic>{};
+      final decoded = jsonDecode(text);
+      return decoded is Map
+          ? Map<String, dynamic>.from(decoded)
+          : <String, dynamic>{'value': decoded};
+    } on DriveBackupException {
+      rethrow;
+    } on SocketException {
+      throw const DriveBackupException(
+          'مفيش اتصال بالإنترنت. راجع الشبكة وحاول مرة أخرى.');
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<String> _ensureFolder() async {
+    final query = Uri.encodeQueryComponent(
+        "name = '$folderName' and mimeType = 'application/vnd.google-apps.folder' and trashed = false");
+    final found = await _request(
+        'GET', Uri.parse('$_driveApi?q=$query&fields=files(id,name)'));
+    final files = found['files'];
+    if (files is List && files.isNotEmpty && files.first is Map) {
+      return (files.first as Map)['id']?.toString() ?? '';
+    }
+    final created = await _request('POST', Uri.parse(_driveApi), jsonBody: {
+      'name': folderName,
+      'mimeType': 'application/vnd.google-apps.folder',
+    });
+    return created['id']?.toString() ?? '';
+  }
+
+  Future<List<DriveBackupFileInfo>> listBackups() async {
+    _folderId ??= await _ensureFolder();
+    final query = Uri.encodeQueryComponent(
+        "'$_folderId' in parents and trashed = false");
+    final body = await _request(
+      'GET',
+      Uri.parse(
+          '$_driveApi?q=$query&orderBy=createdTime desc&fields=files(id,name,createdTime,description,size)'),
+    );
+    final files = body['files'];
+    if (files is! List) return const [];
+    return files.whereType<Map>().map((row) {
+      final map = Map<String, dynamic>.from(row);
+      return DriveBackupFileInfo(
+        id: map['id']?.toString() ?? '',
+        name: map['name']?.toString() ?? '',
+        createdTime: DateTime.tryParse(map['createdTime']?.toString() ?? ''),
+        description: map['description']?.toString(),
+        sizeBytes: int.tryParse(map['size']?.toString() ?? ''),
+      );
+    }).toList();
+  }
+
+  Future<void> uploadBackup({
+    required String fileName,
+    required String description,
+    required String jsonText,
+  }) async {
+    _folderId ??= await _ensureFolder();
+    const boundary = 'quiz-space-backup-boundary';
+    final metadata = jsonEncode({
+      'name': fileName,
+      'description': description,
+      'parents': [_folderId],
+      'mimeType': 'application/json',
+    });
+    final payload = utf8.encode(
+      '--$boundary\r\n'
+      'Content-Type: application/json; charset=UTF-8\r\n\r\n'
+      '$metadata\r\n'
+      '--$boundary\r\n'
+      'Content-Type: application/json\r\n\r\n'
+      '$jsonText\r\n'
+      '--$boundary--',
+    );
+    await _request(
+      'POST',
+      Uri.parse('$_driveUpload?uploadType=multipart'),
+      rawBody: payload,
+      contentType: 'multipart/related; boundary=$boundary',
+    );
+  }
+
+  Future<String> downloadBackup(String fileId) async {
+    final token = _accessToken;
+    if (token == null) {
+      throw const DriveBackupException('اربط Google Drive الأول.');
+    }
+    final client =
+        createPinnedHttpClient(connectionTimeout: const Duration(seconds: 8));
+    try {
+      final request = await client
+          .getUrl(Uri.parse('$_driveApi/$fileId?alt=media'))
+          .timeout(const Duration(seconds: 15));
+      request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      final response =
+          await request.close().timeout(const Duration(seconds: 30));
+      final text = await response.transform(utf8.decoder).join();
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw const DriveBackupException(
+            'تعذر تنزيل النسخة من Drive. حاول مرة أخرى.');
+      }
+      return text;
+    } on DriveBackupException {
+      rethrow;
+    } on SocketException {
+      throw const DriveBackupException(
+          'مفيش اتصال بالإنترنت. راجع الشبكة وحاول مرة أخرى.');
+    } finally {
+      client.close(force: true);
+    }
+  }
+}
+
+/// quiz-space-backup-2026-12-20-1405.json — same name the website writes.
+String backupFileName(DateTime at) {
+  String pad(int value) => value.toString().padLeft(2, '0');
+  return 'quiz-space-backup-${at.year}-${pad(at.month)}-${pad(at.day)}-'
+      '${pad(at.hour)}${pad(at.minute)}.json';
+}
+
+String backupDescription(Map<String, dynamic> snapshot) {
+  final quizzes = snapshot['quizzes'];
+  final attempts = snapshot['attempts'];
+  var questions = 0;
+  if (quizzes is List) {
+    for (final quiz in quizzes) {
+      if (quiz is Map && quiz['questions'] is List) {
+        questions += (quiz['questions'] as List).length;
+      }
+    }
+  }
+  return 'Quiz Space backup - ${quizzes is List ? quizzes.length : 0} quizzes - '
+      '$questions questions - ${attempts is List ? attempts.length : 0} attempts - '
+      '${snapshot['createdAt'] ?? ''}';
+}

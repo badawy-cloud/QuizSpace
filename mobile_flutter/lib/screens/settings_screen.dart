@@ -410,7 +410,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
               ),
               const SizedBox(height: QsSpace.xl),
-              rise(QsSecuritySection(service: widget.securityService)),
+              rise(QsSecuritySection(service: widget.securityService, onSignOut: widget.repository.signOut)),
               const SizedBox(height: QsSpace.xl),
               rise(const _GroupHeader(
                 icon: Icons.admin_panel_settings_outlined,

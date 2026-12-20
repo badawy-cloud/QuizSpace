@@ -3,6 +3,7 @@ import { AlertCircle, ArrowRight, Check, Chrome, Lock, Mail, RefreshCw, ShieldCh
 import { useAuth } from '../context/AuthContext';
 import { OtpInput } from './OtpInput';
 import { EmailVerificationStep } from './EmailVerificationStep';
+import { SecurityChallengePanel } from './SecurityGate';
 import { MainLogo } from './MainLogo';
 import { isStrongPassword, passwordRequirementMessage } from '../lib/passwordPolicy';
 import { validateSignUpFields } from '../lib/authFormValidation';
@@ -15,7 +16,7 @@ interface AuthModalProps {
 }
 
 export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, initialMode = 'login' }) => {
-  const { signIn, signInWithGoogle, signUp, verifyMfaCode, passwordRecovery, clearPasswordRecovery, requestPasswordReset, verifyRecoveryCode, updatePassword, accountBlockedMessage } = useAuth();
+  const { signIn, signInWithGoogle, signUp, verifyMfaCode, securityChallenge, passwordRecovery, clearPasswordRecovery, requestPasswordReset, verifyRecoveryCode, updatePassword, accountBlockedMessage } = useAuth();
 
   const [mode, setMode] = useState<'login' | 'register'>(initialMode);
   const [username, setUsername] = useState('');
@@ -474,6 +475,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, initialMo
                 تسجيل الدخول الآن
               </button>
             </div>
+          ) : step === '2fa' && securityChallenge?.needsVerification ? (
+            <SecurityChallengePanel lang="ar" />
           ) : step === '2fa' ? (
             <form onSubmit={handleMfaVerify} className="space-y-5" noValidate>
               <label htmlFor="auth-mfa-code" className="sr-only">رمز المصادقة الثنائية</label>

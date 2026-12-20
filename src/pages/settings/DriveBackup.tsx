@@ -201,6 +201,53 @@ export default function DriveBackup({ lang, userId, userEmail, userName }: Drive
     }
   };
 
+  const handleLocalExport = async () => {
+    setIsBackingUp(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const snapshot = await buildSnapshot(userId, connectedEmail, userName ?? null);
+      const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = snapshotFileName(new Date(snapshot.createdAt));
+      link.click();
+      URL.revokeObjectURL(url);
+      setNotice(isAr ? 'نزل ملف النسخة الاحتياطية على جهازك.' : 'Backup file downloaded to this device.');
+    } catch {
+      setError(isAr ? 'تعذر تجهيز ملف النسخة.' : 'Could not build the backup file.');
+    } finally {
+      setIsBackingUp(false);
+    }
+  };
+
+  const handleLocalImport = async (file: File) => {
+    setError(null);
+    setNotice(null);
+    setResult(null);
+    setIsRestoring(true);
+    try {
+      const parsed = parseSnapshot(await file.text());
+      if (!parsed.ok || !parsed.snapshot) {
+        setError(isAr ? 'هذا الملف ليس نسخة احتياطية من Quiz Space.' : 'This file is not a Quiz Space backup.');
+        return;
+      }
+      const restored = parsed.snapshot;
+      const context = await readRestoreContext(userId, restored.quizzes.map((quiz) => quiz.id));
+      setPending({
+        file: { id: 'local', name: file.name, createdTime: restored.createdAt },
+        snapshot: restored,
+        plan: planRestore(restored, context),
+      });
+      setRestoreProfile(false);
+    } catch {
+      setError(isAr ? 'تعذر قراءة الملف.' : 'Could not read that file.');
+    } finally {
+      setIsRestoring(false);
+    }
+  };
+
   const handleDisconnect = () => {
     clearSession(userId);
     setSession(null);
@@ -362,6 +409,24 @@ export default function DriveBackup({ lang, userId, userEmail, userName }: Drive
               {isConnecting ? (isAr ? 'جاري الربط...' : 'Connecting...') : isAr ? 'اربط Google Drive' : 'Connect Google Drive'}
             </button>
           )}
+          <button type="button" onClick={handleLocalExport} disabled={isBackingUp} className={secondaryButton}>
+            <FileJson className="h-4 w-4" />
+            {isAr ? 'تنزيل ملف نسخة' : 'Download backup file'}
+          </button>
+          <label className={`${secondaryButton} cursor-pointer`}>
+            <RotateCcw className="h-4 w-4" />
+            {isAr ? 'استعادة من ملف' : 'Restore from file'}
+            <input
+              type="file"
+              accept="application/json,.json"
+              className="hidden"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) void handleLocalImport(file);
+                event.target.value = '';
+              }}
+            />
+          </label>
           {session ? (
             <button type="button" onClick={() => session && loadBackups(session)} disabled={isLoadingList} className={secondaryButton}>
               <RotateCcw className={`h-4 w-4 ${isLoadingList ? 'animate-spin' : ''}`} />

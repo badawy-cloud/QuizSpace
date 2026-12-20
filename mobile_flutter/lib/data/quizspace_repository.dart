@@ -25,6 +25,7 @@ import '../models/profile_models.dart';
 import '../models/quiz_models.dart';
 import '../security/app_integrity.dart';
 import '../security/pinned_http.dart';
+import '../services/account_security_api.dart';
 import '../services/connectivity_service.dart';
 import '../services/creator_draft_store.dart';
 import '../services/offline_queue.dart';
@@ -3695,9 +3696,14 @@ class QuizSpaceRepository {
         ..set(HttpHeaders.acceptHeader, 'application/json')
         ..set('apikey', supabaseAnonKey)
         ..set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      // Unified 2FA gate: the server refuses app actions from an
+      // unverified or revoked installation when two-factor is on.
+      final securityApi = AccountSecurityApi.instance;
       request.add(utf8.encode(jsonEncode({
         'action': action,
         if (quizId != null) 'quiz_id': quizId,
+        'device_id': await securityApi.deviceId(),
+        'device_session_token': await securityApi.sessionToken(),
         ...?extra,
       })));
 

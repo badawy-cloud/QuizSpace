@@ -23,6 +23,7 @@ import 'security/pinned_http.dart'
 import 'security/security_flags.dart';
 import 'security/secure_session_storage.dart';
 import 'widgets/offline_banner.dart';
+import 'widgets/security_gate.dart';
 import 'widgets/update_gate.dart';
 import 'services/connectivity_service.dart';
 import 'services/offline_queue.dart';
@@ -261,7 +262,10 @@ class _AuthGateState extends State<_AuthGate> {
       );
     }
 
-    return NativeAppShell(repository: _repository);
+    return QsSecurityGate(
+      onSignOut: _repository.signOut,
+      child: NativeAppShell(repository: _repository),
+    );
   }
 }
 

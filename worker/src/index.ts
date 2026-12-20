@@ -500,6 +500,26 @@ async function handler(request: Request, env: Env, _ctx: WorkerExecutionContext)
   }
 }
 
+/** Scheduled account deletions whose grace week ended. No-op until the
+ * shared secret is set here and in the Edge Function's secrets. */
+async function processDueAccountDeletions(env: Env): Promise<void> {
+  const secret = env.ACCOUNT_SECURITY_CRON_SECRET?.trim();
+  if (!secret || !env.SUPABASE_URL || env.SUPABASE_URL.includes('placeholder')) return;
+  const response = await fetch(
+    `${env.SUPABASE_URL.replace(/\/+$/, '')}/functions/v1/account-security`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: env.SUPABASE_ANON_KEY,
+        'x-cron-secret': secret,
+      },
+      body: JSON.stringify({ action: 'process_due_deletions' }),
+    },
+  );
+  if (!response.ok) throw new Error(`account-security ${response.status}`);
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: WorkerExecutionContext): Promise<Response> {
     try {
@@ -531,6 +551,7 @@ export default {
     ctx.waitUntil(deleteExpiredCosmoFiles(env).catch(error => console.error('Cosmo file cleanup failed', error)));
     ctx.waitUntil(deleteStaleExtractionUploads(env).catch(error => console.error('Extraction upload sweep failed', error)));
     ctx.waitUntil(expireLapsedSubscriptions(env).catch(error => console.error('Subscription expiry sweep failed', error)));
+    ctx.waitUntil(processDueAccountDeletions(env).catch(error => console.error('Account deletion sweep failed', error)));
     // Every quiz that is still filed as عام gets a real subject here, whichever path created it.
     ctx.waitUntil(classifyPendingQuizzes(env)
       .then(result => console.log('Quiz classification sweep', JSON.stringify(result)))

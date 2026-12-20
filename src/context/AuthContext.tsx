@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { clearCachedProfileStats, readCachedProfileStats, removeCurrentDevicePushSubscription, resetAdminNotificationCache } from '../lib/db';
 import { supabase } from '../lib/supabaseClient';
 import { PLACEHOLDER_AVATAR, getDefaultAvatar } from '../constants/profileAssets';
@@ -12,6 +12,11 @@ import { requestGoogleIdToken } from '../lib/googleIdentity';
 import { Capacitor } from '@capacitor/core';
 import { ErrorCode, GoogleSignIn } from '@capawesome/capacitor-google-sign-in';
 import { useSessionPulse } from '../hooks/useSessionPulse';
+import {
+  registerDeviceSession,
+  verifySecurityCode,
+  type RegisterResult,
+} from '../lib/accountSecurity';
 
 // The suspension flag is polled on an interval and on every visibility change, and each
 // poll is a full round trip to a slow endpoint. Share one request per user for a short
@@ -62,6 +67,11 @@ interface AuthContextType {
   bootstrapFailures: number;
   // MFA (2FA) - uses Supabase's built-in TOTP MFA, not a hand-rolled implementation.
   mfaRequired: boolean;
+  /** Unified (web+app) second-factor challenge for this browser, when pending. */
+  securityChallenge: RegisterResult | null;
+  /** Scheduled account deletion the member can still cancel, when present. */
+  deletionScheduled: RegisterResult['deletion'];
+  refreshSecurity: () => Promise<RegisterResult | null>;
   accountBlockedMessage: string | null;
   passwordRecovery: boolean;
   clearPasswordRecovery: () => void;
@@ -228,6 +238,44 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
   const [mfaRequired, setMfaRequired] = useState(false);
+  const [legacyMfaRequired, setLegacyMfaRequired] = useState(false);
+  const [securityChallenge, setSecurityChallenge] = useState<RegisterResult | null>(null);
+  const [deletionScheduled, setDeletionScheduled] = useState<RegisterResult['deletion']>(null);
+  const securityCheckAt = useRef(0);
+
+  // One gate, two systems: legacy Supabase MFA (aal2) and the unified
+  // web+app second factor. Either one pending blocks the app.
+  useEffect(() => {
+    setMfaRequired(legacyMfaRequired || Boolean(securityChallenge?.needsVerification));
+  }, [legacyMfaRequired, securityChallenge]);
+
+  const refreshSecurity = useCallback(async (): Promise<RegisterResult | null> => {
+    const { data: { session: active } } = await supabase.auth.getSession();
+    if (!active?.user) {
+      setSecurityChallenge(null);
+      setDeletionScheduled(null);
+      return null;
+    }
+    try {
+      const result = await registerDeviceSession();
+      if (result.revoked) {
+        await supabase.auth.signOut({ scope: 'local' });
+        setSession(null);
+        setUser(null);
+        setSecurityChallenge(null);
+        return result;
+      }
+      setSecurityChallenge(result.needsVerification ? result : null);
+      setDeletionScheduled(result.deletion);
+      return result;
+    } catch {
+      // account_deleted: the grace week ended and the server removed it.
+      await supabase.auth.signOut({ scope: 'local' });
+      setSession(null);
+      setUser(null);
+      return null;
+    }
+  }, []);
   const [passwordRecovery, setPasswordRecovery] = useState(false);
   const [accountBlockedMessage, setAccountBlockedMessage] = useState<string | null>(null);
   const [bootstrapError, setBootstrapError] = useState<string | null>(null);
@@ -244,6 +292,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const { data: { session: activeSession } } = await supabase.auth.getSession();
     const activeUserId = activeSession?.user?.id;
     if (!activeUserId) return;
+    if (Date.now() - securityCheckAt.current > 25_000) {
+      securityCheckAt.current = Date.now();
+      void refreshSecurity();
+    }
     const suspended = await fetchSuspensionFlag(activeUserId);
     if (suspended) {
       setAccountBlockedMessage(ACCOUNT_SUSPENDED_MESSAGE);
@@ -251,7 +303,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setSession(null);
       setUser(null);
     }
-  }, []);
+  }, [refreshSecurity]);
   // A suspended member is caught by the shared heartbeat: immediately when the tab comes back, then
   // 30 s while they are interacting and slower once the tab is quiet. The database refuses a
   // suspended account's writes in the meantime, so this only decides how soon they see the message.
@@ -289,6 +341,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           return;
         }
 
+        // Second-factor gates on every session restore and Google sign-in
+        // too, not only password sign-in: a restored aal1 session or an
+        // untrusted browser must not walk straight in.
+        await withTimeout((async () => {
+          const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+          if (generation === syncGeneration) {
+            setLegacyMfaRequired(aal?.nextLevel === 'aal2' && aal.nextLevel !== aal.currentLevel);
+          }
+          await refreshSecurity();
+        })(), PROFILE_BOOTSTRAP_TIMEOUT_MS).catch(() => undefined);
         try {
           const resolvedUser = await withTimeout(fetchAppUser(nextUser), PROFILE_BOOTSTRAP_TIMEOUT_MS);
           if (generation === syncGeneration) setUser(resolvedUser);
@@ -541,8 +603,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     // Check if this session needs a second MFA factor (Supabase's native AAL system).
     const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
-    if (aal?.nextLevel === 'aal2' && aal.nextLevel !== aal.currentLevel) {
-      setMfaRequired(true);
+    const legacy = aal?.nextLevel === 'aal2' && aal.nextLevel !== aal.currentLevel;
+    setLegacyMfaRequired(legacy);
+    const security = await refreshSecurity();
+    if (legacy || security?.needsVerification) {
       return { status: 'MFA_REQUIRED' };
     }
     return { status: 'SUCCESS' };
@@ -646,6 +710,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const verifyMfaCode = async (code: string) => {
+    if (securityChallenge?.needsVerification) {
+      await verifySecurityCode('totp', code.trim());
+      await refreshSecurity();
+      return;
+    }
     const { data: factors } = await supabase.auth.mfa.listFactors();
     const totpFactor = factors?.totp?.[0];
     if (!totpFactor) throw new Error('لم يتم العثور على عامل التحقق الثنائي.');
@@ -659,7 +728,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       code,
     });
     if (verifyError) throw new Error('كود التحقق غير صحيح أو منتهي الصلاحية.');
-    setMfaRequired(false);
+    setLegacyMfaRequired(false);
+    await refreshSecurity();
   };
 
   const enrollMfa = async () => {
@@ -693,6 +763,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         bootstrapError,
         bootstrapFailures,
         mfaRequired,
+        securityChallenge,
+        deletionScheduled,
+        refreshSecurity,
         accountBlockedMessage,
         signUp,
         signIn,

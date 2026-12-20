@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - 'supabase/functions/mobile-firebase-session-v2/**'
+      - 'supabase/functions/account-security/**'
+      - 'supabase/functions/_shared/securityCore.ts'
       - 'supabase/functions/send-promotion-push/**'
       - 'supabase/functions/send-daily-engagement-reminders/**'
       - 'supabase/functions/sync-native-releases/**'
@@ -13,9 +15,9 @@ on:
   workflow_dispatch:
     inputs:
       functions:
-        # Empty deploys all five. Set it to a space-separated subset when one track must not move,
+        # Empty deploys all six. Set it to a space-separated subset when one track must not move,
         # for example "send-daily-engagement-reminders dispatch-notification-push".
-        description: 'Function names to deploy (space separated); empty deploys all five'
+        description: 'Function names to deploy (space separated); empty deploys all six'
         required: false
         default: ''
 
@@ -69,11 +71,11 @@ jobs:
           if [[ -n "${FUNCTIONS:-}" ]]; then
             read -r -a function_names <<< "$FUNCTIONS"
           else
-            function_names=(mobile-firebase-session-v2 send-promotion-push dispatch-notification-push send-daily-engagement-reminders sync-native-releases)
+            function_names=(mobile-firebase-session-v2 account-security send-promotion-push dispatch-notification-push send-daily-engagement-reminders sync-native-releases)
           fi
           for function_name in "${function_names[@]}"; do
             case "$function_name" in
-              mobile-firebase-session-v2|send-promotion-push|dispatch-notification-push|send-daily-engagement-reminders|sync-native-releases) ;;
+              mobile-firebase-session-v2|account-security|send-promotion-push|dispatch-notification-push|send-daily-engagement-reminders|sync-native-releases) ;;
               *) echo "Unknown function: $function_name" >&2; exit 1 ;;
             esac
             pnpm exec supabase functions deploy "$function_name" \

@@ -14,12 +14,13 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { EmailVerificationStep } from '../components/EmailVerificationStep';
+import { SecurityChallengePanel } from '../components/SecurityGate';
 import { MainLogo } from '../components/MainLogo';
 import { passwordRequirementMessage } from '../lib/passwordPolicy';
 import { validateSignUpFields } from '../lib/authFormValidation';
 
 export default function Login() {
-  const { signIn, signInWithGoogle, signUp, verifyMfaCode, mfaRequired, accountBlockedMessage } = useAuth();
+  const { signIn, signInWithGoogle, signUp, verifyMfaCode, mfaRequired, securityChallenge, accountBlockedMessage } = useAuth();
 
   const [isRegister, setIsRegister] = useState(false);
   const [email, setEmail] = useState('');
@@ -398,6 +399,10 @@ export default function Login() {
                     : 'Your account is protected with two-factor authentication. Enter the 6-digit code from your authenticator app.'}
                 </p>
 
+                {securityChallenge?.needsVerification ? (
+                  <div className="mt-7"><SecurityChallengePanel lang={lang} /></div>
+                ) : null}
+                {!securityChallenge?.needsVerification ? (
                 <form onSubmit={handleVerify2FA} className="mt-7 space-y-4" noValidate>
                   <label htmlFor="login-mfa-code" className="sr-only">{isAr ? 'رمز المصادقة الثنائية' : 'Two-factor authentication code'}</label>
                   <input
@@ -432,6 +437,7 @@ export default function Login() {
                     <span>{isAr ? 'تأكيد الرمز والمتابعة' : 'Verify and continue'}</span>
                   </button>
                 </form>
+                ) : null}
 
                 <button
                   type="button"

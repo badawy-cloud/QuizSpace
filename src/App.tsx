@@ -33,6 +33,7 @@ import { PostRegisterOnboardingModal } from './components/PostRegisterOnboarding
 import OverlayPortal from './components/OverlayPortal';
 import DailyQuizCard from './components/DailyQuizCard';
 import {ToastHost, showAppMessage} from './components/Toast';
+import { SecurityApprovalPrompt } from './components/SecurityGate';
 import ProcessingCenterBanner from './components/ProcessingCenterBanner';
 import CommandPalette from './components/CommandPalette';
 import { Star, Edit, Compass, Info, XCircle, Award, Volume2, Globe, Bell, AlertTriangle, ExternalLink, User, Bot, Zap, MessageCircle } from 'lucide-react';
@@ -820,6 +821,7 @@ export default function App() {
   return (
         <>
           <ToastHost />
+          <SecurityApprovalPrompt lang={lang} />
           <OfflineBanner lang={lang} />
           <SEO activeTab={activeTab} lang={lang} />
           {/* The box's reveal is mounted here, at the top of the app, not inside the shell below:

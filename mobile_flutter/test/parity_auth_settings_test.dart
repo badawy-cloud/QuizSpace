@@ -275,7 +275,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
     }
 
-    testWidgets('verified account: status, providers, web-only rows',
+    testWidgets('verified account: status, providers, unified security cards',
         (tester) async {
       final security = _FakeSecurity(const AccountSecurityInfo(
         email: 'member@example.com',
@@ -289,44 +289,15 @@ void main() {
       expect(find.text('Google'), findsOneWidget);
       expect(find.text('تغيير كلمة المرور'), findsWidgets);
 
-      await tester.scrollUntilVisible(find.text('التحقق بخطوتين (TOTP)'), 300,
-          scrollable: find.byType(Scrollable).first);
-      await tester.pump(const Duration(milliseconds: 400));
-      expect(find.textContaining('مش بيغطي التطبيق'), findsOneWidget);
-      await tester.scrollUntilVisible(find.text('حذف الحساب'), 300,
-          scrollable: find.byType(Scrollable).first);
-      await tester.pump(const Duration(milliseconds: 400));
-      expect(find.textContaining('مش متاح حاليًا لا في التطبيق ولا على الموقع'),
-          findsOneWidget);
-    });
-
-    testWidgets('web-only rows open the web settings page', (tester) async {
-      var webOpens = 0;
-      await pumpScreen(
-        tester,
-        app(
-          child: Scaffold(
-            body: ListView(children: [
-              QsSecuritySection(
-                service: _FakeSecurity(const AccountSecurityInfo(
-                  email: 'member@example.com',
-                  emailVerified: true,
-                  providerIds: ['password'],
-                )),
-                onOpenWebSettings: () async => webOpens++,
-              ),
-            ]),
-          ),
-        ),
-      );
+      // Unified security cards replace the old web-only rows. With no
+      // Firebase/server in the test they say so honestly instead of
+      // pretending the tools work.
       await tester.scrollUntilVisible(
-          find.text('افتح إعدادات الأمان على الموقع').first, 300,
+          find.textContaining('أدوات الأمان الموحدة'), 300,
           scrollable: find.byType(Scrollable).first);
       await tester.pump(const Duration(milliseconds: 400));
-      await tester.tap(find.text('افتح إعدادات الأمان على الموقع').first);
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(webOpens, 1);
-      expect(qsWebSettingsUrl, contains('quiz-space.live'));
+      expect(find.textContaining('لسه بتتفعّل على السيرفر'), findsOneWidget);
+      expect(find.textContaining('مش بيغطي التطبيق'), findsNothing);
     });
 
     testWidgets('change password succeeds with re-authentication',

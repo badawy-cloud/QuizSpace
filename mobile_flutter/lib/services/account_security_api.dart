@@ -1,0 +1,443 @@
+// Client for the unified account-security Edge Function: the same TOTP,
+// device sessions, number-matching approval, email-code fallback, scheduled
+// deletion and backup snapshot the website uses. This phone keeps a stable
+// device id and, once trusted, the session token the server issued it —
+// both in the keystore, never in plain preferences.
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:firebase_auth/firebase_auth.dart' as firebase;
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+import '../security/pinned_http.dart';
+
+class AccountSecurityApiException implements Exception {
+  const AccountSecurityApiException(this.code, this.message);
+
+  final String code;
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+/// What register_session answered: whether this phone must still prove
+/// itself, the number a trusted device must pick, and any scheduled
+/// deletion the member can cancel.
+class SecurityGateState {
+  const SecurityGateState({
+    required this.twoFactorEnabled,
+    required this.trusted,
+    required this.needsVerification,
+    this.challengeId,
+    this.matchNumber,
+    this.trustedRecent = false,
+    this.emailAvailable = false,
+    this.deletionDeleteAfter,
+    this.notReady = false,
+    this.revoked = false,
+  });
+
+  final bool twoFactorEnabled;
+  final bool trusted;
+  final bool needsVerification;
+  final String? challengeId;
+  final int? matchNumber;
+  final bool trustedRecent;
+  final bool emailAvailable;
+  final DateTime? deletionDeleteAfter;
+
+  /// Server side not switched on yet: the app behaves exactly as before.
+  final bool notReady;
+
+  /// This installation was revoked from another device.
+  final bool revoked;
+
+  static SecurityGateState fromPayload(Map<String, dynamic> body) {
+    final challenge = body['challenge'];
+    final deletion = body['deletion'];
+    return SecurityGateState(
+      twoFactorEnabled: body['two_factor_enabled'] == true,
+      trusted: body['trusted'] == true,
+      needsVerification: body['needs_verification'] == true,
+      challengeId:
+          challenge is Map ? challenge['id']?.toString() : null,
+      matchNumber: challenge is Map
+          ? (challenge['match_number'] as num?)?.toInt()
+          : null,
+      trustedRecent: body['trusted_recent'] == true,
+      emailAvailable: body['email_available'] == true,
+      deletionDeleteAfter: deletion is Map
+          ? DateTime.tryParse(deletion['delete_after']?.toString() ?? '')
+          : null,
+    );
+  }
+}
+
+class DeviceSessionInfo {
+  const DeviceSessionInfo({
+    required this.id,
+    required this.platform,
+    required this.deviceName,
+    required this.current,
+    required this.trusted,
+    this.ipAddress,
+    this.location,
+    this.lastSeenAt,
+  });
+
+  final String id;
+  final String platform;
+  final String deviceName;
+  final bool current;
+  final bool trusted;
+  final String? ipAddress;
+  final String? location;
+  final DateTime? lastSeenAt;
+
+  static DeviceSessionInfo fromPayload(Map<String, dynamic> row) {
+    return DeviceSessionInfo(
+      id: row['id']?.toString() ?? '',
+      platform: row['platform']?.toString() ?? 'web',
+      deviceName: row['device_name']?.toString() ?? '',
+      current: row['current'] == true,
+      trusted: row['trusted'] == true,
+      ipAddress: row['ip_address']?.toString(),
+      location: row['location']?.toString(),
+      lastSeenAt: DateTime.tryParse(row['last_seen_at']?.toString() ?? ''),
+    );
+  }
+}
+
+class PendingApprovalInfo {
+  const PendingApprovalInfo({
+    required this.id,
+    required this.options,
+    required this.deviceName,
+    this.ipAddress,
+  });
+
+  final String id;
+  final List<int> options;
+  final String deviceName;
+  final String? ipAddress;
+
+  static PendingApprovalInfo fromPayload(Map<String, dynamic> row) {
+    final rawOptions = row['options'];
+    return PendingApprovalInfo(
+      id: row['id']?.toString() ?? '',
+      options: rawOptions is List
+          ? rawOptions
+              .map((value) => (value as num?)?.toInt() ?? 0)
+              .where((value) => value > 0)
+              .toList()
+          : const [],
+      deviceName: row['requester_device_name']?.toString() ?? '',
+      ipAddress: row['requester_ip']?.toString(),
+    );
+  }
+}
+
+class AccountSecurityApi {
+  AccountSecurityApi({
+    String? supabaseUrl,
+    String? supabaseAnonKey,
+    FlutterSecureStorage? storage,
+  })  : _supabaseUrl = supabaseUrl ??
+            const String.fromEnvironment('SUPABASE_URL'),
+        _supabaseAnonKey = supabaseAnonKey ??
+            const String.fromEnvironment('SUPABASE_ANON_KEY'),
+        _storage = storage ?? const FlutterSecureStorage();
+
+  static final AccountSecurityApi instance = AccountSecurityApi();
+
+  static const String _deviceKey = 'qs_security_device_id';
+  static const String _tokenKey = 'qs_security_session_token';
+
+  final String _supabaseUrl;
+  final String _supabaseAnonKey;
+  final FlutterSecureStorage _storage;
+
+  String? _deviceId;
+  String? _sessionToken;
+  bool _loaded = false;
+
+  Future<void> _load() async {
+    if (_loaded) return;
+    _loaded = true;
+    try {
+      _deviceId = await _storage.read(key: _deviceKey);
+      _sessionToken = await _storage.read(key: _tokenKey);
+    } catch (_) {
+      // Keystore unavailable: in-memory identity for this run only.
+    }
+    if (_deviceId == null || _deviceId!.isEmpty) {
+      final random = Random.secure();
+      final suffix = List.generate(
+          16, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'))
+          .join();
+      _deviceId = 'android-$suffix';
+      try {
+        await _storage.write(key: _deviceKey, value: _deviceId);
+      } catch (_) {}
+    }
+  }
+
+  Future<String> deviceId() async {
+    await _load();
+    return _deviceId!;
+  }
+
+  Future<String> sessionToken() async {
+    await _load();
+    return _sessionToken ?? '';
+  }
+
+  Future<void> _keepToken(Object? token) async {
+    if (token is String && token.isNotEmpty) {
+      _sessionToken = token;
+      try {
+        await _storage.write(key: _tokenKey, value: token);
+      } catch (_) {}
+    }
+  }
+
+  /// After revocation: drop the token and rotate the device id so the next
+  /// deliberate sign-in registers as a fresh device.
+  Future<void> forgetInstallation() async {
+    _sessionToken = null;
+    _loaded = false;
+    _deviceId = null;
+    try {
+      await _storage.delete(key: _tokenKey);
+      await _storage.delete(key: _deviceKey);
+    } catch (_) {}
+    await _load();
+  }
+
+  Future<Map<String, dynamic>> call(String action,
+      [Map<String, dynamic> extra = const {}]) async {
+    await _load();
+    final user = firebase.FirebaseAuth.instance.currentUser;
+    if (user == null) {
+      throw const AccountSecurityApiException(
+          'unauthorized', 'سجّل الدخول مرة أخرى.');
+    }
+    if (_supabaseUrl.trim().isEmpty || _supabaseAnonKey.trim().isEmpty) {
+      throw const AccountSecurityApiException(
+          'security_not_ready', 'أدوات الأمان لسه بتتفعّل على السيرفر.');
+    }
+    final idToken = await user.getIdToken();
+    final endpoint = Uri.parse(
+        '${_supabaseUrl.replaceFirst(RegExp(r'/+$'), '')}/functions/v1/account-security');
+    final client =
+        createPinnedHttpClient(connectionTimeout: const Duration(seconds: 8));
+    try {
+      final request = await client.postUrl(endpoint)
+          .timeout(const Duration(seconds: 12));
+      request.headers
+        ..set(HttpHeaders.contentTypeHeader, 'application/json')
+        ..set(HttpHeaders.acceptHeader, 'application/json')
+        ..set('apikey', _supabaseAnonKey)
+        ..set(HttpHeaders.authorizationHeader, 'Bearer $idToken')
+        ..set('x-qs-auth', 'firebase');
+      request.add(utf8.encode(jsonEncode({
+        'action': action,
+        'device_id': _deviceId,
+        'session_token': _sessionToken ?? '',
+        ...extra,
+      })));
+      final httpResponse =
+          await request.close().timeout(const Duration(seconds: 18));
+      final rawBody = await httpResponse
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 8));
+      Map<String, dynamic> body = <String, dynamic>{};
+      if (rawBody.trim().isNotEmpty) {
+        final decoded = jsonDecode(rawBody);
+        if (decoded is Map) body = Map<String, dynamic>.from(decoded);
+      }
+      if (httpResponse.statusCode < 200 || httpResponse.statusCode >= 300) {
+        throw AccountSecurityApiException(
+          body['code']?.toString() ?? 'server_error',
+          body['error']?.toString() ?? 'حصلت مشكلة. حاول مرة أخرى.',
+        );
+      }
+      await _keepToken(body['session_token']);
+      return body;
+    } on AccountSecurityApiException {
+      rethrow;
+    } on SocketException {
+      throw const AccountSecurityApiException(
+          'offline', 'مفيش اتصال بالإنترنت. راجع الشبكة وحاول مرة أخرى.');
+    } on TimeoutException {
+      throw const AccountSecurityApiException(
+          'offline', 'الخادم اتأخر في الرد. حاول مرة أخرى.');
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Heartbeat + gate check. Never blocks the app while the server side is
+  /// not switched on yet; a revoked installation is reported, not hidden.
+  Future<SecurityGateState> register() async {
+    try {
+      final body = await call('register_session', {
+        'platform': Platform.isIOS ? 'ios' : 'android',
+        'device_name':
+            Platform.isIOS ? 'iPhone · تطبيق Quiz Space' : 'Android · تطبيق Quiz Space',
+        'location': DateTime.now().timeZoneName,
+      });
+      return SecurityGateState.fromPayload(body);
+    } on AccountSecurityApiException catch (error) {
+      if (error.code == 'session_revoked') {
+        await forgetInstallation();
+        return const SecurityGateState(
+          twoFactorEnabled: false,
+          trusted: false,
+          needsVerification: false,
+          revoked: true,
+        );
+      }
+      if (error.code == 'account_deleted') rethrow;
+      return const SecurityGateState(
+        twoFactorEnabled: false,
+        trusted: true,
+        needsVerification: false,
+        notReady: true,
+      );
+    }
+  }
+
+  Future<void> verifyCode(String method, String code,
+      {String? challengeId}) async {
+    await call('verify_code', {
+      'method': method,
+      'code': code,
+      if (challengeId != null) 'challenge_id': challengeId,
+    });
+  }
+
+  Future<String> requestEmailCode() async {
+    final body = await call('request_email_code');
+    return body['challenge_id']?.toString() ?? '';
+  }
+
+  Future<String> pollChallenge(String challengeId) async {
+    final body = await call('poll_challenge', {'challenge_id': challengeId});
+    return body['status']?.toString() ?? 'pending';
+  }
+
+  Future<List<PendingApprovalInfo>> pendingApprovals() async {
+    final body = await call('pending_approvals');
+    final rows = body['approvals'];
+    if (rows is! List) return const [];
+    return rows
+        .whereType<Map>()
+        .map((row) =>
+            PendingApprovalInfo.fromPayload(Map<String, dynamic>.from(row)))
+        .toList();
+  }
+
+  Future<void> resolveApproval(String challengeId,
+      {int? selectedNumber, bool deny = false}) async {
+    await call('resolve_approval', {
+      'challenge_id': challengeId,
+      if (deny) 'deny': true,
+      if (selectedNumber != null) 'selected_number': selectedNumber,
+    });
+  }
+
+  Future<
+      ({
+        List<DeviceSessionInfo> sessions,
+        bool twoFactorEnabled,
+        int recoveryCodesLeft,
+        DateTime? deletionDeleteAfter,
+      })> sessions() async {
+    final body = await call('sessions');
+    final rows = body['sessions'];
+    final deletion = body['deletion'];
+    return (
+      sessions: rows is List
+          ? rows
+              .whereType<Map>()
+              .map((row) =>
+                  DeviceSessionInfo.fromPayload(Map<String, dynamic>.from(row)))
+              .toList()
+          : const <DeviceSessionInfo>[],
+      twoFactorEnabled: body['two_factor_enabled'] == true,
+      recoveryCodesLeft:
+          (body['recovery_codes_left'] as num?)?.toInt() ?? 0,
+      deletionDeleteAfter: deletion is Map
+          ? DateTime.tryParse(deletion['delete_after']?.toString() ?? '')
+          : null,
+    );
+  }
+
+  Future<bool> revokeSession(String sessionId) async {
+    final body = await call('revoke_session', {'session_id': sessionId});
+    return body['was_current'] == true;
+  }
+
+  Future<void> revokeOthers() async {
+    await call('revoke_others');
+  }
+
+  Future<({String secret, String otpauthUrl})> totpEnrollStart() async {
+    final body = await call('totp_enroll_start');
+    return (
+      secret: body['secret']?.toString() ?? '',
+      otpauthUrl: body['otpauth_url']?.toString() ?? '',
+    );
+  }
+
+  Future<List<String>> totpEnrollConfirm(String code) async {
+    final body = await call('totp_enroll_confirm', {'code': code});
+    final codes = body['recovery_codes'];
+    return codes is List ? codes.map((value) => value.toString()).toList() : const [];
+  }
+
+  Future<void> totpDisable(String code) async {
+    await call('totp_disable', {'code': code});
+  }
+
+  Future<List<String>> recoveryRegenerate(String code) async {
+    final body = await call('recovery_regenerate', {'code': code});
+    final codes = body['recovery_codes'];
+    return codes is List ? codes.map((value) => value.toString()).toList() : const [];
+  }
+
+  Future<DateTime?> deletionRequest(String confirmEmail,
+      {String? code}) async {
+    final body = await call('deletion_request', {
+      'confirm_email': confirmEmail,
+      if (code != null && code.isNotEmpty) 'code': code,
+    });
+    return DateTime.tryParse(body['delete_after']?.toString() ?? '');
+  }
+
+  Future<void> deletionCancel() async {
+    await call('deletion_cancel');
+  }
+
+  Future<Map<String, dynamic>> backupSnapshot() async {
+    final body = await call('backup_snapshot');
+    final snapshot = body['snapshot'];
+    if (snapshot is Map) return Map<String, dynamic>.from(snapshot);
+    throw const AccountSecurityApiException(
+        'invalid_backup', 'تعذر تجهيز النسخة الاحتياطية.');
+  }
+
+  Future<Map<String, dynamic>> backupRestore(
+      Map<String, dynamic> snapshot,
+      {bool restoreProfile = false}) {
+    return call('backup_restore', {
+      'snapshot': snapshot,
+      'restore_profile': restoreProfile,
+    });
+  }
+}

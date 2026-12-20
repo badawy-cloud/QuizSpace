@@ -1,31 +1,32 @@
-// «الأمان والحساب» in settings: what Firebase can honestly do on
-// this device (verification status, linked providers, change
-// password with re-authentication) and what it cannot yet — MFA,
-// sessions and Drive backup live on the website, and the rows say
-// why instead of pretending (PARITY-BACKEND-MAP §5.4). Delete
-// account exists on neither side; the row says that too.
+// «الأمان والحساب» in settings: Firebase account facts (verification
+// status, linked providers, change password with re-authentication)
+// plus the unified security cards shared with the website — one TOTP
+// enrollment, real device sessions, Drive backup and scheduled
+// account deletion, all server-side through account-security.
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../design/qs_tokens.dart';
 import '../design/qs_widgets.dart';
+import '../services/account_security_api.dart';
 import '../services/account_security_service.dart';
 import 'account_widgets.dart';
-
-/// The website settings page, where the web-only security tools live.
-const String qsWebSettingsUrl = 'https://quiz-space.live/#/dashboard/settings';
+import 'security_cards.dart';
 
 class QsSecuritySection extends StatefulWidget {
   const QsSecuritySection({
     super.key,
     this.service = const FirebaseAccountSecurityService(),
-    this.onOpenWebSettings,
+    this.onSignOut,
+    this.securityApi,
   });
 
   final AccountSecurityService service;
 
-  /// Injectable for tests; defaults to opening [qsWebSettingsUrl].
-  final Future<void> Function()? onOpenWebSettings;
+  /// Signs this device out (revoking its own session, account deletion).
+  final Future<void> Function()? onSignOut;
+
+  /// Injectable for tests.
+  final AccountSecurityApi? securityApi;
 
   @override
   State<QsSecuritySection> createState() => _QsSecuritySectionState();
@@ -50,23 +51,6 @@ class _QsSecuritySectionState extends State<QsSecuritySection> {
     });
   }
 
-  Future<void> _openWebSettings() async {
-    final opener = widget.onOpenWebSettings;
-    if (opener != null) {
-      await opener();
-      return;
-    }
-    var opened = false;
-    try {
-      opened = await launchUrl(Uri.parse(qsWebSettingsUrl),
-          mode: LaunchMode.externalApplication);
-    } catch (_) {}
-    if (!opened && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text(
-              'مقدرناش نفتح الموقع. افتح quiz-space.live من المتصفح وادخل الإعدادات من هناك.')));
-    }
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -149,46 +133,10 @@ class _QsSecuritySectionState extends State<QsSecuritySection> {
             ),
         ],
         const SizedBox(height: QsSpace.sm),
-        QsCard(
-          padding: EdgeInsets.zero,
-          child: Column(
-            children: [
-              _WebOnlyRow(
-                icon: Icons.phonelink_lock_outlined,
-                title: 'التحقق بخطوتين (TOTP)',
-                reason:
-                    'متاح على الموقع وبيحمي دخول الموقع. دخول التطبيق بـ Firebase ولسه مش مربوط '
-                    'بنفس الخطوة الثانية، فتفعيله على الموقع مش بيغطي التطبيق لحد ما يتربطوا.',
-                onOpenWeb: _openWebSettings,
-              ),
-              Divider(height: 1, color: t.line),
-              _WebOnlyRow(
-                icon: Icons.devices_outlined,
-                title: 'الجلسات النشطة',
-                reason:
-                    'قائمة جلسات الموقع وإنهاؤها من صفحة الأمان على الموقع. '
-                    'في التطبيق تقدر تسجّل خروج من الجهاز ده من زر تسجيل الخروج تحت.',
-                onOpenWeb: _openWebSettings,
-              ),
-              Divider(height: 1, color: t.line),
-              _WebOnlyRow(
-                icon: Icons.cloud_upload_outlined,
-                title: 'النسخ الاحتياطي على Google Drive',
-                reason:
-                    'النسخ والاستعادة من الموقع، لأن التطبيق لسه معندوش إذن الوصول لـ Drive. '
-                    'افتح إعدادات الموقع عشان تنسخ أو تسترجع اختباراتك.',
-                onOpenWeb: _openWebSettings,
-              ),
-              Divider(height: 1, color: t.line),
-              const _WebOnlyRow(
-                icon: Icons.person_off_outlined,
-                title: 'حذف الحساب',
-                reason:
-                    'حذف الحساب مش متاح حاليًا لا في التطبيق ولا على الموقع. '
-                    'لو عايز تحذف حسابك وبياناتك، كلّم الدعم من صفحة الدعم الفني وهنراجع طلبك.',
-              ),
-            ],
-          ),
+        QsUnifiedSecurityCards(
+          accountEmail: info?.email,
+          onSignOut: widget.onSignOut,
+          api: widget.securityApi,
         ),
       ],
     );
@@ -596,81 +544,6 @@ class _ChangePasswordCardState extends State<_ChangePasswordCard> {
             ],
           ),
         ),
-      ),
-    );
-  }
-}
-
-/// One honest web-only row: what it is, why it is not in the app, and
-/// the door to where it actually lives (when it lives anywhere).
-class _WebOnlyRow extends StatelessWidget {
-  const _WebOnlyRow({
-    required this.icon,
-    required this.title,
-    required this.reason,
-    this.onOpenWeb,
-  });
-
-  final IconData icon;
-  final String title;
-  final String reason;
-  final VoidCallback? onOpenWeb;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = context.qs;
-    return Padding(
-      padding: const EdgeInsets.symmetric(
-          horizontal: QsSpace.md, vertical: QsSpace.md),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          QsIconTile(icon: icon, tone: t.accent, size: 38),
-          const SizedBox(width: QsSpace.sm),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(title,
-                          style: QsType.cardTitle(t).copyWith(fontSize: 15.5)),
-                    ),
-                    const SizedBox(width: 8),
-                    _StatusChip(
-                      label:
-                          onOpenWeb == null ? 'غير متاح حاليًا' : 'على الموقع',
-                      color: t.accent,
-                      icon: onOpenWeb == null
-                          ? Icons.block_outlined
-                          : Icons.open_in_new_rounded,
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 3),
-                Text(reason, style: QsType.small(t).copyWith(height: 1.6)),
-                if (onOpenWeb != null)
-                  Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: TextButton(
-                      onPressed: onOpenWeb,
-                      style: TextButton.styleFrom(
-                        foregroundColor: t.accent,
-                        minimumSize: const Size(0, 44),
-                        padding: const EdgeInsets.symmetric(horizontal: 4),
-                        textStyle: QsType.body(t).copyWith(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w800,
-                            color: t.accent),
-                      ),
-                      child: const Text('افتح إعدادات الأمان على الموقع'),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ],
       ),
     );
   }

@@ -8674,6 +8674,37 @@ async function loadExploreSignals(
 }
 
 
+/// Unified 2FA gate (account-security function owns enrollment): when the
+/// member enabled two-factor, every app action needs this device's trusted
+/// session token. Fails open only while the qs_* migration is not applied
+/// yet, so deploying this function before the SQL cannot lock the app out.
+async function twoFactorGate(context: ServiceContext, appUid: string, body: Record<string, unknown>): Promise<boolean> {
+  const deviceId = boundedString(body.device_id, 128);
+  const token = boundedString(body.device_session_token, 256);
+  const { data: session, error: sessionError } = deviceId
+    ? await context.client
+      .from("qs_device_sessions").select("session_token_hash, trusted, revoked_at")
+      .eq("user_id", appUid).eq("device_id", deviceId).maybeSingle()
+    : { data: null, error: null };
+  if (sessionError) return true; // migration not applied yet
+  // A revoked installation is refused even with 2FA off; the app signs out
+  // and rotates its device id, so a fresh deliberate sign-in still works.
+  if (session?.revoked_at) return false;
+  const { data: security, error } = await context.client
+    .from("qs_account_security").select("totp_enabled").eq("user_id", appUid).maybeSingle();
+  if (error || !security || security.totp_enabled !== true) return true;
+  if (!deviceId || !token) return false;
+  if (!session || session.trusted !== true ||
+      typeof session.session_token_hash !== "string") return false;
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+  const hash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+  if (hash !== session.session_token_hash) return false;
+  await context.client.from("qs_device_sessions")
+    .update({ last_seen_at: new Date().toISOString() })
+    .eq("user_id", appUid).eq("device_id", deviceId);
+  return true;
+}
+
 Deno.serve(async (request: Request) => {
   if (request.method === "OPTIONS") return response({}, 204);
   if (request.method !== "POST") return genericFailure(405);
@@ -8696,6 +8727,12 @@ Deno.serve(async (request: Request) => {
     }
 
     const action = boundedString(body.action, 32) || "bootstrap";
+    if (!await twoFactorGate(context, identity.uid, body)) {
+      return response({
+        error: "أكمل التحقق بخطوتين على الجهاز ده الأول، أو سجّل الدخول من جديد لو الجلسة اتلغت.",
+        code: "two_factor_required",
+      }, 403);
+    }
     if (action === "bootstrap") {
       const [profile, platform] = await Promise.all([
         loadProfile(context, identity.uid),

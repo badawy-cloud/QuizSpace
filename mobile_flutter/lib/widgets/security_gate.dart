@@ -1,0 +1,528 @@
+// The unified second-factor gate in the app, mirroring the website:
+// a new phone shows a number a trusted device must pick, or takes an
+// authenticator / recovery code, or an email code when the trusted
+// device is offline. Trusted phones poll for approval requests and
+// show the number choices. A scheduled account deletion rides along
+// as a banner with its cancel door.
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import '../design/qs_tokens.dart';
+import '../design/qs_widgets.dart';
+import '../services/account_security_api.dart';
+import 'account_widgets.dart';
+
+class QsSecurityGate extends StatefulWidget {
+  const QsSecurityGate({
+    super.key,
+    required this.child,
+    required this.onSignOut,
+    this.api,
+  });
+
+  final Widget child;
+  final Future<void> Function() onSignOut;
+  final AccountSecurityApi? api;
+
+  @override
+  State<QsSecurityGate> createState() => _QsSecurityGateState();
+}
+
+class _QsSecurityGateState extends State<QsSecurityGate> {
+  late final AccountSecurityApi _api = widget.api ?? AccountSecurityApi.instance;
+  SecurityGateState? _state;
+  PendingApprovalInfo? _approval;
+  Timer? _pollTimer;
+  Timer? _approvalTimer;
+  final Set<String> _dismissed = {};
+  bool _busy = false;
+  String? _error;
+  String? _notice;
+  String? _emailChallengeId;
+  bool _denied = false;
+  final TextEditingController _codeController = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_register());
+    _approvalTimer =
+        Timer.periodic(const Duration(seconds: 15), (_) => _pollApprovals());
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    _approvalTimer?.cancel();
+    _codeController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _register() async {
+    try {
+      final state = await _api.register();
+      if (!mounted) return;
+      if (state.revoked) {
+        await widget.onSignOut();
+        return;
+      }
+      setState(() => _state = state);
+      if (state.needsVerification && state.challengeId != null) {
+        _startChallengePoll(state.challengeId!);
+      }
+      unawaited(_pollApprovals());
+    } on AccountSecurityApiException catch (error) {
+      if (error.code == 'account_deleted') {
+        await widget.onSignOut();
+        return;
+      }
+      if (mounted) {
+        setState(() => _state = const SecurityGateState(
+              twoFactorEnabled: false,
+              trusted: true,
+              needsVerification: false,
+              notReady: true,
+            ));
+      }
+    }
+  }
+
+  void _startChallengePoll(String challengeId) {
+    _pollTimer?.cancel();
+    _pollTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
+      try {
+        final status = await _api.pollChallenge(challengeId);
+        if (!mounted) return;
+        if (status == 'approved') {
+          _pollTimer?.cancel();
+          await _register();
+        } else if (status == 'denied') {
+          _pollTimer?.cancel();
+          setState(() => _denied = true);
+        } else if (status == 'expired' || status == 'consumed') {
+          _pollTimer?.cancel();
+          await _register();
+        }
+      } catch (_) {
+        // Transient: keep waiting for the trusted device.
+      }
+    });
+  }
+
+  Future<void> _pollApprovals() async {
+    final state = _state;
+    if (state == null || state.needsVerification || state.notReady) return;
+    try {
+      final approvals = await _api.pendingApprovals();
+      if (!mounted) return;
+      final next = approvals
+          .where((item) => !_dismissed.contains(item.id))
+          .firstOrNull;
+      if (next?.id != _approval?.id) {
+        setState(() => _approval = next);
+      }
+    } catch (_) {
+      // Nothing to approve from this device right now.
+    }
+  }
+
+  Future<void> _submitCode() async {
+    final code = _codeController.text.trim();
+    if (code.length < 6) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      if (_emailChallengeId != null && RegExp(r'^\d{6}$').hasMatch(code)) {
+        await _api.verifyCode('email', code, challengeId: _emailChallengeId);
+      } else {
+        await _api.verifyCode('totp', code);
+      }
+      _pollTimer?.cancel();
+      await _register();
+    } on AccountSecurityApiException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _sendEmailCode() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final challengeId = await _api.requestEmailCode();
+      if (!mounted) return;
+      setState(() {
+        _emailChallengeId = challengeId;
+        _notice = 'اتبعت كود من 6 أرقام لبريدك. اكتبه هنا خلال 10 دقائق.';
+      });
+    } on AccountSecurityApiException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _resolveApproval({int? selected, bool deny = false}) async {
+    final approval = _approval;
+    if (approval == null) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await _api.resolveApproval(approval.id,
+          selectedNumber: selected, deny: deny);
+      _dismissed.add(approval.id);
+      if (mounted) setState(() => _approval = null);
+    } on AccountSecurityApiException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+      unawaited(_pollApprovals());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _cancelDeletion() async {
+    setState(() => _busy = true);
+    try {
+      await _api.deletionCancel();
+      await _register();
+    } on AccountSecurityApiException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = _state;
+    if (state != null && state.needsVerification) {
+      return _ChallengeScreen(
+        state: state,
+        denied: _denied,
+        busy: _busy,
+        error: _error,
+        notice: _notice,
+        codeController: _codeController,
+        onSubmit: _submitCode,
+        onEmailCode: state.emailAvailable ? _sendEmailCode : null,
+        onSignOut: widget.onSignOut,
+      );
+    }
+    return Stack(
+      children: [
+        widget.child,
+        if (state?.deletionDeleteAfter != null)
+          PositionedDirectional(
+            start: QsSpace.md,
+            end: QsSpace.md,
+            bottom: QsSpace.md,
+            child: _DeletionBanner(
+              deleteAfter: state!.deletionDeleteAfter!,
+              busy: _busy,
+              onCancel: _cancelDeletion,
+            ),
+          ),
+        if (_approval != null)
+          Positioned.fill(
+            child: _ApprovalOverlay(
+              approval: _approval!,
+              busy: _busy,
+              error: _error,
+              onPick: (number) => _resolveApproval(selected: number),
+              onDeny: () => _resolveApproval(deny: true),
+              onDismiss: () => setState(() {
+                _dismissed.add(_approval!.id);
+                _approval = null;
+              }),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _ChallengeScreen extends StatelessWidget {
+  const _ChallengeScreen({
+    required this.state,
+    required this.denied,
+    required this.busy,
+    required this.error,
+    required this.notice,
+    required this.codeController,
+    required this.onSubmit,
+    required this.onEmailCode,
+    required this.onSignOut,
+  });
+
+  final SecurityGateState state;
+  final bool denied;
+  final bool busy;
+  final String? error;
+  final String? notice;
+  final TextEditingController codeController;
+  final VoidCallback onSubmit;
+  final VoidCallback? onEmailCode;
+  final Future<void> Function() onSignOut;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Scaffold(
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(QsSpace.md),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const SizedBox(height: QsSpace.lg),
+              QsIconTile(
+                  icon: Icons.phonelink_lock_outlined, tone: t.accent, size: 52),
+              const SizedBox(height: QsSpace.md),
+              Text('تأكيد إضافي للحساب', style: QsType.title(t)),
+              const SizedBox(height: QsSpace.xs),
+              Text(
+                'حسابك محمي بالتحقق بخطوتين، والجهاز ده لسه مش موثوق. '
+                'وافق من جهازك الموثوق أو اكتب كود.',
+                style: QsType.small(t).copyWith(height: 1.6),
+              ),
+              const SizedBox(height: QsSpace.md),
+              if (state.matchNumber != null && !denied)
+                QsCard(
+                  padding: const EdgeInsets.all(QsSpace.md),
+                  child: Column(
+                    children: [
+                      Text(
+                        'افتح Quiz Space على جهازك الموثوق (الموقع أو تطبيق تاني) واختار الرقم ده:',
+                        textAlign: TextAlign.center,
+                        style: QsType.small(t).copyWith(height: 1.6),
+                      ),
+                      const SizedBox(height: QsSpace.sm),
+                      Directionality(
+                        textDirection: TextDirection.ltr,
+                        child: Text(
+                          '${state.matchNumber}',
+                          style: QsType.hero(t).copyWith(
+                            fontSize: 56,
+                            color: t.accent,
+                            letterSpacing: 6,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: QsSpace.sm),
+                      Text(
+                        state.trustedRecent
+                            ? 'جهازك الموثوق كان نشط من شوية، الطلب هيوصله دلوقتي.'
+                            : 'لو جهازك الموثوق مش متصل بالإنترنت، استخدم كود البريد أو تطبيق المصادقة تحت.',
+                        textAlign: TextAlign.center,
+                        style: QsType.micro(t).copyWith(height: 1.6),
+                      ),
+                    ],
+                  ),
+                ),
+              if (denied)
+                QsAccountBanner(
+                  text:
+                      'اترفض طلب الدخول من جهازك الموثوق. لو ده أنت، جرّب الكود تحت.',
+                  color: t.brick,
+                  icon: Icons.block_outlined,
+                ),
+              const SizedBox(height: QsSpace.md),
+              TextField(
+                controller: codeController,
+                textAlign: TextAlign.center,
+                textDirection: TextDirection.ltr,
+                autofillHints: const [AutofillHints.oneTimeCode],
+                style: QsType.cardTitle(t).copyWith(letterSpacing: 4),
+                decoration: const InputDecoration(
+                  hintText: '000000',
+                  labelText: 'كود تطبيق المصادقة / البريد / الاسترداد',
+                ),
+              ),
+              if (notice != null) ...[
+                const SizedBox(height: QsSpace.sm),
+                QsAccountBanner(
+                    text: notice!,
+                    color: t.success,
+                    icon: Icons.mark_email_read_outlined),
+              ],
+              if (error != null) ...[
+                const SizedBox(height: QsSpace.sm),
+                QsAccountBanner(
+                    text: error!,
+                    color: t.brick,
+                    icon: Icons.error_outline_rounded),
+              ],
+              const SizedBox(height: QsSpace.md),
+              QsPrimaryButton(
+                label: 'تأكيد والدخول',
+                icon: Icons.lock_outline_rounded,
+                busy: busy,
+                onPressed: busy ? null : onSubmit,
+              ),
+              if (onEmailCode != null) ...[
+                const SizedBox(height: QsSpace.sm),
+                QsGhostButton(
+                  label: 'ابعتلي كود على البريد',
+                  icon: Icons.alternate_email_rounded,
+                  onPressed: busy ? null : onEmailCode,
+                ),
+              ],
+              const SizedBox(height: QsSpace.sm),
+              TextButton(
+                onPressed: () => unawaited(onSignOut()),
+                child: const Text('تسجيل الخروج'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ApprovalOverlay extends StatelessWidget {
+  const _ApprovalOverlay({
+    required this.approval,
+    required this.busy,
+    required this.error,
+    required this.onPick,
+    required this.onDeny,
+    required this.onDismiss,
+  });
+
+  final PendingApprovalInfo approval;
+  final bool busy;
+  final String? error;
+  final ValueChanged<int> onPick;
+  final VoidCallback onDeny;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Material(
+      color: t.ink.withValues(alpha: 0.55),
+      child: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(QsSpace.md),
+            child: QsCard(
+              padding: const EdgeInsets.all(QsSpace.md),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      QsIconTile(
+                          icon: Icons.phonelink_lock_outlined,
+                          tone: t.accent,
+                          size: 40),
+                      const SizedBox(width: QsSpace.sm),
+                      Expanded(
+                        child: Text('محاولة تسجيل دخول جديدة',
+                            style: QsType.cardTitle(t)),
+                      ),
+                      IconButton(
+                        tooltip: 'إغلاق',
+                        onPressed: onDismiss,
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: QsSpace.sm),
+                  Text(
+                    'جهاز «${approval.deviceName}» بيحاول يدخل حسابك'
+                    '${approval.ipAddress != null && approval.ipAddress!.isNotEmpty ? ' من ${approval.ipAddress}' : ''}. '
+                    'اختار الرقم اللي ظاهر على شاشته عشان توافق.',
+                    style: QsType.small(t).copyWith(height: 1.6),
+                  ),
+                  const SizedBox(height: QsSpace.md),
+                  Directionality(
+                    textDirection: TextDirection.ltr,
+                    child: Row(
+                      children: [
+                        for (final option in approval.options) ...[
+                          Expanded(
+                            child: QsGhostButton(
+                              label: '$option',
+                              onPressed: busy ? null : () => onPick(option),
+                            ),
+                          ),
+                          if (option != approval.options.last)
+                            const SizedBox(width: QsSpace.sm),
+                        ],
+                      ],
+                    ),
+                  ),
+                  if (error != null) ...[
+                    const SizedBox(height: QsSpace.sm),
+                    QsAccountBanner(
+                        text: error!,
+                        color: t.brick,
+                        icon: Icons.error_outline_rounded),
+                  ],
+                  const SizedBox(height: QsSpace.md),
+                  QsGhostButton(
+                    label: 'مش أنا — ارفض الدخول',
+                    icon: Icons.block_outlined,
+                    onPressed: busy ? null : onDeny,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DeletionBanner extends StatelessWidget {
+  const _DeletionBanner({
+    required this.deleteAfter,
+    required this.busy,
+    required this.onCancel,
+  });
+
+  final DateTime deleteAfter;
+  final bool busy;
+  final VoidCallback onCancel;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final date =
+        '${deleteAfter.day}/${deleteAfter.month}/${deleteAfter.year}';
+    return QsCard(
+      padding: const EdgeInsets.all(QsSpace.md),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text('حسابك مجدول للحذف يوم $date',
+              style: QsType.cardTitle(t).copyWith(fontSize: 15.5)),
+          const SizedBox(height: 4),
+          Text(
+            'لو غيّرت رأيك، ألغي الحذف دلوقتي وحسابك يفضل زي ما هو.',
+            style: QsType.small(t).copyWith(height: 1.6),
+          ),
+          const SizedBox(height: QsSpace.sm),
+          QsPrimaryButton(
+            label: 'إلغاء حذف الحساب',
+            busy: busy,
+            onPressed: busy ? null : onCancel,
+          ),
+        ],
+      ),
+    );
+  }
+}
