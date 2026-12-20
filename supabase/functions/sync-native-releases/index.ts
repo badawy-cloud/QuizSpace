@@ -15,6 +15,17 @@ const corsHeaders = {
 
 let lastRunAt = 0;
 
+// The in-app update card shows app_releases.notes, so the categorized
+// change list from the release body («إضافة: …» / «تحديث في: …» /
+// «تحديث أمني: …» / «إصلاح: …», Youssef 2026-12-21) is mirrored onto the
+// row. Older bodies without categories fall back to their first lines.
+function notesFromBody(body: unknown): string {
+  const lines = String(body ?? '').split('\n').map((line) => line.trim()).filter(Boolean);
+  const categorized = lines.filter((line) => /^-?\s*(إضافة|تحديث في|تحديث أمني|إصلاح)[:：]/.test(line));
+  const picked = categorized.length ? categorized : lines.slice(0, 5);
+  return picked.join('\n').slice(0, 2000);
+}
+
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 
@@ -96,10 +107,33 @@ Deno.serve(async (req) => {
           p_released_at: release.published_at ?? null,
         });
         if (error) throw error;
+        const notes = notesFromBody(release.body);
+        if (notes) {
+          await admin.from('app_releases').update({ notes })
+            .eq('channel', channel).eq('version_code', versionCode);
+        }
         have.add(`${channel}:${versionCode}`);
         registered += 1;
       }
     }
+    for (const { channel, prefix } of channels) {
+      const refsResponse = await gh(`/git/matching-refs/tags/${prefix}`);
+      if (!refsResponse.ok) continue;
+      const refs = (await refsResponse.json()) as Array<{ ref: string }>;
+      const tags = refs.map((entry) => entry.ref.replace('refs/tags/', ''))
+        .filter((tag) => (channel === 'native' ? /^native-uat-\d+$/ : /^flutter-v\d+\.\d+\.\d+$/).test(tag))
+        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+      const latest = tags[tags.length - 1];
+      if (!latest) continue;
+      const releaseResponse = await gh(`/releases/tags/${latest}`);
+      if (!releaseResponse.ok) continue;
+      const release = await releaseResponse.json();
+      const notes = notesFromBody(release.body);
+      if (notes) {
+        await admin.from('app_releases').update({ notes }).eq('tag', latest);
+      }
+    }
+
     return json({ registered, skipped });
   } catch (error) {
     lastRunAt = 0;

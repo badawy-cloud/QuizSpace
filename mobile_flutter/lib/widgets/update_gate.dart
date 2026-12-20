@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../services/app_update_service.dart';
@@ -158,6 +159,14 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
       if (mounted) {
         setState(() =>
             _error = 'رابط التحديث غير موثوق. حاول مرة أخرى من داخل التطبيق.');
+      }
+    } on PlatformException catch (error) {
+      // The native bridge refused the URL (its allowlist disagreed with the
+      // Dart one): that is not an internet problem, so do not say it is.
+      if (mounted) {
+        setState(() => _error = error.code == 'INVALID_UPDATE'
+            ? 'رابط التحديث غير موثوق. نزّل النسخة من صفحة التحميل في المتصفح.'
+            : 'تعذر بدء تنزيل التحديث. تحقق من الإنترنت وحاول مرة أخرى.');
       }
     } on StateError {
       if (mounted) {
@@ -446,7 +455,7 @@ class _UpdateRequiredView extends StatelessWidget {
                     if (update.notes.trim().isNotEmpty) ...[
                       const SizedBox(height: 12),
                       Text(update.notes.trim(),
-                          maxLines: 5,
+                          maxLines: 14,
                           overflow: TextOverflow.ellipsis,
                           textAlign: TextAlign.center,
                           style: QsType.small(t)

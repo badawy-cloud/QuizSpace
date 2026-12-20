@@ -52,6 +52,10 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          # Full history + tags: release notes are generated from the actual
+          # commits since the previous flutter-v tag (tool/release_notes.py).
+          fetch-depth: 0
 
       # A release reaches real phones the moment it is published, so a
       # manual dispatch stays a decision rather than a forgotten step: it
@@ -414,6 +418,24 @@ jobs:
           echo "apk_path=release-artifacts/quizspace-flutter.apk" >> "$GITHUB_OUTPUT"
           echo "checksum_path=release-artifacts/quizspace-flutter.apk.sha256" >> "$GITHUB_OUTPUT"
 
+      # Categorized Arabic notes from the actual changes (Youssef,
+      # 2026-12-21): إضافة / تحديث في / تحديث أمني / إصلاح — the explicit
+      # release_notes input when given, else the commits since the last tag.
+      - name: Generate categorized release notes
+        id: categorized_notes
+        shell: bash
+        env:
+          RELEASE_NOTES_INPUT: ${{ inputs.release_notes }}
+        run: |
+          set -euo pipefail
+          notes=$(python3 tool/release_notes.py "$RELEASE_NOTES_INPUT")
+          {
+            echo "notes<<EOF_NOTES"
+            echo "$notes"
+            echo "EOF_NOTES"
+          } >> "$GITHUB_OUTPUT"
+          echo "$notes"
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -438,7 +460,7 @@ jobs:
 
             الإصدار: `${{ steps.release_meta.outputs.version_name }}`.
 
-            ${{ inputs.release_notes }}
+            ${{ steps.categorized_notes.outputs.notes }}
 
             ${{ inputs.preview == true && 'دي معاينة مش إصدار معتمد. رقمها أعلى من النسخة اللي على الجهاز، فالتطبيق ممكن يعرضها كتحديث، لكنها للتجربة بس: لو ظهرت مشكلة ارجع للنسخة اللي قبلها. التطبيق يتحقق من SHA-256 قبل التثبيت.' || 'التطبيق يفحص هذا الـRelease تلقائيًا. عند وجود إصدار أعلى، يظهر تنبيه تحديث (اختياري أو إجباري حسب لوحة الإدارة)، ويُنزل APK داخل التطبيق، ويتحقق من SHA-256، ثم يفتح مثبت Android لتثبيت النسخة فوق القديمة.' }}
 

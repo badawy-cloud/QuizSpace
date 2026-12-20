@@ -410,7 +410,7 @@ class MainActivity : FlutterActivity() {
         if (uri.scheme != "https" || !uri.userInfo.isNullOrEmpty()) return false
         if (uri.port != -1 && uri.port != 443) return false
         return when (host) {
-            "github.com" -> (uri.path ?: "").startsWith("/koomn1/quiz-space/releases/")
+            "github.com" -> (uri.path ?: "").startsWith("/badawy-cloud/QuizSpace/releases/")
             "objects.githubusercontent.com" -> true
             // Manual-hosting hosts named at build time (UPDATE_EXTRA_HOSTS),
             // passed over the channel by the Dart side that validated first.
