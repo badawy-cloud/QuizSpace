@@ -21,6 +21,8 @@ import { detectOutputLanguage, findLanguageMismatches, languageExamples, literal
 import { findStatementRows } from '../transcriptionQuestionShape';
 import { generateSectionText, isProviderBusy, providerMeetsTier, providerRetryAfterMs } from '../providerChain';
 import { startFlowJob, finishFlowJob } from '../extractionFlowJob';
+import { capRowsToPaperNumbering, dropFailedOptionRows } from '../extraction/scanRowLimits';
+import { readQuestionNumber } from '../extraction/questionPaperAnalyser';
 import { auditGeneratedSection } from '../extraction/aiPipeline';
 import { getAccountReasoningEffort, getCosmoAccountContext, hasGoldOrDiamondAccess, hasPaidCosmoAccess } from '../auth';
 import type { Env } from '../platform';
@@ -690,6 +692,7 @@ export async function handleAiRoutes(
     // Rows read from a scanned file: kept, but every one marked for the reader to check.
     let scannedReviewRows = 0;
     let scannedOptionDefects: { rows: number; providers: Record<string, number> } | null = null;
+    let scannedCap: Record<string, number> | null = null;
     const unsupportedAnswerSamples: Array<{ index: number; answer: string }> = [];
     const untraceableStemSamples: Array<{ question: string; reason: string; missing: string[] }> = [];
     let droppedDuplicateText = 0;
@@ -1069,11 +1072,29 @@ export async function handleAiRoutes(
     }
 
     const deduplicated = deduplicateSimilarQuestions(candidateQuestions);
-    const questions = deduplicated.questions;
+    let questions = deduplicated.questions;
     // A scanned file is a model's reading of an image, so nothing in it is a document-verified answer:
     // every row asks for a person, whatever the row's own key claims. The editor reads reviewRequired
     // and shows the review flag instead of a confirmed answer.
     if (!textLayerOn && questions.length) {
+      // A scan is read section by section and each section renumbers from one, so the run comes back
+      // with more rows than the paper has questions. The paper's own numbering caps it, and a row whose
+      // options are all the same text is not a question: the reader would see one option four times.
+      const paperNumbers = new Set<number>();
+      for (const line of transcription.split(/\r?\n/)) {
+        const read = readQuestionNumber(line);
+        if (read && read.number >= 1 && read.number <= 400) paperNumbers.add(read.number);
+      }
+      const capped = capRowsToPaperNumbering(questions as any[], paperNumbers);
+      const sane = dropFailedOptionRows(capped.rows);
+      questions = sane.rows as typeof questions;
+      scannedCap = {
+        paperQuestions: capped.paperQuestions,
+        droppedRepeatedNumber: capped.droppedRepeatedNumber,
+        droppedBeyondPaper: capped.droppedBeyondPaper,
+        droppedRepeatedOptions: sane.droppedRepeatedOptions,
+        returned: questions.length,
+      };
       for (const row of questions as any[]) {
         row.reviewRequired = true;
         row.ocrReview = true;
@@ -1144,7 +1165,7 @@ export async function handleAiRoutes(
       ...(scannedReviewRows
         ? {
           warnings: ['هذه الأسئلة مستخرجة من ملف مصوّر (سكان)، وقراءتها تقديرية. راجع كل سؤال وإجابته قبل النشر.'],
-          scannedReview: { rows: scannedReviewRows, ...(scannedOptionDefects ? { optionDefects: scannedOptionDefects } : {}) },
+          scannedReview: { rows: scannedReviewRows, ...(scannedOptionDefects ? { optionDefects: scannedOptionDefects } : {}), ...(scannedCap ? { cap: scannedCap } : {}) },
         }
         : {}),
       questionsProposed: proposedQuestions,
