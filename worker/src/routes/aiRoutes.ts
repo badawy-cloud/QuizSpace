@@ -697,6 +697,11 @@ export async function handleAiRoutes(
     const untraceableStemSamples: Array<{ question: string; reason: string; missing: string[] }> = [];
     let droppedDuplicateText = 0;
     let sectionsProcessed = 0;
+    // Where a run loses its questions, part by part: what the model returned for each part, what the
+    // certainty gate let through, and what it dropped. Stored with the job so a scan can be diagnosed
+    // afterwards instead of guessed at from the final row count.
+    const partRows: Array<{ part: number; modelRows: number; keptRows: number; droppedRows: number }> = [];
+    let preGateRows = 0;
     let sectionsFailed = 0;
     // A section the model answered with nothing is empty, not failed: the read went through and
     // that part had no usable question. The difference matters, because a failed section means a
@@ -931,6 +936,7 @@ export async function handleAiRoutes(
             droppedDuplicateText += normalizedDuplicateCount;
             sectionsProcessed += 1;
             sectionsEmpty += 1;
+            partRows.push({ part: section.index + 1, modelRows: firstRepair.questions.length, keptRows: 0, droppedRows: firstRepair.questions.length });
             sectionSucceeded = true;
             providerTrace = servedBy(firstResponse);
             recordSectionProvider(section.index, firstResponse);
@@ -1036,6 +1042,16 @@ export async function handleAiRoutes(
             if (audit.questions.length) sectionQuestions = audit.questions;
           }
           candidateQuestions.push(...sectionQuestions);
+          {
+            const modelRows = firstRepair.questions.length;
+            preGateRows += modelRows;
+            partRows.push({
+              part: section.index + 1,
+              modelRows,
+              keptRows: sectionQuestions.length,
+              droppedRows: Math.max(0, modelRows - sectionQuestions.length),
+            });
+          }
           if (!title) title = String(firstPayload.title || '');
           if (!description) description = String(firstPayload.description || '');
           proposedQuestions += attemptProposed;
@@ -1234,7 +1250,16 @@ export async function handleAiRoutes(
       dropped_grounding: droppedUnsupportedGrounding,
       dropped_dedup: droppedDuplicates,
     });
-    await finishFlowJob(env, authHeader, flowJobId, { status: 'complete', questions, response: { audit: auditTotals, literalMode, paperSignal: questionPaperSignal(transcription) } });
+    await finishFlowJob(env, authHeader, flowJobId, {
+      status: 'complete',
+      questions,
+      response: {
+        audit: auditTotals,
+        literalMode,
+        paperSignal: questionPaperSignal(transcription),
+        scanParts: { parts: partRows, preGateRows, keptRows: questions.length, droppedByGate: Math.max(0, preGateRows - questions.length) },
+      },
+    });
     return json(responseBody, 200, headers);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
