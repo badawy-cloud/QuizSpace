@@ -36,7 +36,9 @@ def categorize(change: str) -> str:
     if match:
         return f"{match.group(1)}: {text[match.end():].strip()}"
     body = re.sub(r"^(إضافة|إصلاح|تحديث)\s+", "", text)
-    if _SECURITY.search(text):
+    if re.match(r"^إضافة[:：\s]", text):
+        category = "إضافة"
+    elif _SECURITY.search(text):
         category = "تحديث أمني"
     elif _ADD.search(text):
         category = "إضافة"
