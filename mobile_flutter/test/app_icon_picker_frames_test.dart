@@ -149,8 +149,25 @@ void main() {
     });
   }
 
+  Future<void> expand(tester) async {
+    await tester.tap(find.text('أيقونات المناسبات'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+  }
+
+  testWidgets('picker starts folded in its drawer', (tester) async {
+    await pump(tester, QsTheme.light());
+    expect(find.text('أيقونات المناسبات'), findsOneWidget);
+    expect(find.text('رمضان'), findsNothing);
+    expect(find.text('استعادة الأيقونة الافتراضية'), findsNothing);
+    await shoot(tester, 'app-icon-drawer-collapsed.png');
+    await expand(tester);
+    expect(find.text('رمضان'), findsOneWidget);
+  });
+
   testWidgets('picker, light', (tester) async {
     await pump(tester, QsTheme.light());
+    await expand(tester);
     expect(find.text('رمضان'), findsOneWidget);
     expect(find.text('استعادة الأيقونة الافتراضية'), findsOneWidget);
     await shoot(tester, 'app-icon-picker-light.png');
@@ -158,11 +175,13 @@ void main() {
 
   testWidgets('picker, dark', (tester) async {
     await pump(tester, QsTheme.dark());
+    await expand(tester);
     await shoot(tester, 'app-icon-picker-dark.png');
   });
 
   testWidgets('manual pick applies and turns automatic off', (tester) async {
     await pump(tester, QsTheme.light());
+    await expand(tester);
     await tester.tap(find.text('الشتاء'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
@@ -174,6 +193,7 @@ void main() {
 
   testWidgets('restore default applies the default variant', (tester) async {
     await pump(tester, QsTheme.light());
+    await expand(tester);
     await tester.tap(find.text('استعادة الأيقونة الافتراضية'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));

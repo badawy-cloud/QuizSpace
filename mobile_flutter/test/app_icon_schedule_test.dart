@@ -3,12 +3,24 @@
 // priority order the picker promises — an Eid inside a season wins, and
 // Ramadan hands over to Eid al-Fitr without a gap day.
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:quizspace_mobile/services/app_icon_service.dart';
 
 AppIconVariant on(int year, int month, int day) =>
     AppIconSchedule.variantForDate(DateTime(year, month, day));
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('automatic by default', () {
+    test('on when never chosen, explicit off sticks', () async {
+      SharedPreferences.setMockInitialValues({});
+      expect(await AppIconService().autoEnabled(), isTrue);
+      SharedPreferences.setMockInitialValues({'app_icon_auto': false});
+      expect(await AppIconService().autoEnabled(), isFalse);
+    });
+  });
+
   group('seasons', () {
     test('plain season days', () {
       expect(on(2026, 1, 15), AppIconVariant.winter);

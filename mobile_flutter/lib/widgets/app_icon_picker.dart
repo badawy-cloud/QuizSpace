@@ -1,8 +1,9 @@
-// «أيقونة التطبيق» — the launcher-icon picker in settings: an automatic
-// switch (season + Ramadan + the two Eids + New Year) over a grid of the
-// nine hand-drawn variants. Picking one by hand turns automatic mode
-// off, so the choice sticks; «استعادة الافتراضية» is the same manual
-// pick of the default variant, spelled out as its own door.
+// «أيقونة التطبيق» — the launcher-icon picker in settings, folded into
+// a drawer («خلي الأيقونات دي في درج علشان المكان», 2026-12-20): a
+// compact header row showing the current icon and the automatic state,
+// expanding on tap to the automatic switch (season + Ramadan + the two
+// Eids + New Year, on by default) over a grid of the nine variants.
+// Picking one by hand turns automatic mode off, so the choice sticks.
 import 'package:flutter/material.dart';
 
 import '../design/qs_motion.dart';
@@ -23,7 +24,8 @@ class AppIconPicker extends StatefulWidget {
 class _AppIconPickerState extends State<AppIconPicker> {
   late final AppIconService _service = widget.service ?? AppIconService();
   AppIconVariant _current = AppIconVariant.defaultIcon;
-  bool _auto = false;
+  bool _auto = true;
+  bool _expanded = false;
   bool _busy = false;
 
   @override
@@ -88,90 +90,179 @@ class _AppIconPickerState extends State<AppIconPicker> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          QsPressable(
-            borderRadius: QsRadius.tile,
-            squashX: 1.005,
-            squashY: 0.985,
-            onTap: _busy ? null : () => _setAuto(!_auto),
-            child: Container(
-              constraints: const BoxConstraints(minHeight: 64),
-              padding: const EdgeInsets.symmetric(vertical: QsSpace.xs),
-              child: Row(
-                children: [
-                  QsIconTile(
-                      icon: Icons.auto_awesome_rounded,
-                      tone: _auto ? t.accent : t.inkFaint,
-                      size: 38),
-                  const SizedBox(width: QsSpace.sm),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('تتغير لوحدها مع المناسبات',
-                            style: QsType.cardTitle(t).copyWith(fontSize: 15)),
-                        const SizedBox(height: 2),
-                        Text(
-                          'الفصول الأربعة ورمضان والعيدين ورأس السنة. '
-                          'تواريخ رمضان والعيدين تقريبية وممكن تختلف يوم.',
-                          style: QsType.micro(t),
+          _DrawerHeader(
+            current: _current,
+            auto: _auto,
+            expanded: _expanded,
+            onTap: () => setState(() => _expanded = !_expanded),
+          ),
+          AnimatedSize(
+            duration:
+                qsReduceMotion(context) ? Duration.zero : QsMotion.tabSwitch,
+            curve: QsMotion.easeTravel,
+            alignment: AlignmentDirectional.topStart,
+            child: !_expanded
+                ? const SizedBox(width: double.infinity)
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const SizedBox(height: QsSpace.sm),
+                      QsPressable(
+                        borderRadius: QsRadius.tile,
+                        squashX: 1.005,
+                        squashY: 0.985,
+                        onTap: _busy ? null : () => _setAuto(!_auto),
+                        child: Container(
+                          constraints: const BoxConstraints(minHeight: 64),
+                          padding:
+                              const EdgeInsets.symmetric(vertical: QsSpace.xs),
+                          child: Row(
+                            children: [
+                              QsIconTile(
+                                  icon: Icons.auto_awesome_rounded,
+                                  tone: _auto ? t.accent : t.inkFaint,
+                                  size: 38),
+                              const SizedBox(width: QsSpace.sm),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text('تتغير لوحدها مع المناسبات',
+                                        style: QsType.cardTitle(t)
+                                            .copyWith(fontSize: 15)),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      'الفصول الأربعة ورمضان والعيدين ورأس السنة. '
+                                      'تواريخ رمضان والعيدين تقريبية وممكن تختلف يوم.',
+                                      style: QsType.micro(t),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: QsSpace.sm),
+                              QsAnimatedSwitch(
+                                value: _auto,
+                                semanticLabel: 'تتغير لوحدها مع المناسبات',
+                                onChanged: _busy ? null : _setAuto,
+                              ),
+                            ],
+                          ),
                         ),
-                      ],
-                    ),
+                      ),
+                      const SizedBox(height: QsSpace.sm),
+                      GridView.builder(
+                        shrinkWrap: true,
+                        physics: const NeverScrollableScrollPhysics(),
+                        itemCount: AppIconVariant.values.length,
+                        gridDelegate:
+                            const SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 3,
+                          mainAxisSpacing: QsSpace.sm,
+                          crossAxisSpacing: QsSpace.sm,
+                          childAspectRatio: 0.82,
+                        ),
+                        itemBuilder: (context, index) {
+                          final variant = AppIconVariant.values[index];
+                          return _IconChoice(
+                            variant: variant,
+                            selected: variant == _current,
+                            onTap: _busy ? null : () => _pick(variant),
+                          );
+                        },
+                      ),
+                      const SizedBox(height: QsSpace.sm),
+                      Text(
+                        'الأيقونة الجديدة ممكن تاخد لحظات على ما تظهر على الشاشة '
+                        'الرئيسية، وبعض اللانشرات بتحتاج إعادة تشغيل.',
+                        style: QsType.micro(t),
+                      ),
+                      const SizedBox(height: QsSpace.sm),
+                      OutlinedButton.icon(
+                        onPressed: _busy ||
+                                (_current == AppIconVariant.defaultIcon &&
+                                    !_auto)
+                            ? null
+                            : () => _pick(AppIconVariant.defaultIcon),
+                        icon: const Icon(Icons.restart_alt_rounded, size: 19),
+                        label: const Text('استعادة الأيقونة الافتراضية'),
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size.fromHeight(48),
+                          foregroundColor: t.ink,
+                          side: BorderSide(color: t.lineStrong),
+                          shape: RoundedRectangleBorder(
+                              borderRadius:
+                                  BorderRadius.circular(QsRadius.tile)),
+                          textStyle: QsType.button(t),
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: QsSpace.sm),
-                  QsAnimatedSwitch(
-                    value: _auto,
-                    semanticLabel: 'تتغير لوحدها مع المناسبات',
-                    onChanged: _busy ? null : _setAuto,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The drawer's closed face: current icon, its name, whether automatic
+/// change is on, and a chevron that turns when the drawer opens.
+class _DrawerHeader extends StatelessWidget {
+  const _DrawerHeader({
+    required this.current,
+    required this.auto,
+    required this.expanded,
+    required this.onTap,
+  });
+
+  final AppIconVariant current;
+  final bool auto;
+  final bool expanded;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return QsPressable(
+      borderRadius: QsRadius.tile,
+      squashX: 1.005,
+      squashY: 0.985,
+      semanticLabel: 'أيقونات المناسبات',
+      onTap: onTap,
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 56),
+        padding: const EdgeInsets.symmetric(vertical: QsSpace.xs),
+        child: Row(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: Image.asset(current.previewAsset, width: 44, height: 44),
+            ),
+            const SizedBox(width: QsSpace.sm),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('أيقونات المناسبات',
+                      style: QsType.cardTitle(t).copyWith(fontSize: 15)),
+                  const SizedBox(height: 2),
+                  Text(
+                    auto
+                        ? 'بتتغير لوحدها • دلوقتي «${current.label}»'
+                        : 'يدوي • دلوقتي «${current.label}»',
+                    style: QsType.micro(t),
                   ),
                 ],
               ),
             ),
-          ),
-          const SizedBox(height: QsSpace.sm),
-          GridView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            itemCount: AppIconVariant.values.length,
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 3,
-              mainAxisSpacing: QsSpace.sm,
-              crossAxisSpacing: QsSpace.sm,
-              childAspectRatio: 0.82,
+            AnimatedRotation(
+              turns: expanded ? 0.5 : 0,
+              duration:
+                  qsReduceMotion(context) ? Duration.zero : QsMotion.tabSwitch,
+              child: Icon(Icons.keyboard_arrow_down_rounded,
+                  size: 24, color: t.inkSoft),
             ),
-            itemBuilder: (context, index) {
-              final variant = AppIconVariant.values[index];
-              return _IconChoice(
-                variant: variant,
-                selected: variant == _current,
-                onTap: _busy ? null : () => _pick(variant),
-              );
-            },
-          ),
-          const SizedBox(height: QsSpace.sm),
-          Text(
-            'الأيقونة الجديدة ممكن تاخد لحظات على ما تظهر على الشاشة '
-            'الرئيسية، وبعض اللانشرات بتحتاج إعادة تشغيل.',
-            style: QsType.micro(t),
-          ),
-          const SizedBox(height: QsSpace.sm),
-          OutlinedButton.icon(
-            onPressed:
-                _busy || (_current == AppIconVariant.defaultIcon && !_auto)
-                    ? null
-                    : () => _pick(AppIconVariant.defaultIcon),
-            icon: const Icon(Icons.restart_alt_rounded, size: 19),
-            label: const Text('استعادة الأيقونة الافتراضية'),
-            style: OutlinedButton.styleFrom(
-              minimumSize: const Size.fromHeight(48),
-              foregroundColor: t.ink,
-              side: BorderSide(color: t.lineStrong),
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(QsRadius.tile)),
-              textStyle: QsType.button(t),
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

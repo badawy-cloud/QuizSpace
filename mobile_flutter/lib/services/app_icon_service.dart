@@ -90,10 +90,10 @@ abstract final class AppIconSchedule {
 /// and remembers the choice on the device.
 ///
 /// The persisted state is two keys: whether automatic mode is on, and the
-/// last variant applied. Automatic mode is off until the person turns it
-/// on in settings — an icon that changes itself uninvited reads as a
-/// different app. Picking a variant by hand turns automatic mode off, so
-/// a manual choice is never overridden on the next launch.
+/// last variant applied. Automatic mode is ON by default (Youssef,
+/// 2026-12-20: «فعّل تلقائي إن الأيقونة تتغير») — only an explicit
+/// stored false turns it off. Picking a variant by hand stores that
+/// false, so a manual choice is never overridden on the next launch.
 class AppIconService {
   AppIconService({MethodChannel? channel})
       : _channel = channel ?? const MethodChannel(channelName);
@@ -107,9 +107,9 @@ class AppIconService {
   Future<bool> autoEnabled() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      return prefs.getBool(_autoKey) ?? false;
+      return prefs.getBool(_autoKey) ?? true;
     } catch (_) {
-      return false;
+      return true;
     }
   }
 
