@@ -215,20 +215,61 @@ export function sessionIsFresh(session: DriveSession | null): session is DriveSe
   return Boolean(session && session.expiresAt - 60_000 > Date.now());
 }
 
+interface DriveErrorPayload {
+  error?: {
+    message?: string;
+    status?: string;
+    errors?: Array<{ reason?: string; message?: string }>;
+  };
+}
+
+/**
+ * Google answers a disabled API and a token without the Drive permission with
+ * the same 403 the UI used to fold into one generic sentence. Both are fixed
+ * outside this screen, and each needs a different sentence, so they get codes
+ * of their own. Anything else keeps Google's own message.
+ */
+export const DRIVE_API_DISABLED = 'drive_api_disabled';
+export const DRIVE_SCOPE_MISSING = 'drive_scope_missing';
+
+export function classifyDriveFailure(status: number, payload: DriveErrorPayload | null): string {
+  const message = payload?.error?.message ?? '';
+  const statusText = payload?.error?.status ?? '';
+  const reasons = (payload?.error?.errors ?? []).map((entry) => entry.reason ?? '');
+
+  if (
+    reasons.includes('accessNotConfigured') ||
+    statusText === 'SERVICE_DISABLED' ||
+    /has not been used in project/i.test(message)
+  ) {
+    return DRIVE_API_DISABLED;
+  }
+
+  if (
+    reasons.includes('insufficientPermissions') ||
+    reasons.includes('insufficientFilePermissions') ||
+    statusText === 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' ||
+    /insufficient authentication scopes/i.test(message)
+  ) {
+    return DRIVE_SCOPE_MISSING;
+  }
+
+  return message || `drive_request_failed_${status}`;
+}
+
 async function driveFetch(session: DriveSession, url: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   headers.set('Authorization', `Bearer ${session.accessToken}`);
   const res = await fetch(url, { ...init, headers });
   if (res.status === 401) throw new DriveAuthError();
   if (!res.ok) {
-    let detail = '';
+    let payload: DriveErrorPayload | null = null;
     try {
-      const body = await res.json();
-      detail = body?.error?.message || '';
+      payload = (await res.json()) as DriveErrorPayload;
     } catch {
       /* the status is enough */
     }
-    throw new DriveError(detail || `drive_request_failed_${res.status}`, res.status);
+    throw new DriveError(classifyDriveFailure(res.status, payload), res.status);
   }
   return res;
 }

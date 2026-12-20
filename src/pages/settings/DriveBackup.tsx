@@ -12,6 +12,8 @@ import {
   X,
 } from 'lucide-react';
 import {
+  DRIVE_API_DISABLED,
+  DRIVE_SCOPE_MISSING,
   DriveAuthError,
   DriveError,
   clearSession,
@@ -127,6 +129,14 @@ export default function DriveBackup({ lang, userId, userEmail, userName }: Drive
           ar: 'انتهت صلاحية الاتصال بـ Google Drive. أعد الربط للمتابعة.',
           en: 'The Drive connection expired. Reconnect to continue.',
         },
+        [DRIVE_API_DISABLED]: {
+          ar: 'خدمة Google Drive متوقفة في مشروع التطبيق على Google Cloud، فالتطبيق لا يقدر يفتح ملفاتك. لازم يتفعّل Google Drive API للمشروع، وبعدها جرّب من جديد.',
+          en: 'The Google Drive API is turned off in the app’s Google Cloud project, so Drive cannot be reached. Turn the Google Drive API on for that project, then try again.',
+        },
+        [DRIVE_SCOPE_MISSING]: {
+          ar: 'التطبيق لم يحصل على إذن الوصول إلى Drive. أعد الربط واختر «السماح» لصلاحية Drive.',
+          en: 'The app was not given Drive access. Reconnect and allow the Drive permission.',
+        },
       };
       const entry = table[code];
       if (entry) return isAr ? entry.ar : entry.en;
@@ -136,13 +146,14 @@ export default function DriveBackup({ lang, userId, userEmail, userName }: Drive
   );
 
   const loadBackups = useCallback(
-    async (active: DriveSession) => {
+    async (active: DriveSession): Promise<boolean> => {
       setIsLoadingList(true);
       setError(null);
       try {
         const folder = await ensureBackupFolder(active);
         setFolderId(folder);
         setBackups(await listBackups(active, folder));
+        return true;
       } catch (err) {
         if (err instanceof DriveAuthError) {
           clearSession(userId);
@@ -151,6 +162,7 @@ export default function DriveBackup({ lang, userId, userEmail, userName }: Drive
         } else {
           setError(messageFor(err instanceof DriveError ? err.message : 'unknown'));
         }
+        return false;
       } finally {
         setIsLoadingList(false);
       }
@@ -175,8 +187,12 @@ export default function DriveBackup({ lang, userId, userEmail, userName }: Drive
       const fresh = await connectDrive();
       storeSession(userId, fresh);
       setSession(fresh);
-      await loadBackups(fresh);
-      setNotice(isAr ? 'تم ربط Google Drive. لن يرى التطبيق إلا الملفات التي ينشئها بنفسه.' : 'Drive connected. The app can only see files it creates itself.');
+      // The token alone is not a working connection: the first Drive call has to
+      // come back before this screen says Drive is connected.
+      const reached = await loadBackups(fresh);
+      if (reached) {
+        setNotice(isAr ? 'تم ربط Google Drive. لن يرى التطبيق إلا الملفات التي ينشئها بنفسه.' : 'Drive connected. The app can only see files it creates itself.');
+      }
     } catch (err) {
       const code = err instanceof DriveError ? err.message : 'unknown';
       setError(messageFor(code));
