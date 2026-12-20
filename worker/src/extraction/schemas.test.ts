@@ -167,6 +167,35 @@ describe('worker/src/extraction/schemas: Normalization & Parsing', () => {
     });
   });
 
+  describe('validateStrictQuizPayload: an essay row cannot sink a part', () => {
+    const essayWithIndex = {
+      questions: [
+        { number: 22, text: 'Describe the estrous cycle in the mare.', type: 'essay', options: [], correctIndex: 0, correctAnswer: 'Spring transition, then...', explanation: '' },
+      ],
+    };
+
+    it('accepts an essay whose correctIndex is not -1 when repair is on, and normalizes it', () => {
+      const result = validateStrictQuizPayload(essayWithIndex, ['mcq', 'tf', 'essay'], { allowQuestionAnswerRepair: true });
+      expect(result.valid).toBe(true);
+      expect(result.errors).toEqual([]);
+      const normalized = normalizeQuestions(essayWithIndex);
+      expect(normalized[0]).toMatchObject({ type: 'essay', correctIndex: -1, options: [] });
+    });
+
+    it('accepts an essay that still carries an option list when repair is on', () => {
+      const stale = { questions: [{ number: 3, text: 'Explain heat detection.', type: 'essay', options: ['A', 'B'], correctIndex: 1, correctAnswer: 'Standing reflex.', explanation: '' }] };
+      const result = validateStrictQuizPayload(stale, ['mcq', 'tf', 'essay'], { allowQuestionAnswerRepair: true });
+      expect(result.valid).toBe(true);
+      expect(normalizeQuestions(stale)[0]).toMatchObject({ correctIndex: -1, options: [] });
+    });
+
+    it('keeps the strict contract when repair is off', () => {
+      const result = validateStrictQuizPayload(essayWithIndex, ['mcq', 'tf', 'essay']);
+      expect(result.valid).toBe(false);
+      expect(result.errors.join(' ')).toContain('essay correctIndex must be -1');
+    });
+  });
+
   describe('validateGeneratedQuestions', () => {
     it('accepts valid MCQ and essay questions', () => {
       const valid = [

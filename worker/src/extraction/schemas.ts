@@ -273,7 +273,9 @@ export function validateStrictQuizPayload(value: unknown, allowedTypes: AllowedQ
     const q = rawQuestions[index];
     if (!q || typeof q !== 'object' || Array.isArray(q)) { errors.push(`question ${index + 1} is not an object`); continue; }
     for (const key of required) {
-      const repairableAnswerField = options.allowQuestionAnswerRepair && q.type !== 'essay' && (key === 'correctIndex' || key === 'correctAnswer');
+      // An essay has no options to index into, so a missing index is not a missing answer: the
+      // normalizer supplies -1 and the row still carries its model answer in correctAnswer.
+      const repairableAnswerField = options.allowQuestionAnswerRepair && (key === 'correctIndex' || key === 'correctAnswer');
       const repairableExplanation = options.allowQuestionAnswerRepair && key === 'explanation';
       if (!repairableAnswerField && !repairableExplanation && !Object.prototype.hasOwnProperty.call(q, key)) errors.push(`question ${index + 1} missing ${key}`);
     }
@@ -282,8 +284,12 @@ export function validateStrictQuizPayload(value: unknown, allowedTypes: AllowedQ
     if (!allowedTypes.includes(q.type)) errors.push(`question ${index + 1} has invalid type`);
     if (!Array.isArray(q.options) || q.options.some((option: unknown) => typeof option !== 'string')) errors.push(`question ${index + 1} has invalid options`);
     if (q.type === 'essay') {
-      if (Array.isArray(q.options) && q.options.length !== 0) errors.push(`question ${index + 1} essay options must be empty`);
-      if (q.correctIndex !== -1) errors.push(`question ${index + 1} essay correctIndex must be -1`);
+      // A model that writes an essay row still often fills correctIndex with 0 or leaves its options
+      // in place. That is a shape slip on one row, not a broken part: normalizeQuestions sets the
+      // index to -1 and the options to [] for every essay, so with repair on the row is taken as it
+      // stands. Without repair the strict contract still holds.
+      if (Array.isArray(q.options) && q.options.length !== 0 && !options.allowQuestionAnswerRepair) errors.push(`question ${index + 1} essay options must be empty`);
+      if (q.correctIndex !== -1 && !options.allowQuestionAnswerRepair) errors.push(`question ${index + 1} essay correctIndex must be -1`);
     } else if (!options.allowQuestionAnswerRepair) {
       if (!Array.isArray(q.options) || q.options.length < 2) errors.push(`question ${index + 1} needs at least two options`);
       if (!Number.isInteger(q.correctIndex) || q.correctIndex < 0 || q.correctIndex >= (Array.isArray(q.options) ? q.options.length : 0)) errors.push(`question ${index + 1} has invalid correctIndex`);
