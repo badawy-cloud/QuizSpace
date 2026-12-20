@@ -4,6 +4,7 @@
 // deletion with a cancel window. All state is server-side through
 // AccountSecurityApi; nothing here pretends while the server side is
 // still being switched on.
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:file_picker/file_picker.dart';
@@ -69,8 +70,11 @@ class _QsUnifiedSecurityCardsState extends State<QsUnifiedSecurityCards> {
     _load();
   }
 
+  Timer? _loadTimer;
+
   @override
   void dispose() {
+    _loadTimer?.cancel();
     _codeController.dispose();
     _deleteEmailController.dispose();
     _deleteCodeController.dispose();
@@ -80,12 +84,20 @@ class _QsUnifiedSecurityCardsState extends State<QsUnifiedSecurityCards> {
   Future<void> _load() async {
     try {
       // A hung keystore/network must not leave the card spinning: after
-      // the deadline it says the tools are still being switched on.
-      final result = await () async {
-        await _api.register();
-        return _api.sessions();
-      }()
-          .timeout(const Duration(seconds: 6));
+      // the deadline it says the tools are still being switched on. A
+      // plain Timer (cancelled on dispose) instead of Future.timeout,
+      // whose timer outlives the widget in tests.
+      _loadTimer = Timer(const Duration(seconds: 6), () {
+        if (mounted && _loading) {
+          setState(() {
+            _notReady = true;
+            _loading = false;
+          });
+        }
+      });
+      await _api.register();
+      final result = await _api.sessions();
+      _loadTimer?.cancel();
       if (!mounted) return;
       setState(() {
         _sessions = result.sessions;
@@ -96,6 +108,7 @@ class _QsUnifiedSecurityCardsState extends State<QsUnifiedSecurityCards> {
         _loading = false;
       });
     } catch (_) {
+      _loadTimer?.cancel();
       if (!mounted) return;
       setState(() {
         _notReady = true;
