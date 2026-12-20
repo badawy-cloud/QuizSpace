@@ -3,7 +3,6 @@
  * The worker transcribes only those images, so mixed handouts preserve both page order and the source's exact text.
  */
 import * as pdfjsLib from 'pdfjs-dist';
-import { OPS } from 'pdfjs-dist';
 import pdfjsWorkerUrl from 'pdfjs-dist/build/pdf.worker.mjs?url';
 import { pdfItemsToText, buildPdfTextLines, redFlagsForItems } from '../../worker/src/pdfTextLines';
 
@@ -84,12 +83,15 @@ async function perPageInputs(att: OcrSource, collectedLines: OcrLine[]): Promise
         // that way far more often than in bold, and colour never reaches the text itself.
         let redFlags: boolean[] = [];
         try {
+          // OPS comes off the namespace: the browser bundle does not export it by name, and a named
+          // import there is undefined at runtime, which silently turned colour off in the live path.
+          const ops = pdfjsLib.OPS;
           redFlags = redFlagsForItems(items as Array<{ transform?: number[] }>, opList.fnArray as number[], opList.argsArray as unknown[][], {
-            showText: [OPS.showText, OPS.showSpacedText],
-            rgb: [OPS.setFillRGBColor],
-            gray: [OPS.setFillGray],
-            cmyk: [OPS.setFillCMYKColor],
-            matrix: [OPS.setTextMatrix],
+            showText: [ops.showText, ops.showSpacedText],
+            rgb: [ops.setFillRGBColor],
+            gray: [ops.setFillGray],
+            cmyk: [ops.setFillCMYKColor],
+            matrix: [ops.setTextMatrix],
           });
         } catch {
           redFlags = [];
