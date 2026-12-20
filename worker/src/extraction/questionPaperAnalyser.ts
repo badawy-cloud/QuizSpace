@@ -241,6 +241,9 @@ export function analyseQuestionPaper(
 
   type Block = { number: number; lines: AnalyserLine[] };
   const blocks: Block[] = [];
+  // Set when the document had no usable numbering and was segmented on shape alone: a paper read that
+  // way is one we know little about, so only an explicit mark or a key may settle an answer.
+  let shapeSegmented = false;
   let current: Block | null = null;
   let expected = 1;
   let numbering = 'western';
@@ -258,12 +261,58 @@ export function analyseQuestionPaper(
     if (current) current.lines.push(line);
   }
 
+  // A paper can carry no question numbers at all (an English sheet, or an export whose list numbering
+  // was lost). No number then says where one question ends, but the shape does: a line that is not an
+  // option, followed by option lines, opens a question. Used only when the numbering produced almost
+  // nothing, so a numbered paper keeps exactly the reading it had.
+  const optionLines = lines.filter(line => isOptionLine(line.text)).length;
+  // How many numbered blocks actually read like questions, i.e. carry options of their own. Counting
+  // blocks alone is not enough: an English paper's essay lists ("1- Spontaneous ovulation ...") are
+  // numbered too, so a handful of blocks can exist while every question on the page is still missed.
+  const questionShapedBlocks = blocks.filter(block => block.lines.filter(line => isOptionLine(line.text)).length >= 2).length;
+  // A real question carries about four option lines, so a numbered reading that finds fewer than one
+  // question per eight option lines has left the paper's questions outside its blocks.
+  if (optionLines >= 8 && questionShapedBlocks * 8 < optionLines) {
+    shapeSegmented = true;
+    blocks.length = 0;
+    let pending: AnalyserLine[] = [];
+    let sawOption = false;
+    const closeBlock = () => {
+      if (pending.length) blocks.push({ number: blocks.length + 1, lines: pending });
+      pending = [];
+      sawOption = false;
+    };
+    for (const line of lines) {
+      if (!line.text.trim()) continue;
+      const numberedStem = readQuestionNumber(line.text);
+      // "7. The regression of ... is caused by:" is a stem that happens to start with a number, not an
+      // option; the option reader would otherwise swallow it as one.
+      const opensStem = Boolean(numberedStem && /[?:]\s*$/u.test(numberedStem.rest));
+      const isOption = isOptionLine(line.text) && !opensStem;
+      if (!isOption && sawOption) closeBlock();
+      pending.push(opensStem && numberedStem ? { text: numberedStem.rest, bold: line.bold } : line);
+      if (isOption) sawOption = true;
+    }
+    closeBlock();
+    // A running header at the top ("Delta University / Veterinary medicine") is not part of the first
+    // question: drop leading lines that are short and do not read like a stem.
+    const first = blocks[0];
+    if (first) {
+      while (first.lines.length > 1
+        && first.lines[0].text.trim().length < 60
+        && !/[?:…]\s*$/u.test(first.lines[0].text.trim())) first.lines.shift();
+    }
+  }
+
   const questions: AnalyserQuestion[] = [];
   for (const block of blocks) {
     const reasons: string[] = [];
     const stemLines: string[] = [];
     const options_list: AnalyserOption[] = [];
-    let boldOption: string | null = null;
+    // Bold says which option is the answer only when it singles ONE option out. A paper that sets its
+    // whole option block in a heavier face (dr-mona does, and its red answer mark is not in the text at
+    // all) marks nothing by weight, and taking the last bold line as the answer confirmed a wrong one.
+    const boldOptions: string[] = [];
     for (const line of block.lines) {
       const leading = takeLeadingMark(line.text);
       const option = stripOptionMarker(leading.rest);
@@ -273,10 +322,12 @@ export function analyseQuestionPaper(
         options_list.push({
           label: option.label,
           text,
-          marked: leading.marked || markedLine(leading.rest),
+          // A shape-segmented paper is one we know little about, so only a real tick settles an option
+          // there: a leading bullet or a stray asterisk is layout, not an answer mark.
+          marked: shapeSegmented ? /[\u2713\u2714\u2611\u221a]/u.test(line.text) : (leading.marked || markedLine(leading.rest)),
         });
         // The file set this option in a heavier face: on a paper that marks by weight, that is the answer.
-        if (line.bold) boldOption = text;
+        if (line.bold) boldOptions.push(text);
         continue;
       }
       // A stem that already ends in a question mark is complete. The next plain line is a fragment the
@@ -323,6 +374,7 @@ export function analyseQuestionPaper(
 
     let correctIndex: number | null = null;
     let answerSource: AnalyserQuestion['answerSource'] = 'none';
+    const boldOption = !shapeSegmented && boldOptions.length === 1 ? boldOptions[0] : null;
     if (boldOption) {
       const at = options_list.findIndex(option => option.text === boldOption);
       if (at >= 0) options_list[at].marked = true;
@@ -335,8 +387,12 @@ export function analyseQuestionPaper(
     const markedAt = options_list.findIndex(option => option.marked);
     if (markedAt >= 0) {
       correctIndex = markedAt;
-      answerSource = 'marked';
-    } else if (key.has(block.number) && options_list.length) {
+      // A shape-segmented paper is one whose structure we could not read from its own numbering, so a
+      // mark found in it is not enough to call an answer settled: the row goes back for review instead.
+      if (shapeSegmented) correctIndex = null;
+      answerSource = shapeSegmented ? 'none' : 'marked';
+    } else if (!shapeSegmented && key.has(block.number) && options_list.length) {
+      // A shape-segmented block carries a number this code invented, so a key entry cannot belong to it.
       const wanted = letterIndex(key.get(block.number) as string);
       if (wanted >= 0 && wanted < options_list.length) {
         correctIndex = wanted;
