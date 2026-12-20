@@ -39,6 +39,15 @@ function locate(source: string, stem: string): number {
   return source.indexOf(parts.slice(-Math.min(5, parts.length)).join(' '));
 }
 
+export interface ProvenanceRow {
+  text?: unknown;
+  number?: unknown;
+  options?: unknown;
+  reviewRequired?: boolean;
+  optionsUnreadable?: boolean;
+  [key: string]: any;
+}
+
 export interface OptionProvenanceDrop {
   index: number;
   stem: string;
@@ -62,8 +71,8 @@ export interface OptionProvenanceOptions {
 }
 
 /** Mutates the rows in place and reports what it took away. */
-export function enforceOptionProvenance<T extends Record<string, any>>(
-  rows: T[],
+export function enforceOptionProvenance(
+  rows: ProvenanceRow[],
   sectionText: string,
   options: OptionProvenanceOptions = {},
 ): OptionProvenanceReport {
@@ -78,7 +87,7 @@ export function enforceOptionProvenance<T extends Record<string, any>>(
   const stemPositions = rows.map(row => locate(source, String(row?.text ?? '')));
   const dropped: OptionProvenanceDrop[] = [];
   rows.forEach((row, index) => {
-    const list = Array.isArray(row?.options) ? row.options.map((option: unknown) => String(option ?? '')) : [];
+    const list = Array.isArray(row?.options) ? (row.options as unknown[]).map((option: unknown) => String(option ?? '')) : [];
     if (list.length < minimumOptions) return;
     const at = stemPositions[index];
     if (at < 0) return;

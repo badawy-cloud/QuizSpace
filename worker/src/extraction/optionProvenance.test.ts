@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { enforceOptionProvenance } from './optionProvenance';
+import { enforceOptionProvenance, type ProvenanceRow } from './optionProvenance';
 
 const section = [
   '1. المدة الطبيعية لدورة الشبق في الأبقار؟',
@@ -16,7 +16,7 @@ const section = [
 
 describe('enforceOptionProvenance', () => {
   it('keeps a row whose options sit under its own stem', () => {
-    const rows = [{
+    const rows: ProvenanceRow[] = [{
       number: 1,
       text: 'المدة الطبيعية لدورة الشبق في الأبقار؟',
       options: ['أ) 21 يومًا', 'ب) 15 يومًا', 'ج) 30 يومًا', 'د) 45 يومًا'],
@@ -27,7 +27,7 @@ describe('enforceOptionProvenance', () => {
   });
 
   it('takes the options away when they came from another question', () => {
-    const rows = [{
+    const rows: ProvenanceRow[] = [{
       number: 1,
       text: 'المدة الطبيعية لدورة الشبق في الأبقار؟',
       options: ['أ) التهاب الضرع', 'ب) الزنك', 'ج) الموسفور', 'د) مشيمة متعددة الأطباق'],
@@ -40,7 +40,7 @@ describe('enforceOptionProvenance', () => {
   });
 
   it('judges each row against its own block, not the whole page', () => {
-    const rows = [
+    const rows: ProvenanceRow[] = [
       { number: 2, text: 'المرض الذي يصيب الضرع ويسبب تغير لون اللبن؟', options: ['أ) التهاب الضرع', 'ب) الزنك', 'ج) الموسفور', 'د) مشيمة متعددة الأطباق'] },
       { number: 1, text: 'المدة الطبيعية لدورة الشبق في الأبقار؟', options: ['أ) التهاب الضرع', 'ب) الزنك', 'ج) الموسفور', 'د) مشيمة متعددة الأطباق'] },
     ];
@@ -50,7 +50,7 @@ describe('enforceOptionProvenance', () => {
   });
 
   it('leaves a row it cannot place alone', () => {
-    const rows = [{ text: 'سؤال ليس في النص إطلاقًا؟', options: ['أ) واحد', 'ب) اثنان'] }];
+    const rows: ProvenanceRow[] = [{ text: 'سؤال ليس في النص إطلاقًا؟', options: ['أ) واحد', 'ب) اثنان'] }];
     const report = enforceOptionProvenance(rows, section);
     expect(report.dropped).toHaveLength(0);
     expect(rows[0].options).toHaveLength(2);
