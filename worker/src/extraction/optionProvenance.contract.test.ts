@@ -38,7 +38,7 @@ describe('option provenance is a scan-only rule', () => {
 
   it('is called from the extraction route only inside the literal (scan) branch', () => {
     const source = readFileSync(new URL('../routes/aiRoutes.ts', import.meta.url), 'utf8');
-    const at = source.indexOf('enforceOptionProvenance(firstNormalized');
+    const at = source.indexOf('enforceOptionProvenance(firstRepair.questions');
     expect(at).toBeGreaterThan(-1);
     const before = source.slice(Math.max(0, at - 400), at);
     expect(before).toContain('if (literalMode)');

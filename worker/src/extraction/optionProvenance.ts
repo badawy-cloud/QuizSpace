@@ -58,6 +58,8 @@ export interface OptionProvenanceDrop {
 
 export interface OptionProvenanceReport {
   dropped: OptionProvenanceDrop[];
+  /** Rows whose stem was found in the source. Zero here with rows offered means the guard could judge nothing. */
+  located: number;
 }
 
 export interface OptionProvenanceOptions {
@@ -84,8 +86,9 @@ export function enforceOptionProvenance(
   // Offsets in the normalised text, not lines: a scan's transcription arrives as one long run of
   // words, so a line range would make every row's block the whole document and nothing would fire.
   const source = normalizeBlockText(sectionText);
-  if (!source || !Array.isArray(rows) || !rows.length) return { dropped: [] };
+  if (!source || !Array.isArray(rows) || !rows.length) return { dropped: [], located: 0 };
   const stemPositions = rows.map(row => locate(source, String(row?.text ?? '')));
+  const located = stemPositions.filter(position => position >= 0).length;
   const dropped: OptionProvenanceDrop[] = [];
   rows.forEach((row, index) => {
     const list = Array.isArray(row?.options) ? (row.options as unknown[]).map((option: unknown) => String(option ?? '')) : [];
@@ -140,5 +143,5 @@ export function enforceOptionProvenance(
     row.optionsUnreadable = true;
     row.reviewRequired = true;
   });
-  return { dropped };
+  return { dropped, located };
 }

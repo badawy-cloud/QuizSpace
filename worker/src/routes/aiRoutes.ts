@@ -687,6 +687,10 @@ export async function handleAiRoutes(
     let answersUnresolved = 0;
     // Options that did not sit in their stem's own block: taken away, never kept and hoped for.
     let optionsDroppedForeign = 0;
+    // What the option-provenance guard actually saw, so a silent zero can never be mistaken for a pass.
+    let provenanceRowsOffered = 0;
+    let provenanceRowsWithOptions = 0;
+    let provenanceStemsLocated = 0;
     const foreignOptionSamples: Array<{ index: number; stem: string; groundedOptions: number; options: number }> = [];
     let droppedUnsupportedGrounding = 0;
     // Rows whose stem the document cannot support: the model wrote them from its own head, or copied
@@ -857,19 +861,7 @@ export async function handleAiRoutes(
           const rawFirstQuestions = Array.isArray(firstPayload.questions) ? firstPayload.questions : [];
           attemptProposed = rawFirstQuestions.length;
           const firstNormalized = normalizeQuestions(firstPayload, allowed);
-          // A scan can pair a stem with another question's options: every option is in the document,
-          // just not under this stem, so presence cannot catch it and the block decides. Only the scan
-          // path is judged this way: a text layer's options are placed under their own stem by the
-          // analyser already, and asking the extraction order to prove it blanked real questions.
-          if (literalMode) {
-            const optionProvenance = enforceOptionProvenance(firstNormalized, section.text);
-            if (optionProvenance.dropped.length) {
-              optionsDroppedForeign += optionProvenance.dropped.length;
-              for (const sample of optionProvenance.dropped) {
-                if (foreignOptionSamples.length < 20) foreignOptionSamples.push(sample);
-              }
-            }
-          }
+
           const normalizedMismatch = findLanguageMismatches(firstNormalized, sourceLanguage);
           if (normalizedMismatch.length) {
             languageMismatchRows += normalizedMismatch.length;
@@ -939,6 +931,23 @@ export async function handleAiRoutes(
           }
           if (reconciled.skipped && answerKeySkipped.length < 5) answerKeySkipped.push(reconciled.skipped);
           const firstRepair = repairGeneratedQuestionsDetailed(reconciled.questions);
+          // A scan can pair a stem with another question's options: every option is in the document,
+          // just not under this stem, so presence cannot catch it and the block decides. This runs on
+          // the repaired rows - the ones that go on to be stored - because an earlier point in the
+          // pipeline can hold the rows before their options are attached. Only the scan path is judged
+          // this way: a text layer's options are placed under their own stem by the analyser already.
+          if (literalMode) {
+            provenanceRowsOffered += firstRepair.questions.length;
+            provenanceRowsWithOptions += firstRepair.questions.filter((row: any) => Array.isArray(row?.options) && row.options.length >= 2).length;
+            const optionProvenance = enforceOptionProvenance(firstRepair.questions as any, section.text);
+            provenanceStemsLocated += optionProvenance.located;
+            if (optionProvenance.dropped.length) {
+              optionsDroppedForeign += optionProvenance.dropped.length;
+              for (const sample of optionProvenance.dropped) {
+                if (foreignOptionSamples.length < 20) foreignOptionSamples.push(sample);
+              }
+            }
+          }
           attemptRepaired += firstRepair.repairedCount;
           attemptDroppedOptions += firstRepair.droppedTooFewOptions;
           attemptDroppedKeys += firstRepair.droppedUnresolvableAnswerKey;
@@ -1280,7 +1289,7 @@ export async function handleAiRoutes(
         audit: auditTotals,
         literalMode,
         paperSignal: questionPaperSignal(transcription),
-        scanParts: { parts: partRows, preGateRows, keptRows: questions.length, droppedByGate: Math.max(0, preGateRows - questions.length), optionsDroppedForeign },
+        scanParts: { parts: partRows, preGateRows, keptRows: questions.length, droppedByGate: Math.max(0, preGateRows - questions.length), optionsDroppedForeign, provenanceRowsOffered, provenanceRowsWithOptions, provenanceStemsLocated },
       },
     });
     return json(responseBody, 200, headers);
