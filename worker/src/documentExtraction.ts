@@ -1,3 +1,4 @@
+import { repairLeadingDashNumbering } from './extraction/questionPaperAnalyser';
 import { extractText as extractPdfText } from 'unpdf';
 import { getDocument } from 'unpdf/pdfjs';
 import { generateWithProviderChain } from './providerChain';
@@ -684,7 +685,10 @@ export async function extractQuestionsFromText(
   customInstruction?: string,
   onProgress?: (progress: DocumentExtractionProgress) => Promise<void> | void,
 ): Promise<DocumentExtractionResult> {
-  const normalizedText = text.trim();
+  // A Word file often numbers its questions with the dash in front («-1In animal production...»).
+  // The local parser does not see a question number in that shape, so the opening block reads as
+  // preamble and those questions are never extracted. Put the number in front first.
+  const normalizedText = repairLeadingDashNumbering(text.trim());
   const allowedTypes = parseAllowedQuestionTypes(customInstruction);
   const localFastPath = normalizeQuestions(parseLiteralQuestions(normalizedText), allowedTypes, { preserveDuplicates: true });
   if (isReliableLiteralExtraction(normalizedText, localFastPath)) {
