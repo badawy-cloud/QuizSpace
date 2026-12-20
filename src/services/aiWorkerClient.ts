@@ -298,6 +298,23 @@ export async function controlExtractionJob(jobId: string, control: ExtractionJob
   return job;
 }
 
+/**
+ * How long to wait for one transcription extraction.
+ *
+ * A flat 150 seconds was the whole cliff for a long scan: the reading runs page by page at roughly a
+ * minute a page, so an 11-page paper was aborted mid-flight with nothing stored and the person saw a
+ * connection error. The ceiling now follows the page count instead of pretending every file is small.
+ * This is a stopgap, not the fix: the real one is to run a long file as the parts job it already
+ * supports, so no single request has to stay open for ten minutes.
+ */
+export const EXTRACTION_TIMEOUT_PER_PAGE_MS = 60_000;
+export const EXTRACTION_TIMEOUT_MAX_MS = 900_000;
+
+export function extractionTimeoutForPages(pageCount: number): number {
+  const pages = Number.isFinite(pageCount) && pageCount > 0 ? Math.floor(pageCount) : 1;
+  return Math.min(EXTRACTION_TIMEOUT_MAX_MS, Math.max(AI_REQUEST_TIMEOUT_MS, pages * EXTRACTION_TIMEOUT_PER_PAGE_MS));
+}
+
 export async function generateQuizFromTranscription(options: {
   transcription: string;
   pageCount: number;
@@ -305,7 +322,7 @@ export async function generateQuizFromTranscription(options: {
   /** Lines of the file's own text layer with their font weight; the route reads answers from them. */
   lines?: Array<{ text: string; bold: boolean; red?: boolean }>;
 }): Promise<GeneratedQuiz> {
-  return workerRequest<GeneratedQuiz>('/api/ai/generate-from-transcription', options, 150_000);
+  return workerRequest<GeneratedQuiz>('/api/ai/generate-from-transcription', options, extractionTimeoutForPages(options.pageCount));
 }
 
 export interface QuizTitleResult {
