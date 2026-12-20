@@ -80,7 +80,11 @@ export function buildPdfTextLines(items: PdfTextItemLike[], isBold?: (item: PdfT
       if (idx > 0) {
         const prev = ordered[idx - 1];
         const gap = rtl ? prev.x - it.right : it.x - prev.right;
-        const threshold = 0.3 * (it.size || prev.size || 10);
+        // A word gap is about a quarter of the font size in the renderers that emit no space items at
+        // all (wkhtmltopdf: exactly 3 points at 11.5pt, with 0 between the glyphs of one word). At 0.3
+        // those words ran together into one unreadable string, so the threshold sits under the gap the
+        // renderer actually leaves and still clears every within-word gap seen so far.
+        const threshold = 0.2 * (it.size || prev.size || 10);
         if (gap > threshold && !/\s$/.test(text) && !/^\s/.test(it.str)) text += ' ';
       }
       text += it.str;
