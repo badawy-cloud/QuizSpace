@@ -858,12 +858,16 @@ export async function handleAiRoutes(
           attemptProposed = rawFirstQuestions.length;
           const firstNormalized = normalizeQuestions(firstPayload, allowed);
           // A scan can pair a stem with another question's options: every option is in the document,
-          // just not under this stem. Grounding cannot see that, so the block decides.
-          const optionProvenance = enforceOptionProvenance(firstNormalized, section.text);
-          if (optionProvenance.dropped.length) {
-            optionsDroppedForeign += optionProvenance.dropped.length;
-            for (const sample of optionProvenance.dropped) {
-              if (foreignOptionSamples.length < 20) foreignOptionSamples.push(sample);
+          // just not under this stem, so presence cannot catch it and the block decides. Only the scan
+          // path is judged this way: a text layer's options are placed under their own stem by the
+          // analyser already, and asking the extraction order to prove it blanked real questions.
+          if (literalMode) {
+            const optionProvenance = enforceOptionProvenance(firstNormalized, section.text);
+            if (optionProvenance.dropped.length) {
+              optionsDroppedForeign += optionProvenance.dropped.length;
+              for (const sample of optionProvenance.dropped) {
+                if (foreignOptionSamples.length < 20) foreignOptionSamples.push(sample);
+              }
             }
           }
           const normalizedMismatch = findLanguageMismatches(firstNormalized, sourceLanguage);
