@@ -1280,7 +1280,7 @@ export async function handleAiRoutes(
         audit: auditTotals,
         literalMode,
         paperSignal: questionPaperSignal(transcription),
-        scanParts: { parts: partRows, preGateRows, keptRows: questions.length, droppedByGate: Math.max(0, preGateRows - questions.length) },
+        scanParts: { parts: partRows, preGateRows, keptRows: questions.length, droppedByGate: Math.max(0, preGateRows - questions.length), optionsDroppedForeign },
       },
     });
     return json(responseBody, 200, headers);

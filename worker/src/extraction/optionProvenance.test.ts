@@ -49,10 +49,12 @@ describe('enforceOptionProvenance', () => {
     expect(rows[1].options).toEqual([]);
   });
 
-  it('leaves a row it cannot place alone', () => {
-    const rows: ProvenanceRow[] = [{ text: 'سؤال ليس في النص إطلاقًا؟', options: ['أ) واحد', 'ب) اثنان'] }];
+  it('takes the options away when the stem is not in the source at all', () => {
+    const rows: ProvenanceRow[] = [{ number: 1, text: 'سؤال ليس في النص إطلاقًا؟', options: ['أ) واحد', 'ب) اثنان'] }];
     const report = enforceOptionProvenance(rows, section);
-    expect(report.dropped).toHaveLength(0);
-    expect(rows[0].options).toHaveLength(2);
+    expect(report.dropped).toHaveLength(1);
+    expect(report.dropped[0].reason).toBe('stem-not-located');
+    expect(rows[0].options).toEqual([]);
+    expect(rows[0].optionsUnreadable).toBe(true);
   });
 });

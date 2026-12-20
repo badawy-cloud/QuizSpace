@@ -53,6 +53,7 @@ export interface OptionProvenanceDrop {
   stem: string;
   groundedOptions: number;
   options: number;
+  reason?: 'foreign-options' | 'stem-not-located';
 }
 
 export interface OptionProvenanceReport {
@@ -90,7 +91,23 @@ export function enforceOptionProvenance(
     const list = Array.isArray(row?.options) ? (row.options as unknown[]).map((option: unknown) => String(option ?? '')) : [];
     if (list.length < minimumOptions) return;
     const at = stemPositions[index];
-    if (at < 0) return;
+    // A scan row's stem is meant to be a copy of the source. When it cannot be found there, the model
+    // rewrote it, so there is nothing to prove its options against: the row keeps the stem and loses
+    // the options. Skipping it here is what let foreign option sets through while the check looked
+    // like it had run.
+    if (at < 0) {
+      dropped.push({
+        index: index + 1,
+        stem: String(row?.text ?? '').slice(0, 140),
+        groundedOptions: 0,
+        options: list.length,
+        reason: 'stem-not-located',
+      });
+      row.options = [];
+      row.optionsUnreadable = true;
+      row.reviewRequired = true;
+      return;
+    }
     const nextStem = stemPositions
       .filter(position => position > at)
       .sort((left, right) => left - right)[0];
@@ -117,6 +134,7 @@ export function enforceOptionProvenance(
       stem: String(row?.text ?? '').slice(0, 140),
       groundedOptions: grounded.length,
       options: list.length,
+      reason: 'foreign-options',
     });
     row.options = [];
     row.optionsUnreadable = true;
