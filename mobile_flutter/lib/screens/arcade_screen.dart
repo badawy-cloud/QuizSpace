@@ -402,8 +402,8 @@ class ArcadeView extends StatelessWidget {
     // controllers, pressables) build only as they near the viewport.
     return QsPaper(
       child: ListView.builder(
-        padding: const EdgeInsetsDirectional.fromSTEB(
-            QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.bottomBarClearance),
+        padding: EdgeInsetsDirectional.fromSTEB(QsSpace.page, QsSpace.lg,
+            QsSpace.page, QsSpace.bottomBarClearanceFor(context)),
         itemCount: cards.length + 2,
         itemBuilder: (context, index) {
           if (index == 0) {

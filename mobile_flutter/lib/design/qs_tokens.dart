@@ -660,6 +660,14 @@ abstract final class QsSpace {
   /// floating bottom bar overlays the page: the last card must be able
   /// to scroll fully clear of the bar (its height plus breathing room).
   static const bottomBarClearance = 118.0;
+
+  /// The same clearance for the device in hand. The floating bar stands
+  /// on the gesture/navigation inset as well, so a phone whose inset is
+  /// taller than the 24dp the constant above was measured against needs
+  /// that much more room under its last card. Without it the card comes
+  /// to rest with its foot still under the pill.
+  static double bottomBarClearanceFor(BuildContext context) =>
+      bottomBarClearance + MediaQuery.paddingOf(context).bottom;
 }
 
 /// Letterpress elevation: a hard offset with no blur. The soft web shadow

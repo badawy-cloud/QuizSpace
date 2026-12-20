@@ -1075,10 +1075,9 @@ class _NativeAppShellState extends State<NativeAppShell>
                               child: _tabs[index].id == 'create'
                                   ? Padding(
                                       padding: EdgeInsets.only(
-                                        bottom: QsSpace.bottomBarClearance -
-                                            QsSpace.xl +
-                                            MediaQuery.paddingOf(context)
-                                                .bottom,
+                                        bottom: QsSpace.bottomBarClearanceFor(
+                                                context) -
+                                            QsSpace.xl,
                                       ),
                                       child: _tabs[index].page,
                                     )
