@@ -9,6 +9,7 @@ import { attachLabeledAnswers } from '../extraction/modelAnswerLines';
 import { groundEssayAnswer } from '../extraction/essayAnswerGrounding';
 import { deduplicateSimilarQuestions } from '../transcriptionQuestionDedup';
 import { describeEmptyGeneration, filterGroundedQuestions } from '../transcriptionGrounding';
+import { enforceOptionProvenance } from '../extraction/optionProvenance';
 import { filterUntraceableStems } from '../extraction/stemTraceability';
 import { analyseQuestionPaper, analyserToPipelineQuestions } from '../extraction/questionPaperAnalyser';
 import { buildTranscriptionQuizPrompt } from '../transcriptionQuizPrompt';
@@ -684,6 +685,9 @@ export async function handleAiRoutes(
     let droppedUnresolvableAnswerKey = 0;
     // Rows kept with their answer left open because the key matched no option.
     let answersUnresolved = 0;
+    // Options that did not sit in their stem's own block: taken away, never kept and hoped for.
+    let optionsDroppedForeign = 0;
+    const foreignOptionSamples: Array<{ index: number; stem: string; groundedOptions: number; options: number }> = [];
     let droppedUnsupportedGrounding = 0;
     // Rows whose stem the document cannot support: the model wrote them from its own head, or copied
     // the prompt's example back out. Counted apart from the grounding guard so the two are readable.
@@ -853,6 +857,15 @@ export async function handleAiRoutes(
           const rawFirstQuestions = Array.isArray(firstPayload.questions) ? firstPayload.questions : [];
           attemptProposed = rawFirstQuestions.length;
           const firstNormalized = normalizeQuestions(firstPayload, allowed);
+          // A scan can pair a stem with another question's options: every option is in the document,
+          // just not under this stem. Grounding cannot see that, so the block decides.
+          const optionProvenance = enforceOptionProvenance(firstNormalized, section.text);
+          if (optionProvenance.dropped.length) {
+            optionsDroppedForeign += optionProvenance.dropped.length;
+            for (const sample of optionProvenance.dropped) {
+              if (foreignOptionSamples.length < 20) foreignOptionSamples.push(sample);
+            }
+          }
           const normalizedMismatch = findLanguageMismatches(firstNormalized, sourceLanguage);
           if (normalizedMismatch.length) {
             languageMismatchRows += normalizedMismatch.length;
@@ -1171,6 +1184,8 @@ export async function handleAiRoutes(
       answerKeyConflicts,
       answerKeySkipped,
       answersUnresolved,
+      optionsDroppedForeign,
+      foreignOptionSamples,
       sourceLanguage,
       languageMismatchRows,
       languageMismatchSamples,

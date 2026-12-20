@@ -73,20 +73,30 @@ export default function ProcessingCenterBanner({ lang, enabled, onOpenCreator }:
       // newer success used to stay invisible here (finished jobs were filtered out before this
       // check), so the banner reported "تعذر إكمال الملف" with zero counts for a file that had
       // already produced its questions.
+      // A failed attempt on a file that a later attempt went on to import fine is not news. The
+      // newer success used to stay invisible here (finished jobs were filtered out before this
+      // check), so the banner reported "تعذر إكمال الملف" with zero counts for a file that had
+      // already produced its questions. The rows of a create-flow run carry no file name at all, so
+      // the unnamed runs are compared as one bucket instead of being skipped for having no name.
       const completedAtByFile = new Map<string, number>();
+      let completedAtUnnamed = 0;
       for (const job of result) {
         if (job?.status !== 'complete') continue;
-        const file = String(job.sourceFileName || '');
         const at = Date.parse(String(job.updatedAt || job.createdAt || ''));
-        if (!file || !Number.isFinite(at)) continue;
+        if (!Number.isFinite(at)) continue;
+        const file = String(job.sourceFileName || '').trim();
+        if (!file) {
+          if (at > completedAtUnnamed) completedAtUnnamed = at;
+          continue;
+        }
         if (at > (completedAtByFile.get(file) || 0)) completedAtByFile.set(file, at);
       }
       const supersededBySuccess = (job: ExtractionJob): boolean => {
         if (!['error', 'paused'].includes(job.status)) return false;
-        const file = String(job.sourceFileName || '');
         const at = Date.parse(String(job.updatedAt || job.createdAt || ''));
-        if (!file || !Number.isFinite(at)) return false;
-        const completedAt = completedAtByFile.get(file);
+        if (!Number.isFinite(at)) return false;
+        const file = String(job.sourceFileName || '').trim();
+        const completedAt = file ? completedAtByFile.get(file) : completedAtUnnamed;
         return typeof completedAt === 'number' && completedAt > at;
       };
 
