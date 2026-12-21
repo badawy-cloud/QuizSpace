@@ -8,6 +8,7 @@ import { findUnclearRows } from '../extraction/textSanity';
 import { attachLabeledAnswers } from '../extraction/modelAnswerLines';
 import { groundEssayAnswer } from '../extraction/essayAnswerGrounding';
 import { dedupeOnStem, deduplicateSimilarQuestions } from '../transcriptionQuestionDedup';
+import { dropMetaQuestions } from '../extraction/metaQuestions';
 import { describeEmptyGeneration, filterGroundedQuestions } from '../transcriptionGrounding';
 import { enforceOptionProvenance } from '../extraction/optionProvenance';
 import { filterUntraceableStems } from '../extraction/stemTraceability';
@@ -703,6 +704,9 @@ export async function handleAiRoutes(
     // Rows whose stem the document cannot support: the model wrote them from its own head, or copied
     // the prompt's example back out. Counted apart from the grounding guard so the two are readable.
     let droppedUntraceableStems = 0;
+    // Rows that ask about the transcription instead of the paper: a page with no readable question
+    // makes the model ask the reader about the page it was given.
+    let droppedMetaQuestions = 0;
     let attemptDroppedUntraceable = 0;
     let unsupportedAnswerRows = 0;
     let unverifiedRows = 0;
@@ -1131,6 +1135,11 @@ export async function handleAiRoutes(
     // and the near-duplicate pass keeps a pair whose answers differ. One stem, one row.
     const stemDeduped = dedupeOnStem(deduplicated.questions as any[]);
     let questions = stemDeduped.questions as typeof deduplicated.questions;
+    // A row whose stem asks about the transcription, this page, the file or the image is never a
+    // question from the paper. It is dropped here, counted, and never reaches the editor.
+    const metaReport = dropMetaQuestions(questions as any[]);
+    questions = metaReport.rows as typeof questions;
+    droppedMetaQuestions = metaReport.dropped;
     // A scanned file is a model's reading of an image, so nothing in it is a document-verified answer:
     // every row asks for a person, whatever the row's own key claims. The editor reads reviewRequired
     // and shows the review flag instead of a confirmed answer.
@@ -1184,7 +1193,7 @@ export async function handleAiRoutes(
         : `${unclear.token} → ${unclear.suggestion}`;
     }
     const droppedDuplicates = deduplicated.duplicatesDropped + stemDeduped.dropped + droppedDuplicateText;
-    const droppedTotal = droppedTooFewOptions + droppedUnresolvableAnswerKey + droppedUnsupportedGrounding + droppedUntraceableStems + droppedDuplicates;
+    const droppedTotal = droppedTooFewOptions + droppedUnresolvableAnswerKey + droppedUnsupportedGrounding + droppedUntraceableStems + droppedDuplicates + droppedMetaQuestions;
     const coverage = {
       sourceChars: transcription.length,
       sectionCount: sections.length,
@@ -1242,6 +1251,7 @@ export async function handleAiRoutes(
         unverifiedRows,
         scannedReviewRows,
         duplicates: droppedDuplicates,
+        metaQuestions: droppedMetaQuestions,
       },
     };
     if (!questions.length) {
@@ -1306,7 +1316,7 @@ export async function handleAiRoutes(
         audit: auditTotals,
         literalMode,
         paperSignal: questionPaperSignal(transcription),
-        scanParts: { parts: partRows, preGateRows, keptRows: questions.length, droppedByGate: Math.max(0, preGateRows - questions.length), optionsDroppedForeign, provenanceRowsOffered, provenanceRowsWithOptions, provenanceStemsLocated },
+        scanParts: { parts: partRows, preGateRows, keptRows: questions.length, droppedByGate: Math.max(0, preGateRows - questions.length), optionsDroppedForeign, provenanceRowsOffered, provenanceRowsWithOptions, provenanceStemsLocated, droppedMetaQuestions },
       },
     }, flowJobInput, userId);
     return json(responseBody, 200, headers);

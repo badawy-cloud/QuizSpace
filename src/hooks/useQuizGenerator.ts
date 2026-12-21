@@ -77,6 +77,36 @@ async function generateQuestionBatches(options: {
   };
 }
 
+/**
+ * A page is read on its own, so the same paper question can come back from two pages and both reach
+ * the editor: dr. Mona's paper gave three copies of two of its questions. The worker dedupes inside
+ * one request only, so the merge across pages keeps the first row of a stem and drops the repeats.
+ */
+function stemKey(text: unknown): string {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function pushUniqueByStem(target: any[], rows: unknown[]): number {
+  const seen = new Set(target.map(row => stemKey(row?.text)));
+  let added = 0;
+  for (const row of rows || []) {
+    const key = stemKey((row as any)?.text);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    target.push(row);
+    added += 1;
+  }
+  return added;
+}
+
 export function useQuizGenerator() {
   const queryClient = useQueryClient();
   const [progress, setProgress] = React.useState<ProgressState | null>(null);
@@ -261,7 +291,7 @@ export function useQuizGenerator() {
               if (part.coverage) partCoverages.push(part.coverage);
               if (!merged.title && part.title) merged.title = part.title;
               if (!merged.description && part.description) merged.description = part.description;
-              if (Array.isArray(part.questions)) merged.questions.push(...part.questions);
+              if (Array.isArray(part.questions)) pushUniqueByStem(merged.questions, part.questions);
               if (part.warnings?.length) merged.warnings.push(...part.warnings);
             } catch (error) {
               failedPages += 1;

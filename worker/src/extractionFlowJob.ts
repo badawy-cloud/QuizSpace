@@ -21,6 +21,17 @@ export interface FlowJobInput {
   pageCount: number;
   sourceFileName?: string | null;
   requestedQuestionCount?: number | null;
+  /**
+   * One id for the whole create-page run. A scan is read a page at a time, and the page digest used
+   * to be the row's identity: pages whose text hashed alike collided on the unique key and the
+   * second write was refused, so a run of eleven pages could leave two rows or none. With a run id
+   * every page lands on the same row, which is also the row a person can see in the processing
+   * centre.
+   */
+  runId?: string | null;
+  /** Which page of the run this call is, and how many there are, so only the last one closes it. */
+  runIndex?: number | null;
+  runTotal?: number | null;
 }
 
 function baseUrl(env: FlowJobEnv): string {
@@ -37,7 +48,7 @@ function headers(env: FlowJobEnv, authHeader: string): Record<string, string> {
 }
 
 function flowKey(input: FlowJobInput): string {
-  return `flow:${input.transcriptSha256}`;
+  return input.runId ? `flow:run:${input.runId}` : `flow:${input.transcriptSha256}`;
 }
 
 /**
