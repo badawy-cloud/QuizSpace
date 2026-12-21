@@ -33,13 +33,13 @@ import BidiText from '../components/BidiText';
 import ShinyText from '../components/ShinyText';
 import OverlayPortal from '../components/OverlayPortal';
 import { encryptMessage } from '../lib/encryption';
-import { normalizeArabicText } from '../lib/arabicText';
 import { pdfItemsToText, looksReadable } from '../lib/pdfTextLines';
 import { useSearchParams } from '../hooks/useSearchParams';
 import { applySourceAnswerKey, applyVerifiedAnswerReviews, normalizeSingleQuestionReviewResponse } from '../lib/extractedAnswerReview';
 import { mergeExtractedRows } from '../lib/mergeExtractedQuestions';
 import { PageRequestPacer } from '../lib/pageRequestPacer';
 import { countVerifiedQuizQuestions, getInvalidQuizQuestions } from '../lib/quizSaveValidation';
+import { cleanQuizText, sanitizeQuestionsForSave } from '../lib/sanitizeQuestionsForSave';
 import { filterGeneratedQuestionsByType } from '../lib/quizGenerationValidation';
 import {
   clearExtractedQuizDraft,
@@ -77,10 +77,6 @@ function deriveLocalQuizTitle(fileName?: string): string {
     .trim()
     .slice(0, 100);
   return baseName || 'اختبار مستخرج من الملف';
-}
-
-function cleanQuizText(value: unknown): string {
-  return normalizeArabicText(value);
 }
 
 function isGenericExtractionTitle(title?: string): boolean {
@@ -2539,21 +2535,8 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
     setSaveError(null);
 
     try {
-      const sanitizedQuestions = questionsToSave.map((q, index) => ({
-        // The row is spread first so the provenance survives into the preview and the saved quiz:
-        // rebuilding it from a field list is what made every answer look like the engine's.
-        ...q,
-        id: q.id || `q-${index}-${Date.now()}`,
-        type: q.type || 'mcq',
-        text: cleanQuizText(q.text),
-        options: q.type === 'tf'
-          ? (/^[^\u0600-\u06ff]*[A-Za-z][^\u0600-\u06ff]*$/u.test(q.text) ? ['True', 'False'] : ['صح', 'خطأ'])
-          : q.options.map(option => cleanQuizText(option)),
-        correctIndex: typeof q.correctIndex === 'number' ? q.correctIndex : -1,
-        correctAnswer: cleanQuizText(q.correctAnswer),
-        explanation: cleanQuizText(q.explanation),
-        imageUrl: q.imageUrl || ''
-      }));
+      // One mapping for the preview and the save, in a lib so the provenance test can walk it.
+      const sanitizedQuestions = sanitizeQuestionsForSave(questionsToSave);
 
       const unresolvedQuestions = getInvalidQuizQuestions(sanitizedQuestions);
       if (unresolvedQuestions.length > 0) {

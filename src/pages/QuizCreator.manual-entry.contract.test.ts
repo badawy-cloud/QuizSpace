@@ -3,6 +3,8 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const source = readFileSync(resolve(process.cwd(), 'src/pages/QuizCreator.tsx'), 'utf8');
+// The save mapping moved to a lib so the provenance test can walk it end to end.
+const saveMapping = readFileSync(resolve(process.cwd(), 'src/lib/sanitizeQuestionsForSave.ts'), 'utf8');
 
 /**
  * The real sequence this pins: a teacher types a question word by word. The input used to
@@ -23,6 +25,6 @@ describe('the manual question editor shows the raw draft while typing', () => {
   });
 
   it('still normalizes the whole question when it is published', () => {
-    expect(source).toContain('text: cleanQuizText(q.text)');
+    expect(saveMapping).toContain('text: cleanQuizText(q.text)');
   });
 });

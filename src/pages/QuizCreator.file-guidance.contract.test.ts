@@ -3,6 +3,8 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const source = readFileSync(resolve(process.cwd(), 'src/pages/QuizCreator.tsx'), 'utf8');
+// The save mapping moved to a lib so the provenance test can walk it end to end.
+const saveMapping = readFileSync(resolve(process.cwd(), 'src/lib/sanitizeQuestionsForSave.ts'), 'utf8');
 
 describe('QuizCreator file guidance contract', () => {
   it('sends the selected file through the existing guided AI stream', () => {
@@ -67,7 +69,7 @@ describe('QuizCreator file guidance contract', () => {
     expect(source).toContain('تم تثبيت هذا الاختيار وفق مفتاح الإجابة المرفق في الملف.');
     expect(source).toContain('This choice was verified against the answer key included in the file.');
     expect(source).toContain('const saved = await handlePublishQuiz(solvedQuestions');
-    expect(source).toContain("correctIndex: typeof q.correctIndex === 'number' ? q.correctIndex : -1");
+    expect(saveMapping).toContain("correctIndex: typeof q.correctIndex === 'number' ? q.correctIndex : -1");
     expect(source).toContain('const unresolvedQuestions = getInvalidQuizQuestions(sanitizedQuestions);');
     expect(source).toContain('const preservedQuestions = lastSolvedQuestionsRef.current.length > 0 ? lastSolvedQuestionsRef.current : draftQuestions;');
     expect(source).toContain('const hasValidAnswer = getInvalidQuizQuestions([question]).length === 0;');
