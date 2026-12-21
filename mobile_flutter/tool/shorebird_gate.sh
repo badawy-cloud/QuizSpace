@@ -132,6 +132,10 @@ dismiss_system_dialogs
 echo "== gate 1: install what people have, sign in, upgrade over it =="
 adb uninstall "$PKG" >/dev/null 2>&1 || true
 adb install -r "$PREVIOUS_APK" >/dev/null
+# The app asks for notification permission once, right after the first
+# successful sign-in, and that native dialog lands on top of the home screen.
+# Granting it up front keeps the screen the app's own.
+adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
 before=$(package_facts)
 echo "$before" | tee "$OUT/package-before.txt"
 
@@ -175,6 +179,18 @@ if [ "$submit" = "MISSING" ]; then
 fi
 adb shell input tap $submit
 sleep 20
+# A permission dialog from the system is not the app: clear it and look again
+# rather than failing the gate on a screen that belongs to Android.
+if grep -q 'com.google.android.permissioncontroller' "$OUT/gate1-04.xml" 2>/dev/null; then
+  dump gate1-04-perm
+  for label in 'السماح' 'Allow' 'أثناء استخدام التطبيق' 'While using the app'; do
+    if [ "$(python3 tool/ui_node.py "$OUT/gate1-04-perm.xml" "$label")" != "MISSING" ]; then
+      tap_text gate1-04-perm "$label" || true
+      sleep 3
+      break
+    fi
+  done
+fi
 shoot gate1-04-signed-in
 dump gate1-04
 [ "$(exists gate1-04 'الرئيسية')" = "FOUND" ] || fail "the shipped APK did not reach the home screen after signing in, so the upgrade gate has nothing to compare"
