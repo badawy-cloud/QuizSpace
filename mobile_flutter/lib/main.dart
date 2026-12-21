@@ -32,6 +32,12 @@ import 'services/deep_link_service.dart';
 import 'services/push_service.dart';
 
 Future<void> main() async {
+  // Gate marker, never on main: it exists so the Shorebird upgrade gate can
+  // tell the old code from the patched code in logcat. A patch that carries
+  // this line must print it only after the launch that downloaded it.
+  // ignore: avoid_print
+  print('QS_GATE_MARKER_V2');
+
   WidgetsFlutterBinding.ensureInitialized();
 
   // The page draws under the system bars from the first frame, so the status
