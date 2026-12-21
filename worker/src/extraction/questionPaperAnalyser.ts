@@ -153,6 +153,27 @@ function takeLeadingMark(line: string): { marked: boolean; rest: string } {
   return { marked, rest };
 }
 
+
+/**
+ * Split a line that carries more than one option into its options, in either script.
+ *
+ * "A) 20% B) 25% ✓" is two options and one mark, and the mark belongs to B. Reading the line as a single
+ * option put the tick inside option A's text, which is why p7 answered A wherever the tick came last.
+ */
+export function splitOptionsOnOneLine(line: string): Array<{ label: string; text: string }> {
+  const value = String(line || '');
+  const markers = [...value.matchAll(/(?:^|\s)([أ-يa-dA-D])\s*[\)\.]\s*/gu)];
+  if (markers.length < 2) return [];
+  const pieces: Array<{ label: string; text: string }> = [];
+  markers.forEach((marker, index) => {
+    const start = (marker.index || 0) + marker[0].length;
+    const end = index + 1 < markers.length ? (markers[index + 1].index || 0) : value.length;
+    const text = value.slice(start, end).trim();
+    if (text) pieces.push({ label: marker[1], text });
+  });
+  return pieces;
+}
+
 function stripOptionMarker(line: string): { label: string; text: string } | null {
   const arabic = line.match(ARABIC_OPTION);
   if (arabic) return { label: arabic[1], text: arabic[2].trim() };
@@ -439,6 +460,16 @@ export function analyseQuestionPaper(
       const option = stripOptionMarker(leading.rest);
       // An option line only counts once the stem has started and the marker looks like an option.
       if (option && stemLines.length && (option.label || options_list.length)) {
+        // Two options can share one line in either script ("A) 20% B) 25% ✓"). Taking the whole line as
+        // one option lost the second one and gave its tick to the first - p7 answered A on every row
+        // where the tick sat after option B. Split the line at its markers first.
+        const pieces = splitOptionsOnOneLine(line.text);
+        if (pieces.length > 1) {
+          for (const piece of pieces) {
+            options_list.push({ label: piece.label, text: stripMarks(piece.text), marked: markedLine(piece.text) });
+          }
+          continue;
+        }
         const text = stripMarks(option.text);
         options_list.push({
           label: option.label,
@@ -467,7 +498,10 @@ export function analyseQuestionPaper(
     let stem = stripMarks(stemLines.join(' ')).trim();
     // A paper often runs the options onto one line: "أ) x ب) y ج) z د) w".
     if (stem && options_list.length === 0) {
-      const inline = stem.split(/(?=[أ-ي]\s*[\)\.\(]\s)/u);
+      // Options run onto one line in either script: "أ) x ب) y" and "A) x B) y". Splitting on Arabic
+      // letters only left a Latin line as one option whose text held the rest of the line - and the tick
+      // at the end of it, which is why p7 answered A on every row where the tick sat after option B.
+      const inline = stem.split(/(?=[أ-ي]\s*[\)\.\(]\s|[A-D]\s*[\)\.]\s)/u);
       if (inline.length >= 3) {
         const first = inline.shift() as string;
         for (const piece of inline) {
