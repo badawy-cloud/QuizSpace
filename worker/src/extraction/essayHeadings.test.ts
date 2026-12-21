@@ -46,7 +46,7 @@ describe('a page that is a list of essay headings', () => {
   });
 
   it('adds only the headings the rows do not already carry', () => {
-    const result = headingsAsRows([{ text: 'Enumerate 3 function of estrogen hormone' }], page9);
+    const result = headingsAsRows<any>([{ text: 'Enumerate 3 function of estrogen hormone' }], page9);
     expect(result.added).toBe(2);
     expect(result.rows).toHaveLength(3);
     expect(result.rows[1].type).toBe('essay');
@@ -54,7 +54,7 @@ describe('a page that is a list of essay headings', () => {
   });
 
   it('adds nothing when every heading is already there', () => {
-    const result = headingsAsRows([
+    const result = headingsAsRows<any>([
       { text: 'Enumerate 3 function of estrogen hormone' },
       { text: 'Role of estradiol (estrogen) in fertilization' },
       { text: 'Enumerate 3 function of progesterone' },
