@@ -21,7 +21,7 @@ import { answerProvenance, answerIsConfirmed, answerCorrectedByAudit, questionRe
 import { useQuizGenerator } from '../hooks/useQuizGenerator';
 import { ocrAttachment } from '../lib/cosmoOcr';
 import { generateQuizFromTranscription, requestQuizTitle } from '../services/aiWorkerClient';
-import { recordedScanRows, scanPagesWithRows, scanRunKey } from '../lib/scanPageLedger';
+import { recordedScanRows, scanPageTextAlreadyRead, scanPagesWithRows, scanRunKey } from '../lib/scanPageLedger';
 import { renumberExtractedQuestions } from '../lib/renumberExtractedQuestions';
 import { showToast } from '../components/Toast';
 import { askAI, askAIStream, getRememberedExtractionJobId, clearRememberedExtractionJobId, type AiChatAttachment } from '../services/aiWorkerClient';
@@ -2179,7 +2179,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
           const mergedScan: any = { title: '', description: '', questions: recordedScanRows(fallbackScanKey), warnings: [] as string[] };
           const fallbackPacer = new PageRequestPacer();
           for (let scanIndex = 0; scanIndex < scanPages.length; scanIndex += 1) {
-            if (pagesAlreadyRead.has(scanIndex)) continue;
+            if (pagesAlreadyRead.has(scanIndex) || scanPageTextAlreadyRead(fallbackScanKey, scanPages[scanIndex])) continue;
             setOcrProgress(prev => prev ? { ...prev, percentage: 45 + Math.round((scanIndex / scanPages.length) * 50), message: isAr ? `قراءة الصفحة ${scanIndex + 1} من ${scanPages.length}...` : `Reading page ${scanIndex + 1} of ${scanPages.length}...` } : prev);
             await fallbackPacer.beforeRequest();
             try {

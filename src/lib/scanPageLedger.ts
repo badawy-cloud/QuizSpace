@@ -19,6 +19,8 @@ export interface ScanRow {
 }
 
 const runs = new Map<string, Map<number, ScanRow[]>>();
+/** The text each page was read from, so a second OCR that splits the paper differently still matches. */
+const pageTexts = new Map<string, Map<number, string>>();
 
 /**
  * One key per user action: the same file in the same run, whether the primary or the fallback asks.
@@ -33,14 +35,60 @@ export function scanRunKey(file: { name?: string; size?: number } | null | undef
 }
 
 export function resetScanLedger(runKey: string): void {
-  if (runKey) runs.delete(runKey);
+  if (!runKey) return;
+  runs.delete(runKey);
+  pageTexts.delete(runKey);
 }
 
-export function recordScanPage(runKey: string, pageIndex: number, rows: unknown): void {
+export function recordScanPage(runKey: string, pageIndex: number, rows: unknown, pageText?: unknown): void {
   if (!runKey || !Number.isInteger(pageIndex) || pageIndex < 0) return;
   const run = runs.get(runKey) || new Map<number, ScanRow[]>();
   run.set(pageIndex, Array.isArray(rows) ? (rows as ScanRow[]) : []);
   runs.set(runKey, run);
+  const text = String(pageText ?? '').trim();
+  if (text) {
+    const texts = pageTexts.get(runKey) || new Map<number, string>();
+    texts.set(pageIndex, text);
+    pageTexts.set(runKey, texts);
+  }
+}
+
+function words(text: string): Set<string> {
+  return new Set(
+    String(text || '')
+      .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+      .replace(/[\u0623\u0625\u0622]/g, '\u0627')
+      .replace(/\u0649/g, '\u064A')
+      .replace(/\u0629/g, '\u0647')
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .toLowerCase()
+      .split(' ')
+      .filter(Boolean),
+  );
+}
+
+/**
+ * Whether this page's text has already been read in this run.
+ *
+ * Page numbers cannot be trusted across two OCR runs: p8 is one page and the primary split it into
+ * three parts, so the fallback's part 0 was not the primary's part 0 and every page looked unread -
+ * the paper was read twice and came back with garbled copies of two questions ("السكر" for "السعر").
+ * The text is what identifies a page, so the text is what is compared.
+ */
+export function scanPageTextAlreadyRead(runKey: string, pageText: unknown, threshold = 0.6): boolean {
+  const text = String(pageText ?? '').trim();
+  const texts = pageTexts.get(runKey);
+  if (!text || !texts || !texts.size) return false;
+  const incoming = words(text);
+  if (!incoming.size) return false;
+  for (const recorded of texts.values()) {
+    const existing = words(recorded);
+    if (!existing.size) continue;
+    let shared = 0;
+    incoming.forEach(word => { if (existing.has(word)) shared += 1; });
+    if (shared / Math.max(incoming.size, existing.size) >= threshold) return true;
+  }
+  return false;
 }
 
 /** Pages that produced at least one row. A page that was read and produced nothing is not here. */

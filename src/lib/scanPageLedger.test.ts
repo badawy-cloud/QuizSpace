@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeEach } from 'vitest';
-import { recordScanPage, recordedScanRows, resetScanLedger, scanPagesWithRows, scanRunKey } from './scanPageLedger';
+import { recordScanPage, recordedScanRows, resetScanLedger, scanPageTextAlreadyRead, scanPagesWithRows, scanRunKey } from './scanPageLedger';
 
 const file = { name: 'p8.pdf', size: 100, lastModified: 7 };
 
@@ -52,5 +52,22 @@ describe('the fallback loop only reads the pages the primary did not produce', (
     }
     expect(read).toEqual([1]);
     expect(rows.map(row => row.text)).toEqual(['q1', 'q2', 'fallback 1']);
+  });
+});
+
+describe('a second OCR that splits the paper differently', () => {
+  it('recognises p8\'s page by its text, not by its number', () => {
+    const runKey = scanRunKey(file);
+    resetScanLedger(runKey);
+    recordScanPage(runKey, 0, [{ text: 'q' }], '١. اللبأ غني بشكل أساسي بأي مكون؟ ٢. أي من هذه الحيوانات مبيض مستحث؟ ٣. نقص أي فيتامين يسبب العشى الليلي؟');
+    // The fallback's own OCR gives a slightly different transcription of the same page.
+    expect(scanPageTextAlreadyRead(runKey, '١. اللبأ غني بشكل أساسي بأي مكون؟ ٢. أي من هذه الحيوانات مبيض مستحث؟')).toBe(true);
+  });
+
+  it('does not claim a page it has never seen', () => {
+    const runKey = scanRunKey(file);
+    resetScanLedger(runKey);
+    recordScanPage(runKey, 0, [{ text: 'q' }], '١. اللبأ غني بشكل أساسي بأي مكون؟');
+    expect(scanPageTextAlreadyRead(runKey, 'في قطيع من 240 بقرة أظهرت 15% شبقًا صامتًا')).toBe(false);
   });
 });

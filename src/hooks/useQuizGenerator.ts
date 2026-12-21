@@ -317,7 +317,7 @@ export function useQuizGenerator() {
               if (!merged.description && part.description) merged.description = part.description;
               if (Array.isArray(part.questions)) {
                 mergeExtractedRows(merged.questions, part.questions);
-                recordScanPage(scanKey, index, part.questions);
+                recordScanPage(scanKey, index, part.questions, parts[index]);
               }
               if (part.warnings?.length) merged.warnings.push(...part.warnings);
             } catch (error) {
