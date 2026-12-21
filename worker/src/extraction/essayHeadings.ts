@@ -12,7 +12,7 @@
  * the one thing a scan is allowed to produce.
  */
 
-const MAX_HEADING_WORDS = 14;
+const MAX_HEADING_WORDS = 10;
 
 function isOptionLine(line: string): boolean {
   return /^\s*[A-Da-d][\)\.\-]\s+\S/.test(line) || /^\s*[أ-د][\)\.\-]\s+\S/.test(line);
@@ -50,13 +50,21 @@ export function findEssayHeadings(pageText: string): EssayHeading[] {
   const lines = String(pageText || '').split(/\r?\n/);
   if (lines.some(isOptionLine)) return [];
   const candidates: number[] = [];
+  // OCR wraps a sentence across lines: "…around the end of / estrus phase" is one sentence, and the
+  // tail must not become a heading. A wrap follows a long line that does not close its sentence.
+  let previousWasLongAndOpen = false;
   lines.forEach((raw, index) => {
     const line = raw.trim();
-    if (!line || line.length < 8) return;
+    if (!line) return;
+    const isContinuation = previousWasLongAndOpen;
+    previousWasLongAndOpen = words(line).length > 10 && !/[.:?!؟]\s*$/.test(line);
+    if (isContinuation) return;
+    if (line.length < 8) return;
+    if (line.startsWith('|')) return;
+    // A section label in capitals ("ESSAY QUESTIONS") is not a question on the paper.
+    if (line === line.toUpperCase() && words(line).length >= 2) return;
     if (isOptionLine(line) || isAnswerNumberLine(line) || isBullet(line) || isPageMarker(line)) return;
     if (words(line).length > MAX_HEADING_WORDS) return;
-    // A sentence ending in a full stop is body text. A question mark is a heading:
-    // "Mention the role prostaglandin in regression of corpus luteum (Luotelysis)?" is one.
     if (/\.\s*$/.test(line) && !/[?؟]\s*$/.test(line)) return;
     const body = lines.slice(index + 1).map(part => part.trim()).filter(Boolean);
     if (!body.length) return;

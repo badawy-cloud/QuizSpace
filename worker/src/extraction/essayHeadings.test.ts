@@ -103,3 +103,33 @@ describe('a heading the model returned as a multiple-choice row', () => {
     expect(row.correctAnswer).toContain('endometrial gland');
   });
 });
+
+describe('a line that is the tail of the previous sentence', () => {
+  it('is not a heading, and neither is a table row', () => {
+    const page6 = `ESSAY QUESTIONS
+
+Enumerate types of ovulation
+
+1- Spontaneous ovulation (not need stimulation).
+
+- This type of ovulation occurs in most domestic species around the end of
+estrus phase
+- In mare ovulation often coincide with the peak of prolonged LH surge,
+
+2- Induced (reflex) ovulation (need mating).`;
+    // The section label is skipped, and one heading alone is left to the model.
+    expect(findEssayHeadings(page6)).toEqual([]);
+    const page8 = `Compare between follicular phase and luteal phase of estrous cycle.
+
+| | Follicular phase | Luteal phase |
+| :--- | :--- | :--- |
+
+Monoestrous animal:
+
+Are those having one estrous cycle per year.`;
+    expect(findEssayHeadings(page8).map(h => h.text)).toEqual([
+      'Compare between follicular phase and luteal phase of estrous cycle.',
+      'Monoestrous animal:',
+    ]);
+  });
+});
