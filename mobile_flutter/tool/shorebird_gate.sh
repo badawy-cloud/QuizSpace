@@ -76,6 +76,16 @@ close_keyboard() {
   fi
 }
 
+# adb shell re-parses what it is given on the device, so a password with a $ or
+# a ; in it turns into a command name and the device answers "inaccessible or
+# not found". Quote the value for the device's own shell, not just for ours.
+type_text() {
+  local value="$1"
+  local escaped
+  escaped=$(printf '%s' "$value" | sed "s/'/'\\''/g")
+  adb shell "input text '$escaped'"
+}
+
 tap_field() {
   local xy
   xy=$(python3 tool/ui_node.py --class EditText --index "$2" "$OUT/$1.xml")
@@ -150,11 +160,11 @@ fi
 echo "form dump: $auth, first field at: $(python3 tool/ui_node.py --class EditText --index 0 "$OUT/$auth.xml")"
 
 tap_field "$auth" 0
-adb shell input text "$QA_EMAIL"
+type_text "$QA_EMAIL"
 close_keyboard
 dump gate1-03a
 tap_field gate1-03a 1
-adb shell input text "$QA_PASSWORD"
+type_text "$QA_PASSWORD"
 close_keyboard
 dump gate1-03-filled
 submit=$(python3 tool/ui_node.py --button "$OUT/gate1-03-filled.xml" 'تسجيل الدخول')
