@@ -10,6 +10,7 @@
  * It is written against OCR output, not the PDF's text layer: bidi marks, reversed numbers, Arabic-Indic
  * digits, and option letters that arrive as `أ)` or `أ.` or `أ -`.
  */
+import { COLUMN_BREAK } from '../pdfTextLines';
 
 export interface AnalyserOption {
   label: string;
@@ -334,16 +335,23 @@ export function analyseQuestionPaper(
   let shapeSegmented = false;
   let current: Block | null = null;
   let expected = 1;
+  // Set by a column break: the next numbered line opens a block whatever its number is.
+  let restart = false;
   let numbering = 'western';
 
   for (const line of lines) {
     if (!line.text.trim()) continue;
+    // A two-column sheet numbers down each column, so the left column reads 1, 3, 5 and the right one
+    // starts again at 2. The break says the next number opens a block whatever it is; without it every
+    // right-column question was appended to the last left-column block.
+    if (line.text.trim() === COLUMN_BREAK) { restart = true; continue; }
     const read = readQuestionNumber(line.text);
-    if (read && (blocks.length === 0 ? read.number === 1 || read.number <= 3 : read.number === expected)) {
+    if (read && (blocks.length === 0 ? read.number === 1 || read.number <= 3 : restart || read.number === expected)) {
       if (line.text.includes('١') || line.text.includes('۱')) numbering = 'arabic-indic';
       current = { number: read.number, lines: read.rest ? [{ text: read.rest, bold: line.bold }] : [] };
       blocks.push(current);
       expected = read.number + 1;
+      restart = false;
       continue;
     }
     if (current) current.lines.push(line);

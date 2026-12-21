@@ -12,7 +12,7 @@
  */
 import { getDocument, OPS } from 'unpdf/pdfjs';
 import { extractPdfTextContent } from '../documentExtraction';
-import { redFlagsForItems, buildPdfTextLines } from '../pdfTextLines';
+import { redFlagsForItems, buildPdfTextLines, COLUMN_BREAK } from '../pdfTextLines';
 
 export interface PdfLine {
   text: string;
@@ -22,6 +22,9 @@ export interface PdfLine {
   y?: number;
   /** The file printed this line in red. */
   red?: boolean;
+  /** The line's horizontal extent, so a two-column page can be read column by column. */
+  x?: number;
+  right?: number;
 }
 
 export interface PdfTextLayer {
@@ -33,6 +36,8 @@ export interface PdfTextLayer {
   lines: PdfLine[];
   /** The bold lines alone, for callers that only want to know which lines carried weight. */
   boldLines: string[];
+  /** Pages read as two columns, left column then right column. */
+  twoColumnPages?: number[];
   chars: number;
 }
 
@@ -46,12 +51,42 @@ export function isBoldFontName(name: string): boolean {
  * Read the layer. Returns null when the file has no usable text layer, so the caller can fall back to
  * page OCR rather than shipping an empty read.
  */
+/**
+ * Read a two-column page the way a person does: the left column down, then the right column down.
+ *
+ * A PDF stores text in drawing order, and on a two-column sheet that order alternates between the
+ * columns line by line, so every stem was cut in half and paired with a question from the other column.
+ * The columns are found by where the lines sit, not by guessing: a clear empty band down the middle of
+ * the page with text on both sides of it. A page that does not show that band is left exactly as it was.
+ */
+export function readColumns(lines: PdfLine[]): { lines: PdfLine[]; columns: number } {
+  const placed = lines
+    .map((line, index) => ({ line, index, left: line.x, right: line.right }))
+    .filter(entry => typeof entry.left === 'number' && typeof entry.right === 'number') as Array<{ line: PdfLine; index: number; left: number; right: number }>;
+  if (placed.length < 8) return { lines, columns: 1 };
+  const widest = Math.max(...placed.map(entry => entry.right));
+  const leftEdge = Math.min(...placed.map(entry => entry.left));
+  const middle = leftEdge + (widest - leftEdge) / 2;
+  const tolerance = (widest - leftEdge) * 0.02;
+  const left = placed.filter(entry => entry.right <= middle + tolerance);
+  const right = placed.filter(entry => entry.left >= middle - tolerance);
+  if (left.length < 3 || right.length < 3 || left.length + right.length < placed.length * 0.9) {
+    return { lines, columns: 1 };
+  }
+  const byOrder = (a: { index: number }, b: { index: number }) => a.index - b.index;
+  const leftLines = left.slice().sort(byOrder).map(entry => entry.line);
+  const rightLines = right.slice().sort(byOrder).map(entry => entry.line);
+  const spanning = lines.filter(line => !leftLines.includes(line) && !rightLines.includes(line));
+  return { lines: [...leftLines, { text: COLUMN_BREAK, bold: false }, ...rightLines, ...spanning], columns: 2 };
+}
+
 export async function readPdfTextLayer(data: Uint8Array): Promise<PdfTextLayer | null> {
   const text = await extractPdfTextContent(data);
   if (!text || text.trim().length < 40) return null;
   let pages = 0;
   const boldLines: string[] = [];
   const lines: PdfLine[] = [];
+  const twoColumnPages: number[] = [];
   try {
     const pdf = await getDocument({ data: data.slice(), useWorkerFetch: false }).promise;
     pages = pdf.numPages;
@@ -88,7 +123,10 @@ export async function readPdfTextLayer(data: Uint8Array): Promise<PdfTextLayer |
       } catch {
         redFlags = [];
       }
-      const built = buildPdfTextLines(items.map((item, index) => ({ ...item, bold: isBoldFontName(names.get(index) || ''), red: redFlags[index] === true })));
+      const builtAll = buildPdfTextLines(items.map((item, index) => ({ ...item, bold: isBoldFontName(names.get(index) || ''), red: redFlags[index] === true })));
+      const columnsRead = readColumns(builtAll);
+      const built = columnsRead.lines;
+      if (columnsRead.columns === 2) twoColumnPages.push(n);
       pageText.push(built.map(line => line.text).join('\n'));
       for (const line of built) {
         const text = line.text.trim();
@@ -106,6 +144,7 @@ export async function readPdfTextLayer(data: Uint8Array): Promise<PdfTextLayer |
       text: rebuilt.length >= text.trim().length * 0.5 ? rebuilt : text,
       lines,
       boldLines,
+      twoColumnPages,
       chars: text.length,
     };
   } catch {

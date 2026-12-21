@@ -46,6 +46,9 @@ export interface PdfTextLine {
  * the glyphs its own way, and the two texts then differ by a letter and cannot be matched at all.
  * `isBold` is asked about each item; a line is bold when most of its items are.
  */
+/** Written between the columns of a two-column page so the reader restarts its numbering there. */
+export const COLUMN_BREAK = '--- عمود جديد ---';
+
 export function buildPdfTextLines(items: PdfTextItemLike[], isBold?: (item: PdfTextItemLike) => boolean): PdfTextLine[] {
   const placed: Array<{ str: string; x: number; y: number; right: number; size: number; order: number; bold: boolean; red: boolean }> = [];
   items.forEach((item, order) => {
