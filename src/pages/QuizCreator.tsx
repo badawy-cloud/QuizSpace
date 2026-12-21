@@ -22,6 +22,7 @@ import { useQuizGenerator } from '../hooks/useQuizGenerator';
 import { ocrAttachment } from '../lib/cosmoOcr';
 import { generateQuizFromTranscription, requestQuizTitle } from '../services/aiWorkerClient';
 import { recordedScanRows, scanPagesWithRows, scanRunKey } from '../lib/scanPageLedger';
+import { renumberExtractedQuestions } from '../lib/renumberExtractedQuestions';
 import { showToast } from '../components/Toast';
 import { askAI, askAIStream, getRememberedExtractionJobId, clearRememberedExtractionJobId, type AiChatAttachment } from '../services/aiWorkerClient';
 import DrivePicker from '../components/DrivePicker';
@@ -1456,7 +1457,9 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
     if (removedByTypeNarrowing > 0) {
       setDedupStatus(`اتشال ${removedByTypeNarrowing} سؤال لأن نوعه مش من الأنواع اللي اخترتها. فعّل النوع من الفلاتر لو عايزه.`);
     }
-    const draftQuestions = typeFiltered
+    // Two passes each number their own rows from one, so the merged set is renumbered once, by the
+    // paper's own labels where a row carries one. p8's draft ran 1,2,3,4,5,1,3,4,5,6,1 without this.
+    const draftQuestions = renumberExtractedQuestions(typeFiltered
       .filter((question: any) => question?.type === 'essay' || (Array.isArray(question?.options) && question.options.filter((option: unknown) => typeof option === 'string' && option.trim()).length >= 2))
       // A bare sentence with no choices and no answer is a description of the document, not a
       // question from it; a live extraction put the topic line in as row 1.
@@ -1464,7 +1467,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
       .map((question: any, index: number) => ({
         ...question,
         id: question.id || `q-post-extraction-${index}-${Date.now()}`,
-      })) as Question[];
+      }))) as Question[];
     // Whatever removed a row on the client, the count has to say so: he must never see 77 when the
     // file produced 79 without being told two rows were removed.
     const removedOnClient = Math.max(0, sourceQuestions.length - draftQuestions.length);
