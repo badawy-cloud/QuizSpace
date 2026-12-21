@@ -11,6 +11,7 @@ import { dedupeOnStem, deduplicateSimilarQuestions } from '../transcriptionQuest
 import { dropMetaQuestions } from '../extraction/metaQuestions';
 import { filterStemsNotInSource } from '../extraction/verbatimStem';
 import { findEssayHeadingsFromLines, headingsAsRows } from '../extraction/essayHeadings';
+import { findLabeledStatements } from '../extraction/labeledStatements';
 import { describeEmptyGeneration, filterGroundedQuestions } from '../transcriptionGrounding';
 import { enforceOptionProvenance } from '../extraction/optionProvenance';
 import { filterUntraceableStems } from '../extraction/stemTraceability';
@@ -686,18 +687,24 @@ export async function handleAiRoutes(
       // one is the model answer. p6 is that page: eight headings, every one ending with a full stop.
       if (!analyserResolved.length) {
         const headings = findEssayHeadingsFromLines(textLayerLines);
-        if (headings.length) {
-          analyserResolved = headings.map((heading, index) => ({
-            number: index + 1,
-            text: heading.text,
-            type: 'essay',
-            options: [],
-            correctIndex: -1,
-            correctAnswer: heading.answer,
-            answerSource: 'grounded',
-            reviewRequired: false,
-            generatedBy: 'headings/typography',
-          }));
+        // A page can carry both kinds: p6 prints six true/false statements with their answers above a
+        // short-answer section. Reading only the headings would have lost the six.
+        const statements = findLabeledStatements(textLayerLines);
+        if (headings.length || statements.length) {
+          analyserResolved = [
+            ...statements.map((statement, index) => ({ ...statement, number: index + 1 })),
+            ...headings.map((heading, index) => ({
+              number: statements.length + index + 1,
+              text: heading.text,
+              type: 'essay',
+              options: [],
+              correctIndex: -1,
+              correctAnswer: heading.answer,
+              answerSource: 'grounded',
+              reviewRequired: false,
+              generatedBy: 'headings/typography',
+            })),
+          ];
           analyserUnresolvedText = '';
         }
       }
