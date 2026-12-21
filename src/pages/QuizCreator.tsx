@@ -40,6 +40,7 @@ import { mergeExtractedRows } from '../lib/mergeExtractedQuestions';
 import { PageRequestPacer } from '../lib/pageRequestPacer';
 import { countVerifiedQuizQuestions, getInvalidQuizQuestions } from '../lib/quizSaveValidation';
 import { cleanQuizText, sanitizeQuestionsForSave } from '../lib/sanitizeQuestionsForSave';
+import { titleLooksLikeDocumentLine } from '../../worker/src/extraction/schemas';
 import { filterGeneratedQuestionsByType } from '../lib/quizGenerationValidation';
 import {
   clearExtractedQuizDraft,
@@ -487,6 +488,10 @@ export default function QuizCreator({
       .then(result => {
         const next = String(result?.title || '').trim();
         if (!result?.fromModel || !next) return;
+        // The title call reads question stems, and a stem can carry the paper's own option line:
+        // p2 came back titled "(b) 240 days" from exactly this path, which the extraction-side guard
+        // never sees because this title arrives after the run. Same rule here, or the plain title stays.
+        if (titleLooksLikeDocumentLine(next)) return;
         setTitle(current => (current === titleAtRun ? next : current));
       })
       .catch(() => {
