@@ -197,3 +197,65 @@ export function headingsAsRows<T extends Record<string, any>>(rows: T[], pageTex
   }
   return { rows: input as T[], added: changed };
 }
+
+/** A line with the file's own typography: how heavy it is, how big, and where it sits on the page. */
+export interface TypographicLine {
+  text: string;
+  bold?: boolean;
+  size?: number;
+  y?: number;
+}
+
+/**
+ * The essay headings on a page, read by how the page looks rather than by how its sentences end.
+ *
+ * A person does not decide a line is a heading because it stops with a full stop - p6's eight
+ * short-answer headings all end with one ("List the functions of estrogen in the female reproductive
+ * tract."), and the shape rule threw every one of them away. They decide by the look and the position:
+ * a heavier or larger line, set off from the text above it, standing alone before a block of text.
+ *
+ * Sentence shape is used only as a tie-breaker when the file carries no typography at all, which is the
+ * scanned case - and there the existing reader already works.
+ */
+export function findEssayHeadingsFromLines(lines: TypographicLine[]): EssayHeading[] {
+  const rows = (Array.isArray(lines) ? lines : [])
+    .map(line => ({ text: String(line?.text || '').trim(), bold: Boolean(line?.bold), size: Number(line?.size) || 0, y: Number(line?.y) }))
+    .filter(line => line.text);
+  if (!rows.length) return [];
+  if (rows.some(row => isOptionLine(row.text))) return [];
+  // The body size is the size the page uses most, not the median: a page with as many headings as
+  // paragraphs has its median sitting between the two, and nothing then looks larger than the body.
+  const sizeCounts = new Map<number, number>();
+  for (const row of rows) if (row.size > 0) sizeCounts.set(row.size, (sizeCounts.get(row.size) || 0) + 1);
+  let bodySize = 0;
+  let best = -1;
+  for (const [size, count] of sizeCounts) {
+    if (count > best || (count === best && size < bodySize)) { bodySize = size; best = count; }
+  }
+  const gaps = rows
+    .map((row, index) => (index === 0 ? 0 : Math.abs((rows[index - 1].y ?? 0) - (row.y ?? 0))))
+    .filter(gap => gap > 0)
+    .sort((a, b) => a - b);
+  const bodyGap = gaps.length ? gaps[Math.floor(gaps.length / 2)] : 0;
+  const headings: EssayHeading[] = [];
+  rows.forEach((row, index) => {
+    if (isSectionLabel(row.text) || isPageMarker(row.text) || /^answer\s*[:：]/iu.test(row.text)) return;
+    if (words(row.text).length > 14) return;
+    // How the line looks: heavier than the body, or set larger than it.
+    const heavy = row.bold || (bodySize > 0 && row.size >= bodySize * 1.12);
+    if (!heavy) return;
+    // Where it sits: a heading stands alone in front of a block of text that is not set the same way.
+    // The gap above is a supporting signal, not a veto: a page with wide section spacing has headings
+    // that sit closer to their own answer than to the section above, and requiring the gap cost three
+    // of p6's eight headings.
+    const body = rows.slice(index + 1).filter(next => !next.bold && next.size < row.size * 1.12).map(next => next.text);
+    if (!body.length) return;
+    headings.push({ text: row.text, answer: body.slice(0, 4).join(' ').trim() });
+  });
+  // The paper's title is heavy and short like a heading, but it names the paper instead of asking the
+  // student anything, and it is the first heavy line on the page.
+  if (headings.length >= 3 && !IMPERATIVE.test(headings[0].text) && !/[?؟]\s*$/.test(headings[0].text)) {
+    headings.shift();
+  }
+  return headings;
+}

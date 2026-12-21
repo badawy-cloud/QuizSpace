@@ -17,6 +17,9 @@ import { redFlagsForItems, buildPdfTextLines } from '../pdfTextLines';
 export interface PdfLine {
   text: string;
   bold: boolean;
+  /** The line's font size and vertical position, so a heading can be read from how the page looks. */
+  size?: number;
+  y?: number;
   /** The file printed this line in red. */
   red?: boolean;
 }
@@ -90,7 +93,7 @@ export async function readPdfTextLayer(data: Uint8Array): Promise<PdfTextLayer |
       for (const line of built) {
         const text = line.text.trim();
         if (!text) continue;
-        lines.push({ text, bold: line.bold, red: line.red });
+        lines.push({ text, bold: line.bold, red: line.red, size: line.size, y: line.y });
         if (line.bold) boldLines.push(text);
       }
     }

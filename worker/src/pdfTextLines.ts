@@ -34,6 +34,9 @@ export interface PdfTextLine {
    * caller has to compare the option's weight against the stem's, not ask "is this bold".
    */
   bold: boolean;
+  /** The line's own font size (median of its items) and vertical position on the page. */
+  size?: number;
+  y?: number;
 }
 
 /**

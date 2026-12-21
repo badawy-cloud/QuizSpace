@@ -10,7 +10,7 @@ import { groundEssayAnswer } from '../extraction/essayAnswerGrounding';
 import { dedupeOnStem, deduplicateSimilarQuestions } from '../transcriptionQuestionDedup';
 import { dropMetaQuestions } from '../extraction/metaQuestions';
 import { filterStemsNotInSource } from '../extraction/verbatimStem';
-import { headingsAsRows } from '../extraction/essayHeadings';
+import { findEssayHeadingsFromLines, headingsAsRows } from '../extraction/essayHeadings';
 import { describeEmptyGeneration, filterGroundedQuestions } from '../transcriptionGrounding';
 import { enforceOptionProvenance } from '../extraction/optionProvenance';
 import { filterUntraceableStems } from '../extraction/stemTraceability';
@@ -672,6 +672,27 @@ export async function handleAiRoutes(
         .filter(question => question.needsModel)
         .map(question => question.rawText)
         .join('\n\n');
+      // A page of essay headings has no numbering and no options, so the analyser finds nothing on it
+      // and the model was asked to read a list - which is the job it does worst. The headings are read
+      // from the page itself, by how they look and where they sit, and the answer printed under each
+      // one is the model answer. p6 is that page: eight headings, every one ending with a full stop.
+      if (!analyserResolved.length) {
+        const headings = findEssayHeadingsFromLines(textLayerLines);
+        if (headings.length) {
+          analyserResolved = headings.map((heading, index) => ({
+            number: index + 1,
+            text: heading.text,
+            type: 'essay',
+            options: [],
+            correctIndex: -1,
+            correctAnswer: heading.answer,
+            answerSource: 'grounded',
+            reviewRequired: false,
+            generatedBy: 'headings/typography',
+          }));
+          analyserUnresolvedText = '';
+        }
+      }
     }
     const sections = textLayerOn
       ? (analyserUnresolvedText ? [{ index: 0, text: analyserUnresolvedText }] : [])
