@@ -33,8 +33,12 @@ export function readColumns<T extends ColumnLine>(lines: T[]): { lines: T[]; col
     return { lines, columns: 1 };
   }
   const byOrder = (a: { index: number }, b: { index: number }) => a.index - b.index;
-  const leftLines = left.slice().sort(byOrder).map(entry => entry.line);
-  const rightLines = right.slice().sort(byOrder).map(entry => entry.line);
+  // A line that crosses the middle - a long stem, a heading - belongs to the column it starts in. Putting
+  // it in a bucket of its own moved it to the end of the page, which cut the first left-column question
+  // in half and left its tail as a question of its own ("1. ruminant stomach?").
+  const columnOf = (entry: { left: number; right: number }) => (entry.left < middle ? 'left' : 'right');
+  const leftLines = placed.filter(entry => columnOf(entry) === 'left').sort(byOrder).map(entry => entry.line);
+  const rightLines = placed.filter(entry => columnOf(entry) === 'right').sort(byOrder).map(entry => entry.line);
   const spanning = lines.filter(line => !leftLines.includes(line) && !rightLines.includes(line));
   const breakLine = { text: COLUMN_BREAK, bold: false } as unknown as T;
   return { lines: [...leftLines, breakLine, ...rightLines, ...spanning], columns: 2 };

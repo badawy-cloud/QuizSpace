@@ -31,6 +31,25 @@ describe('a two-column page is read down each column', () => {
     expect(texts[texts.length - 1]).toBe('ج) 50%');
   });
 
+  it('keeps a line that crosses the middle in the column it starts in', () => {
+    const lines = [
+      line('1. Which of these is a compartment of the ruminant stomach?', 40, 560),
+      line('2. يرتفع السعر من 20 إلى 25 بنسبة كم في المئة؟', 320, 560),
+      line('أ) الكبد', 40, 140),
+      line('أ) 20%', 320, 400),
+      line('ب) المعدة', 40, 150),
+      line('ب) 25%', 320, 400),
+      line('ج) الرئة', 40, 140),
+      line('ج) 50%', 320, 400),
+      line('د) القلب', 40, 140),
+      line('د) 75%', 320, 400),
+    ];
+    const result = readColumns(lines);
+    const texts = result.lines.map((entry: { text: string }) => entry.text);
+    expect(texts[0]).toContain('compartment of the ruminant stomach?');
+    expect(texts[texts.length - 1]).toBe('د) 75%');
+  });
+
   it('leaves a single-column page exactly as it was', () => {
     const lines = [
       line('1. The corpus luteum secretes which hormone?', 60, 540),
