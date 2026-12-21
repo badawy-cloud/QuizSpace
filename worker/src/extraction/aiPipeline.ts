@@ -177,7 +177,12 @@ export async function extractPdfVision(
  * Second pass over one section's generated questions: a separate call judges each claimed answer
  * against the source text alone. Fail-soft by design: a provider error, a timeout or an unreadable
  * reply returns the questions untouched, because an unavailable auditor must never cost the student
- * a quiz. Switched off with EXTRACTION_ANSWER_AUDIT=0.
+ * a quiz.
+ *
+ * OFF unless a deployment asks for it: only EXTRACTION_ANSWER_AUDIT=1 (or "on") turns it on. It used to
+ * be the other way round - on unless the variable said '0' - so a deployment that never set the variable
+ * spent a model call per section without anyone choosing to, and the four extraction-job tests drifted
+ * into asserting the audit's request instead of the generation one.
  */
 export async function auditGeneratedSection(
   env: ExtractionJobEnv,
@@ -185,7 +190,8 @@ export async function auditGeneratedSection(
   questions: any[],
 ): Promise<{ questions: any[]; confirmed: number; corrected: number; dropped: number; flagged: number; ran: boolean }> {
   const untouched = { questions, confirmed: 0, corrected: 0, dropped: 0, flagged: 0, ran: false };
-  if ((env as unknown as Record<string, unknown>).EXTRACTION_ANSWER_AUDIT === '0') return untouched;
+  const auditSwitch = String((env as unknown as Record<string, unknown>).EXTRACTION_ANSWER_AUDIT ?? '').trim().toLowerCase();
+  if (auditSwitch !== '1' && auditSwitch !== 'on' && auditSwitch !== 'true') return untouched;
   if (!auditableQuestions(questions).length) return untouched;
   try {
     const result = await generateWithProviderChain(env as any, [{ role: 'user', content: buildAuditPrompt(sourceChunk, questions) }], {

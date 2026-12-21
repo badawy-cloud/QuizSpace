@@ -44,7 +44,11 @@ describe('text PDF generation in extraction jobs', () => {
     const result = await extractJobQuiz(
       new Uint8Array(await pdf.save()),
       job,
-      { INCEPTION_API_KEY: 'test-inception-key', SUPABASE_URL: 'https://example.supabase.co', SUPABASE_ANON_KEY: 'anon' },
+      { INCEPTION_API_KEY: 'test-inception-key',
+        // Pinned, not inherited: the audit is off in production (worker/wrangler.toml) and off by default
+        // in the worker. A test that leaves a switch to whatever the default is that week stops asserting
+        // the generation request and starts asserting the audit's, which is how these four drifted.
+        EXTRACTION_ANSWER_AUDIT: '0', SUPABASE_URL: 'https://example.supabase.co', SUPABASE_ANON_KEY: 'anon' },
       vi.fn(),
     );
 
@@ -86,7 +90,11 @@ describe('text PDF generation in extraction jobs', () => {
     await expect(extractJobQuiz(
       new Uint8Array(await pdf.save()),
       job,
-      { INCEPTION_API_KEY: 'test-inception-key', SUPABASE_URL: 'https://example.supabase.co', SUPABASE_ANON_KEY: 'anon' },
+      { INCEPTION_API_KEY: 'test-inception-key',
+        // Pinned, not inherited: the audit is off in production (worker/wrangler.toml) and off by default
+        // in the worker. A test that leaves a switch to whatever the default is that week stops asserting
+        // the generation request and starts asserting the audit's, which is how these four drifted.
+        EXTRACTION_ANSWER_AUDIT: '0', SUPABASE_URL: 'https://example.supabase.co', SUPABASE_ANON_KEY: 'anon' },
       vi.fn(),
     )).rejects.toThrow('AI returned invalid JSON');
 
