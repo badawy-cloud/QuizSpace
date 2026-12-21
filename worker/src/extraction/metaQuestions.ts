@@ -1,3 +1,4 @@
+import { COLUMN_BREAK } from '../pdfColumns';
 /**
  * A row that asks about the transcription instead of the paper.
  *
@@ -65,6 +66,12 @@ export function dropMetaQuestions(rows: any[]): MetaQuestionReport {
   const kept: any[] = [];
   const samples: string[] = [];
   for (const row of input) {
+    // The column-break marker is ours, not the paper's: it tells the analyser where the second column
+    // starts, and a model handed the transcription will happily return it as a question of its own.
+    if (String(row?.text || '').trim() === COLUMN_BREAK) {
+      if (samples.length < 5) samples.push(String(row?.text || '').slice(0, 120));
+      continue;
+    }
     if (isMetaQuestion(row?.text || '')) {
       if (samples.length < 5) samples.push(String(row?.text || '').slice(0, 120));
       continue;

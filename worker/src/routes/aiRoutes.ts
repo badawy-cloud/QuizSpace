@@ -1229,6 +1229,10 @@ export async function handleAiRoutes(
         returned: questions.length,
       };
       for (const row of questions as any[]) {
+        // The audit runs before this loop, and its verdict is the only thing that may clear the flag.
+        // Re-flagging a row the audit confirmed against the page's own text is why p5 showed 0 green
+        // on a paper whose fourteen answers were all right.
+        if (row.auditConfirmed === true) continue;
         row.reviewRequired = true;
         row.ocrReview = true;
       }

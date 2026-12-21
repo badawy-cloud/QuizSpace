@@ -109,13 +109,13 @@ export function applyAuditVerdicts(questions: any[], verdicts: AuditVerdict[]): 
       // The audit confirmed it against the page's own text, so the row stops asking a person. The scan
       // path flags every row for review before anyone sees it; without this the badge could never go
       // green on a scan however right the answers were.
-      return { ...question, reviewRequired: false, ocrReview: false, answerSource: question.answerSource || 'audited' };
+      return { ...question, reviewRequired: false, ocrReview: false, auditConfirmed: true, answerSource: question.answerSource || 'audited' };
     }
     if (verdict.verdict === 'wrong') {
       const target = verdict.correctIndex;
       if (typeof target === 'number' && target >= 0 && target < question.options.length && target !== question.correctIndex) {
         corrected += 1;
-        return { ...question, correctIndex: target, correctAnswer: question.options[target], answerSource: 'audited-corrected', reviewRequired: false, ocrReview: false };
+        return { ...question, correctIndex: target, correctAnswer: question.options[target], answerSource: 'audited-corrected', reviewRequired: false, ocrReview: false, auditConfirmed: true };
       }
       toDrop.add(id);
       return question;
