@@ -66,3 +66,10 @@ describe('a page that is a list of essay headings', () => {
     expect(findEssayHeadings('Define puberty\nIt is the age at which gonads produce gametes.')).toHaveLength(0);
   });
 });
+
+describe('the page marker the create flow writes', () => {
+  it('is not a heading', () => {
+    const withMarker = `--- صفحة 1 ---\n${page9}`;
+    expect(findEssayHeadings(withMarker)).toHaveLength(3);
+  });
+});

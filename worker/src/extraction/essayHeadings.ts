@@ -22,6 +22,11 @@ function isAnswerNumberLine(line: string): boolean {
   return /^\s*\d+\s*[-–\.\)]\s+\S/.test(line);
 }
 
+/** The page marker the create flow puts in front of each page's text is not a heading. */
+function isPageMarker(line: string): boolean {
+  return /^-{2,}\s*(صفحة|page)\s*\d+\s*-{2,}$/i.test(line.trim());
+}
+
 function isBullet(line: string): boolean {
   return /^\s*[•\-–*]\s+\S/.test(line);
 }
@@ -48,7 +53,7 @@ export function findEssayHeadings(pageText: string): EssayHeading[] {
   lines.forEach((raw, index) => {
     const line = raw.trim();
     if (!line || line.length < 8) return;
-    if (isOptionLine(line) || isAnswerNumberLine(line) || isBullet(line)) return;
+    if (isOptionLine(line) || isAnswerNumberLine(line) || isBullet(line) || isPageMarker(line)) return;
     if (words(line).length > MAX_HEADING_WORDS) return;
     // A sentence ending in a full stop is body text. A question mark is a heading:
     // "Mention the role prostaglandin in regression of corpus luteum (Luotelysis)?" is one.
