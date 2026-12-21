@@ -1,5 +1,6 @@
 import type { Question } from '../types';
 import { prepareExtractedQuestion } from './prepareExtractedQuestion';
+import { renumberExtractedQuestions } from './renumberExtractedQuestions';
 
 /**
  * The rows a job response becomes in the draft editor.
@@ -16,5 +17,9 @@ import { prepareExtractedQuestion } from './prepareExtractedQuestion';
  */
 export function draftQuestionsFromJob(jobQuestions: unknown): Question[] {
   const rows = Array.isArray(jobQuestions) ? jobQuestions : [];
-  return rows.map((row, index) => prepareExtractedQuestion(row, index));
+  // A paper read by two passes arrives numbered twice from one (p8: 1,2,3,4,5 then 1,3,4,5,6,1).
+  // The draft the student reads gets one sequence, ordered by the paper's own labels where a row
+  // carries one. This is the single mapping from job rows to draft rows, so it belongs here rather
+  // than in whichever caller happened to save last.
+  return renumberExtractedQuestions(rows.map((row, index) => prepareExtractedQuestion(row, index)));
 }

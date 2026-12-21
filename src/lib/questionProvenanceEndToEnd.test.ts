@@ -102,3 +102,16 @@ describe('answer provenance survives the whole path', () => {
     expect(answerProvenance(previewRows[0])).not.toBe('confirmed');
   });
 });
+
+describe('a draft built from a job that was read twice', () => {
+  it('gives the draft one sequence of numbers', () => {
+    const rows = [
+      { number: 1, text: '١. اللبأ غني بشكل أساسي بأي مكون؟', options: ['أ', 'ب', 'ج', 'د'], correctIndex: 2 },
+      { number: 2, text: '٢. أي من هذه الحيوانات مبيض مستحث؟', options: ['أ', 'ب', 'ج', 'د'], correctIndex: 2 },
+      { number: 1, text: '٦. أي هرمون يحفز عملية التبويض في الأبقار؟', options: ['أ', 'ب', 'ج', 'د'], correctIndex: 1 },
+    ];
+    const draft = draftQuestionsFromJob(rows);
+    expect(draft.map(question => question.number)).toEqual([1, 2, 3]);
+    expect(draft[2].text).toContain('أي هرمون');
+  });
+});

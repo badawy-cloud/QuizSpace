@@ -1020,6 +1020,16 @@ export async function handleAiRoutes(
             const optionProvenance = enforceOptionProvenance(firstRepair.questions as any, section.text);
             provenanceStemsLocated += optionProvenance.located;
             if (optionProvenance.dropped.length) {
+              // A row that lost its choices is not a row to keep quietly: the paper has them, the
+              // reader has them somewhere else, and p8's elasticity question came back with none
+              // while the reader showed four. Ask the section once more - a re-read often places
+              // them - and after that the row stays with its loss recorded and flagged. The trade
+              // is stated plainly: the retry's rows are the ones stored, so a second read that comes
+              // back worse replaces a better first one. That is the price of the retry, and p8 is
+              // the paper that shows whether it pays.
+              if (attempt === 0 && optionProvenance.dropped.length < firstRepair.questions.length) {
+                throw new Error(`option provenance dropped ${optionProvenance.dropped.length} of ${firstRepair.questions.length} rows; retrying the section once`);
+              }
               optionsDroppedForeign += optionProvenance.dropped.length;
               for (const sample of optionProvenance.dropped) {
                 if (foreignOptionSamples.length < 20) foreignOptionSamples.push(sample);
