@@ -153,8 +153,11 @@ jobs:
           # account's password does not work there: the app says so itself
           # ("لو حسابك اتعمل على الموقع، كلمة السر بتاعته مش بتشتغل هنا"). These are
           # the credentials the app's own emulator tests sign in with.
-          QA_EMAIL: ${{ secrets.UAT_EMAIL }}
-          QA_PASSWORD: ${{ secrets.UAT_PASSWORD }}
+          # A member created inside the app, which is the only kind of account
+          # the app's own sign-in accepts: it tells a website account to sign up
+          # here first. UAT_EMAIL is the website account.
+          QA_EMAIL: ${{ secrets.UAT_SIGNUP_EMAIL }}
+          QA_PASSWORD: ${{ secrets.UAT_SIGNUP_PASSWORD }}
           SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
           GATE_STOP_AFTER_LAUNCH: ${{ inputs.stop_after_launch == true && '1' || '0' }}
         with:
