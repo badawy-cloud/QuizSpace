@@ -1460,7 +1460,14 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
     // Two passes each number their own rows from one, so the merged set is renumbered once, by the
     // paper's own labels where a row carries one. p8's draft ran 1,2,3,4,5,1,3,4,5,6,1 without this.
     const draftQuestions = renumberExtractedQuestions(typeFiltered
-      .filter((question: any) => question?.type === 'essay' || (Array.isArray(question?.options) && question.options.filter((option: unknown) => typeof option === 'string' && option.trim()).length >= 2))
+      // A row the worker flagged because it could not place its choices is kept, with its stem and
+      // no choices, so the editor asks for them instead of the paper quietly coming back one
+      // question short. Saving or publishing it is refused by getInvalidQuizQuestions, so a flagged
+      // row can never reach a student. An unflagged row with no choices is still dropped: that is a
+      // row with nothing to fix.
+      .filter((question: any) => question?.type === 'essay'
+        || (Array.isArray(question?.options) && question.options.filter((option: unknown) => typeof option === 'string' && option.trim()).length >= 2)
+        || (question?.optionsUnreadable === true && String(question?.text || '').trim().length > 0))
       // A bare sentence with no choices and no answer is a description of the document, not a
       // question from it; a live extraction put the topic line in as row 1.
       .filter((question: any) => isQuestionRow(question))

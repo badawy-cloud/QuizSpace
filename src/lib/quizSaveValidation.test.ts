@@ -25,3 +25,14 @@ describe('quiz save validation', () => {
     expect(countVerifiedQuizQuestions(questions)).toBe(0);
   });
 });
+
+describe('a kept row with no choices cannot be saved', () => {
+  it('refuses a question with fewer than two options', () => {
+    const invalid = getInvalidQuizQuestions([
+      { type: 'mcq', options: [], correctIndex: 0 },
+      { type: 'mcq', options: ['one'], correctIndex: 0 },
+      { type: 'mcq', options: ['a', 'b'], correctIndex: 1 },
+    ]);
+    expect(invalid.map(entry => entry.reason)).toEqual(['too-few-options', 'too-few-options']);
+  });
+});
