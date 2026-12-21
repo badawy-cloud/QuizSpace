@@ -57,7 +57,10 @@ def main(argv):
             print('MISSING')
             return 0
         buttons = [n for n in candidates if 'Button' in n['class']]
-        chosen = buttons[0] if buttons else candidates[-1]
+        # The submit is the last one: the same words also label the tab that
+        # switches the form between sign-in and sign-up, and that tab sits at
+        # the top. Tapping it is a no-op that looks like a dead submit button.
+        chosen = buttons[-1] if buttons else candidates[-1]
         print(f"{chosen['x']} {chosen['y']}")
         return 0
     if argv[0] == '--class':
