@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { readColumns } from './pdfTextLayer';
-import { COLUMN_BREAK } from '../pdfTextLines';
+import { readColumns } from '../pdfColumns';
+import { COLUMN_BREAK } from '../pdfColumns';
 import { analyseQuestionPaper } from './questionPaperAnalyser';
 
 /**
@@ -25,7 +25,7 @@ describe('a two-column page is read down each column', () => {
     ];
     const result = readColumns(lines);
     expect(result.columns).toBe(2);
-    const texts = result.lines.map(entry => entry.text);
+    const texts = result.lines.map((entry: { text: string }) => entry.text);
     expect(texts.indexOf('ruminant stomach?')).toBeGreaterThan(texts.indexOf('1. Which of these is a compartment of the'));
     expect(texts.indexOf(COLUMN_BREAK)).toBeGreaterThan(texts.indexOf('ج) الرئة'));
     expect(texts[texts.length - 1]).toBe('ج) 50%');

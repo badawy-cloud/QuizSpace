@@ -5,6 +5,7 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfjsWorkerUrl from 'pdfjs-dist/build/pdf.worker.mjs?url';
 import { pdfItemsToText, buildPdfTextLines, redFlagsForItems } from '../../worker/src/pdfTextLines';
+import { readColumns } from '../../worker/src/pdfColumns';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorkerUrl;
 
@@ -96,13 +97,17 @@ async function perPageInputs(att: OcrSource, collectedLines: OcrLine[]): Promise
         } catch {
           redFlags = [];
         }
-        const built = buildPdfTextLines(items.map((item, index) => ({
+        const builtAll = buildPdfTextLines(items.map((item, index) => ({
           str: typeof item.str === 'string' ? item.str : '',
           transform: Array.isArray(item.transform) ? item.transform as number[] : undefined,
           width: typeof item.width === 'number' ? item.width : undefined,
           bold: /bold|semibold|black|heavy|extrabold|demi/iu.test((fontNames.get(index) || '').replace(/^[A-Z]{6}\+/, '')),
           red: redFlags[index] === true,
         })));
+        // A two-column sheet stores its text in drawing order, so the columns alternate line by line and
+        // every stem is cut in half. Read the columns the way a person does, here in the browser, because
+        // this is the reader the student's upload actually goes through.
+        const built = readColumns(builtAll).lines;
         for (const line of built) if (line.text.trim()) collectedLines.push({ text: line.text.trim(), bold: line.bold, red: line.red });
         pages.push({ page: pageNumber, text });
       }
