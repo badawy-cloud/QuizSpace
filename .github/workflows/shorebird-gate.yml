@@ -149,8 +149,12 @@ jobs:
           TRACK: ${{ inputs.track }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          QA_EMAIL: ${{ secrets.QA_TEST_EMAIL }}
-          QA_PASSWORD: ${{ secrets.QA_TEST_PASSWORD }}
+          # The app signs in through its own Firebase project, and the web QA
+          # account's password does not work there: the app says so itself
+          # ("لو حسابك اتعمل على الموقع، كلمة السر بتاعته مش بتشتغل هنا"). These are
+          # the credentials the app's own emulator tests sign in with.
+          QA_EMAIL: ${{ secrets.UAT_EMAIL }}
+          QA_PASSWORD: ${{ secrets.UAT_PASSWORD }}
           SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
           GATE_STOP_AFTER_LAUNCH: ${{ inputs.stop_after_launch == true && '1' || '0' }}
         with:
