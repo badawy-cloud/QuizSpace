@@ -3,6 +3,9 @@ import { generatedQuestionTarget } from './generatedTarget';
 import { applyAuditVerdicts, auditableQuestions, buildAuditPrompt, parseAuditVerdicts } from './answerAudit';
 import { PDFDocument } from 'pdf-lib';
 import { extractPdfTextContent, extractQuestionsFromText } from '../documentExtraction';
+import { analyseQuestionPaper } from './questionPaperAnalyser';
+import { applyMarkedAnswers } from './markedAnswers';
+import { readDocxLines } from './docxBoldLines';
 import { generateWithProviderChain } from '../providerChain';
 import { hasProviderKeys } from '../providerKeys';
 import type { ExtractionJobEnv, ExtractionJobRow } from './types';
@@ -354,6 +357,9 @@ export async function extractJobQuiz(
   const mimeType = job.file_mime_type;
   const isLiteral = job.extraction_mode === 'literal';
   let text = '';
+  // The marks a .docx carries as formatting, read once from the file's own weight and applied to the
+  // rows afterwards: the paper already stated its key, so a row must never come back without it.
+  let docxAnalysis: ReturnType<typeof analyseQuestionPaper> | null = null;
 
   if (mimeType === 'application/pdf') {
     const pageCount = (await PDFDocument.load(source)).getPageCount();
@@ -419,8 +425,17 @@ export async function extractJobQuiz(
   if (mimeType.includes('wordprocessingml') || mimeType.includes('msword')) {
     const wordDocument = new Uint8Array(source.byteLength);
     wordDocument.set(source);
-    const result = await mammoth.extractRawText({ arrayBuffer: wordDocument.buffer });
-    text = result.value;
+    // The document's own formatting, not just its words: a solved paper that arrives as .docx marks its
+    // answer by making that option bold, and plain text throws the mark away, so the row came back with
+    // no answer at all. The lines are read with their weight and the analyser settles the marked option.
+    const docxLines = await readDocxLines(wordDocument.buffer);
+    if (docxLines.length) {
+      text = docxLines.map(line => line.text).join('\n');
+      docxAnalysis = analyseQuestionPaper(docxLines);
+    } else {
+      const result = await mammoth.extractRawText({ arrayBuffer: wordDocument.buffer });
+      text = result.value;
+    }
   } else if (mimeType.includes('spreadsheetml') || mimeType.includes('ms-excel')) {
     text = await extractExcelText(source);
   } else if (mimeType === 'text/plain' || mimeType === 'text/markdown') {
@@ -433,15 +448,23 @@ export async function extractJobQuiz(
       const result = await extractQuestionsFromText(text, env, job.custom_instruction || undefined, async progress => {
         await onProgress(progress.processed, progress.total, progress.questionsExtracted);
       });
+      const counted = applyRequestedQuestionCount(result.questions, job.extraction_mode, job.requested_question_count);
+      const marked = applyMarkedAnswers(counted, docxAnalysis);
       return {
         ...result,
-        questions: applyRequestedQuestionCount(result.questions, job.extraction_mode, job.requested_question_count),
+        questions: marked.questions,
+        ...(marked.fromMark ? { answersFromMark: marked.fromMark, answersOverriddenByMark: marked.overridden } : {}),
         title: chooseQuizTitle(result.title, job.source_file_name, text),
         description: result.description?.trim() || `أسئلة مستخرجة من محتوى ${sourceFileBaseName(job.source_file_name) || 'الملف'}.`,
       };
     }
 
-    return generateQuestionsFromText(text, job, env, onProgress);
+    const generated = await generateQuestionsFromText(text, job, env, onProgress);
+    if (docxAnalysis) {
+      const marked = applyMarkedAnswers(generated.questions, docxAnalysis);
+      return { ...generated, questions: marked.questions, ...(marked.fromMark ? { answersFromMark: marked.fromMark, answersOverriddenByMark: marked.overridden } : {}) };
+    }
+    return generated;
   }
 
   const prompt = isLiteral

@@ -73,7 +73,10 @@ const NUMBER_START = /^\s*(?:[\(\[]\s*)?(?:(?:س|سؤال|Q|q)\s*[.:\-]?\s*)?(\d
 const NUMBER_REVERSED = /^\s*([\.\)\-:])\s*(\d{1,3})\s+(.*)$/u;
 
 // The separator arrives as `)` from OCR and as `(` from a text layer whose bidi run flipped it.
-const ARABIC_OPTION = /^\s*([أ-يa-dA-D])\s*[\)\.\(\-:]\s*(.+)$/u;
+// The label may arrive wrapped in a bracket - "(a) Luteolysis", "[ب] ..." - which is how a Word export
+// and many printed sheets write their options. Without the optional opener the option was not an option
+// at all, so the mark on it had nowhere to land.
+const ARABIC_OPTION = /^\s*[\(\[]?\s*([أ-يa-dA-D])\s*[\)\.\(\-:]\s*(.+)$/u;
 const NUMERIC_OPTION = /^\s*([1-6])\s*[\)\.\(\-]\s*(.+)$/u;
 const BULLET_OPTION = /^\s*[\u2022\*\-–—]\s+(.+)$/u;
 
