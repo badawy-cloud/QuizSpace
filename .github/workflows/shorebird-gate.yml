@@ -26,6 +26,11 @@ on:
         description: 'The Shorebird release version of that base (for example 3.4.4+3003001)'
         required: true
         type: string
+      base_run_id:
+        description: 'A held Mobile Flutter Release run to take the base APK from, instead of a published tag'
+        required: false
+        default: ''
+        type: string
       previous_tag:
         description: 'The APK people already have; empty picks the newest published one'
         required: false
@@ -84,10 +89,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BASE_TAG: ${{ inputs.base_tag }}
+          BASE_RUN_ID: ${{ inputs.base_run_id }}
           PREVIOUS_TAG: ${{ inputs.previous_tag }}
         run: |
           set -euo pipefail
           api='https://api.github.com/repos/badawy-cloud/QuizSpace/releases'
+          # A held build is the normal case: the base is proven before it is
+          # published, so the gate takes the exact artifact that run produced
+          # rather than a fresh build of the same commit.
+          if [ -n "$BASE_RUN_ID" ]; then
+            gh run download "$BASE_RUN_ID" -n flutter-release-apk -D /tmp/base-artifact
+            cp /tmp/base-artifact/quizspace-flutter.apk /tmp/base.apk
+            ( cd /tmp/base-artifact && sha256sum -c quizspace-flutter.apk.sha256 )
+            echo "base: run $BASE_RUN_ID ($(stat -c%s /tmp/base.apk) bytes)"
+            echo 'BASE_APK=/tmp/base.apk' >> "$GITHUB_ENV"
+          fi
           pick() {
             curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "$api?per_page=40" \
               | jq -r --arg tag "$1" '[.[] | select(.tag_name == $tag) | .assets[]? | select(.name == "quizspace-flutter.apk") | .browser_download_url] | first // empty'
@@ -99,18 +115,18 @@ jobs:
           fi
           test -n "$prev_tag" || { echo '::error::no previously published Flutter APK found'; exit 1; }
           prev_url=$(pick "$prev_tag")
-          base_url=$(pick "$BASE_TAG")
           test -n "$prev_url" || { echo "::error::no APK on $prev_tag"; exit 1; }
-          test -n "$base_url" || { echo "::error::no APK on $BASE_TAG"; exit 1; }
           # The URLs are public release assets; the token is not sent to the CDN.
           curl -fsSL -o /tmp/previous.apk "$prev_url"
-          curl -fsSL -o /tmp/base.apk "$base_url"
           echo "previous: $prev_tag ($(stat -c%s /tmp/previous.apk) bytes)"
-          echo "base: $BASE_TAG ($(stat -c%s /tmp/base.apk) bytes)"
-          {
-            echo "PREVIOUS_APK=/tmp/previous.apk"
-            echo "BASE_APK=/tmp/base.apk"
-          } >> "$GITHUB_ENV"
+          echo 'PREVIOUS_APK=/tmp/previous.apk' >> "$GITHUB_ENV"
+          if [ -z "$BASE_RUN_ID" ]; then
+            base_url=$(pick "$BASE_TAG")
+            test -n "$base_url" || { echo "::error::no APK on $BASE_TAG"; exit 1; }
+            curl -fsSL -o /tmp/base.apk "$base_url"
+            echo "base: $BASE_TAG ($(stat -c%s /tmp/base.apk) bytes)"
+            echo 'BASE_APK=/tmp/base.apk' >> "$GITHUB_ENV"
+          fi
 
       - name: Write the deployment keystore
         shell: bash

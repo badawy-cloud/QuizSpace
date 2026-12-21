@@ -29,6 +29,11 @@ on:
         required: false
         default: false
         type: boolean
+      hold_publish:
+        description: 'Build and stop: keep the APK as a run artifact and publish nothing, so the gate can pass first'
+        required: false
+        default: false
+        type: boolean
       shorebird:
         description: 'Build this release with Shorebird, so later Dart-only fixes reach phones without a new APK'
         required: false
@@ -69,7 +74,7 @@ jobs:
       # channel (2026-12-14) and skip this gate; analyze + the full test
       # suite below still gate every publish.
       - name: Require a verified release
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.release_verified != true && inputs.preview != true }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.release_verified != true && inputs.preview != true && inputs.hold_publish != true }}
         run: |
           echo "::error::Refusing to publish: tick release_verified only after the full checklist is verified in a build, or set preview to publish an unverified preview."
           exit 1
@@ -460,6 +465,20 @@ jobs:
           echo "apk_path=release-artifacts/quizspace-flutter.apk" >> "$GITHUB_OUTPUT"
           echo "checksum_path=release-artifacts/quizspace-flutter.apk.sha256" >> "$GITHUB_OUTPUT"
 
+      # A held release is a build nobody can install yet: the APK waits as a
+      # run artifact until the gate has passed on it. Publishing first and
+      # proving afterwards is the one order that puts an unproven base on a
+      # phone.
+      - name: Keep the APK as an artifact instead of publishing
+        if: ${{ inputs.hold_publish == true }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: flutter-release-apk
+          path: |
+            release-artifacts/quizspace-flutter.apk
+            release-artifacts/quizspace-flutter.apk.sha256
+          if-no-files-found: error
+
       # Categorized Arabic notes from the actual changes (Youssef,
       # 2026-12-21): إضافة / تحديث في / تحديث أمني / إصلاح — the explicit
       # release_notes input when given, else the commits since the last tag.
@@ -479,6 +498,7 @@ jobs:
           echo "$notes"
 
       - name: Publish GitHub Release
+        if: ${{ inputs.hold_publish != true }}
         uses: softprops/action-gh-release@v2
         with:
           # Published straight away (Youssef, 2026-12-20): a published release becomes
@@ -517,6 +537,7 @@ jobs:
       # (TELEGRAM_BOT_TOKEN, TELEGRAM_CHANNEL_ID); without them this step
       # logs a clear line and the release still stands.
       - name: Announce on Telegram
+        if: ${{ inputs.hold_publish != true }}
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
