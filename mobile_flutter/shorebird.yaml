@@ -1,12 +1,16 @@
 # Shorebird code-push configuration.
 # https://docs.shorebird.dev
 #
-# The app below is registered in the owner's Shorebird organisation
-# "QuizSpace" (id 66613). The id is not a secret: Shorebird's servers use it to
-# answer a patch request, which is why it is committed. `shorebird init`
-# rewrites this file and drops the two settings under it, so check them after
-# running it.
-app_id: 9e6a16d4-8efe-4955-ac27-1c1c8b0bbf57
+# The app is registered in the owner's Shorebird organisation "QuizSpace"
+# (id 66614). The id is not a secret: Shorebird's servers use it to answer a
+# patch request, which is why it is committed. `shorebird init` rewrites this
+# file and drops the two settings under it, so check them after running it.
+#
+# Back to the placeholder on 21 Dec 2026 because the first registration landed
+# in org 66613, which the CI service account cannot see; the app is being
+# registered again in 66614. A placeholder keeps Shorebird inert: a normal
+# `flutter build` ignores the file and no release or patch can be made.
+app_id: PLACEHOLDER-RUN-SHOREBIRD-INIT
 
 # auto_update: the app checks for a patch in the background on launch and
 # applies it on the next restart. No code in the app drives this; setting it to
