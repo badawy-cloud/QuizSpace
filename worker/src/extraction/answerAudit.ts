@@ -97,7 +97,27 @@ export function parseAuditVerdicts(parsed: unknown): AuditVerdict[] {
 /** Where an answer came from the document itself: the auditor may not overwrite these. */
 const FILE_SOURCED = new Set(['marked', 'font', 'label', 'key', 'key-table', 'grounded']);
 
-export function applyAuditVerdicts(questions: any[], verdicts: AuditVerdict[]): AuditOutcome {
+/**
+ * Whether the auditor may change an answer at all.
+ *
+ * OFF. Across a whole day the audit made exactly one correction on a live paper and it was wrong - p4's
+ * row 11 was answered correctly by the model and the audit moved it to a wrong option. What the audit has
+ * earned is confirmation: it cleared ten false doubts on p5. Correction has to earn its way back on with a
+ * quote from the source that is actually found in the page text, which is what `allowCorrection` gates.
+ */
+export const AUDIT_CORRECTION_ENABLED = false;
+
+export function applyAuditVerdicts(
+  questions: any[],
+  verdicts: AuditVerdict[],
+  options: { allowCorrection?: boolean; sourceText?: string } = {},
+): AuditOutcome {
+  const allowCorrection = options.allowCorrection === true && Boolean(AUDIT_CORRECTION_ENABLED);
+  const quoteFound = (quote: unknown) => {
+    const text = String(quote ?? '').replace(/\s+/g, ' ').trim();
+    if (text.length < 8) return false;
+    return String(options.sourceText ?? '').replace(/\s+/g, ' ').includes(text);
+  };
   const byId = new Map(verdicts.map(verdict => [verdict.id, verdict]));
   const auditable = new Set(auditableQuestions(questions).map(row => row.id));
   let confirmed = 0;
@@ -121,10 +141,13 @@ export function applyAuditVerdicts(questions: any[], verdicts: AuditVerdict[]): 
       // changed it to a wrong option. The auditor may fill what the file did not give, and it may
       // disagree with a sourced answer by asking for a person, but it may not change it.
       const fileSourced = FILE_SOURCED.has(String(question.answerSource || ''));
-      if (fileSourced) {
+      // The auditor may not change an answer unless correction is enabled AND it quotes the source line
+      // it relied on and that quote is in the page text. Refuse, do not fall back to correcting anyway.
+      const quoted = quoteFound((verdict as any).quote);
+      if (fileSourced || !allowCorrection || !quoted) {
         const note = typeof target === 'number' && target >= 0 && target < question.options.length
-          ? `مراجعة المحرك تخالف الملف: ترى «${question.options[target]}» والصواب ما في الملف.`
-          : 'مراجعة المحرك تخالف الملف ولم تحدّد بديلاً.';
+          ? `مراجعة المحرك تخالف الإجابة: ترى «${question.options[target]}». الإجابة لم تتغيّر.`
+          : 'مراجعة المحرك تخالف الإجابة ولم تحدّد بديلاً.';
         return { ...question, reviewRequired: true, auditDisagreed: true, auditNote: note };
       }
       if (typeof target === 'number' && target >= 0 && target < question.options.length && target !== question.correctIndex) {

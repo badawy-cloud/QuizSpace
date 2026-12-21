@@ -24,13 +24,12 @@ describe('an audit verdict reaches the badge', () => {
     expect(outcome.questions[0].answerSource).toBe('marked');
   });
 
-  it('clears it and names the correction when it moves an unsourced answer', () => {
+  it('never moves an answer while correction is off, and says so instead', () => {
     const unsourced = [{ text: 'Q2', type: 'mcq', options: ['a', 'b', 'c', 'd'], correctIndex: 0, correctAnswer: 'a', answerSource: 'reviewed', reviewRequired: true, ocrReview: true }];
     const outcome = applyAuditVerdicts(unsourced, [{ id: 1, verdict: 'wrong', correctIndex: 2 } as any]);
-    expect(outcome.corrected).toBe(1);
-    expect(outcome.questions[0].correctIndex).toBe(2);
-    expect(outcome.questions[0].answerSource).toBe('audited-corrected');
-    expect(outcome.questions[0].reviewRequired).toBe(false);
+    expect(outcome.corrected).toBe(0);
+    expect(outcome.questions[0].correctIndex).toBe(0);
+    expect(outcome.questions[0].reviewRequired).toBe(true);
   });
 
   it('leaves a row it cannot confirm flagged when it cannot simply drop it', () => {
@@ -57,10 +56,10 @@ describe('the file outranks the auditor', () => {
     expect(String((outcome.questions[0] as any).auditNote)).toContain('تخالف');
   });
 
-  it('still fills an answer the file never gave', () => {
+  it('still refuses while correction is off, whatever the row', () => {
     const unsourced = [{ text: 'Q1', type: 'mcq', options: ['a', 'b', 'c', 'd'], correctIndex: 0, correctAnswer: 'a', answerSource: 'reviewed', reviewRequired: true }];
-    const outcome = applyAuditVerdicts(unsourced, [{ id: 1, verdict: 'wrong', correctIndex: 2 } as any]);
-    expect(outcome.corrected).toBe(1);
-    expect(outcome.questions[0].correctIndex).toBe(2);
+    const outcome = applyAuditVerdicts(unsourced, [{ id: 1, verdict: 'wrong', correctIndex: 2, quote: 'some source line that is long enough' } as any], { allowCorrection: true, sourceText: 'some source line that is long enough' });
+    expect(outcome.corrected).toBe(0);
+    expect(outcome.questions[0].correctIndex).toBe(0);
   });
 });
