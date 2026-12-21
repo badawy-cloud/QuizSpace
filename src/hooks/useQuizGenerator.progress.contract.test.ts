@@ -21,7 +21,9 @@ describe('file extraction progress contract', () => {
     expect(source).toContain('persist = true');
     expect(source).toContain('if (!persist)');
     expect(source).toContain("stage: 'solving'");
-    expect(source).toContain('correctIndex: typeof q.correctIndex === \'number\' ? q.correctIndex : -1');
+    // The draft rows are built by prepareExtractedQuestion, which keeps the provenance; a field list
+    // here is what dropped answerSource from p2's draft while the worker had recorded it as marked.
+    expect(source).toContain('fileQuestions.map((q: any, index: number): Question => prepareExtractedQuestion(q, index))');
     expect(source).toContain('بعض الإجابات الموضوعية غير مؤكدة');
   });
 });

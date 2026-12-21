@@ -420,19 +420,10 @@ export function useQuizGenerator() {
             : {
                 title: typeof data.title === 'string' && data.title.trim() ? data.title.trim() : 'اختبار مخصص جديد',
                 description: typeof data.description === 'string' && data.description.trim() ? data.description.trim() : 'اختبار مستخرج من الملف',
-                questions: fileQuestions.map((q: any, index: number): Question => ({
-                  id: q.id || `q-file-draft-${index}-${Date.now()}`,
-                  number: q.number || index + 1,
-                  type: q.type === 'tf' ? 'tf' : q.type === 'essay' ? 'essay' : 'mcq',
-                  text: String(q.text || '').trim(),
-                  options: q.type === 'tf'
-                    ? (/^[^\u0600-\u06ff]*[A-Za-z][^\u0600-\u06ff]*$/u.test(String(q.text || '').trim()) ? ['True', 'False'] : ['صح', 'خطأ'])
-                    : q.type === 'essay' ? [] : Array.isArray(q.options) ? q.options.map((option: unknown) => String(option || '').trim()) : [],
-                  correctIndex: typeof q.correctIndex === 'number' ? q.correctIndex : -1,
-                  correctAnswer: typeof q.correctAnswer === 'string' ? q.correctAnswer : '',
-                  explanation: typeof q.explanation === 'string' ? q.explanation : '',
-                  imageUrl: typeof q.imageUrl === 'string' ? q.imageUrl.trim() : '',
-                })),
+                // The draft rows go through the same preparation as a saved quiz. This was the last
+                // mapping still listing fields, and it is why p2's draft read 'no source' on a paper
+                // whose own marks the worker had already recorded as marked.
+                questions: fileQuestions.map((q: any, index: number): Question => prepareExtractedQuestion(q, index)),
               };
           if (!finalTitle && cleanedFileQuiz.title) finalTitle = cleanedFileQuiz.title;
           if (!finalDescription && cleanedFileQuiz.description) finalDescription = cleanedFileQuiz.description;
