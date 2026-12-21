@@ -6,8 +6,13 @@ const file = { name: 'p8.pdf', size: 100, lastModified: 7 };
 describe('scan page ledger', () => {
   beforeEach(() => resetScanLedger(scanRunKey(file)));
 
+  it('keys the run by name and size only, so a rebuilt file still matches', () => {
+    const rebuilt = { name: 'p8.pdf', size: 100, lastModified: 999 };
+    expect(scanRunKey(rebuilt)).toBe(scanRunKey(file));
+  });
+
   it('keys the run by the file, so both loops ask about the same pages', () => {
-    expect(scanRunKey(file)).toBe('p8.pdf:100:7');
+    expect(scanRunKey(file)).toBe('p8.pdf:100');
     expect(scanRunKey(null)).toBe('');
   });
 

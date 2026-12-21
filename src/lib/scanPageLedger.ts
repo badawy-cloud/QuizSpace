@@ -20,10 +20,16 @@ export interface ScanRow {
 
 const runs = new Map<string, Map<number, ScanRow[]>>();
 
-/** One key per user action: the same file in the same run, whether the primary or the fallback asks. */
-export function scanRunKey(file: { name?: string; size?: number; lastModified?: number } | null | undefined): string {
+/**
+ * One key per user action: the same file in the same run, whether the primary or the fallback asks.
+ *
+ * Name and size only. The primary path rebuilds the file from its data URL, which gives it a fresh
+ * `lastModified`, so a key that included the timestamp would hand the fallback a different key for
+ * the same paper - and p8 was read twice again with the ledger in place because of exactly that.
+ */
+export function scanRunKey(file: { name?: string; size?: number } | null | undefined): string {
   if (!file) return '';
-  return `${String(file.name || '')}:${Number(file.size || 0)}:${Number(file.lastModified || 0)}`;
+  return `${String(file.name || '')}:${Number(file.size || 0)}`;
 }
 
 export function resetScanLedger(runKey: string): void {
