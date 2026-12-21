@@ -49,3 +49,39 @@ describe('merging questions from several pages', () => {
     expect(target).toHaveLength(0);
   });
 });
+
+describe('one question read twice', () => {
+  it('treats a stem with its question label as the same question as the stem without it', () => {
+    // p5's page two came back twice: once plain, once with the Roman numeral still attached.
+    const rows = [
+      { text: 'A fixed cost changes with the level of output in the short run.', correctIndex: 1 },
+      { text: 'XI. A fixed cost changes with the level of output in the short run.', correctIndex: 0 },
+    ];
+    const target: any[] = [];
+    expect(mergeExtractedRows(target, rows)).toBe(1);
+    expect(target).toHaveLength(1);
+  });
+
+  it('keeps the answer the file supports when the two reads disagree', () => {
+    const target: any[] = [{ text: 'A fixed cost changes with the level of output.', correctIndex: 0, answerSource: 'reviewed' }];
+    mergeExtractedRows(target, [{ text: 'XI. A fixed cost changes with the level of output.', correctIndex: 1, answerSource: 'key' }]);
+    expect(target).toHaveLength(1);
+    expect(target[0].correctIndex).toBe(1);
+    expect(target[0].answerSource).toBe('key');
+  });
+
+  it('never lets a model reading overwrite a file-sourced answer', () => {
+    const target: any[] = [{ text: 'A fixed cost changes with the level of output.', correctIndex: 1, answerSource: 'marked' }];
+    mergeExtractedRows(target, [{ text: 'A fixed cost changes with the level of output.', correctIndex: 0, answerSource: 'reviewed' }]);
+    expect(target[0].correctIndex).toBe(1);
+    expect(target[0].answerSource).toBe('marked');
+  });
+
+  it('keeps one row and its review flag when both reads are model answers', () => {
+    const target: any[] = [{ text: 'A fixed cost changes with the level of output.', correctIndex: 0, answerSource: 'reviewed', reviewRequired: true }];
+    mergeExtractedRows(target, [{ text: 'A fixed cost changes with the level of output.', correctIndex: 1, answerSource: 'reviewed' }]);
+    expect(target).toHaveLength(1);
+    expect(target[0].correctIndex).toBe(0);
+    expect(target[0].reviewRequired).toBe(true);
+  });
+});

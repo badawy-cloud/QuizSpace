@@ -10,8 +10,21 @@
  * The first row wins: it is the one the person has already seen in the editor.
  */
 
+/**
+ * The stem without the paper's own question label.
+ *
+ * p5's second page was read twice and came back as "A fixed cost changes with the level of output…"
+ * and "XI. A fixed cost changes with the level of output…": the same statement, once with its Roman
+ * numeral still on the front. Two rows for one question, with different answer indexes, is worse than
+ * a duplicate - a student sees the same statement marked twice, two different ways, and cannot tell
+ * which the paper meant. The label is not part of the question.
+ */
+function stripQuestionLabel(text: string): string {
+  return text.replace(/^\s*(?:q\s*)?(?:\d{1,3}|[ivx]{1,4})\s*[\)\.\-:]\s+/i, '');
+}
+
 function stemKey(text: unknown): string {
-  return String(text || '')
+  return stripQuestionLabel(String(text || ''))
     .toLowerCase()
     .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
     .replace(/[أإآ]/g, 'ا')
@@ -20,6 +33,13 @@ function stemKey(text: unknown): string {
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+/** Answers the file itself supports. A row carrying one of these outranks a model's reading. */
+const FILE_SOURCED = new Set(['marked', 'font', 'label', 'key', 'key-table', 'grounded']);
+
+function answerRank(row: MergeableRow): number {
+  return FILE_SOURCED.has(String(row?.answerSource || '')) ? 1 : 0;
 }
 
 export interface MergeableRow {
@@ -44,7 +64,23 @@ export function mergeExtractedRows<T extends MergeableRow>(target: T[], rows: un
     const id = row.id ? String(row.id) : '';
     const stem = stemKey(row.text);
     if (id && ids.has(id)) continue;
-    if (stem && stems.has(stem)) continue;
+    if (stem && stems.has(stem)) {
+      // The same question twice. Keep one row, and keep the answer the file supports: a model's
+      // reading must never overwrite a mark or a key, and when both are model answers the first one
+      // stays and the row keeps its review flag.
+      const at = target.findIndex(existing => stemKey(existing?.text) === stem);
+      if (at >= 0 && answerRank(row) > answerRank(target[at])) {
+        const previous = target[at];
+        target[at] = {
+          ...previous,
+          correctIndex: row.correctIndex,
+          correctAnswer: row.correctAnswer,
+          answerSource: row.answerSource,
+          reviewRequired: previous.reviewRequired === true || row.reviewRequired === true,
+        };
+      }
+      continue;
+    }
     if (id) ids.add(id);
     if (stem) stems.add(stem);
     target.push(row);
