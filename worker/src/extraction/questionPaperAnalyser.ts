@@ -162,10 +162,31 @@ function stripOptionMarker(line: string): { label: string; text: string } | null
   return null;
 }
 
-/** Read a question number from a line, including the bidi-reversed shape. */
+/** Roman numerals as a question number: a scan of p5 numbers I to XIV, and none of them were read. */
+const ROMAN_START = /^\s*(?:[\(\[]\s*)?([IVX]{1,4})\s*[\)\.\-:]\s+(.*)$/u;
+const ROMAN_VALUE: Record<string, number> = { I: 1, V: 5, X: 10 };
+function romanToNumber(token: string): number {
+  let total = 0;
+  const letters = token.toUpperCase();
+  for (let index = 0; index < letters.length; index += 1) {
+    const value = ROMAN_VALUE[letters[index]] ?? 0;
+    const next = ROMAN_VALUE[letters[index + 1]] ?? 0;
+    total += value < next ? -value : value;
+  }
+  return total;
+}
+
+/** Read a question number from a line, including the bidi-reversed shape and a Roman numeral. */
 export function readQuestionNumber(line: string): { number: number; rest: string } | null {
   const reversed = line.match(NUMBER_REVERSED);
   if (reversed) return { number: Number(reversed[2]), rest: reversed[3].trim() };
+  const roman = line.match(ROMAN_START);
+  if (roman) {
+    const number = romanToNumber(roman[1]);
+    // A Roman numeral only counts when it is one: "I." is question one, "IV." is four, and a stray
+    // capital "C" is not a question at all.
+    if (number >= 1 && number <= 60) return { number, rest: roman[2].trim() };
+  }
   const straight = line.match(NUMBER_START);
   if (!straight) return null;
   // A numbered line that is really an option (`1) 18 يوم`) is settled by the caller: a number that is

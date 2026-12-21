@@ -58,19 +58,36 @@ export function capRowsToPaperNumbering<T extends Record<string, any>>(
   if (paperNumbers.size < 5) {
     return { rows, droppedBeyondPaper: 0, droppedRepeatedNumber: 0, paperQuestions: paperNumbers.size };
   }
+  const highest = Math.max(...paperNumbers);
+  // The numbering is trusted only when it runs 1..highest with no hole. A paper whose numbering was
+  // half-read (p5 numbers its questions in Roman numerals, so ten of fourteen were invisible here)
+  // must never cost the run its last questions: the old cap truncated the rows to the count it had
+  // read, which is a page silently going missing.
+  let contiguous = true;
+  for (let number = 1; number <= highest; number += 1) {
+    if (!paperNumbers.has(number)) { contiguous = false; break; }
+  }
   const seen = new Set<number>();
   const kept: T[] = [];
   let droppedRepeatedNumber = 0;
+  let droppedBeyondPaper = 0;
   for (const row of rows) {
     const number = Number(row?.number);
-    const usable = Number.isInteger(number) && number >= 1 && paperNumbers.has(number);
-    if (usable) {
+    const hasNumber = Number.isInteger(number) && number >= 1;
+    if (hasNumber && paperNumbers.has(number)) {
       if (seen.has(number)) { droppedRepeatedNumber += 1; continue; }
       seen.add(number);
+      kept.push(row);
+      continue;
     }
+    if (hasNumber && contiguous && number > highest) {
+      // Numbered past the paper's own last question: the model invented it.
+      droppedBeyondPaper += 1;
+      continue;
+    }
+    // No usable number, or a number from a paper whose numbering we could not read cleanly: kept. The
+    // guards that read the text itself decide, not a count we are not sure of.
     kept.push(row);
   }
-  const cap = paperNumbers.size;
-  const droppedBeyondPaper = Math.max(0, kept.length - cap);
-  return { rows: kept.slice(0, cap), droppedBeyondPaper, droppedRepeatedNumber, paperQuestions: cap };
+  return { rows: kept, droppedBeyondPaper, droppedRepeatedNumber, paperQuestions: paperNumbers.size };
 }
