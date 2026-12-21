@@ -53,7 +53,7 @@ export interface StemTraceabilityDrop {
   /** Share of the stem's content words that the source does not contain. */
   unsupportedShare: number;
   /** Why it was dropped: it shares almost nothing with the document, or it repeats a prompt example. */
-  reason: 'not-in-source' | 'prompt-example' | 'prompt-placeholder' | 'option-not-in-source';
+  reason: 'not-in-source' | 'prompt-example' | 'prompt-placeholder' | 'option-not-in-source' | 'arithmetic-not-in-source';
   missing: string[];
 }
 
@@ -161,6 +161,24 @@ export function filterUntraceableStems<T extends Record<string, any>>(
           unsupportedShare: Number((1 - supportedShare).toFixed(2)),
           reason: 'prompt-example',
           missing: missing.slice(0, 6),
+        });
+        return;
+      }
+    }
+    // A stem that carries an arithmetic expression the document does not contain is not from the
+    // document, whatever else it borrows: «ما هي الإجابة الصحيحة للمسألة 2 + 2؟» reuses the paper's
+    // own words for "the correct answer" and still came out of a page of dr. Mona's scan.
+    const arithmetic = String(question?.text ?? '').match(/\d+\s*[+\-×x÷*/]\s*\d+/g) || [];
+    if (arithmetic.length) {
+      const normalizedTranscript = String(transcript || '').replace(/\s+/g, ' ');
+      const absent = arithmetic.filter(expression => !normalizedTranscript.includes(expression.replace(/\s+/g, ' ')));
+      if (absent.length) {
+        dropped.push({
+          index: index + 1,
+          question: String(question?.text ?? '').slice(0, 140),
+          unsupportedShare: 1,
+          reason: 'arithmetic-not-in-source',
+          missing: absent.slice(0, 3),
         });
         return;
       }
