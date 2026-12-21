@@ -13,7 +13,7 @@
  * where the unit tests would still pass.
  */
 import { describe, expect, it, beforeEach } from 'vitest';
-import { prepareExtractedQuestion } from './prepareExtractedQuestion';
+import { draftQuestionsFromJob } from './draftQuestionsFromJob';
 import { saveExtractedQuizDraft, loadExtractedQuizDraft } from './quizCreatorDraft';
 import { sanitizeQuestionsForSave } from './sanitizeQuestionsForSave';
 import { answerProvenance } from './questionReviewState';
@@ -31,6 +31,9 @@ const workerRow = {
   reviewRequired: false,
   generatedBy: 'key-table',
   ocrReview: false,
+  questionShape: 'statement',
+  languageMismatch: '',
+  textUnclear: '',
 };
 
 describe('answer provenance survives the whole path', () => {
@@ -39,8 +42,8 @@ describe('answer provenance survives the whole path', () => {
   });
 
   it('keeps the source and the review flag from the worker result to the saved row', () => {
-    // hop 1: worker result -> editor question
-    const prepared = prepareExtractedQuestion(workerRow, 0);
+    // hop 1: the job row the worker stored -> the draft's editor questions
+    const prepared = draftQuestionsFromJob([workerRow])[0];
     expect(prepared.answerSource).toBe('key-table');
     expect(prepared.reviewRequired).toBe(false);
     expect(answerProvenance(prepared)).toBe('confirmed');
@@ -71,10 +74,13 @@ describe('answer provenance survives the whole path', () => {
     expect((previewRows[0] as any).generatedBy).toBe('key-table');
     expect(previewRows[0].correctIndex).toBe(0);
     expect(answerProvenance(previewRows[0])).toBe('confirmed');
+    // Every field the worker computed, asserted at the end of the path rather than at the start.
+    expect(previewRows[0].ocrReview).toBe(false);
+    expect((previewRows[0] as any).questionShape).toBe('statement');
   });
 
   it('keeps a model answer marked as a model answer all the way to the badge', () => {
-    const prepared = prepareExtractedQuestion({ ...workerRow, answerSource: 'reviewed', reviewRequired: false, generatedBy: 'audit' }, 0);
+    const prepared = draftQuestionsFromJob([{ ...workerRow, answerSource: 'reviewed', reviewRequired: false, generatedBy: 'audit' }])[0];
     const previewRows = sanitizeQuestionsForSave([prepared]);
     expect(previewRows[0].answerSource).toBe('reviewed');
     expect(previewRows[0].reviewRequired).toBe(false);
@@ -82,7 +88,7 @@ describe('answer provenance survives the whole path', () => {
   });
 
   it('keeps the review flag itself, whatever the answer source says', () => {
-    const prepared = prepareExtractedQuestion({ ...workerRow, reviewRequired: true }, 0);
+    const prepared = draftQuestionsFromJob([{ ...workerRow, reviewRequired: true }])[0];
     const previewRows = sanitizeQuestionsForSave([prepared]);
     expect(previewRows[0].answerSource).toBe('key-table');
     expect(previewRows[0].reviewRequired).toBe(true);
@@ -90,7 +96,7 @@ describe('answer provenance survives the whole path', () => {
   });
 
   it('does not invent a confirmed answer when the worker sent no source', () => {
-    const prepared = prepareExtractedQuestion({ ...workerRow, answerSource: undefined, reviewRequired: undefined, generatedBy: undefined }, 0);
+    const prepared = draftQuestionsFromJob([{ ...workerRow, answerSource: undefined, reviewRequired: undefined, generatedBy: undefined }])[0];
     const previewRows = sanitizeQuestionsForSave([prepared]);
     expect(previewRows[0].answerSource).toBeUndefined();
     expect(answerProvenance(previewRows[0])).not.toBe('confirmed');

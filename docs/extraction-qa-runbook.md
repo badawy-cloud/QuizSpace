@@ -84,3 +84,24 @@ These fail on a clean `origin/main` too. They are listed so the next regression 
 | `src/services/extractionJob.textGeneration.test.ts` — 3 cases | **extraction path**: `messages[1]` is undefined, so the request shape changed and the test still expects the old one |
 
 The four extraction-path failures are in the queue; the rest are UI contract and colour tests.
+
+## What the client decides after the worker has answered
+
+The worker is not the last writer. These are set in the browser after a run, which is why a field can
+be correct in `extraction_jobs` and wrong on screen. Each line says why it cannot come from the worker.
+
+| Field | Set by | Why it cannot come from the worker |
+| --- | --- | --- |
+| Quiz title | `/api/ai/quiz-title`, called after the questions are on screen and fed the first twelve stems | The title is chosen to summarise the finished question list, which the worker does not have until the last section is done. p2 was titled "(b) 240 days" this way; the document-line guard now runs on this path too. |
+| Draft rows | `draftQuestionsFromJob` | The draft exists only in the browser until it is published, so the row objects are built client-side from the job response. This hop dropped `answerSource` on p2 until it was routed through `prepareExtractedQuestion`. |
+| Preview and save rows | `sanitizeQuestionsForSave` | The preview shows what will be stored, after the user's edits, so options and answers are re-normalised at that moment. This hop dropped `answerSource` on p3. |
+| True/false options | same | Whether a `tf` row shows صح/خطأ or True/False depends on the script of the stem as the user sees it after editing. |
+| Question number | `useQuizGenerator` after the job | Numbering is repaired against the paper's own sequence after all sections merge, which only exists client-side. |
+| Row `id` | client | Ids are assigned when rows enter the editor; the worker does not know how many times a row has been re-drafted. |
+| Description | client default | Only when the worker sent none; the client fills a generic line so the field is never empty at save. |
+
+Rule: a hop that rebuilds a row spreads the row and overrides only what it means to change. Every field
+the worker computed - `answerSource`, `reviewRequired`, `generatedBy`, `ocrReview`, `questionShape`,
+`languageMismatch`, `textUnclear`, and the audit's verdict fields as they are added - must survive all
+four hops. `src/lib/questionProvenanceEndToEnd.test.ts` walks job row -> draft -> preview -> save and
+asserts them at the end.

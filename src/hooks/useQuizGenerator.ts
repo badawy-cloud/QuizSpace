@@ -1,4 +1,5 @@
 import { prepareExtractedQuestion } from '../lib/prepareExtractedQuestion';
+import { draftQuestionsFromJob } from '../lib/draftQuestionsFromJob';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import React from 'react';
 import { createQuiz } from '../lib/db';
@@ -423,7 +424,7 @@ export function useQuizGenerator() {
                 // The draft rows go through the same preparation as a saved quiz. This was the last
                 // mapping still listing fields, and it is why p2's draft read 'no source' on a paper
                 // whose own marks the worker had already recorded as marked.
-                questions: fileQuestions.map((q: any, index: number): Question => prepareExtractedQuestion(q, index)),
+                questions: draftQuestionsFromJob(fileQuestions),
               };
           if (!finalTitle && cleanedFileQuiz.title) finalTitle = cleanedFileQuiz.title;
           if (!finalDescription && cleanedFileQuiz.description) finalDescription = cleanedFileQuiz.description;
