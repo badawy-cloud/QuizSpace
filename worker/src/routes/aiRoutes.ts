@@ -1176,11 +1176,12 @@ export async function handleAiRoutes(
       // A page of essay headings is read as a list: every heading the model did not return becomes
       // a row whose stem is the paper's own line. Only in literal mode, and only on a page with no
       // options, so an MCQ page can never grow rows this way.
-      if (literalMode) {
-        const withHeadings = headingsAsRows(questions as any[], transcription);
-        questions = withHeadings.rows as typeof questions;
-        essayHeadingsAdded = withHeadings.added;
-      }
+      // Not gated on literalMode: a scan page with no options is a reading page whatever mode the
+      // client asked for, and the headings on it are the page's own lines. Gating it here is why a
+      // real run reported essayHeadingsAdded 0 while three essay headings were missing.
+      const withHeadings = headingsAsRows(questions as any[], transcription);
+      questions = withHeadings.rows as typeof questions;
+      essayHeadingsAdded = withHeadings.added;
       const capped = capRowsToPaperNumbering(questions as any[], paperNumbers);
       const sane = dropFailedOptionRows(capped.rows);
       questions = sane.rows as typeof questions;
