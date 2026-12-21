@@ -20,7 +20,14 @@
  * which the paper meant. The label is not part of the question.
  */
 function stripQuestionLabel(text: string): string {
-  return text.replace(/^\s*(?:q\s*)?(?:\d{1,3}|[ivx]{1,4})\s*[\)\.\-:]\s+/i, '');
+  // One rule for every label the corpus has produced so far: Latin digits, Arabic-Indic and
+  // Arabic-Indic-extended digits, a bracketed number, a bracketed letter, and a Roman numeral, each
+  // with . ) : - or a dash. p8's scan came back twice, once with "١." on the front of every stem and
+  // once without, and this function only knew Latin digits, so ten questions landed twice.
+  return String(text || '').replace(
+    /^\s*(?:q\s*)?(?:\(\s*(?:\d{1,3}|[\u0660-\u0669\u06F0-\u06F9]{1,3}|[ivxlcdm]{1,6}|[A-Za-z\u0621-\u064A])\s*\)|(?:\d{1,3}|[\u0660-\u0669\u06F0-\u06F9]{1,3}|[ivxlcdm]{1,6})\s*[).:\-\u2013\u2014])\s*/iu,
+    '',
+  );
 }
 
 function stemKey(text: unknown): string {
@@ -34,6 +41,25 @@ function stemKey(text: unknown): string {
     .replace(/\s+/g, ' ')
     .trim();
 }
+
+/**
+ * How much two stems have in common, 0 to 1, on the words they are made of.
+ *
+ * A second read of the same page rarely reproduces the stem character for character: p8's two reads
+ * gave "البّأ غني بشكل أساسي بأي مكون؟" and "اللبأ غني بشكل أساسي بأي مكون؟", one letter apart after
+ * OCR. Exact matching cannot see that they are one question, and the paper supports exactly one.
+ */
+function stemOverlap(left: string, right: string): number {
+  const a = new Set(stemKey(left).split(' ').filter(Boolean));
+  const b = new Set(stemKey(right).split(' ').filter(Boolean));
+  if (!a.size || !b.size) return 0;
+  let shared = 0;
+  a.forEach(word => { if (b.has(word)) shared += 1; });
+  return shared / Math.max(a.size, b.size);
+}
+
+/** Two rows carry the same question number and read as the same statement. */
+const SAME_QUESTION_OVERLAP = 0.6;
 
 /** Answers the file itself supports. A row carrying one of these outranks a model's reading. */
 const FILE_SOURCED = new Set(['marked', 'font', 'label', 'key', 'key-table', 'grounded']);
@@ -80,6 +106,27 @@ export function mergeExtractedRows<T extends MergeableRow>(target: T[], rows: un
         };
       }
       continue;
+    }
+    // A second read of a page the run already has: the same question number and a stem that reads as
+    // the same statement. A retry must replace what it retried, never add a second copy of it. Two
+    // pages that both number from one are still told apart by the stem, which is why the number alone
+    // is not enough.
+    const number = Number(row.number);
+    if (Number.isInteger(number) && number > 0) {
+      const at = target.findIndex(existing => Number(existing?.number) === number && stemOverlap(existing?.text, row.text) >= SAME_QUESTION_OVERLAP);
+      if (at >= 0) {
+        const previous = target[at];
+        if (answerRank(row) > answerRank(previous)) {
+          target[at] = {
+            ...previous,
+            correctIndex: row.correctIndex,
+            correctAnswer: row.correctAnswer,
+            answerSource: row.answerSource,
+            reviewRequired: previous.reviewRequired === true || row.reviewRequired === true,
+          };
+        }
+        continue;
+      }
     }
     if (id) ids.add(id);
     if (stem) stems.add(stem);

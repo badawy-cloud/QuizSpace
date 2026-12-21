@@ -85,3 +85,30 @@ describe('one question read twice', () => {
     expect(target[0].reviewRequired).toBe(true);
   });
 });
+
+describe('a second read of the same page replaces the row instead of adding one', () => {
+  it('collapses p8\'s two readings of the same question, one letter apart', () => {
+    const target: any[] = [
+      { number: 1, text: '١. البّأ غني بشكل أساسي بأي مكون؟', options: ['أ', 'ب', 'ج', 'د'], correctIndex: 2 },
+    ];
+    mergeExtractedRows(target, [
+      { number: 1, text: 'اللبأ غني بشكل أساسي بأي مكون؟', options: ['أ', 'ب', 'ج', 'د'], correctIndex: 2 },
+    ]);
+    expect(target).toHaveLength(1);
+    expect(target[0].text).toContain('البّأ');
+  });
+
+  it('still keeps two different questions that happen to share a number on different pages', () => {
+    const target: any[] = [{ number: 1, text: 'أي عضو يقوم بترشيح الدم لتكوين البول؟' }];
+    mergeExtractedRows(target, [{ number: 1, text: 'في قطيع من 240 بقرة، كم عدد الأبقار التي أظهرت شبقًا صامتًا؟' }]);
+    expect(target).toHaveLength(2);
+  });
+
+  it('lets a file-sourced answer replace a model answer on the row it already has', () => {
+    const target: any[] = [{ number: 4, text: 'يحدث الإخصاب في الثدييات عادة في:', correctIndex: 0, answerSource: 'audited' }];
+    mergeExtractedRows(target, [{ number: 4, text: 'يحدث الإخصاب في الثدييات عادة في:', correctIndex: 2, answerSource: 'marked' }]);
+    expect(target).toHaveLength(1);
+    expect(target[0].correctIndex).toBe(2);
+    expect(target[0].answerSource).toBe('marked');
+  });
+});
