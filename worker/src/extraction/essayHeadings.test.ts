@@ -73,3 +73,20 @@ describe('the page marker the create flow writes', () => {
     expect(findEssayHeadings(withMarker)).toHaveLength(3);
   });
 });
+
+describe('a short answer line under a heading', () => {
+  it('is not a heading of its own', () => {
+    const page = `Enumerate 3 function of estrogen hormone
+Estrogen
+Role of estradiol (estrogen) in fertilization
+Increase movement of cilia in fallopian tube and push the ova toward the site of fertilization.
+Enumerate 3 function of progesterone
+Stimulate growth and activity of endometrial gland.`;
+    const headings = findEssayHeadings(page);
+    expect(headings.map(h => h.text)).toEqual([
+      'Enumerate 3 function of estrogen hormone',
+      'Role of estradiol (estrogen) in fertilization',
+      'Enumerate 3 function of progesterone',
+    ]);
+  });
+});

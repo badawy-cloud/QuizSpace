@@ -62,9 +62,28 @@ export function findEssayHeadings(pageText: string): EssayHeading[] {
     if (!body.length) return;
     candidates.push(index);
   });
-  if (candidates.length < 2) return [];
-  return candidates.map((index, position) => {
-    const next = position + 1 < candidates.length ? candidates[position + 1] : lines.length;
+  // A short answer line ("Estrogen") looks like a heading until you notice it has no body of its
+  // own: the next non-empty line is the next heading. Drop one such line at a time and re-check,
+  // because dropping it also changes what counts as the body of the heading above it.
+  const kept = [...candidates];
+  for (;;) {
+    let victim = -1;
+    let victimWords = Infinity;
+    kept.forEach((index, position) => {
+      const next = position + 1 < kept.length ? kept[position + 1] : lines.length;
+      const body = lines.slice(index + 1, next).map(part => part.trim()).filter(Boolean);
+      if (body.length) return;
+      // The answer line is the short one: "Estrogen" is one word where the heading above it is
+      // seven. Dropping the shorter of the two leaves the heading its answer.
+      const count = words(lines[index]).length;
+      if (count < victimWords) { victim = position; victimWords = count; }
+    });
+    if (victim < 0) break;
+    kept.splice(victim, 1);
+  }
+  if (kept.length < 2) return [];
+  return kept.map((index, position) => {
+    const next = position + 1 < kept.length ? kept[position + 1] : lines.length;
     const answer = lines
       .slice(index + 1, next)
       .map(part => part.trim())
