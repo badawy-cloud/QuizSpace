@@ -177,8 +177,13 @@ if [ "$submit" = "MISSING" ]; then
   echo "labels on the filled form: $(grep -o 'content-desc=\"[^\"]*\"' "$OUT/gate1-03-filled.xml" | sort -u | tr '\n' ' ')"
   fail "no sign-in button on the filled form"
 fi
+adb logcat -c
 adb shell input tap $submit
-sleep 20
+sleep 8
+shoot gate1-03b-after-submit
+dump gate1-03b
+adb logcat -d > "$OUT/logcat-signin.txt" || true
+sleep 14
 # A permission dialog from the system is not the app: clear it and look again
 # rather than failing the gate on a screen that belongs to Android.
 if grep -q 'com.google.android.permissioncontroller' "$OUT/gate1-04.xml" 2>/dev/null; then
