@@ -82,8 +82,40 @@ const BULLET_OPTION = /^\s*[\u2022\*\-–—]\s+(.+)$/u;
 
 const MARK_TOKENS = ['✓', '✔', '☑', '√', '(الصح)', 'الصح)', 'الإجابة:', 'الاجابة:', 'الجواب:'];
 
-/** The answer key at the end: `55-د`, `55 د`, `55. د`, or a two-column table row. */
-const KEY_ENTRY = /(\d{1,3})\s*(?:[-–—\.\):]|\s)\s*([أ-ي]|[a-dA-D])(?![ء-يA-Za-z])/gu;
+/**
+ * Key rows, read one line at a time so a number at the end of a line can never take the next line's
+ * letter as its own. The letter must stand alone (`(?![ء-يA-Za-z])`): in a question line the first
+ * letter after the number is the start of a word ("13. في الحمض"), never a bare letter.
+ */
+const KEY_ROW_NUMBER_FIRST = /(\d{1,3})\s*[-–—\.:)\]]\s*([أ-ي]|[a-dA-D])(?![ء-يA-Za-z])/gu;
+const KEY_ROW_LETTER_FIRST = /([أ-ي]|[a-dA-D])\s*[-–—\.:)\]]?\s*\(?\s*(\d{1,3})(?!\d)/gu;
+
+/** An option line whose text is only a number or a percentage, such as "A) 20%" or "B) 0.4 ✓". */
+const NUMERIC_VALUE_OPTION = /^[\s\(\[]*([أ-يa-dA-D])\s*[\)\.\-:]\s*[\d.,%٪\s✓✔☑√*٭]*$/u;
+
+/** The entries on one line, or none when the line carries anything besides entries. */
+function readKeyRow(line: string): Array<[number, string]> {
+  const attempts: Array<{ pattern: RegExp; number: (m: RegExpMatchArray) => number; letter: (m: RegExpMatchArray) => string }> = [
+    { pattern: KEY_ROW_NUMBER_FIRST, number: match => Number(match[1]), letter: match => match[2] },
+    { pattern: KEY_ROW_LETTER_FIRST, number: match => Number(match[2]), letter: match => match[1] },
+  ];
+  for (const attempt of attempts) {
+    const found: Array<[number, string]> = [];
+    let rest = '';
+    let last = 0;
+    attempt.pattern.lastIndex = 0;
+    for (const match of line.matchAll(attempt.pattern)) {
+      found.push([attempt.number(match), attempt.letter(match)]);
+      rest += line.slice(last, match.index);
+      last = (match.index || 0) + match[0].length;
+    }
+    if (!found.length) continue;
+    rest += line.slice(last);
+    if (/[\p{L}\p{N}]/u.test(rest)) continue;
+    return found;
+  }
+  return [];
+}
 
 function isOptionLine(line: string): boolean {
   const trimmed = line.trim();
@@ -183,11 +215,21 @@ function parseKey(text: string): Map<number, string> {
     text.lastIndexOf('answer key'),
   );
   const scope = headingAt >= 0 ? text.slice(headingAt) : text;
-  for (const match of scope.matchAll(KEY_ENTRY)) {
-    const number = Number(match[1]);
-    const letter = match[2];
-    if (!Number.isFinite(number) || number < 1 || number > 400) continue;
-    if (!key.has(number)) key.set(number, letter);
+  for (const raw of scope.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    // An option whose text is a number is not a key row: "A) 20%" reads as the letter A against the
+    // number 20. A key row carries a bare letter and nothing else on the line.
+    if (NUMERIC_VALUE_OPTION.test(line)) continue;
+    // A key row is nothing but entries. A question line also starts with a number ("13. في الحمض"), so
+    // whatever is left of the line after its entries decides: a row leaves only punctuation behind, a
+    // question leaves words. Without this, every question line became an entry and a paper with no key
+    // at all came back with one.
+    const entries = readKeyRow(line);
+    for (const [number, letter] of entries) {
+      if (!Number.isFinite(number) || number < 1 || number > 400) continue;
+      if (!key.has(number)) key.set(number, letter);
+    }
   }
   return key;
 }
@@ -329,6 +371,10 @@ export function analyseQuestionPaper(
     }
   }
 
+  // A key that covers a small part of the paper is not this paper's key: it is what a few option lines
+  // and page numbers looked like. Dropping it is the safe side - an absent answer is better than a
+  // confident wrong one.
+  if (key.size && blocks.length >= 4 && key.size * 3 < blocks.length) key.clear();
   const questions: AnalyserQuestion[] = [];
   for (const block of blocks) {
     const reasons: string[] = [];
