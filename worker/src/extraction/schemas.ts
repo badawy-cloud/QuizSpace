@@ -107,6 +107,21 @@ export function titleIsSupportedBySource(title: unknown, sourceText: string): bo
 }
 
 /**
+ * A title that is really one line of the paper: an option ("(b) 240 days"), a fragment of a question,
+ * or a bare number with a unit. p2's .docx came back titled "(b) 240 days" on every run - the model
+ * had picked an option line, and the title then looks broken in the quiz list.
+ */
+export function titleLooksLikeDocumentLine(title: unknown): boolean {
+  const value = String(title ?? '').trim();
+  if (!value) return false;
+  // An option label at the front: "(b)", "b)", "أ)", "3.".
+  if (/^[\(\[]?\s*(?:[a-dA-D]|[أ-ي]|\d{1,2})\s*[\)\.\-:]\s+/u.test(value)) return true;
+  // A bare value with no sentence in it: "240 days", "12%", "38.5 C".
+  if (/^[\d\s.,%٪]+\s*\p{L}{0,6}$/u.test(value)) return true;
+  return false;
+}
+
+/**
  * The title to keep: the model's when it is specific and describes this document, otherwise one
  * derived from the document itself.
  */
@@ -116,7 +131,8 @@ export function chooseQuizTitle(
   sourceText: string,
 ): string {
   const candidate = String(modelTitle ?? '').trim().replace(/\s+/g, ' ');
-  if (candidate && !isGenericQuizTitle(candidate) && titleIsSupportedBySource(candidate, sourceText)) {
+  if (candidate && !isGenericQuizTitle(candidate) && !titleLooksLikeDocumentLine(candidate)
+    && titleIsSupportedBySource(candidate, sourceText)) {
     return candidate.slice(0, 120);
   }
   return deriveQuizTitle(sourceFileName, sourceText);
