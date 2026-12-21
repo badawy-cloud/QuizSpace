@@ -57,6 +57,15 @@ tap_text() {
   adb shell input tap $xy
 }
 
+# The keyboard moves the layout, so a tap target measured before it opened lands
+# somewhere else. Every type is followed by closing it and re-measuring.
+close_keyboard() {
+  if adb shell dumpsys input_method 2>/dev/null | grep -q 'mInputShown=true'; then
+    adb shell input keyevent 4 >/dev/null 2>&1 || true
+    sleep 2
+  fi
+}
+
 tap_field() {
   local xy
   xy=$(python3 tool/ui_node.py --class EditText --index "$2" "$OUT/$1.xml")
@@ -132,15 +141,11 @@ echo "form dump: $auth, first field at: $(python3 tool/ui_node.py --class EditTe
 
 tap_field "$auth" 0
 adb shell input text "$QA_EMAIL"
-tap_field "$auth" 1
+close_keyboard
+dump gate1-03a
+tap_field gate1-03a 1
 adb shell input text "$QA_PASSWORD"
-# The keyboard covers the submit button, so it has to be closed before the button
-# can be tapped. BACK closes the IME while it is up and would leave the screen
-# when it is not, so ask the system which it is first.
-if adb shell dumpsys input_method 2>/dev/null | grep -q 'mInputShown=true'; then
-  adb shell input keyevent 4 >/dev/null 2>&1 || true
-  sleep 2
-fi
+close_keyboard
 dump gate1-03-filled
 submit=$(python3 tool/ui_node.py "$OUT/gate1-03-filled.xml" 'تسجيل الدخول')
 if [ "$submit" = "MISSING" ]; then submit=$(python3 tool/ui_node.py "$OUT/gate1-03-filled.xml" 'دخول'); fi
