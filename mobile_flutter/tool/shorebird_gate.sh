@@ -116,17 +116,23 @@ if [ "${GATE_STOP_AFTER_LAUNCH:-0}" = "1" ]; then
   exit 0
 fi
 
-# The app may open on the guest screen or straight on the sign-in form.
+# The app opens on the guest screen, whose button reads "إنشاء حساب مجاني أو
+# تسجيل الدخول", and the form lives behind it. Which dump the fields are read
+# from depends on that, so it is carried in a variable instead of assuming the
+# first screen.
+auth=gate1-01
 if [ "$(exists gate1-01 'البريد الإلكتروني')" = "MISSING" ]; then
   tap_text gate1-01 'تسجيل الدخول' || true
-  sleep 4
+  sleep 6
   shoot gate1-02-auth
   dump gate1-02
+  auth=gate1-02
 fi
+echo "form dump: $auth, first field at: $(python3 tool/ui_node.py --class EditText --index 0 "$OUT/$auth.xml")"
 
-tap_field gate1-01 0
+tap_field "$auth" 0
 adb shell input text "$QA_EMAIL"
-tap_field gate1-01 1
+tap_field "$auth" 1
 adb shell input text "$QA_PASSWORD"
 adb shell input keyevent 111 >/dev/null 2>&1 || true
 dump gate1-03-filled
