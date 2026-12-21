@@ -69,7 +69,7 @@ export const StoryCardModal: React.FC<StoryCardModalProps> = ({
   );
 
   const quizUrl = typeof window !== 'undefined'
-    ? `${window.location.origin}${window.location.pathname}?quiz=${quizId || ''}`
+    ? `${window.location.origin}${window.location.pathname}?quizId=${quizId || ''}`
     : '';
 
   // Fonts, the brand mark and the user's own photo only need loading once per open.

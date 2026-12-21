@@ -7,6 +7,7 @@ import { EMPTY_SIGNALS, type ForYouSignals, buildSubjectAffinity, rankForYou } f
 import { quizSubject, UNCATEGORIZED } from '../lib/mockExam';
 import { translations } from '../lib/i18n';
 import { InteractiveQuizCard } from './InteractiveQuizCard';
+import { getPublicQuizShareUrl } from '../lib/origin';
 
 // ----------------------------------------------------
 // EXPLORE SECTION
@@ -400,7 +401,7 @@ export function ExploreSection({ quizzes, onStartQuiz, lang, onViewProfile, isPr
             onStartQuiz={onStartQuiz}
             onShareQuiz={(id, title, desc) => {
               if (navigator.share) {
-                navigator.share({ title, text: desc, url: window.location.href });
+                navigator.share({ title, text: desc, url: getPublicQuizShareUrl(id, title, false, lang) });
               }
             }}
             onViewProfile={onViewProfile}

@@ -189,7 +189,7 @@ export default function AppRoutes(props: AppRoutesProps) {
                 />
               )}
               {activeTab === 'landing' && (
-                authIsAuthenticated && userId && !userId.startsWith('user-guest') ? (
+                (authIsAuthenticated || (userId && !userId.startsWith('user-guest'))) ? (
                   <LazyLandingPage
                   quizzes={quizzes}
                   isLoading={isLoadingQuizzes}

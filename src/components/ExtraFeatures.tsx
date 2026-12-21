@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { supabase } from '../lib/supabaseClient';
-import { getApiUrl } from '../lib/origin';
+import { getApiUrl, getPublicQuizShareUrl } from '../lib/origin';
 import gsap from 'gsap';
 import PlanBadge from './PlanBadge';
 import { useGSAP } from '@gsap/react';
@@ -422,7 +422,7 @@ export function CategoriesSection({ quizzes, onStartQuiz, lang, onViewProfile }:
               onStartQuiz={onStartQuiz}
               onShareQuiz={(id, title, desc) => {
                 if (navigator.share) {
-                  navigator.share({ title, text: desc, url: window.location.href });
+                  navigator.share({ title, text: desc, url: getPublicQuizShareUrl(id, title, false, lang) });
                 }
               }}
               onViewProfile={onViewProfile}
