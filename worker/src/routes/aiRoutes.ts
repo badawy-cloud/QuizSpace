@@ -639,6 +639,7 @@ export async function handleAiRoutes(
       return json({ error: transcriptionQuota.message, code: transcriptionQuota.code }, transcriptionQuota.status ?? 429, headers);
     }
     let flowJobId: string | null = null;
+    let flowJobInput: { transcriptSha256: string; pageCount: number; sourceFileName: string | null; requestedQuestionCount: number | null } | null = null;
     try {
     // A row underneath the run, so the page's "progress is saved, come back from the processing
     // centre" is true and a failure has somewhere to say what went wrong. The client's request and
@@ -673,12 +674,15 @@ export async function handleAiRoutes(
       : splitTranscriptionSections(transcription);
     const transcriptDigest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(transcription));
     const transcriptSha256 = [...new Uint8Array(transcriptDigest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
-    flowJobId = await startFlowJob(env, authHeader, userId, {
+    // The run's identity, kept so the row can still be written when the one written at the start
+    // was refused: a clean run must never leave nothing in extraction_jobs.
+    flowJobInput = {
       transcriptSha256,
       pageCount,
       sourceFileName: typeof body.sourceFileName === 'string' ? body.sourceFileName : null,
       requestedQuestionCount: Number.isInteger(body.amount) ? Number(body.amount) : null,
-    });
+    };
+    flowJobId = await startFlowJob(env, authHeader, userId, flowJobInput);
     const candidateQuestions: any[] = textLayerOn ? [...analyserResolved] : [];
     let title = '';
     let description = '';
@@ -1251,7 +1255,7 @@ export async function handleAiRoutes(
       await finishFlowJob(env, authHeader, flowJobId, {
         status: 'error',
         error: failureText,
-      });
+      }, flowJobInput, userId);
       return json({
         error: failureText,
         reason: diagnosis.reason,
@@ -1304,11 +1308,11 @@ export async function handleAiRoutes(
         paperSignal: questionPaperSignal(transcription),
         scanParts: { parts: partRows, preGateRows, keptRows: questions.length, droppedByGate: Math.max(0, preGateRows - questions.length), optionsDroppedForeign, provenanceRowsOffered, provenanceRowsWithOptions, provenanceStemsLocated },
       },
-    });
+    }, flowJobInput, userId);
     return json(responseBody, 200, headers);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    await finishFlowJob(env, authHeader, flowJobId, { status: 'error', error: `Quiz composition failed: ${detail}` });
+    await finishFlowJob(env, authHeader, flowJobId, { status: 'error', error: `Quiz composition failed: ${detail}` }, flowJobInput, userId);
     return json({ error: `Quiz composition failed: ${detail}` }, 502, headers);
   }
   }

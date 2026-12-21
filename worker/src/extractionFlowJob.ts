@@ -41,6 +41,53 @@ function flowKey(input: FlowJobInput): string {
 }
 
 /**
+ * Write one job row, with the run's own identity fields, and whatever state the caller has.
+ *
+ * Returns null instead of throwing: a bookkeeping row must never be able to fail the extraction it
+ * describes. A refusal is logged with the body Supabase sent back, because a silent null here is how
+ * a clean run came to leave nothing behind and nobody could say why.
+ */
+async function insertFlowJob(
+  env: FlowJobEnv,
+  authHeader: string,
+  userId: string,
+  input: FlowJobInput,
+  state: Record<string, unknown>,
+): Promise<string | null> {
+  if (!env.SUPABASE_URL || env.SUPABASE_URL.includes('placeholder')) return null;
+  try {
+    const created = await fetch(`${baseUrl(env)}/rest/v1/extraction_jobs`, {
+      method: 'POST',
+      headers: { ...headers(env, authHeader), Prefer: 'return=representation' },
+      body: JSON.stringify({
+        user_id: userId,
+        idempotency_key: flowKey(input),
+        origin: 'create_flow',
+        // These columns are NOT NULL on the table. A create-page run has no stored file path of its
+        // own (the client uploads it and never tells this route), so the row records the run's
+        // identity instead of pretending to point at an object that may already be deleted.
+        file_storage_path: `create-flow/${input.transcriptSha256}`,
+        file_mime_type: 'application/octet-stream',
+        extraction_mode: 'literal',
+        source_file_name: input.sourceFileName?.trim().slice(0, 255) || null,
+        requested_question_count: input.requestedQuestionCount || null,
+        ...state,
+      }),
+    });
+    if (!created.ok) {
+      const detail = await created.text().catch(() => '');
+      console.warn('Create-flow job row was refused', { status: created.status, detail: detail.slice(0, 300) });
+      return null;
+    }
+    const rows = await created.json() as Array<{ id?: string }>;
+    return rows?.[0]?.id || null;
+  } catch (error) {
+    console.warn('Create-flow job row could not be written', error);
+    return null;
+  }
+}
+
+/**
  * Create or adopt the job row for this run. Never throws: a bookkeeping row must not be able to
  * fail the extraction it is describing, so a refusal here only costs the row.
  */
@@ -79,32 +126,11 @@ export async function startFlowJob(
         return found;
       }
     }
-    const created = await fetch(`${baseUrl(env)}/rest/v1/extraction_jobs`, {
-      method: 'POST',
-      headers: { ...headers(env, authHeader), Prefer: 'return=representation' },
-      body: JSON.stringify({
-        user_id: userId,
-        idempotency_key: flowKey(input),
-        origin: 'create_flow',
-        // These two columns are NOT NULL on the table. A create-page run has no stored file path of
-        // its own (the client uploads it and never tells this route), so the row records the run's
-        // identity instead of pretending to point at an object that may already be deleted.
-        file_storage_path: `create-flow/${input.transcriptSha256}`,
-        file_mime_type: 'application/octet-stream',
-        extraction_mode: 'literal',
-        source_file_name: input.sourceFileName?.trim().slice(0, 255) || null,
-        requested_question_count: input.requestedQuestionCount || null,
-        status: 'processing',
-        progress_percentage: 5,
-        progress_message: 'جارٍ استخراج الأسئلة من الملف.',
-      }),
+    return await insertFlowJob(env, authHeader, userId, input, {
+      status: 'processing',
+      progress_percentage: 5,
+      progress_message: 'جارٍ استخراج الأسئلة من الملف.',
     });
-    if (!created.ok) {
-      console.warn('Create-flow job row was refused', { status: created.status });
-      return null;
-    }
-    const rows = await created.json() as Array<{ id?: string }>;
-    return rows?.[0]?.id || null;
   } catch (error) {
     console.warn('Create-flow job row could not be written', error);
     return null;
@@ -178,8 +204,34 @@ export async function finishFlowJob(
   authHeader: string,
   jobId: string | null,
   outcome: { status: 'complete' | 'error'; questions?: unknown[]; error?: string; questionCount?: number; response?: unknown },
+  input?: FlowJobInput | null,
+  userId?: string,
 ): Promise<void> {
-  if (!jobId) return;
+  if (!jobId) {
+    // No row was created when the run started - a refusal, a lost write, or a deploy that predates
+    // the row. The run still happened, so its row is written now with everything it produced:
+    // without this a clean run could leave nothing behind, and the processing centre showed nothing
+    // while the extraction was measurable nowhere but the browser tab that made it.
+    if (!input || !userId) return;
+    await insertFlowJob(env, authHeader, userId, input, outcome.status === 'complete'
+      ? {
+        status: 'complete',
+        progress_percentage: 100,
+        progress_message: 'تم استخراج الأسئلة.',
+        completed_at: new Date().toISOString(),
+        questions_json: outcome.questions || [],
+        ...(outcome.response ? { cached_response: outcome.response } : {}),
+        error_message: null,
+      }
+      : {
+        status: 'error',
+        progress_percentage: 100,
+        progress_message: 'تعذر إكمال استخراج الأسئلة.',
+        completed_at: new Date().toISOString(),
+        error_message: (outcome.error || 'Extraction failed.').slice(0, 1000),
+      });
+    return;
+  }
   try {
     let questions = outcome.questions || [];
     if (outcome.status === 'complete') {
