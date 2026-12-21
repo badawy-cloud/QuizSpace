@@ -1,0 +1,109 @@
+/**
+ * A page that is a list of essay headings, read as a list.
+ *
+ * Dr. Mona's paper has 13 essay questions across pages 6 to 9. Each one is a short line - "Define
+ * puberty", "Enumerate 3 function of estrogen hormone" - with its model answer underneath. Asked to
+ * extract such a page, the model returned all six headings of page 8 and only one of the three on
+ * page 9: on a page whose answers are numbered lists it collapses the headings into the first one.
+ *
+ * So the headings are found in the page itself rather than hoped for from the model. A heading is a
+ * short line that is not an option, not a numbered answer line, and is followed by body text. Every
+ * heading that the model did not return becomes a row whose stem is the paper's own line, which is
+ * the one thing a scan is allowed to produce.
+ */
+
+const MAX_HEADING_WORDS = 14;
+
+function isOptionLine(line: string): boolean {
+  return /^\s*[A-Da-d][\)\.\-]\s+\S/.test(line) || /^\s*[أ-د][\)\.\-]\s+\S/.test(line);
+}
+
+function isAnswerNumberLine(line: string): boolean {
+  return /^\s*\d+\s*[-–\.\)]\s+\S/.test(line);
+}
+
+function isBullet(line: string): boolean {
+  return /^\s*[•\-–*]\s+\S/.test(line);
+}
+
+function words(line: string): string[] {
+  return line.trim().split(/\s+/).filter(Boolean);
+}
+
+export interface EssayHeading {
+  text: string;
+  answer: string;
+}
+
+/**
+ * The essay headings on one page, with the body text under each as the model answer.
+ *
+ * Only a page with no options at all is read this way: a page with A) B) C) D) lines is an MCQ page
+ * and its short lines are stems, not headings.
+ */
+export function findEssayHeadings(pageText: string): EssayHeading[] {
+  const lines = String(pageText || '').split(/\r?\n/);
+  if (lines.some(isOptionLine)) return [];
+  const candidates: number[] = [];
+  lines.forEach((raw, index) => {
+    const line = raw.trim();
+    if (!line || line.length < 8) return;
+    if (isOptionLine(line) || isAnswerNumberLine(line) || isBullet(line)) return;
+    if (words(line).length > MAX_HEADING_WORDS) return;
+    // A sentence ending in a full stop is body text. A question mark is a heading:
+    // "Mention the role prostaglandin in regression of corpus luteum (Luotelysis)?" is one.
+    if (/\.\s*$/.test(line) && !/[?؟]\s*$/.test(line)) return;
+    const body = lines.slice(index + 1).map(part => part.trim()).filter(Boolean);
+    if (!body.length) return;
+    candidates.push(index);
+  });
+  if (candidates.length < 2) return [];
+  return candidates.map((index, position) => {
+    const next = position + 1 < candidates.length ? candidates[position + 1] : lines.length;
+    const answer = lines
+      .slice(index + 1, next)
+      .map(part => part.trim())
+      .filter(Boolean)
+      .join(' ')
+      .slice(0, 1200);
+    return { text: lines[index].trim(), answer };
+  });
+}
+
+function normalize(text: string): string {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * The headings the rows do not already cover, as essay rows. A heading the model returned is left
+ * alone: its row may carry a better answer than the page's own text.
+ */
+export function headingsAsRows<T extends Record<string, any>>(rows: T[], pageText: string): { rows: T[]; added: number } {
+  const headings = findEssayHeadings(pageText);
+  if (!headings.length) return { rows, added: 0 };
+  const seen = new Set((Array.isArray(rows) ? rows : []).map(row => normalize(row?.text || '')));
+  const added: any[] = [];
+  for (const heading of headings) {
+    const key = normalize(heading.text);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    added.push({
+      text: heading.text,
+      type: 'essay',
+      options: [],
+      correctAnswer: heading.answer,
+      correctIndex: -1,
+      generatedBy: 'headings/deterministic',
+      reviewRequired: true,
+    });
+  }
+  return { rows: [...(Array.isArray(rows) ? rows : []), ...added] as T[], added: added.length };
+}

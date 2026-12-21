@@ -1,0 +1,68 @@
+import { describe, expect, it } from 'vitest';
+import { findEssayHeadings, headingsAsRows } from './essayHeadings';
+
+const page9 = `Enumerate 3 function of estrogen hormone
+1-Responsible for the appearance of the secondary female sex characters like, fat distribution, wide pelvic, thinner skin.
+2-Produce estrus in all species and appearance of female sexual behaviour during heat.
+3-It stimulates the development and growth of duct system of the udder.
+
+Role of estradiol (estrogen) in fertilization
+1. Increase movement of cilia in fallopian tube and push the ova toward the site of fertilization.
+2. Induce watery thin mucus secretion from the cervix and vagina.
+
+Enumerate 3 function of progesterone
+1-Stimulate growth and activity of endometrial gland.
+2. Stimulate true growth of oviduct and uterus.`;
+
+const page4 = `What hormone is used to synchronize estrus in farm animals by regressing the corpus luteum?
+A) LH
+B) FSH
+C) Prostaglandin F2α
+D) GnRH
+
+The lifespan of the corpus luteum in a non-pregnant cow is approximately:
+A) 3 days
+B) 7 days`;
+
+describe('a page that is a list of essay headings', () => {
+  it('finds all three headings of page 9', () => {
+    const headings = findEssayHeadings(page9);
+    expect(headings.map(h => h.text)).toEqual([
+      'Enumerate 3 function of estrogen hormone',
+      'Role of estradiol (estrogen) in fertilization',
+      'Enumerate 3 function of progesterone',
+    ]);
+  });
+
+  it('gives each heading its own body as the model answer', () => {
+    const headings = findEssayHeadings(page9);
+    expect(headings[0].answer).toContain('secondary female sex characters');
+    expect(headings[1].answer).toContain('movement of cilia');
+    expect(headings[2].answer).toContain('endometrial gland');
+  });
+
+  it('reads no headings on an MCQ page', () => {
+    expect(findEssayHeadings(page4)).toHaveLength(0);
+  });
+
+  it('adds only the headings the rows do not already carry', () => {
+    const result = headingsAsRows([{ text: 'Enumerate 3 function of estrogen hormone' }], page9);
+    expect(result.added).toBe(2);
+    expect(result.rows).toHaveLength(3);
+    expect(result.rows[1].type).toBe('essay');
+    expect(result.rows[1].reviewRequired).toBe(true);
+  });
+
+  it('adds nothing when every heading is already there', () => {
+    const result = headingsAsRows([
+      { text: 'Enumerate 3 function of estrogen hormone' },
+      { text: 'Role of estradiol (estrogen) in fertilization' },
+      { text: 'Enumerate 3 function of progesterone' },
+    ], page9);
+    expect(result.added).toBe(0);
+  });
+
+  it('leaves a page with a single heading alone', () => {
+    expect(findEssayHeadings('Define puberty\nIt is the age at which gonads produce gametes.')).toHaveLength(0);
+  });
+});

@@ -10,6 +10,7 @@ import { groundEssayAnswer } from '../extraction/essayAnswerGrounding';
 import { dedupeOnStem, deduplicateSimilarQuestions } from '../transcriptionQuestionDedup';
 import { dropMetaQuestions } from '../extraction/metaQuestions';
 import { filterStemsNotInSource } from '../extraction/verbatimStem';
+import { headingsAsRows } from '../extraction/essayHeadings';
 import { describeEmptyGeneration, filterGroundedQuestions } from '../transcriptionGrounding';
 import { enforceOptionProvenance } from '../extraction/optionProvenance';
 import { filterUntraceableStems } from '../extraction/stemTraceability';
@@ -718,6 +719,9 @@ export async function handleAiRoutes(
     // Rows whose stem is not a line of the transcription: comprehension questions of the model's
     // own, arithmetic exercises, questions about the page. A scan only carries the file's questions.
     let droppedNotInSource = 0;
+    // Essay headings the model did not return, read from the page itself: a page that is a list of
+    // short headings must give one row per heading.
+    let essayHeadingsAdded = 0;
     let attemptDroppedUntraceable = 0;
     let unsupportedAnswerRows = 0;
     let unverifiedRows = 0;
@@ -1169,6 +1173,14 @@ export async function handleAiRoutes(
       const inSource = filterStemsNotInSource(questions as any[], transcription);
       questions = inSource.rows as typeof questions;
       droppedNotInSource = inSource.dropped.length;
+      // A page of essay headings is read as a list: every heading the model did not return becomes
+      // a row whose stem is the paper's own line. Only in literal mode, and only on a page with no
+      // options, so an MCQ page can never grow rows this way.
+      if (literalMode) {
+        const withHeadings = headingsAsRows(questions as any[], transcription);
+        questions = withHeadings.rows as typeof questions;
+        essayHeadingsAdded = withHeadings.added;
+      }
       const capped = capRowsToPaperNumbering(questions as any[], paperNumbers);
       const sane = dropFailedOptionRows(capped.rows);
       questions = sane.rows as typeof questions;
@@ -1270,6 +1282,7 @@ export async function handleAiRoutes(
         duplicates: droppedDuplicates,
         metaQuestions: droppedMetaQuestions,
         notInSource: droppedNotInSource,
+        essayHeadings: essayHeadingsAdded,
       },
     };
     if (!questions.length) {
@@ -1334,7 +1347,7 @@ export async function handleAiRoutes(
         audit: auditTotals,
         literalMode,
         paperSignal: questionPaperSignal(transcription),
-        scanParts: { parts: partRows, preGateRows, keptRows: questions.length, droppedByGate: Math.max(0, preGateRows - questions.length), optionsDroppedForeign, provenanceRowsOffered, provenanceRowsWithOptions, provenanceStemsLocated, droppedMetaQuestions, droppedNotInSource },
+        scanParts: { parts: partRows, preGateRows, keptRows: questions.length, droppedByGate: Math.max(0, preGateRows - questions.length), optionsDroppedForeign, provenanceRowsOffered, provenanceRowsWithOptions, provenanceStemsLocated, droppedMetaQuestions, droppedNotInSource, essayHeadingsAdded },
       },
     }, flowJobInput, userId);
     return json(responseBody, 200, headers);
