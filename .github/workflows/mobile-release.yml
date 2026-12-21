@@ -308,6 +308,20 @@ jobs:
         with:
           cache: true
 
+      # What this token can actually see, printed before anything is built. A
+      # release that fails on "could not find app" is almost always a token in
+      # a different organisation from the one the app was registered in, and
+      # this line says which without guessing.
+      - name: Show what the Shorebird token can see
+        if: ${{ inputs.shorebird == true }}
+        env:
+          SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
+        run: |
+          set -euo pipefail
+          shorebird --version || true
+          echo "app_id in shorebird.yaml: $(grep -E '^app_id:' shorebird.yaml || echo none)"
+          shorebird apps list || true
+
       # The same release, built by Shorebird so it can be patched later.
       # --artifact apk because this app ships as an APK from GitHub releases,
       # not through Play; Shorebird documents that as the supported way to
