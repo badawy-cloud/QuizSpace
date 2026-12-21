@@ -78,25 +78,49 @@ export function deduplicateSimilarQuestions<T extends Record<string, any>>(quest
  * answers differ; a reader still sees the same question twice. This pass keys on the stem alone and
  * keeps the copy that carries an answer.
  */
+/** A stem without the paper's own label in front: "(5) ", "5. ", "س5) ", "أ) ". */
+export function stemWithoutLabel(text: unknown): string {
+  return normalizeArabicQuestionContent(text)
+    .replace(/^\s*(?:[a-d]|[أ-ي]|\d{1,3})\s+/u, '')
+    .trim();
+}
+
+/**
+ * One stem, one row - and the same question read twice is one question even when one copy was cut short.
+ *
+ * p4's two-column sheet came back with every question twice: once carrying the paper's label and cut at
+ * the column edge ("(5) In a herd of 240 cows, 15% showed silent heat."), once clean and complete. The
+ * label is not part of the question, and a copy that is a prefix of the other is the same question read
+ * a second time, so they collapse; the complete copy wins, and an answered copy beats an unanswered one.
+ */
 export function dedupeOnStem<T extends Record<string, any>>(questions: T[]): { questions: T[]; dropped: number } {
   const kept: T[] = [];
   const indexByStem = new Map<string, number>();
+  const answered = (row: any) => row?.correctIndex !== null && row?.correctIndex !== undefined;
+  const sameQuestion = (a: string, b: string) => {
+    if (a === b) return true;
+    const [shorter, longer] = a.length <= b.length ? [a, b] : [b, a];
+    return shorter.length >= 40 && longer.startsWith(shorter);
+  };
   for (const question of Array.isArray(questions) ? questions : []) {
-    const stem = normalizeArabicQuestionContent(question?.text);
+    const stem = stemWithoutLabel(question?.text);
     if (!stem) {
       kept.push(question);
       continue;
     }
-    const at = indexByStem.get(stem);
-    if (at === undefined) {
+    const at = indexByStem.get(stem) ?? kept.findIndex(row => sameQuestion(stemWithoutLabel((row as any)?.text), stem));
+    if (at === undefined || at < 0) {
       indexByStem.set(stem, kept.length);
       kept.push(question);
       continue;
     }
     const existing = kept[at] as any;
-    const existingAnswered = existing?.correctIndex !== null && existing?.correctIndex !== undefined;
-    const candidateAnswered = (question as any)?.correctIndex !== null && (question as any)?.correctIndex !== undefined;
-    if (!existingAnswered && candidateAnswered) kept[at] = question;
+    const existingAnswered = answered(existing);
+    const candidateAnswered = answered(question);
+    // The complete copy wins over a cut one; between two complete copies the answered one wins.
+    const existingStem = stemWithoutLabel(existing?.text);
+    if (candidateAnswered && !existingAnswered) kept[at] = question;
+    else if (candidateAnswered === existingAnswered && stem.length > existingStem.length) kept[at] = question;
   }
   return { questions: kept, dropped: Math.max(0, (questions?.length || 0) - kept.length) };
 }
