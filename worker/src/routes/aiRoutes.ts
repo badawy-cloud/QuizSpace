@@ -709,7 +709,23 @@ export async function handleAiRoutes(
         }
       }
     }
-    const sections = textLayerOn
+    // The safety valve, and it has to be loud: a shape the analyser does not know must fall back to the
+    // model visibly rather than silently returning half a paper. If the analyser resolved nothing, or
+    // fewer than half the numbered items it found, the whole transcription goes to the model and the
+    // response says so in `analyserFallback`.
+    const analyserBlocks = Number((analyserSummary as any)?.blocks || 0);
+    const analyserFallback = textLayerOn && (analyserResolved.length === 0
+      || (analyserBlocks > 0 && analyserResolved.length * 2 < analyserBlocks));
+    if (analyserFallback) {
+      console.warn('Analyser resolved too little of a text-layer paper; falling back to the model.', {
+        resolved: analyserResolved.length,
+        blocks: analyserBlocks,
+      });
+      analyserResolved = [];
+      analyserUnresolvedText = '';
+      if (analyserSummary) (analyserSummary as any).fallbackToModel = true;
+    }
+    const sections = textLayerOn && !analyserFallback
       ? (analyserUnresolvedText ? [{ index: 0, text: analyserUnresolvedText }] : [])
       : splitTranscriptionSections(transcription);
     const transcriptDigest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(transcription));
@@ -729,7 +745,7 @@ export async function handleAiRoutes(
       runTotal: Number.isInteger(body.runTotal) ? Number(body.runTotal) : null,
     };
     flowJobId = await startFlowJob(env, authHeader, userId, flowJobInput);
-    const candidateQuestions: any[] = textLayerOn ? [...analyserResolved] : [];
+    const candidateQuestions: any[] = textLayerOn && !analyserFallback ? [...analyserResolved] : [];
     let title = '';
     let description = '';
     let proposedQuestions = 0;
