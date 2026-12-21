@@ -18,6 +18,14 @@ describe('the same question read twice collapses to one row', () => {
     expect(result.questions[0].text).toContain('How many cows is that?');
   });
 
+  it('collapses a copy that carries two labels', () => {
+    const rows = [
+      { text: '(5) In a herd of 240 cows, 15% showed silent heat. How many cows is that?', correctIndex: 1 },
+      { text: '4. (5) In a herd of 240 cows, 15% showed silent heat. How many cows is that?', correctIndex: 1 },
+    ];
+    expect(dedupeOnStem(rows).questions).toHaveLength(1);
+  });
+
   it('keeps two genuinely different questions that share a beginning', () => {
     const rows = [
       { text: 'The corpus luteum secretes which hormone?', correctIndex: 1 },

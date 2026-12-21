@@ -80,9 +80,15 @@ export function deduplicateSimilarQuestions<T extends Record<string, any>>(quest
  */
 /** A stem without the paper's own label in front: "(5) ", "5. ", "س5) ", "أ) ". */
 export function stemWithoutLabel(text: unknown): string {
-  return normalizeArabicQuestionContent(text)
-    .replace(/^\s*(?:[a-d]|[أ-ي]|\d{1,3})\s+/u, '')
-    .trim();
+  let stem = normalizeArabicQuestionContent(text);
+  // A copy can carry two labels: the paper's own and the model's renumbering in front of it
+  // ("4. (5) In a herd of 240 cows..."), so labels come off until none is left.
+  for (let pass = 0; pass < 4; pass += 1) {
+    const next = stem.replace(/^\s*(?:[a-d]|[أ-ي]|\d{1,3})\s+/u, '').trim();
+    if (next === stem) break;
+    stem = next;
+  }
+  return stem;
 }
 
 /**
