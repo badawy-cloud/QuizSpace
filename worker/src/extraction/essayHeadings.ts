@@ -112,22 +112,50 @@ function normalize(text: string): string {
  */
 export function headingsAsRows<T extends Record<string, any>>(rows: T[], pageText: string): { rows: T[]; added: number } {
   const headings = findEssayHeadings(pageText);
-  if (!headings.length) return { rows, added: 0 };
-  const seen = new Set((Array.isArray(rows) ? rows : []).map(row => normalize(row?.text || '')));
-  const added: any[] = [];
+  const input = Array.isArray(rows) ? [...rows] : [];
+  if (!headings.length) return { rows: input, added: 0 };
+  const index = new Map<string, number>();
+  input.forEach((row, position) => {
+    const key = normalize(row?.text || '');
+    if (key && !index.has(key)) index.set(key, position);
+  });
+  let changed = 0;
   for (const heading of headings) {
     const key = normalize(heading.text);
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    added.push({
-      text: heading.text,
-      type: 'essay',
-      options: [],
-      correctAnswer: heading.answer,
-      correctIndex: -1,
-      generatedBy: 'headings/deterministic',
-      reviewRequired: true,
-    });
+    if (!key) continue;
+    const at = index.get(key);
+    if (at === undefined) {
+      // A heading the model did not return at all becomes a row of its own.
+      input.push({
+        text: heading.text,
+        type: 'essay',
+        options: [],
+        correctAnswer: heading.answer,
+        correctIndex: -1,
+        generatedBy: 'headings/deterministic',
+        reviewRequired: true,
+      } as any);
+      index.set(key, input.length - 1);
+      changed += 1;
+      continue;
+    }
+    // A heading the model returned as a multiple-choice row is still an essay question: the page
+    // gives it no options, so a row with options invents them. The type is corrected and the page's
+    // own text becomes the model answer.
+    const row: any = input[at];
+    if (row?.type !== 'essay' || (Array.isArray(row?.options) && row.options.length)) {
+      input[at] = {
+        ...row,
+        type: 'essay',
+        options: [],
+        correctIndex: -1,
+        // The page's own text is the model answer; a label like "B" from the multiple-choice row
+        // is not an answer to an essay question.
+        correctAnswer: heading.answer || row?.correctAnswer || '',
+        reviewRequired: true,
+      };
+      changed += 1;
+    }
   }
-  return { rows: [...(Array.isArray(rows) ? rows : []), ...added] as T[], added: added.length };
+  return { rows: input as T[], added: changed };
 }

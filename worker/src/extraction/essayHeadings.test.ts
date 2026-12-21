@@ -45,9 +45,9 @@ describe('a page that is a list of essay headings', () => {
     expect(findEssayHeadings(page4)).toHaveLength(0);
   });
 
-  it('adds only the headings the rows do not already carry', () => {
+  it('adds the headings the rows do not already carry', () => {
     const result = headingsAsRows<any>([{ text: 'Enumerate 3 function of estrogen hormone' }], page9);
-    expect(result.added).toBe(2);
+    expect(result.added).toBe(3);
     expect(result.rows).toHaveLength(3);
     expect(result.rows[1].type).toBe('essay');
     expect(result.rows[1].reviewRequired).toBe(true);
@@ -55,9 +55,9 @@ describe('a page that is a list of essay headings', () => {
 
   it('adds nothing when every heading is already there', () => {
     const result = headingsAsRows<any>([
-      { text: 'Enumerate 3 function of estrogen hormone' },
-      { text: 'Role of estradiol (estrogen) in fertilization' },
-      { text: 'Enumerate 3 function of progesterone' },
+      { text: 'Enumerate 3 function of estrogen hormone', type: 'essay', options: [] },
+      { text: 'Role of estradiol (estrogen) in fertilization', type: 'essay', options: [] },
+      { text: 'Enumerate 3 function of progesterone', type: 'essay', options: [] },
     ], page9);
     expect(result.added).toBe(0);
   });
@@ -88,5 +88,18 @@ Stimulate growth and activity of endometrial gland.`;
       'Role of estradiol (estrogen) in fertilization',
       'Enumerate 3 function of progesterone',
     ]);
+  });
+});
+
+describe('a heading the model returned as a multiple-choice row', () => {
+  it('is corrected to an essay with no options', () => {
+    const result = headingsAsRows<any>([
+      { text: 'Enumerate 3 function of progesterone', type: 'mcq', options: ['A', 'B', 'C', 'D'], correctIndex: 1, correctAnswer: 'B' },
+    ], page9);
+    const row = result.rows.find(r => r.text.startsWith('Enumerate 3 function of progesterone'));
+    expect(row.type).toBe('essay');
+    expect(row.options).toEqual([]);
+    expect(row.correctIndex).toBe(-1);
+    expect(row.correctAnswer).toContain('endometrial gland');
   });
 });
