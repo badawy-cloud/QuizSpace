@@ -136,3 +136,13 @@ describe('a second read that renumbers from one still collapses', () => {
     expect(target).toHaveLength(2);
   });
 });
+
+describe('the better reading of a repeated question wins', () => {
+  it('keeps the copy that has its four choices over a flagged empty one', () => {
+    const target: any[] = [{ number: 7, text: 'يرتفع السعر من 20 إلى 25 وتنخفض الكمية المطلوبة بنسبة 10%.', options: [], optionsUnreadable: true, reviewRequired: true, correctIndex: 1 }];
+    mergeExtractedRows(target, [{ number: 7, text: 'يرتفع السعر من 20 إلى 25 وتنخفض الكمية المطلوبة بنسبة 10%.', options: ['0.2', '0.4', '0.5', '2.5'], correctIndex: 1, correctAnswer: '0.4', answerSource: 'audited' }]);
+    expect(target).toHaveLength(1);
+    expect(target[0].options).toEqual(['0.2', '0.4', '0.5', '2.5']);
+    expect(target[0].reviewRequired).toBe(false);
+  });
+});

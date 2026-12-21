@@ -76,6 +76,38 @@ export interface MergeableRow {
   [key: string]: any;
 }
 
+
+/**
+ * Which of two readings of the same question to keep.
+ *
+ * The rows can differ in quality: p8's second pass returned the elasticity question with no choices
+ * and flagged, while the first pass had it with all four. Keeping whichever arrived first put the
+ * empty row in the editor and the complete one nowhere. More usable choices wins, then a file-sourced
+ * answer, then the row already held.
+ */
+function betterRow<T extends MergeableRow>(previous: T, incoming: T): T {
+  const usable = (row: MergeableRow) => (Array.isArray(row?.options) ? row.options.filter(option => String(option ?? '').trim()).length : 0);
+  if (usable(incoming) > usable(previous)) {
+    return {
+      ...previous,
+      ...incoming,
+      id: previous.id || incoming.id,
+      number: previous.number ?? incoming.number,
+      reviewRequired: incoming.reviewRequired === true,
+    } as T;
+  }
+  if (answerRank(incoming) > answerRank(previous)) {
+    return {
+      ...previous,
+      correctIndex: incoming.correctIndex,
+      correctAnswer: incoming.correctAnswer,
+      answerSource: incoming.answerSource,
+      reviewRequired: previous.reviewRequired === true || incoming.reviewRequired === true,
+    } as T;
+  }
+  return previous;
+}
+
 /**
  * Append the rows that are new, in order, and return how many were added.
  *
@@ -97,16 +129,7 @@ export function mergeExtractedRows<T extends MergeableRow>(target: T[], rows: un
       // reading must never overwrite a mark or a key, and when both are model answers the first one
       // stays and the row keeps its review flag.
       const at = target.findIndex(existing => stemKey(existing?.text) === stem);
-      if (at >= 0 && answerRank(row) > answerRank(target[at])) {
-        const previous = target[at];
-        target[at] = {
-          ...previous,
-          correctIndex: row.correctIndex,
-          correctAnswer: row.correctAnswer,
-          answerSource: row.answerSource,
-          reviewRequired: previous.reviewRequired === true || row.reviewRequired === true,
-        };
-      }
+      if (at >= 0) target[at] = betterRow(target[at], row);
       continue;
     }
     // A second read of a page the run already has: the same question number and a stem that reads as
@@ -119,32 +142,14 @@ export function mergeExtractedRows<T extends MergeableRow>(target: T[], rows: un
     // on its own at a higher bar; the number still pairs rows whose wording drifted more.
     const sameStem = target.findIndex(existing => stemOverlap(existing?.text, row.text) >= SAME_STEM_OVERLAP);
     if (sameStem >= 0) {
-      const previous = target[sameStem];
-      if (answerRank(row) > answerRank(previous)) {
-        target[sameStem] = {
-          ...previous,
-          correctIndex: row.correctIndex,
-          correctAnswer: row.correctAnswer,
-          answerSource: row.answerSource,
-          reviewRequired: previous.reviewRequired === true || row.reviewRequired === true,
-        };
-      }
+      target[sameStem] = betterRow(target[sameStem], row);
       continue;
     }
     const number = Number(row.number);
     if (Number.isInteger(number) && number > 0) {
       const at = target.findIndex(existing => Number(existing?.number) === number && stemOverlap(existing?.text, row.text) >= SAME_QUESTION_OVERLAP);
       if (at >= 0) {
-        const previous = target[at];
-        if (answerRank(row) > answerRank(previous)) {
-          target[at] = {
-            ...previous,
-            correctIndex: row.correctIndex,
-            correctAnswer: row.correctAnswer,
-            answerSource: row.answerSource,
-            reviewRequired: previous.reviewRequired === true || row.reviewRequired === true,
-          };
-        }
+        target[at] = betterRow(target[at], row);
         continue;
       }
     }
