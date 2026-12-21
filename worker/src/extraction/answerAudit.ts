@@ -94,6 +94,9 @@ export function parseAuditVerdicts(parsed: unknown): AuditVerdict[] {
   return verdicts;
 }
 
+/** Where an answer came from the document itself: the auditor may not overwrite these. */
+const FILE_SOURCED = new Set(['marked', 'font', 'label', 'key', 'key-table', 'grounded']);
+
 export function applyAuditVerdicts(questions: any[], verdicts: AuditVerdict[]): AuditOutcome {
   const byId = new Map(verdicts.map(verdict => [verdict.id, verdict]));
   const auditable = new Set(auditableQuestions(questions).map(row => row.id));
@@ -113,6 +116,17 @@ export function applyAuditVerdicts(questions: any[], verdicts: AuditVerdict[]): 
     }
     if (verdict.verdict === 'wrong') {
       const target = verdict.correctIndex;
+      // The file outranks the auditor, always. A row whose answer came from the paper - a mark, a key,
+      // the file's own text - is never overwritten: p4's row 11 was marked LH by the paper and the audit
+      // changed it to a wrong option. The auditor may fill what the file did not give, and it may
+      // disagree with a sourced answer by asking for a person, but it may not change it.
+      const fileSourced = FILE_SOURCED.has(String(question.answerSource || ''));
+      if (fileSourced) {
+        const note = typeof target === 'number' && target >= 0 && target < question.options.length
+          ? `مراجعة المحرك تخالف الملف: ترى «${question.options[target]}» والصواب ما في الملف.`
+          : 'مراجعة المحرك تخالف الملف ولم تحدّد بديلاً.';
+        return { ...question, reviewRequired: true, auditDisagreed: true, auditNote: note };
+      }
       if (typeof target === 'number' && target >= 0 && target < question.options.length && target !== question.correctIndex) {
         corrected += 1;
         return { ...question, correctIndex: target, correctAnswer: question.options[target], answerSource: 'audited-corrected', reviewRequired: false, ocrReview: false, auditConfirmed: true };
