@@ -208,7 +208,14 @@ function romanToNumber(token: string): number {
  * next to ج.
  */
 export function repairReversedOptionMarkers(line: string): string {
-  return String(line || '').replace(/(\S+)\s+\)\s*([أ-يa-dA-D])(?=\s|$)/gu, (_all, text: string, label: string) => `${label}) ${text}`);
+  // The mark can sit between the bracket and the label: p4's Q8 arrives as ") *أ مرة واحدة" - a reversed
+  // marker with the star inside it - so the mark characters are allowed before the label.
+  // The mark travels with the option it belongs to: a repaired marker that dropped the star would read
+  // as an unmarked option, which is how p4's Q8 lost the paper's own answer.
+  const withMark = (mark: string, label: string, text: string) => (mark ? `${label}) ${text} *` : `${label}) ${text}`);
+  return String(line || '')
+    .replace(/(\S+)\s+\)\s*([*٭✓✔☑√])?\s*([أ-يa-dA-D])(?=\s|$)/gu, (_all, text: string, mark: string, label: string) => withMark(mark, label, text))
+    .replace(/^\s*\)\s*([*٭✓✔☑√])?\s*([أ-يa-dA-D])\s+(.*)$/u, (_all, mark: string, label: string, text: string) => withMark(mark, label, text));
 }
 
 export function readQuestionNumber(line: string): { number: number; rest: string } | null {
@@ -378,9 +385,9 @@ export function analyseQuestionPaper(
   for (const rawLine of lines) {
     if (!rawLine.text.trim()) continue;
     // Repair a bidi-reversed marker before anything reads the line, so an option is never invisible.
-    const line = /\)\s*[أ-يa-dA-D](?:\s|$)/u.test(rawLine.text)
-      ? { ...rawLine, text: repairReversedOptionMarkers(rawLine.text) }
-      : rawLine;
+    // Run it on every line rather than only when a cheap test matches: the test missed a marker with the
+    // star inside it (") *أ مرة واحدة"), so the repair never ran and the option was read as stem text.
+    const line = { ...rawLine, text: repairReversedOptionMarkers(rawLine.text) };
     // A two-column sheet numbers down each column, so the left column reads 1, 3, 5 and the right one
     // starts again at 2. The break says the next number opens a block whatever it is; without it every
     // right-column question was appended to the last left-column block.
