@@ -95,16 +95,6 @@ jobs:
           channel: stable
           cache: true
 
-      # Shorebird has to build the release itself: a patch only applies to an
-      # artifact Shorebird produced. A base built with plain `flutter build` is
-      # a version that can never receive a patch, which is the whole point of
-      # ticking this.
-      - name: Set up Shorebird
-        if: ${{ inputs.shorebird == true }}
-        uses: shorebirdtech/setup-shorebird@v1
-        with:
-          cache: true
-
       - name: Calculate release version
         id: release_meta
         shell: bash
@@ -305,6 +295,18 @@ jobs:
           --dart-define=GOOGLE_SERVER_CLIENT_ID=$GOOGLE_SERVER_CLIENT_ID
           --obfuscate
           --split-debug-info=build/symbols
+
+      # Shorebird is set up here and not earlier on purpose. From 1.6.155 the
+      # Shorebird installer puts its own `flutter` and `dart` shims on PATH, and
+      # those resolve the project's pinned Flutter through `shorebird flutter
+      # path --install`; on this runner that printed no path and took
+      # `flutter create` down with it. Everything before this step is plain
+      # Flutter work, so it runs on the Flutter the workflow installed.
+      - name: Set up Shorebird
+        if: ${{ inputs.shorebird == true }}
+        uses: shorebirdtech/setup-shorebird@v1
+        with:
+          cache: true
 
       # The same release, built by Shorebird so it can be patched later.
       # --artifact apk because this app ships as an APK from GitHub releases,

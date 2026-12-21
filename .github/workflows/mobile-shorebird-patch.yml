@@ -76,11 +76,6 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Set up Shorebird
-        uses: shorebirdtech/setup-shorebird@v1
-        with:
-          cache: true
-
       - name: Generate native Android project files
         run: flutter create --platforms=android --project-name badawy --org com.quizspace .
 
@@ -162,6 +157,13 @@ jobs:
 
       - name: Analyze Dart code
         run: flutter analyze
+
+      # Set up last: the installer puts its own flutter/dart shims on PATH, and
+      # every step before this one is plain Flutter work.
+      - name: Set up Shorebird
+        uses: shorebirdtech/setup-shorebird@v1
+        with:
+          cache: true
 
       - name: Publish the patch
         env:
