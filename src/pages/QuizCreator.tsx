@@ -2153,13 +2153,31 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
           if (recoveredPageNumbers.length !== fallbackOcr.pages || recoveredPageNumbers.some((page, index) => page !== expectedPageNumbers[index]) || fallbackOcr.text.split(/^--- صفحة \d+ ---$/m).slice(1).some(page => !page.trim())) {
             throw new Error('تعذر التحقق من اكتمال قراءة صفحات PDF؛ لم يتم إنشاء اختبار جزئي.');
           }
-          const composed = await generateQuizFromTranscription({
-            transcription: fallbackOcr.text,
-            pageCount: fallbackOcr.pages,
-            customInstruction: `${fallbackInstruction || 'Generate questions only from the source document, preserve its language, and do not invent information.'}\nغطِّ المحتوى كاملًا مع سؤال واحد على الأقل لكل 350 حرفًا تقريبًا، من دون تكرار أو معلومات خارج المصدر.`,
-          });
-          if (composed.coverage) fallbackCoverages.push(composed.coverage);
-          fallbackResult = { title: composed.title, description: composed.description, quiz: composed };
+          // A scan is never composed as one whole file here either. Sent whole, its transcription
+          // sections into dozens of parts, no browser request can finish that, and the run is spent
+          // for nothing. The fallback reads it a page at a time, exactly like the primary path.
+          const fallbackPages = fallbackOcr.text.split(/^--- صفحة \d+ ---$/m).slice(1);
+          const scanPages = fallbackPages.length ? fallbackPages : [fallbackOcr.text];
+          const mergedScan: any = { title: '', description: '', questions: [], warnings: [] as string[] };
+          for (let scanIndex = 0; scanIndex < scanPages.length; scanIndex += 1) {
+            setOcrProgress(prev => prev ? { ...prev, percentage: 45 + Math.round((scanIndex / scanPages.length) * 50), message: isAr ? `قراءة الصفحة ${scanIndex + 1} من ${scanPages.length}...` : `Reading page ${scanIndex + 1} of ${scanPages.length}...` } : prev);
+            if (scanIndex > 0) await new Promise(resolve => setTimeout(resolve, 900));
+            try {
+              const part = await generateQuizFromTranscription({
+                transcription: `--- صفحة 1 ---\n${scanPages[scanIndex]}`,
+                pageCount: 1,
+                customInstruction: `${fallbackInstruction || 'Generate questions only from the source document, preserve its language, and do not invent information.'}\nغطِّ المحتوى كاملًا من هذه الصفحة، من دون تكرار أو معلومات خارج المصدر.`,
+              });
+              if (part.coverage) fallbackCoverages.push(part.coverage);
+              if (!mergedScan.title && part.title) mergedScan.title = part.title;
+              if (!mergedScan.description && part.description) mergedScan.description = part.description;
+              if (Array.isArray(part.questions)) mergedScan.questions.push(...part.questions);
+            } catch (pageError) {
+              mergedScan.warnings.push(`تعذر استخراج أسئلة الصفحة ${scanIndex + 1}: ${pageError instanceof Error ? pageError.message : String(pageError)}`);
+            }
+          }
+          if (!mergedScan.questions.length) throw new Error(mergedScan.warnings[0] || 'تعذر استخراج أسئلة من صفحات الملف.');
+          fallbackResult = { title: mergedScan.title, description: mergedScan.description, quiz: mergedScan };
         } else if (uploadedFile && (uploadedFile.type === 'application/pdf' || uploadedFile.name.toLowerCase().endsWith('.pdf'))
           && (await renderPdfPagesToImageFiles(uploadedFile, isAr).then(async images => {
             if (!images.length) return false;

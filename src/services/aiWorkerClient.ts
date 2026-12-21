@@ -307,12 +307,22 @@ export async function controlExtractionJob(jobId: string, control: ExtractionJob
  * This is a stopgap, not the fix: the real one is to run a long file as the parts job it already
  * supports, so no single request has to stay open for ten minutes.
  */
-export const EXTRACTION_TIMEOUT_PER_PAGE_MS = 60_000;
-export const EXTRACTION_TIMEOUT_MAX_MS = 900_000;
+/** Read a millisecond budget from the build environment, with a usable default. */
+function timeoutFromEnv(name: string, fallback: number): number {
+  const raw = Number((import.meta as any)?.env?.[name]);
+  return Number.isFinite(raw) && raw > 0 ? raw : fallback;
+}
+
+// A page takes about ten seconds of model time, and a retry or a slow provider can take a good deal
+// more. Three minutes a page, with a floor of four minutes so a single-page request - a scan page, or
+// a one-page document - still has room for one retry instead of inheriting a flat cliff.
+export const EXTRACTION_TIMEOUT_PER_PAGE_MS = timeoutFromEnv('VITE_EXTRACTION_TIMEOUT_PER_PAGE_MS', 180_000);
+export const EXTRACTION_TIMEOUT_FLOOR_MS = timeoutFromEnv('VITE_EXTRACTION_TIMEOUT_FLOOR_MS', 240_000);
+export const EXTRACTION_TIMEOUT_MAX_MS = timeoutFromEnv('VITE_EXTRACTION_TIMEOUT_MAX_MS', 900_000);
 
 export function extractionTimeoutForPages(pageCount: number): number {
   const pages = Number.isFinite(pageCount) && pageCount > 0 ? Math.floor(pageCount) : 1;
-  return Math.min(EXTRACTION_TIMEOUT_MAX_MS, Math.max(AI_REQUEST_TIMEOUT_MS, pages * EXTRACTION_TIMEOUT_PER_PAGE_MS));
+  return Math.min(EXTRACTION_TIMEOUT_MAX_MS, Math.max(EXTRACTION_TIMEOUT_FLOOR_MS, pages * EXTRACTION_TIMEOUT_PER_PAGE_MS));
 }
 
 export async function generateQuizFromTranscription(options: {
