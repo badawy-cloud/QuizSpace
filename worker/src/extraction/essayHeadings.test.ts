@@ -119,16 +119,18 @@ estrus phase
 2- Induced (reflex) ovulation (need mating).`;
     // The section label is skipped, and one heading alone is left to the model.
     expect(findEssayHeadings(page6)).toEqual([]);
-    const page8 = `Compare between follicular phase and luteal phase of estrous cycle.
+    const page8 = `Ovulation
 
 | | Follicular phase | Luteal phase |
 | :--- | :--- | :--- |
 
+The process of release egg cell (oocyte) from the ovary.
+
 Monoestrous animal:
 
-Are those having one estrous cycle per year.`;
+Are those having one estrous cycle per year, such as wild animals.`;
     expect(findEssayHeadings(page8).map(h => h.text)).toEqual([
-      'Compare between follicular phase and luteal phase of estrous cycle.',
+      'Ovulation',
       'Monoestrous animal:',
     ]);
   });
