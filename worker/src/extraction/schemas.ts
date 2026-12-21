@@ -42,7 +42,9 @@ function titleWords(value: string): string[] {
 /** True when a line reads as a heading rather than a sentence, a list row or a block of capitals. */
 function looksLikeHeading(line: string): boolean {
   if (line.length < 3 || line.length > 100) return false;
-  if (/[.؟!;،]\s*$/u.test(line)) return false;
+  // A heading does not end in a question mark. The ASCII '?' was missing from this class, which is why
+  // p2's stem "Q3. Which hormone triggers ovulation in cattle?" scored as a heading and named the quiz.
+  if (/[.؟!?;،]\s*$/u.test(line)) return false;
   if (/^\d{1,4}[.)\-:]/.test(line)) return false;
   if (/^(?:question|choose the correct|put true|answer the questions|answer key|مفتاح|اختر|ضع|أجب)/i.test(line)) return false;
   if (/^[A-H][.)\-:]/i.test(line)) return false;
@@ -120,6 +122,8 @@ export function titleLooksLikeDocumentLine(title: unknown): boolean {
   if (!value) return false;
   // An option label at the front: "(b)", "b)", "أ)", "3.".
   if (/^[\(\[]?\s*(?:[a-dA-D]|[أ-ي]|\d{1,2})\s*[\)\.\-:]\s+/u.test(value)) return true;
+  // A question label: "Q3.", "س3.", "Question 3", "السؤال الثالث".
+  if (/^\s*(?:q|س|question|السؤال)\s*[\(\[]?\s*(?:\d{1,3}|[أ-ي]{1,12})\s*[\)\.\-:]?\s+/iu.test(value)) return true;
   // A bare value with no sentence in it: "240 days", "12%", "38.5 C".
   if (/^[\d\s.,%٪]+\s*\p{L}{0,6}$/u.test(value)) return true;
   return false;
@@ -139,6 +143,47 @@ export function titleLooksLikeDocumentLine(title: unknown): boolean {
  * derived fallback, and each fix guarded the path instead of the value. A new path cannot bypass this
  * one because it does not get to write a title directly.
  */
+/** A title compared against the paper: no label, no punctuation, no case. */
+function titleForCompare(value: unknown): string {
+  return String(value ?? '')
+    .toLocaleLowerCase()
+    // A label is stripped only when it is followed by its delimiter. The loose form ate the first
+    // word of a real title: "ما هي وحدة قياس القوة" lost "ما" as if it were a question label.
+    .replace(/^\s*(?:q|س|question|السؤال)\s*[\(\[]?\s*(?:\d{1,3}|[أ-ي]{1,12})\s*[\)\.\-:]\s*/iu, '')
+    .replace(/^\s*[\(\[]?\s*(?:\d{1,3}|[a-d])\s*[\)\.\-:]\s*/iu, '')
+    .replace(/[.?!؟:؛,،"'«»]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * True when the candidate is one of the paper's own lines: a question stem, an option, a heading of a
+ * section. Comparing against the document's lines is the direct rule - a teacher may well title a quiz
+ * "هل تعرف الفيزياء؟", and that must survive, while the paper's own third question must not name the
+ * paper whatever label it carries or however it is punctuated.
+ */
+export function titleIsALineOfThePaper(candidate: unknown, sourceText: string): boolean {
+  const target = titleForCompare(candidate);
+  if (!target) return false;
+  for (const line of String(sourceText ?? '').split(/\r?\n/)) {
+    if (titleForCompare(line) !== target) continue;
+    // Only a question or an option is disqualified. A heading IS a line of the paper and is exactly
+    // what a title should be, so matching one is not a reason to reject it.
+    if (isQuestionOrOptionLine(line)) return true;
+  }
+  return false;
+}
+
+/** A line of the paper that asks something or offers a choice: never a title. */
+function isQuestionOrOptionLine(line: string): boolean {
+  const value = String(line || '').trim();
+  if (!value) return false;
+  if (/[?؟:]\s*$/u.test(value)) return true;
+  if (/^[\(\[]?\s*(?:[a-dA-D]|[أ-ي]|\d{1,2})\s*[\)\.\-:]\s+/u.test(value)) return true;
+  if (/^\s*(?:q|س|question|السؤال)\s*[\(\[]?\s*(?:\d{1,3}|[أ-ي]{1,12})/iu.test(value)) return true;
+  return false;
+}
+
 export function finalizeQuizTitle(
   candidate: unknown,
   sourceFileName: string | null | undefined,
@@ -146,11 +191,12 @@ export function finalizeQuizTitle(
 ): string {
   const clean = String(candidate ?? '').trim().replace(/\s+/g, ' ');
   if (clean && !isGenericQuizTitle(clean) && !titleLooksLikeDocumentLine(clean)
+    && !titleIsALineOfThePaper(clean, sourceText)
     && titleIsSupportedBySource(clean, sourceText)) {
     return clean.slice(0, 120);
   }
   const derived = deriveQuizTitle(sourceFileName, sourceText);
-  if (derived && !titleLooksLikeDocumentLine(derived)) return derived;
+  if (derived && !titleLooksLikeDocumentLine(derived) && !titleIsALineOfThePaper(derived, sourceText)) return derived;
   // Nothing the document offered can name it: say what it is rather than name a corner of it.
   return 'اختبار من محتوى الملف';
 }

@@ -8,6 +8,7 @@ import {
   normalizeTrueFalseOptions,
   titleLooksLikeDocumentLine,
   finalizeQuizTitle,
+  titleIsALineOfThePaper,
   questionFingerprint,
   repairGeneratedQuestions,
   repairGeneratedQuestionsDetailed,
@@ -446,5 +447,37 @@ describe('one choke point decides the title', () => {
   it('keeps a real title that the source supports', () => {
     const text = 'Animal Physiology Midterm\nGestation length in cattle varies.\nAnimal Physiology covers gestation.';
     expect(finalizeQuizTitle('Animal Physiology Midterm', 'p2.docx', text)).toBe('Animal Physiology Midterm');
+  });
+});
+
+describe('a title may not be one of the paper\u2019s own questions', () => {
+  const paper = [
+    'Q1. The corpus luteum secretes which hormone?',
+    '(a) Estrogen',
+    '(b) Progesterone',
+    'Q3. Which hormone triggers ovulation in cattle?',
+    '(a) FSH',
+    '(b) LH',
+    'Animal Physiology Midterm',
+  ].join('\n');
+
+  it('rejects a stem the paper asks, whatever label it carries', () => {
+    expect(titleIsALineOfThePaper('Q3. Which hormone triggers ovulation in cattle?', paper)).toBe(true);
+    expect(titleIsALineOfThePaper('Which hormone triggers ovulation in cattle?', paper)).toBe(true);
+    expect(titleIsALineOfThePaper('(b) Progesterone', paper)).toBe(true);
+    expect(finalizeQuizTitle('Q3. Which hormone triggers ovulation in cattle?', 'p2.docx', paper)).not.toBe('Q3. Which hormone triggers ovulation in cattle?');
+    expect(titleLooksLikeDocumentLine(finalizeQuizTitle('Q3. Which hormone triggers ovulation in cattle?', 'p2.docx', paper))).toBe(false);
+  });
+
+  it('keeps a question a teacher would use as a title when the paper does not ask it', () => {
+    const arabicPaper = ['س1. ما هي وحدة قياس القوة؟', 'أ) نيوتن', 'ب) جول', 'مراجعة الفيزياء للصف الثالث'].join('\n');
+    // The line-of-the-paper rule leaves it alone. (Whether a title is supported by the source at all is
+    // a separate rule and stays as it was; this test is only about the new one.)
+    expect(titleIsALineOfThePaper('هل تعرف الفيزياء؟', arabicPaper)).toBe(false);
+    expect(titleIsALineOfThePaper('ما هي وحدة قياس القوة؟', arabicPaper)).toBe(true);
+  });
+
+  it('keeps a heading that happens to be a line of the paper', () => {
+    expect(titleIsALineOfThePaper('Animal Physiology Midterm', paper)).toBe(false);
   });
 });
