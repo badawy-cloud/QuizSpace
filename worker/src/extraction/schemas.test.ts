@@ -7,6 +7,7 @@ import {
   normalizeQuestions,
   normalizeTrueFalseOptions,
   titleLooksLikeDocumentLine,
+  finalizeQuizTitle,
   questionFingerprint,
   repairGeneratedQuestions,
   repairGeneratedQuestionsDetailed,
@@ -430,5 +431,20 @@ describe('a derived title is not a line of the paper', () => {
     const title = deriveQuizTitle('p2_eng_Q_inline.docx', text);
     expect(title).not.toBe('(b) 240 days');
     expect(titleLooksLikeDocumentLine(title)).toBe(false);
+  });
+});
+
+describe('one choke point decides the title', () => {
+  it('rejects a document line from any path and falls back to something that names the quiz', () => {
+    const text = 'Q12. The average gestation length in cattle is:\n(a) 183 days\n(b) 240 days\n(c) 283 days';
+    // the model's answer, the client call, and the derived fallback all end here
+    expect(finalizeQuizTitle('(b) 240 days', 'p2.docx', text)).not.toBe('(b) 240 days');
+    expect(finalizeQuizTitle('240 days', 'p2.docx', text)).not.toBe('240 days');
+    expect(titleLooksLikeDocumentLine(finalizeQuizTitle('(b) 240 days', 'p2.docx', text))).toBe(false);
+  });
+
+  it('keeps a real title that the source supports', () => {
+    const text = 'Animal Physiology Midterm\nGestation length in cattle varies.\nAnimal Physiology covers gestation.';
+    expect(finalizeQuizTitle('Animal Physiology Midterm', 'p2.docx', text)).toBe('Animal Physiology Midterm');
   });
 });

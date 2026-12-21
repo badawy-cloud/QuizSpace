@@ -129,17 +129,38 @@ export function titleLooksLikeDocumentLine(title: unknown): boolean {
  * The title to keep: the model's when it is specific and describes this document, otherwise one
  * derived from the document itself.
  */
+/**
+ * The one place a title is allowed to be decided.
+ *
+ * Every path that can name a quiz - the model's answer, the client's post-run title call, the derived
+ * fallback, and any path added later - goes through here before the title is stored or shown. The
+ * system kept computing a title correctly and then losing it to a path that wrote its own: p2 was
+ * titled "(b) 240 days" three times, once from the model, once from the client call and once from the
+ * derived fallback, and each fix guarded the path instead of the value. A new path cannot bypass this
+ * one because it does not get to write a title directly.
+ */
+export function finalizeQuizTitle(
+  candidate: unknown,
+  sourceFileName: string | null | undefined,
+  sourceText: string,
+): string {
+  const clean = String(candidate ?? '').trim().replace(/\s+/g, ' ');
+  if (clean && !isGenericQuizTitle(clean) && !titleLooksLikeDocumentLine(clean)
+    && titleIsSupportedBySource(clean, sourceText)) {
+    return clean.slice(0, 120);
+  }
+  const derived = deriveQuizTitle(sourceFileName, sourceText);
+  if (derived && !titleLooksLikeDocumentLine(derived)) return derived;
+  // Nothing the document offered can name it: say what it is rather than name a corner of it.
+  return 'اختبار من محتوى الملف';
+}
+
 export function chooseQuizTitle(
   modelTitle: unknown,
   sourceFileName: string | null | undefined,
   sourceText: string,
 ): string {
-  const candidate = String(modelTitle ?? '').trim().replace(/\s+/g, ' ');
-  if (candidate && !isGenericQuizTitle(candidate) && !titleLooksLikeDocumentLine(candidate)
-    && titleIsSupportedBySource(candidate, sourceText)) {
-    return candidate.slice(0, 120);
-  }
-  return deriveQuizTitle(sourceFileName, sourceText);
+  return finalizeQuizTitle(modelTitle, sourceFileName, sourceText);
 }
 
 export function isGenericQuizTitle(value: unknown): boolean {

@@ -20,6 +20,7 @@ import {
   applyRequestedQuestionCount,
   deriveQuizTitle,
   chooseQuizTitle,
+  finalizeQuizTitle,
   isGenericQuizTitle,
   normalizeAnswerText,
   normalizeQuestions,
@@ -168,7 +169,7 @@ export async function extractPdfVision(
   if (!questions.length) throw new Error('The document did not contain any valid questions.');
   const normalizedQuestions = normalizeQuestions(questions, parseAllowedQuestionTypes(job.custom_instruction));
   const finalQuestions = applyRequestedQuestionCount(normalizedQuestions, job.extraction_mode, job.requested_question_count);
-  return { title: deriveQuizTitle(job.source_file_name), description: `أسئلة مستخرجة من محتوى ${sourceFileBaseName(job.source_file_name) || 'الملف'}.`, questions: finalQuestions, provider: [...providers].join(', '), chunks: chunks.length };
+  return { title: finalizeQuizTitle('', job.source_file_name, chunks.join('\n')), description: `أسئلة مستخرجة من محتوى ${sourceFileBaseName(job.source_file_name) || 'الملف'}.`, questions: finalQuestions, provider: [...providers].join(', '), chunks: chunks.length };
 }
 
 // About one question for every 350 characters of real text, so a long file is covered section by section.
@@ -273,7 +274,8 @@ export async function generateQuestionsFromText(
   const allQuestions: any[] = [];
   const seen = new Set<string>();
   const providers = new Set<string>();
-  let title = deriveQuizTitle(job.source_file_name, text);
+  // The choke point for every title this pipeline produces: a line of the paper is never a title.
+  let title = finalizeQuizTitle('', job.source_file_name, text);
   let description = `أسئلة مولدة من محتوى ${sourceFileBaseName(job.source_file_name) || 'الملف'}.`;
 
   // Text extraction uses one provider. Serializing sections avoids sending a
