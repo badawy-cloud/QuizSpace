@@ -2540,6 +2540,9 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
 
     try {
       const sanitizedQuestions = questionsToSave.map((q, index) => ({
+        // The row is spread first so the provenance survives into the preview and the saved quiz:
+        // rebuilding it from a field list is what made every answer look like the engine's.
+        ...q,
         id: q.id || `q-${index}-${Date.now()}`,
         type: q.type || 'mcq',
         text: cleanQuizText(q.text),
