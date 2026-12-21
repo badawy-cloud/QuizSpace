@@ -21,6 +21,7 @@ describe('a bidi-reversed option marker is repaired', () => {
     const repaired = repairReversedOptionMarkers('10. أي هرمون يحفز عملية التبويض في الأبقار؟ FSH )أ LH ) ب * ج) البروجسترون د) الأوكسيتوسين');
     expect(repaired).toContain('أ) FSH');
     expect(repaired).toContain('ب) LH');
-    expect(repaired).not.toMatch(/\)\s*[أ-ي]/u);
+    // No option text is left sitting in front of its own marker.
+    expect(repaired).not.toMatch(/\S+\s+\)\s*[أ-ي](?:\s|$)/u);
   });
 });
