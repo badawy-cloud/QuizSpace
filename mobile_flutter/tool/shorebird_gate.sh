@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+# The two gates a Shorebird base has to pass before anything reaches a phone,
+# in one script, on the emulator workflow's device.
+#
+# Gate 1, the upgrade: the newest APK people already have is installed, signed
+# in with the QA account, and then the Shorebird base is installed over it. The
+# base must keep the same package and signing certificate, carry a higher
+# versionCode, and come up still signed in with the same data. A fresh install
+# proves nothing about this, which is why it is never the test.
+#
+# Gate 2, the patch: the base is installed fresh on the staging track, the
+# first launch downloads the patch and must still run the old code, and the
+# next cold launch must run the new code. The marker is a line the patch commit
+# prints at startup, so "old code" and "new code" are read from logcat rather
+# than guessed from a screen.
+#
+# Every step writes a screenshot and a UI dump under build/shorebird-gate/, and
+# the run fails at the first gate that does not hold. Nothing here is allowed
+# to pass because the app merely opened.
+
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+PKG=com.quizspace.badawy
+OUT=build/shorebird-gate
+MARKER="${MARKER:-QS_GATE_MARKER_V2}"
+
+: "${PREVIOUS_APK:?the APK people already have}"
+: "${BASE_APK:?the Shorebird base APK}"
+: "${RELEASE_VERSION:?the Shorebird release version, for example 3.4.4+3003001}"
+: "${KEYSTORE:?path to the keystore}"
+: "${KEYSTORE_PASSWORD:?keystore password}"
+: "${KEY_ALIAS:?key alias}"
+: "${QA_EMAIL:?QA account email}"
+: "${QA_PASSWORD:?QA account password}"
+
+mkdir -p "$OUT"
+
+shoot() {
+  adb exec-out screencap -p > "$OUT/$1.png"
+  echo "$1: $(stat -c%s "$OUT/$1.png") bytes, md5 $(md5sum "$OUT/$1.png" | cut -d' ' -f1)"
+}
+
+dump() {
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
+  adb shell cat /sdcard/ui.xml > "$OUT/$1.xml" 2>/dev/null || true
+  echo "ui dump $1: $(stat -c%s "$OUT/$1.xml" 2>/dev/null || echo 0) bytes"
+}
+
+exists() { python3 tool/ui_node.py --exists "$OUT/$1.xml" "$2"; }
+
+tap_text() {
+  local xy
+  xy=$(python3 tool/ui_node.py "$OUT/$1.xml" "$2")
+  if [ "$xy" = "MISSING" ]; then echo "::error::no '$2' on screen ($1)"; return 1; fi
+  adb shell input tap $xy
+}
+
+tap_field() {
+  local xy
+  xy=$(python3 tool/ui_node.py --class EditText --index "$2" "$OUT/$1.xml")
+  if [ "$xy" = "MISSING" ]; then echo "::error::text field $2 missing ($1)"; return 1; fi
+  adb shell input tap $xy
+}
+
+launch() {
+  adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
+  adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+}
+
+package_facts() {
+  adb shell dumpsys package "$PKG" | grep -E 'versionCode=|versionName=|firstInstallTime=|lastUpdateTime=|signatures=' | sort -u
+}
+
+fail() { echo "::error::$1"; exit 1; }
+
+echo "== the device =="
+adb devices
+adb shell getprop ro.build.version.sdk
+
+echo "== gate 1: install what people have, sign in, upgrade over it =="
+adb uninstall "$PKG" >/dev/null 2>&1 || true
+adb install -r "$PREVIOUS_APK" >/dev/null
+before=$(package_facts)
+echo "$before" | tee "$OUT/package-before.txt"
+
+launch
+sleep 15
+shoot gate1-01-launch
+dump gate1-01
+
+# The app may open on the guest screen or straight on the sign-in form.
+if [ "$(exists gate1-01 'البريد الإلكتروني')" = "MISSING" ]; then
+  tap_text gate1-01 'تسجيل الدخول' || true
+  sleep 4
+  shoot gate1-02-auth
+  dump gate1-02
+fi
+
+tap_field gate1-01 0
+adb shell input text "$QA_EMAIL"
+tap_field gate1-01 1
+adb shell input text "$QA_PASSWORD"
+adb shell input keyevent 111 >/dev/null 2>&1 || true
+dump gate1-03-filled
+tap_text gate1-03 'تسجيل الدخول'
+sleep 20
+shoot gate1-04-signed-in
+dump gate1-04
+[ "$(exists gate1-04 'الرئيسية')" = "FOUND" ] || fail "the shipped APK did not reach the home screen after signing in, so the upgrade gate has nothing to compare"
+
+echo "== the upgrade itself =="
+adb install -r "$BASE_APK"
+after=$(package_facts)
+echo "$after" | tee "$OUT/package-after.txt"
+
+first_before=$(echo "$before" | sed -n 's/^ *firstInstallTime=//p' | head -1)
+first_after=$(echo "$after" | sed -n 's/^ *firstInstallTime=//p' | head -1)
+sig_before=$(echo "$before" | sed -n 's/^ *signatures=//p' | head -1)
+sig_after=$(echo "$after" | sed -n 's/^ *signatures=//p' | head -1)
+code_before=$(echo "$before" | sed -n 's/^ *versionCode=\([0-9]*\).*/\1/p' | head -1)
+code_after=$(echo "$after" | sed -n 's/^ *versionCode=\([0-9]*\).*/\1/p' | head -1)
+
+echo "versionCode $code_before -> $code_after"
+[ -n "$code_after" ] && [ -n "$code_before" ] || fail "could not read a versionCode before or after the upgrade"
+[ "$code_after" -gt "$code_before" ] || fail "the base does not carry a higher versionCode ($code_before -> $code_after)"
+[ "$first_before" = "$first_after" ] || fail "firstInstallTime changed ($first_before -> $first_after): that is a reinstall, not an upgrade"
+[ "$sig_before" = "$sig_after" ] || fail "the signing certificate changed across the upgrade"
+echo "same package, same certificate, higher versionCode, not reinstalled"
+
+launch
+sleep 20
+shoot gate1-05-after-upgrade
+dump gate1-05
+[ "$(exists gate1-05 'الرئيسية')" = "FOUND" ] || fail "the app did not come up signed in after the upgrade: the session did not survive"
+[ "$(exists gate1-05 'البريد الإلكتروني')" = "MISSING" ] || fail "the app asked for the password again after the upgrade"
+echo "gate 1 passed: upgraded in place, still signed in"
+
+echo "== gate 2: the staging patch, old code then new =="
+adb uninstall "$PKG" >/dev/null 2>&1 || true
+adb logcat -c
+# preview uninstalls and installs the release itself, and puts the device on the
+# track; it is signed with the deployment keystore, or the app's own certificate
+# check would refuse to start.
+timeout 300 shorebird preview \
+  --platform android \
+  --release-version "$RELEASE_VERSION" \
+  --track "${TRACK:-staging}" \
+  -d emulator-5554 \
+  --ks "$KEYSTORE" \
+  --ks-pass "pass:$KEYSTORE_PASSWORD" \
+  --ks-key-alias "$KEY_ALIAS" > "$OUT/preview.log" 2>&1 || true
+tail -20 "$OUT/preview.log" || true
+
+sleep 25
+shoot gate2-01-first-launch
+dump gate2-01
+adb logcat -d > "$OUT/logcat-first.txt" || true
+first=$(grep -c "$MARKER" "$OUT/logcat-first.txt" || true)
+echo "marker on the launch that downloaded the patch: $first (must be 0)"
+
+launch
+sleep 25
+shoot gate2-02-second-launch
+dump gate2-02
+adb logcat -d > "$OUT/logcat-second.txt" || true
+second=$(grep -c "$MARKER" "$OUT/logcat-second.txt" || true)
+echo "marker on the next cold launch: $second (must be above 0)"
+
+[ "$first" = "0" ] || fail "the launch that downloaded the patch already ran the patched code, so the patch was not applied on the next launch as promised"
+[ "$second" -gt 0 ] || fail "the next cold launch did not run the patched code: the patch did not apply"
+echo "gate 2 passed: old code while downloading, new code on the next cold launch"
+echo "both gates passed"

@@ -1,0 +1,179 @@
+name: Mobile Shorebird Patch
+
+# A Dart-only fix, delivered to phones that already run a Shorebird-built
+# release, without a new APK. Native changes cannot travel this way: those go
+# through Mobile Flutter Release with shorebird ticked, which publishes a new
+# base APK.
+#
+# The build is the same preparation as the release, because a patch is diffed
+# against that release's artifacts: the Android project is generated, Firebase
+# and the keystore are written from the same secrets, and the same
+# --dart-define values are passed. Obfuscation is not passed here on purpose;
+# Shorebird detects it from the release and reuses it.
+on:
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: 'The Shorebird release to patch, exactly as published (for example 3.4.4+3003001)'
+        required: true
+        type: string
+      track:
+        description: 'staging first; stable only after the gate on this release passed'
+        required: true
+        default: staging
+        type: choice
+        options:
+          - staging
+          - stable
+      patch_ref:
+        description: 'Tag or commit holding the Dart change; empty builds the checked-out main'
+        required: false
+        default: ''
+        type: string
+      note:
+        description: 'What this patch fixes, for the run log'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-shorebird-patch
+  cancel-in-progress: false
+
+jobs:
+  patch:
+    name: Build and publish the patch
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile_flutter
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.patch_ref || github.ref }}
+
+      - name: What this patch is
+        run: |
+          echo "release: ${{ inputs.release_version }}"
+          echo "track:   ${{ inputs.track }}"
+          echo "ref:     ${{ inputs.patch_ref || github.ref }}"
+          echo "note:    ${{ inputs.note }}"
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.35.7'
+          channel: stable
+          cache: true
+
+      - name: Set up Shorebird
+        uses: shorebirdtech/setup-shorebird@v1
+        with:
+          cache: true
+
+      - name: Generate native Android project files
+        run: flutter create --platforms=android --project-name badawy --org com.quizspace .
+
+      - name: Remove generated placeholder test
+        run: rm -f test/widget_test.dart
+
+      - name: Resolve packages
+        run: flutter pub get
+
+      - name: Configure Firebase Android project
+        env:
+          FIREBASE_ANDROID_CONFIG_JSON: ${{ secrets.FIREBASE_ANDROID_CONFIG_JSON }}
+        run: |
+          set -euo pipefail
+          test -n "$FIREBASE_ANDROID_CONFIG_JSON"
+          mkdir -p config
+          printf '%s' "$FIREBASE_ANDROID_CONFIG_JSON" > config/google-services.json
+          python3 tool/prepare_android_firebase.py
+
+      - name: Resolve Google server client ID without exposing it
+        shell: bash
+        run: |
+          set -euo pipefail
+          GOOGLE_SERVER_CLIENT_ID=$(python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          data = json.loads(Path('config/google-services.json').read_text(encoding='utf-8'))
+          ids = [oauth.get('client_id') for item in data.get('client', []) for oauth in item.get('oauth_client', []) if oauth.get('client_type') == 3 and oauth.get('client_id')]
+          if not ids:
+              raise SystemExit('Firebase config is missing the Web OAuth client required for Google ID tokens')
+          print(ids[0])
+          PY
+          )
+          echo "::add-mask::$GOOGLE_SERVER_CLIENT_ID"
+          echo "GOOGLE_SERVER_CLIENT_ID=$GOOGLE_SERVER_CLIENT_ID" >> "$GITHUB_ENV"
+
+      - name: Configure Android release signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          test -n "$ANDROID_KEYSTORE_BASE64" || { echo 'ANDROID_KEYSTORE_BASE64 is required.'; exit 1; }
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/upload-keystore.jks
+          cat > android/key.properties <<EOF
+          storePassword=$ANDROID_KEYSTORE_PASSWORD
+          keyPassword=$ANDROID_KEY_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          storeFile=../upload-keystore.jks
+          EOF
+          python3 tool/prepare_android_signing.py
+
+      - name: Write R8 keep rules
+        run: python3 tool/prepare_android_proguard.py
+
+      - name: Verify the pinned hosts and refuse a proxy certificate
+        env:
+          AI_WORKER_URL: ${{ secrets.VITE_AI_WORKER_URL }}
+          SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+        run: |
+          set -euo pipefail
+          python3 tool/verify_pinned_hosts.py quiz-space.live api.github.com objects.githubusercontent.com --from-env SUPABASE_URL --from-env AI_WORKER_URL
+
+      - name: Configure Android permissions and update deep link
+        run: python3 tool/patch_android_manifest.py android/app/src/main/AndroidManifest.xml
+
+      - name: Configure native Android permission bridge
+        run: python3 tool/prepare_native_permissions.py
+
+      - name: Generate launcher icons
+        run: |
+          set -euo pipefail
+          dart run flutter_launcher_icons
+          python3 -m pip install --quiet pillow
+          python3 tool/generate_app_icons.py
+
+      - name: Analyze Dart code
+        run: flutter analyze
+
+      - name: Publish the patch
+        env:
+          SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
+          SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          AI_WORKER_URL: ${{ secrets.VITE_AI_WORKER_URL }}
+        run: >-
+          shorebird patch android
+          --release-version=${{ inputs.release_version }}
+          --track=${{ inputs.track }}
+          --dart-define=SUPABASE_URL=$SUPABASE_URL
+          --dart-define=SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY
+          --dart-define=AI_WORKER_URL=$AI_WORKER_URL
+          --dart-define=GOOGLE_SERVER_CLIENT_ID=$GOOGLE_SERVER_CLIENT_ID

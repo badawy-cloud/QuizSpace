@@ -29,6 +29,11 @@ on:
         required: false
         default: false
         type: boolean
+      shorebird:
+        description: 'Build this release with Shorebird, so later Dart-only fixes reach phones without a new APK'
+        required: false
+        default: false
+        type: boolean
       release_notes:
         description: 'What actually lands in this version, in Arabic, added to the release body (empty uses the standard body)'
         required: false
@@ -81,8 +86,18 @@ jobs:
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.35.3'
+          flutter-version: '3.35.7'
           channel: stable
+          cache: true
+
+      # Shorebird has to build the release itself: a patch only applies to an
+      # artifact Shorebird produced. A base built with plain `flutter build` is
+      # a version that can never receive a patch, which is the whole point of
+      # ticking this.
+      - name: Set up Shorebird
+        if: ${{ inputs.shorebird == true }}
+        uses: shorebirdtech/setup-shorebird@v1
+        with:
           cache: true
 
       - name: Calculate release version
@@ -270,6 +285,7 @@ jobs:
         run: flutter test
 
       - name: Build release APK
+        if: ${{ inputs.shorebird != true }}
         env:
           SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
@@ -284,6 +300,32 @@ jobs:
           --dart-define=GOOGLE_SERVER_CLIENT_ID=$GOOGLE_SERVER_CLIENT_ID
           --obfuscate
           --split-debug-info=build/symbols
+
+      # The same release, built by Shorebird so it can be patched later.
+      # --artifact apk because this app ships as an APK from GitHub releases,
+      # not through Play; Shorebird documents that as the supported way to
+      # patch a sideloaded app. Obfuscation is detected and reused by every
+      # patch automatically, and each patch is built with this release's
+      # Flutter version, whatever the runner happens to have.
+      - name: Build release APK with Shorebird
+        if: ${{ inputs.shorebird == true }}
+        env:
+          SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
+          SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          AI_WORKER_URL: ${{ secrets.VITE_AI_WORKER_URL }}
+        run: >-
+          shorebird release android
+          --artifact apk
+          --flutter-version=3.35.7
+          --build-name=${{ steps.release_meta.outputs.version_name }}
+          --build-number=${{ steps.release_meta.outputs.version_code }}
+          --dart-define=SUPABASE_URL=$SUPABASE_URL
+          --dart-define=SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY
+          --dart-define=AI_WORKER_URL=$AI_WORKER_URL
+          --dart-define=GOOGLE_SERVER_CLIENT_ID=$GOOGLE_SERVER_CLIENT_ID
+          --obfuscate
+          -- --split-debug-info=build/symbols
 
       # Obfuscation needs somewhere for the symbol files to live: without them a
       # Dart stack trace is a list of addresses. They go to a private bucket,
