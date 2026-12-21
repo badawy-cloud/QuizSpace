@@ -652,9 +652,17 @@ export async function handleAiRoutes(
     // OCR transcription. A deterministic analyser reads them; a model is asked only about the blocks
     // the analyser could not settle. Behind a flag so the old path stays one line away.
     const textLayerLines = Array.isArray((body as any).lines)
-      ? ((body as any).lines as Array<{ text?: unknown; bold?: unknown; red?: unknown }>)
+      ? ((body as any).lines as Array<{ text?: unknown; bold?: unknown; red?: unknown; size?: unknown; y?: unknown }>)
         .filter(line => typeof line?.text === 'string' && String(line.text).trim())
-        .map(line => ({ text: String(line.text), bold: Boolean(line.bold), red: Boolean(line.red) }))
+        // Size and position travel with the line: a heading is read from how the page looks, and
+        // dropping the typography here is what made the heading reader blind on the text-layer path.
+        .map(line => ({
+          text: String(line.text),
+          bold: Boolean(line.bold),
+          red: Boolean(line.red),
+          size: Number.isFinite(Number(line.size)) ? Number(line.size) : undefined,
+          y: Number.isFinite(Number(line.y)) ? Number(line.y) : undefined,
+        }))
       : null;
     const textLayerOn = String((env as any).EXTRACTION_TEXT_LAYER || '0') === '1' && Boolean(textLayerLines && textLayerLines.length);
     let analyserSummary: Record<string, unknown> | null = null;
