@@ -157,8 +157,8 @@ tap_field gate1-03a 1
 adb shell input text "$QA_PASSWORD"
 close_keyboard
 dump gate1-03-filled
-submit=$(python3 tool/ui_node.py "$OUT/gate1-03-filled.xml" 'تسجيل الدخول')
-if [ "$submit" = "MISSING" ]; then submit=$(python3 tool/ui_node.py "$OUT/gate1-03-filled.xml" 'دخول'); fi
+submit=$(python3 tool/ui_node.py --button "$OUT/gate1-03-filled.xml" 'تسجيل الدخول')
+if [ "$submit" = "MISSING" ]; then submit=$(python3 tool/ui_node.py --button "$OUT/gate1-03-filled.xml" 'دخول'); fi
 if [ "$submit" = "MISSING" ]; then
   echo "labels on the filled form: $(grep -o 'content-desc=\"[^\"]*\"' "$OUT/gate1-03-filled.xml" | sort -u | tr '\n' ' ')"
   fail "no sign-in button on the filled form"

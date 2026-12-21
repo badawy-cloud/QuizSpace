@@ -47,6 +47,19 @@ def main(argv):
         hit = any(needle in n['text'] for n in nodes(path))
         print('FOUND' if hit else 'MISSING')
         return 0
+    if argv[0] == '--button':
+        # A label can appear as a heading as well as on the control, and the
+        # first match is not always the tappable one. Prefer a real Button whose
+        # label matches; fall back to the last match, furthest down the form.
+        path, needle = argv[1], argv[2]
+        candidates = [n for n in nodes(path) if needle in n['text']]
+        if not candidates:
+            print('MISSING')
+            return 0
+        buttons = [n for n in candidates if 'Button' in n['class']]
+        chosen = buttons[0] if buttons else candidates[-1]
+        print(f"{chosen['x']} {chosen['y']}")
+        return 0
     if argv[0] == '--class':
         cls, index, path = argv[1], int(argv[3]), argv[4]
         found = [n for n in nodes(path) if cls in n['class']]
