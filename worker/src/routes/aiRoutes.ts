@@ -24,6 +24,7 @@ import { detectOutputLanguage, findLanguageMismatches, languageExamples, literal
 import { findStatementRows } from '../transcriptionQuestionShape';
 import { generateSectionText, isProviderBusy, providerMeetsTier, providerRetryAfterMs } from '../providerChain';
 import { startFlowJob, finishFlowJob, reportFlowJobProgress } from '../extractionFlowJob';
+import type { FlowJobInput } from '../extractionFlowJob';
 import { capRowsToPaperNumbering, dropFailedOptionRows } from '../extraction/scanRowLimits';
 import { readQuestionNumber } from '../extraction/questionPaperAnalyser';
 import { auditGeneratedSection } from '../extraction/aiPipeline';
@@ -641,7 +642,7 @@ export async function handleAiRoutes(
       return json({ error: transcriptionQuota.message, code: transcriptionQuota.code }, transcriptionQuota.status ?? 429, headers);
     }
     let flowJobId: string | null = null;
-    let flowJobInput: { transcriptSha256: string; pageCount: number; sourceFileName: string | null; requestedQuestionCount: number | null } | null = null;
+    let flowJobInput: FlowJobInput | null = null;
     try {
     // A row underneath the run, so the page's "progress is saved, come back from the processing
     // centre" is true and a failure has somewhere to say what went wrong. The client's request and
@@ -683,6 +684,12 @@ export async function handleAiRoutes(
       pageCount,
       sourceFileName: typeof body.sourceFileName === 'string' ? body.sourceFileName : null,
       requestedQuestionCount: Number.isInteger(body.amount) ? Number(body.amount) : null,
+      // One id for the whole create-page run: a scan is read a page at a time, and the page digest
+      // used to be the row's identity, so a second run of the same paper rewrote the first run's
+      // rows instead of recording a new run.
+      runId: typeof body.runId === 'string' && body.runId.trim() ? body.runId.trim().slice(0, 80) : null,
+      runIndex: Number.isInteger(body.runIndex) ? Number(body.runIndex) : null,
+      runTotal: Number.isInteger(body.runTotal) ? Number(body.runTotal) : null,
     };
     flowJobId = await startFlowJob(env, authHeader, userId, flowJobInput);
     const candidateQuestions: any[] = textLayerOn ? [...analyserResolved] : [];

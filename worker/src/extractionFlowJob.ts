@@ -218,6 +218,12 @@ export async function finishFlowJob(
   input?: FlowJobInput | null,
   userId?: string,
 ): Promise<void> {
+  // Only the last page of a run closes its row. A page that finishes early leaves the row open and
+  // carries its questions and counters forward, so the processing centre shows one run in progress
+  // rather than a run that flickers complete after every page.
+  const runTotal = Number(input?.runTotal || 0);
+  const runIndex = Number(input?.runIndex || 0);
+  const isFinalPage = !runTotal || !runIndex || runIndex >= runTotal;
   if (!jobId) {
     // No row was created when the run started - a refusal, a lost write, or a deploy that predates
     // the row. The run still happened, so its row is written now with everything it produced:
@@ -263,7 +269,16 @@ export async function finishFlowJob(
         }
       } catch { /* merging is a nicety; the row still records this batch */ }
     }
-    const body: Record<string, unknown> = outcome.status === 'complete'
+    const body: Record<string, unknown> = (outcome.status === 'complete' && !isFinalPage)
+      ? {
+        status: 'processing',
+        progress_percentage: Math.max(5, Math.min(95, Math.round((runIndex / runTotal) * 100))),
+        progress_message: `تم تحليل ${runIndex} من ${runTotal} صفحات.`,
+        questions_json: questions,
+        ...(outcome.response ? { cached_response: outcome.response } : {}),
+        error_message: null,
+      }
+      : outcome.status === 'complete'
       ? {
         status: 'complete',
         progress_percentage: 100,
