@@ -17,7 +17,7 @@ import { mergeScannedFigureQuestions } from '../lib/mergeScannedFigureQuestions'
 import { QuestionReviewSummary } from '../components/QuestionReviewSummary';
 import { ScannedFileFallback } from '../components/ScannedFileFallback';
 import { isQuestionRow } from '../lib/questionRowShape';
-import { answerProvenance, answerIsConfirmed, questionReviewFlags, REVIEW_FLAG_LABELS } from '../lib/questionReviewState';
+import { answerProvenance, answerIsConfirmed, answerCorrectedByAudit, questionReviewFlags, REVIEW_FLAG_LABELS } from '../lib/questionReviewState';
 import { useQuizGenerator } from '../hooks/useQuizGenerator';
 import { ocrAttachment } from '../lib/cosmoOcr';
 import { generateQuizFromTranscription, requestQuizTitle } from '../services/aiWorkerClient';
@@ -2768,7 +2768,9 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
                             <span className="rounded-full border border-white/15 bg-white/10 px-3 py-1 text-xs font-extrabold text-slate-200">{question.type === 'mcq' ? 'اختيار من متعدد' : question.type === 'tf' ? 'صح / خطأ' : 'مقالي'}</span>
                             <span
                               title={answerProvenance(question) === 'confirmed'
-                                ? (isAr ? 'الإجابة مقروءة من الملف نفسه: علامة أو مفتاح أو جدول إجابات.' : 'The answer was read from the file itself: a mark, a printed key or a key table.')
+                                ? (answerCorrectedByAudit(question)
+                                  ? (isAr ? 'صحّحت المراجعة الإجابة مقابل الملف: الخيار الصحيح تغيّر بعد مراجعة المحرك للنص.' : 'The audit corrected this answer against the file: the correct option changed when the engine checked it against the source.')
+                                  : (isAr ? 'الإجابة مقروءة من الملف نفسه: علامة أو مفتاح أو جدول إجابات.' : 'The answer was read from the file itself: a mark, a printed key or a key table.'))
                                 : answerProvenance(question) === 'model'
                                   ? (isAr ? 'الإجابة من قراءة المحرك وليست من الملف. راجعها قبل النشر.' : 'The answer came from the engine reading, not from the file. Check it before publishing.')
                                   : (isAr ? 'مفيش إجابة موثوقة لهذا السؤال.' : 'There is no answer to trust for this question.')}

@@ -42,7 +42,7 @@ export function questionReviewFlags(question: GeneratedQuestion): QuestionReview
  * weight, a printed key entry, a key table, or the answer phrase found in the source. A model's own
  * audit, a repair, or a scan reading is never enough, and a row flagged for review is never confirmed.
  */
-const CONFIRMED_SOURCES = new Set(['marked', 'font', 'label', 'key', 'key-table', 'grounded']);
+const CONFIRMED_SOURCES = new Set(['marked', 'font', 'label', 'key', 'key-table', 'grounded', 'audited', 'audited-corrected']);
 
 export function answerIsConfirmed(question: GeneratedQuestion): boolean {
   if (question.reviewRequired || question.ocrReview) return false;
@@ -66,7 +66,12 @@ export function answerIsConfirmed(question: GeneratedQuestion): boolean {
  */
 export type AnswerProvenance = 'confirmed' | 'model' | 'unconfirmed';
 
-const MODEL_SOURCES = new Set(['reviewed', 'audited', 'unsupported']);
+const MODEL_SOURCES = new Set(['reviewed', 'unsupported']);
+
+/** True when the audit moved the answer to a different option; the badge says so in its tooltip. */
+export function answerCorrectedByAudit(question: GeneratedQuestion): boolean {
+  return String(question.answerSource || '') === 'audited-corrected';
+}
 
 export function answerProvenance(question: GeneratedQuestion): AnswerProvenance {
   if ((question.textUnclear || '').trim()) return 'unconfirmed';

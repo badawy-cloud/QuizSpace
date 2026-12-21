@@ -608,8 +608,13 @@ export interface GeneratedQuestion {
  *
  * Only the first group is evidence from the document itself: a mark inside the option, the file's own
  * font weight, a printed key entry, a key table, or the answer phrase found in the source. The second
- * group is a model's word for it — audited, repaired, guessed — and a model reading a photograph is
+ * group is a model's word for it — reviewed, repaired, guessed — and a model reading a photograph is
  * exactly what must not be shown as a confirmed answer.
+ *
+ * `audited` and `audited-corrected` sit with the document evidence by the owner's decision: the audit
+ * is a second call that judges each answer against the source text alone, and its whole purpose is to
+ * earn the green badge instead of asking the student for it. `audited-corrected` says the audit moved
+ * the answer, so the editor can say so in the tooltip.
  */
 export type AnswerSource =
   | 'marked'
@@ -618,8 +623,9 @@ export type AnswerSource =
   | 'key'
   | 'key-table'
   | 'grounded'
-  | 'reviewed'
   | 'audited'
+  | 'audited-corrected'
+  | 'reviewed'
   | 'unsupported'
   | 'none';
 

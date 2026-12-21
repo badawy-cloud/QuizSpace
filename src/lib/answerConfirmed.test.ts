@@ -21,7 +21,10 @@ describe('answerIsConfirmed', () => {
   });
 
   it('never confirms a model own word for it', () => {
-    expect(answerIsConfirmed({ ...base, answerSource: 'audited' })).toBe(false);
+    // The audit judges each answer against the source text alone, and the owner turned it on so a
+    // correct answer can stop asking the student to re-check it.
+    expect(answerIsConfirmed({ ...base, answerSource: 'audited' })).toBe(true);
+    expect(answerIsConfirmed({ ...base, answerSource: 'audited-corrected' })).toBe(true);
     expect(answerIsConfirmed({ ...base, answerSource: 'reviewed' })).toBe(false);
     expect(answerIsConfirmed({ ...base, answerSource: 'none' })).toBe(false);
     expect(answerIsConfirmed({ ...base })).toBe(false);

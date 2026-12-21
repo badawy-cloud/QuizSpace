@@ -112,7 +112,7 @@ export function applyAuditVerdicts(questions: any[], verdicts: AuditVerdict[]): 
       const target = verdict.correctIndex;
       if (typeof target === 'number' && target >= 0 && target < question.options.length && target !== question.correctIndex) {
         corrected += 1;
-        return { ...question, correctIndex: target, correctAnswer: question.options[target], answerSource: 'audited' };
+        return { ...question, correctIndex: target, correctAnswer: question.options[target], answerSource: 'audited-corrected' };
       }
       toDrop.add(id);
       return question;

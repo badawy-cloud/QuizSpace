@@ -19,9 +19,10 @@ PROVIDER_TIER_FORCE = ""
 # The text-layer extraction path: "1" lets the page send the PDF's own lines and the analyser read them.
 # Off until the page change is tested live; the old path stays one line away.
 EXTRACTION_TEXT_LAYER = "1"
-# The independent answer audit corrects nothing on the files measured so far and costs one extra model
-# call per section, so it runs off. Set it to anything other than "0" to switch it back on.
-EXTRACTION_ANSWER_AUDIT = "0"
+# The owner asked for the audit on in production: a badge that says "review this" is a badge a student
+# learns to ignore, and the audit is how a row earns its green instead of asking for it. The code
+# default stays off, so a deployment that forgets this variable audits nothing.
+EXTRACTION_ANSWER_AUDIT = "1"
 
 [triggers]
 crons = ["*/15 * * * *"]
