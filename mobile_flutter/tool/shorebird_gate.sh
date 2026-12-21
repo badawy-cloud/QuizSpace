@@ -134,9 +134,21 @@ tap_field "$auth" 0
 adb shell input text "$QA_EMAIL"
 tap_field "$auth" 1
 adb shell input text "$QA_PASSWORD"
-adb shell input keyevent 111 >/dev/null 2>&1 || true
+# The keyboard covers the submit button, so it has to be closed before the button
+# can be tapped. BACK closes the IME while it is up and would leave the screen
+# when it is not, so ask the system which it is first.
+if adb shell dumpsys input_method 2>/dev/null | grep -q 'mInputShown=true'; then
+  adb shell input keyevent 4 >/dev/null 2>&1 || true
+  sleep 2
+fi
 dump gate1-03-filled
-tap_text gate1-03 'تسجيل الدخول'
+submit=$(python3 tool/ui_node.py "$OUT/gate1-03-filled.xml" 'تسجيل الدخول')
+if [ "$submit" = "MISSING" ]; then submit=$(python3 tool/ui_node.py "$OUT/gate1-03-filled.xml" 'دخول'); fi
+if [ "$submit" = "MISSING" ]; then
+  echo "labels on the filled form: $(grep -o 'content-desc=\"[^\"]*\"' "$OUT/gate1-03-filled.xml" | sort -u | tr '\n' ' ')"
+  fail "no sign-in button on the filled form"
+fi
+adb shell input tap $submit
 sleep 20
 shoot gate1-04-signed-in
 dump gate1-04
