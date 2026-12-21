@@ -27,6 +27,19 @@ function isPageMarker(line: string): boolean {
   return /^-{2,}\s*(صفحة|page)\s*\d+\s*-{2,}$/i.test(line.trim());
 }
 
+/**
+ * A section label is not a question: "Section I: True or False", "Part 2 - Short answers",
+ * "ESSAY QUESTIONS:". p6 prints two of them in bold, right above its essay headings, and they came
+ * back as two essay rows whose "model answer" was the whole section that followed.
+ */
+export function isSectionLabel(line: string): boolean {
+  return /^(section|part|unit|chapter)\s*[IVXivx\d]+\b/u.test(line.trim())
+    || /^(section|part|unit|chapter)\b[^?]{0,40}:/iu.test(line.trim());
+}
+
+/** A heading asks the student to do something; a title names the paper. */
+const IMPERATIVE = /^(list|define|explain|compare|contrast|enumerate|describe|state|write|give|mention|discuss|name|outline|identify|calculate|draw|show|why|how|what|when|which|who|prove|derive|find|solve|arrange|classify|justify|illustrate)\b/iu;
+
 function isBullet(line: string): boolean {
   return /^\s*[•\-–*]\s+\S/.test(line);
 }
@@ -64,12 +77,25 @@ export function findEssayHeadings(pageText: string): EssayHeading[] {
     // A section label in capitals ("ESSAY QUESTIONS") is not a question on the paper.
     if (line === line.toUpperCase() && words(line).length >= 2) return;
     if (isOptionLine(line) || isAnswerNumberLine(line) || isBullet(line) || isPageMarker(line)) return;
+    if (isSectionLabel(line)) return;
+    // "Answer: True" is the key to the statement above it, not a heading of its own. p6 prints one
+    // under every true/false statement, and each was becoming an essay row whose answer was the next
+    // statement.
+    if (/^answer\s*[:：]/iu.test(line)) return;
     if (words(line).length > MAX_HEADING_WORDS) return;
     if (/\.\s*$/.test(line) && !/[?؟]\s*$/.test(line)) return;
     const body = lines.slice(index + 1).map(part => part.trim()).filter(Boolean);
     if (!body.length) return;
     candidates.push(index);
   });
+  // The paper's own title sits above its first section and looks like a heading: short, bold, followed
+  // by text. It is not a question - it asks the student nothing - so the first candidate is dropped
+  // when it names the paper rather than setting a task, and only when the page has headings to spare.
+  if (candidates.length >= 3) {
+    const first = candidates[0];
+    const firstLine = lines[first].trim();
+    if (!IMPERATIVE.test(firstLine) && !/[?؟]\s*$/.test(firstLine)) candidates.shift();
+  }
   // A short answer line ("Estrogen") looks like a heading until you notice it has no body of its
   // own: the next non-empty line is the next heading. Drop one such line at a time and re-check,
   // because dropping it also changes what counts as the body of the heading above it.
@@ -151,7 +177,11 @@ export function headingsAsRows<T extends Record<string, any>>(rows: T[], pageTex
     // gives it no options, so a row with options invents them. The type is corrected and the page's
     // own text becomes the model answer.
     const row: any = input[at];
-    if (row?.type !== 'essay' || (Array.isArray(row?.options) && row.options.length)) {
+    // An essay row that came back with no model answer is the common case on a paper that prints one
+    // under each heading: the model reads the heading and skips the paragraph. The page's own text is
+    // the answer, and a student cannot check themselves against a question with no answer.
+    const missingAnswer = !String(row?.correctAnswer ?? '').trim() && Boolean(heading.answer);
+    if (row?.type !== 'essay' || (Array.isArray(row?.options) && row.options.length) || missingAnswer) {
       input[at] = {
         ...row,
         type: 'essay',

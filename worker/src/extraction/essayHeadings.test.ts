@@ -59,7 +59,16 @@ describe('a page that is a list of essay headings', () => {
       { text: 'Role of estradiol (estrogen) in fertilization', type: 'essay', options: [] },
       { text: 'Enumerate 3 function of progesterone', type: 'essay', options: [] },
     ], page9);
-    expect(result.added).toBe(0);
+    // The rows carry the headings but no model answer, and the page prints one under each: filling
+    // them is the change, so the count is the three answers that were missing.
+    expect(result.added).toBe(3);
+    expect(result.rows.every(row => String(row.correctAnswer || '').trim().length > 0)).toBe(true);
+    const answered = headingsAsRows([
+      { text: 'Enumerate 3 function of estrogen hormone', type: 'essay', options: [], correctAnswer: 'Follicle growth and estrus behaviour.' },
+      { text: 'Role of estradiol (estrogen) in fertilization', type: 'essay', options: [], correctAnswer: 'Thickens the endometrium.' },
+      { text: 'Enumerate 3 function of progesterone', type: 'essay', options: [], correctAnswer: 'Prepares the uterus and maintains pregnancy.' },
+    ], page9);
+    expect(answered.added).toBe(0);
   });
 
   it('leaves a page with a single heading alone', () => {
