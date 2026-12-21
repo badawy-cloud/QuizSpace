@@ -1,0 +1,120 @@
+name: Shorebird Init (one-off)
+
+# Registers the app in a Shorebird organisation and commits nothing but the
+# resulting app_id. It exists because a GitHub secret cannot be read back, so
+# the machine that edits the repository cannot run `shorebird init` itself.
+#
+# It refuses to run when shorebird.yaml already carries an app id, so it can
+# never quietly re-register an app that already exists. Delete this file once
+# the new id is committed: it is not a general way to run the CLI with repo
+# secrets.
+on:
+  workflow_dispatch:
+    inputs:
+      org_id:
+        description: 'The Shorebird organisation the app belongs to'
+        required: true
+        type: string
+      display_name:
+        description: 'The app name in the Shorebird console'
+        required: false
+        default: 'QuizSpace'
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: shorebird-init
+  cancel-in-progress: false
+
+jobs:
+  init:
+    name: Register the app and commit its id
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Refuse to overwrite an existing app id
+        working-directory: mobile_flutter
+        run: |
+          set -euo pipefail
+          current=$(sed -n 's/^app_id: *//p' shorebird.yaml | head -1)
+          echo "app_id in the file: ${current:-none}"
+          if [ -n "$current" ] && [ "$current" != "PLACEHOLDER-RUN-SHOREBIRD-INIT" ]; then
+            echo "::error::shorebird.yaml already carries an app id ($current). Refusing to register a second app."
+            exit 1
+          fi
+
+      - name: Set up Shorebird
+        uses: shorebirdtech/setup-shorebird@v1
+        with:
+          cache: true
+
+      - name: Register the app
+        working-directory: mobile_flutter
+        env:
+          SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
+        run: |
+          set -euo pipefail
+          shorebird apps list
+          shorebird init --force --display-name "${{ inputs.display_name }}" --org-id "${{ inputs.org_id }}"
+          shorebird apps list
+
+      # `shorebird init` rewrites the file from its own template and drops both
+      # settings, which would silently move releases onto Shorebird's default
+      # Flutter. Put them back before anything is committed.
+      - name: Keep the pinned Flutter and auto-update
+        working-directory: mobile_flutter
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path('shorebird.yaml')
+          app_id = re.search(r'^app_id:\s*(\S+)', p.read_text(), re.M).group(1)
+          p.write_text(f"""# Shorebird code-push configuration.
+          # https://docs.shorebird.dev
+          #
+          # The app below is registered in the owner's Shorebird organisation
+          # "QuizSpace". The id is not a secret: Shorebird's servers use it to
+          # answer a patch request, which is why it is committed. `shorebird init`
+          # rewrites this file and drops the two settings under it, so check them
+          # after running it.
+          app_id: {app_id}
+
+          # auto_update: the app checks for a patch in the background on launch and
+          # applies it on the next restart. No code in the app drives this; setting it to
+          # false would need package:shorebird_code_push.
+          auto_update: true
+
+          # Build releases and patches with the Flutter version this project is developed
+          # and tested against, not the newest Shorebird supports. Not 3.35.3: Shorebird
+          # documents that version as carrying a Dart/Flutter mismatch and tells projects
+          # to re-release on 3.35.4 or newer (their 2025-09-23 note). 3.35.7 is the newest
+          # 3.35 patch and is in Shorebird's list; the CI pins were moved with this file
+          # so the three agree.
+          flutter_version: 3.35.7
+          """)
+          print(p.read_text())
+          PY
+
+      - name: Commit only that file
+        run: |
+          set -euo pipefail
+          git config user.name 'Instinct'
+          git config user.email 'instinct@quiz-space.live'
+          git add mobile_flutter/shorebird.yaml
+          if git diff --cached --quiet; then echo 'nothing changed'; exit 0; fi
+          git commit -m "shorebird: the app is registered, and the pinned Flutter is kept"
+          for attempt in 1 2 3; do
+            if git pull --rebase --autostash origin main && git push origin HEAD:main; then
+              echo "pushed on attempt $attempt"; exit 0
+            fi
+            sleep 5
+          done
+          echo '::error::could not push the app id after three attempts'
+          exit 1
