@@ -6,6 +6,7 @@ import {
   normalizeAnswerText,
   normalizeQuestions,
   normalizeTrueFalseOptions,
+  titleLooksLikeDocumentLine,
   questionFingerprint,
   repairGeneratedQuestions,
   repairGeneratedQuestionsDetailed,
@@ -413,5 +414,21 @@ describe('a row whose answer text the options do not contain', () => {
     expect(result.questions[0].correctIndex).toBeNull();
     expect(result.questions[0].reviewRequired).toBe(true);
     expect(result.answerUnresolved).toBe(1);
+  });
+});
+
+describe('a derived title is not a line of the paper', () => {
+  it('skips an option line that recurs in the document', () => {
+    const text = [
+      'Q12. The average gestation length in cattle is:',
+      '(a) 183 days',
+      '(b) 240 days',
+      '(c) 283 days',
+      '(d) 340 days',
+      'Gestation length varies between breeds and is recorded in days.',
+    ].join('\n');
+    const title = deriveQuizTitle('p2_eng_Q_inline.docx', text);
+    expect(title).not.toBe('(b) 240 days');
+    expect(titleLooksLikeDocumentLine(title)).toBe(false);
   });
 });

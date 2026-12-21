@@ -78,6 +78,10 @@ export function deriveQuizTitle(sourceFileName: string | null | undefined, sourc
   let best: { line: string; score: number } | null = null;
   for (const line of lines.slice(0, 400)) {
     if (!looksLikeHeading(line)) continue;
+    // A line of the paper is not its title. p2's .docx came back titled "(b) 240 days" from here: the
+    // option line recurs ("days" appears in other options), so it scored as a heading and named the
+    // whole quiz. The model's title was already guarded; the derived one was not.
+    if (titleLooksLikeDocumentLine(line)) continue;
     const words = titleWords(line);
     if (words.length < 2) continue;
     const outside = new Set(titleWords(lines.filter(other => other !== line).join('\n')));
