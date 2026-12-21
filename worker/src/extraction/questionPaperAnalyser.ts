@@ -199,6 +199,18 @@ function romanToNumber(token: string): number {
 }
 
 /** Read a question number from a line, including the bidi-reversed shape and a Roman numeral. */
+/**
+ * Repair the bidi-reversed option marker: "FSH )أ" is "أ) FSH".
+ *
+ * A right-to-left run inside a left-to-right line comes out of the text layer with the marker after the
+ * text, and the parser then sees no option at all. p4's two unresolved Arabic rows were exactly this:
+ * "FSH )أ LH ) ب * ج) البروجسترون" - options أ and ب were invisible, and the star that marks ب landed
+ * next to ج.
+ */
+export function repairReversedOptionMarkers(line: string): string {
+  return String(line || '').replace(/(\S+)\s+\)\s*([أ-يa-dA-D])(?=\s|$)/gu, (_all, text: string, label: string) => `${label}) ${text}`);
+}
+
 export function readQuestionNumber(line: string): { number: number; rest: string } | null {
   const reversed = line.match(NUMBER_REVERSED);
   if (reversed) return { number: Number(reversed[2]), rest: reversed[3].trim() };
@@ -363,8 +375,12 @@ export function analyseQuestionPaper(
   let strideKnown = false;
   let numbering = 'western';
 
-  for (const line of lines) {
-    if (!line.text.trim()) continue;
+  for (const rawLine of lines) {
+    if (!rawLine.text.trim()) continue;
+    // Repair a bidi-reversed marker before anything reads the line, so an option is never invisible.
+    const line = /\)\s*[أ-يa-dA-D](?:\s|$)/u.test(rawLine.text)
+      ? { ...rawLine, text: repairReversedOptionMarkers(rawLine.text) }
+      : rawLine;
     // A two-column sheet numbers down each column, so the left column reads 1, 3, 5 and the right one
     // starts again at 2. The break says the next number opens a block whatever it is; without it every
     // right-column question was appended to the last left-column block.
