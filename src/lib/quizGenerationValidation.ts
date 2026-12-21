@@ -19,9 +19,23 @@ export function filterGeneratedQuestionsByType<T extends { type?: unknown }>(
   return (questions || []).filter((question) => allowed.has(question?.type as AllowedGeneratedQuestionType));
 }
 
-/** Compare question prompts the way a reader would: ignore diacritics, alef/ya/ta-marbuta variants and punctuation. */
+/**
+ * A leading question label, in whatever form the paper numbers with: `1.`, `١٢)`, `(3)`, `IV.`, `أ)`.
+ *
+ * p8 is why this exists. Its scan produced the same ten questions twice, once with the paper's Arabic-Indic
+ * label in front of the stem and once without, and the collapse key below compared the labels too, so it saw
+ * twenty-one questions where the paper has twelve. Stripping the label before the comparison is the part of
+ * that fix that does not depend on which reader produced the row.
+ */
+const LEADING_QUESTION_LABEL = /^\s*(?:\(\s*(?:\d{1,3}|[\u0660-\u0669\u06F0-\u06F9]{1,3}|[ivxlcdm]{1,6}|[A-Za-z\u0621-\u064A])\s*\)|(?:\d{1,3}|[\u0660-\u0669\u06F0-\u06F9]{1,3}|[ivxlcdm]{1,6})\s*[).:\-\u2013\u2014])\s*/iu;
+
+export function stripLeadingQuestionLabel(text: unknown): string {
+  return String(text ?? '').replace(LEADING_QUESTION_LABEL, '');
+}
+
+/** Compare question prompts the way a reader would: ignore the label, diacritics, alef/ya/ta-marbuta variants and punctuation. */
 export function normalizeQuestionText(text: unknown): string {
-  return String(text ?? '')
+  return stripLeadingQuestionLabel(text)
     .replace(/[\u064B-\u0652\u0670\u0640]/g, '')
     .replace(/[\u0623\u0625\u0622]/g, '\u0627')
     .replace(/\u0649/g, '\u064A')

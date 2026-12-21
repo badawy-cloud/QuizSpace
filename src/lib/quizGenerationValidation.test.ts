@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { filterGeneratedQuestionsByType, filterValidGeneratedQuestions } from './quizGenerationValidation';
+import { dedupeGeneratedQuestions, filterGeneratedQuestionsByType, filterValidGeneratedQuestions, stripLeadingQuestionLabel } from './quizGenerationValidation';
 import { validateAndCleanQuiz } from '../hooks/useQuizzes';
 
 describe('filterValidGeneratedQuestions', () => {
@@ -86,5 +86,36 @@ describe('filterValidGeneratedQuestions', () => {
       }],
     });
     expect(result.questions[0].imageUrl).toBe('data:image/png;base64,abc123');
+  });
+});
+
+describe('leading question labels are not part of the comparison', () => {
+  it('collapses the same stem when one copy carries the paper label and the other does not', () => {
+    const rows = [
+      { text: '١. اللبأ غني بشكل أساسي بأي مكون؟' },
+      { text: 'اللبأ غني بشكل أساسي بأي مكون؟' },
+      { text: '١٢) في قطيع من 240 بقرة، أظهرت 15% منهن شبقًا صامتًا.' },
+      { text: 'في قطيع من 240 بقرة، أظهرت 15% منهن شبقًا صامتًا.' },
+      { text: '(3) أي عضو يقوم بترشيح الدم لتكوين البول؟' },
+      { text: 'أي عضو يقوم بترشيح الدم لتكوين البول؟' },
+      { text: 'IV. نقص أي فيتامين يسبب العشى الليلي؟' },
+      { text: 'نقص أي فيتامين يسبب العشى الليلي؟' },
+    ];
+    const { questions, duplicateCount } = dedupeGeneratedQuestions(rows);
+    expect(duplicateCount).toBe(4);
+    expect(questions).toHaveLength(4);
+  });
+
+  it('does not strip a stem that merely starts with a number', () => {
+    expect(stripLeadingQuestionLabel('240 بقرة في قطيع')).toBe('240 بقرة في قطيع');
+    expect(stripLeadingQuestionLabel('8 kg من العلف')).toBe('8 kg من العلف');
+  });
+
+  it('keeps two genuinely different questions apart', () => {
+    const { duplicateCount } = dedupeGeneratedQuestions([
+      { text: 'أي هرمون يحفز عملية التبويض في الأبقار؟' },
+      { text: 'أي هرمون مسؤول عن نزول اللبن؟' },
+    ]);
+    expect(duplicateCount).toBe(0);
   });
 });
