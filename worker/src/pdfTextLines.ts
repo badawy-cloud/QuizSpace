@@ -102,10 +102,19 @@ export function buildPdfTextLines(items: PdfTextItemLike[], isBold?: (item: PdfT
     // red is measured over the line's characters rather than its item count.
     const chars = line.items.filter(item => item.str.trim()).reduce((total, item) => total + item.str.trim().length, 0);
     const redChars = line.items.filter(item => item.red).reduce((total, item) => total + item.str.trim().length, 0);
+    // The line's own size and position, so a heading can be read from how the page looks rather than
+    // from how its sentences end.
+    const sizes = line.items.map(item => item.size).filter(size => Number.isFinite(size) && size > 0).sort((a, b) => a - b);
+    const left = Math.min(...line.items.map(item => item.x));
+    const right = Math.max(...line.items.map(item => item.right));
     return {
       text: PRESENTATION_RE.test(text) || rtl ? normalizeLine(text) : text.replace(/\s+/g, ' ').trim(),
       bold: boldCount * 2 >= line.items.length,
       red: chars > 0 && redChars * 3 >= chars,
+      x: Number.isFinite(left) ? left : undefined,
+      right: Number.isFinite(right) ? right : undefined,
+      size: sizes.length ? sizes[Math.floor(sizes.length / 2)] : undefined,
+      y: line.items.length ? line.items[0].y : undefined,
     };
   });
   return out.filter(line => line.text);
