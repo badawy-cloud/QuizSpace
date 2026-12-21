@@ -39,6 +39,7 @@ import { pdfItemsToText, looksReadable } from '../lib/pdfTextLines';
 import { useSearchParams } from '../hooks/useSearchParams';
 import { applySourceAnswerKey, applyVerifiedAnswerReviews, normalizeSingleQuestionReviewResponse } from '../lib/extractedAnswerReview';
 import { mergeExtractedRows } from '../lib/mergeExtractedQuestions';
+import { PageRequestPacer } from '../lib/pageRequestPacer';
 import { countVerifiedQuizQuestions, getInvalidQuizQuestions } from '../lib/quizSaveValidation';
 import { filterGeneratedQuestionsByType } from '../lib/quizGenerationValidation';
 import {
@@ -2160,9 +2161,10 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
           const fallbackPages = fallbackOcr.text.split(/^--- صفحة \d+ ---$/m).slice(1);
           const scanPages = fallbackPages.length ? fallbackPages : [fallbackOcr.text];
           const mergedScan: any = { title: '', description: '', questions: [], warnings: [] as string[] };
+          const fallbackPacer = new PageRequestPacer();
           for (let scanIndex = 0; scanIndex < scanPages.length; scanIndex += 1) {
             setOcrProgress(prev => prev ? { ...prev, percentage: 45 + Math.round((scanIndex / scanPages.length) * 50), message: isAr ? `قراءة الصفحة ${scanIndex + 1} من ${scanPages.length}...` : `Reading page ${scanIndex + 1} of ${scanPages.length}...` } : prev);
-            if (scanIndex > 0) await new Promise(resolve => setTimeout(resolve, 900));
+            await fallbackPacer.beforeRequest();
             try {
               const part = await generateQuizFromTranscription({
                 transcription: `--- صفحة 1 ---\n${scanPages[scanIndex]}`,

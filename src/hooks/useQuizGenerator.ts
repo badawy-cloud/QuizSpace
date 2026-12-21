@@ -8,6 +8,7 @@ import { generateQuizWithFallback, validateAndCleanQuiz } from './useQuizzes';
 import { ocrAttachment } from '../lib/cosmoOcr';
 import { createExtractionJob, getExtractionJob, generateQuizFromTranscription } from '../services/aiWorkerClient';
 import { mergeGenerationCoverage } from '../lib/generationCoverage';
+import { PageRequestPacer, isRateLimitedError } from '../lib/pageRequestPacer';
 
 
 export interface ProgressState {
@@ -267,6 +268,9 @@ export function useQuizGenerator() {
           // page that fails costs its own rows instead of the file.
           const pageTexts = ocr.text.split(/^--- صفحة \d+ ---$/m).slice(1);
           const parts = pageTexts.length ? pageTexts : [ocr.text];
+          // The worker allows eight expensive AI calls a minute, and a scan is one call per page:
+          // this spaces them by that window instead of sending them back to back.
+          const pacer = new PageRequestPacer();
           const merged: any = { title: '', description: '', questions: [], warnings: [] as string[] };
           const partCoverages: any[] = [];
           let failedPages = 0;
@@ -282,12 +286,25 @@ export function useQuizGenerator() {
               // Each request is its own one-page document: the marker says page 1 and the count says 1,
               // because the route checks the two against each other and rejects a page 7 marker with a
               // count of 1. Pages are also spaced out: eleven requests back to back is what earns a 429.
-              if (index > 0) await new Promise(resolve => window.setTimeout(resolve, 900));
-              const part = await generateQuizFromTranscription({
-                transcription: `--- صفحة 1 ---\n${parts[index]}`,
-                pageCount: 1,
-                customInstruction,
-              }) as GeneratedQuiz & { warnings?: string[]; coverage?: any };
+              await pacer.beforeRequest();
+              let part: GeneratedQuiz & { warnings?: string[]; coverage?: any };
+              try {
+                part = await generateQuizFromTranscription({
+                  transcription: `--- صفحة 1 ---\n${parts[index]}`,
+                  pageCount: 1,
+                  customInstruction,
+                }) as GeneratedQuiz & { warnings?: string[]; coverage?: any };
+              } catch (pageError) {
+                if (!isRateLimitedError(pageError)) throw pageError;
+                // A refusal waits out the limiter's own window, then the page is tried once more.
+                pacer.onRateLimited();
+                await pacer.beforeRequest();
+                part = await generateQuizFromTranscription({
+                  transcription: `--- صفحة 1 ---\n${parts[index]}`,
+                  pageCount: 1,
+                  customInstruction,
+                }) as GeneratedQuiz & { warnings?: string[]; coverage?: any };
+              }
               if (part.coverage) partCoverages.push(part.coverage);
               if (!merged.title && part.title) merged.title = part.title;
               if (!merged.description && part.description) merged.description = part.description;
