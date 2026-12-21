@@ -291,7 +291,7 @@ export function useQuizGenerator() {
               if (part.coverage) partCoverages.push(part.coverage);
               if (!merged.title && part.title) merged.title = part.title;
               if (!merged.description && part.description) merged.description = part.description;
-              if (Array.isArray(part.questions)) pushUniqueByStem(merged.questions, part.questions);
+              if (Array.isArray(part.questions)) mergeExtractedRows(merged.questions, part.questions);
               if (part.warnings?.length) merged.warnings.push(...part.warnings);
             } catch (error) {
               failedPages += 1;

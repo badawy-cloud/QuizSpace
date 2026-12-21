@@ -38,6 +38,7 @@ import { normalizeArabicText } from '../lib/arabicText';
 import { pdfItemsToText, looksReadable } from '../lib/pdfTextLines';
 import { useSearchParams } from '../hooks/useSearchParams';
 import { applySourceAnswerKey, applyVerifiedAnswerReviews, normalizeSingleQuestionReviewResponse } from '../lib/extractedAnswerReview';
+import { mergeExtractedRows } from '../lib/mergeExtractedQuestions';
 import { countVerifiedQuizQuestions, getInvalidQuizQuestions } from '../lib/quizSaveValidation';
 import { filterGeneratedQuestionsByType } from '../lib/quizGenerationValidation';
 import {
@@ -2171,7 +2172,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
               if (part.coverage) fallbackCoverages.push(part.coverage);
               if (!mergedScan.title && part.title) mergedScan.title = part.title;
               if (!mergedScan.description && part.description) mergedScan.description = part.description;
-              if (Array.isArray(part.questions)) mergedScan.questions.push(...part.questions);
+              if (Array.isArray(part.questions)) mergeExtractedRows(mergedScan.questions, part.questions);
             } catch (pageError) {
               mergedScan.warnings.push(`تعذر استخراج أسئلة الصفحة ${scanIndex + 1}: ${pageError instanceof Error ? pageError.message : String(pageError)}`);
             }
@@ -2201,7 +2202,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
               if (composed.coverage) fallbackCoverages.push(composed.coverage);
               const part = { title: composed.title, description: composed.description, quiz: composed };
               if (!merged) merged = part;
-              else if (Array.isArray(part.quiz.questions)) merged.quiz.questions = [...merged.quiz.questions, ...part.quiz.questions];
+              else if (Array.isArray(part.quiz.questions)) mergeExtractedRows(merged.quiz.questions, part.quiz.questions);
             }
             fallbackResult = merged;
             return Boolean(merged);
