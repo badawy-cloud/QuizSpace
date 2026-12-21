@@ -234,12 +234,9 @@ export function normalizeQuestions(value: unknown, allowedTypes: AllowedQuestion
     const key = `${text.replace(/\s+/g, ' ').toLowerCase()}\u0001${optionsForKey}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    const declaredType = String((raw as any).type ?? (raw as any).questionType ?? (raw as any).kind ?? '').toLowerCase();
-    const type = declaredType === 'tf' || declaredType === 'true_false' || declaredType === 'true/false'
-      ? 'tf'
-      : declaredType === 'essay' || declaredType === 'short_answer' || declaredType === 'open'
-        ? 'essay'
-        : 'mcq';
+    // The row's shape is better evidence than its label: a missing or odd type is resolved from the
+    // options it carries, so one odd row cannot cost the part its other questions.
+    const type = inferQuestionType(raw) ?? 'mcq';
     if (!allowedTypes.includes(type)) continue;
     const rawOptions = (raw as any).options ?? (raw as any).choices ?? (raw as any).answers ?? (raw as any).choiceList;
     const parsedOptions = Array.isArray(rawOptions)
@@ -263,6 +260,33 @@ export function normalizeQuestions(value: unknown, allowedTypes: AllowedQuestion
   return questions;
 }
 
+/**
+ * The type a row actually is, read from the row itself.
+ *
+ * A model that returns "type": "MCQ" or "multiple-choice" or nothing at all used to sink the whole
+ * part: the strict validator rejected the payload, the part was retried, failed again, and a page of
+ * the customer's paper came back empty. The row's shape is better evidence than its label - options
+ * mean a multiple-choice question, a True/False pair means true-false, and a stem with no options is
+ * an essay.
+ */
+export function inferQuestionType(raw: any): 'mcq' | 'tf' | 'essay' | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const declared = String(raw.type ?? raw.questionType ?? raw.kind ?? '').toLowerCase().replace(/[\s_-]+/g, '');
+  if (declared === 'tf' || declared === 'truefalse' || declared === 'trueorfalse' || declared === 'boolean') return 'tf';
+  if (declared === 'essay' || declared === 'shortanswer' || declared === 'open' || declared === 'longanswer' || declared === 'descriptive') return 'essay';
+  if (declared === 'mcq' || declared === 'multiplechoice' || declared === 'multiplechoicequestion' || declared === 'choice') return 'mcq';
+  const options = raw.options ?? raw.choices ?? raw.answers ?? raw.choiceList;
+  if (Array.isArray(options)) {
+    const texts = options
+      .map((option: unknown) => String(typeof option === 'object' && option !== null ? ((option as any).text ?? (option as any).label ?? '') : option ?? '').trim().toLowerCase())
+      .filter(Boolean);
+    if (texts.length === 2 && texts.every(text => text === 'true' || text === 'false' || text === 'صح' || text === 'خطأ' || text === 'صواب' || text === 'خطا')) return 'tf';
+    if (texts.length >= 2) return 'mcq';
+  }
+  if (typeof raw.text === 'string' && raw.text.trim()) return 'essay';
+  return null;
+}
+
 export function validateStrictQuizPayload(value: unknown, allowedTypes: AllowedQuestionType[] = ['mcq', 'tf', 'essay'], options: { allowQuestionAnswerRepair?: boolean } = {}): { valid: boolean; questions: any[]; errors: string[] } {
   const container = value && typeof value === 'object' ? value as any : null;
   const rawQuestions = Array.isArray(container?.questions) ? container.questions : null;
@@ -281,7 +305,12 @@ export function validateStrictQuizPayload(value: unknown, allowedTypes: AllowedQ
     }
     if (!Number.isInteger(q.number) || q.number < 1) errors.push(`question ${index + 1} has invalid number`);
     if (typeof q.text !== 'string' || !q.text.trim()) errors.push(`question ${index + 1} has invalid text`);
-    if (!allowedTypes.includes(q.type)) errors.push(`question ${index + 1} has invalid type`);
+    if (!allowedTypes.includes(q.type)) {
+      // With repair on, the row's shape decides its type; only a row that resolves to nothing is an
+      // error, and then it is that row, not the part.
+      const inferred = options.allowQuestionAnswerRepair ? inferQuestionType(q) : null;
+      if (!inferred || !allowedTypes.includes(inferred)) errors.push(`question ${index + 1} has invalid type`);
+    }
     if (!Array.isArray(q.options) || q.options.some((option: unknown) => typeof option !== 'string')) errors.push(`question ${index + 1} has invalid options`);
     if (q.type === 'essay') {
       // A model that writes an essay row still often fills correctIndex with 0 or leaves its options
