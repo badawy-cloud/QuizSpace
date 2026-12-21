@@ -1,3 +1,4 @@
+import { prepareExtractedQuestion } from '../lib/prepareExtractedQuestion';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import React from 'react';
 import { createQuiz } from '../lib/db';
@@ -550,22 +551,9 @@ export function useQuizGenerator() {
       const finalQuizTitle = finalTitle?.trim() || (type === 'topic' ? `اختبار: ${topic}` : 'اختبار مخصص جديد');
       const finalQuizDesc = finalDescription?.trim() || 'اختبار مخصص تم توليده بدقة كاملة بالذكاء الاصطناعي كوانتم.';
 
-      const preparedQuestions: Question[] = accumulatedQuestions.map((q: any, idx: number) => {
-        const isEnglish = !/[\u0600-\u06FF]/.test(q.text || '');
-        return {
-          id: `q-gen-${idx}-${Date.now()}`,
-          number: q.number || (idx + 1),
-          type: q.type === 'tf' ? 'tf' : q.type === 'essay' ? 'essay' : 'mcq',
-          text: q.text || '',
-          options: q.type === 'tf'
-            ? (isEnglish ? ['True', 'False'] : ['صح', 'خطأ'])
-            : q.type === 'essay' ? [] : (q.options || ['', '', '', '']),
-          correctIndex: typeof q.correctIndex === 'number' ? q.correctIndex : -1,
-          correctAnswer: q.correctAnswer || '',
-          explanation: q.explanation || '',
-          imageUrl: typeof q.imageUrl === 'string' ? q.imageUrl.trim() : '',
-        };
-      });
+      // The row keeps its provenance (answerSource, reviewRequired, generatedBy): rebuilding it from a
+      // fixed field list dropped the very thing that tells a key-sourced answer from a model's guess.
+      const preparedQuestions: Question[] = accumulatedQuestions.map((q: any, idx: number) => prepareExtractedQuestion(q, idx));
 
       const unresolvedObjectiveQuestions = preparedQuestions.filter((question) =>
         question.type !== 'essay' && (question.correctIndex < 0 || question.correctIndex >= question.options.length)

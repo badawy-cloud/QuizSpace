@@ -55,6 +55,36 @@ export function answerIsConfirmed(question: GeneratedQuestion): boolean {
   return index >= 0 && Boolean(String(options[index] || '').trim());
 }
 
+/**
+ * Where a row's answer stands, in the three states the editor shows.
+ *
+ * "Confirmed" means the document itself said so - a mark, the file's font weight, a printed key, a key
+ * table, or the answer phrase found in the source. "Model" means a model supplied it with no evidence
+ * from the file. "Unconfirmed" means there is no answer to trust at all. The badge used to have two
+ * states, so every row read "needs review" whether it was right or not, and a student learned to
+ * ignore it.
+ */
+export type AnswerProvenance = 'confirmed' | 'model' | 'unconfirmed';
+
+const MODEL_SOURCES = new Set(['reviewed', 'audited', 'unsupported']);
+
+export function answerProvenance(question: GeneratedQuestion): AnswerProvenance {
+  if ((question.textUnclear || '').trim()) return 'unconfirmed';
+  if ((question.languageMismatch || '').trim()) return 'unconfirmed';
+  if (question.reviewRequired || question.ocrReview) {
+    // A row flagged for review can still say where its answer came from, but it is not confirmed.
+    return CONFIRMED_SOURCES.has(String(question.answerSource || '')) ? 'model' : 'unconfirmed';
+  }
+  const source = String(question.answerSource || '');
+  if (CONFIRMED_SOURCES.has(source) && answerIsConfirmed(question)) return 'confirmed';
+  if (MODEL_SOURCES.has(source)) return 'model';
+  const hasAnswer = question.type === 'essay'
+    ? Boolean(String(question.correctAnswer || '').trim())
+    : typeof question.correctIndex === 'number' && question.correctIndex >= 0
+      && Boolean(String((question.options || [])[question.correctIndex] || '').trim());
+  return hasAnswer ? 'model' : 'unconfirmed';
+}
+
 export interface ReviewSummary {
   total: number;
   needsReview: number;

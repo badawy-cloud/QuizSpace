@@ -14,11 +14,10 @@ import { translations } from '../lib/i18n';
 import { getApiUrl, getAppOrigin } from '../lib/origin';
 import { supabase } from '../lib/supabaseClient';
 import { mergeScannedFigureQuestions } from '../lib/mergeScannedFigureQuestions';
-import { questionReviewFlags, REVIEW_FLAG_LABELS } from '../lib/questionReviewState';
 import { QuestionReviewSummary } from '../components/QuestionReviewSummary';
 import { ScannedFileFallback } from '../components/ScannedFileFallback';
 import { isQuestionRow } from '../lib/questionRowShape';
-import { answerIsConfirmed } from '../lib/questionReviewState';
+import { answerProvenance, answerIsConfirmed, questionReviewFlags, REVIEW_FLAG_LABELS } from '../lib/questionReviewState';
 import { useQuizGenerator } from '../hooks/useQuizGenerator';
 import { ocrAttachment } from '../lib/cosmoOcr';
 import { generateQuizFromTranscription, requestQuizTitle } from '../services/aiWorkerClient';
@@ -2776,7 +2775,20 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
                         <div className="min-w-0 flex-1">
                           <div className="mb-2.5 flex flex-wrap items-center gap-2">
                             <span className="rounded-full border border-white/15 bg-white/10 px-3 py-1 text-xs font-extrabold text-slate-200">{question.type === 'mcq' ? 'اختيار من متعدد' : question.type === 'tf' ? 'صح / خطأ' : 'مقالي'}</span>
-                            <span className={`rounded-full border px-3 py-1 text-xs font-extrabold ${answerIsConfirmed(question) ? 'border-emerald-400/40 bg-emerald-500/20 text-emerald-300' : 'border-rose-400/40 bg-rose-500/20 text-rose-300'}`}>{answerIsConfirmed(question) ? 'إجابة مؤكدة' : 'يحتاج مراجعة'}</span>
+                            <span
+                              title={answerProvenance(question) === 'confirmed'
+                                ? (isAr ? 'الإجابة مقروءة من الملف نفسه: علامة أو مفتاح أو جدول إجابات.' : 'The answer was read from the file itself: a mark, a printed key or a key table.')
+                                : answerProvenance(question) === 'model'
+                                  ? (isAr ? 'الإجابة من قراءة المحرك وليست من الملف. راجعها قبل النشر.' : 'The answer came from the engine reading, not from the file. Check it before publishing.')
+                                  : (isAr ? 'مفيش إجابة موثوقة لهذا السؤال.' : 'There is no answer to trust for this question.')}
+                              className={`rounded-full border px-3 py-1 text-xs font-extrabold ${answerProvenance(question) === 'confirmed' ? 'border-emerald-400/40 bg-emerald-500/20 text-emerald-300' : answerProvenance(question) === 'model' ? 'border-amber-400/40 bg-amber-500/20 text-amber-300' : 'border-rose-400/40 bg-rose-500/20 text-rose-300'}`}
+                            >
+                              {answerProvenance(question) === 'confirmed'
+                                ? (isAr ? 'إجابة مؤكدة من الملف' : 'Confirmed from the file')
+                                : answerProvenance(question) === 'model'
+                                  ? (isAr ? 'إجابة من المحرك — راجعها' : 'Engine answer — check it')
+                                  : (isAr ? 'يحتاج مراجعة' : 'Needs review')}
+                            </span>
                           </div>
                           <BidiText as="p" className="whitespace-pre-wrap text-right text-base font-extrabold leading-8 text-white">{cleanQuizText(question.text)}</BidiText>
                           {question.type === 'mcq' && (
