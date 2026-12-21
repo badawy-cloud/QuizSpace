@@ -45,7 +45,17 @@ shoot() {
 dump() {
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
   adb shell cat /sdcard/ui.xml > "$OUT/$1.xml" 2>/dev/null || true
+  redact "$OUT/$1.xml"
   echo "ui dump $1: $(stat -c%s "$OUT/$1.xml" 2>/dev/null || echo 0) bytes"
+}
+
+# A UI dump of a filled sign-in form is a copy of the QA account's password, and
+# these dumps are uploaded as artifacts. Every EditText's text is replaced with a
+# masked prefix and a length before the file is stored, so the artifact still
+# shows whether a field was filled and how long the value was, and never what it
+# was. Labels stay intact: they are what the taps are aimed at.
+redact() {
+  python3 tool/redact_fields.py "$1"
 }
 
 exists() { python3 tool/ui_node.py --exists "$OUT/$1.xml" "$2"; }
