@@ -80,6 +80,8 @@ const NUMBER_REVERSED = /^\s*([\.\)\-:])\s*(\d{1,3})\s+(.*)$/u;
 const ARABIC_OPTION = /^\s*[\(\[]?\s*([أ-يa-dA-D])\s*[\)\.\(\-:]\s*(.+)$/u;
 const NUMERIC_OPTION = /^\s*([1-6])\s*[\)\.\(\-]\s*(.+)$/u;
 const BULLET_OPTION = /^\s*[\u2022\*\-–—]\s+(.+)$/u;
+/** «الإجابة الصحيحة: ب» — the sheet stating its own answer in words, as the export now prints it. */
+const ANSWER_LABEL = /^\s*الإجابة\s+(?:الصحيحة|النموذجية)\s*[:：]?\s*(.+)$/u;
 
 const MARK_TOKENS = ['✓', '✔', '☑', '√', '(الصح)', 'الصح)', 'الإجابة:', 'الاجابة:', 'الجواب:'];
 
@@ -162,7 +164,11 @@ function takeLeadingMark(line: string): { marked: boolean; rest: string } {
  */
 export function splitOptionsOnOneLine(line: string): Array<{ label: string; text: string }> {
   const value = String(line || '');
-  const markers = [...value.matchAll(/(?:^|\s)([أ-يa-dA-D])\s*[\)\.]\s*/gu)];
+  let markers = [...value.matchAll(/(?:^|\s)([أ-يa-dA-D])\s*[\)\.]\s*/gu)];
+  // An export that puts its option letter in a box prints "A نص الخيار" with no punctuation after the
+  // letter. Two or more of those on one line are options; a single one is just a word starting with a
+  // letter, which is why the bare form is only accepted in company.
+  if (markers.length < 2) markers = [...value.matchAll(/(?:^|\s)([A-Da-d]|[أبجد])\s+/gu)];
   if (markers.length < 2) return [];
   const pieces: Array<{ label: string; text: string }> = [];
   markers.forEach((marker, index) => {
@@ -478,9 +484,25 @@ export function analyseQuestionPaper(
     const boldOptions: string[] = [];
     // A key printed in red marks its answer that way far more often than by weight.
     const redOptions: string[] = [];
+    let labelAnswer = '';
     for (const line of block.lines) {
+      const label = line.text.match(ANSWER_LABEL);
+      if (label) {
+        // The sheet states its answer in words. It is the answer, not part of the stem or an option.
+        labelAnswer = label[1].trim();
+        continue;
+      }
       const leading = takeLeadingMark(line.text);
       const option = stripOptionMarker(leading.rest);
+      // A row of options that share one line ("A نص الخيار B نص الخيار") is read before the single-option
+      // test, because its first marker carries no punctuation for that test to recognise.
+      const pieces = splitOptionsOnOneLine(line.text);
+      if (pieces.length > 1 && stemLines.length) {
+        for (const piece of pieces) {
+          options_list.push({ label: piece.label, text: stripMarks(piece.text), marked: markedLine(piece.text) });
+        }
+        continue;
+      }
       // An option line only counts once the stem has started and the marker looks like an option.
       if (option && stemLines.length && (option.label || options_list.length)) {
         // Two options can share one line in either script ("A) 20% B) 25% ✓"). Taking the whole line as
@@ -580,6 +602,15 @@ export function analyseQuestionPaper(
       const trusted = !shapeSegmented || redAt >= 0;
       if (!trusted) correctIndex = null;
       answerSource = trusted ? 'marked' : 'none';
+    } else if (labelAnswer && options_list.length) {
+      // «الإجابة الصحيحة: ب» names the answer by its letter, or by its own wording.
+      const byLetter = letterIndex(labelAnswer);
+      const byText = options_list.findIndex(option => option.text && option.text === stripMarks(labelAnswer));
+      const wanted = byLetter >= 0 && byLetter < options_list.length ? byLetter : byText;
+      if (wanted >= 0) {
+        correctIndex = wanted;
+        answerSource = 'label';
+      }
     } else if (!shapeSegmented && key.has(block.number) && options_list.length) {
       // A shape-segmented block carries a number this code invented, so a key entry cannot belong to it.
       const wanted = letterIndex(key.get(block.number) as string);

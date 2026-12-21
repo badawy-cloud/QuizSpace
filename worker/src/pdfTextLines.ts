@@ -14,6 +14,18 @@ const PRESENTATION_RE = /[\uFB50-\uFDFF\uFE70-\uFEFF]/u;
 const LINE_TOLERANCE = 3;
 
 /**
+ * True when a line's items already arrive in reading order: an Arabic line in logical order writes
+ * each glyph left of the previous one, so the stream runs right to left.
+ */
+function isLogicalStream(items: Array<{ x: number }>): boolean {
+  let descending = 0;
+  for (let index = 1; index < items.length; index += 1) {
+    if (items[index].x <= items[index - 1].x + 0.5) descending += 1;
+  }
+  return descending >= items.length - 1 - Math.max(1, Math.floor(items.length * 0.1));
+}
+
+/**
  * Rebuilds readable lines from pdf.js text items.
  *
  * Arabic PDFs usually store one glyph per item in visual (left to right) order, often as presentation
@@ -84,7 +96,13 @@ export function buildPdfTextLines(items: PdfTextItemLike[], isBold?: (item: PdfT
     const arabicChars = (joined.match(new RegExp(ARABIC_RE.source, 'gu')) || []).length;
     const latinChars = (joined.match(/[A-Za-z]/g) || []).length;
     const rtl = arabicChars > latinChars;
-    const ordered = [...line.items].sort((a, b) => (rtl ? b.right - a.right || a.order - b.order : a.x - b.x || a.order - b.order));
+    // A layer written in logical order emits an Arabic line right to left: every item starts left of
+    // the one before it. Sorting that by position would undo the order the file already has, so the
+    // stream order is kept when it is already the reading order. A layer written in visual order (the
+    // usual case, and what jsPDF produced before) runs the other way and is sorted below.
+    const ordered = rtl && line.items.length > 1 && isLogicalStream(line.items)
+      ? [...line.items]
+      : [...line.items].sort((a, b) => (rtl ? b.right - a.right || a.order - b.order : a.x - b.x || a.order - b.order));
     let text = '';
     ordered.forEach((it, idx) => {
       if (idx > 0) {
@@ -143,7 +161,66 @@ export function looksReadable(text: string): boolean {
   const words = text.split(/\s+/).filter(Boolean);
   if (words.length < 5) return false;
   const single = words.filter(w => w.length === 1 && ARABIC_RE.test(w)).length;
-  return single / words.length < 0.35;
+  if (single / words.length >= 0.35) return false;
+  // A layer read from a font whose glyph map is broken comes back as Latin, Greek and symbol noise
+  // around the few Arabic words it did map. Arabic text that is really Arabic is mostly Arabic.
+  const arabicLetters = (text.match(/[\u0621-\u064A\u066E-\u06D3\u06FA-\u06FF]/g) || []).length;
+  const visible = text.replace(/\s+/g, '').length;
+  if (visible > 0 && arabicLetters / visible < 0.5) return false;
+  // Words of one and two letters throughout are detached glyphs, not words.
+  const total = words.reduce((sum, word) => sum + word.length, 0);
+  if (total / words.length < 2.2) return false;
+  // A layer read through a broken glyph map is a third of it symbol noise; a real document, even a
+  // mixed Arabic/English one, stays in the low single figures.
+  return glyphNoiseRatio(text) <= 0.12;
+}
+
+const NOISE_ALLOWED = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFFA-Za-z0-9\s\u2000-\u206F\u00A0-\u00BF\u060C\u061B\u061F\u066A-\u066D\u2010-\u2027\u2030-\u205E\u2190-\u21FF]/;
+
+/**
+ * The share of a text layer that is not letters, digits or punctuation.
+ *
+ * A PDF whose font carries no usable glyph map returns its text as Greek, Hebrew, IPA and symbol
+ * noise around the few words it did map. That noise is the signal: the layer is there, and it is not
+ * the document.
+ */
+export function glyphNoiseRatio(text: string): number {
+  const visible = String(text || '').replace(/\s+/g, '');
+  if (!visible.length) return 0;
+  const noise = Array.from(visible).filter(char => !NOISE_ALLOWED.test(char)).length;
+  return noise / visible.length;
+}
+
+const MIRROR: Record<string, string> = {
+  '(': ')', ')': '(', '[': ']', ']': '[', '{': '}', '}': '{', '<': '>', '>': '<', '«': '»', '»': '«',
+};
+const ARABIC_WORD = /[\u0621-\u064A\u066E-\u06D3\u06FA-\u06FF]+/g;
+const LATIN_RUN = /[A-Za-z0-9\u0660-\u0669]+(?:[.,:][A-Za-z0-9]+)*/g;
+
+/**
+ * True when a line reads right to left the wrong way round: the whole line was stored in visual order.
+ *
+ * No Arabic word begins with a ta-marbuta, and the definite article «ال» belongs at the front of a
+ * word; in a reversed line both appear at the end instead. Two such words against no natural article
+ * is enough, which is what a page of reversed Arabic looks like.
+ */
+export function isReversedArabicLine(line: string): boolean {
+  const words = String(line || '').match(ARABIC_WORD) || [];
+  if (words.length < 3) return false;
+  let broken = 0;
+  let natural = 0;
+  for (const word of words) {
+    if (/^ة/.test(word)) broken += 2;
+    if (word.length > 3 && /لا$/.test(word)) broken += 1;
+    if (word.length > 3 && /^ال/.test(word)) natural += 1;
+  }
+  return broken >= 2 && broken > natural;
+}
+
+/** Puts a line stored in visual order back into reading order, brackets and Latin runs included. */
+export function reverseVisualLine(line: string): string {
+  const reversed = Array.from(String(line || '')).reverse().map(char => MIRROR[char] ?? char).join('');
+  return reversed.replace(LATIN_RUN, run => Array.from(run).reverse().join(''));
 }
 
 /**

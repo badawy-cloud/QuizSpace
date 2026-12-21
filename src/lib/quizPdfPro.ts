@@ -1,6 +1,7 @@
 import type { jsPDF } from 'jspdf';
 import type { Question, Quiz } from '../types';
 import { normalizeArabicText } from './arabicText';
+import { hasArabicText, installLogicalTextLayer } from './pdfLogicalText';
 
 /**
  * Professional quiz PDF layouts, drawn with jsPDF so the export stays a real
@@ -101,7 +102,14 @@ function font(ctx: Ctx, family: 'Cairo' | 'Caladea', style: 'normal' | 'bold', s
 }
 
 function wrap(ctx: Ctx, text: string, width: number): string[] {
+  // Measure in the face the line will be drawn in: a Latin face has no Arabic glyphs, so wrapping an
+  // Arabic stem in it measured every letter as a fallback width and broke the line in the wrong place.
+  const current = ctx.pdf.getFont() as { fontName?: string; fontStyle?: string };
+  const style = current.fontStyle === 'bold' ? 'bold' : 'normal';
+  const family = hasArabicText(text) ? 'Cairo' : (current.fontName === 'Caladea' ? 'Caladea' : 'Cairo');
+  if (family !== current.fontName) ctx.pdf.setFont(family, style);
   const lines = ctx.pdf.splitTextToSize(text, width) as string[];
+  if (family !== current.fontName) ctx.pdf.setFont(String(current.fontName || 'Cairo'), style);
   return lines.length ? lines : [''];
 }
 
@@ -323,9 +331,17 @@ function drawPaperQuestion(ctx: Ctx, question: Question, number: number, essayHe
   font(ctx, 'Caladea', 'normal', 10.5);
   const questionLines = wrap(ctx, questionText, textWidth);
 
-  const columns = options.length === 3 ? 3 : 2;
+  // Two columns keep the sheet short, but a wrapped option's second line lands between the other
+  // column's lines, so a reader of the text gets both options interleaved. When an option needs more
+  // than one line the row becomes one option wide and each option keeps its own words together.
   const gap = 14;
-  const columnWidth = (textWidth - gap * (columns - 1)) / columns;
+  font(ctx, 'Caladea', 'normal', 9.5);
+  let columns = options.length === 3 ? 3 : 2;
+  let columnWidth = (textWidth - gap * (columns - 1)) / columns;
+  if (columns > 1 && options.some(option => wrap(ctx, String(option), columnWidth - 22).length > 1)) {
+    columns = 1;
+    columnWidth = textWidth;
+  }
   const rows: { text: string; lines: string[]; index: number }[][] = [];
   for (let row = 0; row < Math.ceil(options.length / columns); row += 1) {
     const cells = options.slice(row * columns, row * columns + columns).map((option, offset) => {
@@ -369,16 +385,19 @@ function drawPaperQuestion(ctx: Ctx, question: Question, number: number, essayHe
     rows.forEach((cells, rowIndex) => {
       const rowHeight = optionHeights[rowIndex];
       cells.forEach((cell, columnIndex) => {
+        // An Arabic option starts at its letter, which is on the right: a sheet whose letter sits on the
+        // left reads as «text letter» and every reader, human or machine, starts in the wrong place.
         const columnLeft = textX + columnIndex * (columnWidth + gap);
+        const columnRight = columnLeft + columnWidth;
         pdf.setDrawColor(...HAIR);
         pdf.setLineWidth(0.5);
-        pdf.roundedRect(columnLeft, optionY + 1, 13, 11, 2, 2, 'S');
+        pdf.roundedRect(columnRight - 13, optionY + 1, 13, 11, 2, 2, 'S');
         font(ctx, 'Cairo', 'bold', 8);
         pdf.setTextColor(...SLATE_700);
-        pdf.text(LETTERS[cell.index] || String(cell.index + 1), columnLeft + 6.5, optionY + 9.3, { align: 'center' });
+        pdf.text(LETTERS[cell.index] || String(cell.index + 1), columnRight - 6.5, optionY + 9.3, { align: 'center' });
         font(ctx, 'Caladea', 'normal', 9.5);
         pdf.setTextColor(31, 41, 55);
-        drawBlock(ctx, cell.lines, columnLeft + 19, optionY + 9.5, 12.5, 'left');
+        drawBlock(ctx, cell.lines, columnRight - 19, optionY + 9.5, 12.5, 'right');
       });
       optionY += rowHeight + 1.5;
     });
@@ -460,12 +479,14 @@ function drawAnswerKey(ctx: Ctx, quiz: Quiz) {
     const centerX = RIGHT - col * cellWidth - cellWidth / 2;
     const options = optionsOf(question);
     const valid = options.length > 0 && typeof question.correctIndex === 'number' && question.correctIndex >= 0 && question.correctIndex < options.length;
-    font(ctx, 'Cairo', 'normal', 7);
+    // Number and letter share a baseline: a key whose number and letter sit on separate lines loses the
+    // pairing the moment the sheet is read as text, and the pairing is the whole answer.
+    font(ctx, 'Cairo', 'normal', 8);
     pdf.setTextColor(...MUTED);
-    pdf.text(String(index + 1), centerX, rowY + 8, { align: 'center' });
+    pdf.text(`${index + 1}`, centerX - 4, rowY + 16, { align: 'right' });
     font(ctx, 'Cairo', 'bold', 10);
     pdf.setTextColor(...INK);
-    pdf.text(valid ? LETTERS[question.correctIndex as number] : '—', centerX, rowY + 20, { align: 'center' });
+    pdf.text(valid ? LETTERS[question.correctIndex as number] : '—', centerX + 1, rowY + 16, { align: 'left' });
   });
 
   ctx.y = rowY + rowHeight;
@@ -686,16 +707,24 @@ function drawBookletCard(ctx: Ctx, question: Question, number: number, essayHeig
   const questionLines = wrap(ctx, questionText, innerWidth);
 
   const gap = 6;
-  const columnWidth = (innerWidth - gap) / 2;
+  // Same rule as the paper: an option that wraps gets a row of its own, so its words stay together in
+  // the text a reader gets back instead of being split around the neighbouring option.
+  font(ctx, 'Cairo', 'normal', 8.5);
+  let columns = 2;
+  let columnWidth = (innerWidth - gap) / 2;
+  if (options.some(option => wrap(ctx, String(option), columnWidth - 34).length > 1)) {
+    columns = 1;
+    columnWidth = innerWidth;
+  }
   const rows: { text: string; lines: string[]; index: number; correct: boolean }[][] = [];
-  for (let row = 0; row < Math.ceil(options.length / 2); row += 1) {
-    const cells = options.slice(row * 2, row * 2 + 2).map((option, offset) => {
+  for (let row = 0; row < Math.ceil(options.length / columns); row += 1) {
+    const cells = options.slice(row * columns, row * columns + columns).map((option, offset) => {
       font(ctx, 'Cairo', 'normal', 8.5);
       return {
         text: String(option),
         lines: wrap(ctx, String(option), columnWidth - 34),
-        index: row * 2 + offset,
-        correct: row * 2 + offset === question.correctIndex,
+        index: row * columns + offset,
+        correct: row * columns + offset === question.correctIndex,
       };
     });
     rows.push(cells);
@@ -707,8 +736,16 @@ function drawBookletCard(ctx: Ctx, question: Question, number: number, essayHeig
   const explanationLines = explanation ? wrap(ctx, explanation, innerWidth - 62) : [];
   const explanationHeight = explanation ? 10 + (explanationLines.length - 1) * 11.5 + 6 : 0;
 
+  // The answer, spelled out under the options. A green box and a drawn tick say nothing to a machine
+  // reading the sheet back, and nothing to a reader who cannot separate the green; the words and the
+  // letter say it to both.
+  const answerLetter = options.length && typeof question.correctIndex === 'number' && question.correctIndex >= 0 && question.correctIndex < options.length
+    ? LETTERS[question.correctIndex]
+    : '';
+  const answerLabelHeight = answerLetter ? 13 : 0;
+
   const cardHeight =
-    20 + (questionLines.length - 1) * 15 + 8 + (options.length ? optionsHeight : essayHeight + 8) + explanationHeight + 14;
+    20 + (questionLines.length - 1) * 15 + 8 + (options.length ? optionsHeight : essayHeight + 8) + answerLabelHeight + explanationHeight + 14;
 
   if (ctx.y + cardHeight > A4_H - BOTTOM) newPage(ctx);
 
@@ -760,7 +797,7 @@ function drawBookletCard(ctx: Ctx, question: Question, number: number, essayHeig
         pdf.setLineWidth(0.7);
         pdf.roundedRect(cellLeft, y, columnWidth, rowHeight, 6, 6, 'FD');
 
-        const circleX = cellLeft + 11;
+        const circleX = cellLeft + columnWidth - 11;
         const circleY = y + rowHeight / 2;
         pdf.setFillColor(...(cell.correct ? GREEN : WHITE));
         pdf.setDrawColor(...(cell.correct ? GREEN : [196, 181, 253] as Rgb));
@@ -773,12 +810,19 @@ function drawBookletCard(ctx: Ctx, question: Question, number: number, essayHeig
         font(ctx, 'Cairo', cell.correct ? 'bold' : 'normal', 8.5);
         pdf.setTextColor(...(cell.correct ? GREEN_TEXT : [55, 65, 81] as Rgb));
         const textBaseline = y + rowHeight / 2 - ((cell.lines.length - 1) * 11.5) / 2 + 3;
-        drawBlock(ctx, cell.lines, cellLeft + 21, textBaseline, 11.5, 'left');
+        drawBlock(ctx, cell.lines, cellLeft + columnWidth - 21, textBaseline, 11.5, 'right');
 
-        if (cell.correct) checkMark(pdf, cellLeft + columnWidth - 14, y + rowHeight / 2 + 1, 5, GREEN);
+        if (cell.correct) checkMark(pdf, cellLeft + 12, y + rowHeight / 2 + 1, 5, GREEN);
       });
       y += rowHeight + 4;
     });
+  }
+
+  if (answerLetter) {
+    font(ctx, 'Cairo', 'bold', 7.5);
+    pdf.setTextColor(...GREEN_TEXT);
+    pdf.text(`${textOf('الإجابة الصحيحة')}: ${answerLetter}`, innerRight - 2, y + 7, { align: 'right' });
+    y += answerLabelHeight;
   }
 
   if (explanation) {
@@ -854,6 +898,9 @@ export async function createQuizPdfPro(
   // Keep logical order: jsPDF shapes Arabic itself, and forcing visual RTL
   // reverses mixed Arabic/Latin runs.
   pdf.setR2L(false);
+  // Every line of the export goes out in logical order, so the file's own text layer can be read
+  // back. See pdfLogicalText.ts for why jsPDF's default order cannot be.
+  installLogicalTextLayer(pdf);
 
   const [markLight, markDark] = await Promise.all([loadMarkDataUrl('light'), loadMarkDataUrl('dark')]);
 
