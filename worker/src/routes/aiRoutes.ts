@@ -9,6 +9,7 @@ import { attachLabeledAnswers } from '../extraction/modelAnswerLines';
 import { groundEssayAnswer } from '../extraction/essayAnswerGrounding';
 import { dedupeOnStem, deduplicateSimilarQuestions } from '../transcriptionQuestionDedup';
 import { dropMetaQuestions } from '../extraction/metaQuestions';
+import { filterStemsNotInSource } from '../extraction/verbatimStem';
 import { describeEmptyGeneration, filterGroundedQuestions } from '../transcriptionGrounding';
 import { enforceOptionProvenance } from '../extraction/optionProvenance';
 import { filterUntraceableStems } from '../extraction/stemTraceability';
@@ -707,6 +708,9 @@ export async function handleAiRoutes(
     // Rows that ask about the transcription instead of the paper: a page with no readable question
     // makes the model ask the reader about the page it was given.
     let droppedMetaQuestions = 0;
+    // Rows whose stem is not a line of the transcription: comprehension questions of the model's
+    // own, arithmetic exercises, questions about the page. A scan only carries the file's questions.
+    let droppedNotInSource = 0;
     let attemptDroppedUntraceable = 0;
     let unsupportedAnswerRows = 0;
     let unverifiedRows = 0;
@@ -1152,6 +1156,12 @@ export async function handleAiRoutes(
         const read = readQuestionNumber(line);
         if (read && read.number >= 1 && read.number <= 400) paperNumbers.add(read.number);
       }
+      // A row whose stem is not in the reading is not a question from the file, whatever it looks
+      // like: the paper's own questions are lines of the transcription. This runs before the
+      // numbering cap, so the cap only ever sees rows that came from the document.
+      const inSource = filterStemsNotInSource(questions as any[], transcription);
+      questions = inSource.rows as typeof questions;
+      droppedNotInSource = inSource.dropped.length;
       const capped = capRowsToPaperNumbering(questions as any[], paperNumbers);
       const sane = dropFailedOptionRows(capped.rows);
       questions = sane.rows as typeof questions;
@@ -1193,7 +1203,7 @@ export async function handleAiRoutes(
         : `${unclear.token} → ${unclear.suggestion}`;
     }
     const droppedDuplicates = deduplicated.duplicatesDropped + stemDeduped.dropped + droppedDuplicateText;
-    const droppedTotal = droppedTooFewOptions + droppedUnresolvableAnswerKey + droppedUnsupportedGrounding + droppedUntraceableStems + droppedDuplicates + droppedMetaQuestions;
+    const droppedTotal = droppedTooFewOptions + droppedUnresolvableAnswerKey + droppedUnsupportedGrounding + droppedUntraceableStems + droppedDuplicates + droppedMetaQuestions + droppedNotInSource;
     const coverage = {
       sourceChars: transcription.length,
       sectionCount: sections.length,
@@ -1252,6 +1262,7 @@ export async function handleAiRoutes(
         scannedReviewRows,
         duplicates: droppedDuplicates,
         metaQuestions: droppedMetaQuestions,
+        notInSource: droppedNotInSource,
       },
     };
     if (!questions.length) {
@@ -1316,7 +1327,7 @@ export async function handleAiRoutes(
         audit: auditTotals,
         literalMode,
         paperSignal: questionPaperSignal(transcription),
-        scanParts: { parts: partRows, preGateRows, keptRows: questions.length, droppedByGate: Math.max(0, preGateRows - questions.length), optionsDroppedForeign, provenanceRowsOffered, provenanceRowsWithOptions, provenanceStemsLocated, droppedMetaQuestions },
+        scanParts: { parts: partRows, preGateRows, keptRows: questions.length, droppedByGate: Math.max(0, preGateRows - questions.length), optionsDroppedForeign, provenanceRowsOffered, provenanceRowsWithOptions, provenanceStemsLocated, droppedMetaQuestions, droppedNotInSource },
       },
     }, flowJobInput, userId);
     return json(responseBody, 200, headers);
