@@ -104,10 +104,11 @@ async function perPageInputs(att: OcrSource, collectedLines: OcrLine[]): Promise
           bold: /bold|semibold|black|heavy|extrabold|demi/iu.test((fontNames.get(index) || '').replace(/^[A-Z]{6}\+/, '')),
           red: redFlags[index] === true,
         })));
-        // A two-column sheet stores its text in drawing order, so the columns alternate line by line and
-        // every stem is cut in half. Read the columns the way a person does, here in the browser, because
-        // this is the reader the student's upload actually goes through.
-        const built = readColumns(builtAll).lines;
+        // Reverted to the drawing order on the owner's rule: a paper read twice is worse than a paper cut
+        // in half, because a cut stem looks broken while a duplicate looks like the paper said it twice.
+        // The column read is kept in the worker and in pdfColumns.ts; it comes back to this reader when
+        // p4 comes back at twelve rows with no duplicate and no fragment.
+        const built = builtAll;
         for (const line of built) if (line.text.trim()) collectedLines.push({ text: line.text.trim(), bold: line.bold, red: line.red });
         pages.push({ page: pageNumber, text });
       }
