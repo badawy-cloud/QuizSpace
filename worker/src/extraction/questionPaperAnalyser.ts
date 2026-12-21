@@ -337,6 +337,9 @@ export function analyseQuestionPaper(
   let expected = 1;
   // Set by a column break: the next numbered line opens a block whatever its number is.
   let restart = false;
+  // The step between consecutive questions, read from the paper's own numbering.
+  let stride = 1;
+  let strideKnown = false;
   let numbering = 'western';
 
   for (const line of lines) {
@@ -346,8 +349,24 @@ export function analyseQuestionPaper(
     // right-column question was appended to the last left-column block.
     if (line.text.trim() === COLUMN_BREAK) { restart = true; continue; }
     const read = readQuestionNumber(line.text);
-    if (read && (blocks.length === 0 ? read.number === 1 || read.number <= 3 : restart || read.number === expected)) {
+    // A two-column sheet numbers down each column - 1, 3, 5 on the left and 2, 4, 6 on the right - so the
+    // step between questions is read from the paper's own first two, not assumed to be one. Without it
+    // every second question was appended to the block above and p4's stems arrived cut in half.
+    const lastNumber = blocks.length ? blocks[blocks.length - 1].number : 0;
+    const candidate = read ? read.number : 0;
+    const learnsStride = Boolean(read) && !strideKnown && blocks.length >= 1
+      && candidate > lastNumber && candidate - lastNumber <= 3;
+    const opens = Boolean(read) && (blocks.length === 0
+      ? candidate === 1 || candidate <= 3
+      : restart
+        ? candidate !== lastNumber
+        : candidate === lastNumber + stride || learnsStride);
+    if (read && opens) {
       if (line.text.includes('١') || line.text.includes('۱')) numbering = 'arabic-indic';
+      if (!strideKnown && blocks.length >= 1) {
+        const step = read.number - lastNumber;
+        if (step >= 1 && step <= 3) { stride = step; strideKnown = true; }
+      }
       current = { number: read.number, lines: read.rest ? [{ text: read.rest, bold: line.bold }] : [] };
       blocks.push(current);
       expected = read.number + 1;
