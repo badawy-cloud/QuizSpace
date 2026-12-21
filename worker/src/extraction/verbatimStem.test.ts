@@ -53,3 +53,28 @@ describe('a stem that is not in the transcription', () => {
     expect(report.dropped[0].index).toBe(2);
   });
 });
+
+describe('OCR damage to a real question', () => {
+  const ocr = `The regression of the corpus luteum in non-pregnant farm animals is caused by:
+A) Prostaglandin F2a
+B) Prolactin
+The life span of corpus luteum in primates is about ............days.
+Mention the role prostaglandin in regression of corpus luteum (Luotelysis)?`;
+
+  it('keeps a stem the model cleaned up', () => {
+    const report = filterStemsNotInSource([
+      { text: 'Mention the role prostaglandin in regression of corpus luteum (Luteolysis)?' },
+      { text: 'The regression of the corpus luteum in non-pregnant farm animals is caused by:' },
+    ], ocr);
+    expect(report.rows).toHaveLength(2);
+    expect(report.dropped).toHaveLength(0);
+  });
+
+  it('still drops a comprehension question that borrows the page\'s words', () => {
+    const report = filterStemsNotInSource([
+      { text: 'According to the text, what is the regression of the corpus luteum caused by in farm animals?' },
+    ], ocr);
+    expect(report.rows).toHaveLength(0);
+    expect(report.dropped[0].share).toBeLessThan(0.8);
+  });
+});
