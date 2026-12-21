@@ -1,24 +1,22 @@
 # Shorebird code-push configuration.
 # https://docs.shorebird.dev
 #
-# PLACEHOLDER — NOT A REAL APP ID. This file is ready for `shorebird
-# init`, which registers the app under the owner's Shorebird account and
-# replaces the app_id below with the real one. Until then Shorebird is
-# inert: a normal `flutter build` ignores this file, and no release or
-# patch can be created against a placeholder. The app_id is not a
-# secret; commit the real one when init writes it. Full steps:
-# docs/SHOREBIRD.md.
-app_id: PLACEHOLDER-RUN-SHOREBIRD-INIT
+# The app below is registered in the owner's Shorebird organisation
+# "QuizSpace" (id 66613). The id is not a secret: Shorebird's servers use it to
+# answer a patch request, which is why it is committed. `shorebird init`
+# rewrites this file and drops the two settings under it, so check them after
+# running it.
+app_id: 9e6a16d4-8efe-4955-ac27-1c1c8b0bbf57
 
-# auto_update: the app checks for a patch in the background on launch
-# and applies it on the next restart. No code in the app drives this;
-# setting it to false would need package:shorebird_code_push.
+# auto_update: the app checks for a patch in the background on launch and
+# applies it on the next restart. No code in the app drives this; setting it to
+# false would need package:shorebird_code_push.
 auto_update: true
 
-# Build releases and patches with the Flutter version this project is
-# developed and tested against, not the newest Shorebird supports.
-# Not 3.35.3: Shorebird documents that version as carrying a Dart/Flutter
-# mismatch and tells projects to re-release on 3.35.4 or newer (their
-# 2025-09-23 note). 3.35.7 is the newest 3.35 patch and is in Shorebird's
-# list; the CI pins were moved with this file so the three agree.
+# Build releases and patches with the Flutter version this project is developed
+# and tested against, not the newest Shorebird supports. Not 3.35.3: Shorebird
+# documents that version as carrying a Dart/Flutter mismatch and tells projects
+# to re-release on 3.35.4 or newer (their 2025-09-23 note). 3.35.7 is the newest
+# 3.35 patch and is in Shorebird's list; the CI pins were moved with this file
+# so the three agree.
 flutter_version: 3.35.7
