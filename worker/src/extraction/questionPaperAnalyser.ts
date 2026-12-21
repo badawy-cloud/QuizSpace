@@ -604,7 +604,8 @@ export function analyseQuestionPaper(
       answerSource = trusted ? 'marked' : 'none';
     } else if (labelAnswer && options_list.length) {
       // «الإجابة الصحيحة: ب» names the answer by its letter, or by its own wording.
-      const byLetter = letterIndex(labelAnswer);
+      // «الإجابة الصحيحة: ب( 1948» names the letter first and then repeats the option's own text.
+      const byLetter = letterIndex(labelAnswer.match(/^[\s(\[]*([أ-يa-dA-D])/u)?.[1] || labelAnswer);
       const byText = options_list.findIndex(option => option.text && option.text === stripMarks(labelAnswer));
       const wanted = byLetter >= 0 && byLetter < options_list.length ? byLetter : byText;
       if (wanted >= 0) {
