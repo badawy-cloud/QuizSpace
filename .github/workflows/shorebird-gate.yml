@@ -36,6 +36,11 @@ on:
         required: false
         default: ''
         type: string
+      stop_after_launch:
+        description: 'Stop after the first launch and keep the screenshot and dump, to see what the harness can see'
+        required: false
+        default: false
+        type: boolean
       track:
         description: 'The track the gate patch was published to'
         required: false
@@ -147,6 +152,7 @@ jobs:
           QA_EMAIL: ${{ secrets.QA_TEST_EMAIL }}
           QA_PASSWORD: ${{ secrets.QA_TEST_PASSWORD }}
           SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
+          GATE_STOP_AFTER_LAUNCH: ${{ inputs.stop_after_launch == true && '1' || '0' }}
         with:
           api-level: ${{ env.API_LEVEL }}
           target: google_apis

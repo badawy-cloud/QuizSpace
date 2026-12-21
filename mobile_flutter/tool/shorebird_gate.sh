@@ -64,10 +64,27 @@ tap_field() {
   adb shell input tap $xy
 }
 
-launch() {
-  adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
-  adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+# A cold emulator ANRs its own launcher while the system is still settling, and
+# that dialog sits over everything and eats the taps. Clear it before touching
+# the screen, and say so when it happened.
+dismiss_system_dialogs() {
+  adb shell input keyevent KEYCODE_BACK >/dev/null 2>&1 || true
+  adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1 || true
 }
+
+launch() {
+  dismiss_system_dialogs
+  adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
+  # am start, not monkey: it names the activity, so a missing or renamed entry
+  # point is an error in the log instead of a launcher that quietly does nothing.
+  adb shell am start -W -n "$PKG/com.quizspace.badawy.MainActivity" >/dev/null 2>&1 \
+    || adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+}
+
+# Whether the accessibility tree shows the app at all. Flutter only builds its
+# semantics tree when something asks for it, so an empty dump is a fact about
+# the harness, not about the app, and it has to be visible in the log.
+app_nodes() { grep -c "package=\"$PKG\"" "$OUT/$1.xml" 2>/dev/null || true; }
 
 package_facts() {
   adb shell dumpsys package "$PKG" | grep -E 'versionCode=|versionName=|firstInstallTime=|lastUpdateTime=|signatures=' | sort -u
@@ -78,6 +95,10 @@ fail() { echo "::error::$1"; exit 1; }
 echo "== the device =="
 adb devices
 adb shell getprop ro.build.version.sdk
+# Let the system settle after boot before the first install: on a cold runner
+# the launcher itself ANRs, and that dialog lands on top of whatever is running.
+sleep 15
+dismiss_system_dialogs
 
 echo "== gate 1: install what people have, sign in, upgrade over it =="
 adb uninstall "$PKG" >/dev/null 2>&1 || true
@@ -86,9 +107,14 @@ before=$(package_facts)
 echo "$before" | tee "$OUT/package-before.txt"
 
 launch
-sleep 15
+sleep 25
 shoot gate1-01-launch
 dump gate1-01
+echo "app nodes visible to uiautomator: $(app_nodes gate1-01)"
+if [ "${GATE_STOP_AFTER_LAUNCH:-0}" = "1" ]; then
+  echo "stopping after the first launch, as asked"
+  exit 0
+fi
 
 # The app may open on the guest screen or straight on the sign-in form.
 if [ "$(exists gate1-01 'البريد الإلكتروني')" = "MISSING" ]; then
