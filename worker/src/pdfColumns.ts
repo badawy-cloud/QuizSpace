@@ -39,3 +39,23 @@ export function readColumns<T extends ColumnLine>(lines: T[]): { lines: T[]; col
   const breakLine = { text: COLUMN_BREAK, bold: false } as unknown as T;
   return { lines: [...leftLines, breakLine, ...rightLines, ...spanning], columns: 2 };
 }
+
+/**
+ * Every marker this codebase inserts into a document's text, in one list.
+ *
+ * The rule: our plumbing never travels in a prompt. A marker exists so a reader can restart at a column
+ * boundary; a model handed the same text will treat the marker as content - p4 came back with
+ * "--- عمود جديد ---" as one of its questions. Anything added here is stripped from every prompt, and
+ * the test below fails if a new marker is added without being listed.
+ */
+export const INTERNAL_MARKERS = [COLUMN_BREAK] as const;
+
+/** The text a model may see: ours removed, the paper's left alone. */
+export function stripInternalMarkers(text: string): string {
+  const value = String(text ?? '');
+  if (!value) return value;
+  return value
+    .split(/\r?\n/)
+    .filter(line => !INTERNAL_MARKERS.includes(line.trim() as (typeof INTERNAL_MARKERS)[number]))
+    .join('\n');
+}

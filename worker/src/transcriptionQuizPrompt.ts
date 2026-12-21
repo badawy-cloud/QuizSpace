@@ -1,3 +1,4 @@
+import { stripInternalMarkers } from './pdfColumns';
 import type { AllowedQuestionType } from './extraction/types';
 import { parseAllowedQuestionTypes } from './extraction/prompts';
 import { detectOutputLanguage, languageClosing, languageDirective, languageExamples, literalExamples } from './transcriptionLanguage';
@@ -9,6 +10,8 @@ export function buildTranscriptionQuizPrompt(
   allowed: AllowedQuestionType[] = parseAllowedQuestionTypes(customInstruction),
   literal = false,
 ): string {
+  // Our own markers never reach a model: they exist so a reader can restart at a column boundary.
+  transcription = stripInternalMarkers(transcription);
   // The rule is stated in the language the answer has to be written in, and the example is in that
   // language too: an Arabic-only prompt with an Arabic example is what taught the model to answer an
   // English sheet in Arabic.

@@ -2,6 +2,7 @@ import mammoth from 'mammoth';
 import { generatedQuestionTarget } from './generatedTarget';
 import { applyAuditVerdicts, auditableQuestions, buildAuditPrompt, parseAuditVerdicts } from './answerAudit';
 import { PDFDocument } from 'pdf-lib';
+import { stripInternalMarkers } from '../pdfColumns';
 import { extractPdfTextContent, extractQuestionsFromText } from '../documentExtraction';
 import { analyseQuestionPaper } from './questionPaperAnalyser';
 import { applyMarkedAnswers } from './markedAnswers';
@@ -288,7 +289,7 @@ export async function generateQuestionsFromText(
       const chunkTarget = chunkTargets[chunkIndex] || null;
       const chunkMessages = [
         messages[0],
-        { role: 'user', content: `${generatePrompt(chunkTarget, job.custom_instruction, sourceChunk)}\n\nمحتوى الملف المصدر — الجزء الحالي ${questionBank.isQuestionBank ? '(استخرج كل الأسئلة المرقمة الموجودة هنا، ولا تترك أي سؤال)' : '(استخرج كل النقاط القابلة للسؤال من هذا الجزء)'}:\n${sourceChunk}` },
+        { role: 'user', content: `${generatePrompt(chunkTarget, job.custom_instruction, stripInternalMarkers(sourceChunk))}\n\nمحتوى الملف المصدر — الجزء الحالي ${questionBank.isQuestionBank ? '(استخرج كل الأسئلة المرقمة الموجودة هنا، ولا تترك أي سؤال)' : '(استخرج كل النقاط القابلة للسؤال من هذا الجزء)'}:\n${stripInternalMarkers(sourceChunk)}` },
       ];
       let chunkError: unknown;
       try {
