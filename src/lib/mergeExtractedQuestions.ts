@@ -60,6 +60,8 @@ function stemOverlap(left: string, right: string): number {
 
 /** Two rows carry the same question number and read as the same statement. */
 const SAME_QUESTION_OVERLAP = 0.6;
+/** The same statement read twice, whatever number each read gave it. */
+const SAME_STEM_OVERLAP = 0.8;
 
 /** Answers the file itself supports. A row carrying one of these outranks a model's reading. */
 const FILE_SOURCED = new Set(['marked', 'font', 'label', 'key', 'key-table', 'grounded']);
@@ -111,6 +113,24 @@ export function mergeExtractedRows<T extends MergeableRow>(target: T[], rows: un
     // the same statement. A retry must replace what it retried, never add a second copy of it. Two
     // pages that both number from one are still told apart by the stem, which is why the number alone
     // is not enough.
+    // A second read of the same page often renumbers from one, so the number alone cannot be trusted
+    // to pair the two rows: p8's second pass came back as 13, 20, 23 and 24 against the first pass's
+    // 1, 8, 11 and 12. A stem that reads as the same statement is the stronger signal, and it is used
+    // on its own at a higher bar; the number still pairs rows whose wording drifted more.
+    const sameStem = target.findIndex(existing => stemOverlap(existing?.text, row.text) >= SAME_STEM_OVERLAP);
+    if (sameStem >= 0) {
+      const previous = target[sameStem];
+      if (answerRank(row) > answerRank(previous)) {
+        target[sameStem] = {
+          ...previous,
+          correctIndex: row.correctIndex,
+          correctAnswer: row.correctAnswer,
+          answerSource: row.answerSource,
+          reviewRequired: previous.reviewRequired === true || row.reviewRequired === true,
+        };
+      }
+      continue;
+    }
     const number = Number(row.number);
     if (Number.isInteger(number) && number > 0) {
       const at = target.findIndex(existing => Number(existing?.number) === number && stemOverlap(existing?.text, row.text) >= SAME_QUESTION_OVERLAP);

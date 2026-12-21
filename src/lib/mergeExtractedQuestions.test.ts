@@ -112,3 +112,27 @@ describe('a second read of the same page replaces the row instead of adding one'
     expect(target[0].answerSource).toBe('marked');
   });
 });
+
+describe('a second read that renumbers from one still collapses', () => {
+  it('pairs p8\'s renumbered duplicates with their originals by stem', () => {
+    const target: any[] = [
+      { number: 1, text: '١. البّأ غني بشكل أساسي بأي مكون؟', options: ['أ', 'ب', 'ج', 'د'], correctIndex: 2 },
+      { number: 8, text: 'في الحمض النووي DNA، يرتبط الأدنين مع:', options: ['أ', 'ب', 'ج', 'د'], correctIndex: 2 },
+      { number: 11, text: 'البروستاجلاندين F2 ألفا يسبب أي تغير في المبيض؟', options: ['أ', 'ب', 'ج', 'د'], correctIndex: 0 },
+      { number: 12, text: 'في قطيع من 240 بقرة، أظهرت 15% منهن شبقًا صامتًا.', options: ['24', '30', '36', '48'], correctIndex: 2 },
+    ];
+    mergeExtractedRows(target, [
+      { number: 13, text: 'اللبأ غني بشكل أساسي بأي مكون؟', options: ['أ', 'ب', 'ج', 'د'], correctIndex: 2 },
+      { number: 20, text: 'في الحمض النووي DNA, يرتبط الأدنين مع:', options: ['أ', 'ب', 'ج', 'د'], correctIndex: 2 },
+      { number: 23, text: 'البروستاجلاندين F2 ألفا يسبب أي تغير في المبيض؟', options: ['أ', 'ب', 'ج', 'د'], correctIndex: 0 },
+      { number: 24, text: 'في قطيع من 240 بقرة، أظهرت 15% منهن شبقًا صامتًا.', options: ['24', '30', '36', '48'], correctIndex: 2 },
+    ]);
+    expect(target).toHaveLength(4);
+  });
+
+  it('does not merge two different questions that share a few words', () => {
+    const target: any[] = [{ number: 6, text: 'أي هرمون يحفز عملية التبويض في الأبقار؟' }];
+    mergeExtractedRows(target, [{ number: 10, text: 'أي هرمون مسؤول عن نزول اللبن؟' }]);
+    expect(target).toHaveLength(2);
+  });
+});
