@@ -71,6 +71,30 @@ export interface OptionProvenanceOptions {
   windowChars?: number;
 }
 
+
+/** The number an option states, whatever numerals and decimal separator it uses; null when it states none. */
+export function numericValue(option: string): string | null {
+  const normalised = String(option || '')
+    .replace(/[\u0660-\u0669]/g, digit => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit)))
+    .replace(/[\u06F0-\u06F9]/g, digit => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit)))
+    .replace(/[\u066B\u066C]/g, separator => (separator === '\u066B' ? '.' : ','))
+    .replace(/[\u060C\u066C,]/g, '')
+    .replace(/\s+/g, '');
+  if (!/^[-+]?\d+(\.\d+)?$/.test(normalised)) return null;
+  return String(Number(normalised));
+}
+
+/** Every number the block states, in the same normalised form. */
+function numericBlockValues(block: string): Set<string> {
+  const values = new Set<string>();
+  const matches = String(block || '').match(/[-+]?[\d\u0660-\u0669\u06F0-\u06F9]+(?:[.,\u066B\u066C][\d\u0660-\u0669\u06F0-\u06F9]+)?/g) || [];
+  for (const match of matches) {
+    const value = numericValue(match);
+    if (value !== null) values.add(value);
+  }
+  return values;
+}
+
 /** Mutates the rows in place and reports what it took away. */
 export function enforceOptionProvenance(
   rows: ProvenanceRow[],
@@ -84,6 +108,9 @@ export function enforceOptionProvenance(
   // words, so a line range would make every row's block the whole document and nothing would fire.
   const source = normalizeBlockText(sectionText);
   if (!source || !Array.isArray(rows) || !rows.length) return { dropped: [], located: 0 };
+  // Numbers are matched against the raw section, not the normalised one: normalising strips the
+  // decimal separator, so "٠٫٢" becomes "٠٢" and a decimal option could never be found.
+  const sectionNumbers = numericBlockValues(sectionText);
   const stemPositions = rows.map(row => locate(source, String(row?.text ?? '')));
   const located = stemPositions.filter(position => position >= 0).length;
   const dropped: OptionProvenanceDrop[] = [];
@@ -123,6 +150,12 @@ export function enforceOptionProvenance(
     const end = Math.min(...bounds);
     const block = source.slice(at, Math.max(end, at + 80));
     const grounded = list.filter(option => {
+      // A numeric option is printed in whatever numerals and separator the paper uses: p8's four
+      // choices for one question are 0.2 / 0.4 / 0.5 / 2.5 in the model's answer and ٠٫٢ / ٠٫٤ / ٠٫٥ /
+      // ٢٫٥ on the page, so a literal comparison found none of them and the row lost all four as
+      // "foreign" to a stem that is full of numbers. Compare the value, not the glyphs.
+      const numeric = numericValue(option);
+      if (numeric !== null && sectionNumbers.has(numeric)) return true;
       const parts = words(option);
       if (!parts.length) return false;
       // The option has to appear as a phrase, in order, not as scattered words: "60 يوماً" is not

@@ -21,6 +21,7 @@ import { answerProvenance, answerIsConfirmed, answerCorrectedByAudit, questionRe
 import { useQuizGenerator } from '../hooks/useQuizGenerator';
 import { ocrAttachment } from '../lib/cosmoOcr';
 import { generateQuizFromTranscription, requestQuizTitle } from '../services/aiWorkerClient';
+import { recordedScanRows, scanPagesWithRows, scanRunKey } from '../lib/scanPageLedger';
 import { showToast } from '../components/Toast';
 import { askAI, askAIStream, getRememberedExtractionJobId, clearRememberedExtractionJobId, type AiChatAttachment } from '../services/aiWorkerClient';
 import DrivePicker from '../components/DrivePicker';
@@ -2160,9 +2161,15 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
           // for nothing. The fallback reads it a page at a time, exactly like the primary path.
           const fallbackPages = fallbackOcr.text.split(/^--- صفحة \d+ ---$/m).slice(1);
           const scanPages = fallbackPages.length ? fallbackPages : [fallbackOcr.text];
-          const mergedScan: any = { title: '', description: '', questions: [], warnings: [] as string[] };
+          // Pages the primary loop already produced rows for are not read again. The fallback exists
+          // for the pages it did not produce, and re-reading the rest is what put twenty-one rows into
+          // p8's draft for a twelve-question paper.
+          const fallbackScanKey = scanRunKey(uploadedFile);
+          const pagesAlreadyRead = scanPagesWithRows(fallbackScanKey);
+          const mergedScan: any = { title: '', description: '', questions: recordedScanRows(fallbackScanKey), warnings: [] as string[] };
           const fallbackPacer = new PageRequestPacer();
           for (let scanIndex = 0; scanIndex < scanPages.length; scanIndex += 1) {
+            if (pagesAlreadyRead.has(scanIndex)) continue;
             setOcrProgress(prev => prev ? { ...prev, percentage: 45 + Math.round((scanIndex / scanPages.length) * 50), message: isAr ? `قراءة الصفحة ${scanIndex + 1} من ${scanPages.length}...` : `Reading page ${scanIndex + 1} of ${scanPages.length}...` } : prev);
             await fallbackPacer.beforeRequest();
             try {

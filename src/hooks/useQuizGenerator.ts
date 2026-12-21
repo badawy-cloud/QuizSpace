@@ -9,6 +9,7 @@ import type { GenerationCoverage } from '../types';
 import { generateQuizWithFallback, validateAndCleanQuiz } from './useQuizzes';
 import { ocrAttachment } from '../lib/cosmoOcr';
 import { createExtractionJob, getExtractionJob, generateQuizFromTranscription } from '../services/aiWorkerClient';
+import { recordScanPage, resetScanLedger, scanRunKey } from '../lib/scanPageLedger';
 import { mergeGenerationCoverage } from '../lib/generationCoverage';
 import { PageRequestPacer, isRateLimitedError } from '../lib/pageRequestPacer';
 
@@ -273,6 +274,10 @@ export function useQuizGenerator() {
           // The worker allows eight expensive AI calls a minute, and a scan is one call per page:
           // this spaces them by that window instead of sending them back to back.
           const pacer = new PageRequestPacer();
+          // What this run has read, so the fallback loop can skip the pages this one already produced
+          // instead of reading the whole paper again.
+          const scanKey = scanRunKey(file);
+          resetScanLedger(scanKey);
           const merged: any = { title: '', description: '', questions: [], warnings: [] as string[] };
           const partCoverages: any[] = [];
           let failedPages = 0;
@@ -310,7 +315,10 @@ export function useQuizGenerator() {
               if (part.coverage) partCoverages.push(part.coverage);
               if (!merged.title && part.title) merged.title = part.title;
               if (!merged.description && part.description) merged.description = part.description;
-              if (Array.isArray(part.questions)) mergeExtractedRows(merged.questions, part.questions);
+              if (Array.isArray(part.questions)) {
+                mergeExtractedRows(merged.questions, part.questions);
+                recordScanPage(scanKey, index, part.questions);
+              }
               if (part.warnings?.length) merged.warnings.push(...part.warnings);
             } catch (error) {
               failedPages += 1;

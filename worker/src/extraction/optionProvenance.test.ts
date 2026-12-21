@@ -58,3 +58,25 @@ describe('enforceOptionProvenance', () => {
     expect(rows[0].optionsUnreadable).toBe(true);
   });
 });
+
+describe('numeric options are compared as numbers, not glyphs', () => {
+  it('keeps p8\'s four numeric choices when the page prints them in Arabic-Indic numerals', () => {
+    const rows: any[] = [{
+      number: 7,
+      text: 'يرتفع السعر من 20 إلى 25 وتنخفض الكمية المطلوبة بنسبة 10%. معامل المرونة يساوي:',
+      options: ['0.2', '0.4', '0.5', '2.5'],
+    }];
+    const section = 'يرتفع السعر من 20 إلى 25 وتنخفض الكمية المطلوبة بنسبة 10%. معامل المرونة يساوي: أ) ٠٫٢ ب) ٠٫٤ ج) ٠٫٥ د) ٢٫٥';
+    const report = enforceOptionProvenance(rows, section);
+    expect(report.dropped).toHaveLength(0);
+    expect(rows[0].options).toEqual(['0.2', '0.4', '0.5', '2.5']);
+  });
+
+  it('still drops a foreign option set of numbers the page does not state', () => {
+    const rows: any[] = [{ number: 3, text: 'كم عدد الأبقار في القطيع؟', options: ['0.2', '0.4'] }];
+    const section = 'كم عدد الأبقار في القطيع؟ أ) ٢٤ ب) ٣٠ ج) ٣٦ د) ٤٨';
+    const report = enforceOptionProvenance(rows, section);
+    expect(report.dropped).toHaveLength(1);
+    expect(rows[0].options).toEqual([]);
+  });
+});
