@@ -22,6 +22,7 @@ import { useQuizGenerator } from '../hooks/useQuizGenerator';
 import { ocrAttachment } from '../lib/cosmoOcr';
 import { generateQuizFromTranscription, requestQuizTitle } from '../services/aiWorkerClient';
 import { recordedScanRows, scanPageTextAlreadyRead, scanPagesWithRows, scanRunKey } from '../lib/scanPageLedger';
+import { numberedQuestionLines, uncoveredQuestions } from '../../worker/src/extraction/coverageGap';
 import { renumberExtractedQuestions } from '../lib/renumberExtractedQuestions';
 import { showToast } from '../components/Toast';
 import { askAI, askAIStream, getRememberedExtractionJobId, clearRememberedExtractionJobId, type AiChatAttachment } from '../services/aiWorkerClient';
@@ -2179,7 +2180,18 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
           const mergedScan: any = { title: '', description: '', questions: recordedScanRows(fallbackScanKey), warnings: [] as string[] };
           const fallbackPacer = new PageRequestPacer();
           for (let scanIndex = 0; scanIndex < scanPages.length; scanIndex += 1) {
-            if (pagesAlreadyRead.has(scanIndex) || scanPageTextAlreadyRead(fallbackScanKey, scanPages[scanIndex])) continue;
+            // The ledger says what has been read; the paper says what still needs reading. A page the
+            // primary half-read is in the ledger with a row or two, and skipping it on that basis is
+            // what made a page group vanish from a run - and a different one each time, because which
+            // pages the primary managed is not stable. A page whose numbered questions are not all
+            // covered by the rows we already hold is read here, whatever the ledger claims. A page
+            // with no numbering (an unnumbered essay page) has nothing to check, so it keeps the
+            // ledger's rule.
+            const pageQuestions = numberedQuestionLines(scanPages[scanIndex]);
+            const pageCovered = pageQuestions.length
+              ? uncoveredQuestions(pageQuestions, recordedScanRows(fallbackScanKey) as any[]).length === 0
+              : (pagesAlreadyRead.has(scanIndex) || scanPageTextAlreadyRead(fallbackScanKey, scanPages[scanIndex]));
+            if (pageCovered) continue;
             setOcrProgress(prev => prev ? { ...prev, percentage: 45 + Math.round((scanIndex / scanPages.length) * 50), message: isAr ? `قراءة الصفحة ${scanIndex + 1} من ${scanPages.length}...` : `Reading page ${scanIndex + 1} of ${scanPages.length}...` } : prev);
             await fallbackPacer.beforeRequest();
             try {
@@ -2259,7 +2271,10 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
               const reasons = c?.droppedByReason || {};
               const untraceable = Array.isArray(c?.untraceableStemSamples) ? c.untraceableStemSamples : [];
               const grounding = Array.isArray(c?.groundingDropSamples) ? c.groundingDropSamples : [];
-              if (!(c?.questionsDropped > 0) && !untraceable.length && !grounding.length) return;
+              // Every part prints, not only a part that dropped something. The blind spot was real: a
+              // run with zero drops showed no per-part line at all, which is exactly the run where a
+              // whole page group can go missing without anything reporting it.
+              if (!c) return;
               const sample = (rows: any[], pick: (row: any) => string) => rows.slice(0, 2)
                 .map((row: any) => pick(row).replace(/\s+/g, ' ').slice(0, 26)).join(' ~ ');
               const dropSamples: any[] = Array.isArray(reasons.notInSourceDropSamples) ? reasons.notInSourceDropSamples : [];
