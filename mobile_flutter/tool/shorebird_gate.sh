@@ -200,6 +200,128 @@ shoot gate1-04-signed-in
 dump gate1-04
 [ "$(exists gate1-04 'الرئيسية')" = "FOUND" ] || fail "the shipped APK did not reach the home screen after signing in, so the upgrade gate has nothing to compare"
 
+# == the security cards, one action at a time ===============================
+# A member reported the four cards above account deletion as buttons that sit
+# there and do nothing. All four go to the account-security function, and the
+# cards only render once register_session answered (otherwise the block is one
+# «لسه بتتفعّل» message), so the answer exists only on a device. This walks to
+# the cards, taps one action at a time, and records what the screen says after
+# each tap. It records, it does not judge: a failure is an Arabic sentence in a
+# TextView, and that sentence is the evidence.
+#
+# Two actions are deliberately left alone: «تسجيل الخروج من كل الأجهزة التانية»
+# signs the account out of every other device, and «جدولة حذف حسابي» schedules a
+# real deletion. The walk opens the deletion form and backs out of it instead.
+
+screen_text() {
+  grep -o 'text="[^"]*"' "$OUT/$1.xml" 2>/dev/null | sed 's/text="//;s/"$//' \
+    | grep -v '^$' | sort -u | tr '\n' '|'
+}
+
+scroll_to_label() {
+  local label="$1" tries="${2:-8}" i=0
+  while [ "$i" -lt "$tries" ]; do
+    if [ "$(exists "sec-scroll-$i" "$label")" = "FOUND" ]; then return 0; fi
+    adb shell input swipe 540 1750 540 650 260 >/dev/null 2>&1 || true
+    sleep 2
+    dump "sec-scroll-$i"
+    i=$((i + 1))
+  done
+  return 1
+}
+
+tap_and_record() {
+  local step="$1" label="$2" wait_s="${3:-12}"
+  dump "sec-$step-before"
+  if [ "$(exists "sec-$step-before" "$label")" = "MISSING" ]; then
+    echo "security $step: '$label' is not on screen; nothing tapped"
+    return 0
+  fi
+  shoot "sec-$step-before"
+  tap_text "sec-$step-before" "$label" || return 0
+  sleep "$wait_s"
+  shoot "sec-$step-after"
+  dump "sec-$step-after"
+  echo "security $step after '$label': $(screen_text "sec-$step-after")"
+}
+
+open_settings() {
+  local menu
+  for menu in 'فتح القائمة' 'القائمة' 'حسابي' 'الملف الشخصي'; do
+    dump sec-nav
+    if [ "$(exists sec-nav 'الإعدادات')" = "FOUND" ]; then break; fi
+    if [ "$(exists sec-nav "$menu")" = "FOUND" ]; then
+      tap_text sec-nav "$menu" || true
+      sleep 3
+    fi
+  done
+  dump sec-nav
+  if [ "$(exists sec-nav 'الإعدادات')" = "FOUND" ]; then
+    tap_text sec-nav 'الإعدادات' || true
+    sleep 5
+    return 0
+  fi
+  echo "security: «الإعدادات» was never reachable; the screen shows: $(screen_text sec-nav)"
+  return 1
+}
+
+dismiss_system_dialogs
+if open_settings; then
+  shoot sec-02-settings
+  dump sec-02-settings
+  if [ "$(exists sec-02-settings 'لسه بتتفعّل')" = "FOUND" ]; then
+    echo "security: the cards are replaced by the «لسه بتتفعّل» message, so register_session or sessions() failed before any button existed"
+  else
+    scroll_to_label 'الأمان والحساب' 6 || echo "security: «الأمان والحساب» never came on screen; showing: $(screen_text sec-scroll-0)"
+    shoot sec-03-security
+    dump sec-03-security
+
+    # 1. Two-step verification: enrolling must answer with a key or an error.
+    if scroll_to_label 'تفعيل التحقق بخطوتين' 4; then
+      tap_and_record 1 'تفعيل التحقق بخطوتين'
+    else
+      echo "security 1: no «تفعيل التحقق بخطوتين» on screen (2FA may already be on); showing: $(screen_text sec-03-security)"
+    fi
+
+    # 2. Drive backup. When Drive is not connected the card only offers the
+    #    connect button, which leaves the app for Google consent: record it.
+    if scroll_to_label 'احفظ نسخة الآن' 4; then
+      tap_and_record 2 'احفظ نسخة الآن' 20
+    else
+      echo "security 2: no «احفظ نسخة الآن»; «اربط Google Drive» is $(exists sec-03-security 'اربط Google Drive')"
+    fi
+
+    # 3. Device sessions: the list itself is proof that sessions() answered.
+    if scroll_to_label 'الأجهزة والجلسات النشطة' 4; then
+      shoot sec-04-sessions
+      dump sec-04-sessions
+      echo "security 3 sessions card: $(screen_text sec-04-sessions)"
+      echo "security 3: the revoke button was not tapped (it signs the account out everywhere else)"
+    else
+      echo "security 3: the sessions card never came on screen"
+    fi
+
+    # 4. Account deletion: open the form, never schedule.
+    if scroll_to_label 'طلب حذف الحساب' 4; then
+      tap_and_record 4 'طلب حذف الحساب'
+      if [ "$(exists sec-4-after 'للتأكيد اكتب بريد حسابك')" = "FOUND" ]; then
+        echo "security 4: the confirm form opened"
+        if tap_text sec-4-after 'خلي حسابي'; then
+          sleep 2
+          dump sec-5-back
+          echo "security 4: backed out without scheduling"
+        fi
+      else
+        echo "security 4: the confirm form did NOT open"
+      fi
+    else
+      echo "security 4: no «طلب حذف الحساب» on screen"
+    fi
+  fi
+  shoot sec-99-final
+  echo "== security walk done: sec-*.xml and sec-*.png in $OUT =="
+fi
+
 echo "== the upgrade itself =="
 adb install -r "$BASE_APK"
 after=$(package_facts)
