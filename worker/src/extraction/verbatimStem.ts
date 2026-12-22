@@ -31,6 +31,8 @@ function normalize(text: string): string {
 export interface VerbatimStemReport<T> {
   rows: T[];
   dropped: Array<{ index: number; stem: string; share?: number }>;
+  /** Rows kept although their stem is only partly in the source, when flagging was asked for. */
+  flagged: Array<{ index: number; stem: string; share?: number }>;
 }
 
 /**
@@ -101,11 +103,29 @@ function contiguousMatchShare(stemTokens: string[], sourceTokens: string[]): num
  * A stem of fewer than four words is left alone: a one-word or two-word stem carries too little to
  * be judged, and dropping it would cost a real question from a short-answer paper.
  */
-export function filterStemsNotInSource<T extends Record<string, any>>(rows: T[], transcript: string): VerbatimStemReport<T> {
+export interface VerbatimStemOptions {
+  /**
+   * Keep a row whose stem only partly lines up, flagged for review, instead of dropping it. For a
+   * scanned file the transcription is itself an approximate reading, so "not in the source" measures
+   * the drift between two readings of the same page, not a question that was never on the paper.
+   * The text-layer path leaves this off: there the transcription is the document, and the guard holds.
+   */
+  flagBelowThreshold?: boolean;
+  /** Share at or above which a flagged row is still worth keeping. Below it, the row is dropped. */
+  floorShare?: number;
+}
+
+export function filterStemsNotInSource<T extends Record<string, any>>(
+  rows: T[],
+  transcript: string,
+  options: VerbatimStemOptions = {},
+): VerbatimStemReport<T> {
   const source = normalize(transcript);
   const sourceTokens = source.split(' ').filter(Boolean);
   const kept: T[] = [];
   const dropped: Array<{ index: number; stem: string; share?: number }> = [];
+  const flagged: Array<{ index: number; stem: string; share?: number }> = [];
+  const floorShare = typeof options.floorShare === 'number' ? options.floorShare : 0.4;
   (Array.isArray(rows) ? rows : []).forEach((row, index) => {
     const stem = normalize(row?.text || '');
     if (!stem) {
@@ -127,7 +147,14 @@ export function filterStemsNotInSource<T extends Record<string, any>>(rows: T[],
       kept.push(row);
       return;
     }
+    if (options.flagBelowThreshold && share >= floorShare) {
+      // The row is kept and marked, not thrown away: the reader sees a draft to check, and the count
+      // of these is reported separately from the rows that were dropped.
+      flagged.push({ index: index + 1, stem: String(row?.text || '').slice(0, 140), share: Number(share.toFixed(2)) });
+      kept.push({ ...row, reviewRequired: true, stemNotInSource: true });
+      return;
+    }
     dropped.push({ index: index + 1, stem: String(row?.text || '').slice(0, 140), share: Number(share.toFixed(2)) });
   });
-  return { rows: kept, dropped };
+  return { rows: kept, dropped, flagged };
 }

@@ -854,6 +854,10 @@ export async function handleAiRoutes(
     let printedKeyOverrode = 0;
     let printedKeyDisagreed = 0;
     let printedKeyUsable = 0;
+    // Rows a scan read whose stem is only partly in the transcription: kept and flagged, counted apart
+    // from the rows that were dropped.
+    let flaggedNotInSource = 0;
+    const notInSourceFlagSamples: Array<{ index: number; stem: string; share?: number }> = [];
     let answerLabelsDropped = 0;
     const answerLabelSamples: string[] = [];
     // Essay answers the source does not support, dropped rather than shipped as a key.
@@ -1241,9 +1245,16 @@ export async function handleAiRoutes(
       // A row whose stem is not in the reading is not a question from the file, whatever it looks
       // like: the paper's own questions are lines of the transcription. This runs before the
       // numbering cap, so the cap only ever sees rows that came from the document.
-      const inSource = filterStemsNotInSource(questions as any[], transcription);
+      // A scan's transcription is an approximate reading, so a stem that only partly lines up is a
+      // draft to check rather than a question that was never on the paper: it is kept and flagged,
+      // and the count is reported on its own line. The text-layer path keeps the plain drop.
+      const inSource = filterStemsNotInSource(questions as any[], transcription, { flagBelowThreshold: true, floorShare: 0.4 });
       questions = inSource.rows as typeof questions;
       droppedNotInSource = inSource.dropped.length;
+      flaggedNotInSource = inSource.flagged.length;
+      for (const sample of inSource.flagged) {
+        if (notInSourceFlagSamples.length < 20) notInSourceFlagSamples.push(sample);
+      }
       // A page of essay headings is read as a list: every heading the model did not return becomes
       // a row whose stem is the paper's own line. Only in literal mode, and only on a page with no
       // options, so an MCQ page can never grow rows this way.
@@ -1347,6 +1358,10 @@ export async function handleAiRoutes(
             ...(printedKeyUsable || printedKeyOverrode || printedKeyDisagreed
               ? [`DIAG2 printed-key usable=${printedKeyUsable} overrode=${printedKeyOverrode} disagreed=${printedKeyDisagreed}`]
               : []),
+            // Kept, not dropped: a reader has to know that some rows are drafts, and how many.
+            ...(flaggedNotInSource
+              ? [`و${flaggedNotInSource} سؤال منهم لم نجد نصّه حرفيًا في قراءة الملف، فاعتبرناه مسودة تحتاج مراجعة.`]
+              : []),
           ],
           scannedReview: { rows: scannedReviewRows, ...(scannedOptionDefects ? { optionDefects: scannedOptionDefects } : {}), ...(scannedCap ? { cap: scannedCap } : {}) },
         }
@@ -1366,6 +1381,7 @@ export async function handleAiRoutes(
         duplicates: droppedDuplicates,
         metaQuestions: droppedMetaQuestions,
         notInSource: droppedNotInSource,
+        notInSourceFlagged: flaggedNotInSource,
         essayHeadings: essayHeadingsAdded,
       },
     };
