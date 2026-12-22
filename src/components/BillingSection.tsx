@@ -782,12 +782,16 @@ export function BillingSection({ userId, userEmail, lang, isPremium, userName = 
               >
                 <div>
                   {/* Badge */}
-                  <div className="flex justify-between items-center mb-3">
-                    <span className={`text-xs font-black tracking-wider px-3 py-1 rounded-full border ${p.badgeColor}`}>
+                  {/* The two chips share one narrow row: a long plan badge ("مدارس ومؤسسات") wrapped
+                      onto a second line and the current-plan chip drew over it. They never wrap their
+                      own text and the row wraps instead, so the worst case is two rows, never an
+                      overlap. */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                    <span className={`text-xs font-black tracking-wider px-3 py-1 rounded-full border whitespace-nowrap ${p.badgeColor}`}>
                       {p.badge}
                     </span>
                     {isCurrentPlan && (
-                      <span className="rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 text-xs font-black text-emerald-700 dark:text-emerald-300">
+                      <span className="rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 text-xs font-black text-emerald-700 dark:text-emerald-300 whitespace-nowrap shrink-0">
                         {isAr ? 'باقتك الحالية' : 'Current'}
                       </span>
                     )}
