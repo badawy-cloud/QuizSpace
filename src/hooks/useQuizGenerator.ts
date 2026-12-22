@@ -18,6 +18,7 @@ import { PageRequestPacer, isRateLimitedError } from '../lib/pageRequestPacer';
 import { rereadUnreadablePages } from '../lib/scanPageReread';
 import { capRowsToPageNumbering } from '../lib/pageRowCap';
 import { renderPdfPageImage } from '../lib/renderPdfPageImage';
+import { ANSWER_KEY_BAND_FROM, readAnswerKeyBands } from '../lib/pageAnswerKeyBand';
 
 
 export interface ProgressState {
@@ -263,6 +264,19 @@ export function useQuizGenerator() {
             },
           });
           parts = reread.pages;
+          // A page that names the paper's own answer key but carries no table of it is read again
+          // from the band below the cards, where the grid sits. That grid is the paper's answer for
+          // every question; without it the keys on the page are the model's guesses.
+          const answerKey = await readAnswerKeyBands({
+            pages: parts,
+            pageNumbers: parts.map((_, index) => recoveredPageNumbers[index] || index + 1),
+            readPageBand: async pageNumber => {
+              const rendered = await renderPdfPageImage(file, pageNumber, { fromFraction: ANSWER_KEY_BAND_FROM });
+              const imageOcr = await ocrAttachment({ name: rendered.name, data: rendered.data, mimeType: rendered.mimeType });
+              return imageOcr.text;
+            },
+          });
+          parts = answerKey.pages;
           // A page that is still empty after the re-read is named, not sent: a request on it would only
           // be told again that it holds nothing.
           reread.unread.forEach(pageNumber => { if (!unreadPages.includes(pageNumber)) unreadPages.push(pageNumber); });

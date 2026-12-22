@@ -27,6 +27,7 @@ import { numberedQuestionLines, uncoveredQuestions } from '../../worker/src/extr
 import { rereadUnreadablePages } from '../lib/scanPageReread';
 import { capRowsToPageNumbering } from '../lib/pageRowCap';
 import { renderPdfPageImage } from '../lib/renderPdfPageImage';
+import { ANSWER_KEY_BAND_FROM, readAnswerKeyBands } from '../lib/pageAnswerKeyBand';
 import { renumberExtractedQuestions } from '../lib/renumberExtractedQuestions';
 import { showToast } from '../components/Toast';
 import { askAI, askAIStream, getRememberedExtractionJobId, clearRememberedExtractionJobId, type AiChatAttachment } from '../services/aiWorkerClient';
@@ -2219,6 +2220,17 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
             },
           });
           scanPages = fallbackReread.pages;
+          // The paper's own answer key, read from the band under the cards, same as the primary loop.
+          const fallbackAnswerKey = await readAnswerKeyBands({
+            pages: scanPages,
+            pageNumbers: scanPages.map((_, index) => index + 1),
+            readPageBand: async pageNumber => {
+              const rendered = await renderPdfPageImage(uploadedFile, pageNumber, { fromFraction: ANSWER_KEY_BAND_FROM });
+              const imageOcr = await ocrAttachment({ name: rendered.name, data: rendered.data, mimeType: rendered.mimeType, visionProvider: 'cerebras' });
+              return imageOcr.text;
+            },
+          });
+          scanPages = fallbackAnswerKey.pages;
           // Pages the primary loop already produced rows for are not read again. The fallback exists
           // for the pages it did not produce, and re-reading the rest is what put twenty-one rows into
           // p8's draft for a twelve-question paper.
