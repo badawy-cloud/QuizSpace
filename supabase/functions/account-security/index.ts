@@ -25,7 +25,15 @@ import {
 } from "../_shared/securityCore.ts";
 
 type Ctx = { client: SupabaseClient; url: string; firebaseProjectId: string };
-type Identity = { uid: string; email: string; provider: "supabase" | "firebase"; authSessionId: string | null };
+type Identity = {
+  uid: string;
+  email: string;
+  provider: "supabase" | "firebase";
+  authSessionId: string | null;
+  /// Which sign-in this token belongs to: the Supabase session id, or the
+  /// Firebase auth_time. A challenge is tied to this, not to an app open.
+  signInKey: string | null;
+};
 type Row = Record<string, unknown>;
 
 const EMAIL_FROM = "Quiz Space <noreply@quiz-space.live>";
@@ -112,6 +120,7 @@ async function resolveIdentity(ctx: Ctx, request: Request): Promise<Identity> {
       email: (data.user.email ?? "").toLowerCase(),
       provider: "supabase",
       authSessionId,
+      signInKey: authSessionId,
     };
   };
 
@@ -131,7 +140,16 @@ async function resolveIdentity(ctx: Ctx, request: Request): Promise<Identity> {
       if (error) return null;
       const row = (Array.isArray(data) ? data[0] : data) as Row | null;
       const uid = str(row?.app_user_uid, 256);
-      return uid ? { uid, email, provider: "firebase", authSessionId: null } : null;
+      const authTime = Number(claims.auth_time);
+      return uid
+        ? {
+          uid,
+          email,
+          provider: "firebase",
+          authSessionId: null,
+          signInKey: Number.isFinite(authTime) && authTime > 0 ? `fb:${authTime}` : null,
+        }
+        : null;
     } catch {
       return null;
     }
@@ -209,10 +227,19 @@ function isTrusted(session: Row | null): boolean {
   return Boolean(session && session.trusted === true && !session.revoked_at);
 }
 
-async function issueToken(ctx: Ctx, sessionId: string): Promise<string> {
+async function issueToken(ctx: Ctx, sessionId: string, signInKey: string | null = null): Promise<string> {
   const token = randomToken();
   await ctx.client.from("qs_device_sessions")
-    .update({ session_token_hash: await sha256Hex(token), trusted: true, revoked_at: null, last_seen_at: new Date().toISOString() })
+    .update({
+      session_token_hash: await sha256Hex(token),
+      trusted: true,
+      revoked_at: null,
+      last_seen_at: new Date().toISOString(),
+      // The sign-in this trust was granted for. A later app open carries the
+      // same key and is not challenged again; a fresh sign-in carries a new
+      // one and is (Youssef, 22 Dec 12:30).
+      ...(signInKey ? { trusted_sign_in: signInKey } : {}),
+    })
     .eq("id", sessionId);
   return token;
 }
@@ -272,12 +299,12 @@ async function verifySecondFactor(ctx: Ctx, uid: string, code: string): Promise<
   return true;
 }
 
-async function trustSession(ctx: Ctx, uid: string, session: Row): Promise<string> {
+async function trustSession(ctx: Ctx, identity: Identity, session: Row): Promise<string> {
   await ctx.client.from("qs_login_challenges")
     .update({ status: "consumed", resolved_at: new Date().toISOString() })
     .eq("device_session_id", session.id).eq("status", "pending");
-  await clearFailures(ctx, uid);
-  return issueToken(ctx, String(session.id));
+  await clearFailures(ctx, identity.uid);
+  return issueToken(ctx, String(session.id), identity.signInKey);
 }
 
 function clientIp(request: Request): string {
@@ -322,7 +349,7 @@ async function registerSession(ctx: Ctx, identity: Identity, request: Request, b
     }).select("*").single();
     if (error) throw new Error("security_not_ready");
     session = data as Row;
-    if (!twoFactor) issuedToken = await issueToken(ctx, String(session.id));
+    if (!twoFactor) issuedToken = await issueToken(ctx, String(session.id), identity.signInKey);
   } else {
     const wasRevoked = Boolean(session.revoked_at);
     const patch: Row = {
@@ -342,10 +369,19 @@ async function registerSession(ctx: Ctx, identity: Identity, request: Request, b
     }
     await ctx.client.from("qs_device_sessions").update(patch).eq("id", session.id);
     session = { ...session, ...patch };
-    if (!twoFactor && !presentedValid) issuedToken = await issueToken(ctx, String(session.id));
+    if (!twoFactor && !presentedValid) issuedToken = await issueToken(ctx, String(session.id), identity.signInKey);
   }
 
-  const trustedNow = isTrusted(session) && (presentedValid || issuedToken !== null);
+  // Two-factor is asked when a member signs in, not every time he opens the
+  // app (Youssef, 22 Dec 12:30). A device that was trusted during this same
+  // sign-in stays trusted; a new sign-in, a new device or a revoked one still
+  // has to prove itself. Before this, the presented token decided it, so a
+  // device whose token had been rotated - or a 2FA device that never got one -
+  // was challenged on every open.
+  const signedInFresh = twoFactor &&
+    identity.signInKey !== null &&
+    String(session.trusted_sign_in ?? "") !== identity.signInKey;
+  const trustedNow = isTrusted(session) && !signedInFresh;
   const base: Row = {
     two_factor_enabled: twoFactor,
     trusted: trustedNow,
@@ -453,7 +489,7 @@ async function verifyCode(ctx: Ctx, identity: Identity, body: Row): Promise<Resp
     await recordFailure(ctx, identity.uid);
     return fail("invalid_code", 400, "الكود غير صحيح أو منتهي. راجعه وحاول مرة أخرى.");
   }
-  const token = await trustSession(ctx, identity.uid, found.session);
+  const token = await trustSession(ctx, identity, found.session);
   return response({ trusted: true, session_token: token });
 }
 
@@ -512,7 +548,7 @@ async function pollChallenge(ctx: Ctx, identity: Identity, body: Row): Promise<R
     return response({ status: "expired" });
   }
   if (challenge.status === "approved") {
-    const token = await trustSession(ctx, identity.uid, found.session);
+    const token = await trustSession(ctx, identity, found.session);
     return response({ status: "approved", trusted: true, session_token: token });
   }
   return response({ status: challenge.status });
