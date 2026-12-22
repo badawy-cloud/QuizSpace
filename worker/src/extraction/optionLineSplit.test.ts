@@ -50,3 +50,27 @@ describe('a punctuated option whose text holds bare letters', () => {
     expect(splitOptionsOnOneLine('A. A cow with a retained placenta')).toEqual([]);
   });
 });
+
+describe('five-option papers and short answer labels', () => {
+  it('keeps option E and resolves a key that points at it', () => {
+    const paper = [
+      '1. Which is the largest ocean?',
+      'A. Atlantic', 'B. Indian', 'C. Arctic', 'D. Southern', 'E. Pacific',
+      '2. Which is a prime number?',
+      'A. 9', 'B. 15', 'C. 17', 'D. 21', 'E. 27',
+      'Answer Key', '1-E 2-C',
+    ].join('\n');
+    const analysed = analyseQuestionPaper(paper);
+    expect(analysed.questions.map(q => q.options.length)).toEqual([5, 5]);
+    expect(analysed.questions.map(q => q.options[q.correctIndex ?? -1]?.text)).toEqual(['Pacific', '17']);
+  });
+
+  it('reads الإجابة: and Ans: as printed answer labels', () => {
+    const paper = [
+      '1. ما أكبر محيط؟', 'أ) الأطلسي', 'ب) الهندي', 'ج) الهادئ', 'د) المتجمد', 'الإجابة: ج',
+      '2. Which is a mammal?', 'A) Shark', 'B) Dolphin', 'C) Octopus', 'D) Penguin', 'Ans: B',
+    ].join('\n');
+    const analysed = analyseQuestionPaper(paper);
+    expect(analysed.questions.map(q => q.options[q.correctIndex ?? -1]?.text)).toEqual(['الهادئ', 'Dolphin']);
+  });
+});

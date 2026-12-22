@@ -77,11 +77,11 @@ const NUMBER_REVERSED = /^\s*([\.\)\-:])\s*(\d{1,3})\s+(.*)$/u;
 // The label may arrive wrapped in a bracket - "(a) Luteolysis", "[ب] ..." - which is how a Word export
 // and many printed sheets write their options. Without the optional opener the option was not an option
 // at all, so the mark on it had nowhere to land.
-const ARABIC_OPTION = /^\s*[\(\[]?\s*([أ-يa-dA-D])\s*[\)\.\(\-:]\s*(.+)$/u;
+const ARABIC_OPTION = /^\s*[\(\[]?\s*([أ-يa-fA-F])\s*[\)\.\(\-:]\s*(.+)$/u;
 const NUMERIC_OPTION = /^\s*([1-6])\s*[\)\.\(\-]\s*(.+)$/u;
 const BULLET_OPTION = /^\s*[\u2022\*\-–—]\s+(.+)$/u;
 /** «الإجابة الصحيحة: ب» — the sheet stating its own answer in words, as the export now prints it. */
-const ANSWER_LABEL = /^\s*(?:الإجابة\s+(?:الصحيحة|النموذجية)\s*[:：]?|(?:Correct\s+)?Answer\s*[:：])\s*(.+)$/iu;
+const ANSWER_LABEL = /^\s*(?:(?:الإجابة|الاجابة|الجواب)(?:\s+(?:الصحيحة|النموذجية|المثالية|الصحيح))?\s*[:：]|(?:Correct\s+Answer|Model\s+Answer|Answer|Ans\.?)\s*[:：])\s*(.+)$/iu;
 
 const KEY_HEADING = /^\s*(?:Answer\s+Key|مفتاح\s+(?:الإجابات|الاجابات)|الإجابات\s+الصحيحة|الاجابات\s+الصحيحة)\s*[:：]?\s*$/iu;
 const MARK_TOKENS = ['✓', '✔', '☑', '√', '(الصح)', 'الصح)', 'الإجابة:', 'الاجابة:', 'الجواب:'];
@@ -91,11 +91,11 @@ const MARK_TOKENS = ['✓', '✔', '☑', '√', '(الصح)', 'الصح)', 'ا�
  * letter as its own. The letter must stand alone (`(?![ء-يA-Za-z])`): in a question line the first
  * letter after the number is the start of a word ("13. في الحمض"), never a bare letter.
  */
-const KEY_ROW_NUMBER_FIRST = /(\d{1,3})(?:\s*[-–—\.:)\]]\s*|\s+)([أ-ي]|[a-dA-D])(?![ء-يA-Za-z])/gu;
-const KEY_ROW_LETTER_FIRST = /([أ-ي]|[a-dA-D])\s*[-–—\.:)\]]?\s*\(?\s*(\d{1,3})(?!\d)/gu;
+const KEY_ROW_NUMBER_FIRST = /(\d{1,3})(?:\s*[-–—\.:)\]]\s*|\s+)([أ-ي]|[a-fA-F])(?![ء-يA-Za-z])/gu;
+const KEY_ROW_LETTER_FIRST = /([أ-ي]|[a-fA-F])\s*[-–—\.:)\]]?\s*\(?\s*(\d{1,3})(?!\d)/gu;
 
 /** An option line whose text is only a number or a percentage, such as "A) 20%" or "B) 0.4 ✓". */
-const NUMERIC_VALUE_OPTION = /^[\s\(\[]*([أ-يa-dA-D])\s*[\)\.\-:]\s*[\d.,%٪\s✓✔☑√*٭]*$/u;
+const NUMERIC_VALUE_OPTION = /^[\s\(\[]*([أ-يa-fA-F])\s*[\)\.\-:]\s*[\d.,%٪\s✓✔☑√*٭]*$/u;
 
 /** The entries on one line, or none when the line carries anything besides entries. */
 function readKeyRow(line: string): Array<[number, string]> {
@@ -165,7 +165,7 @@ function takeLeadingMark(line: string): { marked: boolean; rest: string } {
  */
 export function splitOptionsOnOneLine(line: string): Array<{ label: string; text: string }> {
   const value = String(line || '');
-  let markers = [...value.matchAll(/(?:^|\s)([أ-يa-dA-D])\s*[\)\.]\s*/gu)];
+  let markers = [...value.matchAll(/(?:^|\s)([أ-يa-fA-F])\s*[\)\.]\s*/gu)];
   // An export that puts its option letter in a box prints "A نص الخيار" with no punctuation after the
   // letter. Two or more of those on one line are options; a single one is just a word starting with a
   // letter, which is why the bare form is only accepted in company. But a line that already carries
@@ -174,8 +174,8 @@ export function splitOptionsOnOneLine(line: string): Array<{ label: string; text
   // form is only read when no punctuated marker exists, and its labels must run in order (A B C…),
   // never repeat: a repeated label is a word, not an option.
   if (markers.length === 0) {
-    const bare = [...value.matchAll(/(?:^|\s)([A-Da-d]|[أبجد])\s+/gu)];
-    const order = 'abcdأبجد';
+    const bare = [...value.matchAll(/(?:^|\s)([A-Fa-f]|[أبجد])\s+/gu)];
+    const order = 'abcdefأبجد';
     const inOrder = bare.every((marker, index) => index === 0
       || order.indexOf(marker[1].toLowerCase()) > order.indexOf(bare[index - 1][1].toLowerCase()));
     if (inOrder) markers = bare;
@@ -231,8 +231,8 @@ export function repairReversedOptionMarkers(line: string): string {
   // as an unmarked option, which is how p4's Q8 lost the paper's own answer.
   const withMark = (mark: string, label: string, text: string) => (mark ? `${label}) ${text} *` : `${label}) ${text}`);
   return String(line || '')
-    .replace(/(\S+)\s+\)\s*([*٭✓✔☑√])?\s*([أ-يa-dA-D])(?=\s|$)/gu, (_all, text: string, mark: string, label: string) => withMark(mark, label, text))
-    .replace(/^\s*\)\s*([*٭✓✔☑√])?\s*([أ-يa-dA-D])\s+(.*)$/u, (_all, mark: string, label: string, text: string) => withMark(mark, label, text));
+    .replace(/(\S+)\s+\)\s*([*٭✓✔☑√])?\s*([أ-يa-fA-F])(?=\s|$)/gu, (_all, text: string, mark: string, label: string) => withMark(mark, label, text))
+    .replace(/^\s*\)\s*([*٭✓✔☑√])?\s*([أ-يa-fA-F])\s+(.*)$/u, (_all, mark: string, label: string, text: string) => withMark(mark, label, text));
 }
 
 export function readQuestionNumber(line: string): { number: number; rest: string } | null {
@@ -563,7 +563,7 @@ export function analyseQuestionPaper(
       // Options run onto one line in either script: "أ) x ب) y" and "A) x B) y". Splitting on Arabic
       // letters only left a Latin line as one option whose text held the rest of the line - and the tick
       // at the end of it, which is why p7 answered A on every row where the tick sat after option B.
-      const inline = stem.split(/(?=[أ-ي]\s*[\)\.\(]\s|[A-D]\s*[\)\.]\s)/u);
+      const inline = stem.split(/(?=[أ-ي]\s*[\)\.\(]\s|[A-F]\s*[\)\.]\s)/u);
       if (inline.length >= 3) {
         const first = inline.shift() as string;
         for (const piece of inline) {
@@ -622,7 +622,7 @@ export function analyseQuestionPaper(
     } else if (labelAnswer && options_list.length) {
       // «الإجابة الصحيحة: ب» names the answer by its letter, or by its own wording.
       // «الإجابة الصحيحة: ب( 1948» names the letter first and then repeats the option's own text.
-      const byLetter = letterIndex(labelAnswer.match(/^[\s(\[]*([أ-يa-dA-D])/u)?.[1] || labelAnswer);
+      const byLetter = letterIndex(labelAnswer.match(/^[\s(\[]*([أ-يa-fA-F])/u)?.[1] || labelAnswer);
       const byText = options_list.findIndex(option => option.text && option.text === stripMarks(labelAnswer));
       const wanted = byLetter >= 0 && byLetter < options_list.length ? byLetter : byText;
       if (wanted >= 0) {

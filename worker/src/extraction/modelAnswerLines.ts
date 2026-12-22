@@ -20,7 +20,7 @@ export interface AttachReport {
 }
 
 const TRUE_FALSE_LABEL = /^\s*(?:الإجابة|الجواب|answer)\s*[:：-]\s*(صح|صحيحة|صحيح|خطأ|خاطئة|خطا|true|false|t|f|√|×)\s*$/iu;
-const ANSWER_LABEL = /^\s*(?:الإجابة\s+النموذجية|الإجابة\s+المثالية|الإجابة\s+الصحيحة|model\s+answer|correct\s+answer|answer)\s*[:：-]\s*(.+)$/iu;
+const ANSWER_LABEL = /^\s*(?:(?:الإجابة|الاجابة|الجواب)(?:\s+(?:النموذجية|المثالية|الصحيحة|الصحيح))?|model\s+answer|correct\s+answer|answer|ans\.?)\s*[:：-]\s*(.+)$/iu;
 const TRUE_VALUES = /^(صح|صحيحة|صحيح|true|t|√)$/iu;
 
 function normalize(value: unknown): string {
@@ -35,8 +35,8 @@ function normalize(value: unknown): string {
 }
 
 /** «(د) 2021» and «ب» both name an option by its letter; a Latin a-d does the same. */
-const LABEL_LETTER = /^[\s(\[]*([\u0621-\u064Aa-dA-D])[\s)\].,:،؛-]*/u;
-const LETTER_INDEX: Record<string, number> = { 'ا': 0, 'أ': 0, 'إ': 0, 'آ': 0, 'a': 0, 'ب': 1, 'b': 1, 'ج': 2, 'c': 2, 'د': 3, 'd': 3 };
+const LABEL_LETTER = /^[\s(\[]*([\u0621-\u064Aa-fA-F])[\s)\].,:،؛-]*/u;
+const LETTER_INDEX: Record<string, number> = { 'ا': 0, 'أ': 0, 'إ': 0, 'آ': 0, 'a': 0, 'ب': 1, 'b': 1, 'ج': 2, 'c': 2, 'د': 3, 'd': 3, 'ه': 4, 'e': 4, 'و': 5, 'f': 5 };
 
 function labelLetterIndex(value: unknown): number {
   const match = String(value ?? '').match(LABEL_LETTER);
