@@ -175,6 +175,15 @@ describe('a reading that is long but says one thing', () => {
     expect(pageReadingProblem(DUMP, false)).toBe('dump');
   });
 
+  it('keeps a repetitive page that still numbers its questions', () => {
+    // Page 1 of his paper: seven numbered stems, each followed by its answer line repeated.
+    const repetitive = Array.from({ length: 7 }, (_, index) => `${index + 1} السؤال رقم ${index + 1} عن الحقوق:
+(أ) خيار (ب) خيار (ج) خيار (د) خيار
+الإجابة الصحيحة: (ب) خيار`).join('\n');
+    expect(readingLooksLikeDump(repetitive)).toBe(true);
+    expect(pageReadingProblem(repetitive, true)).toBeNull();
+  });
+
   it('does not call a real page a dump', () => {
     expect(readingLooksLikeDump(READ_PAGE)).toBe(false);
   });

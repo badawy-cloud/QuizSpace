@@ -57,9 +57,13 @@ export function readingLooksLikeDump(text: string): boolean {
 export function pageReadingProblem(text: string, paperIsNumbered: boolean): PageReadingProblem {
   const letters = lettersIn(text);
   if (letters < MIN_PAGE_LETTERS) return 'no-text';
-  // A dump is never a page of questions, whether or not the paper numbers its questions.
-  if (readingLooksLikeDump(text)) return 'dump';
+  // Numbered stems come first, and they outrank the dump test. Page 1 of his paper reads as seven
+  // numbered questions followed by each answer line repeated, which is 148 words and 30 distinct -
+  // repetitive enough to look like a dump, and yet all seven questions are in it. A reading that
+  // numbers its questions is a reading; the cap holds it to that number. A dump is a page with no
+  // numbered stem and nothing but one phrase, which is the page that produced 91 invented rows.
   if (numberedQuestionLines(text).length > 0) return null;
+  if (readingLooksLikeDump(text)) return 'dump';
   if (!paperIsNumbered) return null;
   if (letters < SPARSE_PAGE_LETTERS) return 'too-short';
   return 'no-numbered-stems';
