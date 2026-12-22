@@ -1,0 +1,108 @@
+import { describe, expect, it } from 'vitest';
+import { lettersIn, pageReadingProblem, paperReadsAsNumbered, rereadUnreadablePages } from './scanPageReread';
+
+// The reading his own exported paper came back with for page 1: numbers, a check mark each, and
+// fragments of the answer column. No stems, no options.
+const CHECK_MARKS_ONLY = `--- صفحة 1 ---
+
+**1.** ✓
+
+
+**2.** ☑ 20 (d) 50 (b)
+
+
+**3.** ☑
+
+
+**4.** ☑
+
+
+**5.** ☑ 1966 (i) 1948 (b)
+
+
+**6.** ☑ %5 (b) %10 (z)
+
+
+**7.** ☑ الإبدائية (d) الإعدادية (b) التانوية (z)`;
+
+const READ_PAGE = `1 صدر الإعلان العالمي لحقوق الإنسان في عام:
+(أ) 1948 (ب) 1945 (ج) 1954 (د) 1966
+2 عدد مواد الإعلان العالمي لحقوق الإنسان:
+(أ) 20 مادة (ب) 50 مادة (ج) 10 مواد (د) 30 مادة`;
+
+describe('a page that was never really read', () => {
+  it('sees the check marks page as no text at all', () => {
+    expect(lettersIn(CHECK_MARKS_ONLY)).toBeLessThan(40);
+    expect(pageReadingProblem(CHECK_MARKS_ONLY, true)).toBe('no-text');
+  });
+
+  it('accepts a page that carries numbered stems', () => {
+    expect(pageReadingProblem(READ_PAGE, true)).toBeNull();
+  });
+
+  it('accepts an unnumbered page on a paper that is not numbered', () => {
+    const essay = 'اشرح أثر الإعلان العالمي لحقوق الإنسان على الدساتير العربية الحديثة وما لحق ذلك من تعديلات تشريعية في قوانين العمل والتعليم والصحة.';
+    expect(pageReadingProblem(essay, false)).toBeNull();
+  });
+
+  it('flags a long unnumbered page on a numbered paper', () => {
+    const long = 'كلمة '.repeat(120);
+    expect(pageReadingProblem(long, true)).toBe('no-numbered-stems');
+  });
+
+  it('flags a short unnumbered page on a numbered paper as too short', () => {
+    const short = 'كلمة '.repeat(20);
+    expect(pageReadingProblem(short, true)).toBe('too-short');
+  });
+});
+
+describe('whether the paper reads as numbered', () => {
+  it('is true when most pages carry numbered stems', () => {
+    expect(paperReadsAsNumbered([READ_PAGE, READ_PAGE, 'صفحة بلا أرقام فيها كلام كثير'])).toBe(true);
+  });
+
+  it('is false for a paper of prose pages', () => {
+    expect(paperReadsAsNumbered(['صفحة أولى فيها كلام', 'صفحة ثانية فيها كلام'])).toBe(false);
+  });
+});
+
+describe('re-reading the pages that were not read', () => {
+  it('replaces a check-marks page with the image reading and leaves good pages alone', async () => {
+    const asked: number[] = [];
+    const result = await rereadUnreadablePages({
+      pages: [CHECK_MARKS_ONLY, READ_PAGE],
+      pageNumbers: [1, 2],
+      readPageAsImage: async pageNumber => {
+        asked.push(pageNumber);
+        return READ_PAGE;
+      },
+    });
+    expect(asked).toEqual([1]);
+    expect(result.reread).toEqual([1]);
+    expect(result.unread).toEqual([]);
+    expect(result.pages[0]).toBe(READ_PAGE);
+    expect(result.pages[1]).toBe(READ_PAGE);
+  });
+
+  it('names a page that is still empty after the re-read and does not send it', async () => {
+    const result = await rereadUnreadablePages({
+      pages: [CHECK_MARKS_ONLY, READ_PAGE],
+      pageNumbers: [1, 2],
+      readPageAsImage: async () => '',
+    });
+    expect(result.unread).toEqual([1]);
+    expect(result.pages[0]).toBe('');
+    expect(result.pages[1]).toBe(READ_PAGE);
+  });
+
+  it('keeps the first reading when the re-read is worse', async () => {
+    const sparse = 'هذه صفحة فيها بعض الكلام عن حقوق الإنسان والتعليم والصحة والعمل والضمان الاجتماعي في الدستور المصري'.repeat(6);
+    const result = await rereadUnreadablePages({
+      pages: [sparse, READ_PAGE, READ_PAGE],
+      pageNumbers: [1, 2, 3],
+      readPageAsImage: async () => 'كلمة واحدة',
+    });
+    expect(result.reread).toEqual([1]);
+    expect(result.pages[0]).toBe(sparse);
+  });
+});

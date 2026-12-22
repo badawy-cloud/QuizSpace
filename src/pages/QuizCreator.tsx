@@ -24,6 +24,8 @@ import { generateQuizFromTranscription, requestQuizTitle } from '../services/aiW
 import { ledgerDiagnostics, recordedScanRows, resetScanLedger, scanPageRowCount, scanPageTextAlreadyRead, scanPagesWithRows, scanRunKey } from '../lib/scanPageLedger';
 import { withPageTimeout } from '../lib/pageRequestTimeout';
 import { numberedQuestionLines, uncoveredQuestions } from '../../worker/src/extraction/coverageGap';
+import { rereadUnreadablePages } from '../lib/scanPageReread';
+import { renderPdfPageImage } from '../lib/renderPdfPageImage';
 import { renumberExtractedQuestions } from '../lib/renumberExtractedQuestions';
 import { showToast } from '../components/Toast';
 import { askAI, askAIStream, getRememberedExtractionJobId, clearRememberedExtractionJobId, type AiChatAttachment } from '../services/aiWorkerClient';
@@ -2197,7 +2199,20 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
           // sections into dozens of parts, no browser request can finish that, and the run is spent
           // for nothing. The fallback reads it a page at a time, exactly like the primary path.
           const fallbackPages = fallbackOcr.text.split(/^--- صفحة \d+ ---$/m).slice(1);
-          const scanPages = fallbackPages.length ? fallbackPages : [fallbackOcr.text];
+          let scanPages = fallbackPages.length ? fallbackPages : [fallbackOcr.text];
+          // Same rule as the primary loop: a page whose reading lost its text is re-read as an image
+          // before it is sent, because the route judges the paper signal on the page it is given.
+          const fallbackReread = await rereadUnreadablePages({
+            pages: scanPages,
+            pageNumbers: scanPages.map((_, index) => index + 1),
+            onReread: pageNumber => setOcrProgress(prev => prev ? { ...prev, message: isAr ? `إعادة قراءة الصفحة ${pageNumber} من ${scanPages.length} كصورة...` : `Re-reading page ${pageNumber} of ${scanPages.length} as an image...` } : prev),
+            readPageAsImage: async pageNumber => {
+              const rendered = await renderPdfPageImage(uploadedFile, pageNumber);
+              const imageOcr = await ocrAttachment({ name: rendered.name, data: rendered.data, mimeType: rendered.mimeType, visionProvider: 'cerebras' });
+              return imageOcr.text;
+            },
+          });
+          scanPages = fallbackReread.pages;
           // Pages the primary loop already produced rows for are not read again. The fallback exists
           // for the pages it did not produce, and re-reading the rest is what put twenty-one rows into
           // p8's draft for a twelve-question paper.
@@ -2209,6 +2224,11 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
           const fallbackPacer = new PageRequestPacer();
           const skippedPageNotes: string[] = [];
           for (let scanIndex = 0; scanIndex < scanPages.length; scanIndex += 1) {
+            // A page that is still empty after its re-read is named and skipped, not sent.
+            if (!String(scanPages[scanIndex] || '').trim()) {
+              skippedPageNotes.push(`p${scanIndex + 1}:unread`);
+              continue;
+            }
             // The ledger says what has been read; the paper says what still needs reading. A page the
             // primary half-read is in the ledger with a row or two, and skipping it on that basis is
             // what made a page group vanish from a run - and a different one each time, because which

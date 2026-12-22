@@ -12,8 +12,11 @@ import { createExtractionJob, getExtractionJob, generateQuizFromTranscription } 
 import { ledgerDiagnostics, recordScanPage, scanRunKey } from '../lib/scanPageLedger';
 import { withPageTimeout } from '../lib/pageRequestTimeout';
 import { mergeGenerationCoverage } from '../lib/generationCoverage';
+import { mergeExtractedRows } from '../lib/mergeExtractedQuestions';
 import { parsePdfTextLayerRejection, pdfTextLayerRejectionNotice } from '../lib/pdfTextLayerRejection';
 import { PageRequestPacer, isRateLimitedError } from '../lib/pageRequestPacer';
+import { rereadUnreadablePages } from '../lib/scanPageReread';
+import { renderPdfPageImage } from '../lib/renderPdfPageImage';
 
 
 export interface ProgressState {
@@ -237,7 +240,31 @@ export function useQuizGenerator() {
           // killed with it, and the generation is spent for nothing. One page is one request, and a
           // page that fails costs its own rows instead of the file.
           const pageTexts = ocr.text.split(/^--- صفحة \d+ ---$/m).slice(1);
-          const parts = pageTexts.length ? pageTexts : [ocr.text];
+          let parts = pageTexts.length ? pageTexts : [ocr.text];
+          // A page whose reading lost its text is re-read as an image here, before any of it is sent.
+          // Each page goes to the route as its own small paper, so the route judges the paper signal on
+          // that one reading: an empty reading is not "a page with no questions", it is "not a question
+          // paper", and the route composes instead of copying. That is how a page of check marks turned
+          // into invented questions that the not-in-source gate then dropped. Repair the reading first.
+          const reread = await rereadUnreadablePages({
+            pages: parts,
+            pageNumbers: parts.map((_, index) => recoveredPageNumbers[index] || index + 1),
+            onReread: pageNumber => setProgress({
+              current: 0,
+              total: parts.length,
+              stage: 'scanning',
+              message: `جارٍ إعادة قراءة الصفحة ${pageNumber} من ${pageCount} كصورة...`,
+            }),
+            readPageAsImage: async pageNumber => {
+              const rendered = await renderPdfPageImage(file, pageNumber);
+              const imageOcr = await ocrAttachment({ name: rendered.name, data: rendered.data, mimeType: rendered.mimeType });
+              return imageOcr.text;
+            },
+          });
+          parts = reread.pages;
+          // A page that is still empty after the re-read is named, not sent: a request on it would only
+          // be told again that it holds nothing.
+          reread.unread.forEach(pageNumber => { if (!unreadPages.includes(pageNumber)) unreadPages.push(pageNumber); });
           // The worker allows eight expensive AI calls a minute, and a scan is one call per page:
           // this spaces them by that window instead of sending them back to back.
           const pacer = new PageRequestPacer();
