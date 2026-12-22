@@ -76,7 +76,11 @@ test.describe('published profile asset delivery', () => {
     }
   });
 
-  test('stores every replacement avatar and frame in Cache Storage for reuse', async ({ page }) => {
+  // The worker caches profile art on first request, never at install: a member who never opens the
+  // picker should not download 45 images, which is why the precache message this test used to send no
+  // longer exists (src/lib/serviceWorker.contract.test.ts pins that). What still has to be true, and is
+  // what this test proves, is that the art a member does load ends up in Cache Storage for reuse.
+  test('keeps every replacement avatar and frame it has served in Cache Storage for reuse', async ({ page }) => {
     test.setTimeout(180_000);
     await page.goto('./');
 
@@ -88,39 +92,53 @@ test.describe('published profile asset delivery', () => {
       { timeout: 120_000, intervals: [1_000, 2_000, 5_000] },
     ).toBe(true);
 
-    const cacheState = await page.evaluate(async () => {
-      const registrations = await navigator.serviceWorker.getRegistrations();
-      const active = registrations.find((registration) => registration.active?.scriptURL.endsWith('/sw.js'))?.active;
-      if (!active) return { active: false, count: 0 };
+    // A worker that is registered but not yet controlling the page intercepts nothing, so the fetches
+    // below would never reach it.
+    await expect.poll(
+      () => page.evaluate(() => Boolean(navigator.serviceWorker.controller)),
+      { timeout: 60_000, intervals: [500, 1_000, 2_000] },
+    ).toBe(true);
 
-      return new Promise<{ active: boolean; count: number }>((resolve) => {
-        const channel = new MessageChannel();
-        const timeout = window.setTimeout(() => resolve({ active: true, count: 0 }), 60_000);
-        channel.port1.onmessage = async () => {
-          window.clearTimeout(timeout);
-          const cacheName = (await caches.keys()).find((name) => name.startsWith('quiz-space-profile-assets-'));
-          if (!cacheName) return { active: true, count: 0 };
-          const cache = await caches.open(cacheName);
-          resolve({ active: true, count: (await cache.keys()).length });
-        };
-        active.postMessage({ type: 'PRECACHE_PROFILE_ASSETS' }, [channel.port2]);
-      });
-    });
-    expect(cacheState).toEqual({ active: true, count: cachedAssetNames.length });
+    const wantedSuffixes = cachedAssetNames.map((name) => (
+      name.startsWith('images/') ? name : `clean-assets-replacement/${name}`
+    ));
 
-    const cachedPaths = await page.evaluate(async () => {
+    // Ask for every asset the way the profile picker does.
+    const failed = await page.evaluate(async (suffixes) => {
+      const results = await Promise.all(suffixes.map(async (suffix) => {
+        try {
+          const response = await fetch(`./${suffix}`, { cache: 'no-store' });
+          return response.ok ? '' : `${suffix}: ${response.status}`;
+        } catch (error) {
+          return `${suffix}: ${String(error)}`;
+        }
+      }));
+      return results.filter(Boolean);
+    }, wantedSuffixes);
+    expect(failed).toEqual([]);
+
+    const cacheState = () => page.evaluate(async () => {
       const cacheName = (await caches.keys()).find((name) => name.startsWith('quiz-space-profile-assets-'));
-      if (!cacheName) return [];
+      if (!cacheName) return { name: '', paths: [] as string[] };
       const cache = await caches.open(cacheName);
-      const requests = await cache.keys();
-      return requests.map((request) => new URL(request.url).pathname);
+      const keys = await cache.keys();
+      return { name: cacheName, paths: keys.map((request) => new URL(request.url).pathname) };
     });
-    expect(cachedPaths).toHaveLength(cachedAssetNames.length);
-    expect(cachedPaths.every((path) => (
+
+    // cache.put is fired without being awaited by the worker, so the last asset can land a moment
+    // after its response.
+    await expect.poll(async () => {
+      const state = await cacheState();
+      return wantedSuffixes.filter((suffix) => !state.paths.some((path) => path.endsWith(suffix))).length;
+    }, { timeout: 60_000, intervals: [500, 1_000, 2_000] }).toBe(0);
+
+    const state = await cacheState();
+    expect(state.name).not.toBe('');
+    expect(state.paths.length).toBeGreaterThanOrEqual(wantedSuffixes.length);
+    expect(state.paths.every((path) => (
       path.includes('/clean-assets-replacement/') || path.includes('/images/animated-frames/')
     ))).toBe(true);
   });
-
 });
 
 test.describe('authenticated profile asset persistence', () => {
