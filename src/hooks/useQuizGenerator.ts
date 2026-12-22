@@ -439,17 +439,14 @@ export function useQuizGenerator() {
                 // The letter the page printed beside the tick, instead of the chip's position in the
                 // text stream. On a right-to-left card أ is printed last, so a writer counting position
                 // put the answer at the other end on every question whose answer is أ.
+                // REPORT ONLY. Nothing attaches to a row until the row carries the paper's own number:
+                // matching "the page's Nth block" to "the page's Nth row" is a count, not an order, and
+                // it put answers on the wrong questions twice tonight. The letters are counted so the
+                // record shows what the badge work will have to attach to, and applied by nothing.
                 const pageMarks = letterMarksInPage(parts[index]);
                 if (pageMarks.marks.length === part.questions.length) {
-                  part.questions.forEach((question: any, rowIndex: number) => {
-                    const mark = pageMarks.marks[rowIndex];
-                    if (!Number.isInteger(mark) || !question || typeof question !== 'object') return;
-                    const options = Array.isArray(question.options) ? question.options : [];
-                    if ((mark as number) < 0 || (mark as number) >= options.length) return;
-                    question.correctIndex = mark;
-                    if (options[mark as number] !== undefined) question.correctAnswer = options[mark as number];
-                    question.answerSource = 'letter';
-                    lettersUsed += 1;
+                  pageMarks.marks.forEach((mark: number | null) => {
+                    if (Number.isInteger(mark)) lettersUsed += 1;
                   });
                 }
                 // The row's own number on the paper, so the printed key can find it later. Only when
@@ -525,7 +522,8 @@ export function useQuizGenerator() {
             conflicts: keyReconcile.corrected,
             correctedFromKey: keyReconcile.corrected,
             conflictRows: keyReconcile.conflicts.slice(0, 10),
-            lettersFromText: lettersUsed,
+            lettersFound: lettersUsed,
+            lettersApplied: 0,
             skippedPages: keyTotals.skipped,
           });
           console.info('SCAN-ACCOUNTING', {
