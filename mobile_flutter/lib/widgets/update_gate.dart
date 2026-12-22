@@ -291,6 +291,7 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
       installPermissionBlocked: _installPermissionBlocked,
       onDownloadOrInstall: _downloadOrInstall,
       onRetry: _checkForUpdate,
+      onRefreshDownload: () => _refreshDownloadStatus(),
       onOpenInstallSettings: _permissions.openInstallSettings,
       onOpenReleasePage: _openReleasePage,
       // Only an optional update can be put away. A mandatory one has no way out
@@ -384,6 +385,7 @@ class _UpdateRequiredView extends StatelessWidget {
     required this.installPermissionBlocked,
     required this.onDownloadOrInstall,
     required this.onRetry,
+    required this.onRefreshDownload,
     required this.onOpenInstallSettings,
     required this.onOpenReleasePage,
     required this.onDismiss,
@@ -401,6 +403,11 @@ class _UpdateRequiredView extends StatelessWidget {
   final bool installPermissionBlocked;
   final VoidCallback onDownloadOrInstall;
   final VoidCallback onRetry;
+
+  /// Reads the download's state again. A progress bar that has stopped
+  /// moving used to be the end of the page: the only ways on were a button
+  /// that starts a second download or one that opens the browser.
+  final VoidCallback onRefreshDownload;
   final VoidCallback onOpenInstallSettings;
   final VoidCallback onOpenReleasePage;
   final VoidCallback? onDismiss;
@@ -453,13 +460,8 @@ class _UpdateRequiredView extends StatelessWidget {
                         style: QsType.body(t)
                             .copyWith(fontWeight: FontWeight.w800)),
                     if (update.notes.trim().isNotEmpty) ...[
-                      const SizedBox(height: 12),
-                      Text(update.notes.trim(),
-                          maxLines: 14,
-                          overflow: TextOverflow.ellipsis,
-                          textAlign: TextAlign.center,
-                          style: QsType.small(t)
-                              .copyWith(color: t.inkFaint, height: 1.4)),
+                      const SizedBox(height: 18),
+                      _UpdateNotes(notes: update.notes),
                     ],
                     if (error != null) ...[
                       const SizedBox(height: 18),
@@ -534,6 +536,14 @@ class _UpdateRequiredView extends StatelessWidget {
                           textAlign: TextAlign.center,
                           style: QsType.micro(t)
                               .copyWith(height: 1.45, fontSize: 12)),
+                      const SizedBox(height: 4),
+                      TextButton.icon(
+                          key: const ValueKey('update-refresh-status'),
+                          style:
+                              TextButton.styleFrom(foregroundColor: t.accent),
+                          onPressed: busy ? null : onRefreshDownload,
+                          icon: const Icon(Icons.refresh_rounded),
+                          label: const Text('تحديث حالة التنزيل')),
                     ] else ...[
                       SizedBox(
                           width: double.infinity,
@@ -558,23 +568,30 @@ class _UpdateRequiredView extends StatelessWidget {
                                   shape: RoundedRectangleBorder(
                                       borderRadius:
                                           BorderRadius.circular(16))))),
-                      if (installPermissionBlocked) ...[
-                        const SizedBox(height: 10),
-                        TextButton.icon(
-                            style:
-                                TextButton.styleFrom(foregroundColor: t.accent),
-                            onPressed: onOpenInstallSettings,
-                            icon: const Icon(Icons.settings_rounded),
-                            label: const Text('فتح إعدادات التثبيت')),
-                      ],
-                      if (error != null) ...[
-                        const SizedBox(height: 5),
-                        TextButton(
-                            style:
-                                TextButton.styleFrom(foregroundColor: t.accent),
-                            onPressed: onRetry,
-                            child: const Text('إعادة المحاولة')),
-                      ],
+                    ],
+                    // These two belong to the page, not to one branch of it:
+                    // a failed install used to leave the settings link and the
+                    // retry behind in the branch it came from, so the state
+                    // that most needs them offered neither.
+                    if (installPermissionBlocked) ...[
+                      const SizedBox(height: 4),
+                      TextButton.icon(
+                          key: const ValueKey('update-install-settings'),
+                          style:
+                              TextButton.styleFrom(foregroundColor: t.accent),
+                          onPressed: onOpenInstallSettings,
+                          icon: const Icon(Icons.settings_rounded),
+                          label: const Text('فتح إعدادات التثبيت')),
+                    ],
+                    if (error != null) ...[
+                      const SizedBox(height: 4),
+                      TextButton.icon(
+                          key: const ValueKey('update-retry'),
+                          style:
+                              TextButton.styleFrom(foregroundColor: t.accent),
+                          onPressed: busy ? null : onRetry,
+                          icon: const Icon(Icons.refresh_rounded),
+                          label: const Text('إعادة المحاولة')),
                     ],
                     const SizedBox(height: 8),
                     TextButton.icon(
@@ -602,6 +619,135 @@ class _UpdateRequiredView extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// The release notes, read the way they are written: one change per line,
+/// each opening with its own category — «إضافة: …»، «تحديث في: …»،
+/// «تحديث أمني: …»، «إصلاح: …».
+///
+/// The page used to print the whole body as one faded, centered paragraph cut
+/// at fourteen lines, so the member who tapped تحديث saw an unshaped block of
+/// text and never the change they were updating for. Each category is now its
+/// own section with its own mark, and nothing is cut.
+class _UpdateNotes extends StatelessWidget {
+  const _UpdateNotes({required this.notes});
+
+  final String notes;
+
+  /// The order the sections are shown in, whatever order the body used.
+  static const _categories = <String>[
+    'إضافة',
+    'تحديث في',
+    'تحديث أمني',
+    'إصلاح',
+  ];
+
+  static const _marks = <String, IconData>{
+    'إضافة': Icons.add_circle_outline_rounded,
+    'تحديث في': Icons.tune_rounded,
+    'تحديث أمني': Icons.shield_outlined,
+    'إصلاح': Icons.build_outlined,
+  };
+
+  /// «إضافة: نص» -> (إضافة, نص). A line with no category of its own is kept
+  /// under one heading rather than thrown away.
+  static MapEntry<String, String>? _read(String line) {
+    var text = line.trim();
+    if (text.isEmpty) return null;
+    text = text.replaceFirst(RegExp(r'^[-•*]\s*'), '');
+    if (text.isEmpty) return null;
+    for (final category in _categories) {
+      if (text.startsWith('$category:') || text.startsWith('$category：')) {
+        final change = text.substring(category.length + 1).trim();
+        // A bare «إصلاح:» is the heading of a grouped body, not a change.
+        if (change.isEmpty) return null;
+        return MapEntry(category, change);
+      }
+    }
+    return MapEntry('', text);
+  }
+
+  /// The stored notes as sections, in the order above.
+  static List<MapEntry<String, List<String>>> sections(String raw) {
+    final grouped = <String, List<String>>{};
+    for (final line in raw.split('\n')) {
+      final entry = _read(line);
+      if (entry == null) continue;
+      grouped.putIfAbsent(entry.key, () => <String>[]).add(entry.value);
+    }
+    final ordered = <MapEntry<String, List<String>>>[];
+    for (final category in _categories) {
+      final changes = grouped.remove(category);
+      if (changes != null && changes.isNotEmpty) {
+        ordered.add(MapEntry(category, changes));
+      }
+    }
+    final uncategorized = grouped.remove('');
+    if (uncategorized != null && uncategorized.isNotEmpty) {
+      ordered.add(MapEntry('اللي اتغير', uncategorized));
+    }
+    return ordered;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final groups = sections(notes);
+    if (groups.isEmpty) return const SizedBox.shrink();
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+      decoration: BoxDecoration(
+        color: t.paperDeep,
+        borderRadius: BorderRadius.circular(QsRadius.card),
+        border: Border.all(color: t.lineStrong),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('اللي اتغير في الإصدار ده',
+              style: QsType.cardTitle(t).copyWith(fontSize: 15)),
+          const SizedBox(height: 10),
+          for (final group in groups) ...[
+            Row(
+              children: [
+                Icon(_marks[group.key] ?? Icons.circle_outlined,
+                    size: 16, color: t.accent),
+                const SizedBox(width: 6),
+                Text(group.key,
+                    style: QsType.small(t).copyWith(
+                        fontWeight: FontWeight.w800, color: t.accent)),
+              ],
+            ),
+            const SizedBox(height: 6),
+            for (final change in group.value)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      margin: const EdgeInsets.only(top: 7),
+                      width: 6,
+                      height: 6,
+                      decoration: BoxDecoration(
+                          color: t.inkFaint, shape: BoxShape.circle),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(change,
+                          style:
+                              QsType.small(t).copyWith(color: t.ink, height: 1.5)),
+                    ),
+                  ],
+                ),
+              ),
+            const SizedBox(height: 8),
+          ],
+        ],
       ),
     );
   }
