@@ -140,12 +140,13 @@ export async function ocrAttachment(att: OcrSource): Promise<OcrOutcome> {
   const failed = new Set<number>();
   const providers = new Set<string>();
   const models = new Set<string>();
+  // The worker allows a fixed number of expensive AI calls a minute, and a scan is one call per batch:
+  // fired back to back, the second batch of a seven-page file competes with the first and pages come
+  // back empty. One pacer covers the batches and the retry that follows them, so a retry cannot slip
+  // into a window the batches already filled.
+  const pacer = new PageRequestPacer();
   if (images.length) {
     const [{ fetchWithAuth }, { getApiUrl }] = await Promise.all([import('./authFetch'), import('./origin')]);
-    // The worker allows a fixed number of expensive AI calls a minute, and a scan is one call per
-    // batch: fired back to back, the second batch of a seven-page file competes with the first and
-    // pages come back empty. The same pacer generation uses spaces them.
-    const pacer = new PageRequestPacer();
     for (let start = 0; start < images.length; start += OCR_BATCH_PAGES) {
       await pacer.beforeRequest();
       const batch = images.slice(start, start + OCR_BATCH_PAGES);
