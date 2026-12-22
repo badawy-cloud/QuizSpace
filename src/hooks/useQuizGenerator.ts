@@ -9,7 +9,7 @@ import type { GenerationCoverage } from '../types';
 import { generateQuizWithFallback, validateAndCleanQuiz } from './useQuizzes';
 import { ocrAttachment } from '../lib/cosmoOcr';
 import { createExtractionJob, getExtractionJob, generateQuizFromTranscription } from '../services/aiWorkerClient';
-import { recordScanPage, resetScanLedger, scanRunKey } from '../lib/scanPageLedger';
+import { recordScanPage, scanRunKey } from '../lib/scanPageLedger';
 import { mergeGenerationCoverage } from '../lib/generationCoverage';
 import { parsePdfTextLayerRejection, pdfTextLayerRejectionNotice } from '../lib/pdfTextLayerRejection';
 import { PageRequestPacer, isRateLimitedError } from '../lib/pageRequestPacer';
@@ -242,8 +242,12 @@ export function useQuizGenerator() {
           const pacer = new PageRequestPacer();
           // What this run has read, so the fallback loop can skip the pages this one already produced
           // instead of reading the whole paper again.
+          // The ledger is cleared once per user action, in the creator, not here: this pipeline can run
+          // twice for one click (the creator's fallback re-enters it after an exception), and clearing
+          // it here made the second pass forget every page the first had read and read the whole paper
+          // again - fourteen AI requests where seven do, with a second, differently worded copy of
+          // every question handed to the merge.
           const scanKey = scanRunKey(file);
-          resetScanLedger(scanKey);
           const merged: any = { title: '', description: '', questions: [], warnings: [] as string[] };
           const partCoverages: any[] = [];
           let failedPages = 0;

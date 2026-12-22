@@ -21,7 +21,7 @@ import { answerProvenance, answerIsConfirmed, answerCorrectedByAudit, questionRe
 import { useQuizGenerator } from '../hooks/useQuizGenerator';
 import { ocrAttachment } from '../lib/cosmoOcr';
 import { generateQuizFromTranscription, requestQuizTitle } from '../services/aiWorkerClient';
-import { recordedScanRows, scanPageRowCount, scanPageTextAlreadyRead, scanPagesWithRows, scanRunKey } from '../lib/scanPageLedger';
+import { recordedScanRows, resetScanLedger, scanPageRowCount, scanPageTextAlreadyRead, scanPagesWithRows, scanRunKey } from '../lib/scanPageLedger';
 import { numberedQuestionLines, uncoveredQuestions } from '../../worker/src/extraction/coverageGap';
 import { renumberExtractedQuestions } from '../lib/renumberExtractedQuestions';
 import { showToast } from '../components/Toast';
@@ -1867,6 +1867,10 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
 
   // Call Direct Document Upload & AI Processing (Fast & Powerful Files API with Sequential Batch extraction)
   const handleProcessDocument = async (modeOverride?: 'literal' | 'generate') => {
+    // One user action, one ledger. Cleared here and nowhere else, because the pipeline below can run a
+    // second time for the same click: its fallback used to start with an empty ledger and read the
+    // whole paper again, which is where a second copy of every question came from.
+    resetScanLedger(scanRunKey(uploadedFile));
     if (!uploadedFile) return;
     const activeExtractionMode = modeOverride || extractionMode;
     if (isGenerating) return;
