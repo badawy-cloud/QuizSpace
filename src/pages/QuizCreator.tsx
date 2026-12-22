@@ -21,7 +21,7 @@ import { answerProvenance, answerIsConfirmed, answerCorrectedByAudit, questionRe
 import { useQuizGenerator } from '../hooks/useQuizGenerator';
 import { ocrAttachment } from '../lib/cosmoOcr';
 import { generateQuizFromTranscription, requestQuizTitle } from '../services/aiWorkerClient';
-import { recordedScanRows, resetScanLedger, scanPageRowCount, scanPageTextAlreadyRead, scanPagesWithRows, scanRunKey } from '../lib/scanPageLedger';
+import { ledgerDiagnostics, recordedScanRows, resetScanLedger, scanPageRowCount, scanPageTextAlreadyRead, scanPagesWithRows, scanRunKey } from '../lib/scanPageLedger';
 import { numberedQuestionLines, uncoveredQuestions } from '../../worker/src/extraction/coverageGap';
 import { renumberExtractedQuestions } from '../lib/renumberExtractedQuestions';
 import { showToast } from '../components/Toast';
@@ -2201,6 +2201,8 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
           // for the pages it did not produce, and re-reading the rest is what put twenty-one rows into
           // p8's draft for a twelve-question paper.
           const fallbackScanKey = scanRunKey(uploadedFile);
+          // TEMP DIAGNOSTIC: the key this pass computed, and every key the ledger holds with its pages.
+          console.info(`SCAN-LEDGER fallback key=${fallbackScanKey} || ${ledgerDiagnostics()}`);
           const pagesAlreadyRead = scanPagesWithRows(fallbackScanKey);
           const mergedScan: any = { title: '', description: '', questions: recordedScanRows(fallbackScanKey), warnings: [] as string[] };
           const fallbackPacer = new PageRequestPacer();

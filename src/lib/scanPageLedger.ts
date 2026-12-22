@@ -101,6 +101,22 @@ export function scanPagesWithRows(runKey: string): Set<number> {
 }
 
 /** Every row the run has produced so far, in page order. */
+/**
+ * TEMP DIAGNOSTIC: every key the ledger holds, with the pages and row counts under it.
+ *
+ * A run was reading all seven pages twice, and the ledger that exists to stop it was either keyed
+ * differently for the second pass or never written for it. This prints the fact instead of guessing:
+ * the key the caller computed, and every key the ledger actually holds.
+ */
+export function ledgerDiagnostics(): string {
+  const parts: string[] = [];
+  runs.forEach((pages, key) => {
+    const indices = [...pages.keys()].sort((left, right) => left - right);
+    parts.push(`${key}=${indices.length}[${indices.map(index => `${index}:${(pages.get(index) || []).length}`).join(',')}]`);
+  });
+  return parts.length ? parts.join(' ') : 'empty';
+}
+
 export function recordedScanRows(runKey: string): ScanRow[] {
   const run = runs.get(runKey);
   if (!run) return [];

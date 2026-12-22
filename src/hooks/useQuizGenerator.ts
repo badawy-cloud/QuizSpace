@@ -9,7 +9,7 @@ import type { GenerationCoverage } from '../types';
 import { generateQuizWithFallback, validateAndCleanQuiz } from './useQuizzes';
 import { ocrAttachment } from '../lib/cosmoOcr';
 import { createExtractionJob, getExtractionJob, generateQuizFromTranscription } from '../services/aiWorkerClient';
-import { recordScanPage, scanRunKey } from '../lib/scanPageLedger';
+import { ledgerDiagnostics, recordScanPage, scanRunKey } from '../lib/scanPageLedger';
 import { mergeGenerationCoverage } from '../lib/generationCoverage';
 import { parsePdfTextLayerRejection, pdfTextLayerRejectionNotice } from '../lib/pdfTextLayerRejection';
 import { PageRequestPacer, isRateLimitedError } from '../lib/pageRequestPacer';
@@ -248,6 +248,8 @@ export function useQuizGenerator() {
           // again - fourteen AI requests where seven do, with a second, differently worded copy of
           // every question handed to the merge.
           const scanKey = scanRunKey(file);
+          // TEMP DIAGNOSTIC: the key this pass computed, and every key the ledger holds with its pages.
+          console.info(`SCAN-LEDGER primary key=${scanKey} || ${ledgerDiagnostics()}`);
           const merged: any = { title: '', description: '', questions: [], warnings: [] as string[] };
           const partCoverages: any[] = [];
           let failedPages = 0;
