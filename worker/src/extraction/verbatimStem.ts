@@ -158,3 +158,37 @@ export function filterStemsNotInSource<T extends Record<string, any>>(
   });
   return { rows: kept, dropped, flagged };
 }
+
+/**
+ * Openers a model puts in front of a stem when it is reading a page for someone: "حسب النص، ...",
+ * "وفق النص، ...". They are the model talking, not the paper, and a stem that opens with one can
+ * never be found in the transcription - so the row was refused for text the model itself added.
+ * The list is explicit on purpose: only these openers, never "anything that looks like punctuation",
+ * so a stem that genuinely begins with a word of the paper is left alone.
+ */
+const CONVERSATIONAL_OPENERS: RegExp[] = [
+  /^حسب\s+النص\s*[،,:]\s*/u,
+  /^وفق(?:ًا|اً|ا)?\s+للنص\s*[،,:]\s*/u,
+  /^وفق\s+النص\s*[،,:]\s*/u,
+  /^بناء(?:ً|ا|اً)?\s+على\s+النص\s*[،,:]\s*/u,
+  /^بناء(?:ً|ا|اً)?\s+على\s+المصدر\s*[،,:]\s*/u,
+  /^من\s+خلال\s+النص\s*[،,:]\s*/u,
+  /^كما\s+ورد\s+في\s+النص\s*[،,:]\s*/u,
+];
+
+/** The stem with a conversational opener removed, and the original kept on the row when it changes. */
+export function stripConversationalPrefix<T extends Record<string, any>>(row: T): T {
+  const original = String((row as any)?.text ?? '');
+  if (!original) return row;
+  let text = original;
+  for (let pass = 0; pass < 2; pass += 1) {
+    let stripped = false;
+    for (const opener of CONVERSATIONAL_OPENERS) {
+      const next = text.replace(opener, '').trim();
+      if (next && next !== text) { text = next; stripped = true; break; }
+    }
+    if (!stripped) break;
+  }
+  if (text === original) return row;
+  return { ...row, text, stemBeforeStrip: original };
+}

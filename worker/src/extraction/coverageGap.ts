@@ -6,34 +6,73 @@
  * in the text, the rows carry their own numbers, and what is left over is what was never asked for.
  * The gap is asked for once, by number, and whatever survives that is named rather than rounded into
  * a total that hides it.
+ *
+ * Coverage is decided on the questions' wording, not on the rows' numbering. A model asked to read a
+ * page often returns the right questions without their numbers, and a comparison by number would call
+ * every one of those missing and re-ask for questions it already has.
  */
 
 /** A line that opens with a question number: "40 ليس من أبعاد...", "40) ...", "40. ...", "40 - ...". */
-const NUMBERED_LINE = /^\s*(\d{1,3})\s*(?:[).:\-–—]\s*|\s+)\S/u;
+const NUMBERED_LINE = /^\s*(\d{1,3})\s*(?:[).:\-–—]\s*|\s+)(\S.*)$/u;
 /** A line that is only the number: the OCR puts it on its own line on some pages. */
 const NUMBER_ONLY_LINE = /^\s*(\d{1,3})\s*$/u;
 
-/** The distinct question numbers the transcription itself carries, in document order. */
-export function numberedQuestionsInTranscription(text: string): number[] {
-  const seen: number[] = [];
+export interface NumberedQuestion {
+  number: number;
+  stem: string;
+}
+
+function normalize(value: unknown): string {
+  return String(value ?? '')
+    .replace(/[إأآا]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/[ىي]/g, 'ي')
+    .replace(/[\u064B-\u0652\u0670\u0640]/g, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * The paper's own numbered questions, with the wording that follows each number. A number on a line
+ * of its own takes the next line as its stem, which is how some pages print them.
+ */
+export function numberedQuestionLines(text: string): NumberedQuestion[] {
+  const lines = String(text || '').split(/\r?\n/);
+  const out: NumberedQuestion[] = [];
   const known = new Set<number>();
-  for (const line of String(text || '').split(/\r?\n/)) {
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
     const onlyNumber = line.match(NUMBER_ONLY_LINE);
-    const match = onlyNumber || line.match(NUMBERED_LINE);
-    if (!match) continue;
+    const inline = onlyNumber ? null : line.match(NUMBERED_LINE);
+    if (!onlyNumber && !inline) continue;
+    let stem = inline ? inline[2].trim() : '';
+    if (!stem) {
+      // The number stands alone; its stem is the next line that carries words.
+      for (let j = i + 1; j < Math.min(i + 3, lines.length); j += 1) {
+        const next = lines[j].trim();
+        if (next) { stem = next; break; }
+      }
+    }
     if (!onlyNumber) {
       // A key grid ("1 أ 11 د 21 أ 31 أ 41 أ") opens with a number too, but it is a row of letters,
       // not a question. A real stem has words; a grid is mostly single characters.
-      const rest = line.replace(/^\s*\d{1,3}\s*/, '').trim().split(/\s+/).filter(Boolean);
-      const singles = rest.filter(token => token.length === 1).length;
-      if (rest.length < 3 || singles / rest.length >= 0.4) continue;
+      const tokens = stem.split(/\s+/).filter(Boolean);
+      const singles = tokens.filter(token => token.length === 1).length;
+      if (tokens.length < 3 || singles / tokens.length >= 0.4) continue;
     }
-    const number = Number(match[1]);
+    const number = Number((onlyNumber || inline)![1]);
     if (!Number.isInteger(number) || number < 1 || number > 400 || known.has(number)) continue;
     known.add(number);
-    seen.push(number);
+    out.push({ number, stem });
   }
-  return seen;
+  return out;
+}
+
+/** The distinct question numbers the transcription itself carries, in document order. */
+export function numberedQuestionsInTranscription(text: string): number[] {
+  return numberedQuestionLines(text).map(question => question.number);
 }
 
 /** The number a returned row carries, from its own field or the front of its stem. */
@@ -50,12 +89,33 @@ export function rowNumber(row: any): number | null {
   return parsed >= 1 && parsed <= 400 ? parsed : null;
 }
 
+/**
+ * Whether a row answers the paper's question, judged on the wording of both. A row whose number says
+ * 12 but whose words are question 14's is question 14; a row with no number at all still counts when
+ * its words are the paper's. Numbers alone are the weaker signal, so they are only the tie-break.
+ */
+function rowCoversQuestion(row: any, question: NumberedQuestion): boolean {
+  const rowNumberValue = rowNumber(row);
+  if (rowNumberValue === question.number) return true;
+  const rowText = normalize(String(row?.text ?? '').replace(/^\s*\d{1,3}\s*(?:[).:\-–—]\s*|\s+)/u, ''));
+  const stem = normalize(question.stem);
+  if (!rowText || !stem) return false;
+  if (rowText === stem) return true;
+  if (rowText.includes(stem) || stem.includes(rowText)) return true;
+  const stemTokens = stem.split(' ').filter(token => token.length >= 3);
+  if (!stemTokens.length) return false;
+  const rowTokens = new Set(rowText.split(' '));
+  const shared = stemTokens.filter(token => rowTokens.has(token)).length;
+  return shared / stemTokens.length >= 0.6;
+}
+
+/** Questions the transcription holds that no returned row covers. */
+export function uncoveredQuestions(questions: NumberedQuestion[], rows: any[]): NumberedQuestion[] {
+  const list = Array.isArray(rows) ? rows : [];
+  return questions.filter(question => !list.some(row => rowCoversQuestion(row, question)));
+}
+
 /** Numbers the transcription holds that no returned row covers. */
-export function missingQuestionNumbers(numbers: number[], rows: any[]): number[] {
-  const covered = new Set<number>();
-  for (const row of Array.isArray(rows) ? rows : []) {
-    const number = rowNumber(row);
-    if (number !== null) covered.add(number);
-  }
-  return numbers.filter(number => !covered.has(number));
+export function missingQuestionNumbers(questions: NumberedQuestion[], rows: any[]): number[] {
+  return uncoveredQuestions(questions, rows).map(question => question.number);
 }

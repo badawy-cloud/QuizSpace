@@ -9,8 +9,8 @@ import { attachLabeledAnswers } from '../extraction/modelAnswerLines';
 import { groundEssayAnswer } from '../extraction/essayAnswerGrounding';
 import { dedupeOnStem, deduplicateSimilarQuestions } from '../transcriptionQuestionDedup';
 import { dropMetaQuestions } from '../extraction/metaQuestions';
-import { filterStemsNotInSource } from '../extraction/verbatimStem';
-import { numberedQuestionsInTranscription, missingQuestionNumbers, rowNumber } from '../extraction/coverageGap';
+import { filterStemsNotInSource, stripConversationalPrefix } from '../extraction/verbatimStem';
+import { numberedQuestionLines, uncoveredQuestions } from '../extraction/coverageGap';
 import { findEssayHeadingsFromLines, headingsAsRows } from '../extraction/essayHeadings';
 import { findLabeledStatements } from '../extraction/labeledStatements';
 import { describeEmptyGeneration, filterGroundedQuestions } from '../transcriptionGrounding';
@@ -961,24 +961,17 @@ export async function handleAiRoutes(
           attemptProposed = rawFirstQuestions.length;
           let firstNormalized = normalizeQuestions(firstPayload, allowed);
 
-          // One follow-up for the numbers this part holds but did not return. The prompt names the
-          // missing numbers and repeats the same rules, so the reply is the same shape as the first
-          // and merges without a second parser. A part with no numbering (an unnumbered essay page)
-          // has no gap to compute and is left alone.
-          const numbersInPart = numberedQuestionsInTranscription(section.text);
-          // Only meaningful when the rows carry numbers to compare against. A part whose rows came back
-          // without numbers cannot have its gap computed, and guessing one would report questions as
-          // missing that are sitting in the editor.
-          const numberedRows = firstNormalized.filter((row: any) => rowNumber(row) !== null).length;
-          const gapComputable = numbersInPart.length > 0
-            && numberedRows >= Math.max(1, Math.ceil(firstNormalized.length / 2));
-          const gap = gapComputable ? missingQuestionNumbers(numbersInPart, firstNormalized) : [];
-          if (gap.length) {
+          // One follow-up for the questions this part holds but did not return. Coverage is decided on
+          // the wording of both sides, not on the rows' numbering: a model that returns the right
+          // questions without their numbers is not missing them, and asking again would waste a call.
+          const questionsInPart = numberedQuestionLines(section.text);
+          const gapQuestions = questionsInPart.length ? uncoveredQuestions(questionsInPart, firstNormalized) : [];
+          if (gapQuestions.length) {
             coverageGapRetried += 1;
             try {
               const gapPrompt = buildTranscriptionQuizPrompt(
                 section.text,
-                `${customInstruction ? `${customInstruction}\n\n` : ''}مطلوب الآن فقط الأسئلة المرقمة التالية: ${gap.join('، ')}. لا تعد أي سؤال آخر، ولا تكرر سؤالًا سبق.`,
+                `${customInstruction ? `${customInstruction}\n\n` : ''}مطلوب الآن فقط الأسئلة المرقمة التالية: ${gapQuestions.map(question => question.number).join('، ')}. لا تعد أي سؤال آخر، ولا تكرر سؤالًا سبق.`,
                 allowed,
                 literalMode,
               );
@@ -989,12 +982,15 @@ export async function handleAiRoutes(
               const gapPayload: any = gapProtocol.questions.length > 0
                 ? { title: '', description: '', questions: gapProtocol.questions }
                 : extractJson(gapResponse.text);
-              const gapRows = normalizeQuestions(gapPayload, allowed).filter((row: any) => {
-                const number = rowNumber(row);
-                return number !== null && gap.includes(number);
-              });
+              // A follow-up row counts when its number is one we asked for OR when its words are one of
+              // the questions we asked for - the number is the second way in, not the only one.
+              const gapRows = normalizeQuestions(gapPayload, allowed).filter((row: any) => (
+                gapQuestions.some(question => uncoveredQuestions([question], [row]).length === 0)
+              ));
               const already = new Set(firstNormalized.map((row: any) => String(row?.text ?? '').trim()));
-              const fresh = gapRows.filter((row: any) => !already.has(String(row?.text ?? '').trim()));
+              const fresh = gapRows
+                .map((row: any) => stripConversationalPrefix(row))
+                .filter((row: any) => !already.has(String(row?.text ?? '').trim()));
               if (fresh.length) {
                 firstNormalized = [...firstNormalized, ...fresh];
                 coverageGapFilled += fresh.length;
@@ -1002,8 +998,8 @@ export async function handleAiRoutes(
             } catch {
               // A failed follow-up leaves the gap as it was, and the gap is named below.
             }
-            for (const number of missingQuestionNumbers(numbersInPart, firstNormalized)) {
-              if (!coverageGapMissing.includes(number)) coverageGapMissing.push(number);
+            for (const question of uncoveredQuestions(questionsInPart, firstNormalized)) {
+              if (!coverageGapMissing.includes(question.number)) coverageGapMissing.push(question.number);
             }
           }
 
@@ -1308,7 +1304,10 @@ export async function handleAiRoutes(
       // and the count is reported on its own line. The text-layer path keeps the plain drop.
       // The paper's own numbering, read tolerantly: the OCR writes "40 ليس من أبعاد..." with the
       // number at the start of the line, and on some pages the number sits on a line of its own.
-      numberedInSource = numberedQuestionsInTranscription(transcription).length;
+      numberedInSource = numberedQuestionLines(transcription).length;
+      // The model's own conversational openers are not the paper's words: strip them first, keeping the
+      // original on the row, so a good question is not refused for text the model added itself.
+      questions = (questions as any[]).map(row => stripConversationalPrefix(row)) as typeof questions;
       const inSource = filterStemsNotInSource(questions as any[], transcription, { flagBelowThreshold: true, floorShare: 0.4 });
       questions = inSource.rows as typeof questions;
       droppedNotInSource = inSource.dropped.length;
