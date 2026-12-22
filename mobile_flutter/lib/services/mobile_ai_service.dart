@@ -7,6 +7,7 @@ import 'package:firebase_auth/firebase_auth.dart' as firebase;
 import '../data/quizspace_repository.dart';
 import '../security/app_integrity.dart';
 import '../security/pinned_http.dart';
+import 'account_security_api.dart';
 import 'cosmo_attachments.dart';
 
 /// A reply the player stopped. Closing the socket is what ends the request, not
@@ -463,6 +464,7 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
           '${workerUrl.replaceFirst(RegExp(r'/+$'), '')}/api/ai/chat');
       final request =
           await client.postUrl(endpoint).timeout(const Duration(seconds: 10));
+      await attachWorkerDeviceHeaders(request.headers);
       request.headers
         ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
         ..set(HttpHeaders.contentTypeHeader, 'application/json')
@@ -488,14 +490,15 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
           ? Map<String, dynamic>.from(decoded)
           : <String, dynamic>{};
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        final message = (body['error'] ?? '').toString().trim();
-        if (response.statusCode == 403) {
-          throw const MobileSessionException(
-              'Cosmo متاح لأعضاء الباقات المدفوعة فقط.');
-        }
-        throw MobileSessionException(message.isEmpty
-            ? 'Cosmo اتأخر أو الخدمة غير متاحة. حاول مرة أخرى.'
-            : message);
+        // The server's sentence used to reach the bubble as sent, which put an
+        // English "Sign in to create quizzes or chat with Cosmo" in front of a
+        // signed-in member (Youssef, 22 Dec 12:17). Every refusal is mapped now.
+        throw MobileSessionException(workerErrorMessage(
+          status: response.statusCode,
+          body: body,
+          paidMessage: 'Cosmo متاح لأعضاء الباقات المدفوعة فقط.',
+          failureMessage: 'Cosmo اتأخر أو الخدمة غير متاحة. حاول مرة أخرى.',
+        ));
       }
       final text = (body['text'] ?? '').toString().trim();
       if (text.isEmpty) {
@@ -567,6 +570,7 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
           '${workerUrl.replaceFirst(RegExp(r'/+$'), '')}/api/ai/chat/stream');
       final request =
           await client.postUrl(endpoint).timeout(const Duration(seconds: 10));
+      await attachWorkerDeviceHeaders(request.headers);
       request.headers
         ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
         ..set(HttpHeaders.contentTypeHeader, 'application/json')
@@ -583,23 +587,22 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
             .transform(utf8.decoder)
             .join()
             .timeout(const Duration(seconds: 8));
-        var message = '';
+        var refusal = <String, dynamic>{};
         try {
           final decoded = raw.trim().isEmpty ? null : jsonDecode(raw);
-          if (decoded is Map) message = (decoded['error'] ?? '').toString().trim();
+          if (decoded is Map) refusal = Map<String, dynamic>.from(decoded);
         } on FormatException {
           // A non-JSON refusal still maps by status below.
         }
-        if (response.statusCode == 403) {
-          throw const MobileSessionException(
-              'Cosmo متاح لأعضاء الباقات المدفوعة فقط.');
-        }
         // The web falls back to the regular route on a server-side failure;
-        // a client-side refusal (quota, plan, bad request) is said as sent.
+        // a client-side refusal (quota, plan, session) is said in Arabic.
         if (response.statusCode >= 500) throw const _CosmoStreamFallback();
-        throw MobileSessionException(message.isEmpty
-            ? 'Cosmo اتأخر أو الخدمة غير متاحة. حاول مرة أخرى.'
-            : message);
+        throw MobileSessionException(workerErrorMessage(
+          status: response.statusCode,
+          body: refusal,
+          paidMessage: 'Cosmo متاح لأعضاء الباقات المدفوعة فقط.',
+          failureMessage: 'Cosmo اتأخر أو الخدمة غير متاحة. حاول مرة أخرى.',
+        ));
       }
       final parser = CosmoSseParser();
       final done = Completer<void>();
@@ -745,6 +748,7 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
           Uri.parse('${workerUrl.replaceFirst(RegExp(r'/+$'), '')}$path');
       final request =
           await client.postUrl(endpoint).timeout(const Duration(seconds: 10));
+      await attachWorkerDeviceHeaders(request.headers);
       request.headers
         ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
         ..set(HttpHeaders.contentTypeHeader, 'application/json')
@@ -1135,6 +1139,7 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
           Uri.parse('${workerUrl.replaceFirst(RegExp(r'/+$'), '')}$path');
       final request =
           await client.postUrl(endpoint).timeout(const Duration(seconds: 10));
+      await attachWorkerDeviceHeaders(request.headers);
       request.headers
         ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
         ..set(HttpHeaders.contentTypeHeader, 'application/json');
@@ -1218,6 +1223,7 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
           Uri.parse('${workerUrl.replaceFirst(RegExp(r'/+$'), '')}$path');
       final request =
           await client.postUrl(endpoint).timeout(const Duration(seconds: 10));
+      await attachWorkerDeviceHeaders(request.headers);
       request.headers
         ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
         ..set(HttpHeaders.contentTypeHeader,
@@ -1883,6 +1889,14 @@ Map<String, Object?> explainRequestBody({
   };
 }
 
+/// What the app says when the server could not confirm the session.
+///
+/// It used to say «سجّل الدخول أولًا» to a member who was visibly signed in, and
+/// the server's own English sentence reached his screen instead (Youssef, 22 Dec
+/// 12:17). Short, Arabic, and it names the two things that actually fix it.
+const qsSessionUnconfirmedMessage =
+    'مش قادرين نتأكد إنك مسجل دخول دلوقتي. اقفل التطبيق وافتحه تاني، ولو الرسالة ظهرت تاني سجّل خروج وادخل من جديد.';
+
 /// Turns a worker refusal into Arabic the member can act on. The worker's
 /// own Arabic messages (daily caps, plan refusals) pass through as sent;
 /// English provider text never reaches the screen.
@@ -1895,10 +1909,12 @@ String workerErrorMessage({
   final message = (body['error'] ?? '').toString().trim();
   final code = (body['code'] ?? '').toString().trim();
   if (code == 'plan_required') return paidMessage;
+  if (code == 'account_required' || status == 401) {
+    return qsSessionUnconfirmedMessage;
+  }
   if (status == 403) {
     return RegExp(r'[\u0600-\u06FF]').hasMatch(message) ? message : paidMessage;
   }
-  if (status == 401) return 'سجّل الدخول أولًا لاستخدام الذكاء الاصطناعي.';
   if (RegExp(r'[\u0600-\u06FF]').hasMatch(message)) return message;
   if (status == 429) {
     return 'الخدمة مشغولة أو وصلت لحد الاستخدام دلوقتي. حاول مرة أخرى بعد شوية.';
