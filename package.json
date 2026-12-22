@@ -41,7 +41,7 @@
     "canvas-confetti": "^1.9.4",
     "clsx": "^2.1.1",
     "core-js": "^3.50.0",
-    "es-toolkit": "^1.50.0",
+    "es-toolkit": "^1.53.1",
     "firebase": "^12.15.0",
     "gsap": "^3.15.0",
     "html2canvas": "^1.4.1",
