@@ -23,6 +23,10 @@ EXTRACTION_TEXT_LAYER = "1"
 # learns to ignore, and the audit is how a row earns its green instead of asking for it. The code
 # default stays off, so a deployment that forgets this variable audits nothing.
 EXTRACTION_ANSWER_AUDIT = "1"
+# Test logins that are not metered by the daily cosmo cap, so QA of extraction never competes
+# with a member's 120 requests or 30 files. Comma separated, case-insensitive, read from the
+# caller's verified JWT. Clear the value to meter every account again.
+COSMO_UNMETERED_EMAILS = "qa.agent.test.20260903@gmail.com"
 
 [triggers]
 crons = ["*/15 * * * *"]

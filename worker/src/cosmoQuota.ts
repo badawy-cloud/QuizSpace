@@ -56,8 +56,36 @@ export async function cosmoUsageToday(env: Env, userId: string): Promise<CosmoUs
  * exempt; every member keeps the cap exactly as it was. The flag is read server-side with the service
  * key, so a client cannot claim it.
  */
-export async function isUnmeteredCosmoUser(env: Env, userId: string): Promise<boolean> {
+/** Test addresses named in COSMO_UNMETERED_EMAILS (comma separated, case-insensitive). */
+export function isAllowlistedCosmoEmail(email: string, env: Env): boolean {
+  const wanted = String((env as unknown as Record<string, unknown>).COSMO_UNMETERED_EMAILS || '')
+    .split(',')
+    .map(value => value.trim().toLowerCase())
+    .filter(Boolean);
+  const actual = String(email || '').trim().toLowerCase();
+  return Boolean(actual) && wanted.includes(actual);
+}
+
+/** The email claim of the caller's JWT, lowercased, or '' when it cannot be read. */
+export function emailFromAuthHeader(authHeader: string | undefined | null): string {
+  const token = String(authHeader || '').replace(/^Bearer\s+/i, '').trim();
+  const part = token.split('.')[1];
+  if (!part) return '';
+  try {
+    const json = atob(part.replace(/-/g, '+').replace(/_/g, '/'));
+    const payload = JSON.parse(json) as { email?: unknown };
+    return typeof payload.email === 'string' ? payload.email.trim().toLowerCase() : '';
+  } catch {
+    return '';
+  }
+}
+
+export async function isUnmeteredCosmoUser(env: Env, userId: string, email = ''): Promise<boolean> {
   if (!userId || userId === 'guest' || userId === 'placeholder-user') return false;
+  // The allowlist is checked first and needs no database: a test login is named here by its address,
+  // so testing the product never competes with a member's cap. Admin is too much power to hand a test
+  // account for a quota, which is why this list exists instead of a flag.
+  if (isAllowlistedCosmoEmail(email, env)) return true;
   const url = typeof env.SUPABASE_URL === 'string' ? env.SUPABASE_URL.replace(/\/$/, '') : '';
   const key = env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !key || url.includes('placeholder')) return false;
@@ -79,9 +107,10 @@ export type QuotaVerdict = { ok: true; usage: CosmoUsage | null } | { ok: false;
  * Refuses a request that would go over a daily cap. When the count itself cannot be read the request is allowed and
  * the failure is logged: an unreachable counter must not take the assistant down for everyone.
  */
-export async function checkCosmoQuota(env: Env, userId: string, kind: 'request' | 'file'): Promise<QuotaVerdict> {
-  // The admin account is not metered: testing the product must not compete with the members' cap.
-  if (await isUnmeteredCosmoUser(env, userId)) return { ok: true, usage: null };
+export async function checkCosmoQuota(env: Env, userId: string, kind: 'request' | 'file', email = ''): Promise<QuotaVerdict> {
+  // The admin account and the named test accounts are not metered: testing the product must not
+  // compete with the members' cap.
+  if (await isUnmeteredCosmoUser(env, userId, email)) return { ok: true, usage: null };
   let usage: CosmoUsage | null = null;
   try {
     usage = await cosmoUsageToday(env, userId);
