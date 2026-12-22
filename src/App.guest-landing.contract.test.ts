@@ -10,7 +10,11 @@ const headerSource = readFileSync(new URL('./components/Header.tsx', import.meta
 describe('guest landing and authenticated home contract', () => {
   it('renders the standalone guest landing only for unauthenticated visitors', () => {
     expect(appAndRoutesSource).toContain("const LazyGuestLandingPage = lazyWithRetry(() => import('../pages/GuestLandingPage'), 'guest-landing')");
-    expect(appAndRoutesSource).toContain("authIsAuthenticated && userId && !userId.startsWith('user-guest') ? (");
+    // The gate moved to AppRoutes when the routes were split out of App.tsx, and its shape changed
+    // with it: a session OR a real (non-guest) user id now counts as signed in, where it used to
+    // require both. The assertion follows the code rather than a string that used to be in App.tsx -
+    // which is why this test was red on main without anyone noticing.
+    expect(appAndRoutesSource).toContain("(authIsAuthenticated || (userId && !userId.startsWith('user-guest'))) ? (");
     expect(appAndRoutesSource).toContain('<LazyGuestLandingPage');
   });
 
