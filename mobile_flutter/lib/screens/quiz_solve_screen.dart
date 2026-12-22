@@ -18,6 +18,7 @@ import '../models/quiz_models.dart';
 import '../services/mobile_ai_service.dart';
 import '../widgets/ai_depth_widgets.dart';
 import '../widgets/mascot/cosmo_mascot.dart';
+import '../widgets/mascot/quiz_companion.dart';
 import 'error_bank_screen.dart';
 
 /// Quiz solving on the paper/ink/brass sheet: publisher bar, «حل»/«كروت»
@@ -65,6 +66,9 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
   // right and wrong come from check_answer, one question at a time.
   final Map<int, bool> _verdicts = <int, bool>{};
   final Set<int> _checking = <int>{};
+  // لحظة ما المستخدم اختار، لكل سؤال. كوزمو بيوقف عليها، والتحليل بياخد
+  // وقته منها — توقيت حقيقي مش عدد فريمات.
+  final Map<int, DateTime> _pickedAt = <int, DateTime>{};
   // Questions whose verdict never arrived. The answer stays frozen and the
   // screen says it could not check, with a retry, instead of leaving the learner
   // looking at "your answer was recorded" with no right or wrong.
@@ -146,6 +150,7 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
     // are handled where the option colours are drawn.
     if (_answers[_page] != null) return;
     final question = _quiz?.questions[_page];
+    _pickedAt[_page] = DateTime.now();
     setState(() => _answers[_page] = answer);
     if (question == null) return;
     final selectedIndex = question.options.indexOf(answer);
@@ -451,6 +456,7 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
       verdicts: _verdicts,
       checking: _checking,
       failedChecks: _checkFailed,
+      pickedAt: _pickedAt,
       remainingSeconds: _remainingSeconds,
       submitting: _submitting,
       onSelect: _selectAnswer,
@@ -478,6 +484,7 @@ class QuizSolveView extends StatefulWidget {
     required this.verdicts,
     required this.checking,
     this.failedChecks = const <int>{},
+    this.pickedAt = const <int, DateTime>{},
     required this.remainingSeconds,
     required this.onSelect,
     this.onEssayChanged,
@@ -503,6 +510,10 @@ class QuizSolveView extends StatefulWidget {
 
   /// Questions where the verdict never arrived, so the screen can say so.
   final Set<int> failedChecks;
+
+  /// When the answer on each question was committed, so the companion can
+  /// stop on that instant and hold its analysing beat from real elapsed time.
+  final Map<int, DateTime> pickedAt;
 
   /// Asks the server again for an answer that was committed but never marked.
   final ValueChanged<int>? onRetryCheck;
@@ -800,19 +811,19 @@ class _SolveBody extends StatelessWidget {
     for (var i = page; i >= 0 && view.verdicts[i] == true; i--) {
       correctStreak++;
     }
-    final mascotState = checking
-        ? MascotState.thinking
+    // نفس ترتيب الحالات اللي كان الماسكوت بيمشي عليه، بس بقى ليه مراحل:
+    // بيشتغل، بيقف على الاختيار، بيحلّل، وبعدين يرد.
+    final companionOutcome = checking
+        ? QuizCompanionOutcome.pending
         : revealed
             ? (pickedRight
-                ? (correctStreak >= 3
-                    ? MascotState.streak
-                    : MascotState.celebrate)
-                : MascotState.wrong)
+                ? QuizCompanionOutcome.correct
+                : QuizCompanionOutcome.wrong)
             : checkFailed
-                ? MascotState.error
+                ? QuizCompanionOutcome.failed
                 : selected == null
-                    ? MascotState.waiting
-                    : MascotState.idle;
+                    ? QuizCompanionOutcome.none
+                    : QuizCompanionOutcome.recorded;
 
     return AnimatedSwitcher(
       duration: qsReduceMotion(context) ? Duration.zero : QsMotion.route,
@@ -843,10 +854,17 @@ class _SolveBody extends StatelessWidget {
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    CosmoMascot(
-                      key: ValueKey('mascot-$page-$mascotState'),
-                      state: mascotState,
-                      size: 46,
+                    QuizCompanion(
+                      key: ValueKey('companion-$page'),
+                      outcome: companionOutcome,
+                      pickedAt: view.pickedAt[page],
+                      questionKey: page,
+                      pickLabel: selectedIndex >= 0 &&
+                              selectedIndex < QuizSolveView.letters.length
+                          ? QuizSolveView.letters[selectedIndex]
+                          : null,
+                      streak: correctStreak >= 3,
+                      size: MediaQuery.sizeOf(context).width >= 430 ? 84 : 58,
                     ),
                     const SizedBox(width: QsSpace.sm),
                     Expanded(
