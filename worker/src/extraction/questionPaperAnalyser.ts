@@ -63,7 +63,13 @@ export function normalizeAnalyserText(value: unknown): string {
     .replace(BIDI_MARKS, '')
     .replace(ARABIC_INDIC, digit => String(digit.charCodeAt(0) - 0x0660))
     .replace(EXTENDED_INDIC, digit => String(digit.charCodeAt(0) - 0x06f0))
-    .replace(/\u00A0/g, ' ');
+    .replace(/\u00A0/g, ' ')
+    // Tatweel is decoration OCR sprinkles inside words and after numbers ("١ـ ما..."); it carries no
+    // meaning and broke the number separator, so a whole paper fell back to shape segmentation.
+    .replace(/^(\s*\d{1,3})\u0640+/gm, '$1.')
+    .replace(/\u0640/g, '')
+    // Circled question numbers (①②③) are numbering, not stem text.
+    .replace(/[\u2460-\u2473]/g, ch => `${ch.charCodeAt(0) - 0x2460 + 1}.`);
 }
 
 /**
@@ -73,7 +79,7 @@ export function normalizeAnalyserText(value: unknown): string {
  * produces. The number has to be followed by a separator or the end of the token, so `200 كجم` inside
  * a stem is not a question number.
  */
-const NUMBER_START = /^\s*(?:[\(\[]\s*)?(?:(?:س|سؤال|Q|q)\s*[.:\-]?\s*)?(\d{1,3})\s*(?:[\.\)\-:]|$)\s*(.*)$/u;
+const NUMBER_START = /^\s*(?:[\(\[]\s*)?(?:(?:س|سؤال|Q|q)\s*[.:\-]?\s*)?(\d{1,3})\s*(?:[\.\)\-:\]]|$)\s*(.*)$/u;
 /** `.1 نص` - the number moved to the other side by a bidi run. */
 const NUMBER_REVERSED = /^\s*([\.\)\-:])\s*(\d{1,3})\s+(.*)$/u;
 
@@ -85,7 +91,7 @@ const ARABIC_OPTION = /^\s*[\(\[]?\s*([أ-يa-fA-F])\s*[\)\.\(\-:]\s*(.+)$/u;
 const NUMERIC_OPTION = /^\s*([1-6])\s*[\)\.\(\-]\s*(.+)$/u;
 const BULLET_OPTION = /^\s*[\u2022\*\-–—]\s+(.+)$/u;
 /** «الإجابة الصحيحة: ب» — the sheet stating its own answer in words, as the export now prints it. */
-const ANSWER_LABEL = /^\s*(?:(?:الإجابة|الاجابة|الجواب)(?:\s+(?:الصحيحة|النموذجية|المثالية|الصحيح))?\s*[:：]|(?:Correct\s+Answer|Model\s+Answer|Answer|Ans\.?)\s*[:：])\s*(.+)$/iu;
+const ANSWER_LABEL = /^\s*(?:(?:الإجابة|الاجابة|الجواب)(?:\s+(?:الصحيحة|النموذجية|المثالية|الصحيح))?\s*(?:[:：\-–]|هي\s)|(?:The\s+)?(?:Correct\s+Answer|Model\s+Answer|Answer|Ans\.?)\s*(?:[:：\-–]|is\s))\s*(.+)$/iu;
 
 const KEY_HEADING = /^\s*(?:Answer\s+(?:Key|Sheet)|Answers|مفتاح\s+(?:الإجابات|الاجابات|الإجابة|الاجابة|الحل)|الإجابات\s+الصحيحة|الاجابات\s+الصحيحة)\s*[:：]?\s*$/iu;
 const MARK_TOKENS = ['✓', '✔', '☑', '√', '(الصح)', 'الصح)', 'الإجابة:', 'الاجابة:', 'الجواب:'];
@@ -95,8 +101,8 @@ const MARK_TOKENS = ['✓', '✔', '☑', '√', '(الصح)', 'الصح)', 'ا�
  * letter as its own. The letter must stand alone (`(?![ء-يA-Za-z])`): in a question line the first
  * letter after the number is the start of a word ("13. في الحمض"), never a bare letter.
  */
-const KEY_ROW_NUMBER_FIRST = /(\d{1,3})(?:\s*[-–—\.:)\]]\s*|\s+)([أ-ي]|[a-fA-F])(?![ء-يA-Za-z])/gu;
-const KEY_ROW_LETTER_FIRST = /([أ-ي]|[a-fA-F])\s*[-–—\.:)\]]?\s*\(?\s*(\d{1,3})(?!\d)/gu;
+const KEY_ROW_NUMBER_FIRST = /(\d{1,3})(?:\s*[-–—\.:)\]|]\s*|\s+)([أ-ي]|[a-fA-F])(?![ء-يA-Za-z])/gu;
+const KEY_ROW_LETTER_FIRST = /([أ-ي]|[a-fA-F])\s*[-–—\.:)\]|]?\s*\(?\s*(\d{1,3})(?!\d)/gu;
 
 /** An option line whose text is only a number or a percentage, such as "A) 20%" or "B) 0.4 ✓". */
 const NUMERIC_VALUE_OPTION = /^[\s\(\[]*([أ-يa-fA-F])\s*[\)\.\-:]\s*[\d.,%٪\s✓✔☑√*٭]*$/u;
@@ -128,13 +134,16 @@ function readKeyRow(line: string): Array<[number, string]> {
 function isOptionLine(line: string): boolean {
   const trimmed = line.trim();
   if (!trimmed) return false;
-  if (ARABIC_OPTION.test(trimmed) || NUMERIC_OPTION.test(trimmed) || BULLET_OPTION.test(trimmed)) return true;
+  if (ARABIC_OPTION.test(trimmed) || NUMERIC_OPTION.test(trimmed) || BULLET_OPTION.test(trimmed)
+    || ORDINAL_OPTION.test(trimmed)) return true;
   return false;
 }
 
 /** Whether the line carries a visible answer mark. */
 function markedLine(line: string): boolean {
   if (MARK_TOKENS.some(token => line.includes(token))) return true;
+  // Exports that flatten formatting to markdown wrap the answer: **x**, __x__ (underline), ==x==.
+  if (/(\*\*|__|==)\S(?:.*\S)?\1/u.test(line)) return true;
   // A trailing or leading asterisk is a mark in a printed sheet; a bare `=` is the protocol's, not the paper's.
   return /(^|\s)[\*٭](\s|$)/u.test(line) || /^\s*[\*٭]\s*/u.test(line);
 }
@@ -144,6 +153,9 @@ function stripMarks(text: string): string {
   for (const token of MARK_TOKENS) out = out.split(token).join(' ');
   out = out.replace(/[✓✔☑√]/gu, ' ');
   out = out.replace(/(^|\s)[\*٭](\s|$)/gu, ' ');
+  out = out.replace(/(\*\*|__|==)(\S(?:.*\S)?)\1/gu, '$2');
+  // A semicolon separating options on one line is layout, not part of the option's wording.
+  out = out.replace(/[;؛]+\s*$/u, '');
   return out.replace(/\s+/g, ' ').trim();
 }
 
@@ -195,7 +207,15 @@ export function splitOptionsOnOneLine(line: string): Array<{ label: string; text
   return pieces;
 }
 
+const ORDINAL_OPTION = /^\s*(أولاً|أولا|ثانياً|ثانيا|ثالثاً|ثالثا|رابعاً|رابعا|خامساً|خامسا|سادساً|سادسا)\s*[\)\.\-:]\s*(.+)$/u;
+const ORDINAL_LABEL: Record<string, string> = {
+  'أولاً': 'أ', 'أولا': 'أ', 'ثانياً': 'ب', 'ثانيا': 'ب', 'ثالثاً': 'ج', 'ثالثا': 'ج',
+  'رابعاً': 'د', 'رابعا': 'د', 'خامساً': 'ه', 'خامسا': 'ه', 'سادساً': 'و', 'سادسا': 'و',
+};
+
 function stripOptionMarker(line: string): { label: string; text: string } | null {
+  const ordinal = line.match(ORDINAL_OPTION);
+  if (ordinal) return { label: ORDINAL_LABEL[ordinal[1]], text: ordinal[2].trim() };
   const arabic = line.match(ARABIC_OPTION);
   if (arabic) return { label: arabic[1], text: arabic[2].trim() };
   const numeric = line.match(NUMERIC_OPTION);
@@ -308,6 +328,53 @@ export function looksNumbered(value: string): boolean {
   return count >= 3;
 }
 
+function parseWordingKey(text: string): Map<number, string> {
+  // A key can state the answer's wording instead of its letter ("1- القاهرة"). Only read after a key
+  // heading: without one, every numbered question line would look like a wording entry.
+  const wording = new Map<number, string>();
+  const headingAt = Math.max(
+    text.lastIndexOf('مفتاح الإجابات'), text.lastIndexOf('مفتاح الاجابات'),
+    text.lastIndexOf('مفتاح الإجابة'), text.lastIndexOf('مفتاح الاجابة'),
+    text.lastIndexOf('الإجابات الصحيحة'), text.lastIndexOf('الاجابات الصحيحة'),
+    text.lastIndexOf('Answer Key'), text.lastIndexOf('answer key'),
+  );
+  if (headingAt < 0) return wording;
+  for (const raw of text.slice(headingAt).split(/\r?\n/)) {
+    const match = raw.trim().match(/^(\d{1,3})\s*[-–—\.:)]\s*(\S.*)$/u);
+    if (!match) continue;
+    const rest = match[2].trim();
+    if (/^[أ-يa-fA-F]$/.test(rest)) continue; // a letter entry, parseKey's job
+    const number = Number(match[1]);
+    if (number >= 1 && number <= 400 && !wording.has(number)) wording.set(number, rest);
+  }
+  return wording;
+}
+
+function parseNumericKey(text: string): Map<number, number> {
+  // Some keys name the option by number ("1-2" = question 1, second option). Only after a key
+  // heading, and only on lines that are nothing but such entries, so a range in prose is never a key.
+  const numeric = new Map<number, number>();
+  const headingAt = Math.max(
+    text.lastIndexOf('مفتاح الإجابات'), text.lastIndexOf('مفتاح الاجابات'),
+    text.lastIndexOf('مفتاح الإجابة'), text.lastIndexOf('مفتاح الاجابة'),
+    text.lastIndexOf('الإجابات الصحيحة'), text.lastIndexOf('الاجابات الصحيحة'),
+    text.lastIndexOf('Answer Key'), text.lastIndexOf('answer key'),
+  );
+  if (headingAt < 0) return numeric;
+  for (const raw of text.slice(headingAt).split(/\r?\n/)) {
+    const line = raw.trim();
+    const entries = [...line.matchAll(/(\d{1,3})\s*[-–—]\s*([1-6])(?!\d)/gu)];
+    if (!entries.length) continue;
+    const rest = line.replace(/(\d{1,3})\s*[-–—]\s*([1-6])(?!\d)/gu, '');
+    if (/[\p{L}\p{N}]/u.test(rest)) continue;
+    for (const entry of entries) {
+      const number = Number(entry[1]);
+      if (number >= 1 && number <= 400 && !numeric.has(number)) numeric.set(number, Number(entry[2]) - 1);
+    }
+  }
+  return numeric;
+}
+
 function parseKey(text: string): Map<number, string> {
   const key = new Map<number, string>();
   // The key lives at the end: everything after the last occurrence of a key heading.
@@ -398,6 +465,8 @@ export function analyseQuestionPaper(
   const lines = splitAfterQuestion(inputLines.filter(line => !PAGE_MARKER.test(line.text.trim())));
   const text = lines.map(line => line.text).join('\n');
   const key = parseKey(text);
+  const wordingKey = parseWordingKey(text);
+  const numericKey = parseNumericKey(text);
   // Whitespace is the one thing two extractions of the same line never agree on, so the bold set is
   // compared with the spaces removed.
   const boldKey = (value: string) => stripMarks(value).replace(/\s+/g, '');
@@ -465,11 +534,18 @@ export function analyseQuestionPaper(
     const previousNumericOption = previousLine.match(NUMERIC_OPTION);
     const numericOptionSequence = Boolean(current && read && NUMERIC_OPTION.test(line.text)
       && previousNumericOption && Number(previousNumericOption[1]) === candidate - 1);
+    // A block that already carries its options (or its printed answer) is complete: the next numbered
+    // stem opens a question even when numbering is sparse (5, 9, 14 - a subset paper) or repeats a
+    // number by typo (two Q2s). A numbered sub-list inside an unfinished stem does not, because the
+    // block above it has no options yet.
+    const currentComplete = Boolean(current && (current.lines.filter(entry => isOptionLine(entry.text)).length >= 2
+      || current.lines.some(entry => ANSWER_LABEL.test(entry.text))));
     const opens = Boolean(read) && !numericOptionSequence && (blocks.length === 0
-      ? candidate === 1 || candidate <= 3
+      ? candidate <= 3 || (read.rest.length >= 12 && /[؟?:]/u.test(read.rest))
       : restart
         ? true
-        : candidate === lastNumber + stride || learnsStride);
+        : candidate === lastNumber + stride || learnsStride
+          || (currentComplete && candidate >= lastNumber && read.rest.length >= 8));
     if (read && opens) {
       if (line.text.includes('١') || line.text.includes('۱')) numbering = 'arabic-indic';
       if (!strideKnown && blocks.length >= 1) {
@@ -555,7 +631,10 @@ export function analyseQuestionPaper(
   // A key that covers a small part of the paper is not this paper's key: it is what a few option lines
   // and page numbers looked like. Dropping it is the safe side - an absent answer is better than a
   // confident wrong one.
-  if (key.size && blocks.length >= 4 && key.size * 3 < blocks.length) key.clear();
+  if ((key.size || wordingKey.size || numericKey.size) && blocks.length >= 4
+    && (key.size + wordingKey.size + numericKey.size) * 3 < blocks.length) {
+    key.clear(); wordingKey.clear(); numericKey.clear();
+  }
   const questions: AnalyserQuestion[] = [];
   // A key names answers by number; when numbering restarts, one key entry cannot say which
   // section's question it belongs to, so it settles neither rather than answering both.
@@ -588,10 +667,10 @@ export function analyseQuestionPaper(
         continue;
       }
       // True/false options can share one line with no letters at all: "صح / خطأ", "True / False".
-      const tfInline = line.text.trim().match(/^(صح|صحيح|خطأ|خاطئ|True|False)\s*\/\s*(صح|صحيح|خطأ|خاطئ|True|False)\s*([✓✔☑√])?$/iu);
+      const tfInline = line.text.trim().match(/^(صح|صحيح|خطأ|خاطئ|True|False)\s*([✓✔☑√])?\s*\/\s*(صح|صحيح|خطأ|خاطئ|True|False)\s*([✓✔☑√])?$/iu);
       if (tfInline && stemLines.length && !options_list.length) {
-        options_list.push({ label: 'أ', text: tfInline[1], marked: false });
-        options_list.push({ label: 'ب', text: tfInline[2], marked: Boolean(tfInline[3]) });
+        options_list.push({ label: 'أ', text: tfInline[1], marked: Boolean(tfInline[2]) });
+        options_list.push({ label: 'ب', text: tfInline[3], marked: Boolean(tfInline[4]) });
         continue;
       }
       const leading = takeLeadingMark(line.text);
@@ -690,6 +769,16 @@ export function analyseQuestionPaper(
         .map(option => `${option.label}) ${option.text}`).join(' ');
       stem = `${stem} ${sublist}`.trim();
     }
+    // An essay's lettered parts ("ناقش: أ) الأسباب. ب) الوقاية.") are sub-questions, not options: the
+    // paper states a long model answer that matches none of them. Fold them back into the stem.
+    if (labelAnswer && options_list.length >= 2 && options_list.length <= 3
+      && labelAnswer.split(/\s+/).length >= 5
+      && !/^[\s(\[]*[أ-يa-fA-F][\s)\].,:-]/u.test(labelAnswer)
+      && !options_list.some(option => option.text.trim().toLowerCase() === stripMarks(labelAnswer).trim().toLowerCase())
+      && options_list.every(option => option.text.split(/\s+/).length >= 3)) {
+      stem = `${stem} ${options_list.map(option => `${option.label}) ${option.text}`).join(' ')}`.trim();
+      options_list.length = 0;
+    }
     const optionWords = options_list.map(option => stripMarks(option.text).trim().toLowerCase());
     const trueWords = new Set(['صح', 'صحيح', 'صحيحة', 'true']);
     const falseWords = new Set(['خطأ', 'خطا', 'خاطئ', 'خاطئة', 'false']);
@@ -743,7 +832,12 @@ export function analyseQuestionPaper(
     // options, neither is trusted and the row goes back for review instead of guessing.
     let labelWanted = -1;
     let labelDisagrees = false;
-    if (labelAnswer && options_list.length) {
+    // A matching/ordering answer names several pairs ("أ-الزئير، ب-النباح"); reading its first letter
+    // as THE answer confirmed a wrong single choice. It stays unresolved for review.
+    const multiPairLabel = /(?:^|[,،]\s*)[أ-يa-fA-F]\s*[-–—]\s*\S[^,،]*[,،]/u.test(labelAnswer)
+      || (labelAnswer.match(/[,،]/g) || []).length >= 2 && /[أ-يa-fA-F]\s*[-–—]/u.test(labelAnswer);
+    if (multiPairLabel) labelDisagrees = true;
+    else if (labelAnswer && options_list.length) {
       const printedLetter = labelAnswer.match(/^[\s(\[]*([أ-يa-fA-F])\s*[()\[\].,:-]/u)?.[1]
         || (/^[أ-يa-fA-F]$/u.test(labelAnswer.trim()) ? labelAnswer.trim() : '');
       const byLetter = printedLetter ? letterIndex(printedLetter) : -1;
@@ -765,11 +859,17 @@ export function analyseQuestionPaper(
         : textMatches.length ? textMatches[0] : letterTarget;
     }
     const markedAt = options_list.findIndex(option => option.marked);
+    const markedCount = options_list.filter(option => option.marked).length;
     let answerConflict = labelDisagrees;
     if (labelWanted >= 0) {
       correctIndex = labelWanted;
       answerSource = 'label';
       if (markedAt >= 0 && markedAt !== labelWanted) answerConflict = true;
+    } else if (markedAt >= 0 && markedCount > 1) {
+      // Several ticked options is a select-all question; the pipeline carries one correct answer, so
+      // confirming the first tick would be a confident wrong answer. Review, don't guess.
+      answerConflict = true;
+      reasons.push('multiple options marked');
     } else if (markedAt >= 0) {
       correctIndex = markedAt;
       // A shape-segmented paper is one whose structure we could not read from its own numbering, so a
@@ -787,6 +887,17 @@ export function analyseQuestionPaper(
         correctIndex = wanted;
         answerSource = 'key';
       }
+    }
+    if (correctIndex === null && !labelDisagrees && !shapeSegmented
+      && wordingKey.has(block.number) && numberCounts.get(block.number) === 1 && options_list.length) {
+      const wantedText = stripMarks(wordingKey.get(block.number) as string).trim().toLowerCase();
+      const at = options_list.findIndex(option => option.text.trim().toLowerCase() === wantedText);
+      if (at >= 0) { correctIndex = at; answerSource = 'key'; }
+    }
+    if (correctIndex === null && !labelDisagrees && !shapeSegmented
+      && numericKey.has(block.number) && numberCounts.get(block.number) === 1 && options_list.length) {
+      const at = numericKey.get(block.number) as number;
+      if (at >= 0 && at < options_list.length) { correctIndex = at; answerSource = 'key'; }
     }
     if (modelAnswer) answerSource = 'label';
     if (correctIndex === null && !modelAnswer) reasons.push('no answer found in the text');
