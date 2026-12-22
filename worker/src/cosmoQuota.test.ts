@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { COSMO_DAILY_FILES, COSMO_DAILY_REQUESTS, COSMO_MAX_UPLOAD_B64, checkCosmoQuota, uploadTooLarge } from './cosmoQuota';
 
@@ -55,9 +57,35 @@ describe('cosmo daily caps', () => {
     expect(JSON.stringify(spy.mock.calls)).toContain('u1');
     spy.mockRestore();
   });
+  it('leaves a named test address unmetered on chat, the way the OCR path already was', async () => {
+    counts(COSMO_DAILY_REQUESTS + 40, COSMO_DAILY_FILES);
+    const listed = { ...env, COSMO_UNMETERED_EMAILS: 'qa@example.com, Owner@Example.com' } as any;
+    // Chat is the counter that was missing the address: the OCR and file doors passed it, this one did not.
+    expect((await checkCosmoQuota(listed, 'u1', 'request', 'qa@example.com')).ok).toBe(true);
+    expect((await checkCosmoQuota(listed, 'u1', 'request', 'owner@example.com')).ok).toBe(true);
+    expect((await checkCosmoQuota(listed, 'u1', 'file', 'qa@example.com')).ok).toBe(true);
+    // Anyone not named keeps the cap exactly as it was.
+    expect((await checkCosmoQuota(listed, 'u1', 'request', 'member@example.com')).ok).toBe(false);
+    expect((await checkCosmoQuota(listed, 'u1', 'request', '')).ok).toBe(false);
+  });
+
   it('caps uploads at the byte limit', () => {
     expect(uploadTooLarge(1000)).toBe(false);
     expect(uploadTooLarge(COSMO_MAX_UPLOAD_B64)).toBe(false);
     expect(uploadTooLarge(COSMO_MAX_UPLOAD_B64 + 1)).toBe(true);
+  });
+});
+
+describe('every Cosmo door passes the caller\'s address to the cap', () => {
+  it('the chat routes and the file tools read the email from the token', () => {
+    const routes = readFileSync(resolve(process.cwd(), 'worker/src/routes/aiRoutes.ts'), 'utf8');
+    const tools = readFileSync(resolve(process.cwd(), 'worker/src/cosmoTools.ts'), 'utf8');
+    // Chat (three call sites) and the two file-tool doors. The OCR and file routes already did this; the chat
+    // counter did not, which is why a named test address was still refused on chat.
+    const chatSites = routes.split("checkCosmoQuota(env, userId, 'request', emailFromAuthHeader(authHeader))").length - 1;
+    expect(chatSites).toBe(3);
+    expect(routes).not.toMatch(/checkCosmoQuota\(env, userId, 'request'\)/);
+    expect(tools).toContain("checkCosmoQuota(ctx.env, ctx.userId, 'file', emailFromAuthHeader(ctx.request.headers.get('Authorization')))");
+    expect(tools).not.toMatch(/checkCosmoQuota\(ctx\.env, ctx\.userId, 'file'\)/);
   });
 });

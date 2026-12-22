@@ -25,7 +25,7 @@ import {
   verifyFilled,
 } from './cosmoPdf';
 import { ChartSpecError, parseChartSpec, type CosmoChartSpec } from './cosmoChart';
-import { COSMO_LIMIT_FILES_TEXT, checkCosmoQuota, logCosmoFileGenerated } from './cosmoQuota';
+import { COSMO_LIMIT_FILES_TEXT, checkCosmoQuota, emailFromAuthHeader, logCosmoFileGenerated } from './cosmoQuota';
 
 export const COSMO_MAX_TOOL_ROUNDS = 10;
 
@@ -543,7 +543,7 @@ export async function runCosmoTool(call: CosmoToolCall, ctx: CosmoToolContext): 
       // Same default deny as Word and Excel: no read in this conversation, no change to the file.
       if (!ctx.state?.read) return fail('اقرأ الملف أولًا', 'لازم تنادي read_file الأول عشان تعرف عدد الصفحات وأسماء الحقول الحقيقية. ما اتعملش أي ملف.');
       if (!cosmoFilesConfigured(ctx.env)) return fail('تخزين الملفات غير متاح', 'تخزين الملفات غير مفعّل حاليًا.');
-      const quota = await checkCosmoQuota(ctx.env, ctx.userId, 'file');
+      const quota = await checkCosmoQuota(ctx.env, ctx.userId, 'file', emailFromAuthHeader(ctx.request.headers.get('Authorization')));
       if (!quota.ok) return fail('الحد اليومي للملفات', COSMO_LIMIT_FILES_TEXT);
       const source = b64ToBytes(att.data);
       const info = await pdfInfo(source);
@@ -669,7 +669,7 @@ export async function runCosmoTool(call: CosmoToolCall, ctx: CosmoToolContext): 
       // Default deny: without a read in this conversation there is no edit, whichever path called the tool.
       if (!ctx.state?.read) return fail('اقرأ الملف أولًا', 'لازم تنادي read_file وتقرأ الملف قبل أي تعديل. لم يحدث أي تعديل.');
       if (!cosmoFilesConfigured(ctx.env)) return fail('تخزين الملفات غير متاح', 'تخزين الملفات المعدّلة غير مفعّل حاليًا.');
-      const quota = await checkCosmoQuota(ctx.env, ctx.userId, 'file');
+      const quota = await checkCosmoQuota(ctx.env, ctx.userId, 'file', emailFromAuthHeader(ctx.request.headers.get('Authorization')));
       if (!quota.ok) return fail('الحد اليومي للملفات', COSMO_LIMIT_FILES_TEXT);
       try {
         let edited: { bytes: Uint8Array; summary: string; review: string };

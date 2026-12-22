@@ -64,7 +64,7 @@ import { reviewLessonStep, reviewLessonText } from '../lessonTextReview';
 import { parseTtsRequest, synthesizeMunsit } from '../munsitTts';
 import { synthesizeSpeechify } from '../speechifyTts';
 import { parseAudioUpload, transcribeWhisper } from '../whisperStt';
-import { COSMO_LIMIT_UPLOAD_TEXT, checkCosmoQuota, uploadTooLarge } from '../cosmoQuota';
+import { COSMO_LIMIT_UPLOAD_TEXT, checkCosmoQuota, emailFromAuthHeader, uploadTooLarge } from '../cosmoQuota';
 import { canReadQuizForEssayGrade } from '../essayGradeAccess';
 import { checkAiDailyCap } from '../aiDailyCaps';
 import { latestCosmoFile } from '../cosmoFiles';
@@ -2419,7 +2419,7 @@ ${extraInstruction}`;
     // general-purpose LLM proxy on the platform's keys.
     messages.push(...history, { role: 'user', content: body.prompt });
     // Groq already logs as a Cosmo chat request, so it is metered by the same daily cap.
-    const groqQuota = await checkCosmoQuota(env, userId, 'request');
+    const groqQuota = await checkCosmoQuota(env, userId, 'request', emailFromAuthHeader(authHeader));
     if (!groqQuota.ok) {
       return json({ error: groqQuota.message, code: groqQuota.code }, groqQuota.status, headers);
     }
@@ -2487,7 +2487,7 @@ ${extraInstruction}`;
           return json({ error: reviewQuota.message, code: reviewQuota.code }, reviewQuota.status ?? 429, headers);
         }
       } else {
-        const quota = await checkCosmoQuota(env, userId, 'request');
+        const quota = await checkCosmoQuota(env, userId, 'request', emailFromAuthHeader(authHeader));
         if (!quota.ok) return json({ error: quota.message, code: quota.code }, quota.status, headers);
       }
     }
@@ -2692,7 +2692,7 @@ ${extraInstruction}`;
     meta.setAiOperation('cosmo_chat');
     const isGuest = userId === 'guest' || userId === 'placeholder-user';
     if (!isGuest) {
-      const quota = await checkCosmoQuota(env, userId, 'request');
+      const quota = await checkCosmoQuota(env, userId, 'request', emailFromAuthHeader(authHeader));
       if (!quota.ok) return json({ error: quota.message, code: quota.code }, quota.status, headers);
     }
     const encoder = new TextEncoder();
