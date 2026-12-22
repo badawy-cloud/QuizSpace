@@ -226,3 +226,36 @@ describe('printed answer precedence and shape papers', () => {
     expect(rows[1].options).toHaveLength(4);
   });
 });
+
+describe('ambiguous signals stay unresolved', () => {
+  it('uses the printed letter to choose between identical option texts', () => {
+    const paper = [
+      '1. أي مما يلي صحيح عن الماء؟', 'أ) يغلي عند 100 درجة', 'ب) يغلي عند 100 درجة',
+      'ج) يتجمد عند 10 درجات', 'د) لا يتبخر', 'الإجابة الصحيحة: (ب) يغلي عند 100 درجة',
+    ].join('\n');
+    expect(analyseQuestionPaper(paper).questions[0].correctIndex).toBe(1);
+  });
+
+  it('keeps a numbered sub-list in the stem when lettered options follow', () => {
+    const paper = [
+      '1. Which of the following are mammals?', '1) Whale', '2) Shark',
+      'A) 1 only', 'B) 2 only', 'C) Both', 'D) Neither', 'Answer: A',
+    ].join('\n');
+    const rows = analyserToPipelineQuestions(analyseQuestionPaper(paper)) as any[];
+    expect(rows[0].options).toEqual(['1 only', '2 only', 'Both', 'Neither']);
+    expect(rows[0].text).toContain('Whale');
+  });
+
+  it('does not apply one key to restarted numbering', () => {
+    const section = (first: string, second: string) => [
+      `1. ما عاصمة ${first}؟`, 'أ) لندن', 'ب) باريس', 'ج) روما', 'د) مدريد',
+      `2. ما عاصمة ${second}؟`, 'أ) لندن', 'ب) باريس', 'ج) روما', 'د) مدريد',
+    ];
+    const paper = ['القسم الأول', ...section('فرنسا', 'إيطاليا'),
+      'القسم الثاني', ...section('بريطانيا', 'إسبانيا'),
+      'مفتاح الإجابات', '1 ب 2 ج'].join('\n');
+    const analysis = analyseQuestionPaper(paper);
+    expect(analysis.questions).toHaveLength(4);
+    expect(analysis.questions.every(question => question.correctIndex === null)).toBe(true);
+  });
+});

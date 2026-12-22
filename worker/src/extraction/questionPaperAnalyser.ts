@@ -557,6 +557,10 @@ export function analyseQuestionPaper(
   // confident wrong one.
   if (key.size && blocks.length >= 4 && key.size * 3 < blocks.length) key.clear();
   const questions: AnalyserQuestion[] = [];
+  // A key names answers by number; when numbering restarts, one key entry cannot say which
+  // section's question it belongs to, so it settles neither rather than answering both.
+  const numberCounts = new Map<number, number>();
+  for (const block of blocks) numberCounts.set(block.number, (numberCounts.get(block.number) || 0) + 1);
   for (const block of blocks) {
     const reasons: string[] = [];
     const stemLines: string[] = [];
@@ -678,6 +682,14 @@ export function analyseQuestionPaper(
       }
     }
 
+    // A numbered sub-list inside the stem ("1) Whale 2) Shark" then A-D options) is part of the
+    // question, not options. Numeric options with no lettered options after them stay options.
+    const firstLettered = options_list.findIndex(option => /^[أ-يa-fA-F]$/u.test(option.label));
+    if (firstLettered > 0 && options_list.slice(0, firstLettered).every(option => /^\d+$/.test(option.label))) {
+      const sublist = options_list.splice(0, firstLettered)
+        .map(option => `${option.label}) ${option.text}`).join(' ');
+      stem = `${stem} ${sublist}`.trim();
+    }
     const optionWords = options_list.map(option => stripMarks(option.text).trim().toLowerCase());
     const trueWords = new Set(['صح', 'صحيح', 'صحيحة', 'true']);
     const falseWords = new Set(['خطأ', 'خطا', 'خاطئ', 'خاطئة', 'false']);
@@ -735,8 +747,11 @@ export function analyseQuestionPaper(
       const printedLetter = labelAnswer.match(/^[\s(\[]*([أ-يa-fA-F])\s*[)\].,:-]/u)?.[1]
         || (/^[أ-يa-fA-F]$/u.test(labelAnswer.trim()) ? labelAnswer.trim() : '');
       const byLetter = printedLetter ? letterIndex(printedLetter) : -1;
-      const byText = options_list.findIndex(option => option.text
-        && (option.text === stripMarks(labelAnswer) || option.text.toLowerCase() === labelWord));
+      const textMatches = options_list
+        .map((option, index) => ({ option, index }))
+        .filter(({ option }) => option.text
+          && (option.text === stripMarks(labelAnswer) || option.text.toLowerCase() === labelWord))
+        .map(({ index }) => index);
       // Chips may arrive in stream order with أ printed last, so the letter's position is not the
       // option's index. The option carrying that printed label, or the wording beside it, is.
       const byOptionLabel = printedLetter
@@ -745,8 +760,9 @@ export function analyseQuestionPaper(
         : -1;
       const letterTarget = byOptionLabel >= 0 ? byOptionLabel
         : byLetter >= 0 && byLetter < options_list.length ? byLetter : -1;
-      if (byText >= 0 && letterTarget >= 0 && byText !== letterTarget) labelDisagrees = true;
-      else labelWanted = byText >= 0 ? byText : letterTarget;
+      if (textMatches.length && letterTarget >= 0 && !textMatches.includes(letterTarget)) labelDisagrees = true;
+      else labelWanted = letterTarget >= 0 && textMatches.includes(letterTarget) ? letterTarget
+        : textMatches.length ? textMatches[0] : letterTarget;
     }
     const markedAt = options_list.findIndex(option => option.marked);
     let answerConflict = labelDisagrees;
@@ -764,7 +780,7 @@ export function analyseQuestionPaper(
       answerSource = trusted ? 'marked' : 'none';
     } else if (labelDisagrees) {
       reasons.push('printed answer letter and wording disagree');
-    } else if (!shapeSegmented && key.has(block.number) && options_list.length) {
+    } else if (!shapeSegmented && key.has(block.number) && numberCounts.get(block.number) === 1 && options_list.length) {
       // A shape-segmented block carries a number this code invented, so a key entry cannot belong to it.
       const wanted = letterIndex(key.get(block.number) as string);
       if (wanted >= 0 && wanted < options_list.length) {
