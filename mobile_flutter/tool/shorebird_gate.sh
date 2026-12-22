@@ -283,6 +283,17 @@ open_settings() {
   # whatever merged card happens to be under the finger.
   for i in 1 2 3 4 5 6; do
     dump sec-nav-scroll-$i
+    # A badge sheet from an earlier tap can be sitting over the page, and it
+    # swallows both the scroll and every tap: close it first.
+    for closer in 'إغلاق' 'فهمت، هكسبها' 'تم'; do
+      if [ "$(exists sec-nav-scroll-$i "$closer")" = "FOUND" ]; then
+        echo "security nav: closing a sheet with '$closer' (attempt $i)"
+        tap_text sec-nav-scroll-$i "$closer" || true
+        sleep 3
+        dump sec-nav-scroll-$i
+        break
+      fi
+    done
     if [ "$(exists sec-nav-scroll-$i 'الإعدادات')" = "FOUND" ]; then
       tap_text sec-nav-scroll-$i 'الإعدادات' || true
       sleep 5
