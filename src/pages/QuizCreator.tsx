@@ -21,7 +21,7 @@ import { answerProvenance, answerIsConfirmed, answerCorrectedByAudit, questionRe
 import { useQuizGenerator } from '../hooks/useQuizGenerator';
 import { ocrAttachment } from '../lib/cosmoOcr';
 import { generateQuizFromTranscription, requestQuizTitle } from '../services/aiWorkerClient';
-import { recordedScanRows, scanPageTextAlreadyRead, scanPagesWithRows, scanRunKey } from '../lib/scanPageLedger';
+import { recordedScanRows, scanPageRowCount, scanPageTextAlreadyRead, scanPagesWithRows, scanRunKey } from '../lib/scanPageLedger';
 import { numberedQuestionLines, uncoveredQuestions } from '../../worker/src/extraction/coverageGap';
 import { renumberExtractedQuestions } from '../lib/renumberExtractedQuestions';
 import { showToast } from '../components/Toast';
@@ -2179,6 +2179,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
           const pagesAlreadyRead = scanPagesWithRows(fallbackScanKey);
           const mergedScan: any = { title: '', description: '', questions: recordedScanRows(fallbackScanKey), warnings: [] as string[] };
           const fallbackPacer = new PageRequestPacer();
+          const skippedPageNotes: string[] = [];
           for (let scanIndex = 0; scanIndex < scanPages.length; scanIndex += 1) {
             // The ledger says what has been read; the paper says what still needs reading. A page the
             // primary half-read is in the ledger with a row or two, and skipping it on that basis is
@@ -2191,7 +2192,12 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
             const pageCovered = pageQuestions.length
               ? uncoveredQuestions(pageQuestions, recordedScanRows(fallbackScanKey) as any[]).length === 0
               : (pagesAlreadyRead.has(scanIndex) || scanPageTextAlreadyRead(fallbackScanKey, scanPages[scanIndex]));
-            if (pageCovered) continue;
+            if (pageCovered) {
+              // TEMP DIAGNOSTIC: a skipped page says what the ledger holds for it. Zero rows means the
+              // page was read and produced nothing; rows means it produced rows that did not survive.
+              skippedPageNotes.push(`p${scanIndex + 1}:${scanPageRowCount(fallbackScanKey, scanIndex)}`);
+              continue;
+            }
             setOcrProgress(prev => prev ? { ...prev, percentage: 45 + Math.round((scanIndex / scanPages.length) * 50), message: isAr ? `قراءة الصفحة ${scanIndex + 1} من ${scanPages.length}...` : `Reading page ${scanIndex + 1} of ${scanPages.length}...` } : prev);
             await fallbackPacer.beforeRequest();
             try {
@@ -2285,8 +2291,9 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
               const dropSample = dropSamples.length ? ` dropSample=[${dropSamples.map((row: any) => `${String(row?.stem ?? '').replace(/\s+/g, ' ').slice(0, 22)}|${row?.share ?? ''}`).join(' ~ ')}]` : '';
               lines.push(`${counts}${untrSample}${groundSample}${dropSample}`);
             });
+            const skipLine = skippedPageNotes.length ? ` || skipped=${skippedPageNotes.join(',')}` : '';
             publishGenerationCoverage(lines.length && fallbackMerged
-              ? { ...fallbackMerged, warnings: [...(fallbackMerged.warnings || []), `DIAG ${lines.join(' || ')}`] }
+              ? { ...fallbackMerged, warnings: [...(fallbackMerged.warnings || []), `DIAG ${lines.join(' || ')}${skipLine}`] }
               : fallbackMerged);
           }
           fillGenericTitleAfterRun(title, fallbackResult.quiz.questions);

@@ -106,3 +106,10 @@ export function recordedScanRows(runKey: string): ScanRow[] {
   if (!run) return [];
   return [...run.keys()].sort((left, right) => left - right).flatMap(index => run.get(index) || []);
 }
+
+/** How many rows this run holds for one page. Zero means the page was read and produced nothing. */
+export function scanPageRowCount(runKey: string, index: number): number {
+  const run = runs.get(runKey);
+  if (!run) return 0;
+  return (run.get(index) || []).length;
+}
