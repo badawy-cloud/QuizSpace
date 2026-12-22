@@ -21,7 +21,7 @@ class _FakeApi extends AccountSecurityApi {
         trusted: false,
         needsVerification: true,
         challengeId: 'challenge-1',
-        matchNumber: '42',
+        matchNumber: 42,
         emailAvailable: true,
       );
 
