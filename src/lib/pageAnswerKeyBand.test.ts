@@ -55,6 +55,7 @@ describe('the answer key band', () => {
     expect(result.pages[1]).toContain('50 ب');
     expect(result.pages[1]).not.toContain('--- صفحة 7 ---');
     expect(result.pages[0]).toBe(PAGE_WITHOUT_KEY);
+    expect(result.bands).toEqual([{ pageNumber: 7, chars: GRID.length, parsed: true }]);
   });
 
   it('keeps the page as it was when the band does not parse as a table', async () => {
@@ -65,6 +66,9 @@ describe('the answer key band', () => {
     });
     expect(result.read).toEqual([7]);
     expect(result.pages[0]).toBe(PAGE_WITH_KEY_HEADING);
+    // The band was read and did not parse: the record has to show that, because the page looks the
+    // same either way from the outside.
+    expect(result.bands).toEqual([{ pageNumber: 7, chars: 'صفحة فيها صور فقط'.length, parsed: false }]);
   });
 
   it('turns a piped grid into pairs the route can parse', () => {

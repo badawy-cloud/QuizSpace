@@ -278,6 +278,7 @@ export function useQuizGenerator() {
             },
           });
           parts = answerKey.pages;
+          const answerKeyBands = answerKey.bands;
           // A page that is still empty after the re-read is named, not sent: a request on it would only
           // be told again that it holds nothing.
           reread.unread.forEach(pageNumber => { if (!unreadPages.includes(pageNumber)) unreadPages.push(pageNumber); });
@@ -390,6 +391,23 @@ export function useQuizGenerator() {
           const unread = accounting.unread;
           // One line per run, naming every page's rows and whether its coverage arrived, so a banner
           // that disagrees with the editor can be traced to a page instead of guessed at.
+          // Whether the paper's own answer key was read, and what the route did with it: the table's
+          // row count, how many keys it filled, how many it found in conflict with a read mark, and why
+          // it was skipped. A band that arrives as prose is dropped silently, so this line is the only
+          // place the difference between "read" and "dropped" is visible.
+          const keyTotals = partCoverages.reduce((totals, coverage) => ({
+            tableRows: totals.tableRows + (Number(coverage?.answerKeyTableRows) || 0),
+            filled: totals.filled + (Number(coverage?.answersFromKeyTable) || 0),
+            conflicts: totals.conflicts + (Array.isArray(coverage?.answerKeyConflicts) ? coverage.answerKeyConflicts.length : 0),
+            skipped: totals.skipped + (coverage?.answerKeySkipped ? 1 : 0),
+          }), { tableRows: 0, filled: 0, conflicts: 0, skipped: 0 });
+          console.info('SCAN-ANSWER-KEY', {
+            bands: answerKeyBands,
+            tableRows: keyTotals.tableRows,
+            filledFromTable: keyTotals.filled,
+            conflicts: keyTotals.conflicts,
+            skippedPages: keyTotals.skipped,
+          });
           console.info('SCAN-ACCOUNTING', {
             read: accounting.sectionsProcessed,
             of: accounting.sectionCount,

@@ -2286,6 +2286,22 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
           }
           // A page the fallback never sent is a hole in the count, and the reader hears it here: the
           // banner is the only place a short paper is distinguishable from a short file.
+          // Same record as the primary pass: whether the paper's answer key was read, and what the
+          // route did with it. The fallback is often the pass that fills the editor, so its numbers
+          // have to be readable too.
+          const fallbackKeyTotals = fallbackCoverages.reduce((totals, coverage: any) => ({
+            tableRows: totals.tableRows + (Number(coverage?.answerKeyTableRows) || 0),
+            filled: totals.filled + (Number(coverage?.answersFromKeyTable) || 0),
+            conflicts: totals.conflicts + (Array.isArray(coverage?.answerKeyConflicts) ? coverage.answerKeyConflicts.length : 0),
+            skipped: totals.skipped + (coverage?.answerKeySkipped ? 1 : 0),
+          }), { tableRows: 0, filled: 0, conflicts: 0, skipped: 0 });
+          console.info('SCAN-ANSWER-KEY fallback', {
+            bands: fallbackAnswerKey.bands,
+            tableRows: fallbackKeyTotals.tableRows,
+            filledFromTable: fallbackKeyTotals.filled,
+            conflicts: fallbackKeyTotals.conflicts,
+            skippedPages: fallbackKeyTotals.skipped,
+          });
           if (cappedFallbackPages.length) {
             mergedScan.warnings.push(`و${cappedFallbackPages.length} صفحة رجّعت أسئلة أكثر من عدد أسئلتها، فاحتفظنا بعددها: ${cappedFallbackPages.join('، ')}.`);
           }

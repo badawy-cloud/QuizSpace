@@ -62,11 +62,21 @@ export function appendAnswerKeyBand(pageText: string, bandText: string): string 
   return `${page}\n\n${heading}\n${band}`;
 }
 
+export interface AnswerKeyBandRead {
+  pageNumber: number;
+  /** Characters the band's own reading came back with. */
+  chars: number;
+  /** Whether the band made a table the route will parse. A band that does not is dropped. */
+  parsed: boolean;
+}
+
 export interface AnswerKeyBandResult {
   /** The readings to send, in page order, with a band appended where one was read. */
   pages: string[];
   /** Page numbers whose band was read. */
   read: number[];
+  /** What each band read actually came back with, for the run's own record. */
+  bands: AnswerKeyBandRead[];
 }
 
 /**
@@ -84,6 +94,7 @@ export async function readAnswerKeyBands(input: {
 }): Promise<AnswerKeyBandResult> {
   const pages = Array.isArray(input.pages) ? [...input.pages] : [];
   const read: number[] = [];
+  const bands: AnswerKeyBandRead[] = [];
   for (let index = 0; index < pages.length; index += 1) {
     if (!needsAnswerKeyBand(pages[index])) continue;
     const pageNumber = input.pageNumbers[index] || index + 1;
@@ -95,9 +106,14 @@ export async function readAnswerKeyBands(input: {
       bandText = '';
     }
     read.push(pageNumber);
-    if (!bandText) continue;
+    if (!bandText) {
+      bands.push({ pageNumber, chars: 0, parsed: false });
+      continue;
+    }
     const combined = appendAnswerKeyBand(pages[index], bandText);
-    if (parseAnswerKeyTable(combined)) pages[index] = combined;
+    const parsed = Boolean(parseAnswerKeyTable(combined));
+    if (parsed) pages[index] = combined;
+    bands.push({ pageNumber, chars: bandText.length, parsed });
   }
-  return { pages, read };
+  return { pages, read, bands };
 }
