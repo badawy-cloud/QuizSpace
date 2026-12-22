@@ -875,19 +875,27 @@ export async function extractPdfTextContent(data: Uint8Array): Promise<string> {
   } catch {
     pages = null;
   }
+  // Which reader produced the text belongs in the warning below: the guard used to sit inside the
+  // first branch only, so when pdf.js could not start (as in the worker runtime) every PDF took the
+  // plain-text fallback unguarded and a scrambled layer reached the model as if it were a paper.
+  let reader = 'pdfjs';
+  let text: string;
   if (pages) {
-    const text = repairVisualOrder(pages.join('\n\n').trim());
-    if (ARABIC_CHAR.test(text) && !looksReadable(text)) {
-      // Saying so is the point: the caller reads the pages as images instead, and a run that drops
-      // the text has to say why rather than report an empty paper.
-      console.warn(
-        `[extraction] PDF text layer is not readable Arabic (${text.length} characters read); reading the pages as images instead.`,
-      );
-      return '';
-    }
-    return text;
+    text = repairVisualOrder(pages.join('\n\n').trim());
+  } else {
+    reader = 'pdf-text-fallback';
+    const result = await extractPdfText(data, { mergePages: true });
+    const raw = result.text as unknown;
+    const plain = typeof raw === 'string' ? raw : Array.isArray(raw) ? raw.join('\n') : '';
+    text = repairVisualOrder(plain);
   }
-  const result = await extractPdfText(data, { mergePages: true });
-  const text = result.text as unknown;
-  return typeof text === 'string' ? text : Array.isArray(text) ? text.join('\n') : '';
+  if (ARABIC_CHAR.test(text) && !looksReadable(text)) {
+    // Saying so is the point: the caller reads the pages as images instead, and a run that drops
+    // the text has to say why rather than report an empty paper.
+    console.warn(
+      `[extraction] PDF text layer is not readable Arabic (${text.length} characters read via ${reader}); reading the pages as images instead.`,
+    );
+    return '';
+  }
+  return text;
 }
