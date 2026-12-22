@@ -200,6 +200,11 @@ class QuizSpaceRepository {
           ],
           clientAttemptKey:
               (event.payload['client_attempt_key'] ?? '').toString(),
+          // The rating/feedback given with the attempt ride the queue
+          // too; dropping them here silently lost the quiz's rating
+          // for every attempt solved offline.
+          rating: (event.payload['rating'] as num?)?.toInt(),
+          feedback: (event.payload['feedback'] ?? '').toString(),
           essayAnswers: {
             if (rawEssays is Map)
               for (final entry in rawEssays.entries)
@@ -3204,6 +3209,8 @@ class QuizSpaceRepository {
         answers: answers,
         attemptKey: attemptKey,
         essayAnswers: essayAnswers,
+        rating: rating,
+        feedback: feedback,
       );
       if (queued != null) return queued;
     }
@@ -3225,6 +3232,8 @@ class QuizSpaceRepository {
         answers: answers,
         attemptKey: attemptKey,
         essayAnswers: essayAnswers,
+        rating: rating,
+        feedback: feedback,
       );
       if (queued != null) return queued;
       rethrow;
@@ -3239,11 +3248,15 @@ class QuizSpaceRepository {
     required List<String?> answers,
     required String attemptKey,
     required Map<int, String> essayAnswers,
+    int? rating,
+    String feedback = '',
   }) async {
     final stored = await _enqueueOffline('quiz_attempt', {
       'quiz_id': quizId,
       'answers': answers,
       'client_attempt_key': attemptKey,
+      if (rating != null) 'rating': rating,
+      if (feedback.trim().isNotEmpty) 'feedback': feedback.trim(),
       'essay_answers': {
         for (final entry in essayAnswers.entries) '${entry.key}': entry.value,
       },

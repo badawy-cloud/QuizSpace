@@ -47,13 +47,13 @@
   --color-ivory: var(--theme-ivory, #FCF6EE);
   --color-petrol: var(--theme-petrol, #007472);
   --color-bright-teal: var(--theme-bright-teal, #2AC3BB);
-  --color-theme-canvas: var(--theme-canvas, #031717);
-  --color-theme-surface: var(--theme-surface, #072424);
-  --color-theme-surface-strong: var(--theme-surface-strong, #0C3232);
-  --color-theme-border: var(--theme-border, rgba(42,195,187,.22));
-  --color-theme-text: var(--theme-text, #FCF6EE);
-  --color-theme-muted: var(--theme-muted, #8BAEAD);
-  --color-theme-glow: var(--theme-glow, rgba(42,195,187,.28));
+  --color-theme-canvas: var(--theme-canvas, #0E1512);
+  --color-theme-surface: var(--theme-surface, #16201B);
+  --color-theme-surface-strong: var(--theme-surface-strong, #1E2B24);
+  --color-theme-border: var(--theme-border, rgba(233,240,235,.12));
+  --color-theme-text: var(--theme-text, #F2F0E9);
+  --color-theme-muted: var(--theme-muted, #A9B8AF);
+  --color-theme-glow: var(--theme-glow, rgba(42,195,187,.16));
 
   /* Cosmo AI Design System Tokens */
   --color-cosmo-canvas: #031717;
@@ -120,50 +120,54 @@ html {
 }
 
 html:not(.dark) {
-  --color-theme-canvas: #f8fafc;
+  /* Warm-white sheet: white surfaces on an ivory canvas, ink-green text.
+     Mirrors the petrol preset's light tokens in themePresets.ts. */
+  --color-theme-canvas: #FDFBF7;
   --color-theme-surface: #ffffff;
-  --color-theme-surface-strong: #f1f5f9;
-  --color-theme-border: rgba(0, 116, 114, 0.16);
-  --color-theme-text: #0f172a;
-  --color-theme-muted: #475569;
-  --app-page-bg: #f8fafc;
+  --color-theme-surface-strong: #F4EFE6;
+  --color-theme-border: rgba(18, 59, 47, 0.13);
+  --color-theme-text: #14231E;
+  --color-theme-muted: #43564D;
+  --app-page-bg: #FDFBF7;
   --app-surface: #ffffff;
   --app-surface-strong: #ffffff;
-  --app-surface-tint: #f8fafc;
-  --app-border: rgba(0, 116, 114, 0.16);
-  --app-text: #0f172a;
-  --app-text-muted: #475569;
-  background-color: #f8fafc !important;
-  color: #0f172a !important;
+  --app-surface-tint: #FDFBF7;
+  --app-border: rgba(18, 59, 47, 0.13);
+  --app-text: #14231E;
+  --app-text-muted: #43564D;
+  background-color: #FDFBF7 !important;
+  color: #14231E !important;
 }
 
 html:not(.dark) body {
-  background-color: #f8fafc !important;
-  color: #0f172a !important;
+  background-color: #FDFBF7 !important;
+  color: #14231E !important;
   min-height: 100vh;
 }
 
 html.dark {
-  --color-theme-canvas: #031717;
-  --color-theme-surface: #072424;
-  --color-theme-surface-strong: #0C3232;
-  --color-theme-border: rgba(42, 195, 187, 0.22);
-  --color-theme-text: #FCF6EE;
-  --color-theme-muted: #8BAEAD;
-  --app-page-bg: #031717;
-  --app-surface: #072424;
-  --app-surface-strong: #0C3232;
-  --app-surface-tint: #072424;
-  --app-border: rgba(42, 195, 187, 0.22);
-  --app-text: #FCF6EE;
-  --app-text-muted: #8BAEAD;
-  background-color: #031717 !important;
-  color: #FCF6EE !important;
+  /* Desaturated charcoal-green, not a teal wash: teal is the accent.
+     Mirrors the petrol preset's dark tokens in themePresets.ts. */
+  --color-theme-canvas: #0E1512;
+  --color-theme-surface: #16201B;
+  --color-theme-surface-strong: #1E2B24;
+  --color-theme-border: rgba(233, 240, 235, 0.12);
+  --color-theme-text: #F2F0E9;
+  --color-theme-muted: #A9B8AF;
+  --app-page-bg: #0E1512;
+  --app-surface: #16201B;
+  --app-surface-strong: #1E2B24;
+  --app-surface-tint: #16201B;
+  --app-border: rgba(233, 240, 235, 0.12);
+  --app-text: #F2F0E9;
+  --app-text-muted: #A9B8AF;
+  background-color: #0E1512 !important;
+  color: #F2F0E9 !important;
 }
 
 html.dark body {
-  background-color: #031717 !important;
-  color: #FCF6EE !important;
+  background-color: #0E1512 !important;
+  color: #F2F0E9 !important;
   min-height: 100vh;
 }
 
@@ -1895,26 +1899,26 @@ html:not(.dark) .liquid-sidebar div[class~="text-white"] {
 /* Extra color modes: balanced, high-contrast surfaces for all presets */
 html.dark[data-color-theme="petrol"] {
   --lg-accent: #2AC3BB;
-  --lg-accent-soft: rgba(42, 195, 187, 0.18);
-  --app-page-bg: #031717;
-  --app-surface: #072424;
-  --app-surface-strong: #0C3232;
-  --app-surface-raised: #103B3B;
-  --app-surface-tint: #144545;
-  --app-border: rgba(42, 195, 187, 0.22);
-  --app-border-strong: rgba(42, 195, 187, 0.38);
-  --app-text: #FCF6EE;
-  --app-text-muted: #8BAEAD;
+  --lg-accent-soft: rgba(42, 195, 187, 0.14);
+  --app-page-bg: #0E1512;
+  --app-surface: #16201B;
+  --app-surface-strong: #1E2B24;
+  --app-surface-raised: #26352C;
+  --app-surface-tint: #2C3E34;
+  --app-border: rgba(233, 240, 235, 0.12);
+  --app-border-strong: rgba(233, 240, 235, 0.24);
+  --app-text: #F2F0E9;
+  --app-text-muted: #A9B8AF;
 }
 html:not(.dark)[data-color-theme="petrol"] {
-  --app-page-bg: #f8fafc;
+  --app-page-bg: #FDFBF7;
   --app-surface: #ffffff;
   --app-surface-strong: #ffffff;
-  --app-surface-tint: #f8fafc;
-  --app-border: rgba(0, 116, 114, 0.16);
-  --app-border-strong: rgba(0, 116, 114, 0.32);
-  --app-text: #0f172a;
-  --app-text-muted: #64748b;
+  --app-surface-tint: #FDFBF7;
+  --app-border: rgba(18, 59, 47, 0.13);
+  --app-border-strong: rgba(18, 59, 47, 0.26);
+  --app-text: #14231E;
+  --app-text-muted: #43564D;
 }
 
 html.dark[data-color-theme="emerald"] {
@@ -1928,7 +1932,7 @@ html.dark[data-color-theme="emerald"] {
   --app-border: rgba(52, 211, 153, 0.22);
   --app-border-strong: rgba(52, 211, 153, 0.38);
   --app-text: #f8fafc;
-  --app-text-muted: #94a3b8;
+  --app-text-muted: #a7b6c8;
 }
 html:not(.dark)[data-color-theme="emerald"] {
   --app-page-bg: #f0fdf4;
@@ -1938,7 +1942,7 @@ html:not(.dark)[data-color-theme="emerald"] {
   --app-border: rgba(16, 185, 129, 0.16);
   --app-border-strong: rgba(16, 185, 129, 0.32);
   --app-text: #0f172a;
-  --app-text-muted: #64748b;
+  --app-text-muted: #52657a;
 }
 
 html.dark[data-color-theme="sunset"] {
@@ -1952,7 +1956,7 @@ html.dark[data-color-theme="sunset"] {
   --app-border: rgba(251, 146, 60, 0.22);
   --app-border-strong: rgba(251, 146, 60, 0.38);
   --app-text: #f8fafc;
-  --app-text-muted: #94a3b8;
+  --app-text-muted: #a7b6c8;
 }
 html:not(.dark)[data-color-theme="sunset"] {
   --app-page-bg: #fff9f5;
@@ -1962,7 +1966,7 @@ html:not(.dark)[data-color-theme="sunset"] {
   --app-border: rgba(231, 111, 81, 0.16);
   --app-border-strong: rgba(231, 111, 81, 0.32);
   --app-text: #0f172a;
-  --app-text-muted: #64748b;
+  --app-text-muted: #52657a;
 }
 
 html.dark[data-color-theme="sky"] {
@@ -1976,7 +1980,7 @@ html.dark[data-color-theme="sky"] {
   --app-border: rgba(56, 189, 248, 0.22);
   --app-border-strong: rgba(56, 189, 248, 0.38);
   --app-text: #f8fafc;
-  --app-text-muted: #94a3b8;
+  --app-text-muted: #a7b6c8;
 }
 html:not(.dark)[data-color-theme="sky"] {
   --app-page-bg: #f0f9ff;
@@ -1986,7 +1990,7 @@ html:not(.dark)[data-color-theme="sky"] {
   --app-border: rgba(2, 132, 199, 0.16);
   --app-border-strong: rgba(2, 132, 199, 0.32);
   --app-text: #0f172a;
-  --app-text-muted: #64748b;
+  --app-text-muted: #52657a;
 }
 
 html.dark[data-color-theme="honey"] {
@@ -2000,7 +2004,7 @@ html.dark[data-color-theme="honey"] {
   --app-border: rgba(251, 191, 36, 0.22);
   --app-border-strong: rgba(251, 191, 36, 0.38);
   --app-text: #f8fafc;
-  --app-text-muted: #94a3b8;
+  --app-text-muted: #a7b6c8;
 }
 html:not(.dark)[data-color-theme="honey"] {
   --app-page-bg: #fffdf5;
@@ -2010,7 +2014,7 @@ html:not(.dark)[data-color-theme="honey"] {
   --app-border: rgba(217, 119, 6, 0.16);
   --app-border-strong: rgba(217, 119, 6, 0.32);
   --app-text: #0f172a;
-  --app-text-muted: #64748b;
+  --app-text-muted: #52657a;
 }
 
 html.dark[data-color-theme="pastelp"] {
@@ -2024,7 +2028,7 @@ html.dark[data-color-theme="pastelp"] {
   --app-border: rgba(244, 114, 182, 0.22);
   --app-border-strong: rgba(244, 114, 182, 0.38);
   --app-text: #f8fafc;
-  --app-text-muted: #94a3b8;
+  --app-text-muted: #a7b6c8;
 }
 html:not(.dark)[data-color-theme="pastelp"] {
   --app-page-bg: #fdf4f8;
@@ -2034,7 +2038,7 @@ html:not(.dark)[data-color-theme="pastelp"] {
   --app-border: rgba(219, 39, 119, 0.16);
   --app-border-strong: rgba(219, 39, 119, 0.32);
   --app-text: #0f172a;
-  --app-text-muted: #64748b;
+  --app-text-muted: #52657a;
 }
 
 html.dark[data-color-theme="deep-night"] {
@@ -2067,7 +2071,7 @@ html:not(.dark)[data-color-theme="deep-night"] {
   --app-border: rgba(100, 116, 139, 0.16);
   --app-border-strong: rgba(100, 116, 139, 0.32);
   --app-text: #0f172a;
-  --app-text-muted: #64748b;
+  --app-text-muted: #52657a;
 }
 
 html.dark[data-color-theme="indigo"] {
@@ -2081,7 +2085,7 @@ html.dark[data-color-theme="indigo"] {
   --app-border: rgba(167, 139, 250, 0.22);
   --app-border-strong: rgba(167, 139, 250, 0.38);
   --app-text: #f8fafc;
-  --app-text-muted: #94a3b8;
+  --app-text-muted: #a7b6c8;
 }
 html:not(.dark)[data-color-theme="indigo"] {
   --app-page-bg: #f8fafc;
@@ -2091,7 +2095,7 @@ html:not(.dark)[data-color-theme="indigo"] {
   --app-border: rgba(139, 92, 246, 0.16);
   --app-border-strong: rgba(139, 92, 246, 0.32);
   --app-text: #0f172a;
-  --app-text-muted: #64748b;
+  --app-text-muted: #52657a;
 }
 
 html.dark[data-color-theme="light"] {
@@ -2105,7 +2109,7 @@ html.dark[data-color-theme="light"] {
   --app-border: rgba(129, 140, 248, 0.22);
   --app-border-strong: rgba(129, 140, 248, 0.38);
   --app-text: #f8fafc;
-  --app-text-muted: #94a3b8;
+  --app-text-muted: #a7b6c8;
 }
 html:not(.dark)[data-color-theme="light"] {
   --app-page-bg: #f8fafc;
@@ -2115,7 +2119,7 @@ html:not(.dark)[data-color-theme="light"] {
   --app-border: rgba(99, 102, 241, 0.16);
   --app-border-strong: rgba(99, 102, 241, 0.32);
   --app-text: #0f172a;
-  --app-text-muted: #64748b;
+  --app-text-muted: #52657a;
 }
 
 html:not(.dark)[data-color-theme="blue"] {
@@ -2126,7 +2130,7 @@ html:not(.dark)[data-color-theme="blue"] {
   --app-border: rgba(37, 99, 235, 0.16);
   --app-border-strong: rgba(37, 99, 235, 0.32);
   --app-text: #0f172a;
-  --app-text-muted: #64748b;
+  --app-text-muted: #52657a;
 }
 
 html.dark[data-color-theme="blue"] {
@@ -2140,7 +2144,7 @@ html.dark[data-color-theme="blue"] {
   --app-border: rgba(96, 165, 250, 0.22);
   --app-border-strong: rgba(96, 165, 250, 0.38);
   --app-text: #eff6ff;
-  --app-text-muted: #94a3b8;
+  --app-text-muted: #a7b6c8;
 }
 
 /* ==========================================================================
@@ -3669,4 +3673,18 @@ html.dark .gl3-stack-card__kicker {
 @keyframes boxHalo {
   0%, 100% { opacity: 0.35; transform: scale(0.9); }
   50% { opacity: 0.8; transform: scale(1.1); }
+}
+
+/* Home entrance: sections and stat tiles rise in a short cascade
+   (35-60ms steps, transform/opacity only, ease-out). Delay comes from
+   the element's inline animation-delay. */
+@keyframes qs-home-rise {
+  from { opacity: 0; transform: translateY(14px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.qs-home-rise {
+  animation: qs-home-rise 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .qs-home-rise { animation: none; }
 }

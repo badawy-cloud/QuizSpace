@@ -1,6 +1,6 @@
 import React from 'react';
 import {
-  Crown, Gem, Medal, Star, LogOut, Lock, X
+  Crown, Gem, Medal, Star, LogOut, Lock, X, ChevronDown, Search
 } from 'lucide-react';
 import { translations } from '../lib/i18n';
 import { AnimatedSidebarIcon } from './AnimatedSidebarIcon';
@@ -35,6 +35,17 @@ interface SidebarProps {
   onClose?: () => void;
 }
 
+// Menu groups, most-used first. Every destination lives in exactly one
+// group; anything added to the menu later without a group falls into a
+// trailing «المزيد» group instead of vanishing (see groupedMenu below).
+const NAV_GROUPS: Array<{ id: string; ar: string; en: string; items: string[] }> = [
+  { id: 'start', ar: 'ابدأ', en: 'Start', items: ['landing', 'explore', 'categories'] },
+  { id: 'learn', ar: 'اختباراتي وتعلّمي', en: 'My learning', items: ['create', 'my-quizzes', 'classrooms', 'bookmarks'] },
+  { id: 'progress', ar: 'تقدّمي', en: 'My progress', items: ['analytics', 'leaderboard', 'achievements', 'rewards'] },
+  { id: 'tools', ar: 'أدوات ومجتمع', en: 'Tools & community', items: ['aichat', 'whiteboard', 'community', 'store'] },
+  { id: 'account', ar: 'حسابي', en: 'Account', items: ['customization', 'billing', 'settings', 'support', 'admin'] },
+];
+
 export default function Sidebar({
   currentTab,
   setTab,
@@ -61,6 +72,17 @@ export default function Sidebar({
   // Sidebar dots: one server call for every tab, refreshed when the window regains focus.
   const [navUnread, setNavUnread] = React.useState<Record<string, boolean>>({});
   const isGuestUser = !userEmail;
+  // The menu is grouped (see NAV_GROUPS below): the everyday groups start
+  // open, the rest fold away until asked for, and search cuts across all
+  // of them. The group holding the open tab always opens itself.
+  const [navQuery, setNavQuery] = React.useState('');
+  const [expandedGroups, setExpandedGroups] = React.useState<string[]>(['start', 'learn']);
+  React.useEffect(() => {
+    const owner = NAV_GROUPS.find((group) => group.items.includes(currentTab));
+    if (owner) {
+      setExpandedGroups((prev) => (prev.includes(owner.id) ? prev : [...prev, owner.id]));
+    }
+  }, [currentTab]);
 
   React.useEffect(() => {
     if (isGuestUser) return;
@@ -185,14 +207,141 @@ export default function Sidebar({
     }
   };
 
+
+  // One menu row, exactly as it behaved in the old flat list: locked rows
+  // explain themselves and land on billing, unread dots and badges ride
+  // along. Grouping and search only decide which rows are on screen.
+  const renderNavItem = (item: (typeof menuItems)[number]) => {
+        const isActive = currentTab === item.id;
+        const isLocked = (item.isPremiumOnly && activePlanId === 'free') || (item.id === 'aichat' && !hasActiveMembership) || (item.id === 'whiteboard' && !canUseWhiteboard);
+
+        if (item.isLink) {
+          return (
+            <a
+              key={item.id}
+              href={item.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={`sidebar-nav-item w-full min-h-11 flex items-center justify-between px-3 py-1.5 sm:py-2 rounded-xl transition-colors cursor-pointer text-[11px] sm:text-xs relative group shrink-0 ${isActive ? 'is-active' : ''} ${
+                isActive
+                  ? 'text-[var(--app-text)] font-extrabold'
+                  : 'hover:text-primary text-[var(--app-text-muted)] font-bold'
+              }`}
+              style={{ direction: isAr ? 'rtl' : 'ltr' }}
+            >
+              <div className="flex items-center gap-3 min-w-0 z-10">
+              <AnimatedSidebarIcon isActive={isActive}>
+                {getNavIcon(item.id, isActive)}
+              </AnimatedSidebarIcon>
+                <span className="truncate">{item.label}</span>
+              </div>
+            </a>
+          );
+        }
+
+        return (
+          <button
+            key={item.id}
+            onClick={() => {
+              if (isLocked) {
+                showToast('info', item.id === 'aichat'
+                  ? (isAr ? 'شات كوزمو متاح بعد تفعيل أي عضوية.' : 'Cosmo Chat is available after activating a membership.')
+                  : item.id === 'whiteboard'
+                    ? (isAr ? 'السبورة الذكية متاحة لمشتركي الباقة الذهبية والماسية فقط.' : 'The AI whiteboard is available on the Gold and Diamond plans only.')
+                    : (isAr ? 'هذه الميزة متاحة فقط للباقات الفضية فأعلى. يرجى الترقية.' : 'This feature is only available for Silver plans and above. Please upgrade.'));
+                setTab('billing');
+              } else {
+                setTab(item.id);
+              }
+            }}
+            className={`sidebar-nav-item w-full min-h-11 flex items-center justify-between px-3 py-1.5 sm:py-2 rounded-xl transition-colors cursor-pointer text-[11px] sm:text-xs relative group shrink-0 ${isActive ? 'is-active' : ''} ${
+              isActive
+                ? 'text-[var(--app-text)] font-extrabold'
+                : 'hover:text-primary text-[var(--app-text-muted)] font-bold'
+            } ${isLocked ? 'opacity-80' : ''}`}
+            style={{ direction: isAr ? 'rtl' : 'ltr' }}
+          >
+            {isActive && (
+              <>
+                <div
+                  className="absolute inset-0 bg-[#007472]/10 border border-[#2AC3BB]/30 shadow-lg shadow-[#007472]/10 rounded-xl -z-10"
+                />
+                <span className="absolute start-0 top-2 bottom-2 w-1 rounded-full bg-gradient-to-b from-[#2AC3BB] to-[#EE8361] shadow-[0_0_8px_rgba(238,131,97,0.7)]" />
+              </>
+            )}
+            <div className="flex items-center gap-3 min-w-0 z-10">
+              <AnimatedSidebarIcon isActive={isActive}>
+                {getNavIcon(item.id, isActive)}
+              </AnimatedSidebarIcon>
+              <span className="truncate">{item.label}</span>
+              {isLocked && (
+                <span className="ml-auto inline-flex items-center gap-1 rounded-md bg-gradient-to-r from-[#EE8361] to-amber-500 px-1.5 py-0.5 text-[9px] font-black text-white shadow-xs" style={{ marginRight: isAr ? 'auto' : 0, marginLeft: isAr ? 0 : 'auto' }}>
+                  <Lock size={10} />
+                  {item.id === 'aichat' ? (isAr ? 'عضوية' : 'MEMBERS') : item.id === 'whiteboard' ? (isAr ? 'ذهبي' : 'GOLD') : (isAr ? 'برو' : 'PRO')}
+                </span>
+              )}
+            </div>
+            {navUnread[item.id] && (
+              <span
+                className="sidebar-nav-dot"
+                aria-label={isAr ? 'فيه جديد' : 'New'}
+                title={isAr ? 'فيه جديد' : 'New'}
+              />
+            )}
+            {item.showBadge !== undefined && (
+              <span className="inline-flex items-center justify-center bg-red-500 text-white font-black text-[9px] w-4.5 h-4.5 rounded-full animate-bounce px-1 py-1 leading-none shrink-0 border border-white dark:border-[#090d16] shadow-md z-10">
+                {item.showBadge}
+              </span>
+            )}
+          </button>
+        );
+  };
+
+  const groupedMenu = (() => {
+    const byId = new Map(menuItems.map((item) => [item.id, item]));
+    const placed = new Set<string>();
+    const groups = NAV_GROUPS.map((group) => {
+      const items = group.items
+        .map((id) => byId.get(id))
+        .filter((item): item is (typeof menuItems)[number] => Boolean(item));
+      items.forEach((item) => placed.add(item.id));
+      return { ...group, label: isAr ? group.ar : group.en, items };
+    }).filter((group) => group.items.length > 0);
+    const rest = menuItems.filter((item) => !placed.has(item.id));
+    if (rest.length > 0) {
+      groups.push({ id: 'more', ar: 'المزيد', en: 'More', label: isAr ? 'المزيد' : 'More', items: rest });
+    }
+    return groups;
+  })();
+
+  const query = navQuery.trim().toLowerCase();
+  const searching = query.length > 0;
+  const visibleGroups = searching
+    ? groupedMenu
+        .map((group) => ({
+          ...group,
+          items: group.items.filter(
+            (item) =>
+              item.label.toLowerCase().includes(query) ||
+              item.id.includes(query) ||
+              group.label.toLowerCase().includes(query),
+          ),
+        }))
+        .filter((group) => group.items.length > 0)
+    : groupedMenu;
+
+  const toggleGroup = (id: string) =>
+    setExpandedGroups((prev) => (prev.includes(id) ? prev.filter((g) => g !== id) : [...prev, id]));
+
+
   return (
     <aside aria-label={isAr ? 'التنقل الرئيسي' : 'Primary navigation'} className="liquid-sidebar w-full h-full bg-white/95 dark:bg-slate-950/95 backdrop-blur-3xl border-none text-slate-700 dark:text-slate-200 p-3 sm:p-4 flex flex-col justify-between overflow-y-auto overscroll-contain z-50 scrollbar-none max-h-[100dvh]">
       {/* One official brand treatment; keep its Latin wordmark LTR in Arabic UI. */}
       <div className="mb-2 flex shrink-0 items-start justify-between gap-2 py-1" dir="ltr">
         <div className="min-w-0">
           <MainLogo size="sm" showText />
-          <span className="mt-0.5 block text-[8px] font-black uppercase tracking-widest text-[#2AC3BB]" dir={isAr ? 'rtl' : 'ltr'}>
-            {isAr ? 'الذكاء الاصطناعي السحابي' : 'COSMIC AI PLATFORM'}
+          <span className="mt-0.5 block text-[10px] font-bold text-[#0E7C74] dark:text-[#2AC3BB]" dir={isAr ? 'rtl' : 'ltr'}>
+            {isAr ? 'الذكاء الاصطناعي السحابي' : 'Cosmic AI platform'}
           </span>
         </div>
         {onClose && <button type="button" onClick={onClose} aria-label={isAr ? 'إغلاق القائمة' : 'Close navigation'} className="sidebar-close-button inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"><X aria-hidden="true" size={18} /></button>}
@@ -212,7 +361,7 @@ export default function Sidebar({
             onClick={() => setTab('profile')}
             type="button"
             aria-label={isAr ? 'فتح الملف الشخصي' : 'Open profile'}
-            className="w-full p-2 sm:p-2.5 rounded-2xl bg-slate-100/70 hover:bg-slate-200/60 dark:bg-slate-900/50 dark:hover:bg-slate-800/60 border border-slate-200/80 dark:border-primary/20 hover:border-primary/50 transition-all duration-300 cursor-pointer text-right relative overflow-hidden group shadow-2xs hover:shadow-xs"
+            className="w-full p-2 sm:p-2.5 rounded-2xl bg-slate-100/70 hover:bg-slate-200/60 dark:bg-slate-900/50 dark:hover:bg-slate-800/60 border border-slate-200/80 dark:border-primary/20 hover:border-primary/50 transition-colors duration-300 cursor-pointer text-right relative overflow-hidden group shadow-2xs hover:shadow-xs"
             style={{ textAlign: isAr ? 'right' : 'left' }}
           >
             <div className="flex items-center gap-2.5 w-full">
@@ -252,93 +401,80 @@ export default function Sidebar({
         )}
       </div>
 
-      {/* Navigation items with micro-animations & layoutId glassmorphism active pill */}
-      <nav aria-label={isAr ? 'أقسام المنصة' : 'Platform sections'} className="flex-1 space-y-0.5 py-1 pr-0.5 overflow-y-auto scrollbar-none">
-        {menuItems.map((item) => {
-          const isActive = currentTab === item.id;
-          const isLocked = (item.isPremiumOnly && activePlanId === 'free') || (item.id === 'aichat' && !hasActiveMembership) || (item.id === 'whiteboard' && !canUseWhiteboard);
-
-          if (item.isLink) {
-            return (
-              <a
-                key={item.id}
-                href={item.href}
-                target="_blank"
-                rel="noopener noreferrer"
-                className={`sidebar-nav-item w-full min-h-11 flex items-center justify-between px-3 py-1.5 sm:py-2 rounded-xl transition-all cursor-pointer text-[11px] sm:text-xs relative group shrink-0 ${isActive ? 'is-active' : ''} ${
-                  isActive
-                    ? 'text-[var(--app-text)] font-extrabold'
-                    : 'hover:text-primary text-[var(--app-text-muted)] font-bold'
-                }`}
-                style={{ direction: isAr ? 'rtl' : 'ltr' }}
-              >
-                <div className="flex items-center gap-3 min-w-0 z-10">
-                <AnimatedSidebarIcon isActive={isActive}>
-                  {getNavIcon(item.id, isActive)}
-                </AnimatedSidebarIcon>
-                  <span className="truncate">{item.label}</span>
-                </div>
-              </a>
-            );
-          }
-
-          return (
+      {!isGuest && (
+        <div className="relative shrink-0 px-0.5 pb-1.5" style={{ direction: isAr ? 'rtl' : 'ltr' }}>
+          <Search aria-hidden="true" size={15} className="pointer-events-none absolute start-3.5 top-1/2 -translate-y-1/2 text-[var(--app-text-muted)]" />
+          <input
+            type="search"
+            value={navQuery}
+            onChange={(event) => setNavQuery(event.target.value)}
+            placeholder={isAr ? 'ابحث في القائمة…' : 'Search the menu…'}
+            aria-label={isAr ? 'ابحث في القائمة' : 'Search the menu'}
+            className="min-h-11 w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] ps-9 pe-9 text-xs font-bold text-[var(--app-text)] placeholder:font-semibold placeholder:text-[var(--app-text-muted)]"
+          />
+          {searching && (
             <button
-              key={item.id}
-              onClick={() => {
-                if (isLocked) {
-                  showToast('info', item.id === 'aichat'
-                    ? (isAr ? 'شات كوزمو متاح بعد تفعيل أي عضوية.' : 'Cosmo Chat is available after activating a membership.')
-                    : item.id === 'whiteboard'
-                      ? (isAr ? 'السبورة الذكية متاحة لمشتركي الباقة الذهبية والماسية فقط.' : 'The AI whiteboard is available on the Gold and Diamond plans only.')
-                      : (isAr ? 'هذه الميزة متاحة فقط للباقات الفضية فأعلى. يرجى الترقية.' : 'This feature is only available for Silver plans and above. Please upgrade.'));
-                  setTab('billing');
-                } else {
-                  setTab(item.id);
-                }
-              }}
-              className={`sidebar-nav-item w-full min-h-11 flex items-center justify-between px-3 py-1.5 sm:py-2 rounded-xl transition-all cursor-pointer text-[11px] sm:text-xs relative group shrink-0 ${isActive ? 'is-active' : ''} ${
-                isActive
-                  ? 'text-[var(--app-text)] font-extrabold'
-                  : 'hover:text-primary text-[var(--app-text-muted)] font-bold'
-              } ${isLocked ? 'opacity-80' : ''}`}
-              style={{ direction: isAr ? 'rtl' : 'ltr' }}
+              type="button"
+              onClick={() => setNavQuery('')}
+              aria-label={isAr ? 'امسح البحث' : 'Clear search'}
+              className="absolute end-1.5 top-1/2 inline-flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-[var(--app-text-muted)] hover:text-[var(--app-text)]"
             >
-              {isActive && (
-                <>
-                  <div
-                    className="absolute inset-0 bg-[#007472]/10 border border-[#2AC3BB]/30 shadow-lg shadow-[#007472]/10 rounded-xl -z-10"
-                  />
-                  <span className="absolute start-0 top-2 bottom-2 w-1 rounded-full bg-gradient-to-b from-[#2AC3BB] to-[#EE8361] shadow-[0_0_8px_rgba(238,131,97,0.7)]" />
-                </>
-              )}
-              <div className="flex items-center gap-3 min-w-0 z-10">
-                <AnimatedSidebarIcon isActive={isActive}>
-                  {getNavIcon(item.id, isActive)}
-                </AnimatedSidebarIcon>
-                <span className="truncate">{item.label}</span>
-                {isLocked && (
-                  <span className="ml-auto inline-flex items-center gap-1 rounded-md bg-gradient-to-r from-[#EE8361] to-amber-500 px-1.5 py-0.5 text-[9px] font-black text-white shadow-xs" style={{ marginRight: isAr ? 'auto' : 0, marginLeft: isAr ? 0 : 'auto' }}>
-                    <Lock size={10} />
-                    {item.id === 'aichat' ? (isAr ? 'عضوية' : 'MEMBERS') : item.id === 'whiteboard' ? (isAr ? 'ذهبي' : 'GOLD') : (isAr ? 'برو' : 'PRO')}
+              <X aria-hidden="true" size={15} />
+            </button>
+          )}
+        </div>
+      )}
+
+      <nav aria-label={isAr ? 'أقسام المنصة' : 'Platform sections'} className="flex-1 space-y-0.5 overflow-y-auto py-1 pe-0.5 scrollbar-none">
+        {isGuest ? (
+          menuItems.map((item) => renderNavItem(item))
+        ) : visibleGroups.length === 0 ? (
+          <p className="px-3 py-4 text-center text-xs font-bold text-[var(--app-text-muted)]">
+            {isAr ? 'مفيش حاجة بالاسم ده في القائمة.' : 'Nothing in the menu matches that.'}
+          </p>
+        ) : (
+          visibleGroups.map((group) => {
+            const expanded = searching || expandedGroups.includes(group.id);
+            // A folded group still says when something inside it is new,
+            // so collapsing never hides an unread dot or a badge.
+            const groupHasUnread = group.items.some((item) => navUnread[item.id]);
+            const groupBadge = group.items.reduce(
+              (sum, item) => sum + (typeof item.showBadge === 'number' ? item.showBadge : 0),
+              0,
+            );
+            return (
+              <div key={group.id}>
+                <button
+                  type="button"
+                  onClick={() => toggleGroup(group.id)}
+                  aria-expanded={expanded}
+                  className="flex min-h-11 w-full items-center justify-between gap-2 rounded-xl px-3 text-[11px] font-black text-[var(--app-text-muted)] transition-colors hover:text-[var(--app-text)]"
+                  style={{ direction: isAr ? 'rtl' : 'ltr' }}
+                >
+                  <span className="flex items-center gap-2">
+                    {group.label}
+                    {!expanded && groupHasUnread && (
+                      <span className="sidebar-nav-dot" aria-label={isAr ? 'فيه جديد' : 'New'} title={isAr ? 'فيه جديد' : 'New'} />
+                    )}
+                    {!expanded && groupBadge > 0 && (
+                      <span className="inline-flex items-center justify-center rounded-full bg-red-500 px-1.5 py-0.5 text-[9px] font-black leading-none text-white">
+                        {groupBadge}
+                      </span>
+                    )}
                   </span>
+                  <ChevronDown
+                    aria-hidden="true"
+                    size={15}
+                    className={`shrink-0 transition-transform duration-200 motion-reduce:transition-none ${expanded ? 'rotate-180' : ''}`}
+                  />
+                </button>
+                {expanded && (
+                  <div className="space-y-0.5">{group.items.map((item) => renderNavItem(item))}</div>
                 )}
               </div>
-              {navUnread[item.id] && (
-                <span
-                  className="sidebar-nav-dot"
-                  aria-label={isAr ? 'فيه جديد' : 'New'}
-                  title={isAr ? 'فيه جديد' : 'New'}
-                />
-              )}
-              {item.showBadge !== undefined && (
-                <span className="inline-flex items-center justify-center bg-red-500 text-white font-black text-[9px] w-4.5 h-4.5 rounded-full animate-bounce px-1 py-1 leading-none shrink-0 border border-white dark:border-[#090d16] shadow-md z-10">
-                  {item.showBadge}
-                </span>
-              )}
-            </button>
-          );
-        })}
+            );
+          })
+        )}
       </nav>
 
       {/* Sidebar Footer options - Pinned at the bottom */}

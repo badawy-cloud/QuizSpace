@@ -12,6 +12,7 @@ import '../models/billing_models.dart';
 import '../models/profile_models.dart';
 import '../services/permissions_service.dart';
 import '../widgets/billing_widgets.dart';
+import '../widgets/mascot/cosmo_mascot.dart';
 import 'billing_screen.dart';
 import 'offers_screen.dart';
 
@@ -501,9 +502,7 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
               index: 4,
               child: _OdometerStat(
                 value: null,
-                display: averageRating > 0
-                    ? qsIsolate(averageRating.toStringAsFixed(1))
-                    : '—',
+                decimalValue: averageRating > 0 ? averageRating : null,
                 label: 'متوسط التقييم',
                 icon: Icons.star_rounded,
               ),
@@ -689,21 +688,14 @@ class _GreetingCard extends StatelessWidget {
                   ],
                 ),
               ),
-              QsPressable(
-                borderRadius: 999,
-                minHitSize: 44,
-                semanticLabel: 'تحديث البيانات',
-                onTap: () => onRefresh(),
-                child: Container(
-                  width: 40,
-                  height: 40,
-                  decoration: BoxDecoration(
-                    color: t.paperDeep,
-                    shape: BoxShape.circle,
-                    border: Border.all(color: t.line),
-                  ),
-                  child: Icon(Icons.refresh_rounded, size: 19, color: t.accent),
-                ),
+              Column(
+                children: [
+                  // كوزمو بيستقبل العضو في دايرته، زي ما بيظهر في
+                  // الاختبار والألعاب — نفس الشخصية في كل مكان.
+                  const CosmoMascot(state: MascotState.welcome, size: 54),
+                  const SizedBox(height: 6),
+                  _RefreshButton(onRefresh: onRefresh),
+                ],
               ),
             ],
           ),
@@ -725,15 +717,26 @@ class _GreetingCard extends StatelessWidget {
                 filled: true,
               ),
               // Mixed Arabic/Latin/digit runs are bidi-isolated, or the
-              // percent sign lands on the wrong side («%0 دقة»).
-              QsPill(
-                  label: qsIsolate('${profile.xp} XP'),
-                  icon: Icons.bolt_rounded,
-                  tone: QsPillTone.neutral),
-              QsPill(
-                  label: 'الدقة ${qsIsolate('${profile.accuracy}%')}',
+              // percent sign lands on the wrong side («%0 دقة»). The
+              // numbers count up on entry, like the stat odometers.
+              _CountUpPill(
+                value: profile.xp,
+                format: (v) => qsIsolate('$v XP'),
+                icon: Icons.bolt_rounded,
+              ),
+              // No completions yet is «no accuracy», not 0%: the profile
+              // and achievements screens already draw the dash there.
+              if (profile.completions.isEmpty)
+                const QsPill(
+                    label: 'الدقة —',
+                    icon: Icons.speed_rounded,
+                    tone: QsPillTone.neutral)
+              else
+                _CountUpPill(
+                  value: profile.accuracy,
+                  format: (v) => 'الدقة ${qsIsolate('$v%')}',
                   icon: Icons.speed_rounded,
-                  tone: QsPillTone.neutral),
+                ),
             ],
           ),
         ],
@@ -820,55 +823,184 @@ class _MaskRiseWordsState extends State<_MaskRiseWords>
 }
 
 /// A stat tile whose number rolls like the games' odometer. A decimal
-/// (the rating) has no odometer columns, so it arrives as [display] text.
+/// (the rating) has no odometer columns, so it counts up as text.
+/// The tile answers a touch (squash + ink wash) without being an action.
 class _OdometerStat extends StatelessWidget {
   const _OdometerStat({
     required this.value,
-    this.display,
+    this.decimalValue,
     required this.label,
     required this.icon,
   });
 
   final int? value;
-  final String? display;
+  final double? decimalValue;
   final String label;
   final IconData icon;
 
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    return QsCard(
-      padding: const EdgeInsets.all(QsSpace.md),
-      child: Row(
-        children: [
-          QsIconTile(icon: icon),
-          const SizedBox(width: QsSpace.sm),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: AlignmentDirectional.centerStart,
-                  child: value != null
-                      ? QsOdometer(
-                          value: value!,
-                          style: QsType.metric(t),
-                          semanticsLabel: '$label ${value!}',
-                        )
-                      : Text(display ?? '—',
-                          maxLines: 1, style: QsType.metric(t)),
-                ),
-                const SizedBox(height: 2),
-                Text(label,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: QsType.micro(t)),
-              ],
+    return QsPressable(
+      feedbackOnly: true,
+      ripple: true,
+      squashX: 1.008,
+      squashY: 0.985,
+      child: QsCard(
+        padding: const EdgeInsets.all(QsSpace.md),
+        child: Row(
+          children: [
+            QsIconTile(icon: icon),
+            const SizedBox(width: QsSpace.sm),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: AlignmentDirectional.centerStart,
+                    child: value != null
+                        ? QsOdometer(
+                            value: value!,
+                            style: QsType.metric(t),
+                            semanticsLabel: '$label ${value!}',
+                          )
+                        : decimalValue != null
+                            ? _CountUpText(
+                                value: decimalValue!,
+                                format: (v) =>
+                                    qsIsolate(v.toStringAsFixed(1)),
+                                style: QsType.metric(t),
+                              )
+                            : Text('—',
+                                maxLines: 1, style: QsType.metric(t)),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(label,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: QsType.micro(t)),
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// A number that counts up to its value on entry (700ms, ease-out —
+/// the text-animation counter timing), then rests. Reduced motion and
+/// rebuilds with the same value show the final number at once; a new
+/// value counts from where the old one rested.
+class _CountUpText extends StatelessWidget {
+  const _CountUpText({
+    required this.value,
+    required this.format,
+    required this.style,
+  });
+
+  final double value;
+  final String Function(double) format;
+  final TextStyle style;
+
+  @override
+  Widget build(BuildContext context) {
+    if (qsReduceMotion(context)) {
+      return Text(format(value), maxLines: 1, style: style);
+    }
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(begin: 0, end: value),
+      duration: const Duration(milliseconds: 700),
+      curve: QsMotion.easeEnter,
+      builder: (context, v, _) => Text(format(v), maxLines: 1, style: style),
+    );
+  }
+}
+
+/// An XP/accuracy pill whose number counts up with the stat tiles.
+class _CountUpPill extends StatelessWidget {
+  const _CountUpPill({
+    required this.value,
+    required this.format,
+    required this.icon,
+  });
+
+  final int value;
+  final String Function(int) format;
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) {
+    if (qsReduceMotion(context)) {
+      return QsPill(
+          label: format(value), icon: icon, tone: QsPillTone.neutral);
+    }
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(begin: 0, end: value.toDouble()),
+      duration: const Duration(milliseconds: 700),
+      curve: QsMotion.easeEnter,
+      builder: (context, v, _) => QsPill(
+        label: format(v.round()),
+        icon: icon,
+        tone: QsPillTone.neutral,
+      ),
+    );
+  }
+}
+
+/// The greeting's refresh: one full turn while the reload runs, so the
+/// tap visibly did something even when the data comes back identical.
+class _RefreshButton extends StatefulWidget {
+  const _RefreshButton({required this.onRefresh});
+
+  final Future<void> Function() onRefresh;
+
+  @override
+  State<_RefreshButton> createState() => _RefreshButtonState();
+}
+
+class _RefreshButtonState extends State<_RefreshButton>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _spin = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 650),
+  );
+
+  @override
+  void dispose() {
+    _spin.dispose();
+    super.dispose();
+  }
+
+  void _tap() {
+    if (!qsReduceMotion(context)) _spin.forward(from: 0);
+    widget.onRefresh();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return QsPressable(
+      borderRadius: 999,
+      minHitSize: 44,
+      ripple: true,
+      semanticLabel: 'تحديث البيانات',
+      onTap: _tap,
+      child: Container(
+        width: 40,
+        height: 40,
+        decoration: BoxDecoration(
+          color: t.paperDeep,
+          shape: BoxShape.circle,
+          border: Border.all(color: t.line),
+        ),
+        child: RotationTransition(
+          turns: CurvedAnimation(parent: _spin, curve: QsMotion.easeEnter),
+          child: Icon(Icons.refresh_rounded, size: 19, color: t.accent),
+        ),
       ),
     );
   }
@@ -893,9 +1025,11 @@ class _ContinueRail extends StatelessWidget {
         separatorBuilder: (_, __) => const SizedBox(width: QsSpace.sm),
         itemBuilder: (context, index) {
           final quiz = quizzes[index];
-          return SizedBox(
-            width: 208,
-            child: QsCard(
+          return QsRise(
+            index: index,
+            child: SizedBox(
+              width: 208,
+              child: QsCard(
               padding: const EdgeInsets.all(QsSpace.md),
               onTap: onOpenQuiz == null ? null : () => onOpenQuiz!(quiz.id),
               semanticLabel: 'تابع ${quiz.title}',
@@ -933,6 +1067,7 @@ class _ContinueRail extends StatelessWidget {
                     style: QsType.micro(t),
                   ),
                 ],
+              ),
               ),
             ),
           );

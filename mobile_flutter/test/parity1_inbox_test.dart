@@ -309,6 +309,51 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('12'), findsOneWidget);
     });
+
+    testWidgets('drawer groups fold, search cuts across them', (tester) async {
+      await tester.pumpWidget(_app(const QsNavDrawer(
+        groups: [
+          QsNavGroup(label: 'تعلّم', destinations: [
+            QsNavDestination(
+              id: 'landing',
+              label: 'الرئيسية',
+              icon: Icons.home_outlined,
+              selectedIcon: Icons.home_rounded,
+            ),
+          ]),
+          QsNavGroup(label: 'حساب', destinations: [
+            QsNavDestination(
+              id: 'settings',
+              label: 'الإعدادات',
+              icon: Icons.settings_outlined,
+              selectedIcon: Icons.settings_rounded,
+            ),
+          ]),
+        ],
+        selectedId: 'landing',
+      )));
+      await tester.pump(const Duration(milliseconds: 500));
+
+      // Essentials first: the first group is open, the rest fold away.
+      expect(find.text('الرئيسية'), findsOneWidget);
+      expect(find.text('حساب'), findsOneWidget);
+      expect(find.text('الإعدادات'), findsNothing);
+
+      // The header unfolds its group.
+      await tester.tap(find.text('حساب'));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('الإعدادات'), findsOneWidget);
+
+      // Search finds a destination in any group, folded or not.
+      await tester.enterText(find.byType(TextField), 'إعداد');
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('الإعدادات'), findsOneWidget);
+      expect(find.text('الرئيسية'), findsNothing);
+
+      await tester.enterText(find.byType(TextField), 'حاجة مش موجودة');
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('مفيش حاجة بالاسم ده في القائمة.'), findsOneWidget);
+    });
   });
 
   group('screens against a stub repository', () {

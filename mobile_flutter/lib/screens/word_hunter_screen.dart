@@ -214,18 +214,48 @@ class _WordHunterScreenState extends State<WordHunterScreen>
     setState(() => _tiles = _dealer.shuffleLoose(_tiles, placed));
   }
 
-  /// The hint stamps the first letter into its slot for points. If that
-  /// tile is already placed elsewhere, it moves; the slot it left empties.
-  /// Repeatable only while the first letter is wrong, as on the web.
+  /// The hint stamps the next wrong/empty slot's letter in for points,
+  /// every press — it used to stop after the first letter, so a second
+  /// press did nothing. The tile comes from the loose tiles first, then
+  /// from a wrong slot; a tile already sitting correctly is never
+  /// stolen, and the slot a moved tile left empties.
   void _useHint() {
     final entry = _entry;
     if (_phase != _Phase.playing || _busy || entry == null) return;
-    final firstLetter = String.fromCharCode(entry.word.runes.first);
-    if (_placedLetters.firstOrNull == firstLetter) return;
-    final tile = _tiles.where((t) => t.letter == firstLetter).firstOrNull;
+    final letters = [
+      for (final rune in entry.word.runes) String.fromCharCode(rune),
+    ];
+    final placed = _placedLetters;
+    var slot = -1;
+    for (var i = 0; i < letters.length && i < placed.length; i++) {
+      if (placed[i] != letters[i]) {
+        slot = i;
+        break;
+      }
+    }
+    if (slot < 0) return;
+    final wanted = letters[slot];
+    final placedIds = {
+      for (final id in _slots)
+        if (id != null) id,
+    };
+    var tile = _tiles
+        .where((t) => t.letter == wanted && !placedIds.contains(t.id))
+        .firstOrNull;
+    if (tile == null) {
+      for (var i = 0; i < _slots.length; i++) {
+        if (i == slot || placed[i] == letters[i]) continue;
+        final candidate =
+            _tiles.where((t) => t.id == _slots[i]).firstOrNull;
+        if (candidate != null && candidate.letter == wanted) {
+          tile = candidate;
+          break;
+        }
+      }
+    }
     if (tile == null) return;
     final nextSlots = [for (final id in _slots) id == tile.id ? null : id];
-    nextSlots[0] = tile.id;
+    nextSlots[slot] = tile.id;
     setState(() {
       _run.deductHint();
       _slots = nextSlots;
@@ -969,7 +999,7 @@ class _ToolsRow extends StatelessWidget {
       children: [
         QsGameGhostButton(
           key: const ValueKey('wh-hint'),
-          label: 'تلميح أول حرف ($wordHunterHintCost نقطة)',
+          label: 'تلميح حرف ($wordHunterHintCost نقطة)',
           icon: const Icon(Icons.lightbulb_outline),
           onPressed: onHint,
         ),
@@ -1044,13 +1074,17 @@ class _EndOverlay extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Center(
-                          child: CosmoMascot(
-                            state: newRecord
-                                ? MascotState.success
-                                : score > 0
-                                    ? MascotState.win
-                                    : MascotState.lose,
-                            size: 100,
+                          child: QsPop(
+                            trigger: score,
+                            playOnMount: true,
+                            child: CosmoMascot(
+                              state: newRecord
+                                  ? MascotState.success
+                                  : score > 0
+                                      ? MascotState.win
+                                      : MascotState.lose,
+                              size: 100,
+                            ),
                           ),
                         ),
                         const SizedBox(height: 8),

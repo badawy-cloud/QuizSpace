@@ -136,6 +136,8 @@ export const SecretWordGame: React.FC<SecretWordGameProps> = ({
   const [ribbons, setRibbons] = useState<Array<Stroke & { key: string; color: string }>>([]);
   const [hinted, setHinted] = useState<GridCell[] | null>(null);
   const [hintsUsed, setHintsUsed] = useState(0);
+  /** The word the last hint lit, so the next press moves to the following remaining word. */
+  const lastHintedWord = useRef<string | null>(null);
   /** How many times the password was tried in the wrong order. */
   const [wrongAttempts, setWrongAttempts] = useState(0);
   const [slots, setSlots] = useState<Array<number | null>>([]);
@@ -249,6 +251,7 @@ export const SecretWordGame: React.FC<SecretWordGameProps> = ({
     setTrail(null);
     setHinted(null);
     setHintsUsed(0);
+    lastHintedWord.current = null;
     setWrongAttempts(0);
     setSlots(stage.password.split('').map(() => null));
     setRevealedSlots([]);
@@ -510,10 +513,15 @@ export const SecretWordGame: React.FC<SecretWordGameProps> = ({
 
   const handleHint = () => {
     if (phase !== 'find') return;
-    const remaining = board.words.find((entry) => !found.includes(entry.word));
-    if (!remaining) return;
+    // Every press lights the next remaining word; always lighting the
+    // first one made repeat presses look dead while still charging.
+    const remaining = board.words.filter((entry) => !found.includes(entry.word));
+    if (remaining.length === 0) return;
+    const lastIndex = remaining.findIndex((entry) => entry.word === lastHintedWord.current);
+    const pick = remaining[(lastIndex + 1) % remaining.length];
+    lastHintedWord.current = pick.word;
     setHintsUsed((count) => count + 1);
-    setHinted(remaining.cells);
+    setHinted(pick.cells);
     try {
       playNotificationSound('chime');
     } catch {}

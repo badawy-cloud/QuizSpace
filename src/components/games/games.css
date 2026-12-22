@@ -16,9 +16,9 @@
  */
 
 .qs-games {
-  --qs-paper: #F7F0DF;
-  --qs-paper-raised: #FCF7EA;
-  --qs-paper-deep: #EFE3C8;
+  --qs-paper: #FBF8F1;
+  --qs-paper-raised: #FFFFFF;
+  --qs-paper-deep: #F1EAD9;
   --qs-ink: #123B2F;
   --qs-ink-soft: #2E5748;
   --qs-ink-faint: #5C7568;
@@ -31,7 +31,7 @@
   --qs-marker: rgba(201, 162, 75, 0.45);
   --qs-shadow-hard: rgba(18, 59, 47, 0.28);
   --qs-scrim: rgba(18, 59, 47, 0.32);
-  --qs-on-ink: #F7F0DF;
+  --qs-on-ink: #FBF8F1;
   --qs-on-brass: #123B2F;
   --qs-ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
   --qs-ease-exit: cubic-bezier(0.7, 0, 0.84, 0);
@@ -40,23 +40,23 @@
 }
 
 .dark .qs-games {
-  --qs-paper: #0B1E17;
-  --qs-paper-raised: #12291F;
-  --qs-paper-deep: #08150F;
-  --qs-ink: #F1E8D2;
-  --qs-ink-soft: #C9BC9C;
-  --qs-ink-faint: #9AA88F;
+  --qs-paper: #121714;
+  --qs-paper-raised: #1A211D;
+  --qs-paper-deep: #0C100E;
+  --qs-ink: #EFE9DA;
+  --qs-ink-soft: #C4BBA3;
+  --qs-ink-faint: #A3AC9E;
   --qs-brass: #D4AF5A;
   --qs-brass-bright: #E8C97E;
   --qs-brick: #E07856;
   --qs-success: #4CC38A;
-  --qs-line: rgba(241, 232, 210, 0.16);
-  --qs-line-strong: rgba(241, 232, 210, 0.36);
+  --qs-line: rgba(239, 233, 218, 0.16);
+  --qs-line-strong: rgba(239, 233, 218, 0.36);
   --qs-marker: rgba(212, 175, 90, 0.38);
   --qs-shadow-hard: rgba(0, 0, 0, 0.55);
-  --qs-scrim: rgba(2, 10, 7, 0.68);
-  --qs-on-ink: #0B1E17;
-  --qs-on-brass: #0B1E17;
+  --qs-scrim: rgba(5, 7, 6, 0.68);
+  --qs-on-ink: #121714;
+  --qs-on-brass: #121714;
 }
 
 /* The sheet every game room is printed on: paper with a whisper of grain.

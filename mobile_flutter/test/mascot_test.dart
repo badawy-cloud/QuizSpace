@@ -35,6 +35,19 @@ void main() {
     }
   });
 
+  testWidgets('الشكل الافتراضي دايرة أفاتار: الارتفاع قد القطر', (tester) async {
+    await tester.pumpWidget(
+        _host(const CosmoMascot(state: MascotState.idle, size: 120)));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.getSize(find.byType(CosmoMascot)), const Size(120, 120));
+    expect(find.byType(ClipOval), findsWidgets);
+    // والشكل الكامل لسه متاح لو سطح طلبه صراحة.
+    await tester.pumpWidget(_host(const CosmoMascot(
+        state: MascotState.idle, size: 120, circular: false)));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.getSize(find.byType(CosmoMascot)), const Size(120, 150));
+  });
+
   testWidgets('الاحتفال بيسقّف وبعدين يرجع هادي لوحده', (tester) async {
     var returned = false;
     await tester.pumpWidget(_host(CosmoMascot(

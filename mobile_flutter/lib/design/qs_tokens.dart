@@ -14,12 +14,12 @@ import 'qs_fonts.dart';
 /// and migration is per-screen visual review, not a flag day. New code
 /// reads the semantic roles.
 ///
-/// Contrast, checked: ink on paper 10.9:1 light / cream on ink-black
-/// 14.2:1 dark; inkSoft 7.2 / 9.2; brick and success clear 4.5:1 on paper
-/// in both. Brass on light paper is 3.2:1 — an accent for rims, edges and
-/// large marks, never small body text in light mode; readable brass text
-/// in light is [brassDeep] (4.9:1), and [accent] carries that role per
-/// brightness so callers never branch.
+/// Contrast, checked: ink on paper 11.7:1 light / 15.0:1 dark; inkSoft
+/// 7.7 / 9.5; inkFaint 4.7 / 7.7; brick and success clear 4.5:1 on paper
+/// in both. Brass on light paper is about 3.5:1 — an accent for rims,
+/// edges and large marks, never small body text in light mode; readable
+/// brass text in light is [brassDeep] (5.2:1), and [accent] carries that
+/// role per brightness so callers never branch.
 /// The accent family the person picked in settings. Brass is the house
 /// sheet; orange and turquoise are the auth waves' two colours, offered
 /// as accents so the first screen and the app can match; brick is the
@@ -134,7 +134,7 @@ class QsTokens extends ThemeExtension<QsTokens> {
   final Color paperDeep;
 
   /// A step above [paperRaised] for quiet fills and skeletons: the deep
-  /// tint in light, a lifted ink-green in dark, where [paperDeep] would
+  /// tint in light, a lifted charcoal in dark, where [paperDeep] would
   /// vanish into the canvas.
   final Color paperLifted;
 
@@ -206,13 +206,15 @@ class QsTokens extends ThemeExtension<QsTokens> {
   /// so game widgets keep reading `context.qs.game` unchanged.
   final QsGameTokens game;
 
-  /// Light sheet: cream paper, deep ink-green.
+  /// Light sheet: warm white paper, deep ink-green. The sheet whitened
+  /// (2026-12-22) — the old cream read yellow beside the web's white, and
+  /// white is the sheet people asked to start on.
   static const light = QsTokens(
     isDark: false,
-    paper: Color(0xFFF7F0DF),
-    paperRaised: Color(0xFFFCF7EA),
-    paperDeep: Color(0xFFEFE3C8),
-    paperLifted: Color(0xFFEFE3C8),
+    paper: Color(0xFFFBF8F1),
+    paperRaised: Color(0xFFFFFFFF),
+    paperDeep: Color(0xFFF1EAD9),
+    paperLifted: Color(0xFFF1EAD9),
     ink: Color(0xFF123B2F),
     inkSoft: Color(0xFF2E5748),
     inkFaint: Color(0xFF5C7568),
@@ -226,37 +228,40 @@ class QsTokens extends ThemeExtension<QsTokens> {
     marker: Color(0x73C9A24B),
     shadowHard: Color(0x47123B2F),
     scrim: Color(0x52123B2F),
-    onInk: Color(0xFFF7F0DF),
+    onInk: Color(0xFFFBF8F1),
     onBrass: Color(0xFF123B2F),
     primaryFill: Color(0xFF123B2F),
-    onPrimary: Color(0xFFF7F0DF),
+    onPrimary: Color(0xFFFBF8F1),
     game: QsGameTokens.light,
   );
 
-  /// Dark sheet: ink-green black paper, cream ink, brighter brass.
+  /// Dark sheet: desaturated charcoal paper, warm cream ink, brighter
+  /// brass. The green came out of the surfaces (2026-12-22) — a saturated
+  /// ink-green black under every screen read heavy; brass and the accent
+  /// carry the colour now, the paper just stays quiet.
   static const dark = QsTokens(
     isDark: true,
-    paper: Color(0xFF0B1E17),
-    paperRaised: Color(0xFF12291F),
-    paperDeep: Color(0xFF08150F),
-    paperLifted: Color(0xFF1A3527),
-    ink: Color(0xFFF1E8D2),
-    inkSoft: Color(0xFFC9BC9C),
-    inkFaint: Color(0xFF9AA88F),
+    paper: Color(0xFF121714),
+    paperRaised: Color(0xFF1A211D),
+    paperDeep: Color(0xFF0C100E),
+    paperLifted: Color(0xFF232B26),
+    ink: Color(0xFFEFE9DA),
+    inkSoft: Color(0xFFC4BBA3),
+    inkFaint: Color(0xFFA3AC9E),
     brass: Color(0xFFD4AF5A),
     brassBright: Color(0xFFE8C97E),
     brassDeep: Color(0xFFD4AF5A),
     brick: Color(0xFFE07856),
     success: Color(0xFF4CC38A),
-    line: Color(0x29F1E8D2),
-    lineStrong: Color(0x5CF1E8D2),
+    line: Color(0x29EFE9DA),
+    lineStrong: Color(0x5CEFE9DA),
     marker: Color(0x61D4AF5A),
     shadowHard: Color(0x8C000000),
-    scrim: Color(0xA6020A07),
-    onInk: Color(0xFF0B1E17),
-    onBrass: Color(0xFF0B1E17),
+    scrim: Color(0xA6050706),
+    onInk: Color(0xFF121714),
+    onBrass: Color(0xFF121714),
     primaryFill: Color(0xFFD4AF5A),
-    onPrimary: Color(0xFF0B1E17),
+    onPrimary: Color(0xFF121714),
     game: QsGameTokens.dark,
   );
 
@@ -393,10 +398,10 @@ class QsTokens extends ThemeExtension<QsTokens> {
 /// light, brass-filled in dark) the token carries the role ([primaryFill])
 /// instead of the widget carrying the branch.
 ///
-/// Contrast, checked: ink on paper 10.9:1 light / 14.2:1 dark; inkSoft on
-/// paper 7.2 / 9.2; brick and success clear 4.5:1 on paper in both. Brass
-/// on light paper is 3.2:1 — an accent for rims, edges and large marks,
-/// never small body text in light mode.
+/// Contrast, checked: ink on paper 11.7:1 light / 15.0:1 dark; inkSoft on
+/// paper 7.7 / 9.5; brick and success clear 4.5:1 on paper in both. Brass
+/// on light paper is about 3.5:1 — an accent for rims, edges and large
+/// marks, never small body text in light mode.
 @immutable
 class QsGameTokens {
   const QsGameTokens({
@@ -482,11 +487,11 @@ class QsGameTokens {
   /// Text on [primaryFill].
   final Color onPrimary;
 
-  /// Light sheet: cream paper, deep ink-green.
+  /// Light sheet: warm white paper, deep ink-green.
   static const light = QsGameTokens(
-    paper: Color(0xFFF7F0DF),
-    paperRaised: Color(0xFFFCF7EA),
-    paperDeep: Color(0xFFEFE3C8),
+    paper: Color(0xFFFBF8F1),
+    paperRaised: Color(0xFFFFFFFF),
+    paperDeep: Color(0xFFF1EAD9),
     ink: Color(0xFF123B2F),
     inkSoft: Color(0xFF2E5748),
     inkFaint: Color(0xFF5C7568),
@@ -499,34 +504,34 @@ class QsGameTokens {
     marker: Color(0x73C9A24B),
     shadowHard: Color(0x47123B2F),
     scrim: Color(0x52123B2F),
-    onInk: Color(0xFFF7F0DF),
+    onInk: Color(0xFFFBF8F1),
     onBrass: Color(0xFF123B2F),
     primaryFill: Color(0xFF123B2F),
-    onPrimary: Color(0xFFF7F0DF),
+    onPrimary: Color(0xFFFBF8F1),
   );
 
-  /// Dark sheet: ink-green black paper, cream ink, brighter brass.
+  /// Dark sheet: desaturated charcoal paper, warm cream ink, brighter brass.
   static const dark = QsGameTokens(
     isDark: true,
-    paper: Color(0xFF0B1E17),
-    paperRaised: Color(0xFF12291F),
-    paperDeep: Color(0xFF08150F),
-    ink: Color(0xFFF1E8D2),
-    inkSoft: Color(0xFFC9BC9C),
-    inkFaint: Color(0xFF9AA88F),
+    paper: Color(0xFF121714),
+    paperRaised: Color(0xFF1A211D),
+    paperDeep: Color(0xFF0C100E),
+    ink: Color(0xFFEFE9DA),
+    inkSoft: Color(0xFFC4BBA3),
+    inkFaint: Color(0xFFA3AC9E),
     brass: Color(0xFFD4AF5A),
     brassBright: Color(0xFFE8C97E),
     brick: Color(0xFFE07856),
     success: Color(0xFF4CC38A),
-    line: Color(0x29F1E8D2),
-    lineStrong: Color(0x5CF1E8D2),
+    line: Color(0x29EFE9DA),
+    lineStrong: Color(0x5CEFE9DA),
     marker: Color(0x61D4AF5A),
     shadowHard: Color(0x8C000000),
-    scrim: Color(0xAD020A07),
-    onInk: Color(0xFF0B1E17),
-    onBrass: Color(0xFF0B1E17),
+    scrim: Color(0xAD050706),
+    onInk: Color(0xFF121714),
+    onBrass: Color(0xFF121714),
     primaryFill: Color(0xFFD4AF5A),
-    onPrimary: Color(0xFF0B1E17),
+    onPrimary: Color(0xFF121714),
   );
 
   /// The letterpress shadow: a hard offset with no blur, like a stamped

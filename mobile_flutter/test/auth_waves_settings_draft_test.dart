@@ -142,7 +142,7 @@ void main() {
       final pref = await ThemePref.load();
       pref.preview(mode: ThemeMode.dark);
       pref.discardPreview();
-      expect(pref.mode, ThemeMode.system);
+      expect(pref.mode, ThemeMode.light);
       expect(pref.hasPreview, isFalse);
 
       pref.preview(accent: QsAccent.turquoise);
@@ -270,7 +270,7 @@ void main() {
       await tester.tap(find.text('تجاهل'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 600));
-      expect(pref.mode, ThemeMode.system);
+      expect(pref.mode, ThemeMode.light);
       expect(pref.hasPreview, isFalse);
       expect(find.text('اتغيّر'), findsNothing);
       expect(stub.saveCalls, 0);

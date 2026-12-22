@@ -657,6 +657,13 @@ class _NativeAppShellState extends State<NativeAppShell>
               quizId: quizId,
               challenge: challenge)),
     );
+    // A solve may have just landed: XP, accuracy and the plays count
+    // changed under the kept-alive home page. Rebuild it on return so
+    // it re-reads the profile instead of keeping the pre-solve numbers.
+    if (!mounted) return;
+    setState(() {
+      _visitCounts['landing'] = (_visitCounts['landing'] ?? 0) + 1;
+    });
   }
 
   /// The global search door: quizzes, members and destinations, routed
@@ -775,7 +782,13 @@ class _NativeAppShellState extends State<NativeAppShell>
     final index = _tabs.indexWhere((tab) => tab.id == id);
     if (index < 0 || index == _selectedIndex || !mounted) return;
     final previous = _selectedIndex;
-    if (id == 'bookmarks' ||
+    // «landing» refreshes on every return too: its numbers (XP,
+    // accuracy, published/questions/plays/rating) are the account's
+    // live totals, and the kept-alive page otherwise showed whatever
+    // the first load of the session returned — zeros included — after
+    // solving or publishing elsewhere.
+    if (id == 'landing' ||
+        id == 'bookmarks' ||
         id == 'notifications' ||
         id == 'daily-tasks' ||
         id == 'offers' ||

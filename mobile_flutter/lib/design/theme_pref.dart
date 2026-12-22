@@ -5,10 +5,11 @@ import 'qs_tokens.dart';
 
 /// The user's theme choice, remembered between launches.
 ///
-/// A new install follows the system (owner's decision, 2026-12-13): the app
-/// opens the way the phone is already set until someone picks light or dark
-/// themselves. An existing stored choice is kept exactly as it was — the
-/// old two values (`light`/`dark`) still parse, and `system` joins them.
+/// A new install starts on the light sheet (owner's call, 2026-12-22,
+/// superseding the follow-the-system default of 2026-12-13): white first,
+/// dark one tap away. An existing stored choice is kept exactly as it
+/// was — `light`, `dark` and `system` all still parse, and whoever picked
+/// one keeps it; only a missing or unrecognised value falls to light.
 /// The choice is written on the device, not to the account, so it survives
 /// a launch without a network and does not follow the person onto someone
 /// else's phone.
@@ -28,7 +29,7 @@ class ThemePref extends ChangeNotifier {
   /// A preference that is never written: the configuration-missing screen and
   /// tests use it so nothing is stored behind the user's back.
   factory ThemePref.memory([
-    ThemeMode mode = ThemeMode.system,
+    ThemeMode mode = ThemeMode.light,
     QsAccent accent = QsAccent.brass,
   ]) =>
       ThemePref._(mode, accent, persists: false);
@@ -68,13 +69,13 @@ class ThemePref extends ChangeNotifier {
   /// (`Theme.of(context).brightness`), not from here.
   bool get isDark => mode == ThemeMode.dark;
 
-  /// Parses a stored value tolerantly: anything unrecognised (including a
-  /// missing key on a new install) means "follow the system", never a
-  /// crash and never a forced light.
+  /// Parses a stored value tolerantly: a stored choice is honoured
+  /// exactly; anything unrecognised (including a missing key on a new
+  /// install) means the light default, never a crash.
   static ThemeMode parseStored(String? value) => switch (value) {
         'dark' => ThemeMode.dark,
-        'light' => ThemeMode.light,
-        _ => ThemeMode.system,
+        'system' => ThemeMode.system,
+        _ => ThemeMode.light,
       };
 
   static String storeValue(ThemeMode mode) => switch (mode) {
@@ -91,9 +92,9 @@ class ThemePref extends ChangeNotifier {
         QsAccentChoice.parseStored(prefs.getString(_accentKey)),
       );
     } catch (_) {
-      // Storage unavailable: the app still opens, following the system, and
+      // Storage unavailable: the app still opens on the light default, and
       // the toggle works for this run.
-      return ThemePref._(ThemeMode.system, QsAccent.brass, persists: false);
+      return ThemePref._(ThemeMode.light, QsAccent.brass, persists: false);
     }
   }
 
@@ -159,6 +160,9 @@ class ThemePref extends ChangeNotifier {
     _previewMode = null;
     if (mode == _committedMode) {
       if (hadPreview) notifyListeners();
+      // An explicit choice is saved even when it matches the default,
+      // so it survives a future default change.
+      await _persist(mode: true);
       return;
     }
     _committedMode = mode;
@@ -172,6 +176,7 @@ class ThemePref extends ChangeNotifier {
     _previewAccent = null;
     if (accent == _committedAccent) {
       if (hadPreview) notifyListeners();
+      await _persist(accent: true);
       return;
     }
     _committedAccent = accent;

@@ -33,10 +33,10 @@ Future<void> _loadFonts() async {
 }
 
 void main() {
-  test('a new install follows the system, and a remembered dark choice is read back', () async {
+  test('a new install starts light, and a remembered dark choice is read back', () async {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     final fresh = await ThemePref.load();
-    expect(fresh.mode, ThemeMode.system, reason: 'a new install follows the system (owner, 2026-12-13)');
+    expect(fresh.mode, ThemeMode.light, reason: 'a new install starts on the light sheet (owner, 2026-12-22)');
 
     SharedPreferences.setMockInitialValues(<String, Object>{'theme_mode': 'dark'});
     final remembered = await ThemePref.load();
@@ -46,6 +46,7 @@ void main() {
   test('the choice is written to the device, so it survives a launch', () async {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     final pref = await ThemePref.load();
+    expect(pref.mode, ThemeMode.light);
     await pref.toggle();
 
     final prefs = await SharedPreferences.getInstance();
@@ -83,7 +84,7 @@ void main() {
     ));
     await tester.pump(const Duration(milliseconds: 300));
 
-    expect(pref.mode, ThemeMode.system);
+    expect(pref.mode, ThemeMode.light);
     expect(find.byIcon(Icons.dark_mode_rounded), findsOneWidget, reason: 'light shows the moon that offers dark');
 
     await tester.tap(find.byIcon(Icons.dark_mode_rounded));

@@ -539,8 +539,8 @@ void main() {
       final pref = ThemePref.memory();
       await pumpShell(tester, app(stub: _Stub(), pref: pref));
       await openDrawer(tester);
-      expect(pref.mode, ThemeMode.system,
-          reason: 'new installs follow the system');
+      expect(pref.mode, ThemeMode.light,
+          reason: 'new installs start on the light sheet');
 
       await tester.tap(find.text('داكن'));
       await tester.pump();
@@ -594,8 +594,10 @@ void main() {
       );
       if (drawer) await openDrawer(tester);
       if (drawerToBottom) {
-        final list = find.descendant(
-            of: find.byType(QsNavDrawer), matching: find.byType(Scrollable));
+        final list = find
+            .descendant(
+                of: find.byType(QsNavDrawer), matching: find.byType(Scrollable))
+            .last;
         for (var i = 0; i < 3; i++) {
           await tester.drag(list, const Offset(0, -420));
           await tester.pump(const Duration(milliseconds: 350));

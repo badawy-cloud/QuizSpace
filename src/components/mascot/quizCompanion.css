@@ -1,5 +1,5 @@
 /* كوزمو في لاعب الاختبار.
-   بطاقة ورقية صغيرة: الشخصية جوّاها، خط مكتب تحت، حلقة حالة على الحدود،
+   دايرة أفاتار زي كل ظهور لكوزمو: الشخصية جوّاها، خط مكتب تحت، حلقة حالة على الحدود،
    ونقط شغل بتتقرأ من الساعة الحقيقية. مفيش حركة loop فضائية: كل حاجة يا
    إما انتقال ناعم، يا إما أنيميشن واحدة بتتشغّل مرة وبس (الاحتفال/الهزّة). */
 
@@ -9,16 +9,15 @@
   --qc-size: var(--qc-size-prop, 88px);
   --qc-mat: 3px;
   --qc-ring: rgba(0, 116, 114, 0.16);
-  --qc-ring-w: 1.5px;
+  --qc-ring-w: 2px;
   --qc-scan-y: -20%;
   --qc-ink: #0f766e;
   position: relative;
   flex: none;
   width: var(--qc-size);
-  /* البطاقة عرضية مش طولية: ارتفاعها في صف الحالة لازم يفضل زي الماسكوت
-     القديم (57) عشان مايزقّش زرار «جرّب تاني» ولا ينزّل السؤال. */
-  height: calc(var(--qc-size) * 0.74);
-  border-radius: calc(var(--qc-size) * 0.2);
+  /* دايرة: الارتفاع قد العرض، وصف الحالة متمركز عموديًا فمش بيزقّ السؤال. */
+  height: var(--qc-size);
+  border-radius: 50%;
   overflow: hidden;
   isolation: isolate;
   /* الإطار الدافي هو المات، والفيديو جواه على نافذة بيضة: خلفية الكليب
@@ -35,7 +34,7 @@
 .qc__stage {
   position: absolute;
   inset: var(--qc-mat);
-  border-radius: calc(var(--qc-size) * 0.17);
+  border-radius: 50%;
   overflow: hidden;
   background: #ffffff;
   z-index: 1;
@@ -132,7 +131,7 @@
 .qc__dots {
   position: absolute;
   left: 50%;
-  bottom: 4.5%;
+  bottom: 9%;
   transform: translateX(-50%);
   display: flex;
   gap: calc(var(--qc-size) * 0.045);
@@ -151,7 +150,7 @@
 .qc__chip {
   position: absolute;
   left: 50%;
-  bottom: 3.5%;
+  bottom: 8%;
   transform: translateX(-50%);
   min-width: calc(var(--qc-size) * 0.3);
   padding: calc(var(--qc-size) * 0.015) calc(var(--qc-size) * 0.06);
@@ -188,8 +187,8 @@
 /* علامة الحالة: صح/غلط/تعذّر، تظهر على المكتب. */
 .qc__mark {
   position: absolute;
-  top: 7%;
-  inset-inline-end: 7%;
+  top: 12%;
+  inset-inline-end: 12%;
   width: calc(var(--qc-size) * 0.26);
   height: calc(var(--qc-size) * 0.26);
   border-radius: 50%;

@@ -1,8 +1,15 @@
 // The drawer is the full map (Phase 3, Slice B): a profile header, every
 // destination grouped by what it is for, and a footer with the theme
 // choice, the installed version and sign out. The bottom bar carries the
-// four thumb destinations; this panel carries all sixteen, «حسابي»
-// included — it used to be missing here and reachable only by avatar.
+// four thumb destinations; this panel carries them all, «حسابي» included
+// — it used to be missing here and reachable only by avatar.
+//
+// Twenty-seven destinations in five open groups was a long scroll past
+// things most visits never touch, so the groups fold (2026-12-22): the
+// first group and the group holding the open tab start expanded, the
+// rest wait behind their header, and the search field cuts across all
+// of them. A folded header still carries the unread count inside it, so
+// collapsing never hides a badge.
 import 'package:flutter/material.dart';
 
 import '../design/qs_motion.dart';
@@ -76,7 +83,7 @@ class QsDrawerProfile {
   final ImageProvider? coverProvider;
 }
 
-class QsNavDrawer extends StatelessWidget {
+class QsNavDrawer extends StatefulWidget {
   const QsNavDrawer({
     super.key,
     this.groups = const [],
@@ -114,14 +121,70 @@ class QsNavDrawer extends StatelessWidget {
   /// Installed version line, e.g. «إصدار التطبيق 1.0.0 (1)».
   final String? versionLabel;
 
-  bool _isSelected(QsNavDestination destination) =>
-      destination.id == selectedId;
+  @override
+  State<QsNavDrawer> createState() => _QsNavDrawerState();
+}
 
-  void _tap(QsNavDestination destination) => onSelectId?.call(destination.id);
+class _QsNavDrawerState extends State<QsNavDrawer> {
+  final _searchController = TextEditingController();
+  String _query = '';
+
+  /// Labels of the groups currently unfolded. Seeded with the first
+  /// group (the everyday destinations) and the selected tab's group.
+  late final Set<String> _expanded = {
+    if (widget.groups.isNotEmpty) widget.groups.first.label,
+    for (final group in widget.groups)
+      if (group.destinations.any((d) => d.id == widget.selectedId))
+        group.label,
+  };
+
+  @override
+  void didUpdateWidget(QsNavDrawer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.selectedId != widget.selectedId) {
+      for (final group in widget.groups) {
+        if (group.destinations.any((d) => d.id == widget.selectedId)) {
+          _expanded.add(group.label);
+        }
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  bool _isSelected(QsNavDestination destination) =>
+      destination.id == widget.selectedId;
+
+  void _tap(QsNavDestination destination) =>
+      widget.onSelectId?.call(destination.id);
+
+  void _toggleGroup(String label) {
+    setState(() {
+      if (!_expanded.remove(label)) _expanded.add(label);
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
+    final searching = _query.isNotEmpty;
+    final visibleGroups = <QsNavGroup>[
+      for (final group in widget.groups)
+        if (!searching)
+          group
+        else if (group.destinations.any((d) => d.label.contains(_query)))
+          QsNavGroup(
+            label: group.label,
+            destinations: [
+              for (final d in group.destinations)
+                if (d.label.contains(_query)) d,
+            ],
+          ),
+    ];
     var riseIndex = 0;
     return Container(
       width: 300,
@@ -133,45 +196,178 @@ class QsNavDrawer extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _DrawerProfileHeader(profile: profile, onTap: onProfile),
-            const SizedBox(height: QsSpace.sm),
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(
-                    QsSpace.sm, 0, QsSpace.sm, QsSpace.md),
-                children: [
-                  for (final group in groups) ...[
-                    if (group.label.isNotEmpty)
-                      QsRise(
-                        index: riseIndex++,
-                        child: _GroupLabel(label: group.label),
-                      ),
-                    for (final destination in group.destinations)
-                      QsRise(
-                        index: riseIndex++,
-                        child: Padding(
-                          padding: const EdgeInsets.only(bottom: 2),
-                          child: _DrawerRow(
-                            destination: destination,
-                            selected: _isSelected(destination),
-                            onTap: () => _tap(destination),
-                          ),
-                        ),
-                      ),
-                  ],
-                ],
+            _DrawerProfileHeader(
+                profile: widget.profile, onTap: widget.onProfile),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                  QsSpace.md, QsSpace.sm, QsSpace.md, QsSpace.xs),
+              child: TextField(
+                controller: _searchController,
+                onChanged: (value) =>
+                    setState(() => _query = value.trim()),
+                textInputAction: TextInputAction.search,
+                style: QsType.body(t),
+                decoration: InputDecoration(
+                  hintText: 'ابحث في القائمة…',
+                  isDense: true,
+                  filled: true,
+                  fillColor: t.paper,
+                  prefixIcon: Icon(Icons.search_rounded,
+                      size: 19, color: t.inkSoft),
+                  suffixIcon: searching
+                      ? IconButton(
+                          icon: Icon(Icons.close_rounded,
+                              size: 18, color: t.inkSoft),
+                          tooltip: 'امسح البحث',
+                          onPressed: () {
+                            _searchController.clear();
+                            setState(() => _query = '');
+                          },
+                        )
+                      : null,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(QsRadius.tile),
+                    borderSide: BorderSide(color: t.lineStrong),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(QsRadius.tile),
+                    borderSide: BorderSide(color: t.lineStrong),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(QsRadius.tile),
+                    borderSide: BorderSide(color: t.accent, width: 1.6),
+                  ),
+                ),
               ),
+            ),
+            Expanded(
+              child: visibleGroups.isEmpty
+                  ? Padding(
+                      padding: const EdgeInsets.all(QsSpace.lg),
+                      child: Text(
+                        'مفيش حاجة بالاسم ده في القائمة.',
+                        textAlign: TextAlign.center,
+                        style: QsType.small(t),
+                      ),
+                    )
+                  : ListView(
+                      padding: const EdgeInsets.fromLTRB(
+                          QsSpace.sm, 0, QsSpace.sm, QsSpace.md),
+                      children: [
+                        for (final group in visibleGroups) ...[
+                          if (group.label.isNotEmpty)
+                            QsRise(
+                              index: riseIndex++,
+                              child: _GroupHeader(
+                                label: group.label,
+                                expanded:
+                                    searching || _expanded.contains(group.label),
+                                searching: searching,
+                                foldedBadge: searching ||
+                                        _expanded.contains(group.label)
+                                    ? 0
+                                    : group.destinations.fold(
+                                        0, (sum, d) => sum + d.badgeCount),
+                                onTap: () => _toggleGroup(group.label),
+                              ),
+                            ),
+                          if (searching || _expanded.contains(group.label))
+                            for (final destination in group.destinations)
+                              QsRise(
+                                index: riseIndex++,
+                                child: Padding(
+                                  padding: const EdgeInsets.only(bottom: 2),
+                                  child: _DrawerRow(
+                                    destination: destination,
+                                    selected: _isSelected(destination),
+                                    onTap: () => _tap(destination),
+                                  ),
+                                ),
+                              ),
+                        ],
+                      ],
+                    ),
             ),
             Divider(height: 1, color: t.line),
             _DrawerFooter(
-              onSignOut: onSignOut,
-              onLegal: onLegal,
-              onReplayTour: onReplayTour,
-              onReferral: onReferral,
-              versionLabel: versionLabel,
+              onSignOut: widget.onSignOut,
+              onLegal: widget.onLegal,
+              onReplayTour: widget.onReplayTour,
+              onReferral: widget.onReferral,
+              versionLabel: widget.versionLabel,
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// A group header that folds its destinations away. While searching it is
+/// a plain label — every match is already on screen — and a folded group
+/// shows the unread count waiting inside it.
+class _GroupHeader extends StatelessWidget {
+  const _GroupHeader({
+    required this.label,
+    required this.expanded,
+    required this.searching,
+    required this.foldedBadge,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool expanded;
+  final bool searching;
+  final int foldedBadge;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final row = Container(
+      constraints: const BoxConstraints(minHeight: 44),
+      padding: const EdgeInsets.fromLTRB(12, 10, 8, 6),
+      child: Row(
+        children: [
+          Container(width: 14, height: 2, color: t.brass),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              label,
+              style: QsType.micro(t).copyWith(
+                fontSize: 12,
+                fontWeight: FontWeight.w900,
+                color: t.inkSoft,
+              ),
+            ),
+          ),
+          if (foldedBadge > 0) ...[
+            _CountBadge(count: foldedBadge),
+            const SizedBox(width: 6),
+          ],
+          if (!searching)
+            AnimatedRotation(
+              turns: expanded ? 0.5 : 0,
+              duration: qsReduceMotion(context)
+                  ? Duration.zero
+                  : QsMotion.tabSwitch,
+              child: Icon(Icons.expand_more_rounded,
+                  size: 19, color: t.inkSoft),
+            ),
+        ],
+      ),
+    );
+    if (searching) return row;
+    return Semantics(
+      button: true,
+      expanded: expanded,
+      child: QsPressable(
+        borderRadius: QsRadius.tile,
+        squashX: 1.01,
+        squashY: 0.98,
+        onTap: onTap,
+        semanticLabel: label,
+        child: row,
       ),
     );
   }
@@ -214,34 +410,6 @@ class _DrawerProfileHeader extends StatelessWidget {
       onTap: onTap,
       semanticLabel: 'حسابي',
       child: header,
-    );
-  }
-}
-
-class _GroupLabel extends StatelessWidget {
-  const _GroupLabel({required this.label});
-
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = context.qs;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 16, 12, 6),
-      child: Row(
-        children: [
-          Container(width: 14, height: 2, color: t.brass),
-          const SizedBox(width: 8),
-          Text(
-            label,
-            style: QsType.micro(t).copyWith(
-              fontSize: 12,
-              fontWeight: FontWeight.w900,
-              color: t.inkSoft,
-            ),
-          ),
-        ],
-      ),
     );
   }
 }

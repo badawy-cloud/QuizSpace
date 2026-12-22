@@ -155,7 +155,9 @@ void main() {
 
     await tester.tap(find.byKey(const Key('ml-hint')));
     await tester.pump(const Duration(milliseconds: 200));
-    expect(find.text('استخدمت التلميح'), findsOneWidget);
+    // The hint stays available every press (each fills the next slot
+    // and costs again); it no longer turns into «استخدمت التلميح».
+    expect(find.textContaining('تلميح (خصم'), findsOneWidget);
     await tester.tap(find.byKey(const Key('ml-confirm')));
     await tester.pump(const Duration(milliseconds: 300));
     // 40 + 40, no first-try bonus after the mistake, minus the hint.

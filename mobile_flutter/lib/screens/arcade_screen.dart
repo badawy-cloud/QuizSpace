@@ -24,6 +24,7 @@ import '../design/qs_game_widgets.dart';
 import '../design/qs_motion.dart';
 import '../design/qs_tokens.dart';
 import '../design/qs_widgets.dart' show QsIconTile;
+import '../widgets/mascot/cosmo_mascot.dart';
 import 'leaderboard_screen.dart';
 import 'lucky_wheel_screen.dart';
 import 'memory_game_screen.dart';
@@ -366,15 +367,31 @@ class ArcadeView extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            'مركز المكافآت والألعاب',
-            style: GameType.heading(t, size: 25, color: g.ink)
-                .copyWith(fontWeight: FontWeight.w800),
-          ),
-          const SizedBox(height: QsSpace.xs),
-          Text(
-            'العب، اجمع نجوم وعملات، وكمّل من حيث وقفت.',
-            style: GameType.body(t, size: 14.5, color: g.inkSoft),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              // كوزمو في دايرته بيستقبل اللاعب في اللوبي، زي
+              // ظهوره جوّه الألعاب نفسها.
+              const CosmoMascot(state: MascotState.welcome, size: 56),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'مركز المكافآت والألعاب',
+                      style: GameType.heading(t, size: 25, color: g.ink)
+                          .copyWith(fontWeight: FontWeight.w800),
+                    ),
+                    const SizedBox(height: QsSpace.xs),
+                    Text(
+                      'العب، اجمع نجوم وعملات، وكمّل من حيث وقفت.',
+                      style: GameType.body(t, size: 14.5, color: g.inkSoft),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
           if (stars != null && coins != null) ...[
             const SizedBox(height: QsSpace.md),

@@ -13,9 +13,11 @@ export 'quiz_companion_phase.dart';
 
 /// كوزمو في لاعب الاختبار، نسخة الأبلكيشن من نفس سلوك الويب.
 ///
-/// بطاقة ورقية صغيرة: مات دافي حوالين نافذة بيضة، والفيديو/الصورة جوّاها على
-/// النافذة البيضة — خلفية الكليب بيضة صريحة، فالنتيجة صورة مؤطّرة مش مربع
-/// أبيض ملزوق على الكارت، وده اللي بيخليها مقبولة في الوضع الليلي كمان.
+/// دايرة أفاتار زي كل ظهور لكوزمو: مات دافي حوالين نافذة بيضة دائرية،
+/// والفيديو/الصورة جوّاها على النافذة البيضة — خلفية الكليب بيضة
+/// صريحة، فالنتيجة صورة مؤطّرة مش مربع أبيض ملزوق على الكارت، وده
+/// اللي بيخليها مقبولة في الوضع الليلي كمان. حلقة الدايرة بتتلوّن
+/// بحالة المرحلة (نحاسي/أخضر/طوبي).
 ///
 /// الحركة كلها متحسوبة من الوقت الحقيقي: [QuizCompanionTiming] بتقرا الفرق
 /// بين دلوقتي ولحظة الاختيار، والتايمر هنا للرسم بس — لو فريم اتأخر أو
@@ -65,9 +67,9 @@ class _QuizCompanionState extends State<QuizCompanion> {
   bool _videoReady = false;
   bool _reduceMotion = false;
 
-  /// البطاقة عرضية: ارتفاعها في صف الحالة لازم يفضل في حدود الماسكوت القديم
-  /// (46x57) عشان مايزقّش نص الحالة وزرار «جرّب تاني» ولا ينزّل السؤال.
-  double get _height => widget.size * 0.74;
+  /// الدايرة قطرها [size]؛ صف الحالة في الاختبار متمركز عموديًا
+  /// فالارتفاع الزيادة عن البطاقة العرضية القديمة ما بيزقّش السؤال.
+  double get _height => widget.size;
 
   Duration get _phaseElapsed =>
       DateTime.now().difference(_phaseStartedAt ?? DateTime.now());
@@ -230,13 +232,13 @@ class _QuizCompanionState extends State<QuizCompanion> {
         height: _height,
         child: Container(
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(widget.size * .2),
+            shape: BoxShape.circle,
             gradient: LinearGradient(
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
               colors: matColors,
             ),
-            border: Border.all(color: ring, width: 1.5),
+            border: Border.all(color: ring, width: 2),
             boxShadow: [
               BoxShadow(
                 color: t.shadowHard.withValues(alpha: t.isDark ? .55 : .18),
@@ -246,8 +248,7 @@ class _QuizCompanionState extends State<QuizCompanion> {
             ],
           ),
           padding: const EdgeInsets.all(3),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(widget.size * .17),
+          child: ClipOval(
             child: Stack(
               fit: StackFit.expand,
               children: [
@@ -376,7 +377,7 @@ class _QuizCompanionState extends State<QuizCompanion> {
     return Positioned(
       left: 0,
       right: 0,
-      bottom: widget.size * .045,
+      bottom: widget.size * .08,
       child: Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
@@ -426,7 +427,7 @@ class _QuizCompanionState extends State<QuizCompanion> {
   Widget _chip(String label) => Positioned(
     left: 0,
     right: 0,
-    bottom: widget.size * .035,
+    bottom: widget.size * .07,
     child: Center(
       child: Container(
         padding: EdgeInsets.symmetric(
@@ -473,8 +474,8 @@ class _QuizCompanionState extends State<QuizCompanion> {
   }
 
   Widget _mark(QsTokens t, IconData icon) => Positioned(
-    top: widget.size * .07,
-    right: widget.size * .07,
+    top: widget.size * .13,
+    right: widget.size * .13,
     child: Container(
       width: widget.size * .26,
       height: widget.size * .26,

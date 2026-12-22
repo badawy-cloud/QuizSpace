@@ -30,8 +30,9 @@ class QuizModel {
   final int totalPlays;
   final double averageRating;
 
-  /// Number of questions, when the server sends it (`questions_count`, or the
-  /// length of an embedded `questions` array).
+  /// Number of questions, when the server sends it (`question_count` — the
+  /// stored generated column the web list reads — or the length of an
+  /// embedded `questions` array).
   final int questionsCount;
 
   /// Time limit in minutes; 0 means the quiz is untimed.
@@ -67,8 +68,13 @@ class QuizModel {
       totalPlays: _asInt(map['total_plays'] ?? map['totalPlays']),
       averageRating: _asDouble(map['avg_rating'] ?? map['averageRating']),
       questionsCount: _asInt(
-        map['questions_count'] ??
+        // The column is `question_count` (singular). Reading only the
+        // plural spellings left every card and the home «سؤال محفوظ»
+        // total at zero whenever the server sent the count on its own.
+        map['question_count'] ??
+            map['questions_count'] ??
             map['questionsCount'] ??
+            map['questionCount'] ??
             (map['questions'] is List ? (map['questions'] as List).length : 0),
       ),
       timeLimit: _asInt(map['time_limit'] ?? map['timeLimit']),
@@ -388,7 +394,10 @@ double _asDouble(dynamic value) {
 int _asInt(dynamic value) {
   if (value is int) return value;
   if (value is num) return value.round();
-  return int.tryParse(value?.toString() ?? '') ?? 0;
+  // A numeric column can arrive stringified with its decimal point
+  // («120.0»); int.tryParse refuses that and the stat printed zero.
+  final parsed = double.tryParse(value?.toString().trim() ?? '');
+  return parsed == null ? 0 : parsed.round();
 }
 
 /// One row of the global leaderboard (public.get_leaderboard).

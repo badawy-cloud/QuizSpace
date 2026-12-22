@@ -6,7 +6,7 @@
         try {
           var pref = localStorage.getItem('quiz_theme_preference');
           var theme = localStorage.getItem('quiz_theme');
-          var isDark = true;
+          var isDark = false;
           if (pref === 'light') {
             isDark = false;
           } else if (pref === 'dark') {
@@ -18,7 +18,8 @@
           } else if (theme === 'dark') {
             isDark = true;
           } else {
-            isDark = true;
+            // Nothing saved: a new visitor starts on the light sheet.
+            isDark = false;
           }
 
           var root = document.documentElement;
@@ -35,8 +36,8 @@
           var colorTheme = localStorage.getItem('quiz_color_theme') || 'petrol';
           root.dataset.colorTheme = colorTheme;
         } catch (e) {
-          document.documentElement.classList.add('dark');
-          document.documentElement.dataset.theme = 'dark';
+          document.documentElement.classList.remove('dark');
+          document.documentElement.dataset.theme = 'light';
         }
       })();
     </script>
@@ -110,7 +111,7 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Quiz Space" />
-    <meta name="theme-color" content="#0b0824" />
+    <meta name="theme-color" content="#FDFBF7" />
   </head>
   <body>
     <!-- GitHub Pages SPA redirect handler -->

@@ -34,6 +34,19 @@ describe('CosmoMascot', () => {
     }
   });
 
+  it('الشكل الافتراضي دايرة أفاتار، والكامل عند الطلب بس', () => {
+    const circle = render(<CosmoMascot state="idle" size={120} />);
+    const el = circle.container.querySelector('.qs-mascot') as HTMLElement;
+    expect(el.classList.contains('qs-mascot--circle')).toBe(true);
+    expect(el.style.width).toBe('120px');
+    expect(el.style.height).toBe('120px');
+    circle.unmount();
+    const full = render(<CosmoMascot state="idle" size={120} circular={false} />);
+    const fullEl = full.container.querySelector('.qs-mascot') as HTMLElement;
+    expect(fullEl.classList.contains('qs-mascot--circle')).toBe(false);
+    expect(fullEl.style.height).toBe('150px');
+  });
+
   it('الاحتفال بيرجع هادي لوحده لما فيديو التسقيف يخلص', () => {
     const onReturned = vi.fn();
     const { container } = render(

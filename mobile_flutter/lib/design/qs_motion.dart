@@ -261,7 +261,11 @@ class QsStagger extends StatelessWidget {
 /// Press feedback shared by every tappable: squash inside 120ms of the
 /// finger landing, spring back on release ([QsMotion.springSnap], so it
 /// retargets if the finger lands again mid-settle), keyboard activation,
-/// a brass focus ring, and button semantics.
+/// a brass focus ring, and button semantics. [ripple] adds a soft ink
+/// wash spreading from the touch point (380ms, clipped to the corners) —
+/// the paper family's answer to a Material ripple. [feedbackOnly] gives
+/// the squash/ripple to a surface that is not an action (a stat tile):
+/// it answers the finger without claiming button semantics.
 ///
 /// The squash is a transform only — layout never moves under the finger.
 /// Tiles pass [squashX]/[squashY] for the stamped stretch; everything else
@@ -282,6 +286,8 @@ class QsPressable extends StatefulWidget {
     this.semanticLabel,
     this.minHitSize,
     this.ringPadding = 0,
+    this.ripple = false,
+    this.feedbackOnly = false,
   });
 
   final Widget child;
@@ -307,29 +313,54 @@ class QsPressable extends StatefulWidget {
   /// the game tiles pass 3, the clearance their ring always had.
   final double ringPadding;
 
+  /// Ink wash from the touch point on press.
+  final bool ripple;
+
+  /// Squash/ripple without an action or button semantics.
+  final bool feedbackOnly;
+
   @override
   State<QsPressable> createState() => _QsPressableState();
 }
 
 class _QsPressableState extends State<QsPressable>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   /// 0 = at rest, 1 = fully squashed. Unbounded so the release spring can
   /// overshoot a hair past rest and settle, like a stamped tile.
   late final AnimationController _squash =
       AnimationController.unbounded(vsync: this);
+  late final AnimationController _ripple = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 380),
+  );
   bool _focused = false;
+
+  /// Touch point as a fraction of the surface, for the ink wash.
+  Offset _rippleOrigin = const Offset(.5, .5);
 
   double get _targetX => widget.squashX ?? widget.scale ?? QsMotion.pressScale;
   double get _targetY => widget.squashY ?? widget.scale ?? QsMotion.pressScale;
 
-  void _press() {
-    if (widget.onTap == null || qsReduceMotion(context)) return;
+  bool get _answers => widget.onTap != null || widget.feedbackOnly;
+
+  void _press(Offset localPosition) {
+    if (!_answers || qsReduceMotion(context)) return;
     final remaining = (1 - _squash.value).clamp(0.0, 1.0);
     _squash.animateTo(
       1,
       duration: QsMotion.press * remaining,
       curve: QsMotion.easeEnter,
     );
+    if (widget.ripple) {
+      final box = context.findRenderObject() as RenderBox?;
+      if (box != null && box.hasSize && !box.size.isEmpty) {
+        _rippleOrigin = Offset(
+          (localPosition.dx / box.size.width).clamp(0.0, 1.0),
+          (localPosition.dy / box.size.height).clamp(0.0, 1.0),
+        );
+      }
+      _ripple.forward(from: 0);
+    }
   }
 
   void _release() {
@@ -347,6 +378,7 @@ class _QsPressableState extends State<QsPressable>
   @override
   void dispose() {
     _squash.dispose();
+    _ripple.dispose();
     super.dispose();
   }
 
@@ -374,6 +406,34 @@ class _QsPressableState extends State<QsPressable>
         );
       },
     );
+
+    if (widget.ripple && !reduced) {
+      // The ink wash rides over the squashing child, clipped to the
+      // same corners, and never takes the touch itself.
+      child = Stack(
+        fit: StackFit.passthrough,
+        children: [
+          child,
+          Positioned.fill(
+            child: IgnorePointer(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(widget.borderRadius),
+                child: AnimatedBuilder(
+                  animation: _ripple,
+                  builder: (context, _) => CustomPaint(
+                    painter: _InkWashPainter(
+                      progress: QsMotion.easeEnter.transform(_ripple.value),
+                      origin: _rippleOrigin,
+                      color: t.brass,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
 
     if (widget.minHitSize != null) {
       // Align with unit factors sizes to the child (then the minimum
@@ -415,7 +475,7 @@ class _QsPressableState extends State<QsPressable>
     }
 
     child = Listener(
-      onPointerDown: (_) => _press(),
+      onPointerDown: (event) => _press(event.localPosition),
       onPointerUp: (_) => _release(),
       onPointerCancel: (_) => _release(),
       child: GestureDetector(
@@ -448,6 +508,11 @@ class _QsPressableState extends State<QsPressable>
       child: child,
     );
 
+    if (widget.feedbackOnly && !enabled) {
+      // Answers the finger, claims nothing: the child's own semantics
+      // (a stat's label and value) stay exactly as they were.
+      return child;
+    }
     if (widget.semanticLabel != null) {
       return Semantics(
         container: true,
@@ -467,6 +532,37 @@ class _QsPressableState extends State<QsPressable>
       ),
     );
   }
+}
+
+/// The press ink wash: a brass disc growing from the touch point to
+/// cover the surface while it fades out — feedback where the finger
+/// landed, gone in 380ms, never blocking the next tap.
+class _InkWashPainter extends CustomPainter {
+  const _InkWashPainter({
+    required this.progress,
+    required this.origin,
+    required this.color,
+  });
+
+  final double progress;
+  final Offset origin;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (progress <= 0 || progress >= 1) return;
+    final center = Offset(origin.dx * size.width, origin.dy * size.height);
+    final reach = math.sqrt(size.width * size.width + size.height * size.height);
+    canvas.drawCircle(
+      center,
+      reach * progress,
+      Paint()..color = color.withValues(alpha: .13 * (1 - progress)),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_InkWashPainter old) =>
+      old.progress != progress || old.origin != origin || old.color != color;
 }
 
 /// Sweeping highlight over skeleton blocks: one band across all shapes,
@@ -625,12 +721,20 @@ class _QsShakeState extends State<QsShake> with SingleTickerProviderStateMixin {
 }
 
 /// Correct-answer pop: 1 → 1.12 → 1 over 260ms, replayed whenever
-/// [trigger] changes. Reduced motion: final state, no pop.
+/// [trigger] changes. [playOnMount] also pops once as it appears —
+/// for result moments that build fresh (a game's mascot landing).
+/// Reduced motion: final state, no pop.
 class QsPop extends StatefulWidget {
-  const QsPop({super.key, required this.child, required this.trigger});
+  const QsPop({
+    super.key,
+    required this.child,
+    required this.trigger,
+    this.playOnMount = false,
+  });
 
   final Widget child;
   final Object? trigger;
+  final bool playOnMount;
 
   @override
   State<QsPop> createState() => _QsPopState();
@@ -643,6 +747,13 @@ class _QsPopState extends State<QsPop> with SingleTickerProviderStateMixin {
   void initState() {
     super.initState();
     _controller = AnimationController(vsync: this, duration: QsMotion.pop);
+    if (widget.playOnMount) {
+      // After the first frame, so reduced-motion is known and the pop
+      // is seen rather than spent before paint.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !qsReduceMotion(context)) _controller.forward();
+      });
+    }
   }
 
   @override

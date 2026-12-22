@@ -79,8 +79,11 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
   List<String?> _filled = const [];
   List<int?> _slotBankTile = const [];
   final Set<int> _usedBankTiles = {};
-  bool _hintUsedWord = false;
-  int? _hintSlot;
+  /// Hints spent on the current word, and the slots they filled. The
+  /// hint works every press — each one fills the next wrong/empty
+  /// slot and costs the penalty again — instead of once per word.
+  int _hintsWord = 0;
+  final Set<int> _hintSlots = {};
   int _mistakesWord = 0;
   _Feedback _feedback = _Feedback.none;
   int _lastPoints = 0;
@@ -183,8 +186,8 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
     _filled = List<String?>.filled(_word.missing.length, null);
     _slotBankTile = List<int?>.filled(_word.missing.length, null);
     _usedBankTiles.clear();
-    _hintUsedWord = false;
-    _hintSlot = null;
+    _hintsWord = 0;
+    _hintSlots.clear();
     _mistakesWord = 0;
     _feedback = _Feedback.none;
     _lastPoints = 0;
@@ -220,7 +223,7 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
   }
 
   void _tapSlot(int slot) {
-    if (_locked || slot == _hintSlot || _filled[slot] == null) return;
+    if (_locked || _hintSlots.contains(slot) || _filled[slot] == null) return;
     setState(() {
       final tile = _slotBankTile[slot];
       if (tile != null) _usedBankTiles.remove(tile);
@@ -231,7 +234,7 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
   }
 
   void _useHint() {
-    if (_locked || _hintUsedWord) return;
+    if (_locked) return;
     final answers = _word.answers;
     var slot = -1;
     for (var i = 0; i < answers.length; i++) {
@@ -257,7 +260,9 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
       }
       if (tile < 0) {
         for (var i = 0; i < _filled.length; i++) {
-          if (_filled[i] == answers[slot] && _slotBankTile[i] != null) {
+          if (_filled[i] == answers[slot] &&
+            _slotBankTile[i] != null &&
+            !_hintSlots.contains(i)) {
             tile = _slotBankTile[i]!;
             _filled[i] = null;
             _slotBankTile[i] = null;
@@ -270,8 +275,8 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
         _slotBankTile[slot] = tile;
         _usedBankTiles.add(tile);
       }
-      _hintUsedWord = true;
-      _hintSlot = slot;
+      _hintsWord++;
+      _hintSlots.add(slot);
       _hints++;
       if (_feedback == _Feedback.wrong) _feedback = _Feedback.none;
     });
@@ -283,7 +288,8 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
       final points = missingLettersWordScore(
         wordLength: _word.word.runes.length,
         firstTry: _mistakesWord == 0,
-        hintUsed: _hintUsedWord,
+        hintUsed: _hintsWord > 0,
+        hintCount: _hintsWord,
       );
       setState(() {
         _score += points;
@@ -572,7 +578,7 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
                       child: _WordTiles(
                         word: _word,
                         filled: _filled,
-                        hintSlot: _hintSlot,
+                        hintSlots: _hintSlots,
                         feedback: _feedback,
                         onTapSlot: _tapSlot,
                       ),
@@ -637,12 +643,10 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
                         Expanded(
                           child: QsGameGhostButton(
                             key: const Key('ml-hint'),
-                            label: _hintUsedWord
-                                ? 'استخدمت التلميح'
-                                : 'تلميح (خصم $missingLettersHintPenalty)',
+                            label:
+                                'تلميح (خصم $missingLettersHintPenalty)',
                             icon: const Icon(Icons.lightbulb_outline),
-                            onPressed:
-                                _hintUsedWord || _locked ? null : _useHint,
+                            onPressed: _locked ? null : _useHint,
                           ),
                         ),
                         const SizedBox(width: 12),
@@ -1007,14 +1011,14 @@ class _WordTiles extends StatelessWidget {
   const _WordTiles({
     required this.word,
     required this.filled,
-    required this.hintSlot,
+    required this.hintSlots,
     required this.feedback,
     required this.onTapSlot,
   });
 
   final MissingLettersWord word;
   final List<String?> filled;
-  final int? hintSlot;
+  final Set<int> hintSlots;
   final _Feedback feedback;
   final ValueChanged<int> onTapSlot;
 
@@ -1041,7 +1045,7 @@ class _WordTiles extends StatelessWidget {
                 letter: letters[i],
                 slot: word.missing.indexOf(i),
                 filled: filled,
-                hintSlot: hintSlot,
+                hintSlots: hintSlots,
                 feedback: feedback,
                 onTapSlot: onTapSlot,
               ),
@@ -1060,7 +1064,7 @@ class _WordTile extends StatelessWidget {
     required this.letter,
     required this.slot,
     required this.filled,
-    required this.hintSlot,
+    required this.hintSlots,
     required this.feedback,
     required this.onTapSlot,
   });
@@ -1071,7 +1075,7 @@ class _WordTile extends StatelessWidget {
   /// Blank index, or -1 for a given letter.
   final int slot;
   final List<String?> filled;
-  final int? hintSlot;
+  final Set<int> hintSlots;
   final _Feedback feedback;
   final ValueChanged<int> onTapSlot;
 
@@ -1081,7 +1085,7 @@ class _WordTile extends StatelessWidget {
     final g = context.qsGame;
     final isBlank = slot >= 0;
     final shown = isBlank ? filled[slot] : letter;
-    final isHint = isBlank && slot == hintSlot;
+    final isHint = isBlank && hintSlots.contains(slot);
     final border = switch (feedback) {
       _Feedback.correct || _Feedback.revealed when isBlank => g.success,
       _Feedback.wrong when isBlank && shown != null => g.brick,

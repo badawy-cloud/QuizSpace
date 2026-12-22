@@ -176,15 +176,14 @@ void main() {
         ),
       );
 
-      // A new install follows the system; the card says so and names what
-      // the system is showing.
-      expect(pref.mode, ThemeMode.system);
+      // A new install starts light; the card says so.
+      expect(pref.mode, ThemeMode.light);
       expect(
           tester
               .widget<QsSegmentedTabs>(find.byType(QsSegmentedTabs))
               .selectedIndex,
-          2);
-      expect(find.textContaining('النظام دلوقتي'), findsOneWidget);
+          0);
+      expect(find.textContaining('المظهر الفاتح ثابت'), findsOneWidget);
 
       await tester.tap(find.text('داكن'));
       await tester.pump();
@@ -192,7 +191,7 @@ void main() {
       // The preview is live across the app but nothing is written yet:
       // the draft bar carries the save.
       expect(pref.mode, ThemeMode.dark);
-      expect(pref.committedMode, ThemeMode.system);
+      expect(pref.committedMode, ThemeMode.light);
       expect(pref.hasPreview, isTrue);
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getString('theme_mode'), isNull,

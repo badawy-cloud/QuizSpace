@@ -155,10 +155,10 @@ void main() {
   });
 
   group('theme preference', () {
-    test('new installs follow the system; old stored values still parse',
+    test('new installs start light; stored choices still parse exactly',
         () async {
       SharedPreferences.setMockInitialValues(<String, Object>{});
-      expect((await ThemePref.load()).mode, ThemeMode.system);
+      expect((await ThemePref.load()).mode, ThemeMode.light);
 
       SharedPreferences.setMockInitialValues(
           <String, Object>{'theme_mode': 'light'});
@@ -174,8 +174,8 @@ void main() {
 
       SharedPreferences.setMockInitialValues(
           <String, Object>{'theme_mode': 'nonsense'});
-      expect((await ThemePref.load()).mode, ThemeMode.system,
-          reason: 'an unrecognised value falls back to system, never crashes');
+      expect((await ThemePref.load()).mode, ThemeMode.light,
+          reason: 'an unrecognised value falls back to light, never crashes');
     });
 
     test('system choice is stored and read back', () async {
@@ -189,11 +189,11 @@ void main() {
     });
 
     test('toggle from system lands opposite the platform brightness', () async {
-      final onLightPhone = ThemePref.memory();
+      final onLightPhone = ThemePref.memory(ThemeMode.system);
       await onLightPhone.toggle(platformBrightness: Brightness.light);
       expect(onLightPhone.mode, ThemeMode.dark);
 
-      final onDarkPhone = ThemePref.memory();
+      final onDarkPhone = ThemePref.memory(ThemeMode.system);
       await onDarkPhone.toggle(platformBrightness: Brightness.dark);
       expect(onDarkPhone.mode, ThemeMode.light);
     });

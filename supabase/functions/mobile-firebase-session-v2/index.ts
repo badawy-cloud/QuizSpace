@@ -227,12 +227,20 @@ async function loadProfile(context: ServiceContext, appUid: string): Promise<Rec
       .select("uid, custom_id, name, bio, location, photo_url, cover_url, active_frame_id, is_premium, is_lifetime, is_founder, renewal_date, plan_id, is_admin, is_suspended, plan_name, xp, gender, birthdate, onboarded, active_verification_badge_id")
       .eq("uid", appUid)
       .limit(1),
+    // Every column the home dashboard and the library cards draw. This
+    // select used to carry only id/title/description, so the app derived
+    // «سؤال محفوظ» / «مرات الحل» / «متوسط التقييم» from fields that were
+    // never sent and printed 0 / 0 / — for every account, however much
+    // the member had published or been solved. question_count is the
+    // stored generated count the web list reads (never the questions
+    // array itself). The ceiling matches the web catalog's, so the
+    // published count and the sums stop truncating at fifty quizzes.
     context.client
       .from("quizzes")
-      .select("id, title, description")
+      .select("id, title, description, category, creator_id, creator_name, question_count, total_plays, avg_rating, ratings_count, time_limit, created_at")
       .eq("creator_id", appUid)
       .order("created_at", { ascending: false })
-      .limit(50),
+      .limit(500),
     context.client
       .from("completions")
       .select("score, total_questions, created_at")
@@ -448,9 +456,11 @@ async function loadPublicQuizzes(context: ServiceContext, body: Record<string, u
   // cover_url / tags / ratings_count land with later migrations; probe once
   // per call and fall back to the base select until the owner applies them.
   const probe = await context.client.from("quizzes").select("cover_url, tags, ratings_count").limit(1);
+  // question_count rides along so a card can print its question count;
+  // without it every public card in the app read «0 سؤال».
   const select = probe.error
-    ? "id, title, description, category, creator_id, creator_name, total_plays, avg_rating, created_at"
-    : "id, title, description, category, creator_id, creator_name, total_plays, avg_rating, created_at, cover_url, tags, ratings_count";
+    ? "id, title, description, category, creator_id, creator_name, question_count, total_plays, avg_rating, created_at"
+    : "id, title, description, category, creator_id, creator_name, question_count, total_plays, avg_rating, created_at, cover_url, tags, ratings_count";
   let query = context.client
     .from("quizzes")
     .select(select)
@@ -1257,15 +1267,69 @@ async function loadQuizTakers(context: ServiceContext, appUid: string, quizId: s
   if (quiz.error) throw new Error("quiz_lookup_failed");
   if (quiz.data?.length !== 1) throw new Error("quiz_not_owned");
 
-  const takers = await context.client.rpc("get_quiz_takers_unique", { p_quiz_id: quizId });
-  if (takers.error || !Array.isArray(takers.data)) throw new Error("takers_load_failed");
-  return takers.data.slice(0, 500).map((item: Record<string, unknown>) => ({
-    taker_name: boundedString(item.taker_name, MAX_NAME_LENGTH) || "عضو بدون اسم",
-    best_score: item.best_score,
-    total_questions: item.total_questions,
-    attempts_count: item.attempts_count,
-    last_attempt_at: item.last_attempt_at,
-  }));
+  // Not get_quiz_takers_unique: that RPC gates on auth.uid() being the
+  // creator, and this function reads with the service role, where
+  // auth.uid() is null — so it refused every call and the app's takers
+  // sheet always failed. Ownership is already proven above; aggregate
+  // the same rows the RPC would (member completions + guest attempts,
+  // one row per solver: best score, attempt count, last attempt).
+  const [memberRows, guestRows] = await Promise.all([
+    context.client
+      .from("completions")
+      .select("taker_id, taker_name, score, total_questions, created_at")
+      .eq("quiz_id", quizId)
+      .order("created_at", { ascending: false })
+      .limit(10000),
+    context.client
+      .from("guest_quiz_attempts")
+      .select("guest_id, guest_name, score, total_questions, created_at")
+      .eq("quiz_id", quizId)
+      .order("created_at", { ascending: false })
+      .limit(10000),
+  ]);
+  if (memberRows.error || guestRows.error) throw new Error("takers_load_failed");
+  type TakerRow = {
+    taker_name: string;
+    best_score: number;
+    total_questions: number;
+    attempts_count: number;
+    last_attempt_at: string;
+  };
+  const byTaker = new Map<string, TakerRow>();
+  const fold = (id: unknown, name: unknown, row: Record<string, unknown>) => {
+    const key = `${boundedString(id, MAX_UID_LENGTH)}\u0000${boundedString(name, MAX_NAME_LENGTH)}`;
+    const score = Number(row.score) || 0;
+    const createdAt = boundedString(row.created_at, 64);
+    const existing = byTaker.get(key);
+    if (!existing) {
+      byTaker.set(key, {
+        taker_name: boundedString(name, MAX_NAME_LENGTH) || "عضو بدون اسم",
+        best_score: score,
+        total_questions: Number(row.total_questions) || 0,
+        attempts_count: 1,
+        last_attempt_at: createdAt,
+      });
+      return;
+    }
+    existing.attempts_count += 1;
+    if (score > existing.best_score) existing.best_score = score;
+    existing.total_questions = Math.max(
+      existing.total_questions,
+      Number(row.total_questions) || 0,
+    );
+    if (createdAt > existing.last_attempt_at) {
+      existing.last_attempt_at = createdAt;
+    }
+  };
+  for (const row of (memberRows.data ?? []) as Record<string, unknown>[]) {
+    fold(row.taker_id, row.taker_name, row);
+  }
+  for (const row of (guestRows.data ?? []) as Record<string, unknown>[]) {
+    fold(row.guest_id, row.guest_name, row);
+  }
+  return [...byTaker.values()]
+    .sort((a, b) => b.last_attempt_at.localeCompare(a.last_attempt_at))
+    .slice(0, 500);
 }
 
 /**

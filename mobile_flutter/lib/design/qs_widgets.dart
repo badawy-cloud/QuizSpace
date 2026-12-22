@@ -72,6 +72,7 @@ class QsCard extends StatelessWidget {
       onTap: onTap,
       squashX: 1.008,
       squashY: 0.985,
+      ripple: true,
       semanticLabel: semanticLabel,
       child: box,
     );
@@ -180,6 +181,7 @@ class QsPrimaryButton extends StatelessWidget {
     return QsPressable(
       borderRadius: 16,
       onTap: enabled ? onPressed : null,
+      ripple: true,
       semanticLabel: label,
       child: Container(
         height: height,
@@ -242,6 +244,7 @@ class QsQuietButton extends StatelessWidget {
     return QsPressable(
       borderRadius: 16,
       onTap: onPressed,
+      ripple: true,
       semanticLabel: label,
       child: Container(
         height: height,
@@ -586,6 +589,7 @@ class QsFilterChips extends StatelessWidget {
           return Center(
             child: QsPressable(
               borderRadius: QsRadius.chip,
+              ripple: true,
               onTap: () => onSelect(label),
               semanticLabel: label,
               minHitSize: 44,

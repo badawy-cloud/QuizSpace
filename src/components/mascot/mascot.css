@@ -98,3 +98,49 @@
 }
 
 .qs-mascot-video { object-fit: cover; border-radius: 18%; }
+
+/* الدايرة (الافتراضي): قرص ورقي دافي بحلقة نحاسية، والشخصية مقصوصة
+   من الوسط لفوق جوّاه — نفس قصّة الأبلكيشن (الصورة 1.7 ضعف القطر
+   وطالعة لفوق 10%). الفيديو المربع بيملأ الدايرة cover. */
+.qs-mascot--circle {
+  position: relative;
+  overflow: hidden;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #fdf3e4 0%, #f6e6cf 100%);
+  box-shadow:
+    inset 0 0 0 2px rgba(176, 141, 87, 0.55),
+    0 8px 18px -10px rgba(15, 23, 42, 0.45);
+}
+.qs-mascot--circle .qs-mascot-img {
+  position: absolute;
+  width: 136%;
+  height: 170%;
+  left: -18%;
+  top: -10%;
+  max-width: none;
+}
+.qs-mascot--circle .qs-mascot-video {
+  width: 100%;
+  height: 100%;
+  left: 0;
+  top: 0;
+  border-radius: 50%;
+}
+.dark .qs-mascot--circle {
+  background: linear-gradient(180deg, #123331 0%, #0a2220 100%);
+  box-shadow:
+    inset 0 0 0 2px rgba(176, 141, 87, 0.65),
+    0 8px 18px -10px rgba(0, 0, 0, 0.7);
+}
+
+/* دخول الماسكوت في لحظات النتيجة: نطّة واحدة 260ms وبعدين يرتاح. */
+@keyframes qs-mascot-pop {
+  0% { transform: scale(0.6); opacity: 0; }
+  60% { transform: scale(1.08); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+/* على الصورة جوّه الدايرة، عشان حركة الحالة على القرص تفضل شغالة. */
+.qs-mascot-pop .qs-mascot-img { animation: qs-mascot-pop 320ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+@media (prefers-reduced-motion: reduce) {
+  .qs-mascot-pop .qs-mascot-img { animation: none; }
+}

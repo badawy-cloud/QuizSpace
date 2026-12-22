@@ -2,6 +2,8 @@
 // تيشيرت مرجاني، بنطلون كريمي)، صورة شفافة لكل حالة في
 // public/mascot/<state>.webp والحركة CSS فوقها — نفس صور الأبلكيشن.
 //
+// الشكل الافتراضي دائري زي الأفاتار في كل مكان (الاختبار، الألعاب،
+// الرئيسية)؛ circular={false} بترجع الجسم الكامل.
 // الاستخدام: <CosmoMascot state="celebrate" size={96} />
 // حالات الاحتفال والغلط بترجع لوحدها لـ idle بعد شوية (autoReturn)،
 // وكل الحركة بتقف مع prefers-reduced-motion.
@@ -66,8 +68,10 @@ export const mascotVideoUrl = (state: MascotState) =>
 
 export interface CosmoMascotProps {
   state?: MascotState;
-  /** العرض بالنقاط؛ الارتفاع بيتحسب بنسبة 800/640 (مقاس الصور). */
+  /** قطر الدايرة بالنقاط؛ وفي الشكل الكامل العرض والارتفاع بنسبة 800/640. */
   size?: number;
+  /** دايرة أفاتار (الافتراضي في كل الأسطح) ولا الجسم الكامل. */
+  circular?: boolean;
   /** لو true (الافتراضي) حالات celebrate/wrong بترجع idle بعد 2.6 ثانية. */
   autoReturn?: boolean;
   onReturnedToIdle?: () => void;
@@ -77,6 +81,7 @@ export interface CosmoMascotProps {
 export function CosmoMascot({
   state = 'idle',
   size = 96,
+  circular = true,
   autoReturn = true,
   onReturnedToIdle,
   className,
@@ -106,8 +111,8 @@ export function CosmoMascot({
 
   return (
     <span
-      className={`qs-mascot qs-mascot--${shown}${className ? ` ${className}` : ''}`}
-      style={{ width: size, height: (size * 800) / 640 }}
+      className={`qs-mascot qs-mascot--${shown}${circular ? ' qs-mascot--circle' : ''}${className ? ` ${className}` : ''}`}
+      style={{ width: size, height: circular ? size : (size * 800) / 640 }}
       data-mascot-state={shown}
     >
       {mascotVideoUrl(shown) && !reduceMotion && !videoDone ? (
@@ -117,7 +122,7 @@ export function CosmoMascot({
           src={mascotVideoUrl(shown) ?? undefined}
           poster={mascotImageUrl(shown)}
           width={size}
-          height={(size * 800) / 640}
+          height={circular ? size : (size * 800) / 640}
           autoPlay
           muted
           playsInline
@@ -139,7 +144,7 @@ export function CosmoMascot({
           src={mascotImageUrl(shown)}
           alt={LABELS[shown]}
           width={size}
-          height={(size * 800) / 640}
+          height={circular ? size : (size * 800) / 640}
           draggable={false}
         />
       )}

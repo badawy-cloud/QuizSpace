@@ -88,6 +88,11 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
   final ValueNotifier<int> _dragTick = ValueNotifier<int>(0);
   int _hints = 0;
 
+  /// The word the last «كشف كلمة» hint pointed at, so the next press
+  /// moves on to the following remaining word instead of repeating
+  /// (and re-charging for) the same first word every time.
+  String? _lastHintedWord;
+
   /// How many of the answer's slots the second hint has filled in. The player
   /// fills the rest, starting at this slot.
   int _secretLetters = 0;
@@ -233,6 +238,7 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
       _dragStart = null;
       _pointer = null;
       _hints = 0;
+      _lastHintedWord = null;
       _secretLetters = 0;
       _wrongTries = 0;
       _riddleStage = false;
@@ -537,9 +543,12 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
     final remaining =
         _puzzle.words.where((placed) => !_found.contains(placed.word)).toList();
     if (remaining.isEmpty) return;
-    final pick = remaining.first;
+    final lastIndex =
+        remaining.indexWhere((placed) => placed.word == _lastHintedWord);
+    final pick = remaining[(lastIndex + 1) % remaining.length];
     setState(() {
       _hints += 1;
+      _lastHintedWord = pick.word;
       _flash =
           'الكلمة دي بتبدأ من (${pick.cells.first.$1 + 1}، ${pick.cells.first.$2 + 1}) '
           'وفيها ${pick.cells.length} ${arabicLetters(pick.cells.length)}.';
@@ -2056,11 +2065,15 @@ class _FinishedOverlay extends StatelessWidget {
                           ],
                         ),
                         const SizedBox(height: QsSpace.sm),
-                        CosmoMascot(
-                          state: stars >= 3
-                              ? MascotState.success
-                              : MascotState.win,
-                          size: 100,
+                        QsPop(
+                          trigger: stars,
+                          playOnMount: true,
+                          child: CosmoMascot(
+                            state: stars >= 3
+                                ? MascotState.success
+                                : MascotState.win,
+                            size: 100,
+                          ),
                         ),
                         const SizedBox(height: QsSpace.sm),
                         const QsGameStamp(text: 'انفتح السر'),

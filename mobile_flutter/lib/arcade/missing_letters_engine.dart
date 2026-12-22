@@ -149,19 +149,22 @@ bool missingLettersCheck(MissingLettersWord word, List<String?> filled) {
 }
 
 /// Points for one solved word: `40 + 10 × length`, plus 20 for a first-try
-/// solve, minus the hint penalty, floored at zero. A revealed word (three
-/// mistakes) is worth nothing, however it was reached.
+/// solve, minus the hint penalty per hint spent on the word, floored at
+/// zero. A revealed word (three mistakes) is worth nothing, however it
+/// was reached.
 int missingLettersWordScore({
   required int wordLength,
   required bool firstTry,
   required bool hintUsed,
+  int hintCount = 0,
   bool revealed = false,
 }) {
   if (revealed) return 0;
+  final hints = hintCount > 0 ? hintCount : (hintUsed ? 1 : 0);
   final score = 40 +
       10 * wordLength +
       (firstTry ? 20 : 0) -
-      (hintUsed ? missingLettersHintPenalty : 0);
+      hints * missingLettersHintPenalty;
   return math.max(0, score);
 }
 

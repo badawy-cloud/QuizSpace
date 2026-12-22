@@ -24,6 +24,8 @@ import DailyQuizCard from '../components/DailyQuizCard';
 import SpotlightCard from '../components/SpotlightCard';
 import MagneticButton from '../components/reactbits/MagneticButton';
 import LatestQuizzesRail from '../components/home/LatestQuizzesRail';
+import CountUp from '../components/reactbits/CountUp';
+import { CosmoMascot } from '../components/mascot/CosmoMascot';
 import HomeStorySections from '../components/home/HomeStorySections';
 import { CouponBar } from '../components/rewards/CouponBar';
 import { getActiveDisplayCoupon, type DisplayCoupon } from '../lib/couponDisplay';
@@ -192,7 +194,7 @@ export default function LandingPage({
       {/* Today's challenge leads the signed-in dashboard: a customer opening the app should see
           the thing they can do right now, not the marketing hero. */}
       {/* Tier-aware private daily challenge — rotates from the bank per plan window. */}
-      <section className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 mb-10">
+      <section className="qs-home-rise max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 mb-10">
         {dailyQuiz ? <DailyQuizCard
           lang={lang}
           userId={dailyQuiz.userId || undefined}
@@ -263,10 +265,13 @@ export default function LandingPage({
       )}
 
       {/* Hero Atmosphere — Modern, Balanced & Elevated Canvas */}
-      <section className="relative px-4 sm:px-6 lg:px-8 pt-6 sm:pt-12 pb-10 max-w-5xl mx-auto text-center">
+      <section className="qs-home-rise relative px-4 sm:px-6 lg:px-8 pt-6 sm:pt-12 pb-10 max-w-5xl mx-auto text-center" style={{ animationDelay: '70ms' }}>
         {/* Balanced Ambient Glow Aura */}
         <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[340px] sm:w-[600px] h-[280px] bg-gradient-to-tr from-[#007472]/15 via-[#2AC3BB]/10 to-[#EE8361]/10 rounded-full blur-[110px] pointer-events-none -z-10" />
 
+        <div className="mb-4 flex justify-center">
+          <CosmoMascot state="welcome" size={84} />
+        </div>
         <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-[#007472]/15 text-[#007472] dark:text-[#2AC3BB] border border-[#2AC3BB]/30 text-xs font-black tracking-wide mb-5 shadow-xs">
           <Zap className="w-3.5 h-3.5 text-[#EE8361] animate-pulse" />
           <span>{isAr ? 'فضاء الاختبارات التفاعلية • الجيل الجديد' : 'Interactive Assessment Universe • Next-Gen'}</span>
@@ -343,7 +348,7 @@ export default function LandingPage({
                 key={prompt}
                 type="button"
                 onClick={() => setAiPromptInput(prompt)}
-                className="text-xs font-semibold px-3 py-1 rounded-full text-slate-700 dark:text-slate-300 hover:text-[#2AC3BB] bg-black/5 dark:bg-white/5 hover:bg-[#2AC3BB]/10 transition-colors cursor-pointer border border-black/5 dark:border-white/5"
+                className="text-xs font-semibold px-3 py-1 rounded-full text-slate-700 dark:text-slate-300 hover:text-[#2AC3BB] bg-black/5 dark:bg-white/5 hover:bg-[#2AC3BB]/10 transition-all duration-150 active:scale-95 cursor-pointer border border-black/5 dark:border-white/5"
               >
                 {prompt}
               </button>
@@ -353,7 +358,7 @@ export default function LandingPage({
                 key={`recent-${prompt}`}
                 type="button"
                 onClick={() => setAiPromptInput(prompt)}
-                className="text-xs font-semibold px-3 py-1 rounded-full text-[#007472] dark:text-[#2AC3BB] bg-[#007472]/10 hover:bg-[#007472]/20 transition-colors cursor-pointer border border-[#007472]/15 dark:border-[#2AC3BB]/15"
+                className="text-xs font-semibold px-3 py-1 rounded-full text-[#007472] dark:text-[#2AC3BB] bg-[#007472]/10 hover:bg-[#007472]/20 transition-all duration-150 active:scale-95 cursor-pointer border border-[#007472]/15 dark:border-[#2AC3BB]/15"
               >
                 {prompt}
               </button>
@@ -368,19 +373,20 @@ export default function LandingPage({
           { label: isAr ? 'اختباراتي' : 'My quizzes', value: ownedQuizzes.length, detail: isAr ? 'اختبارات منشورة' : 'Published quizzes', icon: BookOpen, iconClass: 'bg-[#007472]/15 text-[#007472] dark:text-[#2AC3BB]', glowClass: 'bg-[#007472]/10', spotlight: 'rgba(0,116,114,0.22)' },
           { label: isAr ? 'الأسئلة' : 'Questions', value: dashboardStats.totalQuestions, detail: isAr ? 'سؤال محفوظ' : 'Saved questions', icon: HelpCircle, iconClass: 'bg-[#2AC3BB]/15 text-[#2AC3BB]', glowClass: 'bg-[#2AC3BB]/10', spotlight: 'rgba(42,195,187,0.22)' },
           { label: isAr ? 'مرات الحل' : 'Attempts', value: dashboardStats.totalPlays, detail: isAr ? 'تفاعل مع اختباراتك' : 'Quiz interactions', icon: Users, iconClass: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-300', glowClass: 'bg-emerald-500/10', spotlight: 'rgba(16,185,129,0.22)' },
-          { label: isAr ? 'التقييم' : 'Rating', value: dashboardStats.averageRating ? dashboardStats.averageRating.toFixed(1) : '—', detail: isAr ? 'متوسط التقييم' : 'Average rating', icon: Star, iconClass: 'bg-[#EE8361]/15 text-[#EE8361]', glowClass: 'bg-[#EE8361]/10', spotlight: 'rgba(238,131,97,0.25)' },
-        ].map(({ label, value, detail, icon: Icon, iconClass, glowClass, spotlight }) => (
+          { label: isAr ? 'التقييم' : 'Rating', value: dashboardStats.averageRating ? Number(dashboardStats.averageRating.toFixed(1)) : '—', detail: isAr ? 'متوسط التقييم' : 'Average rating', icon: Star, iconClass: 'bg-[#EE8361]/15 text-[#EE8361]', glowClass: 'bg-[#EE8361]/10', spotlight: 'rgba(238,131,97,0.25)' },
+        ].map(({ label, value, detail, icon: Icon, iconClass, glowClass, spotlight }, statIndex) => (
           <SpotlightCard
             key={label}
             spotlightColor={spotlight}
-            className="group relative overflow-hidden rounded-[22px] border border-slate-200/80 bg-white/70 !p-3.5 shadow-[0_10px_30px_rgba(15,23,42,0.05)] backdrop-blur-xl transition-all duration-300 hover:-translate-y-0.5 hover:shadow-lg dark:border-white/10 dark:bg-slate-900/60 sm:!p-4"
+            style={{ animationDelay: `${140 + statIndex * 55}ms` }}
+            className="qs-home-rise group relative overflow-hidden rounded-[22px] border border-slate-200/80 bg-white/70 !p-3.5 shadow-[0_10px_30px_rgba(15,23,42,0.05)] backdrop-blur-xl transition-all duration-300 hover:-translate-y-0.5 hover:shadow-lg active:scale-[0.98] dark:border-white/10 dark:bg-slate-900/60 sm:!p-4"
           >
             <div className={`absolute -end-5 -top-6 h-20 w-20 rounded-full ${glowClass} blur-2xl transition-transform duration-500 group-hover:scale-150`} />
             <div className="relative flex items-start justify-between gap-2">
               <div className={`flex h-9 w-9 items-center justify-center rounded-xl ${iconClass}`}><Icon className="h-4 w-4" /></div>
               <div className="text-end">
                 <p className="text-xs font-black uppercase tracking-wide text-slate-500 dark:text-slate-400">{label}</p>
-                <p className="mt-1 text-xl font-black tracking-tight text-slate-950 dark:text-white sm:text-2xl">{typeof value === 'number' ? value.toLocaleString('en-US') : value}</p>
+                <p className="mt-1 text-xl font-black tracking-tight text-slate-950 dark:text-white sm:text-2xl">{typeof value === 'number' ? <CountUp to={value} duration={0.8} separator="," decimals={Number.isInteger(value) ? 0 : 1} /> : value}</p>
               </div>
             </div>
             <p className="relative mt-2 truncate text-xs font-semibold text-slate-500 dark:text-slate-400">{detail}</p>

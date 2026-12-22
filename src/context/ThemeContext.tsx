@@ -17,14 +17,17 @@ function prefersDark(): boolean {
 }
 
 function readThemePreference(): 'light' | 'dark' | 'system' {
-  if (typeof window === 'undefined') return 'dark';
+  // A saved choice (including the legacy key) always wins. Only a visitor
+  // with nothing saved gets the default, and that default is the light
+  // sheet (2026-12-22): white first, dark one tap away in the toggle.
+  if (typeof window === 'undefined') return 'light';
   try {
     const saved = window.localStorage.getItem('quiz_theme_preference');
     if (saved === 'light' || saved === 'dark' || saved === 'system') return saved;
     const legacy = window.localStorage.getItem('quiz_theme');
     if (legacy === 'light' || legacy === 'dark') return legacy;
   } catch (_) {}
-  return 'dark';
+  return 'light';
 }
 
 function resolveDarkMode(preference: 'light' | 'dark' | 'system'): boolean {
@@ -165,6 +168,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     root.style.setProperty('--app-text', modeTokens.text);
     root.style.setProperty('--app-text-muted', modeTokens.muted);
     root.style.colorScheme = darkMode ? 'dark' : 'light';
+    // The browser chrome follows the sheet actually on screen.
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', modeTokens.canvas);
     root.style.backgroundColor = modeTokens.canvas;
     root.style.color = modeTokens.text;
     if (typeof document !== 'undefined' && document.body) {

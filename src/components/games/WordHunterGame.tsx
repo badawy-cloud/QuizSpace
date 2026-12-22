@@ -363,17 +363,32 @@ export const WordHunterGame: React.FC<WordHunterGameProps> = ({
     setTiles(tiles.map((tile) => (placed.has(tile.id) ? tile : loose[cursor++])));
   };
 
-  // The hint stamps the first letter into its slot for points. If that tile
-  // is already placed elsewhere, it moves; the slot it left empties.
+  // The hint stamps the next wrong/empty slot's letter in for points,
+  // every press — it used to stop after the first letter, so a second
+  // press did nothing. The tile comes from the loose tiles first, then
+  // from a wrong slot; a correctly placed tile is never stolen.
   const useHint = () => {
     if (phase !== 'playing' || !entry) return;
-    const firstLetter = Array.from(entry.word)[0];
-    if (placedLetters[0] === firstLetter) return;
-    const tile = tiles.find((candidate) => candidate.letter === firstLetter);
+    const letters = Array.from(entry.word);
+    const slot = letters.findIndex((letter, index) => placedLetters[index] !== letter);
+    if (slot < 0) return;
+    const wanted = letters[slot];
+    const placedIds = new Set(slots.filter((id): id is number => id !== null));
+    let tile = tiles.find((candidate) => candidate.letter === wanted && !placedIds.has(candidate.id));
+    if (!tile) {
+      for (let index = 0; index < slots.length; index += 1) {
+        if (index === slot || placedLetters[index] === letters[index]) continue;
+        const candidate = tiles.find((item) => item.id === slots[index]);
+        if (candidate && candidate.letter === wanted) {
+          tile = candidate;
+          break;
+        }
+      }
+    }
     if (!tile) return;
     setScore((current) => Math.max(0, current - HINT_COST));
-    const nextSlots = slots.map((slot) => (slot === tile.id ? null : slot));
-    nextSlots[0] = tile.id;
+    const nextSlots = slots.map((id) => (id === tile.id ? null : id));
+    nextSlots[slot] = tile.id;
     setSlots(nextSlots);
     checkWord(nextSlots);
   };
@@ -539,7 +554,7 @@ export const WordHunterGame: React.FC<WordHunterGameProps> = ({
           <div className="relative flex flex-wrap items-center justify-center gap-2">
             <button type="button" onClick={useHint} className="qs-btn-ghost" data-testid="wh-hint">
               <Lightbulb className="h-4 w-4" />
-              تلميح أول حرف ({HINT_COST} نقطة)
+              تلميح حرف ({HINT_COST} نقطة)
             </button>
             <button type="button" onClick={shuffleTiles} className="qs-btn-ghost" data-testid="wh-shuffle">
               <Shuffle className="h-4 w-4" />
@@ -568,7 +583,7 @@ export const WordHunterGame: React.FC<WordHunterGameProps> = ({
         <div className="qs-end-overlay" data-testid="wh-over">
           <div className="qs-end-panel w-full max-w-sm p-6 text-center">
             <div className="mb-2 flex justify-center">
-              <CosmoMascot state={newRecord ? 'success' : score > 0 ? 'win' : 'lose'} size={100} />
+              <CosmoMascot state={newRecord ? 'success' : score > 0 ? 'win' : 'lose'} size={100} className="qs-mascot-pop" />
             </div>
             {newRecord ? (
               <Stamp text="رقم قياسي جديد" />

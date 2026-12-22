@@ -2,6 +2,11 @@
 // تيشيرت مرجاني، بنطلون كريمي)، صورة شفافة لكل حالة في
 // assets/mascot/<state>.webp والحركة تحويلات (نطّة/تمايل/هزّة) فوقها.
 //
+// الشكل الافتراضي دائري زي الأفاتار: قرص ورقي بحلقة نحاسية والشخصية
+// مقصوصة من الوسط لفوق جوّاه، في كل مكان تظهر فيه (الاختبار،
+// الألعاب، الرئيسية). [CosmoMascot.circular] بـ false بترجع الجسم
+// الكامل المستطيل لو سطح احتاجه فعلًا.
+//
 // الاستخدام: CosmoMascot(state: MascotState.celebrate, size: 96)
 // حالات الاحتفال والغلط بترجع لوحدها لـ idle بعد شوية (autoReturn)،
 // وكل الحركة بتقف مع MediaQuery.disableAnimations.
@@ -11,6 +16,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../design/qs_tokens.dart';
 import 'mascot_video_options.dart';
 
 /// حالات الماسكوت. كل حالة ليها صورة وحركة خاصة بيها.
@@ -82,14 +88,19 @@ class CosmoMascot extends StatefulWidget {
     super.key,
     this.state = MascotState.idle,
     this.size = 96,
+    this.circular = true,
     this.autoReturn = true,
     this.onReturnedToIdle,
   });
 
   final MascotState state;
 
-  /// العرض بالنقاط؛ الارتفاع بيتحسب بنسبة 800/640 (مقاس الصور).
+  /// قطر الدايرة بالنقاط في الشكل الدائري؛ وفي الشكل الكامل العرض،
+  /// والارتفاع بيتحسب بنسبة 800/640 (مقاس الصور).
   final double size;
+
+  /// دايرة أفاتار (الافتراضي في كل الأسطح) ولا الجسم الكامل.
+  final bool circular;
 
   /// لو true (الافتراضي) حالات celebrate/wrong بترجع idle بعد 2.6 ثانية.
   final bool autoReturn;
@@ -242,45 +253,82 @@ class _CosmoMascotState extends State<CosmoMascot>
   @override
   Widget build(BuildContext context) {
     final state = _returned ? MascotState.idle : widget.state;
+    final media = AnimatedSwitcher(
+      duration:
+          _reduceMotion ? Duration.zero : const Duration(milliseconds: 220),
+      switchInCurve: Curves.easeOutBack,
+      switchOutCurve: Curves.easeIn,
+      transitionBuilder: (child, animation) => FadeTransition(
+        opacity: animation,
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.92, end: 1).animate(animation),
+          alignment: Alignment.bottomCenter,
+          child: child,
+        ),
+      ),
+      child: _MascotMedia(
+        key: ValueKey(state),
+        state: state,
+        size: widget.size,
+        circular: widget.circular,
+        reduceMotion: _reduceMotion,
+        onVideoEnded: () {
+          if (!mounted || !widget.autoReturn) return;
+          if (!widget.state.isTransient) return;
+          setState(() => _returned = true);
+          widget.onReturnedToIdle?.call();
+        },
+      ),
+    );
     return Semantics(
       image: true,
       label: state.semanticsLabel,
       child: RepaintBoundary(
         child: SizedBox(
           width: widget.size,
-          height: widget.size * 800 / 640,
-          child: _animated(
-            state,
-            AnimatedSwitcher(
-              duration: _reduceMotion
-                  ? Duration.zero
-                  : const Duration(milliseconds: 220),
-              switchInCurve: Curves.easeOutBack,
-              switchOutCurve: Curves.easeIn,
-              transitionBuilder: (child, animation) => FadeTransition(
-                opacity: animation,
-                child: ScaleTransition(
-                  scale: Tween<double>(begin: 0.92, end: 1).animate(animation),
-                  alignment: Alignment.bottomCenter,
-                  child: child,
-                ),
-              ),
-              child: _MascotMedia(
-                key: ValueKey(state),
-                state: state,
-                size: widget.size,
-                reduceMotion: _reduceMotion,
-                onVideoEnded: () {
-                  if (!mounted || !widget.autoReturn) return;
-                  if (!widget.state.isTransient) return;
-                  setState(() => _returned = true);
-                  widget.onReturnedToIdle?.call();
-                },
-              ),
-            ),
-          ),
+          height: widget.circular ? widget.size : widget.size * 800 / 640,
+          child: widget.circular
+              ? _AvatarDisc(size: widget.size, child: _animated(state, media))
+              : _animated(state, media),
         ),
       ),
+    );
+  }
+}
+
+/// قرص الأفاتار: ورق دافي متدرّج، حلقة نحاسية، وظل ناعم — نفس عيلة
+/// أفاتار المستخدم، فكوزمو بيقرا كشخصية مش كصورة ملزوقة. القصّ
+/// الدائري هنا، والشخصية جوّه بتتحرك فوق القرص الثابت.
+class _AvatarDisc extends StatelessWidget {
+  const _AvatarDisc({required this.size, required this.child});
+
+  final double size;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [t.paperRaised, t.paperDeep],
+        ),
+        border: Border.all(
+          color: t.brass.withValues(alpha: t.isDark ? .65 : .55),
+          width: math.max(1.5, size * .022),
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: t.shadowHard.withValues(alpha: t.isDark ? .5 : .16),
+            blurRadius: size * .14,
+            offset: Offset(0, size * .05),
+          ),
+        ],
+      ),
+      child: ClipOval(child: child),
     );
   }
 }
@@ -294,12 +342,14 @@ class _MascotMedia extends StatefulWidget {
     super.key,
     required this.state,
     required this.size,
+    required this.circular,
     required this.reduceMotion,
     required this.onVideoEnded,
   });
 
   final MascotState state;
   final double size;
+  final bool circular;
   final bool reduceMotion;
   final VoidCallback onVideoEnded;
 
@@ -360,24 +410,14 @@ class _MascotMediaState extends State<_MascotMedia> {
 
   @override
   Widget build(BuildContext context) {
-    final height = widget.size * 800 / 640;
-    final image = Image.asset(
-      widget.state.assetPath,
-      width: widget.size,
-      height: height,
-      fit: BoxFit.contain,
-      filterQuality: FilterQuality.medium,
-      excludeFromSemantics: true,
-      errorBuilder: (context, error, stackTrace) =>
-          SizedBox(width: widget.size, height: widget.size),
-    );
+    final size = widget.size;
     final controller = _video;
-    if (controller == null || !_videoReady || _videoDone) return image;
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(widget.size * 0.18),
-      child: SizedBox(
-        width: widget.size,
-        height: height,
+    if (controller != null && _videoReady && !_videoDone) {
+      // كليبات الأفاتار مربعة بخلفية بيضة: بتملأ الدايرة cover،
+      // وفي الشكل الكامل بتتقصّ بحواف ناعمة زي ما كانت.
+      final video = SizedBox(
+        width: size,
+        height: widget.circular ? size : size * 800 / 640,
         child: FittedBox(
           fit: BoxFit.cover,
           child: SizedBox(
@@ -386,6 +426,50 @@ class _MascotMediaState extends State<_MascotMedia> {
             child: VideoPlayer(controller),
           ),
         ),
+      );
+      return widget.circular
+          ? video
+          : ClipRRect(
+              borderRadius: BorderRadius.circular(size * 0.18),
+              child: video,
+            );
+    }
+    if (!widget.circular) {
+      return Image.asset(
+        widget.state.assetPath,
+        width: size,
+        height: size * 800 / 640,
+        fit: BoxFit.contain,
+        filterQuality: FilterQuality.medium,
+        excludeFromSemantics: true,
+        errorBuilder: (context, error, stackTrace) =>
+            SizedBox(width: size, height: size),
+      );
+    }
+    // قصّة الأفاتار: الصورة أطول من الدايرة (1.7 ضعف القطر) وطالعة
+    // لفوق شوية، فاللي يبان الراس والجذع كبار والرجلين برّه القصّ.
+    final bustHeight = size * 1.7;
+    return SizedBox(
+      width: size,
+      height: size,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Positioned(
+            top: -size * .10,
+            left: (size - bustHeight * 640 / 800) / 2,
+            child: Image.asset(
+              widget.state.assetPath,
+              width: bustHeight * 640 / 800,
+              height: bustHeight,
+              fit: BoxFit.contain,
+              filterQuality: FilterQuality.medium,
+              excludeFromSemantics: true,
+              errorBuilder: (context, error, stackTrace) =>
+                  SizedBox(width: size, height: size),
+            ),
+          ),
+        ],
       ),
     );
   }
