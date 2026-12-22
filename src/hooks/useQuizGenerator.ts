@@ -10,6 +10,7 @@ import { generateQuizWithFallback, validateAndCleanQuiz } from './useQuizzes';
 import { ocrAttachment } from '../lib/cosmoOcr';
 import { createExtractionJob, getExtractionJob, generateQuizFromTranscription } from '../services/aiWorkerClient';
 import { ledgerDiagnostics, recordScanPage, scanRunKey } from '../lib/scanPageLedger';
+import { withPageTimeout } from '../lib/pageRequestTimeout';
 import { mergeGenerationCoverage } from '../lib/generationCoverage';
 import { parsePdfTextLayerRejection, pdfTextLayerRejectionNotice } from '../lib/pdfTextLayerRejection';
 import { PageRequestPacer, isRateLimitedError } from '../lib/pageRequestPacer';
@@ -274,11 +275,11 @@ export function useQuizGenerator() {
               await pacer.beforeRequest();
               let part: GeneratedQuiz & { warnings?: string[]; coverage?: any };
               try {
-                part = await generateQuizFromTranscription({
+                part = await withPageTimeout(generateQuizFromTranscription({
                   transcription: `--- صفحة 1 ---\n${parts[index]}`,
                   pageCount: 1,
                   customInstruction,
-                }) as GeneratedQuiz & { warnings?: string[]; coverage?: any };
+                }), `الصفحة ${pageNumber}`) as GeneratedQuiz & { warnings?: string[]; coverage?: any };
               } catch (pageError) {
                 // A page that failed is retried as that page, not skipped and not folded into the
                 // next one: a 502 on page 3 and a 429 later in the same run is what left a whole page
@@ -293,11 +294,11 @@ export function useQuizGenerator() {
                   await new Promise(resolve => setTimeout(resolve, 4_000));
                 }
                 await pacer.beforeRequest();
-                part = await generateQuizFromTranscription({
+                part = await withPageTimeout(generateQuizFromTranscription({
                   transcription: `--- صفحة 1 ---\n${parts[index]}`,
                   pageCount: 1,
                   customInstruction,
-                }) as GeneratedQuiz & { warnings?: string[]; coverage?: any };
+                }), `الصفحة ${pageNumber}`) as GeneratedQuiz & { warnings?: string[]; coverage?: any };
               }
               if (part.coverage) partCoverages.push(part.coverage);
               if (!merged.title && part.title) merged.title = part.title;

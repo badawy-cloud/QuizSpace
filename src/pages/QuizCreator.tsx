@@ -22,6 +22,7 @@ import { useQuizGenerator } from '../hooks/useQuizGenerator';
 import { ocrAttachment } from '../lib/cosmoOcr';
 import { generateQuizFromTranscription, requestQuizTitle } from '../services/aiWorkerClient';
 import { ledgerDiagnostics, recordedScanRows, resetScanLedger, scanPageRowCount, scanPageTextAlreadyRead, scanPagesWithRows, scanRunKey } from '../lib/scanPageLedger';
+import { withPageTimeout } from '../lib/pageRequestTimeout';
 import { numberedQuestionLines, uncoveredQuestions } from '../../worker/src/extraction/coverageGap';
 import { renumberExtractedQuestions } from '../lib/renumberExtractedQuestions';
 import { showToast } from '../components/Toast';
@@ -2228,11 +2229,11 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
             setOcrProgress(prev => prev ? { ...prev, percentage: 45 + Math.round((scanIndex / scanPages.length) * 50), message: isAr ? `قراءة الصفحة ${scanIndex + 1} من ${scanPages.length}...` : `Reading page ${scanIndex + 1} of ${scanPages.length}...` } : prev);
             await fallbackPacer.beforeRequest();
             try {
-              const part = await generateQuizFromTranscription({
+              const part = await withPageTimeout(generateQuizFromTranscription({
                 transcription: `--- صفحة 1 ---\n${scanPages[scanIndex]}`,
                 pageCount: 1,
                 customInstruction: `${fallbackInstruction || 'Generate questions only from the source document, preserve its language, and do not invent information.'}\nغطِّ المحتوى كاملًا من هذه الصفحة، من دون تكرار أو معلومات خارج المصدر.`,
-              });
+              }), `الصفحة ${scanIndex + 1}`);
               if (part.coverage) fallbackCoverages.push(part.coverage);
               if (!mergedScan.title && part.title) mergedScan.title = part.title;
               if (!mergedScan.description && part.description) mergedScan.description = part.description;
