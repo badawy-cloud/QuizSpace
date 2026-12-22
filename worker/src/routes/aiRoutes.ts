@@ -1916,18 +1916,22 @@ export async function handleAiRoutes(
       !Array.isArray(body.options) ||
       body.options.length > 20 ||
       body.options.some((option: unknown) => typeof option !== 'string' || option.length > 1_000) ||
-      typeof body.correctAnswer !== 'string' ||
-      body.correctAnswer.length > 2_000
+      (body.correctAnswer !== undefined && body.correctAnswer !== null && typeof body.correctAnswer !== 'string') ||
+      (typeof body.correctAnswer === 'string' && body.correctAnswer.length > 2_000)
     ) {
       return json({ error: 'Invalid explanation request' }, 400, headers);
     }
+    // The answer is optional: the site's player no longer carries a key, so a
+    // question the member has not answered yet arrives with no answer at all.
+    // That used to be a 400 and the student saw "could not reach the tutor".
+    const explainCorrectAnswer = typeof body.correctAnswer === 'string' ? body.correctAnswer.trim() : '';
     if (userId === 'guest' || userId === 'placeholder-user') {
       return json({ error: 'Authentication required' }, 401, headers);
     }
     if (!(await hasPaidCosmoAccess(request, env, userId))) {
       return json({ error: 'Cosmo explanations require an active paid plan.' }, 403, headers);
     }
-    const languageSample = [body.questionText, ...body.options, body.correctAnswer].join(' ');
+    const languageSample = [body.questionText, ...body.options, explainCorrectAnswer].join(' ');
     const arabicLetters = (languageSample.match(/[\u0600-\u06ff]/g) || []).length;
     const latinLetters = (languageSample.match(/[A-Za-z]/g) || []).length;
     const responseLanguage =
@@ -1940,7 +1944,9 @@ export async function handleAiRoutes(
     if (!explainQuota.ok) {
       return json({ error: explainQuota.message, code: explainQuota.code }, explainQuota.status ?? 429, headers);
     }
-    const prompt = `أنت مدرس خبير. اشرح بدقة وبأسلوب تعليمي واضح لماذا الإجابة الصحيحة هي «${body.correctAnswer}» لهذا السؤال: ${body.questionText}. الخيارات: ${body.options.join(' | ')}. ${responseLanguage} اذكر الفكرة أو القاعدة التي تحسم الإجابة، واشرح بإيجاز موضع الخطأ في أقرب مشتت عند الحاجة. لا تضف معلومة غير موثوقة ولا تكرر السؤال أو الإجابة فقط. أعد JSON صالحًا فقط: {"explanation":"..."}`;
+    const prompt = explainCorrectAnswer
+      ? `أنت مدرس خبير. اشرح بدقة وبأسلوب تعليمي واضح لماذا الإجابة الصحيحة هي «${explainCorrectAnswer}» لهذا السؤال: ${body.questionText}. الخيارات: ${body.options.join(' | ')}. ${responseLanguage} اذكر الفكرة أو القاعدة التي تحسم الإجابة، واشرح بإيجاز موضع الخطأ في أقرب مشتت عند الحاجة. لا تضف معلومة غير موثوقة ولا تكرر السؤال أو الإجابة فقط. أعد JSON صالحًا فقط: {"explanation":"..."}`
+      : `أنت مدرس خبير. اشرح هذا السؤال شرحًا تعليميًا واضحًا: ${body.questionText}. الخيارات: ${body.options.join(' | ')}. ${responseLanguage} حدّد الإجابة الصحيحة من الخيارات المذكورة، واذكر الفكرة أو القاعدة التي تحسمها، واشرح بإيجاز موضع الخطأ في أقرب مشتت. لا تضف معلومة غير موثوقة ولا تكرر السؤال فقط. أعد JSON صالحًا فقط: {"explanation":"..."}`;
     const explanation = extractJson(
       await providerText('inception', prompt, env, {
         reasoning_effort: await getAccountReasoningEffort(request, env, userId),

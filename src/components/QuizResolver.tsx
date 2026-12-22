@@ -158,7 +158,16 @@ export default function QuizResolver({
   // the answer key stays in the private table and check_quiz_answer says right
   // or wrong. A failed check still shows the pick, with an honest state, rather
   // than freezing the question.
-  const [answerVerdicts, setAnswerVerdicts] = React.useState<Record<number, { correct: boolean; correctIndex: number | null; pending: boolean; failed: boolean }>>({});
+  const [answerVerdicts, setAnswerVerdicts] = React.useState<Record<number, {
+    correct: boolean;
+    correctIndex: number | null;
+    // The answer and its explanation travel with the verdict, so the reveal is
+    // painted in the same frame as "wrong" instead of waiting on a second load.
+    correctAnswer: string | null;
+    explanation: string | null;
+    pending: boolean;
+    failed: boolean;
+  }>>({});
   // After an attempt is stored, revealPrivateAnswerReview rehydrates the quiz's
   // questions from the server's own review payload (get_quiz_answer_review /
   // get_guest_quiz_answer_review), so this map is the server's answer, not the
@@ -262,6 +271,20 @@ export default function QuizResolver({
     setServerReviewAnswers({});
   }, [quizId, createAttemptKey]);
   const isDailyQuiz = quizId.startsWith('daily-');
+
+  // The answer sheet for this paper is warmed on the server as soon as the paper
+  // opens: the whole key set is read once and cached there, so the first tap is
+  // already a cache hit and the next member who opens the same paper finds it
+  // ready instead of making the database build it again. Nothing about the
+  // answers comes back to this page - the warm-up returns a count.
+  React.useEffect(() => {
+    if (!quizId || isDailyQuiz) return;
+    let active = true;
+    void supabase.rpc('prime_quiz_answers', { p_quiz_id: quizId }).then(({ error }) => {
+      if (active && error) console.debug('Answer sheet warm-up skipped:', error.message);
+    });
+    return () => { active = false; };
+  }, [quizId, isDailyQuiz]);
 
   const applyDailyServerResult = React.useCallback((row: any) => {
     if (!isDailyQuiz || !quiz || !Array.isArray(row?.correct_answers)
@@ -438,13 +461,28 @@ export default function QuizResolver({
     if (aiFlashcardLoading[qId]) return;
     setAiFlashcardLoading(prev => ({ ...prev, [qId]: true }));
     try {
+      const questionIndex = quiz ? quiz.questions.findIndex((item) => item.id === qId) : -1;
+      const verdict = questionIndex >= 0 ? answerVerdicts[questionIndex] : undefined;
+      const revealedIndex = verdict && !verdict.pending && !verdict.failed && typeof verdict.correctIndex === 'number'
+        ? verdict.correctIndex
+        : null;
       let correctAnswer = '';
       if (q.type === 'essay') {
         correctAnswer = q.correctAnswer || '';
-      } else {
+      } else if (verdict && !verdict.pending && !verdict.failed && verdict.correctAnswer) {
+        // The answer the server revealed for this question. The quiz payload no
+        // longer carries a key, so this is what the tutor explains against - the
+        // old read of q.correctIndex sent no correct answer at all and the worker
+        // rejected the request with "Invalid explanation request".
+        correctAnswer = verdict.correctAnswer;
+      } else if (revealedIndex !== null) {
         correctAnswer = q.type === 'mcq'
-          ? q.options[q.correctIndex]
-          : (q.correctIndex === 0 ? (isAr ? 'صح' : 'True') : (isAr ? 'خطأ' : 'False'));
+          ? (q.options?.[revealedIndex] || '')
+          : (revealedIndex === 0 ? (isAr ? 'صح' : 'True') : (isAr ? 'خطأ' : 'False'));
+      } else if (q.type === 'mcq' && Number.isInteger(q.correctIndex) && q.correctIndex >= 0) {
+        correctAnswer = q.options?.[q.correctIndex] || '';
+      } else if (q.type !== 'mcq' && Number.isInteger(q.correctIndex) && q.correctIndex >= 0) {
+        correctAnswer = q.correctIndex === 0 ? (isAr ? 'صح' : 'True') : (isAr ? 'خطأ' : 'False');
       }
 
       const { explanation } = await explainQuestionWithAI(
@@ -1041,6 +1079,19 @@ export default function QuizResolver({
 
   const currentVerdict = answerVerdicts[currentIdx];
   const verdictFailed = currentVerdict?.failed === true;
+  // What the server revealed with the verdict for this question. The key set is
+  // never sent as a whole, so this is the only place the solving screen can learn
+  // the right option, and it learns it only after the pick is in.
+  const verdictIsSettled = !!currentVerdict && !currentVerdict.pending && !currentVerdict.failed;
+  const revealedCorrectIndex = verdictIsSettled && typeof currentVerdict.correctIndex === 'number'
+    ? currentVerdict.correctIndex
+    : null;
+  const revealedAnswerText = verdictIsSettled
+    ? (currentVerdict.correctAnswer
+        || (revealedCorrectIndex !== null ? quiz?.questions[currentIdx]?.options?.[revealedCorrectIndex] ?? null : null))
+    : null;
+  const revealedExplanation = verdictIsSettled ? currentVerdict.explanation : null;
+  const showCorrectAnswerLine = verdictIsSettled && currentVerdict.correct === false && !!revealedAnswerText;
   // كوزمو بيعلّق على الإجابة: شغال طول ما المستخدم بيفكر، بيقف أول ما
   // يختار، بيحلّل، وبعدين يفرح للصح ويزعل للغلط. المرحلة بتيجي من نفس
   // الحالات اللي اللاعب محسوب عليها، مش من قراءة المفتاح في المتصفح.
@@ -1195,6 +1246,8 @@ export default function QuizResolver({
         [currentIdx]: {
           correct: idx === offlineQuestion.correctIndex,
           correctIndex: offlineQuestion.correctIndex,
+          correctAnswer: offlineQuestion.options?.[offlineQuestion.correctIndex] ?? null,
+          explanation: offlineQuestion.explanation || null,
           pending: false,
           failed: false,
         },
@@ -1206,7 +1259,7 @@ export default function QuizResolver({
       const askedIndex = currentIdx;
       setAnswerVerdicts((previous) => ({
         ...previous,
-        [askedIndex]: { correct: false, correctIndex: null, pending: true, failed: false },
+        [askedIndex]: { correct: false, correctIndex: null, correctAnswer: null, explanation: null, pending: true, failed: false },
       }));
       // A guest has no session, so the signed-in check would fail for them and
       // leave every question unverified. The guest endpoint answers the same
@@ -1225,19 +1278,28 @@ export default function QuizResolver({
           });
       void verdictRequest
         .then(({ data, error }) => {
-          const payload = data as { correct?: unknown; correct_index?: unknown } | null;
+          const payload = data as {
+            correct?: unknown;
+            correct_index?: unknown;
+            correct_answer?: unknown;
+            explanation?: unknown;
+          } | null;
           if (error || !payload || typeof payload.correct !== 'boolean') {
             setAnswerVerdicts((previous) => ({
               ...previous,
-              [askedIndex]: { correct: false, correctIndex: null, pending: false, failed: true },
+              [askedIndex]: { correct: false, correctIndex: null, correctAnswer: null, explanation: null, pending: false, failed: true },
             }));
             return;
           }
+          // The server reveals this one question's answer with the verdict: the
+          // key set never reaches the page, and the reveal needs no second call.
           setAnswerVerdicts((previous) => ({
             ...previous,
             [askedIndex]: {
               correct: payload.correct === true,
               correctIndex: typeof payload.correct_index === 'number' ? payload.correct_index : null,
+              correctAnswer: typeof payload.correct_answer === 'string' ? payload.correct_answer : null,
+              explanation: typeof payload.explanation === 'string' && payload.explanation.trim() ? payload.explanation : null,
               pending: false,
               failed: false,
             },
@@ -2228,6 +2290,11 @@ export default function QuizResolver({
                   // the server's. Comparing against the payload's correctIndex painted a
                   // guest's correct pick rose under a header that said it was right.
                   const isCorrect = isSelected && currentVerdict?.correct === true;
+                  // A miss also reveals the right option: the server sends it with the
+                  // verdict, so the answer is painted in the same frame as "wrong".
+                  const isRevealedCorrect = revealedCorrectIndex !== null
+                    && currentVerdict?.correct === false
+                    && oIdx === revealedCorrectIndex;
                   const showFeedback = isAnswersFrozen && !verdictFailed;
                   // The verdict is still in flight. The pick is kept and
                   // highlighted, but nothing is claimed about it yet: rose here
@@ -2254,7 +2321,7 @@ export default function QuizResolver({
                       optClass = isSelected
                         ? 'border-primary bg-primary/10 text-primary dark:border-primary/70 dark:bg-primary/20 dark:text-primary-light border-2 backdrop-blur-md shadow-md shadow-primary/10'
                         : 'opacity-40 border-slate-100 bg-transparent text-slate-400 dark:border-slate-800 border';
-                    } else if (isCorrect) {
+                    } else if (isCorrect || isRevealedCorrect) {
                       optClass = 'border-emerald-500 bg-emerald-50/70 text-emerald-800 dark:bg-emerald-950/40 dark:border-emerald-500/70 dark:text-emerald-300 border-2 backdrop-blur-md shadow-md shadow-emerald-500/10';
                     } else if (isSelected) {
                       optClass = 'border-rose-500 bg-rose-50/70 text-rose-800 dark:bg-rose-950/40 dark:border-rose-500/70 dark:text-rose-300 border-2 backdrop-blur-md shadow-md shadow-rose-500/10';
@@ -2289,7 +2356,7 @@ export default function QuizResolver({
                               ? <Loader2 className="w-5 h-5 animate-spin text-primary" />
                               : isPending
                                 ? isSelected && letterBadge
-                                : isCorrect
+                                : isCorrect || isRevealedCorrect
                                   ? <CheckCircle2 className="w-5 h-5 text-emerald-500 animate-bounce" />
                                   : isSelected && <XCircle className="w-5 h-5 text-rose-500 shadow-sm" />}
                           </>
@@ -2316,8 +2383,14 @@ export default function QuizResolver({
                     <Gem className="w-4 h-4 text-primary" />
                     <span>توضيح الإجابة</span>
                   </div>
+                  {showCorrectAnswerLine && (
+                    <p className="flex items-start gap-2 rounded-xl bg-emerald-50/80 px-3 py-2 text-sm font-bold text-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-300">
+                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                      <span>{isAr ? 'الإجابة الصحيحة: ' : 'Correct answer: '}{revealedAnswerText}</span>
+                    </p>
+                  )}
                   <p className="text-sm font-medium text-slate-700 dark:text-slate-300 leading-relaxed">
-                    {currentQuestion.explanation || 'تم إدراج هذا السؤال كاختبار مباشر، جميع الخيارات صياغتها علمية دقيقة.'}
+                    {revealedExplanation || currentQuestion.explanation || (isAr ? 'مفيش شرح محفوظ للسؤال ده.' : 'No explanation is stored for this question.')}
                   </p>
 
                   {/* AI-powered deeper explanation on demand — same engine used in
