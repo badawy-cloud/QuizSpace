@@ -198,11 +198,20 @@ export const WORKERS_AI_TEXT_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
  * evaluation, about 40 requests a minute with no daily cap, and the key runs to 22 June 2027, so it is what answers
  * when a per-day quota is spent (Gemini Flash-Lite's 500, Groq's). The catalogue speaks the OpenAI chat shape, which
  * is why its calls look like Groq's.
+ *
+ * The model ids are the catalogue's own, read from `GET /v1/models` with this key on 22 Dec 2026, not the ids in the
+ * owner's study: the study's meta/llama-3.3-70b-instruct reached end of life on 26 Aug 2026 and now answers HTTP 410
+ * "no longer available", and meta/llama-3.2-90b-vision-instruct is not in the list at all. Both text models below
+ * were measured on page 1 of a real Arabic MCQ paper (his human-rights bank) and returned valid JSON with the right
+ * marked answers; the vision model is the only vision-language entry the key can see.
  */
-export const NIM_VISION_MODEL = 'meta/llama-3.2-90b-vision-instruct';
-export const NIM_TEXT_MODEL = 'meta/llama-3.3-70b-instruct';
+export const NIM_VISION_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+export const NIM_TEXT_MODEL = 'nvidia/nemotron-3-ultra-550b-a55b';
+/** The second text model, asked when the first answers nothing usable: measured on the same page, both returned
+ *  valid Arabic JSON, so a spent or refusing model is a reason to ask the other rather than to leave the chain. */
+export const NIM_TEXT_FALLBACK_MODEL = 'qwen/qwen4-35b-a3b';
 /** Asked only where reasoning is the job itself: linking an answer key, or a row the reader is unsure of. */
-export const NIM_REASONING_MODEL = 'deepseek-ai/deepseek-r1';
+export const NIM_REASONING_MODEL = 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning';
 
 /**
  * What one provider attempt returns. A string is a plain answer; the object carries which pool key served it,
@@ -608,8 +617,23 @@ async function callNim(env: Env, messages: ProviderMessage[], options: ProviderO
   throw new ProviderKeyPoolError('nim', tried.length, typeof status === 'number' ? status : null, lastWord(lastError));
 }
 
-function callNimText(env: Env, messages: ProviderMessage[], options: ProviderOptions) {
-  return callNim(env, messages, options, NIM_TEXT_MODEL);
+/**
+ * Text, across the two models this key can reach. A model that answers nothing usable (an empty completion, a 404 on
+ * a retired id, a refusal) is a reason to ask the other one rather than to lose the section, the same way xKiro moves
+ * between its models. A spent or rejected key belongs to the provider, so that ends the call instead of retrying.
+ */
+async function callNimText(env: Env, messages: ProviderMessage[], options: ProviderOptions): Promise<ProviderOutput> {
+  let firstError: unknown;
+  for (const model of [NIM_TEXT_MODEL, NIM_TEXT_FALLBACK_MODEL]) {
+    try {
+      return await callNim(env, messages, options, model);
+    } catch (error) {
+      if (!firstError) firstError = error;
+      if (isKeyPaceFailure(error) || error instanceof ProviderKeyPoolError) throw error;
+      console.warn(`nim ${model} did not answer, trying the next NIM model`, describeError(error));
+    }
+  }
+  throw firstError instanceof Error ? firstError : new Error('NVIDIA NIM did not answer');
 }
 
 function callNimVision(env: Env, messages: ProviderMessage[], options: ProviderOptions) {
