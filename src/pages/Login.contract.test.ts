@@ -11,6 +11,11 @@ describe('Login page auth contract', () => {
   it('uses the shared sign-up validation', () => {
     expect(source).toContain('validateSignUpFields(');
   });
+  it('keeps the soft-login surface with a light/dark morph toggle', () => {
+    expect(source).toContain('soft-auth__panel');
+    expect(source).toContain('soft-auth__segmented');
+    expect(source).toContain('setDarkMode(!darkMode)');
+  });
   it('keeps sign-in, sign-up, MFA and email verification actions', () => {
     expect(source).toContain('signIn(');
     expect(source).toContain('signUp(');

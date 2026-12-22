@@ -40,6 +40,7 @@ class QsCard extends StatelessWidget {
     this.radius = QsRadius.card,
     this.borderColor,
     this.showShadow = true,
+    this.softShadow = false,
     this.semanticLabel,
   });
 
@@ -49,6 +50,10 @@ class QsCard extends StatelessWidget {
   final double radius;
   final Color? borderColor;
   final bool showShadow;
+
+  /// Soft diffused shadow instead of the letterpress offset. The auth
+  /// sheet opts in; everywhere else keeps the stamp.
+  final bool softShadow;
 
   /// Read instead of the card's own text when the card is one action.
   final String? semanticLabel;
@@ -62,7 +67,7 @@ class QsCard extends StatelessWidget {
         color: t.paperRaised,
         borderRadius: BorderRadius.circular(radius),
         border: Border.all(color: borderColor ?? t.lineStrong),
-        boxShadow: showShadow ? t.hardShadow() : null,
+        boxShadow: !showShadow ? null : (softShadow ? t.softShadow() : t.hardShadow()),
       ),
       child: child,
     );
@@ -163,7 +168,8 @@ class QsPrimaryButton extends StatelessWidget {
       this.icon,
       this.height = 52,
       this.expand = true,
-      this.busy = false});
+      this.busy = false,
+      this.softShadow = false});
 
   final String label;
   final VoidCallback? onPressed;
@@ -171,6 +177,9 @@ class QsPrimaryButton extends StatelessWidget {
   final double height;
   final bool expand;
   final bool busy;
+
+  /// Soft diffused shadow instead of the letterpress offset (auth sheet).
+  final bool softShadow;
 
   @override
   Widget build(BuildContext context) {
@@ -191,7 +200,7 @@ class QsPrimaryButton extends StatelessWidget {
           color: fill,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(color: enabled ? t.brass : t.lineStrong),
-          boxShadow: enabled ? t.hardShadow() : null,
+          boxShadow: enabled ? (softShadow ? t.softShadow(lift: 0.4) : t.hardShadow()) : null,
         ),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,

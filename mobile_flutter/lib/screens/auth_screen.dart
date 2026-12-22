@@ -13,6 +13,11 @@
 // of cutting. The verify/recovery steps rest at the even blend. The
 // waves settle when the travel ends — no ambient loop repainting the
 // first screen forever — and reduced motion rests them at once.
+//
+// Soft-login pass (reel inspo): the card, fields and buttons carry the
+// diffused softShadow instead of the letterpress offset, fields lift
+// on focus, and the light/dark toggle morphs on the app-wide 420ms
+// theme travel. Paper/ink/brass identity and every auth route stay.
 import 'dart:math' as math;
 
 import 'package:firebase_auth/firebase_auth.dart';
@@ -368,6 +373,7 @@ class _AuthScreenState extends State<AuthScreen> {
                             QsRise(
                               index: 1,
                               child: QsCard(
+                                softShadow: true,
                                 radius: QsRadius.cardLarge,
                                 padding:
                                     const EdgeInsets.fromLTRB(18, 16, 18, 14),
@@ -449,6 +455,7 @@ class _AuthScreenState extends State<AuthScreen> {
                                         ),
                                         const SizedBox(height: QsSpace.md),
                                         QsPrimaryButton(
+                                          softShadow: true,
                                           label: _isRegister
                                               ? 'إنشاء حساب'
                                               : 'تسجيل الدخول',
@@ -671,19 +678,31 @@ class _ThemeToggle extends StatelessWidget {
       onTap: pref == null
           ? null
           : () => pref.toggle(platformBrightness: Theme.of(context).brightness),
-      child: Container(
+      child: AnimatedContainer(
+        duration:
+            qsReduceMotion(context) ? Duration.zero : QsMotion.sheet,
+        curve: QsMotion.easeTravel,
         width: 44,
         height: 44,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
           color: t.paperRaised,
           border: Border.all(color: t.lineStrong),
-          boxShadow: t.hardShadow(dx: 2, dy: 2),
+          boxShadow: t.softShadow(lift: 0.3),
         ),
         child: Center(
           child: AnimatedSwitcher(
             duration:
-                qsReduceMotion(context) ? Duration.zero : QsMotion.tabSwitch,
+                qsReduceMotion(context) ? Duration.zero : QsMotion.sheet,
+            switchInCurve: QsMotion.easeEnter,
+            switchOutCurve: QsMotion.easeExit,
+            transitionBuilder: (child, animation) => FadeTransition(
+              opacity: animation,
+              child: RotationTransition(
+                turns: Tween<double>(begin: -0.35, end: 0).animate(animation),
+                child: ScaleTransition(scale: animation, child: child),
+              ),
+            ),
             child: Icon(
               dark ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
               key: ValueKey<bool>(dark),
@@ -772,7 +791,8 @@ class _AuthForm extends StatelessWidget {
                   text: 'البريد الإلكتروني',
                   icon: Icons.alternate_email_rounded),
               const SizedBox(height: 8),
-              TextFormField(
+              _SoftFieldShell(
+                child: TextFormField(
                 controller: emailController,
                 keyboardType: TextInputType.emailAddress,
                 textDirection: TextDirection.ltr,
@@ -787,12 +807,14 @@ class _AuthForm extends StatelessWidget {
                       ? null
                       : 'اكتب بريدًا إلكترونيًا صحيحًا، زي name@example.com';
                 },
+                ),
               ),
               const SizedBox(height: 16),
               const _FieldLabel(
                   text: 'كلمة المرور', icon: Icons.lock_outline_rounded),
               const SizedBox(height: 8),
-              TextFormField(
+              _SoftFieldShell(
+                child: TextFormField(
                 controller: passwordController,
                 obscureText: !showPassword,
                 textInputAction: TextInputAction.done,
@@ -828,6 +850,7 @@ class _AuthForm extends StatelessWidget {
                       : qsPasswordRequirementMessage;
                 },
                 onFieldSubmitted: (_) => onSubmit(),
+                ),
               ),
               if (isRegister) ...[
                 const SizedBox(height: QsSpace.xs),
@@ -894,6 +917,47 @@ class _AuthForm extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Soft-login field shell: the field rests on a diffused shadow and
+/// lifts a hair while focused, settling back on blur. Focus is read
+/// from the field inside through [Focus] notifications — no controller
+/// or node ownership moves, and reduced motion rests it flat.
+class _SoftFieldShell extends StatefulWidget {
+  const _SoftFieldShell({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_SoftFieldShell> createState() => _SoftFieldShellState();
+}
+
+class _SoftFieldShellState extends State<_SoftFieldShell> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final reduced = qsReduceMotion(context);
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onFocusChange: (focused) {
+        if (focused != _focused) setState(() => _focused = focused);
+      },
+      child: AnimatedContainer(
+        duration: reduced ? Duration.zero : QsMotion.tabSwitch,
+        curve: QsMotion.easeTravel,
+        transform: Matrix4.translationValues(
+            0, _focused && !reduced ? -1.5 : 0, 0),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(QsRadius.field),
+          boxShadow: t.softShadow(lift: _focused ? 1 : 0),
+        ),
+        child: widget.child,
       ),
     );
   }
@@ -1001,13 +1065,16 @@ class _GoogleButton extends StatelessWidget {
       borderRadius: QsRadius.tile,
       semanticLabel: 'المتابعة باستخدام Google',
       onTap: onPressed,
-      child: Container(
+      child: AnimatedContainer(
+        duration:
+            qsReduceMotion(context) ? Duration.zero : QsMotion.tabSwitch,
+        curve: QsMotion.easeTravel,
         height: 54,
         decoration: BoxDecoration(
           color: t.paperRaised,
           borderRadius: BorderRadius.circular(QsRadius.tile),
           border: Border.all(color: t.lineStrong),
-          boxShadow: busy ? null : t.hardShadow(dx: 2, dy: 2),
+          boxShadow: busy ? null : t.softShadow(lift: 0.2),
         ),
         child: Center(
           child: loading
@@ -1060,6 +1127,7 @@ class _MessageBanner extends StatelessWidget {
         color: color.withValues(alpha: t.isDark ? 0.16 : 0.10),
         borderRadius: BorderRadius.circular(QsRadius.tile),
         border: Border.all(color: color.withValues(alpha: 0.45)),
+        boxShadow: t.softShadow(),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,

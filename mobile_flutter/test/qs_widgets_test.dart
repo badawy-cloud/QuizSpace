@@ -50,6 +50,40 @@ void main() {
     expect(taps, 2);
   });
 
+  testWidgets('soft-login shadow is diffused, hard stamp stays default',
+      (tester) async {
+    for (final dark in [false, true]) {
+      final tokens = dark ? QsTokens.dark : QsTokens.light;
+      final soft = tokens.softShadow(lift: 1);
+      expect(soft.length, 2);
+      expect(soft.every((shadow) => shadow.blurRadius > 0), isTrue);
+      expect(tokens.hardShadow().single.blurRadius, 0);
+      await tester.pumpWidget(_app(
+        Column(children: [
+          const QsCard(softShadow: true, child: Text('كارت ناعم')),
+          QsPrimaryButton(
+              label: 'دخول ناعم', softShadow: true, onPressed: () {}),
+        ]),
+        dark: dark,
+      ));
+      await tester.pump(const Duration(milliseconds: 300));
+      final containers = tester
+          .widgetList<Container>(find.byType(Container))
+          .where((c) => c.decoration is BoxDecoration)
+          .toList();
+      final shadowed = containers
+          .map((c) => (c.decoration! as BoxDecoration).boxShadow)
+          .whereType<List<BoxShadow>>()
+          .toList();
+      expect(shadowed.length, greaterThanOrEqualTo(2));
+      expect(
+        shadowed.every(
+            (shadows) => shadows.every((shadow) => shadow.blurRadius > 0)),
+        isTrue,
+      );
+    }
+  });
+
   testWidgets('primary button disabled and busy do not fire', (tester) async {
     var taps = 0;
     await tester.pumpWidget(_app(

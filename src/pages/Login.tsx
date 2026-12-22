@@ -4,15 +4,20 @@ import {
   ArrowRight,
   Check,
   ChevronLeft,
+  Eye,
+  EyeOff,
   Lock,
   LogIn,
   Mail,
+  Moon,
   RefreshCw,
   ShieldCheck,
   Star,
+  Sun,
   User,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useTheme } from '../context/ThemeContext';
 import { EmailVerificationStep } from '../components/EmailVerificationStep';
 import { SecurityChallengePanel } from '../components/SecurityGate';
 import { MainLogo } from '../components/MainLogo';
@@ -30,6 +35,8 @@ export default function Login() {
   const [authStep, setAuthStep] = useState<'form' | 'email'>('form');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const { darkMode, setDarkMode } = useTheme();
   const [lang, setLang] = useState<'ar' | 'en'>(() => {
     return (localStorage.getItem('quiz_language') as 'ar' | 'en') || 'ar';
   });
@@ -138,7 +145,7 @@ export default function Login() {
 
   return (
     <main
-      className="relative min-h-screen overflow-hidden bg-[#070b18] px-4 py-5 text-slate-100 sm:px-6 lg:px-10"
+      className="soft-auth relative min-h-screen overflow-hidden bg-[#FDFBF7] px-4 py-5 text-slate-900 dark:bg-[#0E1512] dark:text-slate-100 sm:px-6 lg:px-10"
       dir={isAr ? 'rtl' : 'ltr'}
     >
       <div
@@ -156,7 +163,7 @@ export default function Login() {
         <button
           type="button"
           onClick={goHome}
-          className="group inline-flex min-h-11 items-center gap-2 rounded-full border border-white/10 bg-white/[0.06] px-3.5 text-xs font-bold text-white/90 transition-colors duration-200 hover:border-white/20 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/80 cursor-pointer"
+          className="group inline-flex min-h-11 items-center gap-2 rounded-full border border-slate-200 bg-white/80 px-3.5 text-xs font-bold text-slate-700 shadow-[0_10px_24px_-14px_rgba(18,59,47,0.35)] hover:bg-white hover:text-slate-950 dark:border-white/10 dark:bg-white/[0.06] dark:text-white/90 dark:shadow-none dark:hover:border-white/20 dark:hover:bg-white/10 dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/80 cursor-pointer"
           aria-label={isAr ? 'العودة إلى الصفحة الرئيسية' : 'Return to the home page'}
         >
           <ChevronLeft className="h-4 w-4 transition-transform duration-200 group-hover:-translate-x-0.5 rtl:rotate-180" aria-hidden="true" />
@@ -167,8 +174,19 @@ export default function Login() {
           <MainLogo size="sm" showText />
           <button
             type="button"
+            onClick={() => setDarkMode(!darkMode)}
+            className="soft-auth__google flex h-11 w-11 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 dark:border-slate-700 dark:bg-slate-900 dark:text-amber-200 dark:hover:text-amber-100"
+            aria-label={darkMode ? (isAr ? 'التبديل إلى الوضع الفاتح' : 'Switch to light mode') : (isAr ? 'التبديل إلى الوضع الداكن' : 'Switch to dark mode')}
+            aria-pressed={darkMode}
+          >
+            <span key={darkMode ? 'sun' : 'moon'} className="soft-auth__theme-icon flex">
+              {darkMode ? <Sun className="h-5 w-5" aria-hidden="true" /> : <Moon className="h-5 w-5" aria-hidden="true" />}
+            </span>
+          </button>
+          <button
+            type="button"
             onClick={handleToggleLang}
-            className="min-h-11 rounded-full border border-white/10 bg-white/[0.06] px-3.5 text-xs font-bold text-white/90 transition-colors duration-200 hover:border-white/20 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/80 cursor-pointer"
+            className="min-h-11 rounded-full border border-slate-200 bg-white/80 px-3.5 text-xs font-bold text-slate-700 shadow-[0_10px_24px_-14px_rgba(18,59,47,0.35)] hover:bg-white hover:text-slate-950 dark:border-white/10 dark:bg-white/[0.06] dark:text-white/90 dark:shadow-none dark:hover:border-white/20 dark:hover:bg-white/10 dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/80 cursor-pointer"
             aria-label={isAr ? 'تغيير لغة الواجهة إلى الإنجليزية' : 'Switch interface language to Arabic'}
           >
             {isAr ? 'English' : 'العربية'}
@@ -178,19 +196,19 @@ export default function Login() {
 
       <div className="relative z-10 mx-auto grid min-h-[calc(100vh-5.5rem)] w-full max-w-6xl items-center gap-10 py-10 lg:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)] lg:gap-16 lg:py-16">
         <section className="order-2 flex flex-col justify-center lg:order-1">
-          <div className="mb-7 inline-flex w-fit items-center gap-2 rounded-full border border-primary/20 bg-primary/10 px-3.5 py-2 text-xs font-black tracking-wide text-primary-light">
+          <div className="mb-7 inline-flex w-fit items-center gap-2 rounded-full border border-primary/20 bg-white/80 px-3.5 py-2 text-xs font-black tracking-wide text-primary shadow-[0_10px_24px_-14px_rgba(0,116,114,0.5)] dark:bg-primary/10 dark:text-primary-light dark:shadow-none">
             <span className="h-1.5 w-1.5 rounded-full bg-cyan-300 shadow-[0_0_0_4px_rgba(103,232,249,0.12)]" aria-hidden="true" />
             {isAr ? 'منصة تعلم ذكية بالعربية' : 'A smarter learning space'}
           </div>
 
-          <h1 className="max-w-xl text-4xl font-black leading-[1.18] tracking-tight text-white sm:text-5xl lg:text-[4.35rem]">
+          <h1 className="max-w-xl text-4xl font-black leading-[1.18] tracking-tight text-slate-900 dark:text-white sm:text-5xl lg:text-[4.35rem]">
             {isAr ? (
-              <>رحلتك تبدأ من <span className="bg-gradient-to-l from-[#2AC3BB] via-[#FCF6EE] to-[#EE8361] bg-clip-text text-transparent">سؤال.</span></>
+              <>رحلتك تبدأ من <span className="bg-gradient-to-l from-[#2AC3BB] via-[#007472] to-[#EE8361] dark:via-[#FCF6EE] bg-clip-text text-transparent">سؤال.</span></>
             ) : (
-              <>Your journey starts with a <span className="bg-gradient-to-r from-[#2AC3BB] via-[#FCF6EE] to-[#EE8361] bg-clip-text text-transparent">question.</span></>
+              <>Your journey starts with a <span className="bg-gradient-to-r from-[#2AC3BB] via-[#007472] to-[#EE8361] dark:via-[#FCF6EE] bg-clip-text text-transparent">question.</span></>
             )}
           </h1>
-          <p className="mt-6 max-w-lg text-sm leading-8 text-slate-200 sm:text-base">
+          <p className="mt-6 max-w-lg text-sm leading-8 text-slate-600 dark:text-slate-200 sm:text-base">
             {isAr
               ? 'احفظ اختباراتك، تابع تقدمك، وخلي الذكاء الاصطناعي يساعدك تذاكر بطريقة أذكى وأوضح.'
               : 'Save your quizzes, track your progress, and let AI make the way you learn clearer and more personal.'}
@@ -202,20 +220,20 @@ export default function Login() {
               { icon: ShieldCheck, ar: 'بيانات محفوظة', en: 'Safe progress' },
               { icon: Check, ar: 'تقدم واضح', en: 'Clear progress' },
             ].map(({ icon: Icon, ar, en }) => (
-              <div key={en} className="rounded-2xl border border-white/10 bg-white/[0.055] p-3.5 backdrop-blur-sm">
-                <Icon className="h-4 w-4 text-cyan-200" aria-hidden="true" />
-                <p className="mt-2 text-xs font-bold text-white/90">{isAr ? ar : en}</p>
+              <div key={en} className="rounded-2xl border border-white/80 bg-white/85 p-3.5 shadow-[0_16px_32px_-18px_rgba(18,59,47,0.35),inset_0_1px_0_rgba(255,255,255,0.9)] backdrop-blur-sm dark:border-white/10 dark:bg-white/[0.055] dark:shadow-none">
+                <Icon className="h-4 w-4 text-primary dark:text-cyan-200" aria-hidden="true" />
+                <p className="mt-2 text-xs font-bold text-slate-800 dark:text-white/90">{isAr ? ar : en}</p>
               </div>
             ))}
           </div>
 
-          <div className="relative mt-10 hidden max-w-lg overflow-hidden rounded-[2rem] border border-white/10 bg-gradient-to-br from-white/[0.1] to-white/[0.025] p-5 shadow-2xl shadow-[#007472]/20 sm:block">
+          <div className="soft-auth__panel relative mt-10 hidden max-w-lg overflow-hidden rounded-[2rem] border border-white/80 bg-white/85 p-5 backdrop-blur-sm dark:border-white/10 dark:bg-white/[0.05] sm:block">
             <div className="absolute -left-12 -top-16 h-40 w-40 rounded-full border border-cyan-200/20" />
             <div className="absolute -left-5 -top-9 h-28 w-28 rounded-full border border-primary/20" />
             <div className="flex items-center justify-between gap-4">
               <div>
-                <p className="text-xs font-black uppercase tracking-[0.18em] text-cyan-200/90">Cosmo signal</p>
-                <p className="mt-2 text-sm font-black text-white">{isAr ? 'مساحتك الخاصة للتعلّم' : 'Your personal learning orbit'}</p>
+                <p className="text-xs font-black text-primary dark:text-cyan-200/90">Cosmo signal</p>
+                <p className="mt-2 text-sm font-black text-slate-900 dark:text-white">{isAr ? 'مساحتك الخاصة للتعلّم' : 'Your personal learning orbit'}</p>
               </div>
               <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-primary to-cyan-400 shadow-lg shadow-[#007472]/30">
                 <Star className="h-5 w-5 text-white" aria-hidden="true" />
@@ -223,7 +241,7 @@ export default function Login() {
             </div>
             <div className="mt-5 flex items-center gap-2">
               {[0.35, 0.55, 0.82, 0.66, 0.94, 0.72, 0.88].map((height, index) => (
-                <span key={index} className="h-1.5 flex-1 rounded-full bg-white/10">
+                <span key={index} className="h-1.5 flex-1 rounded-full bg-slate-200 dark:bg-white/10">
                   <span className="block h-full rounded-full bg-gradient-to-r from-cyan-300 to-primary" style={{ width: `${height * 100}%` }} />
                 </span>
               ))}
@@ -232,7 +250,7 @@ export default function Login() {
         </section>
 
         <section className="order-1 lg:order-2">
-          <div className="mx-auto w-full max-w-[29rem] rounded-[2rem] border border-slate-200/80 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-slate-900/95 sm:p-8 backdrop-blur-xl">
+          <div className="soft-auth__panel mx-auto w-full max-w-[29rem] rounded-[2rem] border border-white/80 bg-white/95 p-5 dark:border-slate-800 dark:bg-slate-900/95 sm:p-8 backdrop-blur-xl">
             {authStep === 'email' ? (
               <EmailVerificationStep
                 email={email.trim().toLowerCase()}
@@ -264,7 +282,27 @@ export default function Login() {
                   </div>
                 </div>
 
-                <form onSubmit={handleAuth} className="space-y-4" noValidate>
+                <div className="soft-auth__segmented relative mb-6 grid grid-cols-2 rounded-full bg-slate-100 p-1 dark:bg-slate-800" role="tablist" aria-label={isAr ? 'تسجيل الدخول أو إنشاء حساب' : 'Sign in or create account'}>
+                  <span
+                    aria-hidden="true"
+                    className="soft-auth__thumb absolute inset-y-1 start-1 w-[calc(50%-0.25rem)] rounded-full bg-white dark:bg-slate-700"
+                    style={{ transform: isRegister ? (isAr ? 'translateX(-100%)' : 'translateX(100%)') : 'translateX(0)' }}
+                  />
+                  {([false, true] as const).map((register) => (
+                    <button
+                      key={String(register)}
+                      type="button"
+                      role="tab"
+                      aria-selected={isRegister === register}
+                      disabled={loading}
+                      onClick={() => { if (isRegister !== register) switchMode(); }}
+                      className={`relative z-10 min-h-11 rounded-full px-4 text-sm font-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:cursor-not-allowed ${isRegister === register ? 'text-slate-900 dark:text-white' : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100'}`}
+                    >
+                      {register ? (isAr ? 'حساب جديد' : 'New account') : (isAr ? 'تسجيل الدخول' : 'Sign in')}
+                    </button>
+                  ))}
+                </div>
+                <form key={String(isRegister)} onSubmit={handleAuth} className="soft-auth__form space-y-4" noValidate>
                   {isRegister && (
                     <div className="space-y-2">
                       <label htmlFor="login-username" className="block px-1 text-xs font-black text-slate-800 dark:text-slate-200">
@@ -280,7 +318,7 @@ export default function Login() {
                           required
                           autoComplete="name"
                           placeholder={isAr ? 'مثال: أحمد' : 'e.g. Alex'}
-                          className="min-h-12 w-full rounded-2xl border border-slate-300 bg-slate-50 px-4 pl-4 pr-11 text-sm font-medium text-slate-900 outline-none transition duration-200 placeholder:text-slate-400 focus:border-primary focus:bg-white focus:ring-4 focus:ring-primary/15 dark:border-slate-700 dark:bg-slate-800/90 dark:text-white dark:placeholder:text-slate-400 dark:focus:bg-slate-800 dark:focus:border-primary dark:focus:ring-primary/20"
+                          className="soft-auth__field min-h-12 w-full rounded-2xl border border-slate-300 bg-slate-50 px-4 pl-4 pr-11 text-sm font-medium text-slate-900 outline-none placeholder:text-slate-400 focus:border-primary focus:bg-white focus:ring-4 focus:ring-primary/15 dark:border-slate-700 dark:bg-slate-800/90 dark:text-white dark:placeholder:text-slate-400 dark:focus:bg-slate-800 dark:focus:border-primary dark:focus:ring-primary/20"
                         />
                       </div>
                     </div>
@@ -302,7 +340,7 @@ export default function Login() {
                         placeholder="name@example.com"
                         aria-invalid={Boolean(error)}
                         aria-describedby={error ? 'login-auth-error' : undefined}
-                        className="min-h-12 w-full rounded-2xl border border-slate-300 bg-slate-50 px-4 pl-4 pr-11 text-sm font-medium text-slate-900 outline-none transition duration-200 placeholder:text-slate-400 focus:border-primary focus:bg-white focus:ring-4 focus:ring-primary/15 dark:border-slate-700 dark:bg-slate-800/90 dark:text-white dark:placeholder:text-slate-400 dark:focus:bg-slate-800 dark:focus:border-primary dark:focus:ring-primary/20"
+                        className="soft-auth__field min-h-12 w-full rounded-2xl border border-slate-300 bg-slate-50 px-4 pl-4 pr-11 text-sm font-medium text-slate-900 outline-none placeholder:text-slate-400 focus:border-primary focus:bg-white focus:ring-4 focus:ring-primary/15 dark:border-slate-700 dark:bg-slate-800/90 dark:text-white dark:placeholder:text-slate-400 dark:focus:bg-slate-800 dark:focus:border-primary dark:focus:ring-primary/20"
                         dir="ltr"
                       />
                     </div>
@@ -316,7 +354,7 @@ export default function Login() {
                       <Lock className="pointer-events-none absolute inset-y-0 right-3.5 my-auto h-4.5 w-4.5 text-slate-400" aria-hidden="true" />
                       <input
                         id="login-password"
-                        type="password"
+                        type={showPassword ? 'text' : 'password'}
                         value={password}
                         onChange={(event) => setPassword(event.target.value)}
                         required
@@ -324,9 +362,21 @@ export default function Login() {
                         autoComplete={isRegister ? 'new-password' : 'current-password'}
                         aria-describedby={isRegister ? 'login-password-help' : error ? 'login-auth-error' : undefined}
                         placeholder="••••••••"
-                        className="min-h-12 w-full rounded-2xl border border-slate-300 bg-slate-50 px-4 pl-4 pr-11 text-sm font-medium text-slate-900 outline-none transition duration-200 placeholder:text-slate-400 focus:border-primary focus:bg-white focus:ring-4 focus:ring-primary/15 dark:border-slate-700 dark:bg-slate-800/90 dark:text-white dark:placeholder:text-slate-400 dark:focus:bg-slate-800 dark:focus:border-primary dark:focus:ring-primary/20"
+                        style={{ paddingLeft: '3rem' }}
+                        className="soft-auth__field min-h-12 w-full rounded-2xl border border-slate-300 bg-slate-50 px-4 pl-4 pr-11 text-sm font-medium text-slate-900 outline-none placeholder:text-slate-400 focus:border-primary focus:bg-white focus:ring-4 focus:ring-primary/15 dark:border-slate-700 dark:bg-slate-800/90 dark:text-white dark:placeholder:text-slate-400 dark:focus:bg-slate-800 dark:focus:border-primary dark:focus:ring-primary/20"
                         dir="ltr"
                       />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((current) => !current)}
+                        className="absolute inset-y-0 end-1.5 my-auto flex h-10 w-10 items-center justify-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 dark:hover:bg-slate-700 dark:hover:text-slate-100"
+                        aria-label={showPassword ? (isAr ? 'إخفاء كلمة المرور' : 'Hide password') : (isAr ? 'إظهار كلمة المرور' : 'Show password')}
+                        aria-pressed={showPassword}
+                      >
+                        <span key={showPassword ? 'off' : 'on'} className="soft-auth__theme-icon flex">
+                          {showPassword ? <EyeOff className="h-4.5 w-4.5" aria-hidden="true" /> : <Eye className="h-4.5 w-4.5" aria-hidden="true" />}
+                        </span>
+                      </button>
                     </div>
                     {isRegister && (
                       <p id="login-password-help" className="px-1 text-xs leading-5 text-slate-600 dark:text-slate-300">
@@ -336,7 +386,7 @@ export default function Login() {
                   </div>
 
                   {error && (
-                    <div id="login-auth-error" role="alert" aria-live="assertive" className="flex items-start gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 p-3 text-xs font-bold leading-5 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200">
+                    <div id="login-auth-error" role="alert" aria-live="assertive" className="soft-auth__error flex items-start gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 p-3 text-xs font-bold leading-5 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200">
                       <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                       <span>{error}</span>
                     </div>
@@ -345,7 +395,7 @@ export default function Login() {
                   <button
                     type="submit"
                     disabled={loading}
-                    className="flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl bg-[#EE8361] hover:brightness-110 px-5 py-3 text-sm font-black text-[#14100c] shadow-lg shadow-[#EE8361]/25 transition-all duration-200 active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-55 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#EE8361]/30 cursor-pointer"
+                    className="soft-auth__btn flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl bg-[#EE8361] hover:brightness-110 px-5 py-3 text-sm font-black text-[#14100c] disabled:cursor-not-allowed disabled:opacity-55 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#EE8361]/30 cursor-pointer"
                   >
                     {loading ? <RefreshCw className="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" /> : <LogIn className="h-4 w-4" aria-hidden="true" />}
                     <span>{isRegister ? (isAr ? 'إنشاء الحساب' : 'Create account') : (isAr ? 'تسجيل الدخول' : 'Sign in')}</span>
@@ -362,7 +412,7 @@ export default function Login() {
                   type="button"
                   onClick={handleGoogleSignIn}
                   disabled={loading}
-                  className="flex min-h-12 w-full items-center justify-center gap-3 rounded-2xl border border-slate-300 bg-white px-5 py-3 text-sm font-black text-slate-800 transition-all duration-200 hover:border-slate-400 hover:bg-slate-50 active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-55 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-primary/15 dark:border-slate-700 dark:bg-slate-800/80 dark:text-white dark:hover:bg-slate-800 cursor-pointer"
+                  className="soft-auth__google flex min-h-12 w-full items-center justify-center gap-3 rounded-2xl border border-slate-300 bg-white px-5 py-3 text-sm font-black text-slate-800 hover:border-slate-400 hover:bg-slate-50 active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-55 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-primary/15 dark:border-slate-700 dark:bg-slate-800/80 dark:text-white dark:hover:bg-slate-800 cursor-pointer"
                 >
                   <svg className="h-5 w-5" viewBox="0 0 24 24" aria-hidden="true">
                     <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4" />
@@ -422,7 +472,7 @@ export default function Login() {
                   />
 
                   {error && (
-                    <div id="login-auth-error" role="alert" aria-live="assertive" className="flex items-start justify-center gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 p-3 text-xs font-bold leading-5 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200">
+                    <div id="login-auth-error" role="alert" aria-live="assertive" className="soft-auth__error flex items-start justify-center gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 p-3 text-xs font-bold leading-5 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200">
                       <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                       <span>{error}</span>
                     </div>

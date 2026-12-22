@@ -40,6 +40,13 @@ describe('Quiz Space AuthModal UI contract', () => {
     expect(source).toContain('لن نوضح ما إذا كان البريد مسجلاً');
   });
 
+  it('keeps the soft-login surface: theme morph toggle, segmented flow, soft fields', () => {
+    expect(source).toContain('soft-auth__panel');
+    expect(source).toContain('soft-auth__segmented');
+    expect(source).toContain('setDarkMode(!darkMode)');
+    expect(source).toContain('soft-auth__field');
+  });
+
   it('does not pass a nullable user payload to the app after auth success', () => {
     expect(source).not.toContain('onSuccess');
     expect(source).toContain('await signIn(cleanEmail, password)');

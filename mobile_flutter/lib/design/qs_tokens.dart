@@ -201,6 +201,25 @@ class QsTokens extends ThemeExtension<QsTokens> {
         BoxShadow(color: shadowHard, offset: Offset(dx, dy)),
       ];
 
+  /// The soft-login shadow: layered blur instead of the letterpress
+  /// offset, for the auth sheet only (soft shadows + micro-interactions
+  /// inspo). Same ink, diffused — the rest of the app keeps the stamp.
+  /// [lift] 0 rests, 1 is the focused/hovered height.
+  List<BoxShadow> softShadow({double lift = 0}) => [
+        BoxShadow(
+          color: ink.withValues(alpha: isDark ? 0.55 : 0.14 + 0.06 * lift),
+          offset: Offset(0, 14 + 8 * lift),
+          blurRadius: 34 + 14 * lift,
+          spreadRadius: -12,
+        ),
+        BoxShadow(
+          color: ink.withValues(alpha: isDark ? 0.4 : 0.08 + 0.04 * lift),
+          offset: Offset(0, 5 + 3 * lift),
+          blurRadius: 14 + 6 * lift,
+          spreadRadius: -6,
+        ),
+      ];
+
   /// The games palette for this brightness. Same sheet, same values — the
   /// arcade and the app are one material now, and the nested token stays
   /// so game widgets keep reading `context.qs.game` unchanged.

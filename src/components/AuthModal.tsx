@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertCircle, ArrowRight, Check, Chrome, Lock, Mail, RefreshCw, ShieldCheck, Star, User as UserIcon, X } from 'lucide-react';
+import { AlertCircle, ArrowRight, Check, Chrome, Eye, EyeOff, Lock, Mail, Moon, RefreshCw, ShieldCheck, Star, Sun, User as UserIcon, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useTheme } from '../context/ThemeContext';
 import { OtpInput } from './OtpInput';
 import { EmailVerificationStep } from './EmailVerificationStep';
 import { SecurityChallengePanel } from './SecurityGate';
@@ -17,6 +18,8 @@ interface AuthModalProps {
 
 export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, initialMode = 'login' }) => {
   const { signIn, signInWithGoogle, signUp, verifyMfaCode, securityChallenge, passwordRecovery, clearPasswordRecovery, requestPasswordReset, verifyRecoveryCode, updatePassword, accountBlockedMessage } = useAuth();
+  const { darkMode, setDarkMode } = useTheme();
+  const [showPassword, setShowPassword] = useState(false);
 
   const [mode, setMode] = useState<'login' | 'register'>(initialMode);
   const [username, setUsername] = useState('');
@@ -248,7 +251,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, initialMo
 
   return (
     <OverlayPortal>
-    <div className="fixed inset-0 z-[9999] flex items-center justify-center overflow-y-auto overscroll-contain p-3 sm:p-6" dir="rtl">
+    <div className="soft-auth fixed inset-0 z-[9999] flex items-center justify-center overflow-y-auto overscroll-contain p-3 sm:p-6" dir="rtl">
       <button
         type="button"
         aria-label="إغلاق نافذة تسجيل الدخول"
@@ -260,27 +263,27 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, initialMo
         role="dialog"
         aria-modal="true"
         aria-labelledby="auth-dialog-title"
-        className="uipro-glass-surface relative my-auto flex max-h-[calc(100dvh-1.5rem)] w-full max-w-4xl overflow-y-auto rounded-[2rem] border border-white/60 dark:border-white/10 bg-white/85 dark:bg-slate-950/85 backdrop-blur-2xl shadow-[0_30px_100px_-35px_rgba(0,0,0,0.65)] motion-safe:animate-in motion-safe:fade-in motion-safe:zoom-in-95 motion-safe:duration-200 sm:max-h-[calc(100dvh-3rem)]"
+        className="soft-auth__panel relative my-auto flex max-h-[calc(100dvh-1.5rem)] w-full max-w-4xl overflow-y-auto rounded-[2rem] border border-white/60 dark:border-white/10 bg-white/90 dark:bg-slate-950/90 backdrop-blur-2xl motion-safe:animate-in motion-safe:fade-in motion-safe:zoom-in-95 motion-safe:duration-300 sm:max-h-[calc(100dvh-3rem)]"
         onClick={(event) => event.stopPropagation()}
       >
-        <section className="dark relative hidden w-[42%] shrink-0 overflow-hidden bg-[#031717] p-8 text-white lg:flex lg:flex-col lg:justify-between">
+        <section className="relative hidden w-[42%] shrink-0 overflow-hidden bg-[#EAF4F1] p-8 text-slate-900 dark:bg-[#031717] dark:text-white lg:flex lg:flex-col lg:justify-between">
           <div className="pointer-events-none absolute -left-24 top-12 h-64 w-64 rounded-full border border-[#2AC3BB]/10" />
           <div className="pointer-events-none absolute -left-10 top-28 h-44 w-44 rounded-full border border-[#2AC3BB]/15" />
           <div className="pointer-events-none absolute -bottom-24 -right-24 h-72 w-72 rounded-full bg-[#007472]/25 blur-[90px]" />
           <div className="relative z-10" dir="ltr">
             <MainLogo size="sm" showText />
-            <p className="mt-1 text-xs font-bold text-cyan-100/85" dir="rtl">تعلم أذكى، خطوة بخطوة</p>
+            <p className="mt-1 text-xs font-bold text-primary dark:text-cyan-100/85" dir="rtl">تعلم أذكى، خطوة بخطوة</p>
           </div>
 
           <div className="relative z-10 py-10">
-            <span className="inline-flex items-center gap-2 rounded-full border border-[#2AC3BB]/30 bg-[#2AC3BB]/10 px-3.5 py-1.5 text-xs font-black text-[#2AC3BB]">
+            <span className="inline-flex items-center gap-2 rounded-full border border-[#007472]/25 bg-white/70 px-3.5 py-1.5 text-xs font-black text-primary shadow-[0_8px_20px_-10px_rgba(0,116,114,0.5)] dark:border-[#2AC3BB]/30 dark:bg-[#2AC3BB]/10 dark:text-[#2AC3BB]">
               <span className="h-2 w-2 rounded-full bg-[#2AC3BB] animate-pulse" aria-hidden="true" />
               مساحة تعلم شخصية
             </span>
-            <h3 className="mt-5 text-3xl sm:text-4xl font-black leading-[1.25] tracking-tight text-white">
-              كل سؤال يقرّبك من <span className="bg-gradient-to-l from-[#2AC3BB] via-[#FCF6EE] to-[#EE8361] bg-clip-text text-transparent">هدفك.</span>
+            <h3 className="mt-5 text-3xl sm:text-4xl font-black leading-[1.25] tracking-tight text-slate-900 dark:text-white">
+              كل سؤال يقرّبك من <span className="bg-gradient-to-l from-[#2AC3BB] via-[#007472] to-[#EE8361] dark:via-[#FCF6EE] bg-clip-text text-transparent">هدفك.</span>
             </h3>
-            <p className="mt-5 text-sm leading-7 text-slate-200">
+            <p className="mt-5 text-sm leading-7 text-slate-600 dark:text-slate-200">
               احفظ اختباراتك، تابع تقدمك، وخلي أدوات الذكاء الاصطناعي تساعدك تذاكر بوضوح أكبر.
             </p>
           </div>
@@ -291,9 +294,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, initialMo
               { icon: ShieldCheck, label: 'تقدم محفوظ' },
               { icon: Check, label: 'نتائج واضحة' },
             ].map(({ icon: Icon, label }) => (
-              <div key={label} className="rounded-2xl border border-white/15 bg-white/[0.08] p-3">
+              <div key={label} className="rounded-2xl border border-white/70 bg-white/75 p-3 shadow-[0_14px_28px_-16px_rgba(18,59,47,0.35),inset_0_1px_0_rgba(255,255,255,0.9)] dark:border-white/15 dark:bg-white/[0.08] dark:shadow-none">
                 <Icon className="h-4 w-4 text-[#2AC3BB]" aria-hidden="true" />
-                <p className="mt-2 text-xs font-black text-white">{label}</p>
+                <p className="mt-2 text-xs font-black text-slate-800 dark:text-white">{label}</p>
               </div>
             ))}
           </div>
@@ -329,6 +332,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, initialMo
                         : (isRegister ? 'ابدأ مساحة تعلمك واحفظ تقدمك من أول اختبار.' : 'سجّل الدخول لمتابعة اختباراتك وتقدمك.')}
               </p>
             </div>
+            <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setDarkMode(!darkMode)}
+              className="soft-auth__google flex h-11 w-11 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2AC3BB]/40 dark:border-slate-700 dark:bg-slate-900 dark:text-amber-200 dark:hover:text-amber-100"
+              aria-label={darkMode ? 'التبديل إلى الوضع الفاتح' : 'التبديل إلى الوضع الداكن'}
+              aria-pressed={darkMode}
+            >
+              <span key={darkMode ? 'sun' : 'moon'} className="soft-auth__theme-icon flex">
+                {darkMode ? <Sun className="h-5 w-5" aria-hidden="true" /> : <Moon className="h-5 w-5" aria-hidden="true" />}
+              </span>
+            </button>
             <button
               type="button"
               onClick={handleClose}
@@ -337,6 +352,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, initialMo
             >
               <X className="h-5 w-5" aria-hidden="true" />
             </button>
+            </div>
           </div>
 
           {step === 'email' ? (
@@ -510,7 +526,28 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, initialMo
               </button>
             </form>
           ) : (
-            <form onSubmit={handleAuth} className="space-y-4" noValidate>
+            <>
+            <div className="soft-auth__segmented relative mb-6 grid grid-cols-2 rounded-full bg-slate-100 p-1 dark:bg-slate-900" role="tablist" aria-label="تسجيل الدخول أو إنشاء حساب">
+              <span
+                aria-hidden="true"
+                className="soft-auth__thumb absolute inset-y-1 start-1 w-[calc(50%-0.25rem)] rounded-full bg-white dark:bg-slate-800"
+                style={{ transform: isRegister ? 'translateX(-100%)' : 'translateX(0)' }}
+              />
+              {(['login', 'register'] as const).map((value) => (
+                <button
+                  key={value}
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === value}
+                  disabled={isBusy}
+                  onClick={() => { if (mode !== value) switchMode(); }}
+                  className={`relative z-10 min-h-11 rounded-full px-4 text-sm font-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:cursor-not-allowed ${mode === value ? 'text-slate-900 dark:text-white' : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100'}`}
+                >
+                  {value === 'login' ? 'تسجيل الدخول' : 'حساب جديد'}
+                </button>
+              ))}
+            </div>
+            <form key={mode} onSubmit={handleAuth} className="soft-auth__form space-y-4" noValidate>
               {isRegister && (
                 <AuthField label="الاسم الكامل" htmlFor="auth-username" icon={<UserIcon className="h-4.5 w-4.5" aria-hidden="true" />}>
                   <input
@@ -545,7 +582,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, initialMo
               <AuthField label="كلمة المرور" htmlFor="auth-password" icon={<Lock className="h-4.5 w-4.5" aria-hidden="true" />}>
                 <input
                   id="auth-password"
-                  type="password"
+                  type={showPassword ? 'text' : 'password'}
                   value={password}
                   onChange={(event) => setPassword(event.target.value)}
                   required
@@ -554,8 +591,20 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, initialMo
                   aria-describedby={isRegister ? 'auth-password-help' : error ? 'auth-error' : undefined}
                   placeholder="••••••••"
                   className={fieldClassName}
+                  style={{ paddingLeft: '3rem' }}
                   dir="ltr"
                 />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((current) => !current)}
+                  className="absolute inset-y-0 end-1.5 my-auto flex h-10 w-10 items-center justify-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                  aria-label={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                  aria-pressed={showPassword}
+                >
+                  <span key={showPassword ? 'off' : 'on'} className="soft-auth__theme-icon flex">
+                    {showPassword ? <EyeOff className="h-4.5 w-4.5" aria-hidden="true" /> : <Eye className="h-4.5 w-4.5" aria-hidden="true" />}
+                  </span>
+                </button>
               </AuthField>
               {isRegister && <p id="auth-password-help" className="-mt-1 px-1 text-xs leading-5 text-slate-600 dark:text-slate-300">{passwordRequirementMessage('ar')}</p>}
               {!isRegister && (
@@ -576,7 +625,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, initialMo
               <button
                 type="submit"
                 disabled={isBusy}
-                className="mt-1 flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl bg-[#EE8361] hover:brightness-110 px-5 py-3 text-sm font-black text-[#14100c] shadow-lg shadow-[#EE8361]/25 transition-all duration-200 active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-55 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#EE8361] cursor-pointer"
+                className="soft-auth__btn mt-1 flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl bg-[#EE8361] hover:brightness-110 px-5 py-3 text-sm font-black text-[#14100c] disabled:cursor-not-allowed disabled:opacity-55 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#EE8361] cursor-pointer"
               >
                 {loading ? <RefreshCw className="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" /> : <ArrowRight className="h-4 w-4 rtl:rotate-180" aria-hidden="true" />}
                 {isRegister ? 'إنشاء الحساب' : 'تسجيل الدخول'}
@@ -592,7 +641,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, initialMo
                 type="button"
                 onClick={() => void handleGoogleSignIn()}
                 disabled={isBusy}
-                className="flex min-h-12 w-full items-center justify-center gap-3 rounded-2xl border border-slate-300/80 bg-white px-4 py-3 text-sm font-bold text-slate-800 shadow-sm transition-all duration-200 hover:border-slate-400 hover:bg-slate-50 active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-55 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:hover:bg-slate-800 cursor-pointer"
+                className="soft-auth__google flex min-h-12 w-full items-center justify-center gap-3 rounded-2xl border border-slate-300/80 bg-white px-4 py-3 text-sm font-bold text-slate-800 hover:border-slate-400 hover:bg-slate-50 active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-55 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:hover:bg-slate-800 cursor-pointer"
               >
                 {googleLoading ? <RefreshCw className="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" /> : <Chrome className="h-5 w-5 text-red-500" aria-hidden="true" />}
                 {googleLoading ? 'جارٍ فتح Google...' : 'المتابعة باستخدام Google'}
@@ -608,6 +657,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, initialMo
                 </button>
               </div>
             </form>
+            </>
           )}
         </section>
       </div>
@@ -616,7 +666,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, initialMo
   );
 };
 
-const fieldClassName = 'min-h-12 w-full rounded-2xl border border-slate-300 bg-slate-50 px-4 pl-4 pr-11 text-sm font-medium text-slate-900 outline-none transition duration-200 placeholder:text-slate-500 focus:border-primary focus:bg-white focus:ring-4 focus:ring-primary/15 dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:placeholder:text-slate-400 dark:focus:bg-slate-900 dark:focus:border-primary dark:focus:ring-primary/20';
+const fieldClassName = 'soft-auth__field min-h-12 w-full rounded-2xl border border-slate-300 bg-slate-50 px-4 pl-4 pr-11 text-sm font-medium text-slate-900 outline-none placeholder:text-slate-500 focus:border-primary focus:bg-white focus:ring-4 focus:ring-primary/15 dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:placeholder:text-slate-400 dark:focus:bg-slate-900 dark:focus:border-primary dark:focus:ring-primary/20';
 
 function AuthField({ label, htmlFor, icon, children }: { label: string; htmlFor: string; icon: React.ReactNode; children: React.ReactNode }) {
   return (
@@ -632,7 +682,7 @@ function AuthField({ label, htmlFor, icon, children }: { label: string; htmlFor:
 
 function AuthError({ message }: { message: string }) {
   return (
-    <div id="auth-error" role="alert" aria-live="assertive" className="flex items-start gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 p-3 text-xs font-bold leading-5 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200">
+    <div id="auth-error" role="alert" aria-live="assertive" className="soft-auth__error flex items-start gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 p-3 text-xs font-bold leading-5 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200">
       <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
       <span>{message}</span>
     </div>
