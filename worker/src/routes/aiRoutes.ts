@@ -2736,7 +2736,8 @@ ${extraInstruction}`;
               .map((message: any) => (typeof message.content === 'string' ? message.content : ''))
               .join('\n');
             const outcome = await runCosmoTool(call, { env, request, userId: String(userId), isGuest, requestText });
-            used.push(call.name);
+            // Only a tool that worked counts as done: a failed one must not excuse a claim that it happened.
+            if (outcome.ok) used.push(call.name);
             send({ cosmo_tool: { name: call.name, status: outcome.ok ? 'done' : 'error', label: outcome.label } });
             if (outcome.ok === false && !outcome.askTopic) toolErrored = true;
             if (outcome.action) {

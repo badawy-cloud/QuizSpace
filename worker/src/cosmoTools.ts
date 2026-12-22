@@ -279,7 +279,14 @@ export interface ActedThisTurn {
 }
 
 const QUIZ_START_CLAIM = /(بدأت\s+(?:عملية\s+)?(?:توليد|إنشاء|انشاء|تحضير)\s*(?:ال)?(?:اختبار|كويز|امتحان)|بدأ\s+(?:توليد|إنشاء)\s+(?:ال)?اختبار|جاري\s+(?:توليد|إنشاء)\s+(?:ال)?(?:اختبار|كويز))/;
-const QUIZ_OPEN_CLAIM = /(?:هفتح\s+(?:لك|ليك)|فتحت\s+(?:لك|ليك)|فتحته\s+(?:لك|ليك)|سأفتح\s+(?:لك|ليك)|i'?ll open|i opened)/i;
+/**
+ * Opening, in every shape the model actually writes it: «فتحت ليك»، «فتحتهولك»، and - the one that slipped through -
+ * «تم فتح اختبار ... دلوقتي» / «الاختبار اتفتح على شاشتك». The passive forms were missing, so a claim to have opened
+ * something that never opened read as an ordinary answer.
+ */
+const QUIZ_OPEN_CLAIM = /(?:هفتح\s+(?:لك|ليك)|فتحت\s+(?:لك|ليك)|فتحته\s+(?:لك|ليك)|فتحتهولك|سأفتح\s+(?:لك|ليك)|تم\s+فتح|اتفتح|انفتح|بقى\s+مفتوح|i'?ll open|i opened|it'?s open now)/i;
+/** The same claim about a page: «فتحت صفحة اختباراتي» is only true when the app was told to move there. */
+const PAGE_OPEN_CLAIM = /(?:فتحت\s+(?:لك|ليك)?\s*(?:صفحة|الصفحه|الصفحة)|تم\s+فتح\s+(?:صفحة|الصفحه|الصفحة)|هفتح\s+(?:لك|ليك)?\s*(?:صفحة|الصفحه|الصفحة))/;
 const SEARCH_CLAIM = /(?:هدوّ?ر|هبحث|بحثت\s+(?:لك|ليك)|سأبحث|هشوف|هجيب\s+(?:لك|ليك)|i'?ll (?:search|look|check)|let me (?:search|look|check))/i;
 const WAIT_CLAIM = /(?:لحظة\s*(?:واحدة|واحده|صغيرة|صغيره)|ثواني|استنّى|استنى|انتظر|one (?:moment|second)|just a (?:moment|second)|give me a (?:moment|second))/i;
 
@@ -295,7 +302,14 @@ export function promisesWorkWithoutActing(text: string, acted: ActedThisTurn = {
   const tools = acted.tools || [];
   const actions = acted.actions || [];
   if (QUIZ_START_CLAIM.test(clean) && !tools.includes('generate_quiz') && !actions.includes('generate_quiz')) return true;
-  if (QUIZ_OPEN_CLAIM.test(clean) && !tools.includes('open_quiz') && !actions.includes('quiz')) return true;
+  // The action, not the tool: open_quiz can run and fail, and a failed open is exactly the turn where the model
+  // used to say it had opened the quiz anyway. The client only moves when it is handed the action.
+  // A page is checked first: «فتحت لك صفحة اختباراتي» also matches the open claim, and the thing it opened is a page.
+  if (PAGE_OPEN_CLAIM.test(clean)) {
+    if (!actions.includes('navigate')) return true;
+  } else if (QUIZ_OPEN_CLAIM.test(clean) && !actions.includes('quiz')) {
+    return true;
+  }
   if (SEARCH_CLAIM.test(clean) && !tools.some(tool => tool.startsWith('search_'))) return true;
   // A bare "one moment" is a promise of whatever comes next, so it only stands when something already ran.
   if (WAIT_CLAIM.test(clean) && tools.length === 0 && actions.length === 0) return true;
@@ -338,7 +352,8 @@ export async function recoverUnkeptPromise(
       { role: 'assistant', content: retry.text },
       { role: 'user', content: `<tool_result name="${call.name}" ok="${outcome.ok}">\n${outcome.result}\n</tool_result>\nأجب المستخدم الآن بلغته معتمدًا على النتيجة، وبدون أي وعد بعمل لسه هيحصل.` },
     ], { timeoutMs: 60_000, ...genOptions } as never);
-    const actedNow = { tools: [...(acted.tools || []), call.name], actions: [...(acted.actions || []), ...(outcome.action ? [outcome.action.type] : [])] };
+    // A tool that ran and failed leaves nothing done, so it does not excuse the claim.
+    const actedNow = { tools: outcome.ok ? [...(acted.tools || []), call.name] : [...(acted.tools || [])], actions: [...(acted.actions || []), ...(outcome.action ? [outcome.action.type] : [])] };
     const text = promisesWorkWithoutActing(answered.text, actedNow) ? COSMO_PROMISE_FAILED_TEXT : answered.text;
     return { text, tool: call.name, label: outcome.label, action: outcome.action };
   } catch (error) {

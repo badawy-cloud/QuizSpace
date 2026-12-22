@@ -194,3 +194,30 @@ describe('both chat doors run the recovery', () => {
     expect(stream).toContain('!madeFile && !startedQuiz');
   });
 });
+
+describe('claiming an open that never happened', () => {
+  it('flags «تم فتح اختبار ...» with nothing opened', () => {
+    const claimed = 'تم فتح اختبار Physiology summer bank دلوقتي. تقدر تبدأ تحل فيه، ولو محتاج مساعدة في أي سؤال أنا موجود!';
+    expect(promisesWorkWithoutActing(claimed)).toBe(true);
+  });
+
+  it('flags it even when open_quiz ran and failed, because nothing opened', () => {
+    const claimed = 'تم فتح اختبار Physiology summer bank دلوقتي.';
+    expect(promisesWorkWithoutActing(claimed, { tools: ['open_quiz'] })).toBe(true);
+  });
+
+  it('accepts it once the quiz action was really sent', () => {
+    const claimed = 'تم فتح اختبار Physiology summer bank دلوقتي.';
+    expect(promisesWorkWithoutActing(claimed, { tools: ['open_quiz'], actions: ['quiz'] })).toBe(false);
+  });
+
+  it('flags the passive form he saw on screen too', () => {
+    expect(promisesWorkWithoutActing('الاختبار اتفتح على شاشتك دلوقتي، وهتلاقي زر «ابدأ الاختبار» في نص الصفحة.')).toBe(true);
+    expect(promisesWorkWithoutActing('الاختبار اتفتح على شاشتك دلوقتي.', { actions: ['quiz'] })).toBe(false);
+  });
+
+  it('flags a page it says it opened with no navigation sent', () => {
+    expect(promisesWorkWithoutActing('فتحت لك صفحة اختباراتي.')).toBe(true);
+    expect(promisesWorkWithoutActing('فتحت لك صفحة اختباراتي.', { actions: ['navigate'] })).toBe(false);
+  });
+});
