@@ -5,6 +5,7 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfjsWorkerUrl from 'pdfjs-dist/build/pdf.worker.mjs?url';
 import { isUnreadableArabicLayer } from './pdfTextLayerRejection';
+import { PageRequestPacer } from './pageRequestPacer';
 import { pdfItemsToText, buildPdfTextLines, redFlagsForItems } from '../../worker/src/pdfTextLines';
 import { readColumns } from '../../worker/src/pdfColumns';
 
@@ -141,7 +142,12 @@ export async function ocrAttachment(att: OcrSource): Promise<OcrOutcome> {
   const models = new Set<string>();
   if (images.length) {
     const [{ fetchWithAuth }, { getApiUrl }] = await Promise.all([import('./authFetch'), import('./origin')]);
+    // The worker allows a fixed number of expensive AI calls a minute, and a scan is one call per
+    // batch: fired back to back, the second batch of a seven-page file competes with the first and
+    // pages come back empty. The same pacer generation uses spaces them.
+    const pacer = new PageRequestPacer();
     for (let start = 0; start < images.length; start += OCR_BATCH_PAGES) {
+      await pacer.beforeRequest();
       const batch = images.slice(start, start + OCR_BATCH_PAGES);
       const res = await fetchWithAuth(getApiUrl('/api/ai/cosmo-ocr'), {
         method: 'POST',
@@ -158,11 +164,41 @@ export async function ocrAttachment(att: OcrSource): Promise<OcrOutcome> {
       for (const result of data.pages || []) {
         if (result.failed || !String(result.text || '').trim()) {
           failed.add(result.page);
-          warningMessages.push(`صفحة ${result.page} فارغة أو فشل OCR.`);
         } else imageText.set(result.page, result.text);
       }
-      for (const pageNumber of data.failed || []) { failed.add(pageNumber); warningMessages.push(`صفحة ${pageNumber} فشل OCR.`); }
+      for (const pageNumber of data.failed || []) failed.add(pageNumber);
     }
+  }
+  // A page that came back empty is retried once on its own. The loss is transient - the same page
+  // reads fine in another run of the same file - and a lost page costs the reader questions without
+  // telling them, so one retry is worth more than any amount of explaining afterwards.
+  if (failed.size) {
+    const [{ fetchWithAuth }, { getApiUrl }] = await Promise.all([import('./authFetch'), import('./origin')]);
+    const retryPages = images.filter(page => failed.has(page.page));
+    for (const page of retryPages) {
+      try {
+        await pacer.beforeRequest();
+        const res = await fetchWithAuth(getApiUrl('/api/ai/cosmo-ocr'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pages: [page], ...(att.visionProvider ? { visionProvider: att.visionProvider } : {}) }),
+        });
+        if (!res.ok) continue;
+        const data = await res.json() as { pages?: Array<{ page: number; text: string; failed?: boolean }> };
+        const result = (data.pages || [])[0];
+        if (result && !result.failed && String(result.text || '').trim()) {
+          imageText.set(page.page, result.text);
+          failed.delete(page.page);
+          if (data.provider) providers.add(data.provider);
+          if (data.model) models.add(data.model);
+        }
+      } catch {
+        // The retry is best effort: a page that fails twice is reported, not hidden.
+      }
+    }
+  }
+  for (const pageNumber of [...failed].sort((a, b) => a - b)) {
+    warningMessages.push(`صفحة ${pageNumber} فارغة أو فشل OCR.`);
   }
   // Every page keeps its marker, even the one that came back with nothing. Dropping an empty page here
   // is what made a half-read paper report "3 من 3": the caller builds its parts from these markers, so a
