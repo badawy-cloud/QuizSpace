@@ -279,7 +279,7 @@ ${customInstruction ? `Additional instructions: ${customInstruction.slice(0, 100
     'Cache-Control': 'no-cache',
     'Connection': 'keep-alive',
     'Access-Control-Allow-Origin': allowedOrigins.includes(requestOrigin) ? requestOrigin : primaryOrigin,
-    'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-QS-Device-Id, X-QS-Device-Token',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
     'Vary': 'Origin',
     'X-Content-Type-Options': 'nosniff',

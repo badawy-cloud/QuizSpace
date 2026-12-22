@@ -278,8 +278,14 @@ async function handler(request: Request, env: Env, _ctx: WorkerExecutionContext)
     // Runs after the rate limit so a flood of refusals cannot flood the log either.
     if (isGuest && ACCOUNT_REQUIRED_AI_PATHS.has(path)) {
       await logGuestAiRefusal(env, path, request.headers.get('CF-Connecting-IP') || 'unknown');
+      // Arabic, and it says what to do: this refusal reaches a member's screen
+      // verbatim on the app's Cosmo bubble, and it was an English sentence in an
+      // Arabic app (Youssef, 22 Dec 12:17). The code is what clients key on.
       return json(
-        { error: 'Sign in to create quizzes or chat with Cosmo.', code: 'account_required' },
+        {
+          error: 'محتاجين نتأكد إنك مسجل دخول الأول. اقفل التطبيق وافتحه تاني، ولو الرسالة ظهرت تاني سجّل خروج وادخل من جديد.',
+          code: 'account_required',
+        },
         401,
         headers,
       );

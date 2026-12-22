@@ -16,7 +16,7 @@ export function isAllowedOrigin(request: Request, env: Env): boolean {
 export function cors(request: Request, env: Env): HeadersInit {
   const origin = request.headers.get('Origin') || '';
   const headers: Record<string, string> = {
-    'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-QS-Device-Id, X-QS-Device-Token',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
     'Vary': 'Origin',
     'Cache-Control': 'no-store',

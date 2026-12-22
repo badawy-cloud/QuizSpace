@@ -9,6 +9,7 @@ import 'package:firebase_auth/firebase_auth.dart' as firebase;
 import '../data/quizspace_repository.dart';
 import '../security/app_integrity.dart';
 import '../security/pinned_http.dart';
+import 'account_security_api.dart';
 
 /// One extraction job as the worker reports it.
 class ExtractionJob {
@@ -209,6 +210,7 @@ class ExtractionService {
       final request = method == 'GET'
           ? await client.getUrl(endpoint).timeout(const Duration(seconds: 10))
           : await client.postUrl(endpoint).timeout(const Duration(seconds: 10));
+      await attachWorkerDeviceHeaders(request.headers);
       request.headers
         ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
         ..set(HttpHeaders.acceptHeader, 'application/json');

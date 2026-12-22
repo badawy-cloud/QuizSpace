@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { getUserId, isEffectivePaidMembership, SupabaseConfigurationError } from './auth';
+import { getMobileBootstrap, getUserId, isEffectivePaidMembership, SupabaseConfigurationError } from './auth';
 import type { Env } from './platform';
 
 const env = {
@@ -69,5 +69,71 @@ describe('isGoldOrDiamondMembership', () => {
     expect(isGoldOrDiamondMembership({ is_premium: false, plan_id: 'gold' }, now)).toBe(false);
     expect(isGoldOrDiamondMembership({ is_premium: true, plan_id: 'gold', renewal_date: '2026-01-01' }, now)).toBe(false);
     expect(isGoldOrDiamondMembership(null, now)).toBe(false);
+  });
+});
+
+describe('the identity bridge', () => {
+  // The session function refuses a member with two-factor on unless the call
+  // names this device and its session, so the worker has to forward the
+  // handshake the app sent it. Without this the worker resolved a signed-in
+  // member as a guest and his Cosmo question was refused with "Sign in to
+  // create quizzes or chat with Cosmo" (Youssef, 22 Dec 12:17).
+  const bridgeEnv = {
+    SUPABASE_URL: 'https://project.supabase.co',
+    SUPABASE_ANON_KEY: 'test-anon-key',
+  } as unknown as Env;
+
+  it('forwards the device id and session token to the bootstrap', async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const original = globalThis.fetch;
+    globalThis.fetch = (async (url: unknown, init: unknown) => {
+      calls.push({ url: String(url), init: init as RequestInit });
+      return new Response(JSON.stringify({ app_user_uid: 'uid-1' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+    try {
+      const request = new Request('https://worker.test/api/ai/chat', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer firebase-token',
+          'x-qs-device-id': 'android-abc123',
+          'x-qs-device-token': 'session-token-xyz',
+        },
+      });
+      const bootstrap = await getMobileBootstrap(request, bridgeEnv);
+      expect(bootstrap?.app_user_uid).toBe('uid-1');
+      expect(calls).toHaveLength(1);
+      expect(calls[0].url).toContain('/functions/v1/mobile-firebase-session-v2');
+      expect(JSON.parse(String(calls[0].init.body))).toEqual({
+        action: 'bootstrap',
+        device_id: 'android-abc123',
+        device_session_token: 'session-token-xyz',
+      });
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
+  it('still asks for a bootstrap when the app sent no handshake', async () => {
+    const calls: Array<RequestInit> = [];
+    const original = globalThis.fetch;
+    globalThis.fetch = (async (_url: unknown, init: unknown) => {
+      calls.push(init as RequestInit);
+      return new Response(JSON.stringify({ app_user_uid: 'uid-2' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+    try {
+      const request = new Request('https://worker.test/api/ai/chat', {
+        headers: { Authorization: 'Bearer firebase-token' },
+      });
+      await getMobileBootstrap(request, bridgeEnv);
+      expect(JSON.parse(String(calls[0].body))).toEqual({ action: 'bootstrap' });
+    } finally {
+      globalThis.fetch = original;
+    }
   });
 });

@@ -16,6 +16,14 @@ export class SupabaseConfigurationError extends Error {
 export async function getMobileBootstrap(request: Request, env: Env): Promise<MobileBootstrap | null> {
   const authorization = request.headers.get('Authorization');
   if (!authorization?.startsWith('Bearer ') || env.SUPABASE_URL.includes('placeholder')) return null;
+  // The session function refuses a member who has two-factor on unless the call
+  // names this device and its session, so the handshake the app sent us travels
+  // with the bootstrap. Without it the worker resolved a signed-in member as a
+  // guest and answered his Cosmo question with "Sign in to create quizzes or chat
+  // with Cosmo" (Youssef, 22 Dec 12:17). The app attaches these headers to every
+  // worker call; see attachWorkerDeviceHeaders in mobile_flutter.
+  const deviceId = (request.headers.get('x-qs-device-id') || '').trim().slice(0, 128);
+  const deviceSessionToken = (request.headers.get('x-qs-device-token') || '').trim().slice(0, 256);
   try {
     const response = await fetchWithTimeout(`${env.SUPABASE_URL.replace(/\/$/, '')}/functions/v1/mobile-firebase-session-v2`, {
       method: 'POST',
@@ -25,7 +33,11 @@ export async function getMobileBootstrap(request: Request, env: Env): Promise<Mo
         'Content-Type': 'application/json',
         Accept: 'application/json',
       },
-      body: JSON.stringify({ action: 'bootstrap' }),
+      body: JSON.stringify({
+        action: 'bootstrap',
+        ...(deviceId ? { device_id: deviceId } : {}),
+        ...(deviceSessionToken ? { device_session_token: deviceSessionToken } : {}),
+      }),
     }, 10_000);
     if (!response.ok) return null;
     const payload = await response.json() as MobileBootstrap;
