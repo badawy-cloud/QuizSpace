@@ -1875,6 +1875,10 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
     // whole paper again, which is where a second copy of every question came from.
     resetScanLedger(scanRunKey(uploadedFile));
     if (!uploadedFile) return;
+    // Pages the run did not send, and why: the fallback loop fills this and the DIAG warning below
+    // reads it. It used to be declared inside the scan branch only, so the warning that reads it threw
+    // a ReferenceError whenever it ran - the segment never printed and the warning never published.
+    const skippedPageNotes: string[] = [];
     const activeExtractionMode = modeOverride || extractionMode;
     if (isGenerating) return;
       const appendFigureQuestions = async (target: any, baseInstruction: string): Promise<GenerationCoverage[]> => {
@@ -2222,7 +2226,6 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
           const pagesAlreadyRead = scanPagesWithRows(fallbackScanKey);
           const mergedScan: any = { title: '', description: '', questions: recordedScanRows(fallbackScanKey), warnings: [] as string[] };
           const fallbackPacer = new PageRequestPacer();
-          const skippedPageNotes: string[] = [];
           for (let scanIndex = 0; scanIndex < scanPages.length; scanIndex += 1) {
             // A page that is still empty after its re-read is named and skipped, not sent.
             if (!String(scanPages[scanIndex] || '').trim()) {

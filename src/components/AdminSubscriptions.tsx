@@ -643,8 +643,8 @@ export default function AdminSubscriptions({
       } else {
         showAppMessage(
           isAr
-            ? `فشل تحديث اشتراك العضو: ${error.message}`
-            : `Failed to update subscription: ${error.message}`,
+            ? `فشل تحديث اشتراك العضو: ${errorMsg}`
+            : `Failed to update subscription: ${errorMsg}`,
         );
       }
     } catch (err) {
