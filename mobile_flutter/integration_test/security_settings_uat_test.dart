@@ -174,11 +174,11 @@ void main() {
         return;
       }
       await tester.pump(const Duration(milliseconds: 400));
-      await binding.takeScreenshot('${id}-before');
+      await binding.takeScreenshot('$id-before');
       final before = _banners(tester);
       await tester.tap(finder.first, warnIfMissed: false);
       await _wait(tester, seconds: waitSeconds);
-      await binding.takeScreenshot('${id}-after');
+      await binding.takeScreenshot('$id-after');
       final after = _banners(tester);
       final appeared = after.where((b) => !before.contains(b)).toList();
       report.add('$id: tapped; banners after = '
