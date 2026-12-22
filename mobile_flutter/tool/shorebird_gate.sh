@@ -353,16 +353,29 @@ done
 # is the only control on the page that has shown a sign of reaching the server.
 pending_review() {
   dump sec-00-pending
-  if [ "$(exists sec-00-pending 'مراجعة')" != "FOUND" ]; then
+  if [ "$(exists sec-00-pending 'تعديلات غير محفوظة')" != "FOUND" ]; then
     echo "security 0: no pending change on the page when the walk arrived"
     return 0
   fi
-  echo "security 0: a pending change was waiting; before: $(screen_text sec-00-pending)"
-  tap_text sec-00-pending 'مراجعة' || true
-  sleep 8
-  shoot sec-00-review
-  dump sec-00-review
-  echo "security 0 after 'مراجعة': $(screen_text sec-00-review)"
+  # What this is: the accent-colour preview. It is local, it survives
+  # navigation, and «مراجعة» opens a save sheet that is client-side - it does
+  # not reach account-security. Opening it once put a sheet over the page and
+  # cost a whole run, so this records the fact and then throws the change away.
+  echo "security 0: a local pending change was on the page (theme preview): $(screen_text sec-00-pending)"
+  tap_text sec-00-pending 'تجاهل' || true
+  sleep 4
+  dump sec-00-cleared
+  if [ "$(exists sec-00-cleared 'تعديلات غير محفوظة')" = "FOUND" ]; then
+    # «تجاهل» can itself ask for confirmation; back out of whatever it opened.
+    for closer in 'رجوع من غير حفظ' 'إغلاق' 'تجاهل' 'تم'; do
+      if [ "$(exists sec-00-cleared "$closer")" = "FOUND" ]; then
+        tap_text sec-00-cleared "$closer" || true
+        sleep 3
+        dump sec-00-cleared
+      fi
+    done
+  fi
+  echo "security 0: after clearing: $(screen_text sec-00-cleared)"
 }
 
 # What this walk can and cannot prove, written down so nobody repeats it:
