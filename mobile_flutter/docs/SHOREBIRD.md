@@ -100,3 +100,26 @@ tag جديد (مثال `flutter-v3.4.4`). الـworkflow بيبني بـ
 - ده حساب **موقع**، والتطبيق بيرفضه بنفسه: «لو حسابك اتعمل على الموقع، كلمة
   السر بتاعته مش بتشتغل هنا». بوابة الترقية بتسجّل دخول بحساب
   `UAT_SIGNUP_EMAIL`، وهو العضو اللي اتعمل جوه التطبيق.
+
+### تصحيح مهم: العنوانين دول مش صناديق بريد حقيقية
+
+- `qa.agent.test.20260903@gmail.com` و`qa.agent.test.b.20260903@gmail.com`
+  **مش حسابات Google**. جوجل بترد على الأول بـ«Couldn't find this account».
+  يعني الاتنين عمرهم ما استقبلوا رسالة، والـFirebase بيبعت رسالة التفعيل
+  لحد ما حد يفتحها.
+- وده معناه إن أي مسار UAT بيعتمد على الحسابين دول كان مستحيل يعدّي خطوة
+  التحقق: دالة `mobile-firebase-session-v2` بترفض أي جلسة
+  `email_verified !== true`. المشكلة مش في Shorebird ولا في الـemulator.
+- حساب البوابة بقى صندوق بريد حقيقي: `qsgate65614f4e@guerrillamailblock.com`،
+  متسجّل في الـvault باسم **«Quiz Space Shorebird gate mailbox»**، ومكتوب
+  في `UAT_SIGNUP_EMAIL` و`UAT_SIGNUP_PASSWORD`. عضو Firebase بتاعه متأكّد
+  (`emailVerified: true`).
+- **لو احتاج تأكيد تاني** (عضو جديد، أو الحساب اتفصل): اعمل يوزر بـ
+  `accounts:signUp` على `identitytoolkit.googleapis.com` بمفتاح التطبيق
+  العام، وبعده `accounts:sendOobCode` بـ`requestType: VERIFY_EMAIL`،
+  اقرا الرسالة من API المزوّد، وبعدين `accounts:update` بالـ`oobCode`.
+  مفتاح التطبيق العام موجود في الـAPK المنشور، ومش محتاج service account
+  ولا صلاحية admin على المشروع.
+- عنوان Guerrilla Mail بيموت لو مفيش استخدام، لكن عضو Firebase بيفضل
+  متأكّد، فالبوابة بتكمل شغل بعد ما الصندوق يموت. اللي محتاج صندوق جديد
+  هو التحقق نفسه بس.
