@@ -268,7 +268,14 @@ open_settings() {
     done
     [ -n "$step" ] || break
     echo "security nav: tapping '$step' (attempt $i)"
-    tap_text sec-nav-$i "$step" || true
+    # A merged Flutter card answers at its bottom edge, not its centre: the
+    # settings row is the last line of the profile card.
+    xy=$(python3 tool/ui_node.py --bottom "$OUT/sec-nav-$i.xml" "$step" 2>/dev/null || echo MISSING)
+    if [ "$xy" = "MISSING" ]; then
+      tap_text sec-nav-$i "$step" || true
+    else
+      adb shell input tap $xy
+    fi
     sleep 5
   done
   dump sec-nav

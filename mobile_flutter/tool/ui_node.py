@@ -42,6 +42,26 @@ def main(argv):
     if not argv:
         print('MISSING')
         return 0
+    if argv[0] == '--bottom':
+        # A Flutter card merges its rows into one node, so the centre of the
+        # match is not the row: take the bottom edge of the smallest matching
+        # node instead, where the last row of that card sits.
+        path, needle = argv[1], argv[2]
+        hits = []
+        for node in ET.parse(path).getroot().iter():
+            m = BOUNDS.match(node.get('bounds') or '')
+            if not m:
+                continue
+            blob = (node.get('text') or '') + ' ' + (node.get('content-desc') or '')
+            if needle in blob:
+                x1, y1, x2, y2 = (int(v) for v in m.groups())
+                hits.append((y2 - y1, x1, y1, x2, y2))
+        if not hits:
+            print('MISSING')
+            return 0
+        _, x1, y1, x2, y2 = min(hits)
+        print(f'{(x1 + x2) // 2} {max(y1 + 20, y2 - 40)}')
+        return 0
     if argv[0] == '--exists':
         path, needle = argv[1], argv[2]
         hit = any(needle in n['text'] for n in nodes(path))
