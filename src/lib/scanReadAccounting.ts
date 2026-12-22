@@ -39,19 +39,32 @@ export function scanReadAccounting(input: {
 }): ScanReadAccounting {
   const pageCount = Math.max(0, Math.floor(Number(input.pageCount) || 0));
   const outcomes = Array.isArray(input.outcomes) ? input.outcomes : [];
-  const unread = new Set<number>();
-  for (const pageNumber of input.unreadWithoutOutcome || []) {
-    if (Number.isFinite(pageNumber)) unread.add(pageNumber);
-  }
+  // Rows come first, because they are the evidence. A page can arrive here already named unread -
+  // the re-read step names a page it could not rescue - and still be sent and answered later in the
+  // run; on his file all seven pages did exactly that, and the banner said 0 of 7 beside 48 questions.
+  // A page that returned rows was read, whoever named it unread before.
+  const readPages = new Set<number>();
   let read = 0;
   let rowsWithoutCoverage = 0;
   for (const outcome of outcomes) {
     if (!outcome || !Number.isFinite(outcome.pageNumber)) continue;
     if (outcome.rows > 0) {
       read += 1;
+      readPages.add(outcome.pageNumber);
       if (!outcome.hasCoverage) rowsWithoutCoverage += 1;
       continue;
     }
+    readPages.delete(outcome.pageNumber);
+  }
+  const unread = new Set<number>();
+  for (const pageNumber of input.unreadWithoutOutcome || []) {
+    if (!Number.isFinite(pageNumber)) continue;
+    if (readPages.has(pageNumber)) continue;
+    unread.add(pageNumber);
+  }
+  for (const outcome of outcomes) {
+    if (!outcome || !Number.isFinite(outcome.pageNumber)) continue;
+    if (outcome.rows > 0) continue;
     unread.add(outcome.pageNumber);
   }
   return {

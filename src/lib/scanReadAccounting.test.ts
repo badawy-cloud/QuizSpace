@@ -25,6 +25,15 @@ describe('what a scan run may call unread', () => {
     expect(accounting.rowsWithoutCoverage).toBe(0);
   });
 
+  it('lets rows overrule a page the re-read had named unread', () => {
+    // The shape that produced "0 of 7 parts read" beside a 48-question draft: the re-read names every
+    // page unread, then the page loop sends all seven anyway and every one of them answers.
+    const outcomes = [1, 2, 3, 4, 5, 6, 7].map(pageNumber => ({ pageNumber, rows: 7, hasCoverage: true }));
+    const accounting = scanReadAccounting({ pageCount: 7, outcomes, unreadWithoutOutcome: [1, 2, 3, 4, 5, 6, 7] });
+    expect(accounting.unread).toEqual([]);
+    expect(accounting.sectionsProcessed).toBe(7);
+  });
+
   it('keeps a page already known to be unread unread', () => {
     const accounting = scanReadAccounting({
       pageCount: 7,
