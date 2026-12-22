@@ -52,25 +52,53 @@ async function ocrWithWorkersAi(env: Env, data: string, mimeType: string): Promi
   return text;
 }
 
-/** Transcribes one page image. The provider chain is the proven reader for Arabic; Workers AI is the fallback. */
+/** Transcribes one page image. The preferred reader first, then the provider chain, then Workers AI. */
 export async function ocrPage(env: Env, data: string, mimeType: string, preferredProvider: 'cerebras' | undefined = undefined): Promise<OcrReadResult> {
+  const messages = [{ role: 'user' as const, content: [{ type: 'text', text: INSTRUCTION }, { type: 'image_url', image_url: { url: `data:${mimeType};base64,${data}` } }] }];
+  const options = { timeoutMs: 90_000, max_tokens: 4_000, temperature: 0, noReasoning: true };
+  const attempts: string[] = [];
+  let chainError: unknown = null;
+  const reasonOf = (error: unknown) => (error instanceof Error ? error.message : String(error ?? 'no error'));
+
+  // The preferred reader is a preference, not a gate. A dead Cerebras key used to send the page straight
+  // to Workers AI, which is the free allocation that runs out: on 22 Dec every scan came back empty
+  // while a perfectly good Gemini reader sat behind it in the chain, unused.
+  if (preferredProvider === 'cerebras' && env.CEREBRAS_API_KEY) {
+    try {
+      const text = cleanOcrText(await callCerebrasVision(env, messages, options));
+      if (text) return { text, provider: 'cerebras', model: CEREBRAS_VISION_MODEL };
+      attempts.push('cerebras: no text');
+    } catch (error) {
+      attempts.push(`cerebras: ${reasonOf(error)}`);
+    }
+  }
+  let answeredEmpty: OcrReadResult | null = null;
   try {
-    const result = preferredProvider === 'cerebras' && env.CEREBRAS_API_KEY
-      ? await callCerebrasVision(env, [{ role: 'user', content: [{ type: 'text', text: INSTRUCTION }, { type: 'image_url', image_url: { url: `data:${mimeType};base64,${data}` } }] }], { timeoutMs: 90_000, max_tokens: 4_000, temperature: 0, noReasoning: true }).then(text => ({ text, provider: 'cerebras', model: CEREBRAS_VISION_MODEL }))
-      : await generateWithProviderChain(
-      env,
-      [{ role: 'user', content: [{ type: 'text', text: INSTRUCTION }, { type: 'image_url', image_url: { url: `data:${mimeType};base64,${data}` } }] }],
-      { timeoutMs: 90_000, max_tokens: 4_000, temperature: 0, noReasoning: true },
-    );
+    const result = await generateWithProviderChain(env, messages, options);
     const text = cleanOcrText(result.text);
     if (text) return { text, provider: result.provider, model: result.model };
-    if (env.AI) return { text: cleanOcrText(await ocrWithWorkersAi(env, data, mimeType)), provider: 'workers-ai', model: WORKERS_AI_VISION_MODEL };
-    return { text: '', provider: result.provider, model: result.model };
+    // A reader that answered and found nothing is an empty page, not a failure: inventing a second
+    // reader for it is how a blank page turns into a provider error.
+    answeredEmpty = { text: '', provider: result.provider, model: result.model };
+    attempts.push(`${result.provider}: no text`);
   } catch (error) {
-    console.warn('cosmo ocr primary reader failed, trying Workers AI', error);
-    if (!env.AI) throw error;
-    return { text: cleanOcrText(await ocrWithWorkersAi(env, data, mimeType)), provider: 'workers-ai', model: WORKERS_AI_VISION_MODEL };
+    // The chain's own error is the one that names every provider it asked and what each said, so it is
+    // what the caller gets when nothing reads the page.
+    chainError = error;
+    attempts.push(`chain: ${reasonOf(error)}`);
   }
+  if (answeredEmpty) return answeredEmpty;
+  if (env.AI) {
+    try {
+      const text = cleanOcrText(await ocrWithWorkersAi(env, data, mimeType));
+      if (text) return { text, provider: 'workers-ai', model: WORKERS_AI_VISION_MODEL };
+      attempts.push('workers-ai: no text');
+    } catch (error) {
+      attempts.push(`workers-ai: ${reasonOf(error)}`);
+    }
+  }
+  if (chainError) throw chainError;
+  throw new Error(`every reader failed: ${attempts.join(' | ')}`);
 }
 
 /**
