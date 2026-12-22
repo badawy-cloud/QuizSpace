@@ -71,4 +71,9 @@ describe('findUnclearRows', () => {
   it('flags a stem too short to be a question', () => {
     expect(findUnclearRows([{ text: 'ما هذا؟' }], source).rows[0]).toMatchObject({ index: 0, suggestion: 'short' });
   });
+  it('does not flag ordinary English morphology', () => {
+    const english = 'has has has effects effects effects Phases Phases Phases which which which using using using';
+    const rows = [{ text: 'The slowing of the heart was produced by irrigating it with cold saline' }];
+    expect(findUnclearRows(rows, english).rows).toEqual([]);
+  });
 });

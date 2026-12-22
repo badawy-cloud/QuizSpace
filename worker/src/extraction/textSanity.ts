@@ -117,6 +117,10 @@ export function findUnclearRows(rows: Array<{ text?: string }>, sourceText: stri
       return;
     }
     for (const token of words(stem)) {
+      // The mangling this catches is Arabic OCR. A Latin hapax one edit from a common Latin word is
+      // ordinary English morphology - "was" beside "has", "affect" beside "effects", "phase" beside
+      // "Phases" - and flagging it marked ten clean rows of an English bank for review.
+      if (!/[\u0621-\u064A]/.test(token)) continue;
       if ((frequency.get(token) || 0) > 1 || commonSet.has(token)) continue;
       const twin = common.find(word => withinEditDistance(token, word, maxEditDistance(token)));
       if (twin) {

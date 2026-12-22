@@ -34,4 +34,11 @@ describe('dedupeOnStem', () => {
     const rows = [{ text: 'سؤال أول عن الحمل؟' }, { text: 'سؤال ثان عن الولادة؟' }];
     expect(dedupeOnStem(rows).questions).toHaveLength(2);
   });
+  it('never merges two rows the paper numbered differently', () => {
+    const rows = [
+      { number: 1, paperNumber: 1, text: 'What is the name of the apparatus shown in the figure?', options: ['Kymograph'], correctIndex: 0 },
+      { number: 22, paperNumber: 22, text: 'What is the name of the apparatus shown in the figure?', options: ['Sphygmomanometer'], correctIndex: 0 },
+    ];
+    expect(dedupeOnStem(rows).questions).toHaveLength(2);
+  });
 });

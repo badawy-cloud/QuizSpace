@@ -168,8 +168,18 @@ export function splitOptionsOnOneLine(line: string): Array<{ label: string; text
   let markers = [...value.matchAll(/(?:^|\s)([أ-يa-dA-D])\s*[\)\.]\s*/gu)];
   // An export that puts its option letter in a box prints "A نص الخيار" with no punctuation after the
   // letter. Two or more of those on one line are options; a single one is just a word starting with a
-  // letter, which is why the bare form is only accepted in company.
-  if (markers.length < 2) markers = [...value.matchAll(/(?:^|\s)([A-Da-d]|[أبجد])\s+/gu)];
+  // letter, which is why the bare form is only accepted in company. But a line that already carries
+  // a punctuated marker is one option whose text may hold bare single letters as words - "A. Placing
+  // a large drop of semen on a slide" split at every "a" and came back as two options - so the bare
+  // form is only read when no punctuated marker exists, and its labels must run in order (A B C…),
+  // never repeat: a repeated label is a word, not an option.
+  if (markers.length === 0) {
+    const bare = [...value.matchAll(/(?:^|\s)([A-Da-d]|[أبجد])\s+/gu)];
+    const order = 'abcdأبجد';
+    const inOrder = bare.every((marker, index) => index === 0
+      || order.indexOf(marker[1].toLowerCase()) > order.indexOf(bare[index - 1][1].toLowerCase()));
+    if (inOrder) markers = bare;
+  }
   if (markers.length < 2) return [];
   const pieces: Array<{ label: string; text: string }> = [];
   markers.forEach((marker, index) => {
@@ -663,6 +673,9 @@ export function analyserToPipelineQuestions(result: AnalyserResult): Array<Recor
       const correctAnswer = question.correctIndex === null ? '' : question.options[question.correctIndex]?.text ?? '';
       return {
         number: question.number,
+        // The paper's own number, trusted: two rows carrying different ones are two questions
+        // however alike their stems, and no dedupe pass may merge them.
+        paperNumber: question.number,
         text: question.text,
         type: question.type,
         options: question.options.map(option => option.text),

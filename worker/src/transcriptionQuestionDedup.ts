@@ -26,7 +26,20 @@ function contentWords(question: any): Set<string> {
   return new Set(normalized.split(' ').map(word => word.replace(/^و(?=.{3,})/u, '')).filter(word => word.length > 1 && !CONTENT_STOP_WORDS.has(word)));
 }
 
+/**
+ * Two rows the paper numbered differently are two questions, however alike their stems: a bank asks
+ * "What is the name of the apparatus shown in the figure?" at Q1 (kymograph) and again at Q22
+ * (sphygmomanometer), and stem identity alone deleted one of them. Only rows with no paper number,
+ * or the same one, may merge.
+ */
+export function differentPaperNumbers(left: any, right: any): boolean {
+  const a = Number(left?.paperNumber ?? (left?.analyserResolved ? left?.number : NaN));
+  const b = Number(right?.paperNumber ?? (right?.analyserResolved ? right?.number : NaN));
+  return Number.isInteger(a) && a > 0 && Number.isInteger(b) && b > 0 && a !== b;
+}
+
 function sameFactByConservativeOverlap(left: any, right: any): boolean {
+  if (differentPaperNumbers(left, right)) return false;
   if (normalizeArabicQuestionContent(left?.correctAnswer) !== normalizeArabicQuestionContent(right?.correctAnswer)) return false;
   const a = contentWords(left);
   const b = contentWords(right);
@@ -59,14 +72,18 @@ export function deduplicateSimilarQuestions<T extends Record<string, any>>(quest
       continue;
     }
     const existing = kept[duplicateIndex];
-    if (completenessScore(question) > completenessScore(existing)) {
+    // A paper-numbered row is the paper's own reading; a later unnumbered copy (a figure pass)
+    // never replaces it, however complete it looks - that is how complete stems came back truncated.
+    const existingIsPaper = Number.isInteger(Number((existing as any).paperNumber)) && Number((existing as any).paperNumber) > 0;
+    const candidateIsPaper = Number.isInteger(Number((question as any).paperNumber)) && Number((question as any).paperNumber) > 0;
+    if (!(existingIsPaper && !candidateIsPaper) && completenessScore(question) > completenessScore(existing)) {
       kept[duplicateIndex] = question;
       duplicatePairs.push({ kept: question.text, dropped: existing.text });
     } else {
       duplicatePairs.push({ kept: existing.text, dropped: question.text });
     }
   }
-  return { questions: kept.map((question, index) => ({ ...question, number: index + 1 })), duplicatesDropped: duplicatePairs.length, duplicatePairs };
+  return { questions: kept.map((question, index) => ({ ...question, number: Number.isInteger(Number(question.number)) && Number(question.number) > 0 ? Number(question.number) : index + 1 })), duplicatesDropped: duplicatePairs.length, duplicatePairs };
 }
 
 /**
@@ -114,7 +131,7 @@ export function dedupeOnStem<T extends Record<string, any>>(questions: T[]): { q
       kept.push(question);
       continue;
     }
-    const at = indexByStem.get(stem) ?? kept.findIndex(row => sameQuestion(stemWithoutLabel((row as any)?.text), stem));
+    const at = kept.findIndex(row => !differentPaperNumbers(row, question) && sameQuestion(stemWithoutLabel((row as any)?.text), stem));
     if (at === undefined || at < 0) {
       indexByStem.set(stem, kept.length);
       kept.push(question);

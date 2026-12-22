@@ -42,3 +42,11 @@ describe('options that share a line', () => {
     expect(analysed.questions.every(q => q.options.length === 4)).toBe(true);
   });
 });
+
+describe('a punctuated option whose text holds bare letters', () => {
+  it('does not split at the word "a"', () => {
+    expect(splitOptionsOnOneLine('A. Placing a large drop of semen on a slide and observing it')).toEqual([]);
+    expect(splitOptionsOnOneLine('B. A tail defect, which is a minor abnormality')).toEqual([]);
+    expect(splitOptionsOnOneLine('A. A cow with a retained placenta')).toEqual([]);
+  });
+});
