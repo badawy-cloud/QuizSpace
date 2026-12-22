@@ -28,13 +28,11 @@ import WelcomeAuthOverlay from './components/WelcomeAuthOverlay';
 import PopupBlockedModal from './components/PopupBlockedModal';
 import NetworkFailedModal from './components/NetworkFailedModal';
 import OfflineBanner from './components/OfflineBanner';
-import { PremiumCursor } from './components/PremiumCursor';
 import { PostRegisterOnboardingModal } from './components/PostRegisterOnboardingModal';
 import OverlayPortal from './components/OverlayPortal';
 import DailyQuizCard from './components/DailyQuizCard';
 import {ToastHost, showAppMessage} from './components/Toast';
 import { SecurityApprovalPrompt } from './components/SecurityGate';
-import ProcessingCenterBanner from './components/ProcessingCenterBanner';
 import CommandPalette from './components/CommandPalette';
 import { Star, Edit, Compass, Info, XCircle, Award, Volume2, Globe, Bell, AlertTriangle, ExternalLink, User, Bot, Zap, MessageCircle } from 'lucide-react';
 
