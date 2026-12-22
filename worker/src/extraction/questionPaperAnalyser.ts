@@ -529,7 +529,9 @@ export function analyseQuestionPaper(
       // option; the option reader would otherwise swallow it as one.
       const opensStem = Boolean(numberedStem && /[?:]\s*$/u.test(numberedStem.rest));
       const isOption = isOptionLine(line.text) && !opensStem;
-      if (!isOption && sawOption) closeBlock();
+      // "Answer: B" under the options is part of that question, not the start of the next one.
+      // Closing before it handed the label to the following block, which then lost its last options.
+      if (!isOption && sawOption && !ANSWER_LABEL.test(line.text)) closeBlock();
       pending.push(opensStem && numberedStem ? { text: numberedStem.rest, bold: line.bold } : line);
       if (isOption) sawOption = true;
     }
@@ -610,6 +612,20 @@ export function analyseQuestionPaper(
         if (line.bold) boldOptions.push(text);
         if (line.red) redOptions.push(text);
         continue;
+      }
+      // A wrapped option continues on the next plain line: "توفير علف متوازن / وماء نظيف باستمرار"
+      // or "...on a / slide and observing it". A continuation starts with a conjunction or
+      // preposition, or lower-case; a fresh explanation sentence does not, so it is not swallowed.
+      if (options_list.length && !labelAnswer && !option) {
+        const continuation = line.text.trim();
+        const lastOption = options_list[options_list.length - 1];
+        if (/^(?:و|أو\s|ل|في\s|من\s|إلى\s|على\s|مع\s)/u.test(continuation) || /^(?:and|or|to|for|with)\b/iu.test(continuation)
+          || /^[a-z]/.test(continuation)
+          || /[,،;؛]$/.test(lastOption.text.trim())) {
+          lastOption.text = `${lastOption.text} ${stripMarks(continuation)}`.trim();
+          if (markedLine(continuation)) lastOption.marked = true;
+          continue;
+        }
       }
       // A stem that already ends in a question mark is complete. The next plain line is a fragment the
       // renderer put on the same baseline ("...الأبقار؟ ملج") or the start of the next question; joining

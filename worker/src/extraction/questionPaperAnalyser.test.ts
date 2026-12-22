@@ -153,3 +153,27 @@ describe('segmentation shapes from generated banks', () => {
     expect(rows[0].options).toEqual(['1945', '1954', '1966', '1948']);
   });
 });
+
+describe('wrapped options and unnumbered papers', () => {
+  it('joins a wrapped option continuation to its option', () => {
+    const paper = [
+      '1. إذا كان لدى مزارع قطيع من الأبقار ويريد تحسين', 'إنتاج الحليب، فما العامل الأهم؟',
+      'أ) توفير علف متوازن', 'وماء نظيف باستمرار',
+      'ب) تقليل عدد مرات الحلب', 'ج) إلغاء الرعاية البيطرية', 'د) حبس الأبقار طوال اليوم',
+      'الإجابة الصحيحة: (أ) توفير علف متوازن وماء نظيف باستمرار',
+    ].join('\n');
+    const rows = analyserToPipelineQuestions(analyseQuestionPaper(paper)) as any[];
+    expect(rows[0].options[0]).toBe('توفير علف متوازن وماء نظيف باستمرار');
+    expect(rows[0].correctAnswer).toBe('توفير علف متوازن وماء نظيف باستمرار');
+  });
+
+  it('keeps each answer label with its own unnumbered question', () => {
+    const paper = [
+      'What is the capital of Japan?', 'A) Seoul', 'B) Tokyo', 'C) Beijing', 'D) Bangkok', 'Answer: B',
+      'Which animal is a mammal?', 'A) Shark', 'B) Dolphin', 'C) Octopus', 'D) Penguin', 'Answer: B',
+    ].join('\n');
+    const rows = analyserToPipelineQuestions(analyseQuestionPaper(paper)) as any[];
+    expect(rows.map(row => row.correctAnswer)).toEqual(['Tokyo', 'Dolphin']);
+    expect(rows.map(row => row.options.length)).toEqual([4, 4]);
+  });
+});
