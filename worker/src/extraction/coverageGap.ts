@@ -13,9 +13,9 @@
  */
 
 /** A line that opens with a question number: "40 ليس من أبعاد...", "40) ...", "40. ...", "40 - ...". */
-const NUMBERED_LINE = /^\s*(\d{1,3})\s*(?:[).:\-–—]\s*|\s+)(\S.*)$/u;
+const NUMBERED_LINE = /^\s*(\d{1,3})\s*[*_`]*\s*(?:[).:\-–—]\s*[*_`]*|\s+)(\S.*)$/u;
 /** A line that is only the number: the OCR puts it on its own line on some pages. */
-const NUMBER_ONLY_LINE = /^\s*(\d{1,3})\s*$/u;
+const NUMBER_ONLY_LINE = /^\s*(\d{1,3})\s*[*_`]*\s*[).:\-–—]?\s*[*_`]*\s*$/u;
 
 export interface NumberedQuestion {
   number: number;
@@ -38,8 +38,18 @@ function normalize(value: unknown): string {
  * The paper's own numbered questions, with the wording that follows each number. A number on a line
  * of its own takes the next line as its stem, which is how some pages print them.
  */
+/**
+ * The scan reading marks the paper's own numbers up: it writes "**1.** صدر الإعلان..." and
+ * "**2.**" on a line of its own. The markers are the reader's, not the paper's, so they come off
+ * before the number is looked for - otherwise every page of a paper the OCR marked up this way
+ * reads as unnumbered, and both the numbering cap and the coverage check go blind on it.
+ */
+function stripReadingMarkup(line: string): string {
+  return String(line || '').replace(/^[\s*_`#>]+/u, '');
+}
+
 export function numberedQuestionLines(text: string): NumberedQuestion[] {
-  const lines = String(text || '').split(/\r?\n/);
+  const lines = String(text || '').split(/\r?\n/).map(stripReadingMarkup);
   const out: NumberedQuestion[] = [];
   const known = new Set<number>();
   for (let i = 0; i < lines.length; i += 1) {
@@ -60,7 +70,11 @@ export function numberedQuestionLines(text: string): NumberedQuestion[] {
       // not a question. A real stem has words; a grid is mostly single characters.
       const tokens = stem.split(/\s+/).filter(Boolean);
       const singles = tokens.filter(token => token.length === 1).length;
-      if (tokens.length < 3 || singles / tokens.length >= 0.4) continue;
+      // A stem is made of words. A row of marks and answer fragments - the reading of a page whose
+      // questions were lost keeps only "☑ 20 (d) 50 (b)" - has the number but not the words, and it
+      // must not pass for a numbered question, or that page reads as numbered and is never re-read.
+      const wordy = tokens.filter(token => /\p{L}{2,}/u.test(token)).length;
+      if (tokens.length < 3 || singles / tokens.length >= 0.4 || wordy < 2) continue;
     }
     const number = Number((onlyNumber || inline)![1]);
     if (!Number.isInteger(number) || number < 1 || number > 400 || known.has(number)) continue;
