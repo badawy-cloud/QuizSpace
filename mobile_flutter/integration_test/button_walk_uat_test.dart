@@ -1,0 +1,242 @@
+// Every destination in the app, opened the way a member opens it, with the
+// server's own answers as the evidence.
+//
+// Why this drive exists. The button walk before it drove the app through
+// uiautomator and stalled on «الأمان والحساب», because Flutter publishes that
+// page as one merged accessibility node - a single android.view.View carrying
+// every control as text - so no tap could ever reach «تفعيل التحقق بخطوتين» or
+// «احفظ نسخة الآن» on its own. A widget finder reads the tree the app built
+// rather than the tree Android published, so each control is its own widget and
+// the tap lands where a finger would.
+//
+// What this proves, and what it does not. Every request that leaves the app
+// through its pinned package:http transport - the Supabase client, which is
+// where nearly every screen's data comes from - is recorded through
+// pinnedRequestObserver, so a destination that answers with real rows shows the
+// REST or RPC call behind them. A destination that draws content and makes no
+// request is showing something the server did not send, and that is the finding
+// this drive exists to produce. Requests that go out through dart:io (Cosmo's
+// chat, extraction, the account-security Edge Function) are not recorded here;
+// the drives that own those paths assert on their results instead.
+//
+// Nothing here is reachable from a release build: integration_test is a dev
+// dependency, no lib/ file imports it, and `flutter build apk --release` never
+// compiles this directory.
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:integration_test/integration_test.dart';
+import 'package:quizspace_mobile/data/quizspace_repository.dart';
+import 'package:quizspace_mobile/main.dart' as app;
+import 'package:quizspace_mobile/security/pinned_http.dart';
+import 'package:quizspace_mobile/screens/auth_screen.dart';
+import 'package:quizspace_mobile/screens/native_app_shell.dart';
+
+const String _email = String.fromEnvironment('UAT_EMAIL');
+const String _password = String.fromEnvironment('UAT_PASSWORD');
+
+/// The drawer's rows in the order the shell lists them: id, then the label a
+/// member reads. Hard-coded on purpose - this is the screen's contract, and a
+/// row that disappears or gets renamed is a finding, not a test that silently
+/// adapts.
+const List<List<String>> _destinations = <List<String>>[
+  <String>['landing', 'الرئيسية'],
+  <String>['explore', 'استكشاف'],
+  <String>['categories', 'التصنيفات'],
+  <String>['create', 'إنشاء اختبار'],
+  <String>['my-quizzes', 'اختباراتي'],
+  <String>['bookmarks', 'المحفوظة'],
+  <String>['classrooms', 'الفصول'],
+  <String>['community', 'المجتمع'],
+  <String>['messages', 'الرسائل'],
+  <String>['analytics', 'لوحة التحليلات'],
+  <String>['mock-exam', 'امتحان تجريبي'],
+  <String>['knowledge-duel', 'تحدي المعرفة'],
+  <String>['error-bank', 'بنك الأخطاء'],
+  <String>['admin', 'لوحة الإدارة'],
+  <String>['leaderboard', 'لوحة المتصدرين'],
+  <String>['achievements', 'سجل الإنجازات'],
+  <String>['rewards', 'المكافآت والألعاب'],
+  <String>['daily-tasks', 'مهامي اليومية'],
+  <String>['store', 'المتجر'],
+  <String>['offers', 'العروض'],
+  <String>['billing', 'الاشتراكات'],
+  <String>['aichat', 'المساعد كوزمو'],
+  <String>['whiteboard', 'السبورة الذكية'],
+  <String>['notifications', 'الإشعارات'],
+  <String>['settings', 'الإعدادات'],
+  <String>['support', 'الدعم الفني'],
+  <String>['customization', 'تخصيص الملف'],
+  <String>['profile', 'الملف'],
+];
+
+/// Every request the pinned transport sent, in order, as "METHOD host/path".
+final List<String> _requests = <String>[];
+
+void _record(String method, Uri url) {
+  final path = url.path.length > 70 ? '${url.path.substring(0, 70)}...' : url.path;
+  final query = url.query.isEmpty ? '' : '?${url.query.length > 40 ? '${url.query.substring(0, 40)}...' : url.query}';
+  _requests.add('$method ${url.host}$path$query');
+}
+
+/// Pumps until [finder] matches, or the deadline passes. The app animates
+/// continuously, so pumpAndSettle would never return.
+Future<bool> _pumpUntil(
+  WidgetTester tester,
+  Finder finder, {
+  Duration timeout = const Duration(seconds: 90),
+}) async {
+  final deadline = DateTime.now().add(timeout);
+  while (DateTime.now().isBefore(deadline)) {
+    await tester.pump(const Duration(milliseconds: 200));
+    if (finder.evaluate().isNotEmpty) return true;
+  }
+  return false;
+}
+
+/// Lets a screen's first load reach the server and answer.
+Future<void> _wait(WidgetTester tester, {int seconds = 6}) async {
+  final deadline = DateTime.now().add(Duration(seconds: seconds));
+  while (DateTime.now().isBefore(deadline)) {
+    await tester.pump(const Duration(milliseconds: 400));
+  }
+}
+
+Finder _inDrawer(String label) => find.descendant(
+      of: find.byType(Drawer),
+      matching: find.text(label),
+    );
+
+/// Opens the drawer from the shell's own menu button.
+Future<bool> _openDrawer(WidgetTester tester) async {
+  if (find.byType(Drawer).evaluate().isNotEmpty) return true;
+  final menu = find.byIcon(Icons.menu_rounded);
+  if (menu.evaluate().isEmpty) return false;
+  await tester.tap(menu.first, warnIfMissed: false);
+  await tester.pump(const Duration(milliseconds: 600));
+  return find.byType(Drawer).evaluate().isNotEmpty;
+}
+
+/// Scrolls the drawer until [label]'s row is on screen.
+Future<bool> _scrollDrawerTo(WidgetTester tester, String label) async {
+  final row = _inDrawer(label);
+  if (row.evaluate().isNotEmpty) return true;
+  final scrollables = find.descendant(
+    of: find.byType(Drawer),
+    matching: find.byType(Scrollable),
+  );
+  if (scrollables.evaluate().isEmpty) return false;
+  try {
+    await tester.scrollUntilVisible(
+      row,
+      220,
+      scrollable: scrollables.first,
+      maxScrolls: 60,
+    );
+  } catch (_) {
+    // Ran out of list: the caller records it.
+  }
+  await tester.pump(const Duration(milliseconds: 300));
+  return row.evaluate().isNotEmpty;
+}
+
+/// The first-run tour covers the shell once; a walk that leaves it up measures
+/// the tour, not the app.
+Future<void> _dismissTour(WidgetTester tester) async {
+  for (final label in <String>['تخطي الجولة', 'تخطي', 'لاحقاً']) {
+    final door = find.text(label);
+    if (door.evaluate().isNotEmpty) {
+      await tester.tap(door.first, warnIfMissed: false);
+      await tester.pump(const Duration(milliseconds: 500));
+      return;
+    }
+  }
+}
+
+void main() {
+  final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
+
+  testWidgets('every destination reaches the server', (tester) async {
+    final report = <String>[];
+    final dead = <String>[];
+
+    expect(
+      _email.isNotEmpty && _password.isNotEmpty,
+      isTrue,
+      reason: 'no credential reached the run: set UAT_EMAIL and UAT_PASSWORD',
+    );
+
+    // The recorder has to be in place before the app opens its client, which
+    // main() does at start-up.
+    pinnedRequestObserver = _record;
+
+    app.main();
+    final authShown = await _pumpUntil(tester, find.byType(AuthScreen));
+    expect(authShown, isTrue,
+        reason: 'the app never reached the sign-in screen: it crashed or stayed on a loading screen');
+
+    final repository = QuizSpaceRepository(
+      supabaseUrl: const String.fromEnvironment('SUPABASE_URL'),
+      supabaseAnonKey: const String.fromEnvironment('SUPABASE_ANON_KEY'),
+    );
+    await repository.signIn(email: _email, password: _password);
+    debugPrint('button walk: signed in as $_email');
+
+    final shellShown = await _pumpUntil(tester, find.byType(NativeAppShell));
+    expect(shellShown, isTrue,
+        reason: 'the signed-in app never reached the shell: the security gate, the update gate or a crash held it');
+
+    await binding.convertFlutterSurfaceToImage();
+    await tester.pump(const Duration(milliseconds: 600));
+    await _dismissTour(tester);
+    // The shell's own first load - profile, inbox, the plan - is what the
+    // header draws from. It is not attributed to a destination.
+    await _wait(tester, seconds: 5);
+    report.add('shell: opened; start-up requests = ${_requests.length}');
+    await binding.takeScreenshot('50-shell-opened');
+
+    var index = 0;
+    for (final destination in _destinations) {
+      index += 1;
+      final id = destination[0];
+      final label = destination[1];
+      final opened = await _openDrawer(tester);
+      if (!opened) {
+        report.add('$id: DRAWER DID NOT OPEN - the menu button is gone or the drawer never mounted');
+        dead.add('$id (drawer)');
+        continue;
+      }
+      final found = await _scrollDrawerTo(tester, label);
+      if (!found) {
+        report.add('$id: ROW NOT IN THE DRAWER («$label» not found)');
+        dead.add('$id (missing row)');
+        // Close the drawer the way the scrim does, so the next visit starts clean.
+        await tester.tapAt(const Offset(10, 400));
+        await tester.pump(const Duration(milliseconds: 400));
+        continue;
+      }
+      final before = _requests.length;
+      await tester.tap(_inDrawer(label).first, warnIfMissed: false);
+      await tester.pump(const Duration(milliseconds: 700));
+      await _wait(tester, seconds: 7);
+      await _dismissTour(tester);
+      final made = _requests.sublist(before);
+      final unique = <String>{};
+      for (final entry in made) {
+        if (unique.length >= 4) break;
+        unique.add(entry);
+      }
+      await binding.takeScreenshot('5${index.toString().padLeft(2, '0')}-$id');
+      if (made.isEmpty) {
+        report.add('$id: 0 requests | NOTHING REACHED THE SERVER on open');
+        dead.add(id);
+      } else {
+        report.add('$id: ${made.length} request(s) | ${unique.join(' ; ')}');
+      }
+    }
+
+    report.add('dead on open (no request at all): ${dead.isEmpty ? 'none' : dead.join(', ')}');
+    debugPrint('button walk report:\n${report.join('\n')}');
+  });
+}

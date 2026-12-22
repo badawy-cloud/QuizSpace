@@ -79,6 +79,17 @@ HttpClient createPinnedHttpClient({String? userAgent, Duration? connectionTimeou
 /// the Supabase SDK.
 http.Client createPinnedHttpPackageClient() => SwitchingHttpClient();
 
+/// Test-only observation point: every request that leaves through a pinned
+/// `package:http` client is reported here, method and URL, before it is sent.
+///
+/// The emulator drives use it to prove that a tap reached the server instead of
+/// reading the screen and guessing: a card can draw a cached list or a constant
+/// and look identical either way, and only the request says the backend
+/// answered. Nothing in the app writes this, so it is null in every build a
+/// member installs, and it never changes what is sent - the request goes out
+/// whether the observer is set, throws, or is null.
+void Function(String method, Uri url)? pinnedRequestObserver;
+
 /// A client that decides pinned or plain per request, so the remote switch can
 /// land after the first frame without the app having to wait for it. The SDK
 /// takes its client once, at initialize time; without this it would keep
@@ -89,6 +100,14 @@ class SwitchingHttpClient extends http.BaseClient {
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) {
+    final observer = pinnedRequestObserver;
+    if (observer != null) {
+      try {
+        observer(request.method, request.url);
+      } catch (_) {
+        // An observer that throws is a broken drive, never a broken request.
+      }
+    }
     if (pinningAllowed) {
       _pinned ??= IOClient(createPinnedHttpClient());
       return _pinned!.send(request);
