@@ -2262,10 +2262,12 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
               if (!(c?.questionsDropped > 0) && !untraceable.length && !grounding.length) return;
               const sample = (rows: any[], pick: (row: any) => string) => rows.slice(0, 2)
                 .map((row: any) => pick(row).replace(/\s+/g, ' ').slice(0, 26)).join(' ~ ');
-              const counts = `p${index + 1} drop=${c?.questionsDropped ?? 0} opts=${reasons.tooFewOptions ?? 0} key=${reasons.unresolvableAnswerKey ?? 0} ground=${reasons.unsupportedGrounding ?? 0} untr=${reasons.untraceableStems ?? 0} dup=${reasons.duplicates ?? 0} meta=${reasons.metaQuestions ?? 0} notsrc=${reasons.notInSource ?? 0}`;
+              const dropSamples: any[] = Array.isArray(reasons.notInSourceDropSamples) ? reasons.notInSourceDropSamples : [];
+              const counts = `p${index + 1} src=${reasons.sourceNumbered ?? 0} ret=${c?.questionsReturned ?? 0} drop=${c?.questionsDropped ?? 0} opts=${reasons.tooFewOptions ?? 0} key=${reasons.unresolvableAnswerKey ?? 0} ground=${reasons.unsupportedGrounding ?? 0} untr=${reasons.untraceableStems ?? 0} dup=${reasons.duplicates ?? 0} meta=${reasons.metaQuestions ?? 0} notsrc=${reasons.notInSource ?? 0}`;
               const untrSample = untraceable.length ? ` untrSample=[${sample(untraceable, (row: any) => `${row?.question ?? ''}|${row?.missing ?? ''}`)}]` : '';
               const groundSample = grounding.length ? ` groundSample=[${sample(grounding, (row: any) => `${row?.question ?? ''}|${row?.term ?? ''}`)}]` : '';
-              lines.push(`${counts}${untrSample}${groundSample}`);
+              const dropSample = dropSamples.length ? ` dropSample=[${dropSamples.map((row: any) => `${String(row?.stem ?? '').replace(/\s+/g, ' ').slice(0, 22)}|${row?.share ?? ''}`).join(' ~ ')}]` : '';
+              lines.push(`${counts}${untrSample}${groundSample}${dropSample}`);
             });
             publishGenerationCoverage(lines.length && fallbackMerged
               ? { ...fallbackMerged, warnings: [...(fallbackMerged.warnings || []), `DIAG ${lines.join(' || ')}`] }

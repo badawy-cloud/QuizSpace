@@ -859,6 +859,10 @@ export async function handleAiRoutes(
     // from the rows that were dropped.
     let flaggedNotInSource = 0;
     const notInSourceFlagSamples: Array<{ index: number; stem: string; share?: number }> = [];
+    // TEMP DIAGNOSTIC: the rows the stem guard dropped, so a run can say whether the model's stem or
+    // the part's transcription is the reason they did not line up.
+    const notInSourceDropSamples: Array<{ index: number; stem: string; share?: number }> = [];
+    let numberedInSource = 0;
     let answerLabelsDropped = 0;
     const answerLabelSamples: string[] = [];
     // Essay answers the source does not support, dropped rather than shipped as a key.
@@ -1250,9 +1254,13 @@ export async function handleAiRoutes(
       // A scan's transcription is an approximate reading, so a stem that only partly lines up is a
       // draft to check rather than a question that was never on the paper: it is kept and flagged,
       // and the count is reported on its own line. The text-layer path keeps the plain drop.
+      numberedInSource = paperNumbers.size;
       const inSource = filterStemsNotInSource(questions as any[], transcription, { flagBelowThreshold: true, floorShare: 0.4 });
       questions = inSource.rows as typeof questions;
       droppedNotInSource = inSource.dropped.length;
+      for (const sample of inSource.dropped) {
+        if (notInSourceDropSamples.length < 5) notInSourceDropSamples.push(sample);
+      }
       flaggedNotInSource = inSource.flagged.length;
       for (const sample of inSource.flagged) {
         if (notInSourceFlagSamples.length < 20) notInSourceFlagSamples.push(sample);
@@ -1384,6 +1392,8 @@ export async function handleAiRoutes(
         metaQuestions: droppedMetaQuestions,
         notInSource: droppedNotInSource,
         notInSourceFlagged: flaggedNotInSource,
+        sourceNumbered: numberedInSource,
+        notInSourceDropSamples: notInSourceDropSamples.slice(0, 3),
         essayHeadings: essayHeadingsAdded,
       },
     };
