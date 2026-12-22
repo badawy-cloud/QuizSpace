@@ -30,3 +30,31 @@ export function pdfTextLayerRejectionNotice(rejection: PdfTextLayerRejection): s
   const size = rejection.chars > 0 ? ` (${rejection.chars} حرفًا)` : '';
   return `طبقة النص داخل الملف مش مقروءة${size}، فقرأنا صفحاته كصور بدلًا منها.`;
 }
+
+/** Arabic script, including the presentation forms a broken export leaves behind. */
+const ARABIC_SCRIPT = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
+/** Letters that make a run read as Arabic rather than as symbols that happen to sit in the block. */
+const ARABIC_LETTER = /[\u0621-\u064A\u066E-\u06D3\u06FA-\u06FF]/;
+/** What a real document keeps: letters, digits, spaces and punctuation. Everything else is noise. */
+const VISIBLE_ALLOWED = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFFA-Za-z0-9\s\u2000-\u206F\u00A0-\u00BF\u060C\u061B\u061F\u066A-\u066D\u2010-\u2027\u2030-\u205E\u2190-\u21FF]/;
+
+/**
+ * True when a page's text layer holds Arabic that no reader could use.
+ *
+ * The same rule the worker applies to a whole PDF, applied here one page at a time: this side is the
+ * one that can draw a page, so a page whose layer is noise is drawn and read as an image instead of
+ * being transcribed from characters that were never the document.
+ */
+export function isUnreadableArabicLayer(text: string): boolean {
+  const value = String(text ?? '');
+  if (!ARABIC_SCRIPT.test(value)) return false;
+  const visible = value.replace(/\s+/g, '');
+  if (!visible) return false;
+  const arabicLetters = (value.match(/[\u0621-\u064A\u066E-\u06D3\u06FA-\u06FF]/g) || []).length;
+  if (arabicLetters / visible.length < 0.5) return true;
+  const noise = Array.from(visible).filter(char => !VISIBLE_ALLOWED.test(char)).length;
+  if (noise / visible.length > 0.12) return true;
+  const words = value.split(/\s+/).filter(Boolean);
+  const singleLetters = words.filter(word => word.length === 1 && ARABIC_LETTER.test(word)).length;
+  return words.length >= 5 && singleLetters / words.length >= 0.35;
+}

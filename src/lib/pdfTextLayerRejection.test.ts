@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PDF_TEXT_LAYER_REJECTED, parsePdfTextLayerRejection, pdfTextLayerRejectionNotice } from './pdfTextLayerRejection';
+import { PDF_TEXT_LAYER_REJECTED, parsePdfTextLayerRejection, pdfTextLayerRejectionNotice, isUnreadableArabicLayer } from './pdfTextLayerRejection';
 
 describe('the worker telling this side a PDF layer cannot be read', () => {
   it('reads the rejection out of a job error message', () => {
@@ -17,5 +17,21 @@ describe('the worker telling this side a PDF layer cannot be read', () => {
     const notice = pdfTextLayerRejectionNotice({ reader: 'pdfjs', chars: 26362 });
     expect(notice).toContain('26362');
     expect(notice).toContain('صور');
+  });
+});
+
+describe('a page whose own layer is noise', () => {
+  it('flags the glyph soup a broken font map produces', () => {
+    const scrambled = `صدر الإعلان العالمي لحقوق الإنسان في عام ${'×Υˆ'.repeat(20)}`;
+    expect(isUnreadableArabicLayer(scrambled)).toBe(true);
+  });
+
+  it('keeps a page that really is Arabic', () => {
+    expect(isUnreadableArabicLayer('صدر الإعلان العالمي لحقوق الإنسان في عام 1948')).toBe(false);
+  });
+
+  it('says nothing about a page that carries no Arabic at all', () => {
+    expect(isUnreadableArabicLayer('Veterinary Economics - 80 MCQs')).toBe(false);
+    expect(isUnreadableArabicLayer('')).toBe(false);
   });
 });
