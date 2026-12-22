@@ -285,14 +285,31 @@ export function useQuizGenerator() {
                 return '';
               }
               const cardTexts: string[] = [];
-              for (const band of bands) {
+              for (let cardIndex = 0; cardIndex < bands.length; cardIndex += 1) {
+                const band = bands[cardIndex];
+                // The page is one row of the bar, so a card pass inside it has no counter of its own:
+                // the message carries it instead, or the minute looks like a stall.
+                setProgress({
+                  current: 0,
+                  total: parts.length,
+                  stage: 'scanning',
+                  message: `جارٍ قراءة الصفحة ${pageNumber} من ${pageCount} بطاقة بطاقة... (${cardIndex + 1} من ${bands.length})`,
+                });
                 const rendered = await renderPdfPageImage(file, pageNumber, { fromFraction: band.from, toFraction: band.to });
                 await pacer.beforeRequest();
                 const cardOcr = await ocrAttachment({ name: rendered.name, data: rendered.data, mimeType: rendered.mimeType });
                 cardTexts.push(cardOcr.text);
               }
               const key = printedKeyBlock(cardTexts);
-              console.info('SCAN-CARDS', { page: pageNumber, bands: bands.length, cards: cardTexts.length, printedKey: key.pairs });
+              // The head of each card's own reading, so where the number actually sits can be read off
+              // the record instead of guessed at from the crop.
+              console.info('SCAN-CARDS', {
+                page: pageNumber,
+                bands: bands.length,
+                cards: cardTexts.length,
+                printedKey: key.pairs,
+                heads: cardTexts.map(text => String(text || '').replace(/\s+/g, ' ').trim().slice(0, 70)),
+              });
               return [cardTexts.join('\n\n'), key.text].filter(Boolean).join('\n\n');
             },
             onCardRead: pageNumber => setProgress({
