@@ -64,7 +64,9 @@ class _QuizCompanionState extends State<QuizCompanion> {
   bool _videoReady = false;
   bool _reduceMotion = false;
 
-  double get _height => widget.size * 1.16;
+  /// البطاقة عرضية: ارتفاعها في صف الحالة لازم يفضل في حدود الماسكوت القديم
+  /// (46x57) عشان مايزقّش نص الحالة وزرار «جرّب تاني» ولا ينزّل السؤال.
+  double get _height => widget.size * 0.74;
 
   Duration get _phaseElapsed =>
       DateTime.now().difference(_phaseStartedAt ?? DateTime.now());
@@ -318,7 +320,7 @@ class _QuizCompanionState extends State<QuizCompanion> {
 
   Widget _stillFigure(String asset) => ClipRect(
     child: Transform.scale(
-      scale: 1.34,
+      scale: 1.04,
       alignment: Alignment.topCenter,
       child: Image.asset(
         asset,

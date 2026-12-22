@@ -864,7 +864,7 @@ class _SolveBody extends StatelessWidget {
                           ? QuizSolveView.letters[selectedIndex]
                           : null,
                       streak: correctStreak >= 3,
-                      size: MediaQuery.sizeOf(context).width >= 430 ? 84 : 58,
+                      size: MediaQuery.sizeOf(context).width >= 430 ? 76 : 64,
                     ),
                     const SizedBox(width: QsSpace.sm),
                     Expanded(

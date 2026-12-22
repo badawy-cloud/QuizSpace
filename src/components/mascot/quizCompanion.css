@@ -15,7 +15,9 @@
   position: relative;
   flex: none;
   width: var(--qc-size);
-  height: calc(var(--qc-size) * 1.16);
+  /* البطاقة عرضية مش طولية: ارتفاعها في صف الحالة لازم يفضل زي الماسكوت
+     القديم (57) عشان مايزقّش زرار «جرّب تاني» ولا ينزّل السؤال. */
+  height: calc(var(--qc-size) * 0.74);
   border-radius: calc(var(--qc-size) * 0.2);
   overflow: hidden;
   isolation: isolate;
@@ -107,11 +109,11 @@
   user-select: none;
   -webkit-user-drag: none;
 }
-/* صور الأبلكيشن طولها 800 مقابل عرض 640: بنزوّم شوية عشان الوش يبان
-   من غير ما نقصّ الكتفين. */
+/* صور الأبلكيشن طولها 800 مقابل عرض 640، والنافذة عرضية: cover بيقصّ
+   الطول لوحده، فمحتاجين زووم بسيط بس. */
 .qc__figure img {
-  transform: scale(1.34);
-  transform-origin: 50% 2%;
+  transform: scale(1.04);
+  transform-origin: 50% 0%;
 }
 /* فيديو الشغل مقصوص بورتريه أصلاً، وخلفيته بيضة زي النافذة. */
 .qc__figure video {
