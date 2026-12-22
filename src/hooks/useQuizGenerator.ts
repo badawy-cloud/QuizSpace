@@ -209,8 +209,12 @@ export function useQuizGenerator() {
           const missing = pageNumbers.find(page => !recoveredPageNumbers.includes(page)) || 1;
           throw new Error(`الصفحة ${missing} ما اتقريتش. لم يتم إنشاء اختبار من قراءة ناقصة.`);
         }
-        const emptyPage = ocr.text.split(/^--- صفحة \d+ ---$/m).slice(1).findIndex(page => !page.trim());
-        if (emptyPage >= 0) throw new Error(`الصفحة ${emptyPage + 1} ما اتقريتش. لم يتم إنشاء اختبار من قراءة ناقصة.`);
+        // A page that came back empty is named, not thrown away and not hidden: the run continues with
+        // the pages it did read, and the banner says which ones are missing from the count.
+        const unreadPages = [...new Set([
+          ...(ocr.emptyPages || []),
+          ...ocr.failed,
+        ])].sort((a, b) => a - b);
         // The text pages' own lines, with the file's font weight, so the route can read the answers from the
         // document instead of asking a model to guess them. Absent for a file that was all images.
         // A file counts as having its own text only when most of its pages carry one. A scan often
@@ -242,12 +246,18 @@ export function useQuizGenerator() {
           const partCoverages: any[] = [];
           let failedPages = 0;
           for (let index = 0; index < parts.length; index += 1) {
+            const pageNumber = recoveredPageNumbers[index] || index + 1;
+            if (!parts[index].trim()) {
+              // Nothing was read off this page. Sending it would spend a request to be told so again.
+              if (!unreadPages.includes(pageNumber)) unreadPages.push(pageNumber);
+              continue;
+            }
             setProgress({
               current: index,
               total: parts.length,
               percentage: Math.round((index / parts.length) * 100),
               stage: 'extracting',
-              message: `جارٍ استخراج أسئلة الصفحة ${index + 1} من ${parts.length}...`,
+              message: `جارٍ استخراج أسئلة الصفحة ${pageNumber} من ${pageCount}...`,
             });
             try {
               // Each request is its own one-page document: the marker says page 1 and the count says 1,
@@ -282,13 +292,24 @@ export function useQuizGenerator() {
               if (part.warnings?.length) merged.warnings.push(...part.warnings);
             } catch (error) {
               failedPages += 1;
-              merged.warnings.push(`تعذر استخراج أسئلة الصفحة ${index + 1}: ${error instanceof Error ? error.message : String(error)}`);
+              merged.warnings.push(`تعذر استخراج أسئلة الصفحة ${pageNumber}: ${error instanceof Error ? error.message : String(error)}`);
+              if (!unreadPages.includes(pageNumber)) unreadPages.push(pageNumber);
             }
           }
           if (!merged.questions.length) throw new Error(merged.warnings[0] || 'تعذر استخراج أسئلة من صفحات الملف.');
           if (failedPages) merged.warnings.push(`تعذر استخراج أسئلة ${failedPages} من ${parts.length} صفحات.`);
           result = merged;
-          result.coverage = partCoverages.length ? mergeGenerationCoverage(partCoverages, merged.questions.length) : undefined;
+          const coverage = partCoverages.length ? mergeGenerationCoverage(partCoverages, merged.questions.length) : null;
+          if (coverage && unreadPages.length) {
+            // The number the reader sees has to account for every page in the file, or a 24-question
+            // result looks like the whole paper.
+            const pagesText = [...unreadPages].sort((a, b) => a - b).join('، ');
+            coverage.warnings = [...new Set([
+              ...(coverage.warnings || []),
+              `الصفحة ${pagesText} من ${pageCount} رجعت من غير نص، فأسئلتها ناقصة من العدد ده.`,
+            ])];
+          }
+          result.coverage = coverage || undefined;
         }
         console.info('Scanned-PDF quiz pipeline timing', { pageCount, ocrWallMs: ocr.wallMs, totalWallMs: Date.now() - scanTimer, transcriptionChars: ocr.text.length, warnings: result.warnings, coverage: result.coverage });
         accumulatedQuestions = result.questions || [];

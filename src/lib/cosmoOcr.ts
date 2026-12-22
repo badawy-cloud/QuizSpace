@@ -23,7 +23,7 @@ export interface OcrPageInput { page: number; text?: string; data?: string; mime
  */
 export interface OcrLine { text: string; bold: boolean; red?: boolean }
 
-export interface OcrOutcome { text: string; pages: number; textPages: number[]; imagePages: number[]; failed: number[]; providers: string[]; models: string[]; truncated: boolean; warnings?: string[]; wallMs?: number; lines?: OcrLine[] }
+export interface OcrOutcome { text: string; pages: number; textPages: number[]; imagePages: number[]; failed: number[]; emptyPages?: number[]; providers: string[]; models: string[]; truncated: boolean; warnings?: string[]; wallMs?: number; lines?: OcrLine[] }
 
 const bytesOf = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 const OCR_IMAGE_MIME = 'image/jpeg';
@@ -164,10 +164,14 @@ export async function ocrAttachment(att: OcrSource): Promise<OcrOutcome> {
       for (const pageNumber of data.failed || []) { failed.add(pageNumber); warningMessages.push(`صفحة ${pageNumber} فشل OCR.`); }
     }
   }
-  const text = pages.map(page => {
+  // Every page keeps its marker, even the one that came back with nothing. Dropping an empty page here
+  // is what made a half-read paper report "3 من 3": the caller builds its parts from these markers, so a
+  // page with no marker cannot be counted, and cannot be named to the reader.
+  const pageTextOf = (page: OcrPageInput): string => {
     const pageText = typeof page.text === 'string' ? page.text : imageText.get(page.page) || '';
-    return pageText.trim() ? `--- صفحة ${page.page} ---\n${pageText.trim()}` : '';
-  }).join('\n\n');
+    return pageText.trim();
+  };
+  const text = pages.map(page => `--- صفحة ${page.page} ---\n${pageTextOf(page)}`).join('\n\n');
   return {
     text,
     pages: pages.length,
@@ -177,6 +181,7 @@ export async function ocrAttachment(att: OcrSource): Promise<OcrOutcome> {
     providers: [...providers],
     models: [...models],
     truncated: prepared.totalPages > pages.length,
+    emptyPages: pages.filter(page => !pageTextOf(page)).map(page => page.page),
     warnings: warningMessages,
     wallMs: Date.now() - startedAt,
     lines: collectedLines,
