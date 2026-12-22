@@ -71,3 +71,29 @@ describe('a second OCR that splits the paper differently', () => {
     expect(scanPageTextAlreadyRead(runKey, 'في قطيع من 240 بقرة أظهرت 15% شبقًا صامتًا')).toBe(false);
   });
 });
+
+describe('one ledger across the copies the bundler emits', () => {
+  it('hands a second copy of this module the pages the first copy recorded', async () => {
+    const runKey = scanRunKey(file);
+    resetScanLedger(runKey);
+    recordScanPage(runKey, 2, [{ text: 'q' }], '٢. أي من هذه الحيوانات مبيض مستحث؟');
+    // The served build carried two copies of this module, one in the scan hook's chunk and one in
+    // the creator's, and the fallback read the empty copy. A second instance stands in for it.
+    const secondId = './scanPageLedger?copy=2';
+    const second = (await import(/* @vite-ignore */ secondId)) as typeof import('./scanPageLedger');
+    const first = await import('./scanPageLedger');
+    // Same module, same namespace object; a second copy is a different one.
+    expect(second).not.toBe(first);
+    expect(second.scanPageRowCount(runKey, 2)).toBe(1);
+    expect(second.recordedScanRows(runKey)).toHaveLength(1);
+    expect(second.scanPageTextAlreadyRead(runKey, '٢. أي من هذه الحيوانات مبيض مستحث؟')).toBe(true);
+  });
+
+  it('keeps its state where every copy can reach it', () => {
+    const runKey = 'held.pdf:9';
+    resetScanLedger(runKey);
+    recordScanPage(runKey, 1, [{ text: 'y' }]);
+    const holder = (globalThis as any).__quizSpaceScanLedger_v1;
+    expect(holder.runs.get(runKey).get(1)).toHaveLength(1);
+  });
+});

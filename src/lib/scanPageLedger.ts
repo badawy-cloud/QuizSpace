@@ -18,9 +18,39 @@ export interface ScanRow {
   [key: string]: unknown;
 }
 
-const runs = new Map<string, Map<number, ScanRow[]>>();
+/**
+ * The state lives on globalThis, not in this module's scope.
+ *
+ * The bundler emits this module twice: once in the chunk that carries the scan hook, once in the
+ * chunk that carries the creator's fallback. Each copy gets its own module scope, so the primary
+ * recorded its pages into one copy's Map and the fallback read the other copy's - it always found
+ * an empty ledger and read every page of the paper a second time, which is fourteen AI requests
+ * where seven do. One key on globalThis is the same object for every copy the bundler emits.
+ */
+const LEDGER_STATE_KEY = '__quizSpaceScanLedger_v1';
+
+interface ScanLedgerState {
+  runs: Map<string, Map<number, ScanRow[]>>;
+  pageTexts: Map<string, Map<number, string>>;
+}
+
+function ledgerState(): ScanLedgerState {
+  const holder = globalThis as unknown as Record<string, ScanLedgerState | undefined>;
+  const existing = holder[LEDGER_STATE_KEY];
+  if (existing && existing.runs instanceof Map && existing.pageTexts instanceof Map) return existing;
+  const created: ScanLedgerState = { runs: new Map(), pageTexts: new Map() };
+  holder[LEDGER_STATE_KEY] = created;
+  return created;
+}
+
+function runsMap(): Map<string, Map<number, ScanRow[]>> {
+  return ledgerState().runs;
+}
+
 /** The text each page was read from, so a second OCR that splits the paper differently still matches. */
-const pageTexts = new Map<string, Map<number, string>>();
+function textsMap(): Map<string, Map<number, string>> {
+  return ledgerState().pageTexts;
+}
 
 /**
  * One key per user action: the same file in the same run, whether the primary or the fallback asks.
@@ -36,20 +66,20 @@ export function scanRunKey(file: { name?: string; size?: number } | null | undef
 
 export function resetScanLedger(runKey: string): void {
   if (!runKey) return;
-  runs.delete(runKey);
-  pageTexts.delete(runKey);
+  runsMap().delete(runKey);
+  textsMap().delete(runKey);
 }
 
 export function recordScanPage(runKey: string, pageIndex: number, rows: unknown, pageText?: unknown): void {
   if (!runKey || !Number.isInteger(pageIndex) || pageIndex < 0) return;
-  const run = runs.get(runKey) || new Map<number, ScanRow[]>();
+  const run = runsMap().get(runKey) || new Map<number, ScanRow[]>();
   run.set(pageIndex, Array.isArray(rows) ? (rows as ScanRow[]) : []);
-  runs.set(runKey, run);
+  runsMap().set(runKey, run);
   const text = String(pageText ?? '').trim();
   if (text) {
-    const texts = pageTexts.get(runKey) || new Map<number, string>();
+    const texts = textsMap().get(runKey) || new Map<number, string>();
     texts.set(pageIndex, text);
-    pageTexts.set(runKey, texts);
+    textsMap().set(runKey, texts);
   }
 }
 
@@ -77,7 +107,7 @@ function words(text: string): Set<string> {
  */
 export function scanPageTextAlreadyRead(runKey: string, pageText: unknown, threshold = 0.6): boolean {
   const text = String(pageText ?? '').trim();
-  const texts = pageTexts.get(runKey);
+  const texts = textsMap().get(runKey);
   if (!text || !texts || !texts.size) return false;
   const incoming = words(text);
   if (!incoming.size) return false;
@@ -94,7 +124,7 @@ export function scanPageTextAlreadyRead(runKey: string, pageText: unknown, thres
 /** Pages that produced at least one row. A page that was read and produced nothing is not here. */
 export function scanPagesWithRows(runKey: string): Set<number> {
   const pages = new Set<number>();
-  const run = runs.get(runKey);
+  const run = runsMap().get(runKey);
   if (!run) return pages;
   run.forEach((rows, index) => { if (rows.length) pages.add(index); });
   return pages;
@@ -110,7 +140,7 @@ export function scanPagesWithRows(runKey: string): Set<number> {
  */
 export function ledgerDiagnostics(): string {
   const parts: string[] = [];
-  runs.forEach((pages, key) => {
+  runsMap().forEach((pages, key) => {
     const indices = [...pages.keys()].sort((left, right) => left - right);
     parts.push(`${key}=${indices.length}[${indices.map(index => `${index}:${(pages.get(index) || []).length}`).join(',')}]`);
   });
@@ -118,14 +148,14 @@ export function ledgerDiagnostics(): string {
 }
 
 export function recordedScanRows(runKey: string): ScanRow[] {
-  const run = runs.get(runKey);
+  const run = runsMap().get(runKey);
   if (!run) return [];
   return [...run.keys()].sort((left, right) => left - right).flatMap(index => run.get(index) || []);
 }
 
 /** How many rows this run holds for one page. Zero means the page was read and produced nothing. */
 export function scanPageRowCount(runKey: string, index: number): number {
-  const run = runs.get(runKey);
+  const run = runsMap().get(runKey);
   if (!run) return 0;
   return (run.get(index) || []).length;
 }
