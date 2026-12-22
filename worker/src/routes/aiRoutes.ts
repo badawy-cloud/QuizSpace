@@ -1357,7 +1357,7 @@ export async function handleAiRoutes(
             'هذه الأسئلة مستخرجة من ملف مصوّر (سكان)، وقراءتها تقديرية. راجع كل سؤال وإجابته قبل النشر.',
             // TEMP DIAGNOSTIC (one run, then reverted): whether the printed answer line reached the
             // questions at all, and how often it was refused because its letter and wording disagreed.
-            ...(printedKeyUsable || printedKeyOverrode || printedKeyDisagreed
+            ...(printedKeyLabels || printedKeyUsable || printedKeyOverrode || printedKeyDisagreed
               ? [`DIAG2 printed-key lines=${printedKeyLabels} usable=${printedKeyUsable} overrode=${printedKeyOverrode} disagreed=${printedKeyDisagreed}`]
               : []),
             // Kept, not dropped: a reader has to know that some rows are drafts, and how many.
