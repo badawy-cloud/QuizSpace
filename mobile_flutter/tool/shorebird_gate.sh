@@ -249,14 +249,27 @@ tap_and_record() {
 }
 
 open_settings() {
-  local menu
-  for menu in 'فتح القائمة' 'القائمة' 'حسابي' 'الملف الشخصي'; do
-    dump sec-nav
-    if [ "$(exists sec-nav 'الإعدادات')" = "FOUND" ]; then break; fi
-    if [ "$(exists sec-nav "$menu")" = "FOUND" ]; then
-      tap_text sec-nav "$menu" || true
-      sleep 3
+  # One step at a time, and back to the home screen between attempts: the old
+  # loop tapped every menu it could find in a row, so each tap undid the one
+  # before it and the walk always ended up on the home screen.
+  local i step
+  for i in 1 2 3; do
+    dump sec-nav-$i
+    # Already there?
+    if [ "$(exists sec-nav-$i 'الإعدادات')" = "FOUND" ]; then
+      tap_text sec-nav-$i 'الإعدادات' || true
+      sleep 5
+      return 0
     fi
+    # The profile card names its own settings row; the nav bar names the tab.
+    step=''
+    for label in 'حسابك وإعداداته' 'حسابي' 'الملف الشخصي' 'فتح القائمة' 'القائمة'; do
+      if [ "$(exists sec-nav-$i "$label")" = "FOUND" ]; then step="$label"; break; fi
+    done
+    [ -n "$step" ] || break
+    echo "security nav: tapping '$step' (attempt $i)"
+    tap_text sec-nav-$i "$step" || true
+    sleep 5
   done
   dump sec-nav
   if [ "$(exists sec-nav 'الإعدادات')" = "FOUND" ]; then
