@@ -313,7 +313,7 @@ class _QuizCompanionState extends State<QuizCompanion> {
 
     final figure = wantsVideo && _videoReady && !_reduceMotion
         ? _videoFigure()
-        : _stillFigure(still);
+        : _stillFigure(still, poster: wantsVideo);
 
     return Transform.translate(
       offset: Offset(dx, phase == QuizCompanionPhase.wrong ? _height * .02 : 0),
@@ -325,19 +325,45 @@ class _QuizCompanionState extends State<QuizCompanion> {
     );
   }
 
-  Widget _stillFigure(String asset) => ClipRect(
-    child: Transform.scale(
-      scale: 1.04,
-      alignment: Alignment.topCenter,
-      child: Image.asset(
-        asset,
-        fit: BoxFit.cover,
-        alignment: Alignment.topCenter,
-        filterQuality: FilterQuality.medium,
-        gaplessPlayback: true,
-      ),
-    ),
-  );
+  Widget _stillFigure(String asset, {required bool poster}) {
+    if (poster) {
+      // بوستر الكليب مربع أصلاً: cover من غير تشويه.
+      return ClipRect(
+        child: Transform.scale(
+          scale: 1.04,
+          alignment: Alignment.topCenter,
+          child: Image.asset(
+            asset,
+            fit: BoxFit.cover,
+            alignment: Alignment.topCenter,
+            filterQuality: FilterQuality.medium,
+            gaplessPlayback: true,
+          ),
+        ),
+      );
+    }
+    // صور الحالات 640×800: نفس قصّة أفاتار CosmoMascot بالظبط —
+    // الارتفاع 1.9 ضعف القطر وبنسبة الأبعاد الأصلية، فالراس والجذع
+    // كبار ومالي الدايرة، مش الجسم كله مضغوط جوّاها.
+    final bustHeight = widget.size * 1.9;
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Positioned(
+          top: -widget.size * .04,
+          left: (widget.size - bustHeight * 640 / 800) / 2,
+          child: Image.asset(
+            asset,
+            width: bustHeight * 640 / 800,
+            height: bustHeight,
+            fit: BoxFit.contain,
+            filterQuality: FilterQuality.medium,
+            gaplessPlayback: true,
+          ),
+        ),
+      ],
+    );
+  }
 
   Widget _videoFigure() {
     final video = _video!;

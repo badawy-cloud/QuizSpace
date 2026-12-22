@@ -446,9 +446,11 @@ class _MascotMediaState extends State<_MascotMedia> {
             SizedBox(width: size, height: size),
       );
     }
-    // قصّة الأفاتار: الصورة أطول من الدايرة (1.7 ضعف القطر) وطالعة
-    // لفوق شوية، فاللي يبان الراس والجذع كبار والرجلين برّه القصّ.
-    final bustHeight = size * 1.7;
+    // قصّة الأفاتار: الصورة بنسبة أبعادها الأصلية (640×800) من غير أي
+    // ضغط، وارتفاعها 1.9 ضعف القطر، فاللي يبان الراس والجذع كبار
+    // ومالي الدايرة زي الأفاتار — مش الجسم كله مضغوط جوّاها. النزول
+    // 4% بس بيخلي فوق الراس هامش صغير بدل ما تتقصّ من فوق.
+    final bustHeight = size * 1.9;
     return SizedBox(
       width: size,
       height: size,
@@ -456,7 +458,7 @@ class _MascotMediaState extends State<_MascotMedia> {
         clipBehavior: Clip.none,
         children: [
           Positioned(
-            top: -size * .10,
+            top: -size * .04,
             left: (size - bustHeight * 640 / 800) / 2,
             child: Image.asset(
               widget.state.assetPath,
