@@ -12,6 +12,123 @@ import {
   type PendingApproval,
 } from '../lib/accountSecurity';
 
+/** How many digits a security code has. */
+const CODE_LENGTH = 6;
+
+/** m:ss for the resend countdown. */
+function mmss(seconds: number) {
+  const m = Math.floor(seconds / 60);
+  const s = Math.max(0, seconds % 60);
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+/**
+ * Six digits in six boxes, the way a code is typed everywhere else. One field
+ * with a "000000" hint reads as a form; a code reads as a code when each digit
+ * has its own box, the caret moves on by itself, a pasted code lands whole, and
+ * the last digit submits.
+ */
+function CodeBoxes({
+  value,
+  disabled,
+  invalid,
+  onChange,
+  onComplete,
+}: {
+  value: string;
+  disabled?: boolean;
+  invalid?: boolean;
+  onChange: (next: string) => void;
+  onComplete: (code: string) => void;
+}) {
+  const length = CODE_LENGTH;
+  const refs = useRef<Array<HTMLInputElement | null>>([]);
+  const [digits, setDigits] = useState<string[]>(() =>
+    Array.from({ length }, (_, i) => value[i] ?? ''),
+  );
+
+  // The parent owns the code: when it clears it (a wrong code), the boxes clear.
+  useEffect(() => {
+    if (value === '') setDigits(Array.from({ length }, () => ''));
+  }, [value]);
+
+  const focusAt = (index: number) => {
+    const box = refs.current[Math.min(length - 1, Math.max(0, index))];
+    box?.focus();
+    box?.select();
+  };
+
+  const commit = (next: string[]) => {
+    setDigits(next);
+    const joined = next.join('');
+    onChange(joined);
+    if (joined.length === length) onComplete(joined);
+  };
+
+  const type = (index: number, raw: string) => {
+    const typed = raw.replace(/\D/g, '');
+    if (typed === '') {
+      const next = [...digits];
+      next[index] = '';
+      commit(next);
+      return;
+    }
+    const next = [...digits];
+    if (typed.length > 1) {
+      // A pasted or autofilled code lands whole, from the box it landed in.
+      for (let i = 0; i < typed.length && index + i < length; i += 1) {
+        next[index + i] = typed[i];
+      }
+      commit(next);
+      focusAt(index + typed.length);
+      return;
+    }
+    next[index] = typed;
+    commit(next);
+    if (index < length - 1) focusAt(index + 1);
+  };
+
+  return (
+    <div role="group" aria-label="security code" dir="ltr" className="flex justify-center gap-2">
+      {digits.map((digit, index) => (
+        <input
+          key={index}
+          ref={(el) => {
+            refs.current[index] = el;
+          }}
+          type="text"
+          inputMode="numeric"
+          autoComplete={index === 0 ? 'one-time-code' : 'off'}
+          maxLength={length}
+          disabled={disabled}
+          value={digit}
+          aria-label={`digit ${index + 1}`}
+          onChange={(event) => type(index, event.target.value)}
+          onFocus={(event) => event.target.select()}
+          onKeyDown={(event) => {
+            if (event.key === 'Backspace' && digit === '' && index > 0) {
+              event.preventDefault();
+              const next = [...digits];
+              next[index - 1] = '';
+              commit(next);
+              focusAt(index - 1);
+            } else if (event.key === 'ArrowLeft' && index > 0) {
+              event.preventDefault();
+              focusAt(index - 1);
+            } else if (event.key === 'ArrowRight' && index < length - 1) {
+              event.preventDefault();
+              focusAt(index + 1);
+            }
+          }}
+          className={`h-16 w-full min-w-0 rounded-2xl border bg-slate-50 text-center font-mono text-2xl font-black text-slate-900 outline-none transition focus:border-primary focus:ring-4 focus:ring-primary/15 disabled:opacity-60 dark:bg-slate-800/90 dark:text-white ${
+            invalid ? 'border-rose-400 dark:border-rose-500/60' : 'border-slate-300 dark:border-slate-700'
+          }`}
+        />
+      ))}
+    </div>
+  );
+}
+
 /**
  * The unified second-factor challenge on a new browser: approve from a
  * trusted device by number matching, or type a TOTP / recovery code, or
@@ -26,7 +143,15 @@ export function SecurityChallengePanel({ lang }: { lang: 'ar' | 'en' }) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [denied, setDenied] = useState(false);
+  const [recovery, setRecovery] = useState(false);
+  const [resendLeft, setResendLeft] = useState(0);
   const challenge = securityChallenge?.challenge ?? null;
+
+  useEffect(() => {
+    if (resendLeft <= 0) return;
+    const timer = window.setTimeout(() => setResendLeft((s) => Math.max(0, s - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [resendLeft]);
 
   useEffect(() => {
     if (!challenge) return;
@@ -55,19 +180,22 @@ export function SecurityChallengePanel({ lang }: { lang: 'ar' | 'en' }) {
     };
   }, [challenge?.id, refreshSecurity]);
 
-  const submitCode = async (event: React.FormEvent) => {
-    event.preventDefault();
+  const submitCode = async (event?: React.FormEvent, override?: string) => {
+    event?.preventDefault();
+    const entered = (override ?? code).trim();
+    if (!entered) return;
     setBusy(true);
     setError(null);
     try {
-      if (emailChallengeId && /^\d{6}$/.test(code.trim())) {
-        await verifySecurityCode('email', code.trim(), emailChallengeId);
+      if (emailChallengeId && /^\d{6}$/.test(entered)) {
+        await verifySecurityCode('email', entered, emailChallengeId);
       } else {
-        await verifySecurityCode('totp', code.trim());
+        await verifySecurityCode('totp', entered);
       }
       await refreshSecurity();
     } catch (err) {
       setError(err instanceof Error ? err.message : (isAr ? 'الكود غير صحيح.' : 'Wrong code.'));
+      setCode('');
     } finally {
       setBusy(false);
     }
@@ -79,6 +207,7 @@ export function SecurityChallengePanel({ lang }: { lang: 'ar' | 'en' }) {
     try {
       const { challengeId } = await requestEmailCode();
       setEmailChallengeId(challengeId);
+      setResendLeft(60);
       setNotice(isAr
         ? 'اتبعت كود من 6 أرقام لبريدك. اكتبه هنا خلال 10 دقائق.'
         : 'A 6-digit code was sent to your email. Enter it here within 10 minutes.');
@@ -116,22 +245,49 @@ export function SecurityChallengePanel({ lang }: { lang: 'ar' | 'en' }) {
       ) : null}
 
       <form onSubmit={submitCode} className="space-y-3">
-        <label htmlFor="security-gate-code" className="block text-xs font-black text-slate-600 dark:text-slate-300">
-          {emailChallengeId
-            ? (isAr ? 'كود البريد أو تطبيق المصادقة أو كود الاسترداد' : 'Email, authenticator or recovery code')
-            : (isAr ? 'أو اكتب كود تطبيق المصادقة / كود الاسترداد' : 'Or enter an authenticator / recovery code')}
-        </label>
-        <input
-          id="security-gate-code"
-          type="text"
-          autoComplete="one-time-code"
-          maxLength={12}
-          value={code}
-          onChange={(event) => setCode(event.target.value.toUpperCase())}
-          placeholder="000000"
-          className="min-h-14 w-full rounded-2xl border border-slate-300 bg-slate-50 px-4 text-center font-mono text-2xl font-black tracking-[0.3em] text-slate-900 outline-none focus:border-primary focus:ring-4 focus:ring-primary/15 dark:border-slate-700 dark:bg-slate-800/90 dark:text-white"
-          dir="ltr"
-        />
+        <div className="space-y-2">
+          <p className="text-center text-xs font-black text-slate-600 dark:text-slate-300">
+            {emailChallengeId
+              ? (isAr ? 'كود البريد من 6 أرقام' : 'The 6-digit code from your email')
+              : (isAr ? 'كود تطبيق المصادقة من 6 أرقام' : 'The 6-digit code from your authenticator')}
+          </p>
+          {recovery ? (
+            <input
+              id="security-gate-code"
+              type="text"
+              autoComplete="one-time-code"
+              maxLength={12}
+              value={code}
+              onChange={(event) => setCode(event.target.value.toUpperCase())}
+              placeholder="XXXX-XXXX"
+              className="min-h-14 w-full rounded-2xl border border-slate-300 bg-slate-50 px-4 text-center font-mono text-xl font-black tracking-[0.2em] text-slate-900 outline-none focus:border-primary focus:ring-4 focus:ring-primary/15 dark:border-slate-700 dark:bg-slate-800/90 dark:text-white"
+              dir="ltr"
+            />
+          ) : (
+            <CodeBoxes
+              value={code}
+              disabled={busy}
+              invalid={Boolean(error)}
+              onChange={setCode}
+              onComplete={(full) => {
+                if (!busy) void submitCode(undefined, full);
+              }}
+            />
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setRecovery((on) => !on);
+              setCode('');
+              setError(null);
+            }}
+            className="mx-auto block text-[11px] font-bold text-slate-500 underline-offset-4 hover:text-primary hover:underline dark:text-slate-400"
+          >
+            {recovery
+              ? (isAr ? 'رجوع لخانات الكود' : 'Back to the six boxes')
+              : (isAr ? 'عندك كود استرداد أطول؟' : 'Have a longer recovery code?')}
+          </button>
+        </div>
         {notice ? (
           <p className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 p-2.5 text-xs font-bold text-emerald-800 dark:text-emerald-200">{notice}</p>
         ) : null}
@@ -154,11 +310,13 @@ export function SecurityChallengePanel({ lang }: { lang: 'ar' | 'en' }) {
         <button
           type="button"
           onClick={sendEmail}
-          disabled={busy}
+          disabled={busy || resendLeft > 0}
           className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-200 px-4 text-xs font-black text-slate-700 transition hover:border-primary/50 hover:text-primary disabled:opacity-50 dark:border-white/10 dark:text-slate-200"
         >
           <Mail className="h-4 w-4" />
-          {isAr ? 'ابعتلي كود على البريد' : 'Email me a code'}
+          {resendLeft > 0
+            ? (isAr ? `إعادة الإرسال بعد ${mmss(resendLeft)}` : `Resend in ${mmss(resendLeft)}`)
+            : (isAr ? 'ابعتلي كود على البريد' : 'Email me a code')}
         </button>
       ) : null}
     </div>
