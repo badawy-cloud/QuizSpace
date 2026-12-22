@@ -34,6 +34,8 @@ import DailyQuizCard from './components/DailyQuizCard';
 import {ToastHost, showAppMessage} from './components/Toast';
 import { SecurityApprovalPrompt } from './components/SecurityGate';
 import CommandPalette from './components/CommandPalette';
+import { PremiumCursor } from './components/PremiumCursor';
+import ProcessingCenterBanner from './components/ProcessingCenterBanner';
 import { Star, Edit, Compass, Info, XCircle, Award, Volume2, Globe, Bell, AlertTriangle, ExternalLink, User, Bot, Zap, MessageCircle } from 'lucide-react';
 
 import { clearCachedProfileStats, removeCurrentDevicePushSubscription, resetAdminNotificationCache, saveUserProfile, deleteQuiz, getUserProfileStats, getRecentCompletions, getPlatformSettings } from './lib/db';
