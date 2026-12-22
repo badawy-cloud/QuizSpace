@@ -59,7 +59,7 @@ void main() {
       const dark = QsTokens.dark;
       expect(dark.paper, const Color(0xFF121714));
       expect(dark.paperRaised, const Color(0xFF1A211D));
-      expect(dark.ink, const Color(0xFFF1E8D2));
+      expect(dark.ink, const Color(0xFFEFE9DA));
       expect(dark.brass, const Color(0xFFD4AF5A));
       expect(dark.brassBright, const Color(0xFFE8C97E));
       expect(dark.brick, const Color(0xFFE07856));
