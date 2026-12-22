@@ -50,11 +50,22 @@ describe('attachLabeledAnswers', () => {
     expect(report.droppedSamples[0]).toContain('الإجابة النموذجية');
   });
 
-  it('does not overwrite a key that is already there', () => {
+  it('lets the printed line override a mark when its letter and its wording agree', () => {
     const section = ['أي تركيب يمتص الضوء؟', 'الإجابة النموذجية: الكلوروفيل'].join('\n');
     const rows: any[] = [{ text: 'أي تركيب يمتص الضوء؟', type: 'mcq', options: ['الكلوروفيل', 'الجدار'], correctIndex: 1 }];
-    const { rows: out } = attachLabeledAnswers(rows, section);
+    const { rows: out, report } = attachLabeledAnswers(rows, section);
+    expect(out[0].correctIndex).toBe(0);
+    expect(out[0].answerSource).toBe('label');
+    expect(report.overrode).toBe(1);
+  });
+
+  it('keeps the mark when the printed letter and wording disagree', () => {
+    const section = ['أي تركيب يمتص الضوء؟', 'الإجابة الصحيحة: (ب) الكلوروفيل'].join('\n');
+    const rows: any[] = [{ text: 'أي تركيب يمتص الضوء؟', type: 'mcq', options: ['الكلوروفيل', 'الجدار'], correctIndex: 1 }];
+    const { rows: out, report } = attachLabeledAnswers(rows, section);
     expect(out[0].correctIndex).toBe(1);
+    expect(report.disagreed).toBe(1);
+    expect(report.overrode).toBe(0);
   });
 
   it('says nothing about a section with no label', () => {
@@ -62,6 +73,6 @@ describe('attachLabeledAnswers', () => {
     const rows: any[] = [{ text: 'ما هي وظيفة الجذور؟', type: 'essay', options: [], correctIndex: 0 }];
     const { rows: out, report } = attachLabeledAnswers(rows, section);
     expect(out).toHaveLength(1);
-    expect(report).toEqual({ attached: 0, dropped: 0, droppedSamples: [] });
+    expect(report).toEqual({ attached: 0, usable: 0, overrode: 0, disagreed: 0, dropped: 0, droppedSamples: [] });
   });
 });
