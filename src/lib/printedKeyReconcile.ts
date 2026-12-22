@@ -37,6 +37,30 @@ export interface KeyReconcileResult<T> {
   conflicts: KeyConflict[];
 }
 
+/**
+ * Whether the rows were numbered the way the paper numbers them.
+ *
+ * The key is indexed by the paper's own question numbers, so it may only be applied to rows carrying
+ * those numbers. On a paper read a page at a time the transcription can restart its numbering on every
+ * page - pages that each read "1..8" - and applying a fifty-row key to them corrected thirty-two rows
+ * against the wrong questions and took a run from 41 right to 25. A duplicated number is the proof
+ * that the numbering is local rather than the paper's, and the key is skipped instead.
+ */
+export function numberingIsPaperWide(numbers: number[]): boolean {
+  const list = (Array.isArray(numbers) ? numbers : []).filter(value => Number.isInteger(value) && value > 0);
+  if (list.length < 5) return false;
+  const unique = new Set(list);
+  if (unique.size !== list.length) return false;
+  let lowest = Infinity;
+  let highest = 0;
+  unique.forEach(value => {
+    if (value > highest) highest = value;
+    if (value < lowest) lowest = value;
+  });
+  // Dense across its own span: a page covering 8..15 is as continuous as one covering 1..7.
+  return unique.size >= Math.floor((highest - lowest + 1) * 0.8);
+}
+
 /** The letter a chip position stands for, in the paper's own order. */
 export const KEY_LETTERS = ['أ', 'ب', 'ج', 'د'];
 

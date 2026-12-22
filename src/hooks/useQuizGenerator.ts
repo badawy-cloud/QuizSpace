@@ -23,7 +23,7 @@ import { scanReadAccounting } from '../lib/scanReadAccounting';
 import { OCR_REFUSAL_MESSAGE, outcomeIsRefusal, refusalRecord } from '../lib/ocrRefusal';
 import { findPageCardBands } from '../lib/pageCardCrop';
 import { printedKeyBlock } from '../lib/cardPrintedAnswers';
-import { reconcileWithPrintedKey } from '../lib/printedKeyReconcile';
+import { numberingIsPaperWide, reconcileWithPrintedKey } from '../lib/printedKeyReconcile';
 import { parseAnswerKeyTable } from '../../worker/src/transcriptionAnswerKey';
 import { numberedQuestionLines } from '../../worker/src/extraction/coverageGap';
 
@@ -469,7 +469,11 @@ export function useQuizGenerator() {
           // only inside the page that carries it, which on a page-at-a-time read means it never meets
           // the questions it describes. Where it parses cleanly it wins; a row it says nothing about is
           // left exactly as it was read.
-          const printedKey = parseAnswerKeyTable(parts.join('\n\n'));
+          const parsedKey = parseAnswerKeyTable(parts.join('\n\n'));
+          // Only when the rows carry the paper's own numbers. A transcription that restarts its
+          // numbering on every page gives the key the wrong question to correct.
+          const rowNumbers = (merged.questions as any[]).map(question => Number(question?.number)).filter(value => Number.isInteger(value) && value > 0);
+          const printedKey = parsedKey && numberingIsPaperWide(rowNumbers) ? parsedKey : null;
           const keyReconcile = printedKey
             ? reconcileWithPrintedKey(merged.questions as any[], printedKey.entries)
             : { questions: merged.questions, filled: 0, corrected: 0, conflicts: [] as Array<{ number: number; read: number | null; key: number }> };
