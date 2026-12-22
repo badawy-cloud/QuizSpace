@@ -727,7 +727,10 @@ export default function Classrooms({
 
   const handleJoinByCode = async (codeToJoin?: string) => {
     const targetCode = (codeToJoin || classCodeInput).trim().toUpperCase();
-    if (!targetCode) return;
+    if (!targetCode) {
+      setErrorText(isAr ? 'اكتب كود الفصل الأول.' : 'Type the classroom code first.');
+      return;
+    }
     if (isGuest) { setErrorText(guestBlockMessage); playChimeSound('wrong'); return; }
 
     if (isAdmin) {
@@ -753,7 +756,16 @@ export default function Classrooms({
         p_class_code: targetCode,
       });
       if (joinError || !joinedClass) {
-        throw new Error(isAr ? 'تعذر الانضمام. راجع كود الفصل وحاول مرة أخرى.' : 'Could not join the classroom. Check the code and try again.');
+        // The database raises 'Classroom not found' or 'Invalid classroom code' for a code that is
+        // simply wrong. That is not the same event as the request failing, and the member is told
+        // which one happened instead of being left with a field that kept their text.
+        const raw = String((joinError as { message?: string } | null)?.message || '');
+        const wrongCode = /not found|invalid classroom code/i.test(raw);
+        throw new Error(
+          wrongCode
+            ? (isAr ? 'الكود غير صحيح. راجع كود الفصل وحاول مرة أخرى.' : 'That code is not valid. Check the classroom code and try again.')
+            : (isAr ? 'تعذر الانضمام الآن. حاول مرة أخرى.' : 'Could not join right now. Please try again.'),
+        );
       }
 
       const mappedJoinedClass: Classroom = {
@@ -775,7 +787,11 @@ export default function Classrooms({
       void fetchClassroomsData();
     } catch (err: any) {
       console.error(err);
-      setErrorText(err.message || 'Error joining classroom');
+      const message = err?.message || (isAr ? 'تعذر الانضمام. حاول مرة أخرى.' : 'Could not join. Please try again.');
+      // Next to the field as well as in the banner: the field is where the member is looking.
+      setErrorText(message);
+      showToast('error', message);
+      playChimeSound('wrong');
     } finally {
       setIsJoining(false);
     }
@@ -815,8 +831,12 @@ export default function Classrooms({
     }
   };
 
+  // The delete goes through the app's own dialog: a native confirm() box is not the product's, it
+  // cannot be styled or translated by the page, and a dismissed box left the member with no answer
+  // at all about what happened.
+  const [classPendingDelete, setClassPendingDelete] = useState<Classroom | null>(null);
+
   const handleDeleteClassroom = async (classId: string) => {
-    if (!window.confirm(isAr ? 'هل أنت متأكد تماماً من حذف هذا الفصل وسجلاته؟' : 'Are you sure you want to delete this classroom?')) return;
     try {
       const { error } = await supabase.from('classrooms').delete().eq('id', classId);
       if (!error) {
@@ -1300,7 +1320,11 @@ export default function Classrooms({
           <input
             type="text"
             value={classCodeInput}
-            onChange={(e) => setClassCodeInput(e.target.value)}
+            onChange={(e) => {
+              setClassCodeInput(e.target.value);
+              // A message about the previous attempt must not stay under a field being retyped.
+              if (errorText) setErrorText(null);
+            }}
             placeholder={isAr ? 'مثال: PHYS12' : 'e.g. PHYS12'}
             className="flex-1 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white font-mono uppercase focus:outline-none focus:border-[#007472] dark:focus:border-[#2AC3BB]"
           />
@@ -1312,6 +1336,11 @@ export default function Classrooms({
             {isJoining ? '...' : (isAr ? 'دخول' : 'Join')}
           </button>
         </div>
+        {errorText && (
+          <p role="alert" className="text-[11px] font-bold leading-relaxed text-rose-600 dark:text-rose-400">
+            {errorText}
+          </p>
+        )}
       </div>
 
       {/* Teacher Creation Box */}
@@ -1435,6 +1464,55 @@ export default function Classrooms({
           <button type="button" onClick={() => setSuccessText(null)} className="p-1 rounded-lg text-emerald-400 hover:text-white hover:bg-emerald-500/20 transition-colors" aria-label={isAr ? 'إغلاق' : 'Close'}>
             <CircleX className="w-4 h-4" />
           </button>
+        </div>
+      )}
+
+      {/* Deleting a classroom asks here, in the app's own words, and says what happened after. */}
+      {classPendingDelete && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="class-delete-title"
+          onClick={(event) => { if (event.target === event.currentTarget) setClassPendingDelete(null); }}
+        >
+          <div className="w-full max-w-sm rounded-3xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 text-right shadow-2xl" dir={isAr ? 'rtl' : 'ltr'}>
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-rose-500/15 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                <AlertCircle className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h3 id="class-delete-title" className="text-sm font-black text-slate-900 dark:text-white">
+                  {isAr ? 'حذف الفصل الدراسي؟' : 'Delete this classroom?'}
+                </h3>
+                <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                  {isAr
+                    ? `سيُحذف «${classPendingDelete.name}» بكل سجلاته، ولا يمكن الرجوع في هذا الإجراء.`
+                    : `“${classPendingDelete.name}” and all of its records will be deleted. This cannot be undone.`}
+                </p>
+              </div>
+            </div>
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setClassPendingDelete(null)}
+                className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+              >
+                {isAr ? 'إلغاء' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = classPendingDelete;
+                  setClassPendingDelete(null);
+                  if (target) void handleDeleteClassroom(target.id);
+                }}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black transition-colors"
+              >
+                {isAr ? 'حذف الفصل' : 'Delete classroom'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -2747,7 +2825,7 @@ export default function Classrooms({
                           <span className="text-xs text-slate-500 block">{isAr ? 'سيتم مسح جميع سجلات الدردشات والملفات والتكليفات بلا رجعة.' : 'Irreversibly delete chat history, homeworks, and member links.'}</span>
                         </div>
                         <button
-                          onClick={() => handleDeleteClassroom(activeClassroomView.id)}
+                          onClick={() => setClassPendingDelete(activeClassroomView)}
                           className="px-3.5 py-2 bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 text-red-400 font-black rounded-xl"
                         >
                           {isAr ? 'تدمير الفصل' : 'Delete Class'}
