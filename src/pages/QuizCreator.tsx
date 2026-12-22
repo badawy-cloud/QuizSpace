@@ -2229,7 +2229,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
           for (let scanIndex = 0; scanIndex < scanPages.length; scanIndex += 1) {
             // A page that is still empty after its re-read is named and skipped, not sent.
             if (!String(scanPages[scanIndex] || '').trim()) {
-              skippedPageNotes.push(`p${scanIndex + 1}:unread`);
+              skippedPageNotes.push(String(scanIndex + 1));
               continue;
             }
             // The ledger says what has been read; the paper says what still needs reading. A page the
@@ -2246,7 +2246,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
             if (pageCovered) {
               // TEMP DIAGNOSTIC: a skipped page says what the ledger holds for it. Zero rows means the
               // page was read and produced nothing; rows means it produced rows that did not survive.
-              skippedPageNotes.push(`p${scanIndex + 1}:${scanPageRowCount(fallbackScanKey, scanIndex)}`);
+              skippedPageNotes.push(String(scanIndex + 1));
               continue;
             }
             setOcrProgress(prev => prev ? { ...prev, percentage: 45 + Math.round((scanIndex / scanPages.length) * 50), message: isAr ? `قراءة الصفحة ${scanIndex + 1} من ${scanPages.length}...` : `Reading page ${scanIndex + 1} of ${scanPages.length}...` } : prev);
@@ -2264,6 +2264,12 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
             } catch (pageError) {
               mergedScan.warnings.push(`تعذر استخراج أسئلة الصفحة ${scanIndex + 1}: ${pageError instanceof Error ? pageError.message : String(pageError)}`);
             }
+          }
+          // A page the fallback never sent is a hole in the count, and the reader hears it here: the
+          // banner is the only place a short paper is distinguishable from a short file.
+          if (skippedPageNotes.length) {
+            const named = [...new Set(skippedPageNotes)].sort((left, right) => Number(left) - Number(right));
+            mergedScan.warnings.push(`الصفحة ${named.join('، ')} من ${scanPages.length} ما اتقريتش، فأسئلتها ناقصة من العدد ده.`);
           }
           if (!mergedScan.questions.length) throw new Error(mergedScan.warnings[0] || 'تعذر استخراج أسئلة من صفحات الملف.');
           fallbackResult = { title: mergedScan.title, description: mergedScan.description, quiz: mergedScan };
@@ -2317,36 +2323,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
             [...(fallbackCoverages.length ? fallbackCoverages : [fallbackResult?.quiz?.coverage]), ...fallbackFigureCoverages],
             fallbackResult.quiz.questions.length,
           );
-          // TEMP DIAGNOSTIC (one run, then reverted): the banner says "N questions dropped" without
-          // saying which gate dropped them, and the merge keeps only four of the reasons. The parts
-          // are read here, before the merge, so each drop is named with its own sample row. This is
-          // the path the scanned-file runs actually take: the hook's copy never reached a banner.
-          {
-            const parts: any[] = fallbackCoverages.length ? fallbackCoverages : [fallbackResult?.quiz?.coverage];
-            const lines: string[] = [];
-            parts.forEach((c: any, index: number) => {
-              const reasons = c?.droppedByReason || {};
-              const untraceable = Array.isArray(c?.untraceableStemSamples) ? c.untraceableStemSamples : [];
-              const grounding = Array.isArray(c?.groundingDropSamples) ? c.groundingDropSamples : [];
-              // Every part prints, not only a part that dropped something. The blind spot was real: a
-              // run with zero drops showed no per-part line at all, which is exactly the run where a
-              // whole page group can go missing without anything reporting it.
-              if (!c) return;
-              const sample = (rows: any[], pick: (row: any) => string) => rows.slice(0, 2)
-                .map((row: any) => pick(row).replace(/\s+/g, ' ').slice(0, 26)).join(' ~ ');
-              const dropSamples: any[] = Array.isArray(reasons.notInSourceDropSamples) ? reasons.notInSourceDropSamples : [];
-              const gapPair = `${c?.coverageGap?.retried ?? 0}/${c?.coverageGap?.filled ?? 0}`;
-              const counts = `p${index + 1} src=${reasons.sourceNumbered ?? 0} ret=${c?.questionsReturned ?? 0} gap=${gapPair} drop=${c?.questionsDropped ?? 0} opts=${reasons.tooFewOptions ?? 0} key=${reasons.unresolvableAnswerKey ?? 0} ground=${reasons.unsupportedGrounding ?? 0} untr=${reasons.untraceableStems ?? 0} dup=${reasons.duplicates ?? 0} meta=${reasons.metaQuestions ?? 0} notsrc=${reasons.notInSource ?? 0}`;
-              const untrSample = untraceable.length ? ` untrSample=[${sample(untraceable, (row: any) => `${row?.question ?? ''}|${row?.missing ?? ''}`)}]` : '';
-              const groundSample = grounding.length ? ` groundSample=[${sample(grounding, (row: any) => `${row?.question ?? ''}|${row?.term ?? ''}`)}]` : '';
-              const dropSample = dropSamples.length ? ` dropSample=[${dropSamples.map((row: any) => `${String(row?.stem ?? '').replace(/\s+/g, ' ').slice(0, 22)}|${row?.share ?? ''}`).join(' ~ ')}]` : '';
-              lines.push(`${counts}${untrSample}${groundSample}${dropSample}`);
-            });
-            const skipLine = skippedPageNotes.length ? ` || skipped=${skippedPageNotes.join(',')}` : '';
-            publishGenerationCoverage(lines.length && fallbackMerged
-              ? { ...fallbackMerged, warnings: [...(fallbackMerged.warnings || []), `DIAG ${lines.join(' || ')}${skipLine}`] }
-              : fallbackMerged);
-          }
+          publishGenerationCoverage(fallbackMerged);
           fillGenericTitleAfterRun(title, fallbackResult.quiz.questions);
           return;
         }
