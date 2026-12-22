@@ -265,7 +265,12 @@ open_settings() {
   return 1
 }
 
-dismiss_system_dialogs
+# The app is on its home screen here, and dismiss_system_dialogs sends BACK,
+# which from home leaves the app for the launcher: the first run of this walk
+# recorded exactly that, «الإعدادات» never reachable with Chrome|Gmail|... on
+# screen. Relaunch the app and start the walk from inside it.
+launch
+sleep 15
 if open_settings; then
   shoot sec-02-settings
   dump sec-02-settings
