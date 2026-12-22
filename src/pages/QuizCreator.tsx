@@ -2244,10 +2244,33 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
           // and not before: a banner published one step early reported 16 while the editor held 23.
           const fallbackFigureCoverages = await appendFigureQuestions(fallbackResult, fallbackInstruction || '');
           await prepareAndSolveExtractedQuiz(fallbackResult);
-          publishGenerationCoverage(mergeGenerationCoverage(
+          const fallbackMerged = mergeGenerationCoverage(
             [...(fallbackCoverages.length ? fallbackCoverages : [fallbackResult?.quiz?.coverage]), ...fallbackFigureCoverages],
             fallbackResult.quiz.questions.length,
-          ));
+          );
+          // TEMP DIAGNOSTIC (one run, then reverted): the banner says "N questions dropped" without
+          // saying which gate dropped them, and the merge keeps only four of the reasons. The parts
+          // are read here, before the merge, so each drop is named with its own sample row. This is
+          // the path the scanned-file runs actually take: the hook's copy never reached a banner.
+          {
+            const parts: any[] = fallbackCoverages.length ? fallbackCoverages : [fallbackResult?.quiz?.coverage];
+            const lines: string[] = [];
+            parts.forEach((c: any, index: number) => {
+              const reasons = c?.droppedByReason || {};
+              const untraceable = Array.isArray(c?.untraceableStemSamples) ? c.untraceableStemSamples : [];
+              const grounding = Array.isArray(c?.groundingDropSamples) ? c.groundingDropSamples : [];
+              if (!(c?.questionsDropped > 0) && !untraceable.length && !grounding.length) return;
+              const sample = (rows: any[], pick: (row: any) => string) => rows.slice(0, 2)
+                .map((row: any) => pick(row).replace(/\s+/g, ' ').slice(0, 26)).join(' ~ ');
+              const counts = `p${index + 1} drop=${c?.questionsDropped ?? 0} opts=${reasons.tooFewOptions ?? 0} key=${reasons.unresolvableAnswerKey ?? 0} ground=${reasons.unsupportedGrounding ?? 0} untr=${reasons.untraceableStems ?? 0} dup=${reasons.duplicates ?? 0} meta=${reasons.metaQuestions ?? 0} notsrc=${reasons.notInSource ?? 0}`;
+              const untrSample = untraceable.length ? ` untrSample=[${sample(untraceable, (row: any) => `${row?.question ?? ''}|${row?.missing ?? ''}`)}]` : '';
+              const groundSample = grounding.length ? ` groundSample=[${sample(grounding, (row: any) => `${row?.question ?? ''}|${row?.term ?? ''}`)}]` : '';
+              lines.push(`${counts}${untrSample}${groundSample}`);
+            });
+            publishGenerationCoverage(lines.length && fallbackMerged
+              ? { ...fallbackMerged, warnings: [...(fallbackMerged.warnings || []), `DIAG ${lines.join(' || ')}`] }
+              : fallbackMerged);
+          }
           fillGenericTitleAfterRun(title, fallbackResult.quiz.questions);
           return;
         }
