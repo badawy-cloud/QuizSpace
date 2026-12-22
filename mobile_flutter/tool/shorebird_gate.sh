@@ -278,12 +278,30 @@ open_settings() {
     fi
     sleep 5
   done
+  # The settings row lives at the bottom of the profile page, below the badge
+  # rail, so on a phone it is off-screen: scroll and look, rather than tapping
+  # whatever merged card happens to be under the finger.
+  for i in 1 2 3 4 5 6; do
+    dump sec-nav-scroll-$i
+    if [ "$(exists sec-nav-scroll-$i 'الإعدادات')" = "FOUND" ]; then
+      tap_text sec-nav-scroll-$i 'الإعدادات' || true
+      sleep 5
+      dump sec-02-settings
+      if [ "$(exists sec-02-settings 'الأمان والحساب')" = "FOUND" ] \
+         || [ "$(exists sec-02-settings 'لسه بتتفعّل')" = "FOUND" ] \
+         || [ "$(exists sec-02-settings 'الخصوصية')" = "FOUND" ]; then
+        return 0
+      fi
+      # A badge sheet can open over the page; close it and keep looking.
+      if [ "$(exists sec-02-settings 'إغلاق')" = "FOUND" ]; then
+        tap_text sec-02-settings 'إغلاق' || true
+        sleep 2
+      fi
+    fi
+    adb shell input swipe 540 1700 540 700 300 >/dev/null 2>&1 || true
+    sleep 2
+  done
   dump sec-nav
-  if [ "$(exists sec-nav 'الإعدادات')" = "FOUND" ]; then
-    tap_text sec-nav 'الإعدادات' || true
-    sleep 5
-    return 0
-  fi
   echo "security: «الإعدادات» was never reachable; the screen shows: $(screen_text sec-nav)"
   return 1
 }
