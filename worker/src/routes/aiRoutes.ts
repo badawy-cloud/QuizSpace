@@ -588,16 +588,35 @@ export async function providerText(
  */
 export interface PaperSignal { stems: number; options: number; marks: number; literal: boolean }
 
+/**
+ * A line that opens with a question number: «1 صدر الإعلان...», a bare «16» on its own line, «40) ...»,
+ * «40. ...», «40 - ...». A scan of a printed paper writes the number followed by nothing but a space far
+ * more often than by punctuation, and reading only the punctuated shape is what made a whole exam paper
+ * look like notes: the route then composed questions about it instead of extracting the ones it holds.
+ */
+const NUMBERED_STEM_LINE = /^\s*[0-9\u0660-\u0669]{1,3}\s*(?:[).:\-\u2013\u2014]\s*|\s+)\S/u;
+
+/** One option label inside a line: «(أ) ...», «أ) ...», «(a) ...». A printed paper puts four on one line. */
+const OPTION_LABEL = /(?:^|\s)\(?\s*[أ-دa-dA-D]\s*[).:\-]/gu;
+
 /** Counts the shapes that say "this is a question paper", so the decision can be inspected. */
 export function questionPaperSignal(text: string): PaperSignal {
-  const lines = String(text || '').split(/\r?\n/);
+  // A page that prints the question number alone on its line has already been joined to its stem by
+  // joinDetachedNumbers, so the number and the stem are read here the way the rest of the route reads
+  // them. Reading the raw text here is why one page of a paper could look unnumbered.
+  const source = joinDetachedNumbers(String(text || ''));
+  const lines = source.split(/\r?\n/);
   let stems = 0;
   let options = 0;
   for (const line of lines) {
-    if (/^\s*[0-9\u0660-\u0669]{1,3}\s*[.)\-:]\s*\S/.test(line)) stems += 1;
-    else if (/^\s*(?:[a-dA-D]|[\u0623-\u062F])\s*[).:\-]\s*\S/.test(line) || /[\u2713\u2714\u2705]/.test(line)) options += 1;
+    if (NUMBERED_STEM_LINE.test(line)) stems += 1;
+    // The labels are counted, not the lines: one line carrying «(أ) 1948 (ب) 1945 (ج) 1954 (د) 1966» is
+    // four options, and counting it as one made a four-option paper look like it had almost none.
+    const labels = line.match(OPTION_LABEL);
+    if (labels) options += labels.length;
+    else if (/[\u2713\u2714\u2705]/.test(line)) options += 1;
   }
-  const marks = (String(text || '').match(/[?\u061F]/g) || []).length;
+  const marks = (source.match(/[?\u061F]/g) || []).length;
   const literal = stems >= 5 && (options >= stems * 2 || marks >= stems * 0.8);
   return { stems, options, marks, literal };
 }
