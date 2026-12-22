@@ -1444,11 +1444,6 @@ export async function handleAiRoutes(
         ? {
           warnings: [
             'هذه الأسئلة مستخرجة من ملف مصوّر (سكان)، وقراءتها تقديرية. راجع كل سؤال وإجابته قبل النشر.',
-            // TEMP DIAGNOSTIC (one run, then reverted): whether the printed answer line reached the
-            // questions at all, and how often it was refused because its letter and wording disagreed.
-            ...(printedKeyLabels || printedKeyUsable || printedKeyOverrode || printedKeyDisagreed
-              ? [`DIAG2 printed-key lines=${printedKeyLabels} usable=${printedKeyUsable} overrode=${printedKeyOverrode} disagreed=${printedKeyDisagreed}`]
-              : []),
             // Kept, not dropped: a reader has to know that some rows are drafts, and how many.
             // Named, not rounded: a reader counting the paper has to see which questions the run could
             // not get even after asking for them a second time.
