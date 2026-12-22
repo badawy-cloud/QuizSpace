@@ -43,6 +43,10 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
   String? _emailChallengeId;
   bool _denied = false;
   String _code = '';
+  bool _recovery = false;
+  final GlobalKey<QsCodeBoxesState> _codeBoxesKey =
+      GlobalKey<QsCodeBoxesState>();
+  final TextEditingController _recoveryController = TextEditingController();
   DateTime? _resendAt;
   Timer? _resendTicker;
 
@@ -59,6 +63,7 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
     _pollTimer?.cancel();
     _approvalTimer?.cancel();
     _resendTicker?.cancel();
+    _recoveryController.dispose();
     super.dispose();
   }
 
@@ -130,8 +135,21 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
     }
   }
 
+  /// Swaps the six boxes for a plain field: a recovery code is longer than
+  /// six digits, and without this the boxed screen would have no way to take
+  /// one, which is a lockout when the authenticator is gone.
+  void _toggleRecovery() {
+    setState(() {
+      _recovery = !_recovery;
+      _code = '';
+      _error = null;
+      _recoveryController.clear();
+    });
+    _codeBoxesKey.currentState?.clear();
+  }
+
   Future<void> _submitCode() async {
-    final code = _code.trim();
+    final code = _code.trim().toUpperCase();
     if (code.length < 6) return;
     setState(() {
       _busy = true;
@@ -229,6 +247,10 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
           setState(() => _code = value);
           unawaited(_submitCode());
         },
+        recovery: _recovery,
+        recoveryController: _recoveryController,
+        codeBoxesKey: _codeBoxesKey,
+        onToggleRecovery: _toggleRecovery,
         resendIn: _resendAt?.difference(DateTime.now()),
         onSubmit: _submitCode,
         onEmailCode: state.emailAvailable ? _sendEmailCode : null,
@@ -278,6 +300,10 @@ class _ChallengeScreen extends StatelessWidget {
     required this.code,
     required this.onCodeChanged,
     required this.onCodeCompleted,
+    required this.recovery,
+    required this.recoveryController,
+    required this.codeBoxesKey,
+    required this.onToggleRecovery,
     this.resendIn,
     required this.onSubmit,
     required this.onEmailCode,
@@ -292,6 +318,13 @@ class _ChallengeScreen extends StatelessWidget {
   final String code;
   final ValueChanged<String> onCodeChanged;
   final ValueChanged<String> onCodeCompleted;
+
+  /// True when the screen is taking a recovery code in a plain field instead
+  /// of six digits in six boxes.
+  final bool recovery;
+  final TextEditingController recoveryController;
+  final GlobalKey<QsCodeBoxesState> codeBoxesKey;
+  final VoidCallback onToggleRecovery;
 
   /// Time left before the email code can be asked for again, when one was
   /// just sent. Null hides the countdown.
@@ -365,16 +398,59 @@ class _ChallengeScreen extends StatelessWidget {
               const SizedBox(height: QsSpace.md),
               // Six boxes, one digit each: the caret moves on by itself, a
               // pasted code lands whole, and the last digit submits.
-              QsCodeBoxes(
-                enabled: !busy,
-                onChanged: onCodeChanged,
-                onCompleted: onCodeCompleted,
-              ),
-              const SizedBox(height: QsSpace.sm),
+              if (recovery)
+                TextField(
+                  controller: recoveryController,
+                  enabled: !busy,
+                  autofocus: true,
+                  textCapitalization: TextCapitalization.characters,
+                  textAlign: TextAlign.center,
+                  textDirection: TextDirection.ltr,
+                  textInputAction: TextInputAction.done,
+                  maxLength: 14,
+                  onChanged: onCodeChanged,
+                  onSubmitted: (_) => onSubmit(),
+                  style: QsType.cardTitle(t)
+                      .copyWith(fontSize: 20, letterSpacing: 2),
+                  decoration: InputDecoration(
+                    counterText: '',
+                    hintText: 'XXXX-XXXX',
+                    contentPadding: const EdgeInsets.symmetric(
+                        horizontal: QsSpace.sm, vertical: QsSpace.md),
+                    filled: true,
+                    fillColor: t.paperDeep,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(QsRadius.tile),
+                      borderSide: BorderSide(color: t.lineStrong),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(QsRadius.tile),
+                      borderSide: BorderSide(color: t.lineStrong),
+                    ),
+                  ),
+                )
+              else
+                QsCodeBoxes(
+                  key: codeBoxesKey,
+                  enabled: !busy,
+                  onChanged: onCodeChanged,
+                  onCompleted: onCodeCompleted,
+                ),
+              const SizedBox(height: QsSpace.xs),
               Text(
-                'كود تطبيق المصادقة، أو كود البريد، أو كود استرداد',
+                recovery
+                    ? 'كود الاسترداد اللي حفظته وقت التفعيل'
+                    : 'كود تطبيق المصادقة، أو كود البريد، أو كود استرداد',
                 textAlign: TextAlign.center,
                 style: QsType.micro(t).copyWith(height: 1.5),
+              ),
+              TextButton(
+                onPressed: busy ? null : onToggleRecovery,
+                child: Text(
+                  recovery ? 'رجوع لخانات الكود' : 'عندك كود استرداد أطول؟',
+                  style: QsType.micro(t).copyWith(
+                      fontWeight: FontWeight.w800, height: 1.4),
+                ),
               ),
               if (notice != null) ...[
                 const SizedBox(height: QsSpace.sm),
