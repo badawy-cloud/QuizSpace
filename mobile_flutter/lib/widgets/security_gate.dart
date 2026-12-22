@@ -229,9 +229,7 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
           setState(() => _code = value);
           unawaited(_submitCode());
         },
-        resendIn: _resendAt == null
-            ? null
-            : _resendAt!.difference(DateTime.now()),
+        resendIn: _resendAt?.difference(DateTime.now()),
         onSubmit: _submitCode,
         onEmailCode: state.emailAvailable ? _sendEmailCode : null,
         onSignOut: widget.onSignOut,
