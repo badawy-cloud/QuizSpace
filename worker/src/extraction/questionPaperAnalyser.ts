@@ -25,6 +25,8 @@ export interface AnalyserQuestion {
   options: AnalyserOption[];
   /** Index into options, or null when the document never marked one. */
   correctIndex: number | null;
+  /** An essay's printed model answer, when the paper states one. */
+  modelAnswer?: string;
   /** How the answer was found, so a reviewer can see why it is there. */
   answerSource: 'marked' | 'key' | 'label' | 'none';
   /** Set when the block could not be resolved without a model: no options, or no answer found. */
@@ -522,8 +524,13 @@ export function analyseQuestionPaper(
         continue;
       }
       // Once the sheet has stated its answer under its options, the rest of the block is explanation
-      // prose, not stem or options.
+      // prose, not stem or options. With no options the label is an essay's model answer, and a
+      // wrapped continuation line belongs to that answer rather than back into the stem.
       if (labelAnswer && options_list.length >= 2) continue;
+      if (labelAnswer && labelAnswer.split(/\s+/).length >= 3 && options_list.length === 0 && !stripOptionMarker(line.text)) {
+        labelAnswer = `${labelAnswer} ${line.text.trim()}`.trim();
+        continue;
+      }
       const leading = takeLeadingMark(line.text);
       const option = stripOptionMarker(leading.rest);
       // A row of options that share one line ("A نص الخيار B نص الخيار") is read before the single-option
@@ -598,12 +605,30 @@ export function analyseQuestionPaper(
       }
     }
 
-    const type: AnalyserQuestion['type'] = options_list.length >= 2
-      ? 'mcq'
-      : /^(هل|صح|خطأ|true|false)\b/iu.test(stem) ? 'tf' : 'essay';
+    const optionWords = options_list.map(option => stripMarks(option.text).trim().toLowerCase());
+    const trueWords = new Set(['صح', 'صحيح', 'صحيحة', 'true']);
+    const falseWords = new Set(['خطأ', 'خطا', 'خاطئ', 'خاطئة', 'false']);
+    const tfPair = optionWords.length === 2
+      && ((trueWords.has(optionWords[0]) && falseWords.has(optionWords[1]))
+        || (falseWords.has(optionWords[0]) && trueWords.has(optionWords[1])));
+    const labelWord = stripMarks(labelAnswer).replace(/^[\s(\[]*[أ-يa-fA-F][\s)\].,:-]*\s*/u, '').trim().toLowerCase();
+    const labelIsTf = trueWords.has(labelWord) || falseWords.has(labelWord);
+    const type: AnalyserQuestion['type'] = tfPair
+      ? 'tf'
+      : options_list.length >= 2
+        ? 'mcq'
+        : labelIsTf || /^(?:هل|صح|خطأ)(?:\s|$)|^(?:true|false)\b/iu.test(stem) ? 'tf' : 'essay';
     if (type === 'tf' && options_list.length < 2) {
-      options_list.push({ label: 'صح', text: 'صح', marked: false }, { label: 'خطأ', text: 'خطأ', marked: false });
+      const english = /[A-Za-z]/.test(stem) && !/[\u0600-\u06FF]/.test(stem);
+      const pair = english ? ['True', 'False'] : ['صح', 'خطأ'];
+      options_list.push(
+        { label: pair[0], text: pair[0], marked: false },
+        { label: pair[1], text: pair[1], marked: false },
+      );
     }
+    const modelAnswer = type === 'essay' && options_list.length === 0 && labelAnswer && !/^[أ-يa-fA-F]$/.test(labelAnswer.trim())
+      ? labelAnswer.trim()
+      : '';
 
     let correctIndex: number | null = null;
     let answerSource: AnalyserQuestion['answerSource'] = 'none';
@@ -638,7 +663,8 @@ export function analyseQuestionPaper(
       // «الإجابة الصحيحة: ب» names the answer by its letter, or by its own wording.
       // «الإجابة الصحيحة: ب( 1948» names the letter first and then repeats the option's own text.
       const byLetter = letterIndex(labelAnswer.match(/^[\s(\[]*([أ-يa-fA-F])/u)?.[1] || labelAnswer);
-      const byText = options_list.findIndex(option => option.text && option.text === stripMarks(labelAnswer));
+      const byText = options_list.findIndex(option => option.text
+        && (option.text === stripMarks(labelAnswer) || option.text.toLowerCase() === labelWord));
       const wanted = byLetter >= 0 && byLetter < options_list.length ? byLetter : byText;
       if (wanted >= 0) {
         correctIndex = wanted;
@@ -652,7 +678,8 @@ export function analyseQuestionPaper(
         answerSource = 'key';
       }
     }
-    if (correctIndex === null) reasons.push('no answer found in the text');
+    if (modelAnswer) answerSource = 'label';
+    if (correctIndex === null && !modelAnswer) reasons.push('no answer found in the text');
     if (!options_list.length && type !== 'essay') reasons.push('no options found');
     if (!stem) reasons.push('no stem text');
 
@@ -662,6 +689,7 @@ export function analyseQuestionPaper(
       type,
       options: options_list,
       correctIndex,
+      ...(modelAnswer ? { modelAnswer } : {}),
       answerSource,
       needsModel: reasons.length > 0,
       reasons,
@@ -672,7 +700,7 @@ export function analyseQuestionPaper(
   const summary: AnalyserSummary = {
     blocks: blocks.length,
     withOptions: questions.filter(question => question.options.length >= 2).length,
-    withAnswer: questions.filter(question => question.correctIndex !== null).length,
+    withAnswer: questions.filter(question => question.correctIndex !== null || Boolean(question.modelAnswer)).length,
     needsModel: questions.filter(question => question.needsModel).length,
     keyEntries: key.size,
     numbering,
@@ -685,7 +713,9 @@ export function analyserToPipelineQuestions(result: AnalyserResult): Array<Recor
   return result.questions
     .filter(question => question.text && (question.type === 'essay' || question.options.length >= 2))
     .map(question => {
-      const correctAnswer = question.correctIndex === null ? '' : question.options[question.correctIndex]?.text ?? '';
+      const correctAnswer = question.type === 'essay'
+        ? question.modelAnswer ?? ''
+        : question.correctIndex === null ? '' : question.options[question.correctIndex]?.text ?? '';
       return {
         number: question.number,
         // The paper's own number, trusted: two rows carrying different ones are two questions

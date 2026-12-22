@@ -86,3 +86,32 @@ describe('repairLeadingDashNumbering', () => {
     expect(repairLeadingDashNumbering(text)).toBe(text);
   });
 });
+
+describe('true/false and essay rows', () => {
+  it('classifies صح/خطأ and True/False option pairs as tf', () => {
+    const paper = [
+      '1. الشمس نجم في المجموعة الشمسية.', 'أ) صح', 'ب) خطأ', 'الإجابة الصحيحة: (أ) صح',
+      '2. Water boils at 50 degrees Celsius at sea level.', 'A) True', 'B) False', 'Answer: B',
+      '3. هل الأرض مسطحة؟', 'الإجابة الصحيحة: (ب) خطأ',
+    ].join('\n');
+    const rows = analyserToPipelineQuestions(analyseQuestionPaper(paper)) as any[];
+    expect(rows.map(row => row.type)).toEqual(['tf', 'tf', 'tf']);
+    expect(rows.map(row => row.correctAnswer)).toEqual(['صح', 'False', 'خطأ']);
+  });
+
+  it('keeps an essay model answer instead of flagging the row unresolved', () => {
+    const paper = [
+      '1. اشرح دور الكلوروفيل في البناء الضوئي.',
+      'الإجابة النموذجية: يمتص الكلوروفيل ضوء الشمس',
+      'ويحوّل طاقته إلى طاقة كيميائية.',
+      '2. Explain why the sky appears blue.',
+      'Answer: Air molecules scatter blue light more strongly than other colours.',
+    ].join('\n');
+    const analysis = analyseQuestionPaper(paper);
+    const rows = analyserToPipelineQuestions(analysis) as any[];
+    expect(rows.map(row => row.type)).toEqual(['essay', 'essay']);
+    expect(rows[0].correctAnswer).toContain('ويحوّل طاقته');
+    expect(rows[1].correctAnswer).toContain('scatter blue light');
+    expect(analysis.summary).toMatchObject({ withAnswer: 2, needsModel: 0 });
+  });
+});
