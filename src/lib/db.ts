@@ -52,6 +52,12 @@ const rewardStoreFlights = createSingleFlight<any[]>({ ttlMs: 30_000, failureBac
 // or a send always reads fresh.
 const communityPostsFlights = createSingleFlight<any[]>({ ttlMs: 0, failureBackoffMs: 0 });
 const directMessagesFlights = createSingleFlight<any[]>({ ttlMs: 0, failureBackoffMs: 0 });
+// The bookmark list is asked for by every quiz card on a page, and the catalogue by every screen
+// that draws one. Each card used to fill its own cache only after its own request came back, so a
+// page of eight cards fired eight identical reads of the same list before the first one answered.
+// One shared read per key serves them all; a write drops its own key so the next read is fresh.
+const bookmarkFlights = createSingleFlight<string[]>({ ttlMs: 15_000, failureBackoffMs: 4_000 });
+const quizCatalogFlights = createSingleFlight<Quiz[]>({ ttlMs: 10_000, failureBackoffMs: 3_000 });
 
 // Catalogues (plans, store items, coupons) are read whole by their screens —
 // a lookup by id must not miss because the row sat past a cap. They still
@@ -541,12 +547,20 @@ export async function updateBadgeAndNameColor(
 
 export async function getBookmarkedQuizIds(userId: string): Promise<string[]> {
   if (!userId || !isSupabaseConfigured) return [];
-  const { data, error } = await supabase.from('bookmarks').select('quiz_id').eq('user_id', userId);
-  if (error) {
-    console.error('Error loading bookmarks:', error);
-    return [];
-  }
-  return (data || []).map((r: any) => r.quiz_id);
+  return bookmarkFlights.get(userId, async () => {
+    const { data, error } = await supabase.from('bookmarks').select('quiz_id').eq('user_id', userId);
+    if (error) {
+      console.error('Error loading bookmarks:', error);
+      return [];
+    }
+    return (data || []).map((r: any) => r.quiz_id);
+  });
+}
+
+/** Drop a member's shared bookmark read, so the screen after a save or a removal reads it again. */
+export function invalidateBookmarkedQuizIds(userId?: string): void {
+  if (userId) bookmarkFlights.invalidate(userId);
+  else bookmarkFlights.invalidateAll();
 }
 
 export async function addBookmark(userId: string, quizId: string): Promise<void> {
@@ -556,6 +570,7 @@ export async function addBookmark(userId: string, quizId: string): Promise<void>
     console.error('Error adding bookmark:', error.message);
     throw error;
   }
+  invalidateBookmarkedQuizIds(userId);
 }
 
 export async function removeBookmark(userId: string, quizId: string): Promise<void> {
@@ -565,6 +580,7 @@ export async function removeBookmark(userId: string, quizId: string): Promise<vo
     console.error('Error removing bookmark:', error.message);
     throw error;
   }
+  invalidateBookmarkedQuizIds(userId);
 }
 
 // ---------------- SOCIAL FOLLOWS HANDLERS ----------------
@@ -938,7 +954,10 @@ async function fetchQuizCatalog(columns: string, limit: number = QUIZ_CATALOG_LI
 }
 
 export async function getQuizzes(): Promise<Quiz[]> {
-  return fetchQuizCatalog(QUIZ_LIST_COLUMNS);
+  // Screens that mount together (home, explore, bookmarks, the player's catalogue) ask for the same
+  // catalogue in the same tick. They share one read; a catalogue write is visible again within the
+  // short hold, and a page that opens later reads fresh.
+  return quizCatalogFlights.get(QUIZ_LIST_COLUMNS, () => fetchQuizCatalog(QUIZ_LIST_COLUMNS));
 }
 
 /**
@@ -946,7 +965,7 @@ export async function getQuizzes(): Promise<Quiz[]> {
  * it never inherits the questions the catalog list no longer sends.
  */
 export async function getQuizzesWithQuestions(): Promise<Quiz[]> {
-  return fetchQuizCatalog('*');
+  return quizCatalogFlights.get('*', () => fetchQuizCatalog('*'));
 }
 
 /** One quiz's questions, for a card panel that needs them (preview, PDF, attempts). */
@@ -1202,6 +1221,9 @@ export async function createQuiz(quiz: Omit<Quiz, 'id' | 'createdAt' | 'totalPla
   // still runs, so a failure here costs a few minutes and nothing else.
   void requestQuizClassification(finalId);
 
+  // The catalogue hold is ten seconds, but a creator who lands on the home screen right after
+  // saving has to see the quiz: drop the shared read instead of waiting the hold out.
+  quizCatalogFlights.invalidateAll();
   return mapQuizRow(data);
 }
 
@@ -1270,6 +1292,7 @@ export async function updateQuiz(quizId: string, updatedQuiz: Partial<Quiz>): Pr
     console.error('Error updating quiz:', error.message);
     throw error;
   }
+  quizCatalogFlights.invalidateAll();
 }
 
 export async function deleteQuiz(quizId: string): Promise<void> {
@@ -1286,6 +1309,7 @@ export async function deleteQuiz(quizId: string): Promise<void> {
   if (data !== true) {
     throw new Error('Quiz was not deleted. You may not own this quiz or it no longer exists.');
   }
+  quizCatalogFlights.invalidateAll();
 }
 
 export async function submitGuestQuizAttempt(

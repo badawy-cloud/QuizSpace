@@ -29,15 +29,11 @@ const prefetch = (load: () => Promise<unknown>) => { void load().catch(() => und
 
 gsap.registerPlugin(useGSAP);
 
-// One shared read per page load instead of one request per card.
-let bookmarkCache: { userId: string; ids: string[]; at: number } | null = null;
+// The read is shared in db.ts, which is where every card can reach the same in-flight request: this
+// module used to keep its own cache and fill it only after its own request came back, so the cards
+// that mounted together all missed it and all fired the same request.
 async function loadBookmarkIds(userId: string): Promise<string[]> {
-  if (bookmarkCache && bookmarkCache.userId === userId && Date.now() - bookmarkCache.at < 60000) {
-    return bookmarkCache.ids;
-  }
-  const ids = await getBookmarkedQuizIds(userId);
-  bookmarkCache = { userId, ids, at: Date.now() };
-  return ids;
+  return getBookmarkedQuizIds(userId);
 }
 // Keep the modal and print window independent from transformed/overflow-hidden card ancestors.
 
@@ -106,9 +102,6 @@ export function InteractiveQuizCard({
     const next = !isSaved;
     setIsSaved(next);
     setIsSavingBookmark(true);
-    if (bookmarkCache && bookmarkCache.userId === currentUserId) {
-      bookmarkCache.ids = next ? [...bookmarkCache.ids, quiz.id] : bookmarkCache.ids.filter(id => id !== quiz.id);
-    }
     try {
       if (next) await addBookmark(currentUserId, quiz.id);
       else await removeBookmark(currentUserId, quiz.id);

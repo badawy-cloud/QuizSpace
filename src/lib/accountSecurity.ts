@@ -1,4 +1,5 @@
 import { supabase } from './supabaseClient';
+import { createSingleFlight } from './singleFlight';
 
 /**
  * Client for the unified account-security Edge Function: the same TOTP,
@@ -127,7 +128,17 @@ async function call(action: string, extra: Record<string, unknown> = {}): Promis
  * Heartbeat + gate check. Never throws for the not-yet-deployed server:
  * until the migration/function land, the site behaves exactly as before.
  */
+// The heartbeat is asked for from the boot path, the visibility poll and the security settings page.
+// Fired together they were six identical round trips in one page load. One read is in flight at a
+// time, and a result younger than the poll interval is reused, so the heartbeat keeps its cadence
+// without ever stacking up.
+const registerFlights = createSingleFlight<RegisterResult>({ ttlMs: 20_000, failureBackoffMs: 5_000 });
+
 export async function registerDeviceSession(): Promise<RegisterResult> {
+  return registerFlights.get('register', () => registerDeviceSessionUncached());
+}
+
+async function registerDeviceSessionUncached(): Promise<RegisterResult> {
   try {
     const body = await call('register_session', {
       platform: 'web',
