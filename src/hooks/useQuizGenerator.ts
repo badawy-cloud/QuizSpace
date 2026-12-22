@@ -295,7 +295,8 @@ export function useQuizGenerator() {
               // A page that came back with questions is read; one that came back with none is not,
               // whether the worker explained it or not. Counting only the parts that sent coverage is
               // what let a seven-page run report "4 من 4" with three pages silently missing.
-              if (!(Array.isArray(part.questions) && part.questions.length) && !unreadPages.includes(pageNumber)) {
+              const returnedRows = Array.isArray(part.questions) ? part.questions.length : 0;
+              if ((!returnedRows || !part.coverage) && !unreadPages.includes(pageNumber)) {
                 unreadPages.push(pageNumber);
               }
             } catch (error) {
@@ -310,7 +311,7 @@ export function useQuizGenerator() {
           const unread = [...new Set(unreadPages)].sort((a, b) => a - b);
           // One sentence for both cases, because to the reader they are one thing: the page was not read.
           const unreadSentence = unread.length
-            ? `الصفحة ${unread.join('، ')} من ${pageCount} ما اتقريتش، فأسئلتها ناقصة من العدد ده.`
+            ? `الصفحة ${unread.join('، ')} من ${parts.length} ما اتقريتش، فأسئلتها ناقصة من العدد ده.`
             : '';
           let coverage = partCoverages.length ? mergeGenerationCoverage(partCoverages, merged.questions.length) : null;
           if (unreadSentence) {
@@ -323,7 +324,7 @@ export function useQuizGenerator() {
                 ...coverage,
                 // The denominator is the file's own page count, not the sum of the parts that
                 // reported: a reader counting pages would otherwise be told every page was read.
-                sectionCount: Math.max(coverage.sectionCount || 0, parts.length),
+                sectionCount: parts.length,
                 sectionsProcessed: Math.max(0, parts.length - unread.length),
                 warnings: [...new Set([...(coverage.warnings || []), unreadSentence])],
               }
