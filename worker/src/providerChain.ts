@@ -38,10 +38,12 @@ export const PROVIDER_TIERS: Record<string, ModelTier> = {
   'workers-ai': 'weak',
   zai: 'unmeasured',
   gemini: 'unmeasured',
-  // The owner named NIM for extraction and JSON on 22 Dec 2026, but a tier is a number on his own files and NIM has
-  // none yet, so it sits at medium: every text and vision call can use it, and the strong-only literal extraction
-  // path skips it until a measurement places it. PROVIDER_TIER_FORCE=nim is that measurement.
-  nim: 'medium',
+  // Measured 22 Dec 2026 with PROVIDER_TIER_FORCE=nim on the literal extraction path over a real Arabic MCQ bank
+  // (worker/src/fixtures/gemini-arabic-mcq.pdf, 10 questions, the paper prints its own answer key): 10 rows proposed,
+  // 10 kept by the guards, 10 answers matching the printed key, no placeholder or example text, 26.8s. That is a
+  // strong result on one paper, which is the size of evidence every other tier here was given; the next paper
+  // measured either confirms it or moves it.
+  nim: 'strong',
 };
 
 const TIER_RANK: Record<ModelTier, number> = { weak: 0, medium: 1, strong: 2, unmeasured: 1 };
@@ -857,6 +859,24 @@ export async function generateSectionText(env: Env, messages: ProviderMessage[],
 }
 
 /**
+ * The health key an attempt reports under.
+ *
+ * NIM's two halves fail independently: its vision model answers every image with a 503 from NVIDIA's own content
+ * screening while its text model is fine. One key for both would let a vision failure park the provider and take text
+ * with it, so each half keeps its own state. Every other provider has one capability that matters here and keeps one
+ * key.
+ */
+function healthKeyFor(provider: string, multimodal: boolean): string {
+  return provider === 'nim' ? (multimodal ? 'nim:vision' : 'nim:text') : provider;
+}
+
+/** Every health key an attempt of this kind must respect before it is worth making. */
+function healthKeysFor(provider: string, multimodal: boolean): string[] {
+  // A spent key or a rejected account is the provider's, not one capability's: the base key still parks both halves.
+  return provider === 'nim' ? [healthKeyFor(provider, multimodal), provider] : [provider];
+}
+
+/**
  * The order an image is read in.
  *
  * Gemini Flash-Lite first: the owner measured it as the best reader of his own papers on 22 Dec 2026, fully correct
@@ -930,7 +950,8 @@ export async function generateWithProviderChain(env: Env, messages: ProviderMess
     .filter(([, provider]) => providerMeetsTier(env, provider, options.minTier));
   // Shared health, not isolate memory: a provider the probe has parked is skipped without being called at all.
   const sharedHealth = await readProviderHealth(env);
-  const isParked = (provider: string) => sharedHealth?.[provider]?.status === 'parked';
+  const isParked = (provider: string) => healthKeysFor(provider, multimodal)
+    .some(key => sharedHealth?.[key]?.status === 'parked');
   // Skip a provider that just answered 429 or rejected its key; if that would leave nothing, ignore the cooldown
   // rather than fail the turn on a guess about the future.
   const warm = configured.filter(([, provider]) => !isCoolingDown(provider) && !isParked(provider));
@@ -962,7 +983,11 @@ export async function generateWithProviderChain(env: Env, messages: ProviderMess
         options.validateResponse?.(text, provider, model);
         noteProviderSuccess(provider);
         recordAiAttempt(env, { provider, model, status: 'success', latencyMs: Date.now() - attemptStart });
-        reportProviderOutcome(env, provider, { ok: true, latencyMs: Date.now() - attemptStart });
+        reportProviderOutcome(env, healthKeyFor(provider, multimodal), { ok: true, latencyMs: Date.now() - attemptStart });
+        // A text result is also the provider's own state, which is what the admin card's main row reads.
+        if (healthKeyFor(provider, multimodal) !== provider) {
+          reportProviderOutcome(env, provider, { ok: true, latencyMs: Date.now() - attemptStart });
+        }
         return { text, provider, model, ...(keyIndex ? { keyIndex } : {}) };
       } catch (error) {
         lastError = error;
@@ -976,13 +1001,24 @@ export async function generateWithProviderChain(env: Env, messages: ProviderMess
         failureDetails.push({ provider, model, message });
         noteProviderFailure(provider, error);
         recordAiAttempt(env, { provider, model, status: 'error', latencyMs: Date.now() - attemptStart, error });
-        reportProviderOutcome(env, provider, {
+        reportProviderOutcome(env, healthKeyFor(provider, multimodal), {
           ok: false,
           latencyMs: Date.now() - attemptStart,
           error: error instanceof ProviderError
             ? { status: error.status ?? null, message: error.body || error.message, retryAfterMs: error.retryAfterMs }
             : { status: null, message: error instanceof Error ? error.message : String(error) },
         });
+        // A text failure is the provider's too; a vision failure stays with the vision half, so an outage in NVIDIA's
+        // screening cannot park the model that writes.
+        if (!multimodal) {
+          reportProviderOutcome(env, provider, {
+            ok: false,
+            latencyMs: Date.now() - attemptStart,
+            error: error instanceof ProviderError
+              ? { status: error.status ?? null, message: error.body || error.message, retryAfterMs: error.retryAfterMs }
+              : { status: null, message: error instanceof Error ? error.message : String(error) },
+          });
+        }
         break;
       }
     }

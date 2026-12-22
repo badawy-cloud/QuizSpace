@@ -144,10 +144,20 @@ export function applyOutcome(
 }
 
 /** The next moment this object needs to wake, or null when nothing is configured. */
+/**
+ * A capability slice (NIM's vision half, reported as `nim:vision`) is state the chain writes, not a provider with a
+ * probe of its own. It must never be probed and never schedule an alarm, or the object would wake for a probe it
+ * cannot make.
+ */
+export function isCapabilitySlice(provider: string): boolean {
+  return provider.includes(':');
+}
+
 export function nextAlarmAt(map: ProviderHealthMap, now = Date.now()): number | null {
   let earliest: number | null = null;
-  for (const state of Object.values(map)) {
+  for (const [provider, state] of Object.entries(map)) {
     if (state.status === 'unconfigured') continue;
+    if (isCapabilitySlice(provider)) continue;
     const at = state.nextProbeAt ? Date.parse(state.nextProbeAt) : NaN;
     const candidate = Number.isFinite(at) ? at : now + MIN_ALARM_DELAY_MS;
     if (earliest === null || candidate < earliest) earliest = candidate;
@@ -156,10 +166,13 @@ export function nextAlarmAt(map: ProviderHealthMap, now = Date.now()): number | 
 }
 
 export function providersToProbe(map: ProviderHealthMap, now = Date.now(), force = false): string[] {
-  return Object.values(map)
-    .filter(state => state.status !== 'unconfigured')
-    .filter(state => force || !state.nextProbeAt || Date.parse(state.nextProbeAt) <= now)
-    .map(state => state.provider);
+  // The map's key is the provider's name; a state written by a report carries 'unknown' in its own field, so the key
+  // is what decides whether this is a provider or a capability slice.
+  return Object.entries(map)
+    .filter(([provider]) => !isCapabilitySlice(provider))
+    .filter(([, state]) => state.status !== 'unconfigured')
+    .filter(([, state]) => force || !state.nextProbeAt || Date.parse(state.nextProbeAt) <= now)
+    .map(([provider]) => provider);
 }
 
 const STORAGE_KEY = 'providers';
@@ -248,11 +261,14 @@ export class ProviderHealth {
       const provider = typeof body?.provider === 'string' ? body.provider : '';
       if (!provider) return json({ error: 'provider required' }, 400);
       const map = await this.load();
-      map[provider] = applyOutcome(map[provider], {
-        ok: Boolean(body.ok),
-        latencyMs: typeof body.latencyMs === 'number' ? body.latencyMs : undefined,
-        error: body.ok ? undefined : (body.error || { message: 'attempt failed' }),
-      });
+      map[provider] = {
+        ...applyOutcome(map[provider], {
+          ok: Boolean(body.ok),
+          latencyMs: typeof body.latencyMs === 'number' ? body.latencyMs : undefined,
+          error: body.ok ? undefined : (body.error || { message: 'attempt failed' }),
+        }),
+        provider,
+      };
       await this.save(map);
       return json({ ok: true, provider, status: map[provider].status, nextProbeAt: map[provider].nextProbeAt });
     }
