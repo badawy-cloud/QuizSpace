@@ -22,11 +22,11 @@ export interface DisplayCoupon {
 export const COUPON_BAR_VISIBILITY_KEY = 'quizspace_coupon_bar_visible';
 export const COUPON_BAR_VISIBILITY_EVENT = 'quizspace:coupon-bar-visibility';
 
-// A coupon row is read whole. Naming the columns was what broke this bar: the read asked for
-// is_public, a column the live table does not have yet, and PostgREST answered 400 on every page
-// load, so the bar could never render. select('*') returns whatever the table has, and the rule
-// below reads is_public when it is there and treats a row as advertisable when the column is not.
-const COUPON_COLUMNS = '*';
+// Exactly the columns the bar draws. This list is also the anon grant: a signed-out visitor may read
+// these columns and no others, so asking for '*' is refused for them. Naming is_public here was what
+// broke the bar before the column existed - the read answered 400 on every page load - so the column
+// now exists in the database and this list is the contract between the two.
+const COUPON_COLUMNS = 'id,code,discount_percent,expiry_date,is_active,used_count,max_uses,applicable_plans,is_public';
 
 /** One coupon read at a time: the home bar and the store both ask on the same page load. */
 const activeCouponFlights = createSingleFlight<DisplayCoupon | null>({ ttlMs: 0, failureBackoffMs: 3_000 });
@@ -116,8 +116,8 @@ async function readActiveDisplayCoupon(lang: CouponLang): Promise<DisplayCoupon 
     return null;
   }
   const now = new Date();
-  // is_public is the hardening column: when the table has it, only a public coupon is advertised.
-  // When it does not, every row is a candidate exactly as it was before that column existed.
+  // Only a coupon the owner has published for the bar is advertised; a private code is never shown
+  // here even if the row reaches the client.
   const row = (data || []).find(
     (candidate: any) => candidate?.is_public !== false && isCouponRedeemable(candidate, now),
   );
