@@ -308,6 +308,11 @@ export function useQuizGenerator() {
           if (!merged.questions.length) throw new Error(merged.warnings[0] || 'تعذر استخراج أسئلة من صفحات الملف.');
           if (failedPages) merged.warnings.push(`تعذر استخراج أسئلة ${failedPages} من ${parts.length} صفحات.`);
           result = merged;
+          // TEMPORARY DIAGNOSTIC, one line, to reconcile a five-part run on a seven-page file with a
+          // denominator that is now the parts count. Remove once the marker/parts mismatch is found.
+          merged.warnings.push(
+            `[تشخيص] أجزاء=${parts.length} أرقام=${recoveredPageNumbers.join(',') || 'لا'} صفحاتOCR=${pageCount} فاضية=${(ocr.emptyPages || []).join(',') || 'لا'}`,
+          );
           const unread = [...new Set(unreadPages)].sort((a, b) => a - b);
           // One sentence for both cases, because to the reader they are one thing: the page was not read.
           const unreadSentence = unread.length
