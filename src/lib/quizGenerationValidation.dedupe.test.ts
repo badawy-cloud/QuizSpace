@@ -37,6 +37,27 @@ describe('dedupeGeneratedQuestions', () => {
     expect(result.duplicateCount).toBe(0);
   });
 
+  it('never merges two rows the paper numbered differently', () => {
+    // The physiology bank's Q1 and Q22 carry the same stem and different answers; collapsing them
+    // returned 64 of 65 and shifted every later row.
+    const result = dedupeGeneratedQuestions([
+      { text: 'What is the name of the apparatus shown in the figure?', paperNumber: 1 },
+      { text: 'What is the name of the apparatus shown in the figure?', paperNumber: 22 },
+    ]);
+    expect(result.questions).toHaveLength(2);
+    expect(result.duplicateCount).toBe(0);
+  });
+
+  it('still collapses a repeat carrying the same paper number, or none', () => {
+    const result = dedupeGeneratedQuestions([
+      { text: 'What is the name of the apparatus shown in the figure?', paperNumber: 1 },
+      { text: 'What is the name of the apparatus shown in the figure?', paperNumber: 1 },
+      { text: 'What is the name of the apparatus shown in the figure?' },
+    ]);
+    expect(result.questions).toHaveLength(1);
+    expect(result.duplicateCount).toBe(2);
+  });
+
   it('handles empty input', () => {
     expect(dedupeGeneratedQuestions(null)).toEqual({ questions: [], duplicateCount: 0 });
   });

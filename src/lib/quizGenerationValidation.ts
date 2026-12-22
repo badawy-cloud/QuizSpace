@@ -56,10 +56,25 @@ export interface GeneratedQuestionDedupe<T> {
  * shorter than the run claimed. Collapse the repeats and report how many so
  * the caller can say so out loud.
  */
+/**
+ * The paper's own number for a row, when the extractor read one off the page.
+ *
+ * Two rows the paper numbered differently are two questions, however alike their stems: the
+ * physiology bank asks "What is the name of the apparatus shown in the figure?" at Q1 (kymograph)
+ * and again at Q22 (sphygmomanometer), and this collapse - the last one on the client, after the
+ * worker's dedupe had already been taught the same rule - deleted Q22 and shifted every later row,
+ * so the editor showed 64 of 65 and its Q33/Q59 were the paper's two-line Q34/Q60. Only rows with
+ * no paper number, or the same one, may merge.
+ */
+function paperNumberOf(question: unknown): number {
+  const value = Number((question as { paperNumber?: unknown } | null)?.paperNumber);
+  return Number.isInteger(value) && value > 0 ? value : 0;
+}
+
 export function dedupeGeneratedQuestions<T extends { text?: unknown }>(
   questions: T[] | null | undefined,
 ): GeneratedQuestionDedupe<T> {
-  const seen = new Set<string>();
+  const seen: Array<{ key: string; paperNumber: number }> = [];
   const kept: T[] = [];
   let duplicateCount = 0;
   for (const question of questions || []) {
@@ -68,11 +83,14 @@ export function dedupeGeneratedQuestions<T extends { text?: unknown }>(
       kept.push(question);
       continue;
     }
-    if (seen.has(key)) {
+    const paperNumber = paperNumberOf(question);
+    const isRepeat = seen.some(entry => entry.key === key
+      && !(entry.paperNumber && paperNumber && entry.paperNumber !== paperNumber));
+    if (isRepeat) {
       duplicateCount += 1;
       continue;
     }
-    seen.add(key);
+    seen.push({ key, paperNumber });
     kept.push(question);
   }
   return { questions: kept, duplicateCount };

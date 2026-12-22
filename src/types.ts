@@ -26,6 +26,13 @@ export interface Question {
   textUnclear?: string;
   /** Set when the row came out of a model reading a scan rather than the file's own text. */
   ocrReview?: boolean;
+  /**
+   * The number the paper itself printed on this question, when the extractor read one. Two rows
+   * carrying different paper numbers are two questions however alike their stems, so every dedupe
+   * and merge downstream needs it; dropping it here is what let the client's collapse delete the
+   * physiology bank's Q22 as a repeat of Q1.
+   */
+  paperNumber?: number;
 }
 
 export interface Quiz {

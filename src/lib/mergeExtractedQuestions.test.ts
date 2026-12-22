@@ -146,3 +146,28 @@ describe('the better reading of a repeated question wins', () => {
     expect(target[0].reviewRequired).toBe(false);
   });
 });
+
+describe('rows the paper numbered differently', () => {
+  it('keeps identical and near-identical stems as separate questions', () => {
+    // The physiology bank: Q1/Q22 share a stem word for word, Q25/Q37 differ by one word. Stem
+    // identity and overlap merged all of them and the merge returned 61 of 65.
+    const target: any[] = [];
+    const added = mergeExtractedRows(target, [
+      { number: 1, paperNumber: 1, text: 'What is the name of the apparatus shown in the figure?', options: ['Kymograph'], correctIndex: 0 },
+      { number: 22, paperNumber: 22, text: 'What is the name of the apparatus shown in the figure?', options: ['Sphygmomanometer'], correctIndex: 0 },
+      { number: 25, paperNumber: 25, text: 'What is the name of the instrument shown in the figure?', options: ['Stethoscope'], correctIndex: 0 },
+      { number: 37, paperNumber: 37, text: 'What is the name of the counting chamber shown in the figure?', options: ['Haemocytometer'], correctIndex: 0 },
+    ]);
+    expect(added).toBe(4);
+    expect(target.map(row => row.paperNumber)).toEqual([1, 22, 25, 37]);
+  });
+
+  it('still merges a repeat of the same paper number', () => {
+    const target: any[] = [{ number: 22, paperNumber: 22, text: 'What is the name of the apparatus shown in the figure?' }];
+    const added = mergeExtractedRows(target, [
+      { number: 22, paperNumber: 22, text: 'What is the name of the apparatus shown in the figure?' },
+    ]);
+    expect(added).toBe(0);
+    expect(target).toHaveLength(1);
+  });
+});

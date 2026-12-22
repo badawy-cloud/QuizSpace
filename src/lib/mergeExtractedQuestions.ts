@@ -70,6 +70,20 @@ function answerRank(row: MergeableRow): number {
   return FILE_SOURCED.has(String(row?.answerSource || '')) ? 1 : 0;
 }
 
+/**
+ * Two rows the paper numbered differently are two questions, however alike their stems.
+ *
+ * The physiology bank asks "What is the name of the apparatus shown in the figure?" at Q1 and
+ * Q22, "What is the name of the instrument…" at Q25 and "…counting chamber…" at Q37: stem identity
+ * and stem overlap merged all four pairs and the merge returned 61 of the paper's 65. A row with
+ * no paper number can still be a repeat of a numbered one; two different paper numbers cannot.
+ */
+function differentPaperNumbers(left: MergeableRow, right: MergeableRow): boolean {
+  const a = Number(left?.paperNumber);
+  const b = Number(right?.paperNumber);
+  return Number.isInteger(a) && a > 0 && Number.isInteger(b) && b > 0 && a !== b;
+}
+
 export interface MergeableRow {
   id?: string;
   text?: string;
@@ -127,10 +141,13 @@ export function mergeExtractedRows<T extends MergeableRow>(target: T[], rows: un
     if (stem && stems.has(stem)) {
       // The same question twice. Keep one row, and keep the answer the file supports: a model's
       // reading must never overwrite a mark or a key, and when both are model answers the first one
-      // stays and the row keeps its review flag.
-      const at = target.findIndex(existing => stemKey(existing?.text) === stem);
-      if (at >= 0) target[at] = betterRow(target[at], row);
-      continue;
+      // stays and the row keeps its review flag. A row the paper numbered differently from every
+      // row carrying this stem is not the same question, so it falls through and lands as its own.
+      const at = target.findIndex(existing => stemKey(existing?.text) === stem && !differentPaperNumbers(existing, row));
+      if (at >= 0) {
+        target[at] = betterRow(target[at], row);
+        continue;
+      }
     }
     // A second read of a page the run already has: the same question number and a stem that reads as
     // the same statement. A retry must replace what it retried, never add a second copy of it. Two
@@ -140,14 +157,16 @@ export function mergeExtractedRows<T extends MergeableRow>(target: T[], rows: un
     // to pair the two rows: p8's second pass came back as 13, 20, 23 and 24 against the first pass's
     // 1, 8, 11 and 12. A stem that reads as the same statement is the stronger signal, and it is used
     // on its own at a higher bar; the number still pairs rows whose wording drifted more.
-    const sameStem = target.findIndex(existing => stemOverlap(existing?.text, row.text) >= SAME_STEM_OVERLAP);
+    const sameStem = target.findIndex(existing => !differentPaperNumbers(existing, row)
+      && stemOverlap(existing?.text, row.text) >= SAME_STEM_OVERLAP);
     if (sameStem >= 0) {
       target[sameStem] = betterRow(target[sameStem], row);
       continue;
     }
     const number = Number(row.number);
     if (Number.isInteger(number) && number > 0) {
-      const at = target.findIndex(existing => Number(existing?.number) === number && stemOverlap(existing?.text, row.text) >= SAME_QUESTION_OVERLAP);
+      const at = target.findIndex(existing => !differentPaperNumbers(existing, row)
+        && Number(existing?.number) === number && stemOverlap(existing?.text, row.text) >= SAME_QUESTION_OVERLAP);
       if (at >= 0) {
         target[at] = betterRow(target[at], row);
         continue;

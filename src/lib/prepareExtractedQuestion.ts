@@ -37,5 +37,9 @@ export function prepareExtractedQuestion(raw: any, index: number, stamp = Date.n
   if (typeof raw?.languageMismatch === 'string' && raw.languageMismatch.trim()) question.languageMismatch = raw.languageMismatch;
   if (typeof raw?.textUnclear === 'string' && raw.textUnclear.trim()) question.textUnclear = raw.textUnclear;
   question.ocrReview = raw?.ocrReview === true;
+  // The paper's own number, kept for the same reason as the provenance: a later merge that cannot
+  // see it treats two differently-numbered rows with one stem as a repeat and deletes one.
+  const paperNumber = Number(raw?.paperNumber);
+  if (Number.isInteger(paperNumber) && paperNumber > 0) question.paperNumber = paperNumber;
   return question;
 }
