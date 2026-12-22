@@ -4637,8 +4637,19 @@ A computer is a digital electronic machine...
                     ? `قرأنا ${sectionsRead} من ${sectionsTotal} أجزاء`
                     : `قرأنا الملف`;
                   const emptyPart = emptySections > 0 ? ` (${emptySections} جزء مافيهوش أسئلة)` : '';
+                  // A drop only helps the reader with its reason attached: telling someone their answers were
+                  // unclear when most of them were duplicates sends them looking for a fault the file does not have.
+                  const dropReasons: any = generationCoverage.droppedByReason || {};
+                  const dropReasonParts: string[] = [];
+                  const addDropReason = (count: number, sentence: string) => { if (count > 0) dropReasonParts.push(`${count} ${sentence}`); };
+                  addDropReason(dropReasons.duplicates || 0, 'سؤال مكرر');
+                  addDropReason(dropReasons.notInSource || 0, 'سؤال نصّه مش في قراءة الملف');
+                  addDropReason((dropReasons.tooFewOptions || 0) + (dropReasons.unresolvableAnswerKey || 0), 'سؤال إجابته مش واضحة');
+                  addDropReason(dropReasons.unsupportedGrounding || 0, 'سؤال إجابته مش مدعومة بنص الملف');
                   const droppedPart = generationCoverage.questionsDropped > 0
-                    ? ` اتشال ${generationCoverage.questionsDropped} سؤال لأن إجابته مش واضحة.`
+                    ? (dropReasonParts.length
+                      ? ` اتشال ${generationCoverage.questionsDropped} سؤال: ${dropReasonParts.join('، ')}.`
+                      : ` اتشال ${generationCoverage.questionsDropped} سؤال.`)
                     : '';
                   // A dropped part is a hole in the count, and the reader has to hear it in the same
                   // breath as the number, not find it out from a short quiz later.

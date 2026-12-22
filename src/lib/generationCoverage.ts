@@ -33,6 +33,7 @@ export function mergeGenerationCoverage(
       unresolvableAnswerKey: total(coverage => coverage.droppedByReason?.unresolvableAnswerKey),
       unsupportedGrounding: total(coverage => coverage.droppedByReason?.unsupportedGrounding),
       duplicates: total(coverage => coverage.droppedByReason?.duplicates),
+      notInSource: total(coverage => coverage.droppedByReason?.notInSource),
     },
     groundingDropSamples: parts.flatMap(coverage => coverage.groundingDropSamples || []).slice(0, 40),
     // Every part that wants to say something gets to say it, once.

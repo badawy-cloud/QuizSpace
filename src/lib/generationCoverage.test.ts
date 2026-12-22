@@ -31,10 +31,12 @@ describe('mergeGenerationCoverage', () => {
 
   it('adds the drop reasons up', () => {
     const merged = mergeGenerationCoverage([
-      part({ droppedByReason: { tooFewOptions: 1, unresolvableAnswerKey: 2, unsupportedGrounding: 3, duplicates: 4 } }),
-      part({ droppedByReason: { tooFewOptions: 5, unresolvableAnswerKey: 0, unsupportedGrounding: 0, duplicates: 0 } }),
+      part({ droppedByReason: { tooFewOptions: 1, unresolvableAnswerKey: 2, unsupportedGrounding: 3, duplicates: 4, notInSource: 7 } }),
+      part({ droppedByReason: { tooFewOptions: 5, unresolvableAnswerKey: 0, unsupportedGrounding: 0, duplicates: 0, notInSource: 3 } }),
     ], 10);
-    expect(merged?.droppedByReason).toEqual({ tooFewOptions: 6, unresolvableAnswerKey: 2, unsupportedGrounding: 3, duplicates: 4 });
+    // notInSource is carried too: it is usually the largest reason a scanned page loses its rows,
+    // and the banner cannot name a reason the merge throws away.
+    expect(merged?.droppedByReason).toEqual({ tooFewOptions: 6, unresolvableAnswerKey: 2, unsupportedGrounding: 3, duplicates: 4, notInSource: 10 });
     expect(merged?.questionsDropped).toBe(2);
   });
 

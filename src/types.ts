@@ -643,7 +643,7 @@ export interface GenerationCoverage {
   questionsProposed: number;
   questionsRepaired: number;
   questionsDropped: number;
-  droppedByReason: { tooFewOptions: number; unresolvableAnswerKey: number; unsupportedGrounding: number; duplicates: number };
+  droppedByReason: { tooFewOptions: number; unresolvableAnswerKey: number; unsupportedGrounding: number; duplicates: number; /** Rows whose stem was not in the reading. The route counts them; the banner needs them. */ notInSource?: number };
   questionsReturned: number;
   /**
    * Whole sentences the run wants the reader to see, already in their language. A scanned file puts
