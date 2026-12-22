@@ -214,8 +214,11 @@ dump gate1-04
 # real deletion. The walk opens the deletion form and backs out of it instead.
 
 screen_text() {
-  grep -o 'text="[^"]*"' "$OUT/$1.xml" 2>/dev/null | sed 's/text="//;s/"$//' \
-    | grep -v '^$' | sort -u | tr '\n' '|'
+  # The app labels most of its own controls with content-desc, not text, so a
+  # report built from text= alone comes back empty on a screen that is full.
+  { grep -o 'text="[^"]*"' "$OUT/$1.xml" 2>/dev/null | sed 's/text="//;s/"$//'
+    grep -o 'content-desc="[^"]*"' "$OUT/$1.xml" 2>/dev/null | sed 's/content-desc="//;s/"$//'
+  } | grep -v '^$' | sort -u | tr '\n' '|'
 }
 
 scroll_to_label() {
@@ -271,6 +274,18 @@ open_settings() {
 # screen. Relaunch the app and start the walk from inside it.
 launch
 sleep 15
+# An update card can be sitting over the app the moment it opens («تحديث جديد
+# متاح»), and it swallows every tap behind it. Put it away without updating:
+# the walk is about the security cards, not about the update flow.
+for i in 1 2 3; do
+  dump sec-update-$i
+  if [ "$(exists sec-update-$i 'لاحقاً')" = "FOUND" ]; then
+    tap_text sec-update-$i 'لاحقاً' || true
+    sleep 3
+  else
+    break
+  fi
+done
 if open_settings; then
   shoot sec-02-settings
   dump sec-02-settings
