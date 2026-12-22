@@ -23,7 +23,6 @@ import { GuideEntry } from './components/guide/GuideEntry';
 import { OfferPopup } from './components/OfferPopup';
 import { PublicOffer, getPublishedOffers, getSeenOfferIds, markOfferSeen, pickUnseenOffer } from './lib/offers';
 import { runWhenIdle } from './lib/runWhenIdle';
-import { AuthModal } from './components/AuthModal';
 import WelcomeAuthOverlay from './components/WelcomeAuthOverlay';
 import PopupBlockedModal from './components/PopupBlockedModal';
 import NetworkFailedModal from './components/NetworkFailedModal';
@@ -43,6 +42,18 @@ import { playNotificationSound } from './lib/sound';
 import { translations } from './lib/i18n';
 import { getApiUrl } from './lib/origin';
 import { lazyWithChunkRecovery } from './lib/lazyChunk';
+
+// Two components the shell draws only on an event, never on first paint: the sign-in dialog and the
+// reward reveal. Both carry real weight, and neither can appear before the first question, so they
+// load on their own chunk when the event happens.
+const AuthModal = lazyWithChunkRecovery(
+  () => import('./components/AuthModal').then(m => ({ default: m.AuthModal })),
+  'auth-modal',
+);
+const DailyBoxReveal = lazyWithChunkRecovery(
+  () => import('./components/rewards/DailyBoxReveal').then(m => ({ default: m.DailyBoxReveal })),
+  'daily-box-reveal',
+);
 import { generateCoolStudentName } from './lib/nameGenerator';
 import { getOrCreateGuestIdentity } from './lib/guestIdentity';
 import { startWebVitalsReporting } from './lib/performanceTelemetry';
@@ -61,7 +72,6 @@ import { useSessionPulse } from './hooks/useSessionPulse';
 import AppRoutes from './app/AppRoutes';
 import AppShell from './app/AppShell';
 import { DailyBoxWidget, type DailyBoxOpenPayload } from './components/rewards/DailyBoxWidget';
-import { DailyBoxReveal } from './components/rewards/DailyBoxReveal';
 import SEO from './components/SEO';
 import { decideTabAccess } from './lib/tabAccess';
 import { hasWhiteboardAccess } from './lib/whiteboard/access';
@@ -830,14 +840,16 @@ export default function App() {
               member could open the box and see nothing at all. Nothing here reads isStatsLoaded
               or the bootstrap error. */}
           {boxReveal && (
-            <DailyBoxReveal
-              anchor={boxReveal.anchor}
-              locked={boxReveal.locked}
-              nextAt={boxReveal.nextAt}
-              lang={lang}
-              onClose={() => setBoxReveal(null)}
-              onClaimed={refreshAfterBoxClaim}
-            />
+            <React.Suspense fallback={null}>
+              <DailyBoxReveal
+                anchor={boxReveal.anchor}
+                locked={boxReveal.locked}
+                nextAt={boxReveal.nextAt}
+                lang={lang}
+                onClose={() => setBoxReveal(null)}
+                onClaimed={refreshAfterBoxClaim}
+              />
+            </React.Suspense>
           )}
           {bootstrapError ? (
         <BootstrapErrorScreen lang={lang} failures={bootstrapFailures} onRetry={retryBootstrap} />
@@ -1064,14 +1076,16 @@ export default function App() {
         )}
       
 
-      <AuthModal 
-        isOpen={isAuthModalOpen} 
-        onClose={() => {
-          authContext.clearPasswordRecovery();
-          setIsAuthModalOpen(false);
-        }}
-        initialMode={authModalMode}
-      />
+      <React.Suspense fallback={null}>
+        <AuthModal
+          isOpen={isAuthModalOpen}
+          onClose={() => {
+            authContext.clearPasswordRecovery();
+            setIsAuthModalOpen(false);
+          }}
+          initialMode={authModalMode}
+        />
+      </React.Suspense>
 
       
         {isSidebarMounted && !isQuizLocked && (
