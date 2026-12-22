@@ -1016,6 +1016,32 @@ export async function getPlayerQuiz(id: string): Promise<Quiz | null> {
   return getQuizPlay(id);
 }
 
+// A quiz route knows its quiz id the moment the URL is read, but the player component cannot mount
+// until AuthContext has a userId - and that only exists after the security gate has answered
+// (register_device_session, measured at 3.3 s on 22 Dec). So the player's own read started ~5 s
+// after the first request, behind a gate it does not depend on.
+//
+// The fetch is started as soon as the id is known and the result is handed to the player when it
+// mounts. The gate still decides whether anything is drawn.
+//
+// What the gate is and is not: it is what stops a revoked session being *shown* a quiz. It is not
+// what stops that session *reading* one - Supabase revocation revokes the refresh token, so an
+// access token already issued stays signature-valid until it expires (up to an hour) and PostgREST
+// will serve it. Starting this read earlier therefore changes nothing about what a dead session may
+// read; that is a token-lifetime question on the Supabase side, not a client one.
+const prefetchedPlayerQuizzes = new Map<string, Quiz>();
+const playerQuizPrefetchFlights = createSingleFlight<Quiz | null>({ ttlMs: 10_000, failureBackoffMs: 2_000 });
+
+/** Start the player's read now, for a component that cannot mount yet. */
+export function prefetchPlayerQuiz(id: string): void {
+  if (!id || !isSupabaseConfigured) return;
+  void playerQuizPrefetchFlights.get(id, async () => {
+    const quiz = await getQuizById(id, { play: true });
+    if (quiz) prefetchedPlayerQuizzes.set(id, quiz);
+    return quiz;
+  }).catch(() => {});
+}
+
 export async function getQuizById(id: string, options?: { play?: boolean }): Promise<Quiz | null> {
   if (!id) return null;
 
@@ -1036,6 +1062,13 @@ export async function getQuizById(id: string, options?: { play?: boolean }): Pro
     // when neither serves the quiz (a classroom or non-public quiz for a member), so that
     // read stays exactly as it was for those quizzes.
     if (options?.play) {
+      // A read started before this component could mount: hand it over instead of asking again.
+      const prefetched = prefetchedPlayerQuizzes.get(id);
+      if (prefetched) {
+        prefetchedPlayerQuizzes.delete(id);
+        cacheEnteredQuiz(prefetched);
+        return prefetched;
+      }
       const served = await getPlayerQuiz(id);
       if (served) {
         // Entering the quiz pulls it onto the device at once, answers

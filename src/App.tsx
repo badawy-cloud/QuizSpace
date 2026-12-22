@@ -37,7 +37,7 @@ import { PremiumCursor } from './components/PremiumCursor';
 import ProcessingCenterBanner from './components/ProcessingCenterBanner';
 import { Star, Edit, Compass, Info, XCircle, Award, Volume2, Globe, Bell, AlertTriangle, ExternalLink, User, Bot, Zap, MessageCircle } from 'lucide-react';
 
-import { clearCachedProfileStats, removeCurrentDevicePushSubscription, resetAdminNotificationCache, saveUserProfile, deleteQuiz, getUserProfileStats, getRecentCompletions, getPlatformSettings } from './lib/db';
+import { clearCachedProfileStats, removeCurrentDevicePushSubscription, resetAdminNotificationCache, saveUserProfile, deleteQuiz, getUserProfileStats, getRecentCompletions, getPlatformSettings, prefetchPlayerQuiz } from './lib/db';
 import { playNotificationSound } from './lib/sound';
 import { translations } from './lib/i18n';
 import { getApiUrl } from './lib/origin';
@@ -195,6 +195,12 @@ export default function App() {
   const activeTab = React.useMemo(() => resolveActiveTab(searchParams, window.location), [searchParams]);
 
   const activeQuizId = React.useMemo(() => resolveActiveQuizId(searchParams, window.location), [searchParams]);
+
+  // The player's own read starts here, as soon as the route names a quiz, instead of waiting for the
+  // security gate to hand AuthContext a userId. The gate still decides whether the question draws.
+  React.useEffect(() => {
+    if (activeQuizId) prefetchPlayerQuiz(activeQuizId);
+  }, [activeQuizId]);
 
   const offerSlug = activeTab === 'offer' ? resolveOfferSlug(window.location) : null;
 
