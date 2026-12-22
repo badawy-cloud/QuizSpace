@@ -180,7 +180,7 @@ export function QuizCompanion({
   questionKey = 0,
   pickLabel = null,
   streak = false,
-  size = 88,
+  size = 116,
   className,
 }: QuizCompanionProps) {
   const rootRef = useRef<HTMLDivElement>(null);

@@ -111,7 +111,7 @@ export function ThinkingRow({
           {ASSISTANT_NAME_AR}
         </p>
         <div className="flex items-start gap-2.5">
-          <CosmoMascot state="thinking" size={56} />
+          <CosmoMascot state="thinking" size={76} />
           <div className="min-w-0 flex-1 pt-1.5">
             <ThoughtLine
               label={isAr ? labels[state].ar : labels[state].en}

@@ -1542,7 +1542,7 @@ class QsEmptyState extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 26),
       child: Column(
         children: [
-          const CosmoMascot(state: MascotState.empty, size: 92),
+          const CosmoMascot(state: MascotState.empty, size: 124),
           const SizedBox(height: QsSpace.md),
           Text(title, textAlign: TextAlign.center, style: QsType.cardTitle(t)),
           if (body != null) ...[
@@ -1577,7 +1577,7 @@ class QsErrorState extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
       child: Column(
         children: [
-          const CosmoMascot(state: MascotState.error, size: 92),
+          const CosmoMascot(state: MascotState.error, size: 124),
           const SizedBox(height: QsSpace.md),
           Text(title, textAlign: TextAlign.center, style: QsType.cardTitle(t)),
           const SizedBox(height: 6),

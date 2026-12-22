@@ -372,7 +372,7 @@ class ArcadeView extends StatelessWidget {
             children: [
               // كوزمو في دايرته بيستقبل اللاعب في اللوبي، زي
               // ظهوره جوّه الألعاب نفسها.
-              const CosmoMascot(state: MascotState.welcome, size: 56),
+              const CosmoMascot(state: MascotState.welcome, size: 84),
               const SizedBox(width: QsSpace.sm),
               Expanded(
                 child: Column(

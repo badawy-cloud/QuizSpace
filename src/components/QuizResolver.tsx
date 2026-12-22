@@ -1141,7 +1141,7 @@ export default function QuizResolver({
     return (
       <div className="bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-800 rounded-3xl p-10 text-center max-w-xl mx-auto space-y-5 shadow-xs">
         <div className="flex justify-center">
-          <CosmoMascot state="error" size={104} />
+          <CosmoMascot state="error" size={132} />
         </div>
         <h3 className="font-display font-black text-xl text-slate-800 dark:text-slate-100">رابط غير متوفر</h3>
         <p className="text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
@@ -2152,7 +2152,7 @@ export default function QuizResolver({
                       : null
                   }
                   streak={correctStreak >= 3}
-                  size={84}
+                  size={116}
                 />
               {currentQuestion.type === 'essay' ? (
                 <span className="text-xs font-bold text-slate-600 dark:text-slate-300 tracking-wide">
@@ -2547,7 +2547,7 @@ export default function QuizResolver({
                             ? 'empty'
                             : 'lose'
                   }
-                  size={112}
+                  size={148}
                 />
               </div>
               <h3 className="font-display font-extrabold text-2xl text-slate-800 dark:text-slate-100">

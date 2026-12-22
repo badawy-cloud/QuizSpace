@@ -1053,7 +1053,7 @@ class _CosmoViewState extends State<CosmoView> {
                               const QsRise(
                                 child: Center(
                                   child: CosmoMascot(
-                                      state: MascotState.welcome, size: 116),
+                                      state: MascotState.welcome, size: 148),
                                 ),
                               ),
                               const SizedBox(height: QsSpace.md),
@@ -2331,7 +2331,7 @@ class _WorkingBubble extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            const CosmoMascot(state: MascotState.thinking, size: 54),
+            const CosmoMascot(state: MascotState.thinking, size: 76),
             const SizedBox(width: 10),
             Flexible(
               child: Column(

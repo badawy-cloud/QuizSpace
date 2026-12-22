@@ -452,7 +452,7 @@ class _WordHunterScreenState extends State<WordHunterScreen>
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
                               const CosmoMascot(
-                                  state: MascotState.streak, size: 46),
+                                  state: MascotState.streak, size: 68),
                               const SizedBox(width: 8),
                               Text(
                                 'سلسلة ${_run.streak} صح ورا بعض، النقاط ×${_run.multiplier}',
@@ -1083,7 +1083,7 @@ class _EndOverlay extends StatelessWidget {
                                   : score > 0
                                       ? MascotState.win
                                       : MascotState.lose,
-                              size: 100,
+                              size: 140,
                             ),
                           ),
                         ),

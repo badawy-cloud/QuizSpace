@@ -921,7 +921,7 @@ class _SolveBody extends StatelessWidget {
                           ? QuizSolveView.letters[selectedIndex]
                           : null,
                       streak: correctStreak >= 3,
-                      size: MediaQuery.sizeOf(context).width >= 430 ? 76 : 64,
+                      size: MediaQuery.sizeOf(context).width >= 430 ? 104 : 92,
                     ),
                     const SizedBox(width: QsSpace.sm),
                     Expanded(
@@ -2093,7 +2093,7 @@ class _QuizResultViewState extends State<QuizResultView> {
                                         : percent >= 50
                                             ? MascotState.welcome
                                             : MascotState.lose,
-                            size: 112,
+                            size: 148,
                           ),
                           const SizedBox(height: QsSpace.sm),
                           QsStamp(

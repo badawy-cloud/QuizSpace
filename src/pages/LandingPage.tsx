@@ -270,7 +270,7 @@ export default function LandingPage({
         <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[340px] sm:w-[600px] h-[280px] bg-gradient-to-tr from-[#007472]/15 via-[#2AC3BB]/10 to-[#EE8361]/10 rounded-full blur-[110px] pointer-events-none -z-10" />
 
         <div className="mb-4 flex justify-center">
-          <CosmoMascot state="welcome" size={84} />
+          <CosmoMascot state="welcome" size={116} />
         </div>
         <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-[#007472]/15 text-[#007472] dark:text-[#2AC3BB] border border-[#2AC3BB]/30 text-xs font-black tracking-wide mb-5 shadow-xs">
           <Zap className="w-3.5 h-3.5 text-[#EE8361] animate-pulse" />

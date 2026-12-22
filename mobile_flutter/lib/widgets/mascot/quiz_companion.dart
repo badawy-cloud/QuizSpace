@@ -30,7 +30,7 @@ class QuizCompanion extends StatefulWidget {
     this.questionKey = 0,
     this.pickLabel,
     this.streak = false,
-    this.size = 58,
+    this.size = 92,
   });
 
   /// نتيجة السؤال زي ما الشاشة حسبتها (لسه بيحقق/صح/غلط/تعذّر/اتسجّل).

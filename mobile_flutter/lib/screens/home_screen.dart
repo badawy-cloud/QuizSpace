@@ -692,7 +692,7 @@ class _GreetingCard extends StatelessWidget {
                 children: [
                   // كوزمو بيستقبل العضو في دايرته، زي ما بيظهر في
                   // الاختبار والألعاب — نفس الشخصية في كل مكان.
-                  const CosmoMascot(state: MascotState.welcome, size: 54),
+                  const CosmoMascot(state: MascotState.welcome, size: 80),
                   const SizedBox(height: 6),
                   _RefreshButton(onRefresh: onRefresh),
                 ],

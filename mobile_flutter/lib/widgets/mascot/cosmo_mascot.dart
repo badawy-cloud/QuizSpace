@@ -87,7 +87,7 @@ class CosmoMascot extends StatefulWidget {
   const CosmoMascot({
     super.key,
     this.state = MascotState.idle,
-    this.size = 96,
+    this.size = 128,
     this.circular = true,
     this.autoReturn = true,
     this.onReturnedToIdle,

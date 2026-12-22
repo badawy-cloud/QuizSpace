@@ -80,7 +80,7 @@ export interface CosmoMascotProps {
 
 export function CosmoMascot({
   state = 'idle',
-  size = 96,
+  size = 128,
   circular = true,
   autoReturn = true,
   onReturnedToIdle,

@@ -2072,7 +2072,7 @@ class _FinishedOverlay extends StatelessWidget {
                             state: stars >= 3
                                 ? MascotState.success
                                 : MascotState.win,
-                            size: 100,
+                            size: 140,
                           ),
                         ),
                         const SizedBox(height: QsSpace.sm),

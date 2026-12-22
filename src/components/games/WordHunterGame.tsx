@@ -453,7 +453,7 @@ export const WordHunterGame: React.FC<WordHunterGameProps> = ({
 
       {streak >= 3 && (
         <div className="relative mb-4 flex items-center justify-center gap-2.5" aria-live="polite">
-          <CosmoMascot state="streak" size={46} />
+          <CosmoMascot state="streak" size={68} />
           <span className="text-sm font-black">
             سلسلة {streak} صح ورا بعض، النقاط ×{1 + Math.min(2, Math.floor(streak / 3))}
           </span>
@@ -583,7 +583,7 @@ export const WordHunterGame: React.FC<WordHunterGameProps> = ({
         <div className="qs-end-overlay" data-testid="wh-over">
           <div className="qs-end-panel w-full max-w-sm p-6 text-center">
             <div className="mb-2 flex justify-center">
-              <CosmoMascot state={newRecord ? 'success' : score > 0 ? 'win' : 'lose'} size={100} className="qs-mascot-pop" />
+              <CosmoMascot state={newRecord ? 'success' : score > 0 ? 'win' : 'lose'} size={140} className="qs-mascot-pop" />
             </div>
             {newRecord ? (
               <Stamp text="رقم قياسي جديد" />
