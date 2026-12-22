@@ -453,7 +453,7 @@ class _NativeAppShellState extends State<NativeAppShell>
       title: 'Cosmo',
       icon: Icons.auto_fix_high_outlined,
       selectedIcon: Icons.auto_fix_high_rounded,
-      page: CosmoScreen(repository: widget.repository),
+      page: CosmoScreen(repository: widget.repository, onNavigate: _openFromCosmo),
     ),
     _ShellTab(
       id: 'whiteboard',
@@ -769,6 +769,14 @@ class _NativeAppShellState extends State<NativeAppShell>
         _gateNote = 'تعذر التأكد من حالة المنصة دلوقتي. جرّب تاني.';
       });
     }
+  }
+
+  /// Opens the page Cosmo named and answers whether this shell has one. The
+  /// chat's claim that a page opened is only true when this returns true.
+  bool _openFromCosmo(String id) {
+    if (_tabs.indexWhere((tab) => tab.id == id) < 0) return false;
+    _select(id);
+    return true;
   }
 
   void _select(String id) {

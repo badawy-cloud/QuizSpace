@@ -22,6 +22,7 @@ import '../widgets/ai_depth_widgets.dart';
 import '../widgets/cosmo_depth_widgets.dart';
 import '../widgets/mascot/cosmo_mascot.dart';
 import 'quiz_creator_screen.dart';
+import 'quiz_solve_screen.dart';
 
 class CosmoMessage {
   const CosmoMessage(
@@ -48,7 +49,11 @@ class CosmoMessage {
 /// parsing and AI behaviour are untouched by the restyle.
 class CosmoScreen extends StatefulWidget {
   const CosmoScreen(
-      {super.key, this.initialAttachment, this.repository, this.answerer});
+      {super.key,
+      this.initialAttachment,
+      this.repository,
+      this.answerer,
+      this.onNavigate});
 
   /// A file the screen opens with already attached. The system picker cannot be
   /// driven from a test, so the device run hands the picture in here and then
@@ -64,6 +69,11 @@ class CosmoScreen extends StatefulWidget {
 
   /// Who answers. Null in the app, where the screen asks the real Cosmo service.
   final CosmoAnswerer? answerer;
+
+  /// Opens a page by the worker's page id and answers whether the app has one.
+  /// Cosmo says «فتحت صفحة كذا» in words; this is what makes the words true.
+  /// Null in a harness, where there is no shell to move.
+  final bool Function(String page)? onNavigate;
 
   @override
   State<CosmoScreen> createState() => _CosmoScreenState();
@@ -498,6 +508,13 @@ class _CosmoScreenState extends State<CosmoScreen> {
         await _openQuizStudio(reply.action as CosmoQuizAction,
             attachment: sending.isEmpty ? null : sending.first);
       }
+      // The worker attaches the quiz or page it opened. Only the words used to
+      // be kept, so «تم فتح اختبار ...» arrived with nothing opening on screen:
+      // the claim stood and the work behind it never reached the member.
+      final target = reply.action;
+      if (target is CosmoNavigateAction && mounted) {
+        await _followCosmoTarget(target);
+      }
     } on CosmoCancelledException {
       if (!mounted) return;
       final partial = _streamingText.trim();
@@ -781,6 +798,31 @@ class _CosmoScreenState extends State<CosmoScreen> {
           ? error.message
           : 'تعذر توليد الاختبار دلوقتي. حاول مرة أخرى.');
     }
+  }
+
+  /// Runs the navigation the worker attached to a reply. An opened quiz is
+  /// really opened; a page Cosmo named is the page that appears. When the app
+  /// cannot take the member there, it says so instead of leaving the claim.
+  Future<void> _followCosmoTarget(CosmoNavigateAction target) async {
+    if (target.kind == 'quiz') {
+      final repository = widget.repository;
+      if (repository == null) {
+        _say('فتح الاختبار محتاج تسجيل الدخول الأول.');
+        return;
+      }
+      await Navigator.of(context).push(QsRoute(
+        builder: (_) =>
+            QuizSolveScreen(repository: repository, quizId: target.value),
+      ));
+      return;
+    }
+    if (target.kind == 'whiteboard') {
+      final opened = widget.onNavigate?.call('whiteboard') ?? false;
+      if (!opened) _say('السبورة مش متاحة من هنا دلوقتي.');
+      return;
+    }
+    final opened = widget.onNavigate?.call(target.value) ?? false;
+    if (!opened) _say('الصفحة دي مش موجودة في التطبيق دلوقتي.');
   }
 
   void _openStudioFromToolbar() {
