@@ -744,7 +744,7 @@ export function analyseQuestionPaper(
     let labelWanted = -1;
     let labelDisagrees = false;
     if (labelAnswer && options_list.length) {
-      const printedLetter = labelAnswer.match(/^[\s(\[]*([أ-يa-fA-F])\s*[)\].,:-]/u)?.[1]
+      const printedLetter = labelAnswer.match(/^[\s(\[]*([أ-يa-fA-F])\s*[()\[\].,:-]/u)?.[1]
         || (/^[أ-يa-fA-F]$/u.test(labelAnswer.trim()) ? labelAnswer.trim() : '');
       const byLetter = printedLetter ? letterIndex(printedLetter) : -1;
       const textMatches = options_list

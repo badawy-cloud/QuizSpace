@@ -259,3 +259,14 @@ describe('ambiguous signals stay unresolved', () => {
     expect(analysis.questions.every(question => question.correctIndex === null)).toBe(true);
   });
 });
+
+describe('printed label shapes from real exports', () => {
+  it('reads a letter followed by an opening bracket, as Gemini exports print it', () => {
+    const paper = [
+      '1. صدر الإعلان العالمي لحقوق الإنسان في عام:', 'أ) 1945', 'ب) 1948', 'ج) 1954', 'د) 1966',
+      'الإجابة الصحيحة: ب( 1948',
+    ].join('\n');
+    const rows = analyserToPipelineQuestions(analyseQuestionPaper(paper)) as any[];
+    expect(rows[0].correctAnswer).toBe('1948');
+  });
+});
