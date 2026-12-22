@@ -6,6 +6,8 @@
  */
 export interface AttachReport {
   attached: number;
+  /** Printed answer lines seen in this section at all, attributed or not. */
+  labels: number;
   /** Printed lines whose letter and wording both named an option, whether or not the row needed it. */
   usable: number;
   /** Rows whose own key the printed line corrected, because letter and wording both named an option. */
@@ -80,7 +82,7 @@ function hasKey(row: any): boolean {
  * lines out of the question list. A label with nothing above it is dropped and named, not published.
  */
 export function attachLabeledAnswers(rows: any[], sectionText: string): { rows: any[]; report: AttachReport } {
-  const report: AttachReport = { attached: 0, usable: 0, overrode: 0, disagreed: 0, dropped: 0, droppedSamples: [] };
+  const report: AttachReport = { attached: 0, labels: 0, usable: 0, overrode: 0, disagreed: 0, dropped: 0, droppedSamples: [] };
   const text = String(sectionText || '');
   const list = Array.isArray(rows) ? [...rows] : [];
 
@@ -111,6 +113,7 @@ export function attachLabeledAnswers(rows: any[], sectionText: string): { rows: 
     offset += line.length + 1;
   }
 
+  report.labels = labelLines.filter(label => label.kind === 'answer').length;
   const consumed = new Set<number>();
   for (const label of labelLines) {
     let target = -1;

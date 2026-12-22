@@ -73,6 +73,6 @@ describe('attachLabeledAnswers', () => {
     const rows: any[] = [{ text: 'ما هي وظيفة الجذور؟', type: 'essay', options: [], correctIndex: 0 }];
     const { rows: out, report } = attachLabeledAnswers(rows, section);
     expect(out).toHaveLength(1);
-    expect(report).toEqual({ attached: 0, usable: 0, overrode: 0, disagreed: 0, dropped: 0, droppedSamples: [] });
+    expect(report).toEqual({ attached: 0, labels: 0, usable: 0, overrode: 0, disagreed: 0, dropped: 0, droppedSamples: [] });
   });
 });

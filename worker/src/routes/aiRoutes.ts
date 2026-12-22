@@ -853,6 +853,7 @@ export async function handleAiRoutes(
     // questions or whether the OCR lost the line.
     let printedKeyOverrode = 0;
     let printedKeyDisagreed = 0;
+    let printedKeyLabels = 0;
     let printedKeyUsable = 0;
     // Rows a scan read whose stem is only partly in the transcription: kept and flagged, counted apart
     // from the rows that were dropped.
@@ -989,6 +990,7 @@ export async function handleAiRoutes(
           modelAnswersAttached += labeled.report.attached;
           printedKeyOverrode += labeled.report.overrode;
           printedKeyDisagreed += labeled.report.disagreed;
+          printedKeyLabels += labeled.report.labels;
           printedKeyUsable += labeled.report.usable;
           if (labeled.report.dropped) {
             answerLabelsDropped += labeled.report.dropped;
@@ -1320,7 +1322,7 @@ export async function handleAiRoutes(
       essayAnswersDropped,
       essayAnswerSamples,
       modelAnswersAttached,
-      printedKey: { usable: printedKeyUsable, overrode: printedKeyOverrode, disagreed: printedKeyDisagreed },
+      printedKey: { labels: printedKeyLabels, usable: printedKeyUsable, overrode: printedKeyOverrode, disagreed: printedKeyDisagreed },
       answerLabelsDropped,
       answerLabelSamples,
       textUnclearRows: unclearRows.length,
@@ -1356,7 +1358,7 @@ export async function handleAiRoutes(
             // TEMP DIAGNOSTIC (one run, then reverted): whether the printed answer line reached the
             // questions at all, and how often it was refused because its letter and wording disagreed.
             ...(printedKeyUsable || printedKeyOverrode || printedKeyDisagreed
-              ? [`DIAG2 printed-key usable=${printedKeyUsable} overrode=${printedKeyOverrode} disagreed=${printedKeyDisagreed}`]
+              ? [`DIAG2 printed-key lines=${printedKeyLabels} usable=${printedKeyUsable} overrode=${printedKeyOverrode} disagreed=${printedKeyDisagreed}`]
               : []),
             // Kept, not dropped: a reader has to know that some rows are drafts, and how many.
             ...(flaggedNotInSource
