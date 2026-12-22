@@ -24,7 +24,9 @@ export interface OcrPageInput { page: number; text?: string; data?: string; mime
  */
 export interface OcrLine { text: string; bold: boolean; red?: boolean }
 
-export interface OcrOutcome { text: string; pages: number; textPages: number[]; imagePages: number[]; failed: number[]; emptyPages?: number[]; providers: string[]; models: string[]; truncated: boolean; warnings?: string[]; wallMs?: number; lines?: OcrLine[] }
+export interface OcrProviderFailure { page: number; provider?: string; model?: string; message: string }
+
+export interface OcrOutcome { text: string; pages: number; textPages: number[]; imagePages: number[]; failed: number[]; emptyPages?: number[]; providers: string[]; models: string[]; truncated: boolean; warnings?: string[]; wallMs?: number; lines?: OcrLine[]; failures?: OcrProviderFailure[] }
 
 const bytesOf = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 const OCR_IMAGE_MIME = 'image/jpeg';
@@ -147,6 +149,9 @@ export async function ocrAttachment(att: OcrSource): Promise<OcrOutcome> {
   // back empty. One pacer covers the batches and the retry that follows them, so a retry cannot slip
   // into a window the batches already filled.
   const pacer = new PageRequestPacer();
+  // What the providers themselves said when a page failed. A refusal is not a blank page: the member
+  // has to be told the service could not read the file, not that the file holds nothing.
+  const providerFailures: OcrProviderFailure[] = [];
   if (images.length) {
     const [{ fetchWithAuth }, { getApiUrl }] = await Promise.all([import('./authFetch'), import('./origin')]);
     for (let start = 0; start < images.length; start += OCR_BATCH_PAGES) {
@@ -161,7 +166,8 @@ export async function ocrAttachment(att: OcrSource): Promise<OcrOutcome> {
         const payload = await res.json().catch(() => ({})) as { error?: string };
         throw new Error(payload.error || `OCR failed (${res.status})`);
       }
-      const data = await res.json() as { pages?: Array<{ page: number; text: string; failed?: boolean }>; failed?: number[]; provider?: string; model?: string; wallMs?: number };
+      const data = await res.json() as { pages?: Array<{ page: number; text: string; failed?: boolean }>; failed?: number[]; provider?: string; model?: string; wallMs?: number; failures?: OcrProviderFailure[] };
+      for (const failure of data.failures || []) providerFailures.push(failure);
       if (data.provider) providers.add(data.provider);
       if (data.model) models.add(data.model);
       for (const result of data.pages || []) {
@@ -187,7 +193,7 @@ export async function ocrAttachment(att: OcrSource): Promise<OcrOutcome> {
           body: JSON.stringify({ pages: [page], ...(att.visionProvider ? { visionProvider: att.visionProvider } : {}) }),
         });
         if (!res.ok) continue;
-        const data = await res.json() as { pages?: Array<{ page: number; text: string; failed?: boolean }> };
+        const data = await res.json() as { pages?: Array<{ page: number; text: string; failed?: boolean }>; provider?: string; model?: string; failures?: OcrProviderFailure[] };
         const result = (data.pages || [])[0];
         if (result && !result.failed && String(result.text || '').trim()) {
           imageText.set(page.page, result.text);
@@ -224,6 +230,7 @@ export async function ocrAttachment(att: OcrSource): Promise<OcrOutcome> {
     warnings: warningMessages,
     wallMs: Date.now() - startedAt,
     lines: collectedLines,
+    failures: providerFailures,
   };
 }
 

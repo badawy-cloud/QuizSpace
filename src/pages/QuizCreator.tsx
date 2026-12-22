@@ -28,6 +28,7 @@ import { rereadUnreadablePages } from '../lib/scanPageReread';
 import { capRowsToPageNumbering } from '../lib/pageRowCap';
 import { renderPdfPageImage } from '../lib/renderPdfPageImage';
 import { ANSWER_KEY_BAND_FROM, readAnswerKeyBands } from '../lib/pageAnswerKeyBand';
+import { OCR_REFUSAL_MESSAGE, outcomeIsRefusal, refusalRecord } from '../lib/ocrRefusal';
 import { renumberExtractedQuestions } from '../lib/renumberExtractedQuestions';
 import { showToast } from '../components/Toast';
 import { askAI, askAIStream, getRememberedExtractionJobId, clearRememberedExtractionJobId, type AiChatAttachment } from '../services/aiWorkerClient';
@@ -2210,6 +2211,10 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
           // A scan is never composed as one whole file here either. Sent whole, its transcription
           // sections into dozens of parts, no browser request can finish that, and the run is spent
           // for nothing. The fallback reads it a page at a time, exactly like the primary path.
+          if (outcomeIsRefusal(fallbackOcr)) {
+            console.error(refusalRecord(fallbackOcr));
+            throw new Error(OCR_REFUSAL_MESSAGE);
+          }
           const fallbackPages = fallbackOcr.text.split(/^--- صفحة \d+ ---$/m).slice(1);
           let scanPages = fallbackPages.length ? fallbackPages : [fallbackOcr.text];
           // Same rule as the primary loop: a page whose reading lost its text is re-read as an image

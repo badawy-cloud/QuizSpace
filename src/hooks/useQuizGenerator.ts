@@ -20,6 +20,7 @@ import { capRowsToPageNumbering } from '../lib/pageRowCap';
 import { renderPdfPageImage } from '../lib/renderPdfPageImage';
 import { ANSWER_KEY_BAND_FROM, readAnswerKeyBands } from '../lib/pageAnswerKeyBand';
 import { scanReadAccounting } from '../lib/scanReadAccounting';
+import { OCR_REFUSAL_MESSAGE, outcomeIsRefusal, refusalRecord } from '../lib/ocrRefusal';
 import { findPageCardBands } from '../lib/pageCardCrop';
 import { printedKeyBlock } from '../lib/cardPrintedAnswers';
 
@@ -221,6 +222,14 @@ export function useQuizGenerator() {
         // A page that failed is treated like a page that came back empty: the run keeps what the other
         // pages gave, and the reader is told which pages are missing from the count. Aborting here gave
         // them nothing at all, which is how a seven-page paper arrived as "3 من 3".
+        // A refusal is not a paper with nothing in it. The route answers 200 and hands back pages with
+        // no text, which would otherwise become "your pages were not read" - a statement about the
+        // member's file when the fault was the service's. Say it once, plainly, before spending the
+        // per-page reads on a service that is not answering.
+        if (outcomeIsRefusal(ocr)) {
+          console.error(refusalRecord(ocr));
+          throw new Error(OCR_REFUSAL_MESSAGE);
+        }
         const pageCount = ocr.pages;
         const pageNumbers = Array.from({ length: pageCount }, (_, index) => index + 1);
         const recoveredPageNumbers = [...ocr.text.matchAll(/^--- صفحة (\d+) ---$/gm)].map(match => Number(match[1]));
