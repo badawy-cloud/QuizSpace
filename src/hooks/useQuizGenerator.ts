@@ -292,6 +292,12 @@ export function useQuizGenerator() {
                 recordScanPage(scanKey, index, part.questions, parts[index]);
               }
               if (part.warnings?.length) merged.warnings.push(...part.warnings);
+              // A page that came back with questions is read; one that came back with none is not,
+              // whether the worker explained it or not. Counting only the parts that sent coverage is
+              // what let a seven-page run report "4 من 4" with three pages silently missing.
+              if (!(Array.isArray(part.questions) && part.questions.length) && !unreadPages.includes(pageNumber)) {
+                unreadPages.push(pageNumber);
+              }
             } catch (error) {
               failedPages += 1;
               merged.warnings.push(`تعذر استخراج أسئلة الصفحة ${pageNumber}: ${error instanceof Error ? error.message : String(error)}`);
@@ -313,7 +319,14 @@ export function useQuizGenerator() {
             // provider sent none would otherwise keep the exact silence this names, and the count it
             // prints would still claim every page was read.
             coverage = coverage
-              ? { ...coverage, warnings: [...new Set([...(coverage.warnings || []), unreadSentence])] }
+              ? {
+                ...coverage,
+                // The denominator is the file's own page count, not the sum of the parts that
+                // reported: a reader counting pages would otherwise be told every page was read.
+                sectionCount: Math.max(coverage.sectionCount || 0, parts.length),
+                sectionsProcessed: Math.max(0, parts.length - unread.length),
+                warnings: [...new Set([...(coverage.warnings || []), unreadSentence])],
+              }
               : {
                 sourceChars: ocr.text.length,
                 sectionCount: parts.length,
