@@ -1453,8 +1453,24 @@ export function AchievementsSection({ lang, completions, quizzes, userId, isPrem
   // so a badge list can never add up to a different XP total than the profile or the board.
   const totalSolved = playerStats?.solved ?? completions.length;
   const totalCreations = quizzes.filter(q => q.creatorId === userId).length;
-  const maxScore = completions.length > 0 ? Math.max(...completions.map(c => c.score)) : 0;
-  const maxStreak = Math.min(totalSolved * 3, 100); // simulation or calculation
+  // `score` is a count of correct answers, not a percentage: printing it with a % sign is why this
+  // card read 7% for a member who had just scored 58% on a twelve-question quiz. The best score is
+  // the number Analytics shows for the same member - the best attempt's percentage, or the server's
+  // own best when the rows in hand are one page of a longer history - and a dash when neither can
+  // answer, never a zero.
+  const bestPercentFromRows = completions.reduce((max, completion) => {
+    if (!(completion.totalQuestions > 0)) return max;
+    const percent = Math.round((completion.score / completion.totalQuestions) * 100);
+    return percent > max ? percent : max;
+  }, Number.NEGATIVE_INFINITY);
+  const serverBest = playerStats && Number.isFinite(Number(playerStats.best)) && Number(playerStats.best) > 0
+    ? Number(playerStats.best)
+    : null;
+  const maxScore: number | null = Number.isFinite(bestPercentFromRows) ? bestPercentFromRows : serverBest;
+  // The card used to print a made-up "speed" (attempts x3, capped at 100). A member's own record
+  // may not carry an invented number: this is the count of perfect attempts, which is real.
+  const perfectAttempts = playerStats?.perfect
+    ?? completions.filter(c => c.totalQuestions > 0 && c.score >= c.totalQuestions).length;
 
   const achievementsList = [
     {
@@ -1474,7 +1490,7 @@ export function AchievementsSection({ lang, completions, quizzes, userId, isPrem
       titleEn: 'Master of Truth ',
       descAr: 'سجل درجة كاملة بنسبة 100% في أي اختبار تفاعلي متاح بالكتالوج.',
       descEn: 'Score a perfect 100% correct answer strike on any active quiz.',
-      unlocked: maxScore >= 100,
+      unlocked: (maxScore ?? 0) >= 100,
       rewardText: '150 XP',
       img: '/badges/badge-ac2.webp',
       video: '/badges/badge-ac2.webm'
@@ -1565,14 +1581,6 @@ export function AchievementsSection({ lang, completions, quizzes, userId, isPrem
           </p>
         </div>
 
-        {/* Interactive Simulation Trigger */}
-        <button
-          onClick={() => triggerCelebration(achievementsList[Math.floor(Math.random() * achievementsList.length)])}
-          className="uipro-btn-tactile inline-flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-gradient-to-r from-amber-500 via-yellow-500 to-amber-500 text-slate-950 font-black text-xs cursor-pointer shadow-lg shadow-amber-500/20"
-        >
-          <Gem className="w-4 h-4" />
-          <span>{isAr ? 'محاكاة الفوز بشارة جديدة' : 'Simulate Badge Unlock!'}</span>
-        </button>
       </div>
 
       {/* Interactive Suggestion Ticker */}
@@ -1589,8 +1597,8 @@ export function AchievementsSection({ lang, completions, quizzes, userId, isPrem
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {[
           { label: isAr ? 'نقاط الخبرة (XP)' : 'Knowledge XP', val: `${totalXp.toLocaleString('en-US')} XP`, color: 'text-amber-500 dark:text-amber-400', icon: Gem },
-          { label: isAr ? 'أعلى علامة مسجلة' : 'Max Score Level', val: `${maxScore}%`, color: 'text-[#2AC3BB] dark:text-[#2AC3BB]', icon: Trophy },
-          { label: isAr ? 'سرعة الحل المعتمدة' : 'Performance Speed', val: `${maxStreak}%`, color: 'text-emerald-500 dark:text-emerald-400', icon: Zap },
+          { label: isAr ? 'أعلى علامة مسجلة' : 'Best score', val: maxScore === null ? '—' : `${maxScore}%`, color: 'text-[#2AC3BB] dark:text-[#2AC3BB]', icon: Trophy },
+          { label: isAr ? 'محاولات كاملة' : 'Perfect attempts', val: `${perfectAttempts}`, color: 'text-emerald-500 dark:text-emerald-400', icon: Zap },
           { label: isAr ? 'الشارات المفتوحة' : 'Platinum Trophies', val: `${achievementsList.filter(a => a.unlocked).length} / ${achievementsList.length}`, color: 'text-amber-600 dark:text-amber-300', icon: Award }
         ].map((stat, sIdx) => {
           const StatIcon = stat.icon;
@@ -1725,7 +1733,9 @@ export function AchievementsSection({ lang, completions, quizzes, userId, isPrem
 
               <div className="space-y-1.5">
  <span className="inline-block px-3 py-1 bg-amber-500/20 border border-amber-400/40 rounded-full text-xs text-amber-600 dark:text-amber-300 font-extrabold uppercase">
-                   {isAr ? 'تم فتح شارة توثيق جديدة!' : 'New Badge Unlocked!'}
+                   {isAr
+                     ? (celebrationMedal.unlocked ? 'تم منحك شارة جديدة' : 'تفاصيل الشارة')
+                     : (celebrationMedal.unlocked ? 'You earned a new badge' : 'Badge details')}
                 </span>
                 <h3 className="font-display font-black text-2xl text-slate-800 dark:text-white tracking-tight leading-snug">
                   {isAr ? celebrationMedal.titleAr : celebrationMedal.titleEn}
