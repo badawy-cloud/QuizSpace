@@ -861,7 +861,35 @@ function repairVisualOrder(text: string): string {
  * When the Arabic text is still unreadable (custom font maps, broken text layer) an empty string is
  * returned so callers fall back to reading the page images instead of sending garbage to the model.
  */
-export async function extractPdfTextContent(data: Uint8Array): Promise<string> {
+/**
+ * What a PDF's own text layer turned out to be, and which reader produced it. A rejected layer has to
+ * be reportable: the worker cannot rasterise a PDF, so the browser is what reads the pages as images,
+ * and it can only do that if the job says the layer was rejected instead of handing over a PDF whose
+ * embedded layer the provider would read again.
+ */
+export const PDF_TEXT_LAYER_REJECTED = 'PDF_TEXT_LAYER_REJECTED';
+
+/**
+ * A PDF whose own text layer exists but is not readable Arabic. The worker cannot rasterise, so this
+ * is not something the worker can recover from on its own: it is the signal the browser needs to draw
+ * the pages and send them as images. Sending the PDF on to the provider instead looks like a fallback
+ * and is not one - the provider reads the same broken layer out of the file.
+ */
+export class PdfTextLayerRejectedError extends Error {
+  constructor(public readonly reader: string, public readonly chars: number) {
+    super(`${PDF_TEXT_LAYER_REJECTED}|${reader}|${chars}`);
+    this.name = 'PdfTextLayerRejectedError';
+  }
+}
+
+export interface PdfTextLayerRead {
+  text: string;
+  reader: 'pdfjs' | 'pdf-text-fallback';
+  chars: number;
+  rejected: boolean;
+}
+
+export async function readPdfTextLayer(data: Uint8Array): Promise<PdfTextLayerRead> {
   let pages: string[] | null = null;
   try {
     const pdf = await getDocument({ data: data.slice(), useWorkerFetch: false }).promise;
@@ -875,10 +903,10 @@ export async function extractPdfTextContent(data: Uint8Array): Promise<string> {
   } catch {
     pages = null;
   }
-  // Which reader produced the text belongs in the warning below: the guard used to sit inside the
-  // first branch only, so when pdf.js could not start (as in the worker runtime) every PDF took the
+  // Which reader produced the text belongs in the result: the guard used to sit inside the first
+  // branch only, so when pdf.js could not start (as in the worker runtime) every PDF took the
   // plain-text fallback unguarded and a scrambled layer reached the model as if it were a paper.
-  let reader = 'pdfjs';
+  let reader: PdfTextLayerRead['reader'] = 'pdfjs';
   let text: string;
   if (pages) {
     text = repairVisualOrder(pages.join('\n\n').trim());
@@ -895,7 +923,12 @@ export async function extractPdfTextContent(data: Uint8Array): Promise<string> {
     console.warn(
       `[extraction] PDF text layer is not readable Arabic (${text.length} characters read via ${reader}); reading the pages as images instead.`,
     );
-    return '';
+    return { text: '', reader, chars: text.length, rejected: true };
   }
-  return text;
+  return { text, reader, chars: text.length, rejected: false };
+}
+
+export async function extractPdfTextContent(data: Uint8Array): Promise<string> {
+  const layer = await readPdfTextLayer(data);
+  return layer.rejected ? '' : layer.text;
 }

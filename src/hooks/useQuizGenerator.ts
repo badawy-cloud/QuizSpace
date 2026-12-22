@@ -11,6 +11,7 @@ import { ocrAttachment } from '../lib/cosmoOcr';
 import { createExtractionJob, getExtractionJob, generateQuizFromTranscription } from '../services/aiWorkerClient';
 import { recordScanPage, resetScanLedger, scanRunKey } from '../lib/scanPageLedger';
 import { mergeGenerationCoverage } from '../lib/generationCoverage';
+import { parsePdfTextLayerRejection, pdfTextLayerRejectionNotice } from '../lib/pdfTextLayerRejection';
 import { PageRequestPacer, isRateLimitedError } from '../lib/pageRequestPacer';
 
 
@@ -185,51 +186,10 @@ export function useQuizGenerator() {
       // progress after each completed batch instead of waiting at 0/N.
       const BATCH_SIZE = 10;
 
-      if (type === 'topic') {
-        const generated = await generateQuestionBatches({
-          prompt: topic || '',
-          totalQuestions: generationQuestionCount,
-          batchSize: BATCH_SIZE,
-          excludedQuestions: [],
-          automatic: automaticCount,
-          onProgress: (current, totalBatches, batchNumber) => setProgress({
-            current,
-            total: generationQuestionCount,
-            stage: 'generating',
-            message: `جاري توليد الدفعة ${batchNumber} من ${totalBatches} (${current}/${generationQuestionCount} سؤال)...`,
-          }),
-        });
-        accumulatedQuestions = generated.questions;
-        finalTitle = generated.title;
-        finalDescription = generated.description;
-        lastGenerationError = generated.lastError;
-      } else if (type === 'pasted_text') {
-        const sourceText = text || '';
-        const arabicChars = (sourceText.match(/[\u0600-\u06FF]/g) || []).length;
-        const latinChars = (sourceText.match(/[A-Za-z]/g) || []).length;
-        const sourceIsEnglish = latinChars >= 8 && latinChars >= arabicChars * 5;
-        const generated = await generateQuestionBatches({
-          // Do not prefix an English source with Arabic: the Worker uses the
-          // prompt language as a fallback signal when deciding output language.
-          prompt: sourceIsEnglish
-            ? `Source text for the quiz. Write the title, description, questions, options, answers, and explanations in English only. Do not translate into Arabic.\n\n${sourceText}`
-            : `النص المصدر للأسئلة:\n\n${sourceText}`,
-          totalQuestions: generationQuestionCount,
-          batchSize: BATCH_SIZE,
-          excludedQuestions: [],
-          automatic: automaticCount,
-          onProgress: (current, totalBatches, batchNumber) => setProgress({
-            current,
-            total: generationQuestionCount,
-            stage: 'generating',
-            message: `جاري تحليل النص وتوليد الدفعة ${batchNumber} من ${totalBatches} (${current}/${generationQuestionCount} سؤال)...`,
-          }),
-        });
-        accumulatedQuestions = generated.questions;
-        finalTitle = generated.title;
-        finalDescription = generated.description;
-        lastGenerationError = generated.lastError;
-      } else if (type === 'file_direct' && scanPdfPages) {
+      // One implementation, used by the branch that decides a file is a scan and by the branch that
+      // learns it from the worker: a PDF whose own text layer cannot be read is drawn here, in the
+      // browser, because the worker has no canvas. A second copy of this flow would drift.
+      const runScannedPdfPipeline = async (): Promise<void> => {
         if (existingJobId) throw new Error('تعذر استئناف مسح PDF قديم. أعد رفع الملف لإكمال القراءة.');
     const file = sourceFile || (fileUri ? await fetch(fileUri.startsWith('data:') ? fileUri : `data:${mimeType || 'application/pdf'};base64,${fileUri}`).then(response => response.blob()).then(blob => new File([blob], fileUploadName || 'source.pdf', { type: mimeType || 'application/pdf' })) : null);
         if (!file || (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf'))) throw new Error('تعذر العثور على ملف PDF لمسح صفحاته.');
@@ -340,6 +300,53 @@ export function useQuizGenerator() {
         if (result.coverage) window.dispatchEvent(new CustomEvent('quizspace:generation-coverage', { detail: result.coverage }));
         finalDescription = result.description || '';
         if (ocr.warnings?.length) console.warn('OCR transcription source-match warnings', ocr.warnings);
+      };
+      if (type === 'topic') {
+        const generated = await generateQuestionBatches({
+          prompt: topic || '',
+          totalQuestions: generationQuestionCount,
+          batchSize: BATCH_SIZE,
+          excludedQuestions: [],
+          automatic: automaticCount,
+          onProgress: (current, totalBatches, batchNumber) => setProgress({
+            current,
+            total: generationQuestionCount,
+            stage: 'generating',
+            message: `جاري توليد الدفعة ${batchNumber} من ${totalBatches} (${current}/${generationQuestionCount} سؤال)...`,
+          }),
+        });
+        accumulatedQuestions = generated.questions;
+        finalTitle = generated.title;
+        finalDescription = generated.description;
+        lastGenerationError = generated.lastError;
+      } else if (type === 'pasted_text') {
+        const sourceText = text || '';
+        const arabicChars = (sourceText.match(/[\u0600-\u06FF]/g) || []).length;
+        const latinChars = (sourceText.match(/[A-Za-z]/g) || []).length;
+        const sourceIsEnglish = latinChars >= 8 && latinChars >= arabicChars * 5;
+        const generated = await generateQuestionBatches({
+          // Do not prefix an English source with Arabic: the Worker uses the
+          // prompt language as a fallback signal when deciding output language.
+          prompt: sourceIsEnglish
+            ? `Source text for the quiz. Write the title, description, questions, options, answers, and explanations in English only. Do not translate into Arabic.\n\n${sourceText}`
+            : `النص المصدر للأسئلة:\n\n${sourceText}`,
+          totalQuestions: generationQuestionCount,
+          batchSize: BATCH_SIZE,
+          excludedQuestions: [],
+          automatic: automaticCount,
+          onProgress: (current, totalBatches, batchNumber) => setProgress({
+            current,
+            total: generationQuestionCount,
+            stage: 'generating',
+            message: `جاري تحليل النص وتوليد الدفعة ${batchNumber} من ${totalBatches} (${current}/${generationQuestionCount} سؤال)...`,
+          }),
+        });
+        accumulatedQuestions = generated.questions;
+        finalTitle = generated.title;
+        finalDescription = generated.description;
+        lastGenerationError = generated.lastError;
+      } else if (type === 'file_direct' && scanPdfPages) {
+        await runScannedPdfPipeline();
       } else if (type === 'file_direct') {
         setProgress({
           current: 0,
@@ -369,6 +376,7 @@ export function useQuizGenerator() {
           });
         }
         let data: GeneratedQuiz | null = null;
+        let usedScanFallback = false;
         const pollDeadline = Date.now() + 45 * 60 * 1000;
         let pollDelayMs = 2_500;
         while (Date.now() < pollDeadline) {
@@ -376,7 +384,23 @@ export function useQuizGenerator() {
             data = job.quiz;
             break;
           }
-          if (job.status === 'error') throw new Error(job.errorMessage || 'تعذر استخراج أسئلة من هذا الملف.');
+          if (job.status === 'error') {
+            const rejection = parsePdfTextLayerRejection(job.errorMessage);
+            if (rejection) {
+              // The worker said the file's own text layer is unreadable, which it cannot fix: it has no
+              // canvas. This side draws the pages and reads them as images, the same flow a scan takes.
+              await runScannedPdfPipeline();
+              usedScanFallback = true;
+              if (fileGenerationCoverage) {
+                const notice = pdfTextLayerRejectionNotice(rejection);
+                window.dispatchEvent(new CustomEvent('quizspace:generation-coverage', {
+                  detail: { ...fileGenerationCoverage, warnings: [...(fileGenerationCoverage.warnings || []), notice] },
+                }));
+              }
+              break;
+            }
+            throw new Error(job.errorMessage || 'تعذر استخراج أسئلة من هذا الملف.');
+          }
           const totalChunks = job.totalChunks || 1;
           const reportedPercentage = Number.isFinite(job.progressPercentage)
             ? Math.min(100, Math.max(0, job.progressPercentage))
@@ -416,9 +440,9 @@ export function useQuizGenerator() {
             throw error;
           }
         }
-        if (!data) throw new Error('انتهت مهلة متابعة الاستخراج. افتح صفحة إنشاء الاختبار مجدداً لاستئناف المهمة.');
+        if (!data && !usedScanFallback) throw new Error('انتهت مهلة متابعة الاستخراج. افتح صفحة إنشاء الاختبار مجدداً لاستئناف المهمة.');
 
-        if (data.questions && Array.isArray(data.questions)) {
+        if (!usedScanFallback && data?.questions && Array.isArray(data.questions)) {
           const fileQuestions = filterValidGeneratedQuestions(data.questions);
           const cleanedFileQuiz = persist
             ? validateAndCleanQuiz({

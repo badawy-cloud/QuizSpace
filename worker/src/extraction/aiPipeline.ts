@@ -3,7 +3,7 @@ import { generatedQuestionTarget } from './generatedTarget';
 import { applyAuditVerdicts, auditableQuestions, buildAuditPrompt, parseAuditVerdicts } from './answerAudit';
 import { PDFDocument } from 'pdf-lib';
 import { stripInternalMarkers } from '../pdfColumns';
-import { extractPdfTextContent, extractQuestionsFromText } from '../documentExtraction';
+import { extractPdfTextContent, extractQuestionsFromText, readPdfTextLayer, PdfTextLayerRejectedError } from '../documentExtraction';
 import { analyseQuestionPaper } from './questionPaperAnalyser';
 import { applyMarkedAnswers } from './markedAnswers';
 import { readDocxLines } from './docxBoldLines';
@@ -379,7 +379,12 @@ export async function extractJobQuiz(
         return extractPdfVision(source, job, env, onProgress);
       }
     }
-    text = await extractPdfTextContent(source);
+    // A layer that exists and cannot be read is not a scan: the provider would read that same layer
+    // out of the PDF and return its noise as if it were the paper. Say so, and let the browser draw
+    // the pages - it is the only side that can rasterise.
+    const layer = await readPdfTextLayer(source);
+    if (layer.rejected) throw new PdfTextLayerRejectedError(layer.reader, layer.chars);
+    text = layer.text;
     if (text.trim().length > 40) {
       // Structured Question Banks already contain the question, choices and
       // answer key. Extract them losslessly before either Literal or Generate;

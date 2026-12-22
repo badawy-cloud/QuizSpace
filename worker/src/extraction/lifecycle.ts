@@ -36,6 +36,7 @@ import {
   extractJobQuiz,
   parseJson,
 } from './aiPipeline';
+import { PDF_TEXT_LAYER_REJECTED, PdfTextLayerRejectedError } from '../documentExtraction';
 
 export const LEASE_MS = 5 * 60 * 1000;
 
@@ -59,6 +60,9 @@ function isUserFacingDiagnosis(text: string): boolean {
 
 export function cleanMessage(value: unknown): string {
   const text = value instanceof Error ? value.message : String(value || '');
+  // The browser draws the pages when a PDF's own layer cannot be read, so this one has to reach the
+  // client intact rather than be flattened into a generic failure sentence.
+  if (text.startsWith(PDF_TEXT_LAYER_REJECTED)) return text.trim();
   if (/no extractable text|no valid questions|did not contain any valid/i.test(text)) {
     return 'لم يتم العثور على أسئلة واضحة في الملف المرفوع.';
   }
@@ -555,6 +559,9 @@ export async function processExtractionJob(
     try {
       result = await runExtraction();
     } catch (firstError) {
+      // Not a provider hiccup: retrying reads the same unusable layer a second time and spends the
+      // user's quota to learn nothing.
+      if (firstError instanceof PdfTextLayerRejectedError) throw firstError;
       console.warn('Extraction attempt 1 failed; retrying once.', { jobId: job.id, firstError });
       await updateClaimedJob(env, authHeader, job.id, token, {
         progress_message: 'تعذّرت المحاولة الأولى، جارٍ إعادة المحاولة تلقائيًا (المحاولة 2 من 2).',
