@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { getUserNotificationPreferences } from '../lib/db';
+import { getUnreadDirectMessageCount, getUserNotificationPreferences } from '../lib/db';
 import { playNotificationSound } from '../lib/sound';
 import { pushNotificationsManager, type PushNotificationPayload } from '../lib/pushNotifications';
 import { supabase } from '../lib/supabaseClient';
@@ -98,9 +98,7 @@ export function useNotificationsRealtime({
     // The unread badge is not first paint: it waits for idle instead of queueing behind
     // the profile and the feed on a cold load.
     runWhenIdle(() => {
-      void supabase.from('direct_messages').select('id', { count: 'exact', head: true })
-        .eq('receiver_id', userId).eq('is_read', false)
-        .then(({ count }) => setUnreadMessagesCount(count || 0));
+      void getUnreadDirectMessageCount(userId).then(setUnreadMessagesCount);
     });
 
     const channel = supabase

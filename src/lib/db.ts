@@ -4339,6 +4339,28 @@ export async function deleteDirectMessage(messageId: string): Promise<void> {
   }
 }
 
+// The unread badge is asked for from more than one place on the same page load (the realtime
+// hook's idle read and the notification centre), and each used to fire its own identical count
+// query. One shared read serves them; a conversation marked read drops its key so the next read
+// is fresh. The badge is not first paint, so a short hold costs nothing a reader can see.
+const unreadMessageCountFlights = createSingleFlight<number>({ ttlMs: 15_000, failureBackoffMs: 4_000 });
+
+export async function getUnreadDirectMessageCount(userId: string): Promise<number> {
+  if (!userId || isGuestIdentity(userId) || !isSupabaseConfigured) return 0;
+  return unreadMessageCountFlights.get(userId, async () => {
+    const { count } = await supabase.from('direct_messages')
+      .select('id', { count: 'exact', head: true })
+      .eq('receiver_id', userId)
+      .eq('is_read', false);
+    return count || 0;
+  });
+}
+
+export function invalidateUnreadDirectMessageCount(userId?: string): void {
+  if (userId) unreadMessageCountFlights.invalidate(userId);
+  else unreadMessageCountFlights.invalidateAll();
+}
+
 export async function markMessagesAsRead(userId: string, contactId: string): Promise<void> {
   if (!userId || isGuestIdentity(userId) || !contactId) return;
   if (isSupabaseConfigured) {
@@ -4347,6 +4369,7 @@ export async function markMessagesAsRead(userId: string, contactId: string): Pro
         .update({ is_read: true })
         .eq('receiver_id', userId)
         .eq('sender_id', contactId);
+      invalidateUnreadDirectMessageCount(userId);
     } catch (e) { console.error('Unhandled Supabase error:', e); }
   }
 }
