@@ -1,0 +1,293 @@
+/* كوزمو في لاعب الاختبار.
+   بطاقة ورقية صغيرة: الشخصية جوّاها، خط مكتب تحت، حلقة حالة على الحدود،
+   ونقط شغل بتتقرأ من الساعة الحقيقية. مفيش حركة loop فضائية: كل حاجة يا
+   إما انتقال ناعم، يا إما أنيميشن واحدة بتتشغّل مرة وبس (الاحتفال/الهزّة). */
+
+.qc {
+  /* الحجم بييجي من الكومبوننت كـ--qc-size-prop، والوسيط هنا بيصغّره على
+     الموبايل عشان مايزقّش نص الحالة ولا ينزّل السؤال لتحت. */
+  --qc-size: var(--qc-size-prop, 88px);
+  --qc-mat: 3px;
+  --qc-ring: rgba(0, 116, 114, 0.16);
+  --qc-ring-w: 1.5px;
+  --qc-scan-y: -20%;
+  --qc-ink: #0f766e;
+  position: relative;
+  flex: none;
+  width: var(--qc-size);
+  height: calc(var(--qc-size) * 1.16);
+  border-radius: calc(var(--qc-size) * 0.2);
+  overflow: hidden;
+  isolation: isolate;
+  /* الإطار الدافي هو المات، والفيديو جواه على نافذة بيضة: خلفية الكليب
+     بيضة صريحة، فبتندمج مع النافذة بدل ما تبان مربع ملزوق. */
+  background: linear-gradient(160deg, #fdf3e4 0%, #f6e6cf 100%);
+  box-shadow:
+    0 0 0 1px rgba(124, 88, 44, 0.16),
+    0 10px 22px -16px rgba(15, 23, 42, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  transition: box-shadow 260ms ease;
+}
+
+/* نافذة الصورة: بيضة في الوضعين، والفيديو الأبيض بيدوب فيها. */
+.qc__stage {
+  position: absolute;
+  inset: var(--qc-mat);
+  border-radius: calc(var(--qc-size) * 0.17);
+  overflow: hidden;
+  background: #ffffff;
+  z-index: 1;
+}
+
+/* موبايل: البطاقة بتصغر عشان صف الحالة يفضل مرتّب. */
+@media (max-width: 430px) {
+  .qc { --qc-size: min(var(--qc-size-prop, 88px), 58px); }
+}
+
+/* حلقة الحالة: نفس الحدود، لون بيتغيّر مع المرحلة. */
+.qc::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 var(--qc-ring-w) var(--qc-ring);
+  transition: box-shadow 260ms ease;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.qc--working { --qc-ring: rgba(0, 116, 114, 0.2); }
+.qc--stopped { --qc-ring: rgba(0, 116, 114, 0.45); --qc-ring-w: 2px; }
+.qc--analysing { --qc-ring: rgba(217, 119, 6, 0.5); --qc-ring-w: 2px; --qc-ink: #b45309; }
+.qc--right { --qc-ring: rgba(16, 185, 129, 0.65); --qc-ring-w: 2px; --qc-ink: #047857; }
+.qc--wrong { --qc-ring: rgba(244, 63, 94, 0.5); --qc-ring-w: 2px; --qc-ink: #be123c; }
+.qc--failed { --qc-ring: rgba(217, 119, 6, 0.55); --qc-ring-w: 2px; --qc-ink: #b45309; }
+
+/* المكتب: خط دافي تحت الشخصية، وبقعة ظل بتثبتها. */
+.qc__desk {
+  position: absolute;
+  left: -6%;
+  right: -6%;
+  bottom: 0;
+  height: 15%;
+  background: linear-gradient(#efd9b9 0%, #e4c8a1 100%);
+  box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 0.7);
+  z-index: 1;
+}
+.qc__desk::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: 62%;
+  width: 52%;
+  height: 26%;
+  transform: translateX(-50%);
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(90, 62, 30, 0.28), rgba(90, 62, 30, 0));
+  filter: blur(1px);
+}
+
+/* الشخصية: إطار واحد لكل الحالات، مقصوص قصّ بورتريه عشان الوش يبان. */
+.qc__figure {
+  position: absolute;
+  inset: 0 0 6% 0;
+  z-index: 2;
+  display: grid;
+  place-items: end center;
+  transform-origin: 50% 100%;
+  transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.qc__figure img,
+.qc__figure video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 4%;
+  display: block;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+/* صور الأبلكيشن طولها 800 مقابل عرض 640: بنزوّم شوية عشان الوش يبان
+   من غير ما نقصّ الكتفين. */
+.qc__figure img {
+  transform: scale(1.34);
+  transform-origin: 50% 2%;
+}
+/* فيديو الشغل مقصوص بورتريه أصلاً، وخلفيته بيضة زي النافذة. */
+.qc__figure video {
+  transform: scale(1.04);
+  transform-origin: 50% 40%;
+  background: #ffffff;
+}
+
+/* ميلان خفيف وقت التحليل: بيراجع الورقة. */
+.qc--analysing .qc__figure { transform: rotate(-1.4deg) translateY(1px); }
+/* الزعل: نزول بسيط بالكتف. */
+.qc--wrong .qc__figure { transform: translateY(2.5%) scale(0.985); }
+.qc--failed .qc__figure { transform: translateY(1%) rotate(0.8deg); }
+
+/* نقط الشغل: على المكتب، بتضوي بترتيب بالساعة الحقيقية. */
+.qc__dots {
+  position: absolute;
+  left: 50%;
+  bottom: 4.5%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: calc(var(--qc-size) * 0.045);
+  z-index: 4;
+}
+.qc__dots i {
+  width: calc(var(--qc-size) * 0.045);
+  height: calc(var(--qc-size) * 0.045);
+  border-radius: 50%;
+  background: var(--qc-ink);
+  opacity: 0.22;
+  transition: opacity 140ms linear;
+}
+
+/* ورقة التحليل اللي المستخدم مختار عليها حرف. */
+.qc__chip {
+  position: absolute;
+  left: 50%;
+  bottom: 3.5%;
+  transform: translateX(-50%);
+  min-width: calc(var(--qc-size) * 0.3);
+  padding: calc(var(--qc-size) * 0.015) calc(var(--qc-size) * 0.06);
+  border-radius: calc(var(--qc-size) * 0.07);
+  background: #fffdf8;
+  box-shadow: 0 1px 0 rgba(120, 88, 44, 0.25), inset 0 0 0 1px rgba(120, 88, 44, 0.22);
+  font-family: inherit;
+  font-weight: 900;
+  font-size: calc(var(--qc-size) * 0.17);
+  line-height: 1.1;
+  color: #7c4a12;
+  text-align: center;
+  z-index: 4;
+}
+
+/* مسحة المسح الضوئي فوق الورقة. */
+.qc__scan {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 26%;
+  transform: translateY(var(--qc-scan-y));
+  background: linear-gradient(
+    to bottom,
+    rgba(245, 158, 11, 0) 0%,
+    rgba(245, 158, 11, 0.32) 50%,
+    rgba(245, 158, 11, 0) 100%
+  );
+  z-index: 5;
+  pointer-events: none;
+}
+
+/* علامة الحالة: صح/غلط/تعذّر، تظهر على المكتب. */
+.qc__mark {
+  position: absolute;
+  top: 7%;
+  inset-inline-end: 7%;
+  width: calc(var(--qc-size) * 0.26);
+  height: calc(var(--qc-size) * 0.26);
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: calc(var(--qc-size) * 0.16);
+  font-weight: 900;
+  color: #fff;
+  z-index: 5;
+  box-shadow: 0 2px 6px -2px rgba(15, 23, 42, 0.45);
+  animation: qc-mark-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.qc--right .qc__mark { background: #10b981; }
+.qc--wrong .qc__mark { background: #f43f5e; }
+.qc--failed .qc__mark { background: #f59e0b; }
+@keyframes qc-mark-in {
+  from { opacity: 0; transform: scale(0.6); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+/* رشّة الاحتفال: مرة واحدة، مش loop. */
+.qc__burst {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+.qc__burst span {
+  position: absolute;
+  left: 50%;
+  top: 46%;
+  width: 2px;
+  height: calc(var(--qc-size) * 0.11);
+  border-radius: 2px;
+  background: #fbbf24;
+  transform-origin: 50% 0%;
+  animation: qc-burst 620ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.qc__burst span:nth-child(2) { background: #10b981; animation-delay: 40ms; }
+.qc__burst span:nth-child(3) { background: #f97316; animation-delay: 80ms; }
+.qc__burst span:nth-child(4) { background: #fbbf24; animation-delay: 60ms; }
+.qc__burst span:nth-child(5) { background: #14b8a6; animation-delay: 20ms; }
+.qc__burst span:nth-child(6) { background: #f43f5e; animation-delay: 100ms; }
+@keyframes qc-burst {
+  from { opacity: 0; transform: rotate(var(--qc-a, 0deg)) translateY(0) scaleY(0.3); }
+  35% { opacity: 1; }
+  to { opacity: 0; transform: rotate(var(--qc-a, 0deg)) translateY(calc(var(--qc-size) * 0.42)) scaleY(1); }
+}
+
+/* نبضة واحدة للاحتفال، مش تذبذب دايم. */
+.qc--right .qc__figure { animation: qc-clap 560ms cubic-bezier(0.34, 1.56, 0.64, 1) both; }
+@keyframes qc-clap {
+  0% { transform: translateY(0) scale(1); }
+  35% { transform: translateY(-3%) scale(1.04); }
+  70% { transform: translateY(0) scale(0.995); }
+  100% { transform: translateY(0) scale(1); }
+}
+
+/* هزّة الغلط: تذبذبتين وبس. */
+.qc--wrong { animation: qc-shake 380ms ease-in-out both; }
+@keyframes qc-shake {
+  0%, 100% { transform: translateX(0); }
+  22% { transform: translateX(-2.5%); }
+  52% { transform: translateX(2.2%); }
+  78% { transform: translateX(-1.2%); }
+}
+
+/* تنفّس هادي وقت التحليل عشان مايبقاش صورة ساكنة. */
+.qc--analysing .qc__figure { animation: qc-breathe 2.4s ease-in-out infinite; }
+@keyframes qc-breathe {
+  0%, 100% { transform: rotate(-1.4deg) translateY(1px) scale(1); }
+  50% { transform: rotate(-1.4deg) translateY(0) scale(1.008); }
+}
+
+/* تبديل الصورة بيدخل ناعم بدل ما يقفز. */
+.qc__figure img { animation: qc-swap 200ms ease-out both; }
+@keyframes qc-swap {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* الوضع الليلي: نفس الورق بس أهدى شوية، عشان الفيديو الأبيض يفضل
+   بيندمج بالـmultiply. */
+/* الوضع الليلي: المات بيغمق، والنافذة تفضل بيضة — بتبان صورة منوّرة
+   على كارت غامق، مش مربع أبيض غلط. */
+html.dark .qc {
+  background: linear-gradient(160deg, #123331 0%, #0a2220 100%);
+  box-shadow:
+    0 0 0 1px rgba(42, 195, 187, 0.18),
+    0 12px 26px -18px rgba(0, 0, 0, 0.85),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+/* تقليل الحركة: كل حاجة ساكنة وواضحة، مفيش أنيميشن ولا مسح. */
+@media (prefers-reduced-motion: reduce) {
+  .qc,
+  .qc *,
+  .qc::after {
+    animation: none !important;
+    transition: none !important;
+  }
+  .qc__scan { display: none; }
+}

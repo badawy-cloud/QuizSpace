@@ -33,7 +33,8 @@ import QuestionMedia from './QuestionMedia';
 import QuizResultConfetti from './QuizResultConfetti';
 import { isPassingQuizResult, quizResultCelebrationKey, releaseQuizResultCelebration } from '../lib/quizResultCelebration';
 import { quizResultHeadline } from '../lib/quizResultHeading';
-import { CosmoMascot, type MascotState } from './mascot/CosmoMascot';
+import { CosmoMascot } from './mascot/CosmoMascot';
+import { QuizCompanion, useAnswerCompanion, type CompanionOutcome } from './mascot/QuizCompanion';
 
 import { translations } from '../lib/i18n';
 import { CountUp, ShinyText } from './reactbits';
@@ -150,6 +151,9 @@ export default function QuizResolver({
   const [currentIdx, setCurrentIdx] = React.useState(0);
   const [selectedIdx, setSelectedIdx] = React.useState<number | null>(null);
   const [isAnswersFrozen, setIsAnswersFrozen] = React.useState(false);
+  // وقت ما المستخدم اختار، بالساعة الحقيقية، لكل سؤال. كوزمو بيوقف عليه،
+  // والتحليل بياخد وقته منه — التوقيت مللي ثانية حقيقية مش عدد فريمات.
+  const pickedAtRef = React.useRef<Record<number, number>>({});
   // The verdict for a tap comes from the server, not from a key in the payload:
   // the answer key stays in the private table and check_quiz_answer says right
   // or wrong. A failed check still shows the pick, with an honest state, rather
@@ -1035,6 +1039,44 @@ export default function QuizResolver({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isAnswersFrozen, isQuizCompleted, isFlashcardMode, quiz, handleNextQuestion]);
 
+  const currentVerdict = answerVerdicts[currentIdx];
+  const verdictFailed = currentVerdict?.failed === true;
+  // كوزمو بيعلّق على الإجابة: شغال طول ما المستخدم بيفكر، بيقف أول ما
+  // يختار، بيحلّل، وبعدين يفرح للصح ويزعل للغلط. المرحلة بتيجي من نفس
+  // الحالات اللي اللاعب محسوب عليها، مش من قراءة المفتاح في المتصفح.
+  let correctStreak = 0;
+  for (let i = currentIdx; i >= 0 && answerVerdicts[i]?.correct && !answerVerdicts[i]?.pending; i--) {
+    correctStreak++;
+  }
+  const companionOutcome: CompanionOutcome =
+    quiz?.questions[currentIdx]?.type === 'essay'
+      ? !isAnswersFrozen
+        ? 'none'
+        : essayGradingErrors[currentIdx]
+          ? 'failed'
+          : essayGrading[currentIdx] || essayAssessed === null
+            ? 'pending'
+            : essayAssessed
+              ? 'correct'
+              : 'wrong'
+      : !isAnswersFrozen
+        ? 'none'
+        : isDailyQuiz
+          ? 'recorded'
+          : verdictFailed
+            ? 'failed'
+            : currentVerdict?.pending
+              ? 'pending'
+              : currentVerdict?.correct
+                ? 'correct'
+                : 'wrong';
+  const companionPickedAt = pickedAtRef.current[currentIdx] ?? null;
+  const companionPhase = useAnswerCompanion({
+    questionKey: currentIdx,
+    pickedAt: companionPickedAt,
+    outcome: companionOutcome,
+  });
+
   if (isLoading) {
     return (
       <div className="flex flex-col items-center justify-center py-24 gap-4 max-w-xl mx-auto">
@@ -1065,40 +1107,6 @@ export default function QuizResolver({
   }
 
   const currentQuestion = quiz.questions[currentIdx];
-  const currentVerdict = answerVerdicts[currentIdx];
-  const verdictFailed = currentVerdict?.failed === true;
-  // كوزمو بيعلّق على الإجابة: بيفكّر وقت التحقق، بيسقّف للصح (وبيولّع لو
-  // دي تالت إجابة صح ورا بعض)، وبيزعل للغلط، ومستني قبل الاختيار.
-  let correctStreak = 0;
-  for (let i = currentIdx; i >= 0 && answerVerdicts[i]?.correct && !answerVerdicts[i]?.pending; i--) {
-    correctStreak++;
-  }
-  const feedbackMascot: MascotState =
-    currentQuestion.type === 'essay'
-      ? !isAnswersFrozen
-        ? 'waiting'
-        : essayGrading[currentIdx]
-          ? 'thinking'
-          : essayGradingErrors[currentIdx]
-            ? 'error'
-            : essayAssessed === null
-              ? 'thinking'
-              : essayAssessed
-                ? 'celebrate'
-                : 'wrong'
-      : !isAnswersFrozen
-        ? 'waiting'
-        : isDailyQuiz
-          ? 'idle'
-          : verdictFailed
-            ? 'error'
-            : currentVerdict?.pending
-              ? 'thinking'
-              : currentVerdict?.correct
-                ? correctStreak >= 3
-                  ? 'streak'
-                  : 'celebrate'
-                : 'wrong';
   // The verdict is the only thing that knows right from wrong while the learner is
   // answering: a guest's payload carries no key, so the styling must not read
   // correctIndex. The right answer itself still appears only after the attempt is
@@ -1165,6 +1173,7 @@ export default function QuizResolver({
     if (isAnswersFrozen) return;
     setSelectedIdx(idx);
     setIsAnswersFrozen(true);
+    pickedAtRef.current[currentIdx] = performance.now();
 
     // Standard quiz correctness is intentionally not evaluated in the
     // browser. The server grades against private answer keys after submission.
@@ -2071,10 +2080,17 @@ export default function QuizResolver({
               </div>
 
               <div className="flex items-center gap-2.5">
-                <CosmoMascot
-                  key={`${currentIdx}-${feedbackMascot}`}
-                  state={feedbackMascot}
-                  size={46}
+                <QuizCompanion
+                  key={currentIdx}
+                  phase={companionPhase}
+                  questionKey={currentIdx}
+                  pickLabel={
+                    currentQuestion.type !== 'essay' && Number.isInteger(userAnswers[currentIdx])
+                      ? optionLabel(userAnswers[currentIdx], isAr)
+                      : null
+                  }
+                  streak={correctStreak >= 3}
+                  size={84}
                 />
               {currentQuestion.type === 'essay' ? (
                 <span className="text-xs font-bold text-slate-600 dark:text-slate-300 tracking-wide">
@@ -2153,6 +2169,7 @@ export default function QuizResolver({
                         nextAnswers[currentIdx] = essayAnswerText.trim();
                         setEssayAnswers(nextAnswers);
                         setIsAnswersFrozen(true);
+                        pickedAtRef.current[currentIdx] = performance.now();
                         setEssayAssessed(null);
                         void gradeEssayAnswer(currentIdx, currentQuestion, essayAnswerText.trim());
                       }}
