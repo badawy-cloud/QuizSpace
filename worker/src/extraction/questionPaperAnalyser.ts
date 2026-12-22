@@ -230,7 +230,22 @@ export function repairReversedOptionMarkers(line: string): string {
   // The mark travels with the option it belongs to: a repaired marker that dropped the star would read
   // as an unmarked option, which is how p4's Q8 lost the paper's own answer.
   const withMark = (mark: string, label: string, text: string) => (mark ? `${label}) ${text} *` : `${label}) ${text}`);
-  return String(line || '')
+  const value = String(line || '');
+  // One reversed marker at the end of the line owns everything before it, not only the last word:
+  // "21 يوم )ب ✓" is option ب whose text is "21 يوم". Capturing one token left the 21 in front of
+  // the repaired marker, so the option read as stem text and its tick was lost.
+  const singleReversed = value.match(/^\s*(.+?)\s+\)\s*([*٭✓✔☑√])?\s*([أ-يa-fA-F])\s*([✓✔☑√])?\s*$/u);
+  if (singleReversed && !/[؟?]\s*$/.test(singleReversed[1].trim())) {
+    return withMark(singleReversed[2] || singleReversed[4] || '', singleReversed[3], singleReversed[1].trim());
+  }
+  // Badge cards print the chip after its text: "30 مادة (د ✓" and "1948 (أ) ✓".
+  const chipAfterText = value.match(/^\s*(.+?)\s+\(\s*([أ-يa-fA-F])\s*\)?\s*([✓✔☑√])?\s*$/u);
+  if (chipAfterText
+    && chipAfterText[1].trim().split(/\s+/).length <= 8
+    && !/[؟?]\s*$/.test(chipAfterText[1].trim())) {
+    return withMark(chipAfterText[3] || '', chipAfterText[2], chipAfterText[1].trim());
+  }
+  return value
     .replace(/(\S+)\s+\)\s*([*٭✓✔☑√])?\s*([أ-يa-fA-F])(?=\s|$)/gu, (_all, text: string, mark: string, label: string) => withMark(mark, label, text))
     .replace(/^\s*\)\s*([*٭✓✔☑√])?\s*([أ-يa-fA-F])\s+(.*)$/u, (_all, mark: string, label: string, text: string) => withMark(mark, label, text));
 }

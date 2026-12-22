@@ -20,3 +20,12 @@ describe('a bidi-reversed option marker is repaired', () => {
     expect(repairReversedOptionMarkers('أ) FSH ب) LH')).toBe('أ) FSH ب) LH');
   });
 });
+
+describe('a reversed marker after multi-word option text', () => {
+  it('keeps the whole option text and its tick', () => {
+    expect(repairReversedOptionMarkers('18 يوم )أ')).toBe('أ) 18 يوم');
+    expect(repairReversedOptionMarkers('21 يوم )ب ✓')).toBe('ب) 21 يوم *');
+    expect(repairReversedOptionMarkers('30 مادة (د ✓')).toBe('د) 30 مادة *');
+    expect(repairReversedOptionMarkers('1948 (أ) ✓')).toBe('أ) 1948 *');
+  });
+});
