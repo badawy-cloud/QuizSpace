@@ -274,9 +274,18 @@ export function useQuizGenerator() {
                   customInstruction,
                 }) as GeneratedQuiz & { warnings?: string[]; coverage?: any };
               } catch (pageError) {
-                if (!isRateLimitedError(pageError)) throw pageError;
-                // A refusal waits out the limiter's own window, then the page is tried once more.
-                pacer.onRateLimited();
+                // A page that failed is retried as that page, not skipped and not folded into the
+                // next one: a 502 on page 3 and a 429 later in the same run is what left a whole page
+                // group out of the draft, and which page it hit moved between runs. The retry sends
+                // parts[index] again, so the page a response is written into cannot shift.
+                if (isRateLimitedError(pageError)) {
+                  // A refusal waits out the limiter's own window before the page is tried again.
+                  pacer.onRateLimited();
+                } else {
+                  // A provider failure is worth one more try after a short pause: the page's own rows
+                  // are the only copy of that page's questions, and dropping it costs the whole group.
+                  await new Promise(resolve => setTimeout(resolve, 4_000));
+                }
                 await pacer.beforeRequest();
                 part = await generateQuizFromTranscription({
                   transcription: `--- صفحة 1 ---\n${parts[index]}`,

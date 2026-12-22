@@ -28,6 +28,40 @@ function normalize(text: string): string {
     .trim();
 }
 
+/**
+ * The transcription as the rest of the route reads it.
+ *
+ * A question number printed on a line of its own and a section label repeated down the page both sit
+ * between a number and its stem. Left in, they break the sentence a stem has to line up with: on a page
+ * that prints «16» alone and then «الدستور والتشريعات» before the stem, the stem «16 برنامج «تكافل
+ * وكرامة» يتعلق بحق:» is verbatim on the page and still scored 0.17 against the raw text - and three
+ * real questions of that page were dropped for it. The numbering and the repeated label are structure,
+ * not words of the question, so they are taken out of the side the stem is compared against.
+ */
+function comparisonSource(transcript: string): string {
+  const lines = String(transcript || '').split(/\r?\n/);
+  const counts = new Map<string, number>();
+  for (const line of lines) {
+    const key = normalize(line);
+    if (key) counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  const kept = lines.filter(line => {
+    const key = normalize(line);
+    if (!key) return false;
+    // A line that is only a question number belongs to the numbering, not to the question.
+    if (/^\d{1,3}$/.test(key)) return false;
+    // A short line that repeats down the page is a section label, not part of any one stem.
+    if (key.split(' ').length <= 6 && (counts.get(key) || 0) >= 3) return false;
+    return true;
+  });
+  return normalize(kept.join(' '));
+}
+
+/** A stem as the paper prints it: the question number in front is numbering, not part of the stem. */
+function stemWithoutNumber(stem: string): string {
+  return String(stem || '').replace(/^\d{1,3}\s+/, '');
+}
+
 export interface VerbatimStemReport<T> {
   rows: T[];
   dropped: Array<{ index: number; stem: string; share?: number }>;
@@ -120,14 +154,15 @@ export function filterStemsNotInSource<T extends Record<string, any>>(
   transcript: string,
   options: VerbatimStemOptions = {},
 ): VerbatimStemReport<T> {
-  const source = normalize(transcript);
+  const source = comparisonSource(transcript);
   const sourceTokens = source.split(' ').filter(Boolean);
   const kept: T[] = [];
   const dropped: Array<{ index: number; stem: string; share?: number }> = [];
   const flagged: Array<{ index: number; stem: string; share?: number }> = [];
   const floorShare = typeof options.floorShare === 'number' ? options.floorShare : 0.4;
   (Array.isArray(rows) ? rows : []).forEach((row, index) => {
-    const stem = normalize(row?.text || '');
+    const rawStem = normalize(row?.text || '');
+    const stem = stemWithoutNumber(rawStem);
     if (!stem) {
       kept.push(row);
       return;
@@ -138,7 +173,9 @@ export function filterStemsNotInSource<T extends Record<string, any>>(
       return;
     }
     // An exact substring is the strongest form of the same test and costs nothing to check first.
-    if (source.includes(stem)) {
+    // Both forms are tried: a page that prints the number beside its stem keeps it in the source, and
+    // one that prints it on a line of its own does not.
+    if (source.includes(rawStem) || source.includes(stem)) {
       kept.push(row);
       return;
     }
