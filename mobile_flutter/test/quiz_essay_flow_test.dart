@@ -24,12 +24,12 @@ class _Stub extends QuizSpaceRepository {
       });
 
   @override
-  Future<bool?> checkAnswer({
+  Future<QuizAnswerCheck?> checkAnswer({
     required String quizId,
     required int questionIndex,
     required int selectedIndex,
   }) async =>
-      true;
+      const QuizAnswerCheck(correct: true);
 
   @override
   Future<Map<String, dynamic>> submitQuizAttempt({

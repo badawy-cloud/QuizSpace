@@ -113,6 +113,45 @@ void main() {
     expect(find.text('إجابة غير صحيحة', skipOffstage: false), findsOneWidget);
   });
 
+  testWidgets('a wrong answer in the report shows the right one it was given',
+      (tester) async {
+    tester.view.physicalSize = const Size(390 * 3, 2400 * 3);
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(MaterialApp(
+      theme: QsTheme.light(),
+      home: Directionality(
+        textDirection: TextDirection.rtl,
+        child: QuizResultView(
+          quiz: _keylessQuiz(),
+          answers: ['أ', 'ب', null, null],
+          // q2 was answered wrong; the server sent the right option with it.
+          verdicts: {1: false},
+          reveals: {
+            1: const QuizAnswerCheck(
+              correct: false,
+              correctIndex: 2,
+              correctAnswer: 'ج',
+              explanation: 'الشرح اللي رجع مع التحقق.',
+            ),
+          },
+          essayQuestions: {2},
+          result: const {'score': 0, 'total_questions': 4},
+          onExit: () {},
+        ),
+      ),
+    ));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('مراجعة الإجابات'));
+    await tester.pump(const Duration(milliseconds: 400));
+    await _scrollToEnd(tester);
+
+    expect(find.textContaining('الإجابة الصحيحة: ج'), findsOneWidget);
+    expect(find.text('الشرح اللي رجع مع التحقق.'), findsOneWidget);
+  });
+
   testWidgets('an essay never reads as unanswered', (tester) async {
     tester.view.physicalSize = const Size(390 * 3, 2000 * 3);
     tester.view.devicePixelRatio = 3;

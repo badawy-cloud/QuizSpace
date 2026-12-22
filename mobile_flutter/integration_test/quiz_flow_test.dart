@@ -67,7 +67,7 @@ class OfflineRepository extends QuizSpaceRepository {
   /// scores with. Without it the call cannot land and the question stays
   /// unmarked, which is what the drive exists to catch.
   @override
-  Future<bool?> checkAnswer({
+  Future<QuizAnswerCheck?> checkAnswer({
     required String quizId,
     required int questionIndex,
     required int selectedIndex,
@@ -80,7 +80,14 @@ class OfflineRepository extends QuizSpaceRepository {
     final noKey = (question.correctIndex == null || question.correctIndex! < 0) &&
         question.correctAnswer.isEmpty;
     if (noKey) return null;
-    return question.isCorrectOption(selectedIndex);
+    // The real server answers with the reveal alongside the verdict; this
+    // stand-in does the same from its own key.
+    return QuizAnswerCheck(
+      correct: question.isCorrectOption(selectedIndex),
+      correctIndex: question.correctIndex,
+      correctAnswer: question.correctAnswer,
+      explanation: question.explanation,
+    );
   }
 
   @override

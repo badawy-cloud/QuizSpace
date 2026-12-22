@@ -146,6 +146,48 @@ double _doubleValue(dynamic value) {
   return double.tryParse(value?.toString() ?? '') ?? 0;
 }
 
+/// The server's verdict on one committed answer, with the reveal that travels
+/// with it.
+///
+/// The site's player reads the same object from `check_quiz_answer` (Dec 22):
+/// right or wrong plus the position of the right option, its text and the
+/// explanation, for the question the caller has just answered. The key still
+/// never arrives as a set: one answer, for someone who has answered it, and the
+/// per-actor check budget still bounds how far anyone can walk.
+class QuizAnswerCheck {
+  const QuizAnswerCheck({
+    required this.correct,
+    this.correctIndex,
+    this.correctAnswer = '',
+    this.explanation = '',
+  });
+
+  final bool correct;
+
+  /// The right option's position, or null when the server could not resolve
+  /// one. Null is unknown, never "option 0".
+  final int? correctIndex;
+  final String correctAnswer;
+  final String explanation;
+
+  /// Whether there is anything to show beside the verdict itself.
+  bool get hasReveal =>
+      correctIndex != null || correctAnswer.isNotEmpty || explanation.isNotEmpty;
+
+  factory QuizAnswerCheck.fromMap(Map<String, dynamic> map) {
+    final rawIndex = map['correct_index'] ?? map['correctIndex'];
+    final parsed =
+        rawIndex is int ? rawIndex : int.tryParse('${rawIndex ?? ''}');
+    return QuizAnswerCheck(
+      correct: map['correct'] == true,
+      correctIndex: parsed != null && parsed >= 0 ? parsed : null,
+      correctAnswer:
+          (map['correct_answer'] ?? map['correctAnswer'] ?? '').toString().trim(),
+      explanation: (map['explanation'] ?? '').toString().trim(),
+    );
+  }
+}
+
 /// One question's entry in the site's review payload.
 class QuizReviewItem {
   const QuizReviewItem({

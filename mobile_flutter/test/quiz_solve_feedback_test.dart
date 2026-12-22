@@ -13,12 +13,23 @@ import 'package:quizspace_mobile/models/quiz_models.dart';
 import 'package:quizspace_mobile/screens/quiz_solve_screen.dart';
 
 class _StubRepository extends QuizSpaceRepository {
-  _StubRepository({this.verdict, this.fails = false})
-      : super(supabaseUrl: 'https://offline.invalid', supabaseAnonKey: 'offline');
+  _StubRepository({
+    this.verdict,
+    this.fails = false,
+    this.revealIndex,
+    this.revealAnswer = '',
+    this.revealExplanation = '',
+  }) : super(supabaseUrl: 'https://offline.invalid', supabaseAnonKey: 'offline');
 
   /// What the server answers. Null means it answered without a verdict.
   bool? verdict;
   bool fails;
+
+  /// The reveal that travels with the verdict, as the server sends it. Empty
+  /// means the check answered with the verdict alone.
+  int? revealIndex;
+  String revealAnswer;
+  String revealExplanation;
 
   int checks = 0;
 
@@ -49,14 +60,21 @@ class _StubRepository extends QuizSpaceRepository {
       });
 
   @override
-  Future<bool?> checkAnswer({
+  Future<QuizAnswerCheck?> checkAnswer({
     required String quizId,
     required int questionIndex,
     required int selectedIndex,
   }) async {
     checks += 1;
     if (fails) throw const MobileSessionException('تعذر التحقق من الإجابة.');
-    return verdict;
+    final answer = verdict;
+    if (answer == null) return null;
+    return QuizAnswerCheck(
+      correct: answer,
+      correctIndex: revealIndex,
+      correctAnswer: revealAnswer,
+      explanation: revealExplanation,
+    );
   }
 
   @override
@@ -127,6 +145,54 @@ void main() {
     expect(repository.checks, 2);
     expect(find.text('الإجابة صحيحة'), findsOneWidget);
     expect(find.text('تعذر التحقق من الإجابة الآن، اختيارك محفوظ'), findsNothing);
+  });
+
+  testWidgets('a wrong answer shows the right one at once, with its explanation',
+      (tester) async {
+    await _open(
+        tester,
+        _StubRepository(
+          verdict: false,
+          revealIndex: 1,
+          revealAnswer: 'الإسكندرية',
+          revealExplanation: 'القاهرة هي العاصمة، لكن السؤال كان على أقدم عاصمة.',
+        ));
+    // The learner picks «القاهرة», which the stub's payload marks correct.
+    await _pickFirstAnswer(tester);
+
+    expect(find.text('الإجابة خاطئة'), findsOneWidget);
+    // The reveal line and its explanation are bidi-isolated, so the assertion
+    // matches on the sentence rather than the whole run.
+    expect(find.textContaining('الإجابة الصحيحة: الإسكندرية'), findsOneWidget);
+    expect(find.textContaining('لكن السؤال كان على أقدم عاصمة'), findsOneWidget);
+  });
+
+  testWidgets('a verdict with no reveal never prints the payload key',
+      (tester) async {
+    // The stub's quiz carries correctIndex 0 in its payload, exactly as an old
+    // build would. The check answered with the verdict and nothing else, so
+    // there is no honest answer to print and the screen prints none.
+    await _open(tester, _StubRepository(verdict: false));
+    await _pickFirstAnswer(tester);
+
+    expect(find.text('الإجابة خاطئة'), findsOneWidget);
+    expect(find.textContaining('الإجابة الصحيحة:'), findsNothing);
+  });
+
+  testWidgets('a correct answer shows no reveal line', (tester) async {
+    await _open(
+        tester,
+        _StubRepository(
+          verdict: true,
+          revealIndex: 0,
+          revealAnswer: 'القاهرة',
+          revealExplanation: 'القاهرة هي العاصمة.',
+        ));
+    await _pickFirstAnswer(tester);
+
+    expect(find.text('الإجابة صحيحة'), findsOneWidget);
+    expect(find.textContaining('الإجابة الصحيحة:'), findsNothing,
+        reason: 'the right answer needs no second line when it was picked');
   });
 
   testWidgets('a server answer without a verdict is reported, not guessed', (tester) async {

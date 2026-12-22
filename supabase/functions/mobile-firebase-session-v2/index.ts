@@ -9217,9 +9217,13 @@ Deno.serve(async (request: Request) => {
       if (quizId.startsWith("daily-")) {
         return response({ error: "daily_check_unavailable" }, 409);
       }
-      // The answer key never reaches the app: the server decides, and the app
-      // gets back right or wrong plus the position the site's green check needs.
-      // A daily quiz and an essay question are refused by the function itself.
+      // The answer key never reaches the app as a set: the server decides and
+      // answers with the verdict plus the reveal for the question just
+      // answered — the right option's position, its text and the explanation —
+      // the same object the site's player gets (Dec 22). That is what lets a
+      // wrong answer show the right one on the spot instead of waiting on a
+      // second load. A daily quiz and an essay question are refused by the
+      // function itself.
       const check = await context.client.rpc("check_quiz_answer", {
         p_quiz_id: quizId,
         p_question_index: questionIndex,
@@ -9229,11 +9233,44 @@ Deno.serve(async (request: Request) => {
       if (check.error) {
         return response({ error: "check_failed", reason: check.error.message ?? "unknown" }, 409);
       }
-      // A boolean only. The right option is not the client's business until the
-      // attempt is stored, and the budget would otherwise let a caller walk the
-      // key out one question at a time.
-      const verdict = check.data as { correct?: unknown } | null;
-      return response({ check: { correct: verdict?.correct === true } });
+      // One question's answer, for a caller who has just answered it. The key
+      // set still never leaves the server, and the per-actor check budget still
+      // bounds how far anyone can walk the sheet.
+      const verdict = (check.data ?? {}) as {
+        correct?: unknown;
+        correct_index?: unknown;
+        correct_answer?: unknown;
+        explanation?: unknown;
+      };
+      const correctIndex =
+        typeof verdict.correct_index === "number" && Number.isInteger(verdict.correct_index)
+          ? verdict.correct_index
+          : null;
+      return response({
+        check: {
+          correct: verdict.correct === true,
+          correct_index: correctIndex,
+          correct_answer: typeof verdict.correct_answer === "string" ? verdict.correct_answer : "",
+          explanation: typeof verdict.explanation === "string" ? verdict.explanation : "",
+        },
+      });
+    }
+
+    if (action === "prime_answers") {
+      const primeQuizId = boundedString(body.quiz_id, MAX_QUIZ_ID_LENGTH);
+      if (!primeQuizId) return genericFailure(400);
+      // The daily key stays private until the attempt is stored, so there is
+      // nothing to warm for it.
+      if (primeQuizId.startsWith("daily-")) return response({ primed: false, question_count: 0 });
+      // The site's own warm-up: the whole answer set for the paper is read once
+      // and cached server-side. The reply is a question count, never an answer.
+      const primed = await context.client.rpc("prime_quiz_answers", { p_quiz_id: primeQuizId });
+      if (primed.error) return response({ primed: false, question_count: 0 });
+      const primedCount = Number((primed.data as { question_count?: unknown } | null)?.question_count);
+      return response({
+        primed: true,
+        question_count: Number.isInteger(primedCount) && primedCount > 0 ? primedCount : 0,
+      });
     }
 
     if (action === "extraction_upload_url") {

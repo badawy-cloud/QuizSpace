@@ -65,6 +65,11 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
   // The server's verdict per question page. The key is not in the payload, so
   // right and wrong come from check_answer, one question at a time.
   final Map<int, bool> _verdicts = <int, bool>{};
+  // The reveal that comes back with a verdict: the right option's position,
+  // its text and the explanation, for the question just answered. Held per
+  // page so a wrong pick can show the right one at once, without a second
+  // load, and so the review keeps it after the sheet moves on.
+  final Map<int, QuizAnswerCheck> _reveals = <int, QuizAnswerCheck>{};
   final Set<int> _checking = <int>{};
   // لحظة ما المستخدم اختار، لكل سؤال. كوزمو بيوقف عليها، والتحليل بياخد
   // وقته منها — توقيت حقيقي مش عدد فريمات.
@@ -115,6 +120,10 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
           });
       });
       _startTimer();
+      // The paper is open, so the server warms its answer sheet once for the
+      // whole set: the first tap is a cache hit and the next member to open
+      // this paper finds it ready. Best effort — a failure changes nothing.
+      unawaited(widget.repository.primeAnswers(quiz.id));
     } catch (error) {
       if (mounted) {
         setState(() {
@@ -169,14 +178,19 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
     });
     var answered = false;
     try {
-      final verdict = await widget.repository.checkAnswer(
+      final check = await widget.repository.checkAnswer(
         quizId: widget.quizId,
         questionIndex: page,
         selectedIndex: selectedIndex,
       );
-      if (verdict != null) {
+      if (check != null) {
         answered = true;
-        if (mounted) setState(() => _verdicts[page] = verdict);
+        if (mounted) {
+          setState(() {
+            _verdicts[page] = check.correct;
+            if (check.hasReveal) _reveals[page] = check;
+          });
+        }
       }
     } catch (_) {
       // A refusal or a failure is not a verdict. Say so below rather than
@@ -320,6 +334,7 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
       final review = await widget.repository.loadQuizReview(quiz.id);
       if (!mounted) return;
       final verdicts = <int, bool>{..._verdicts};
+      final reveals = <int, QuizAnswerCheck>{..._reveals};
       final essays = <int>{...deviceEssays};
       final items = <int, QuizReviewItem>{};
       for (final item in review.items) {
@@ -337,11 +352,28 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
         final chosenIndex = quiz.questions[index].options.indexOf(chosen);
         if (chosenIndex < 0) continue;
         verdicts[index] = chosenIndex == key;
+        // The review carries the same reveal the check does; keeping it here
+        // means a question answered before a check could land still shows its
+        // right answer and explanation in the report.
+        final earlier = reveals[index];
+        reveals[index] = QuizAnswerCheck(
+          correct: chosenIndex == key,
+          correctIndex: key,
+          correctAnswer: item.correctAnswer.isNotEmpty
+              ? item.correctAnswer
+              : (earlier?.correctAnswer ?? ''),
+          explanation: item.explanation.isNotEmpty
+              ? item.explanation
+              : (earlier?.explanation ?? ''),
+        );
       }
       setState(() {
         _verdicts
           ..clear()
           ..addAll(verdicts);
+        _reveals
+          ..clear()
+          ..addAll(reveals);
         _essayQuestions
           ..clear()
           ..addAll(essays);
@@ -404,6 +436,7 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
         quiz: quiz,
         answers: _answers,
         verdicts: _verdicts,
+        reveals: _reveals,
         essayQuestions: _essayQuestions,
         result: _result!,
         correctAnswers: {
@@ -454,6 +487,7 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
       page: _page,
       answers: _answers,
       verdicts: _verdicts,
+      reveals: _reveals,
       checking: _checking,
       failedChecks: _checkFailed,
       pickedAt: _pickedAt,
@@ -482,6 +516,7 @@ class QuizSolveView extends StatefulWidget {
     required this.page,
     required this.answers,
     required this.verdicts,
+    this.reveals = const <int, QuizAnswerCheck>{},
     required this.checking,
     this.failedChecks = const <int>{},
     this.pickedAt = const <int, DateTime>{},
@@ -506,6 +541,11 @@ class QuizSolveView extends StatefulWidget {
 
   /// Server verdict per question page; empty until check_answer answers.
   final Map<int, bool> verdicts;
+
+  /// What the server sent with each verdict: the right option's position, its
+  /// text and the explanation. Empty for a page whose check carried none, and
+  /// never filled from the payload — the key stays the server's.
+  final Map<int, QuizAnswerCheck> reveals;
   final Set<int> checking;
 
   /// Questions where the verdict never arrived, so the screen can say so.
@@ -743,6 +783,7 @@ class _QuizSolveViewState extends State<QuizSolveView> {
                           flipped: _flipped,
                           answers: widget.answers,
                           verdicts: widget.verdicts,
+                          reveals: widget.reveals,
                           remainingSeconds: widget.remainingSeconds,
                           onFlip: () => setState(() => _flipped = !_flipped),
                           onMove: _moveCard,
@@ -782,6 +823,22 @@ class _SolveBody extends StatelessWidget {
     final verdict = view.verdicts[page];
     final revealed = selectedIndex >= 0 && !isDaily && verdict != null;
     final pickedRight = verdict == true;
+    // The right option the server sent back with the verdict. Only a reveal the
+    // server handed over can paint it: the payload carries no key, and a page
+    // whose check returned none simply keeps the verdict's colour.
+    final reveal = view.reveals[page];
+    final rawRevealedIndex = reveal?.correctIndex;
+    final revealedIndex = rawRevealedIndex != null &&
+            rawRevealedIndex >= 0 &&
+            rawRevealedIndex < question.options.length
+        ? rawRevealedIndex
+        : null;
+    final revealText = revealed && verdict == false
+        ? (reveal?.correctAnswer ??
+            (revealedIndex != null ? question.options[revealedIndex] : ''))
+        : '';
+    final revealExplanation =
+        revealed && verdict == false ? (reveal?.explanation ?? '') : '';
     final checking = view.checking.contains(page);
     final checkFailed = selectedIndex >= 0 &&
         !isDaily &&
@@ -953,15 +1010,27 @@ class _SolveBody extends StatelessWidget {
                           label: question.options[i],
                           selected: i == selectedIndex,
                           unverified: checkFailed && i == selectedIndex,
-                          correct:
-                              revealed && i == selectedIndex && verdict == true,
-                          wrong: revealed &&
-                              i == selectedIndex &&
-                              verdict == false,
-                          dimmed: revealed && i != selectedIndex,
+                          // The right option, from the reveal; and the picked
+                          // one when the server said the pick was right (a
+                          // check with no reveal still marks its own answer).
+                          correct: revealed &&
+                              ((revealedIndex != null && i == revealedIndex) ||
+                                  (verdict == true && i == selectedIndex)),
+                          wrong: revealed && verdict == false && i == selectedIndex,
+                          dimmed: revealed &&
+                              i != selectedIndex &&
+                              i != revealedIndex,
                           onTap: () => view.onSelect(question.options[i]),
                         ),
                       ),
+                    ),
+                  ),
+                if (revealText.isNotEmpty || revealExplanation.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: QsSpace.xs),
+                    child: _AnswerRevealNote(
+                      correctAnswer: revealText,
+                      explanation: revealExplanation,
                     ),
                   ),
               ],
@@ -969,6 +1038,70 @@ class _SolveBody extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// «الإجابة الصحيحة: …» under a wrong pick, with the explanation beneath it.
+///
+/// The answer here is the one the server sent back with the verdict. The quiz
+/// payload carries no key and this never reads one: a check that returned the
+/// verdict without a reveal draws nothing rather than guessing at the answer.
+class _AnswerRevealNote extends StatelessWidget {
+  const _AnswerRevealNote({
+    required this.correctAnswer,
+    required this.explanation,
+  });
+
+  final String correctAnswer;
+  final String explanation;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (correctAnswer.isNotEmpty)
+          Container(
+            padding: const EdgeInsets.symmetric(
+                horizontal: QsSpace.md, vertical: QsSpace.sm),
+            decoration: BoxDecoration(
+              color: t.success.withValues(alpha: t.isDark ? .16 : .10),
+              borderRadius: BorderRadius.circular(QsRadius.tile),
+              border: Border.all(color: t.success.withValues(alpha: .45)),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(Icons.check_circle_rounded, size: 18, color: t.success),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: QsBidiText(
+                    'الإجابة الصحيحة: $correctAnswer',
+                    style: QsType.small(t).copyWith(
+                        color: t.success,
+                        fontWeight: FontWeight.w800,
+                        height: 1.6),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        if (explanation.isNotEmpty) ...[
+          const SizedBox(height: QsSpace.sm),
+          Container(
+            padding: const EdgeInsets.all(QsSpace.md),
+            decoration: BoxDecoration(
+              color: t.paperDeep,
+              borderRadius: BorderRadius.circular(QsRadius.tile),
+              border: Border.all(color: t.line),
+            ),
+            child: QsBidiText(explanation,
+                style: QsType.small(t).copyWith(color: t.ink, height: 1.6)),
+          ),
+        ],
+      ],
     );
   }
 }
@@ -1310,6 +1443,7 @@ class _FlashcardsDeck extends StatelessWidget {
     required this.flipped,
     required this.answers,
     required this.verdicts,
+    this.reveals = const <int, QuizAnswerCheck>{},
     required this.remainingSeconds,
     required this.onFlip,
     required this.onMove,
@@ -1320,6 +1454,9 @@ class _FlashcardsDeck extends StatelessWidget {
   final bool flipped;
   final List<String?> answers;
   final Map<int, bool> verdicts;
+
+  /// The reveal that came back with each verdict, when the server sent one.
+  final Map<int, QuizAnswerCheck> reveals;
   final int remainingSeconds;
   final VoidCallback onFlip;
   final ValueChanged<int> onMove;
@@ -1340,6 +1477,10 @@ class _FlashcardsDeck extends StatelessWidget {
     if (verdicts[index] == true && index < answers.length) {
       return answers[index];
     }
+    // The answer the server itself sent with the verdict: one question, for
+    // someone who has already answered it.
+    final revealed = reveals[index]?.correctAnswer ?? '';
+    if (revealed.trim().isNotEmpty) return revealed.trim();
     return null;
   }
 
@@ -1773,6 +1914,7 @@ class QuizResultView extends StatefulWidget {
     required this.quiz,
     required this.answers,
     required this.verdicts,
+    this.reveals = const <int, QuizAnswerCheck>{},
     required this.result,
     required this.onExit,
     this.essayQuestions = const <int>{},
@@ -1791,6 +1933,12 @@ class QuizResultView extends StatefulWidget {
   final QuizDetailModel quiz;
   final List<String?> answers;
   final Map<int, bool> verdicts;
+
+  /// What the server sent with each verdict: the right option's position, its
+  /// text and the explanation. The report paints the right option from this,
+  /// never from the payload, and the explain button reads its answer here when
+  /// the post-submit review read did not land.
+  final Map<int, QuizAnswerCheck> reveals;
   final Map<String, dynamic> result;
   final VoidCallback onExit;
 
@@ -2118,6 +2266,7 @@ class _QuizResultViewState extends State<QuizResultView> {
                                 ? widget.answers[i]
                                 : null,
                             verdict: widget.verdicts[i],
+                            reveal: widget.reveals[i],
                             essay: widget.essayQuestions.contains(i),
                             correctAnswer: widget.correctAnswers[i],
                             explainer: widget.explainer ??
@@ -2150,6 +2299,7 @@ class _ReviewCard extends StatelessWidget {
     required this.question,
     required this.answer,
     this.verdict,
+    this.reveal,
     this.essay = false,
     this.correctAnswer,
     this.explainer,
@@ -2164,6 +2314,11 @@ class _ReviewCard extends StatelessWidget {
   /// The server's verdict for this question, or null when nothing settled it.
   /// Null means unknown, never "wrong".
   final bool? verdict;
+
+  /// The reveal the server sent with that verdict: the right option's position,
+  /// its text and the explanation. This is what paints the right option green
+  /// in the report; the quiz payload carries no key.
+  final QuizAnswerCheck? reveal;
 
   /// The server says this question is a written answer: it waits for a person.
   final bool essay;
@@ -2185,6 +2340,25 @@ class _ReviewCard extends StatelessWidget {
     final correct = verdict == true;
     final pending = essay && verdict == null;
     final unknown = verdict == null && !essay;
+    // The right option, from the server's reveal only.
+    final rawRevealed = reveal?.correctIndex;
+    final revealedIndex = rawRevealed != null &&
+            rawRevealed >= 0 &&
+            rawRevealed < question.options.length
+        ? rawRevealed
+        : null;
+    final revealText = (reveal?.correctAnswer ?? '').isNotEmpty
+        ? reveal!.correctAnswer
+        : (revealedIndex != null ? question.options[revealedIndex] : '');
+    // The report explains with the quiz's own note when it has one, and with
+    // the explanation that came back with the verdict when it does not.
+    final explanationText = question.explanation.isNotEmpty
+        ? question.explanation
+        : (reveal?.explanation ?? '');
+    // What «اشرح لي الإجابة» sends: the review's answer when that read landed,
+    // else the answer the server revealed with the verdict.
+    final explainAnswer =
+        (correctAnswer ?? '').isNotEmpty ? correctAnswer! : revealText;
     final label = pending
         ? 'في انتظار التصحيح'
         : unknown
@@ -2245,31 +2419,42 @@ class _ReviewCard extends StatelessWidget {
             ),
             const SizedBox(height: QsSpace.sm),
           ],
-          for (var i = 0; i < question.options.length; i++)
+          for (final row in [
+            for (var i = 0; i < question.options.length; i++)
+              (
+                index: i,
+                // The right option when the server revealed one; and the pick
+                // itself when the verdict said it was right, so a check with
+                // no reveal still marks what the learner got.
+                right: i == revealedIndex ||
+                    (verdict == true && i == correctIndex),
+                chosenWrong: verdict == false && i == correctIndex,
+              ),
+          ])
             Padding(
               padding: const EdgeInsets.only(bottom: 5),
               child: Row(
                 children: [
                   Icon(
-                    verdict != null && i == correctIndex
-                        ? (verdict == true
-                            ? Icons.check_rounded
-                            : Icons.close_rounded)
-                        : Icons.remove_rounded,
+                    row.right
+                        ? Icons.check_circle_rounded
+                        : (row.chosenWrong
+                            ? Icons.cancel_rounded
+                            : Icons.remove_rounded),
                     size: 15,
-                    color: verdict != null && i == correctIndex
-                        ? (verdict == true ? t.success : t.brick)
-                        : t.inkFaint.withValues(alpha: .6),
+                    color: row.right
+                        ? t.success
+                        : (row.chosenWrong
+                            ? t.brick
+                            : t.inkFaint.withValues(alpha: .6)),
                   ),
                   const SizedBox(width: 7),
                   Expanded(
                     child: Text(
-                      question.options[i],
+                      question.options[row.index],
                       style: QsType.small(t).copyWith(
-                        color: verdict != null && i == correctIndex
-                            ? t.ink
-                            : t.inkSoft,
-                        fontWeight: verdict != null && i == correctIndex
+                        color: row.right || row.chosenWrong ? t.ink : t.inkSoft,
+                        fontWeight: row.right || row.chosenWrong
                             ? FontWeight.w800
                             : FontWeight.w600,
                       ),
@@ -2278,7 +2463,11 @@ class _ReviewCard extends StatelessWidget {
                 ],
               ),
             ),
-          if (question.explanation.isNotEmpty) ...[
+          if (verdict == false && revealText.isNotEmpty) ...[
+            const SizedBox(height: QsSpace.sm),
+            _AnswerRevealNote(correctAnswer: revealText, explanation: ''),
+          ],
+          if (explanationText.isNotEmpty) ...[
             const SizedBox(height: QsSpace.sm),
             Container(
               padding: const EdgeInsets.all(QsSpace.md),
@@ -2287,7 +2476,7 @@ class _ReviewCard extends StatelessWidget {
                 borderRadius: BorderRadius.circular(QsRadius.tile),
                 border: Border.all(color: t.line),
               ),
-              child: Text(question.explanation,
+              child: Text(explanationText,
                   style: QsType.small(t).copyWith(height: 1.6)),
             ),
           ],
@@ -2297,12 +2486,12 @@ class _ReviewCard extends StatelessWidget {
           ],
           if (!essay &&
               explainer != null &&
-              (correctAnswer ?? '').isNotEmpty) ...[
+              explainAnswer.isNotEmpty) ...[
             const SizedBox(height: QsSpace.sm),
             AiExplainCard(
               questionText: question.text,
               options: question.options,
-              correctAnswer: correctAnswer!,
+              correctAnswer: explainAnswer,
               explainer: explainer!,
             ),
           ],

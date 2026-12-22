@@ -441,12 +441,17 @@ class QuizSpaceRepository {
     return AdminOverview.fromMap(overview);
   }
 
-  /// The verdict on one committed answer. Online the server decides
-  /// (check_quiz_answer). Offline — or when the check cannot reach the
-  /// server — the entered quiz's own pack answers locally, so solving
-  /// never waits on a connection. See QuizOfflinePack for the scoped
-  /// trade-off Youssef asked for.
-  Future<bool?> checkAnswer({
+  /// The verdict on one committed answer, with the reveal that travels with
+  /// it: the right option's position, its text and the explanation for the
+  /// question just answered (Youssef, Dec 22 02:40 — a wrong answer has to show
+  /// the right one the moment it is marked, without a second load).
+  ///
+  /// Online the server decides (check_quiz_answer, served from the paper's
+  /// cached answer sheet). Offline — or when the check cannot reach the
+  /// server — the entered quiz's own pack answers locally, so solving never
+  /// waits on a connection. See QuizOfflinePack for the scoped trade-off
+  /// Youssef asked for.
+  Future<QuizAnswerCheck?> checkAnswer({
     required String quizId,
     required int questionIndex,
     required int selectedIndex,
@@ -468,15 +473,30 @@ class QuizSpaceRepository {
     }
   }
 
-  Future<bool?> _localVerdict(
+  Future<QuizAnswerCheck?> _localVerdict(
       String quizId, int questionIndex, int selectedIndex) async {
     final uid = _currentUid;
     if (uid == null || uid.isEmpty) return null;
     final pack = await QuizOfflinePackStore.instance.load(quizId.trim(), uid);
-    return pack?.verdict(questionIndex, selectedIndex);
+    if (pack == null) return null;
+    final verdict = pack.verdict(questionIndex, selectedIndex);
+    if (verdict == null) return null;
+    final rows = pack.questions;
+    final question =
+        questionIndex >= 0 && questionIndex < rows.length ? rows[questionIndex] : null;
+    final key = question == null ? null : QuizOfflinePack.correctIndexOf(question);
+    final options = question?['options'];
+    return QuizAnswerCheck(
+      correct: verdict,
+      correctIndex: key,
+      correctAnswer: key != null && options is List && key < options.length
+          ? options[key].toString()
+          : '',
+      explanation: (question?['explanation'] ?? '').toString().trim(),
+    );
   }
 
-  Future<bool?> _checkAnswerNow({
+  Future<QuizAnswerCheck?> _checkAnswerNow({
     required String quizId,
     required int questionIndex,
     required int selectedIndex,
@@ -490,8 +510,30 @@ class QuizSpaceRepository {
       },
     );
     final check = _asMap(payload['check']);
-    final correct = check?['correct'];
-    return correct is bool ? correct : null;
+    // No verdict at all is not a verdict: the screen says it could not check
+    // and offers a retry rather than guessing right or wrong.
+    if (check == null || check['correct'] is! bool) return null;
+    return QuizAnswerCheck.fromMap(check);
+  }
+
+  /// Warms the server's answer sheet for a paper the member has just opened,
+  /// the site's `prime_quiz_answers` call: the whole key set is read once and
+  /// kept on the server, so the first tap is already a cache hit and the next
+  /// member to open the same paper finds it ready. The reply carries only the
+  /// question count, never an answer, and a warm-up that fails changes nothing
+  /// the member can see.
+  Future<int?> primeAnswers(String quizId) async {
+    final id = quizId.trim();
+    if (id.isEmpty) return null;
+    try {
+      final payload =
+          await _invokeMobileSession(action: 'prime_answers', quizId: id);
+      final count = payload['question_count'];
+      if (count is int) return count;
+      return int.tryParse('${count ?? ''}');
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Objective questions in the bank whose answer key the server could not
