@@ -122,7 +122,7 @@ jobs:
       # retry into the same wall. Keyed on the gradle files and the lock file,
       # so a dependency change still fetches what it needs.
       - name: Cache Gradle dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.gradle/caches
