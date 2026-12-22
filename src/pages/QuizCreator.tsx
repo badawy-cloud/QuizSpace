@@ -2263,7 +2263,8 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
               const sample = (rows: any[], pick: (row: any) => string) => rows.slice(0, 2)
                 .map((row: any) => pick(row).replace(/\s+/g, ' ').slice(0, 26)).join(' ~ ');
               const dropSamples: any[] = Array.isArray(reasons.notInSourceDropSamples) ? reasons.notInSourceDropSamples : [];
-              const counts = `p${index + 1} src=${reasons.sourceNumbered ?? 0} ret=${c?.questionsReturned ?? 0} drop=${c?.questionsDropped ?? 0} opts=${reasons.tooFewOptions ?? 0} key=${reasons.unresolvableAnswerKey ?? 0} ground=${reasons.unsupportedGrounding ?? 0} untr=${reasons.untraceableStems ?? 0} dup=${reasons.duplicates ?? 0} meta=${reasons.metaQuestions ?? 0} notsrc=${reasons.notInSource ?? 0}`;
+              const gapPair = `${c?.coverageGap?.retried ?? 0}/${c?.coverageGap?.filled ?? 0}`;
+              const counts = `p${index + 1} src=${reasons.sourceNumbered ?? 0} ret=${c?.questionsReturned ?? 0} gap=${gapPair} drop=${c?.questionsDropped ?? 0} opts=${reasons.tooFewOptions ?? 0} key=${reasons.unresolvableAnswerKey ?? 0} ground=${reasons.unsupportedGrounding ?? 0} untr=${reasons.untraceableStems ?? 0} dup=${reasons.duplicates ?? 0} meta=${reasons.metaQuestions ?? 0} notsrc=${reasons.notInSource ?? 0}`;
               const untrSample = untraceable.length ? ` untrSample=[${sample(untraceable, (row: any) => `${row?.question ?? ''}|${row?.missing ?? ''}`)}]` : '';
               const groundSample = grounding.length ? ` groundSample=[${sample(grounding, (row: any) => `${row?.question ?? ''}|${row?.term ?? ''}`)}]` : '';
               const dropSample = dropSamples.length ? ` dropSample=[${dropSamples.map((row: any) => `${String(row?.stem ?? '').replace(/\s+/g, ' ').slice(0, 22)}|${row?.share ?? ''}`).join(' ~ ')}]` : '';

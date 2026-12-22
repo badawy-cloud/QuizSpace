@@ -119,3 +119,45 @@ export function uncoveredQuestions(questions: NumberedQuestion[], rows: any[]): 
 export function missingQuestionNumbers(questions: NumberedQuestion[], rows: any[]): number[] {
   return uncoveredQuestions(questions, rows).map(question => question.number);
 }
+
+/**
+ * Put a detached question number back on its stem's line.
+ *
+ * Some pages come out of the OCR with the number alone on a line, then the section label, then the
+ * stem - the badge and the label sit at the same height on the card, so the reader takes them in that
+ * order. Handed that text, a model loses the number's owner (that page group returns two rows of
+ * eight), and any coverage check keyed on numbers cannot match the rows it does return. Joining the
+ * number to the stem, skipping a short label line in between, makes that page look like every other
+ * page before anything else reads it.
+ */
+export function joinDetachedNumbers(text: string): string {
+  const lines = String(text || '').split(/\r?\n/);
+  const out: string[] = [];
+  const consumed = new Set<number>();
+  const isLabelLine = (value: string): boolean => {
+    const trimmed = value.trim();
+    if (!trimmed || trimmed.length > 40) return false;
+    if (/[:؟?]$/u.test(trimmed)) return false;
+    return trimmed.split(/\s+/).filter(Boolean).length <= 3;
+  };
+  for (let i = 0; i < lines.length; i += 1) {
+    if (consumed.has(i)) continue;
+    const onlyNumber = lines[i].match(NUMBER_ONLY_LINE);
+    if (!onlyNumber) { out.push(lines[i]); continue; }
+    const number = onlyNumber[1];
+    let target = -1;
+    if (i + 1 < lines.length) {
+      const next = lines[i + 1];
+      if (isLabelLine(next) && i + 2 < lines.length && lines[i + 2].trim()) {
+        target = i + 2;
+        consumed.add(i + 1);
+      } else if (next.trim()) {
+        target = i + 1;
+      }
+    }
+    if (target < 0) { out.push(lines[i]); continue; }
+    out.push(`${number} ${lines[target].trim()}`);
+    consumed.add(target);
+  }
+  return out.join('\n');
+}

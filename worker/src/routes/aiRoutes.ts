@@ -10,7 +10,7 @@ import { groundEssayAnswer } from '../extraction/essayAnswerGrounding';
 import { dedupeOnStem, deduplicateSimilarQuestions } from '../transcriptionQuestionDedup';
 import { dropMetaQuestions } from '../extraction/metaQuestions';
 import { filterStemsNotInSource, stripConversationalPrefix } from '../extraction/verbatimStem';
-import { numberedQuestionLines, uncoveredQuestions } from '../extraction/coverageGap';
+import { numberedQuestionLines, uncoveredQuestions, joinDetachedNumbers } from '../extraction/coverageGap';
 import { findEssayHeadingsFromLines, headingsAsRows } from '../extraction/essayHeadings';
 import { findLabeledStatements } from '../extraction/labeledStatements';
 import { describeEmptyGeneration, filterGroundedQuestions } from '../transcriptionGrounding';
@@ -909,7 +909,11 @@ export async function handleAiRoutes(
           attemptDroppedUntraceable = 0;
         }
         try {
-          const sectionPrompt = buildTranscriptionQuizPrompt(section.text, customInstruction, allowed, literalMode);
+          // A page whose OCR puts the question number alone on its own line (with the section label
+          // between the number and the stem) is normalised here, before the model or any check reads
+          // it: that layout is what made one page group return two rows of eight.
+          const sectionText = joinDetachedNumbers(section.text);
+          const sectionPrompt = buildTranscriptionQuizPrompt(sectionText, customInstruction, allowed, literalMode);
           const firstResponse = await generateSectionText(env, [{ role: 'user', content: sectionPrompt }], {
             // No hidden reasoning: this is a copy job, and a thinking model that spends the reply budget
             // on its own reasoning returns an empty or truncated answer, which is what turned every
@@ -964,7 +968,7 @@ export async function handleAiRoutes(
           // One follow-up for the questions this part holds but did not return. Coverage is decided on
           // the wording of both sides, not on the rows' numbering: a model that returns the right
           // questions without their numbers is not missing them, and asking again would waste a call.
-          const questionsInPart = numberedQuestionLines(section.text);
+          const questionsInPart = numberedQuestionLines(sectionText);
           const gapQuestions = questionsInPart.length ? uncoveredQuestions(questionsInPart, firstNormalized) : [];
           if (gapQuestions.length) {
             coverageGapRetried += 1;
@@ -1038,7 +1042,7 @@ export async function handleAiRoutes(
           // A printed answer label belongs to the question above it, never to a row of its own and
           // never to an option. This runs before key reconciliation, so a labelled essay answer is
           // already in place and the table pass only fills what is still empty.
-          const labeled = attachLabeledAnswers(firstNormalized, section.text);
+          const labeled = attachLabeledAnswers(firstNormalized, sectionText);
           modelAnswersAttached += labeled.report.attached;
           printedKeyOverrode += labeled.report.overrode;
           printedKeyDisagreed += labeled.report.disagreed;
@@ -1057,7 +1061,7 @@ export async function handleAiRoutes(
             if (row?.type !== 'essay') continue;
             const answer = String(row.correctAnswer || '').trim();
             if (!answer) continue;
-            const grounded = groundEssayAnswer(answer, section.text);
+            const grounded = groundEssayAnswer(answer, sectionText);
             if (grounded.supported) continue;
             essayAnswersDropped += 1;
             if (essayAnswerSamples.length < 20) {
@@ -1067,7 +1071,7 @@ export async function handleAiRoutes(
             row.answerSource = 'none';
             row.reviewRequired = true;
           }
-          const reconciled = reconcileAnswerKeys(labeled.rows, section.text, answerTable);
+          const reconciled = reconcileAnswerKeys(labeled.rows, sectionText, answerTable);
           answersFromKeyTable += reconciled.filledFromTable;
           if (reconciled.conflicts.length) {
             for (const conflict of reconciled.conflicts) {
@@ -1084,7 +1088,7 @@ export async function handleAiRoutes(
           if (literalMode) {
             provenanceRowsOffered += firstRepair.questions.length;
             provenanceRowsWithOptions += firstRepair.questions.filter((row: any) => Array.isArray(row?.options) && row.options.length >= 2).length;
-            const optionProvenance = enforceOptionProvenance(firstRepair.questions as any, section.text);
+            const optionProvenance = enforceOptionProvenance(firstRepair.questions as any, sectionText);
             provenanceStemsLocated += optionProvenance.located;
             if (optionProvenance.dropped.length) {
               // A row that lost its choices is not a row to keep quietly: the paper has them, the

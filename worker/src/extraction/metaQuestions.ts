@@ -72,6 +72,10 @@ export function dropMetaQuestions(rows: any[]): MetaQuestionReport {
       if (samples.length < 5) samples.push(String(row?.text || '').slice(0, 120));
       continue;
     }
+    if (isAnswerKeyGrid(row)) {
+      if (samples.length < 5) samples.push(String(row?.text || '').slice(0, 120));
+      continue;
+    }
     if (isMetaQuestion(row?.text || '')) {
       if (samples.length < 5) samples.push(String(row?.text || '').slice(0, 120));
       continue;
@@ -79,4 +83,25 @@ export function dropMetaQuestions(rows: any[]): MetaQuestionReport {
     kept.push(row);
   }
   return { rows: kept, dropped: input.length - kept.length, samples };
+}
+
+/**
+ * The answer key grid at the end of a paper, read as a question.
+ *
+ * "مفتاح الإجابات السريع" followed by rows of "1 أ 11 د 21 أ" is the paper's own key, not a question:
+ * it carries many options that are single letters and no answer of its own. Left in, it reaches the
+ * editor as a twelve-option question nobody asked, which is exactly what the corpus run reported.
+ */
+const KEY_GRID_HEADER = /^\s*(?:مفتاح\s+الإجابات|مفتاح\s+الاجابات|جدول\s+الإجابات|جدول\s+الاجابات|answer\s+key|key\s+sheet)\b/iu;
+
+export function isAnswerKeyGrid(row: any): boolean {
+  const stem = String(row?.text ?? '').trim();
+  if (KEY_GRID_HEADER.test(stem)) return true;
+  const options: unknown[] = Array.isArray(row?.options) ? row.options : [];
+  if (options.length < 8) return false;
+  const letterLike = options.filter(option => {
+    const value = String(option ?? '').trim();
+    return value.length === 1 && /[أ-يa-dA-D\u0621-\u064A]/u.test(value);
+  }).length;
+  return letterLike / options.length >= 0.8;
 }
