@@ -52,6 +52,21 @@ jobs:
           ( cd release-artifacts && sha256sum -c quizspace-flutter.apk.sha256 )
           echo "apk bytes: $(stat -c%s release-artifacts/quizspace-flutter.apk)"
 
+      # The version code comes from the APK itself, never from the run number or
+      # from anyone's memory: the body has to state what members are actually
+      # installing, and the only authority on that is the binary being published.
+      - name: Read the version code out of the held APK
+        id: apk_version
+        run: |
+          set -euo pipefail
+          aapt_path=$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -n1)
+          test -x "$aapt_path"
+          version_code=$($aapt_path dump badging release-artifacts/quizspace-flutter.apk \
+            | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -n1)
+          test -n "$version_code"
+          echo "version_code=$version_code" >> "$GITHUB_OUTPUT"
+          echo "held APK versionCode: $version_code"
+
       - name: Generate categorized release notes
         id: categorized_notes
         working-directory: mobile_flutter
@@ -85,6 +100,8 @@ jobs:
             الإصدار: `${{ inputs.version_name }}`.
 
             ${{ steps.categorized_notes.outputs.notes }}
+
+            versionCode: ${{ steps.apk_version.outputs.version_code }}
 
             التطبيق يفحص هذا الـRelease تلقائيًا. عند وجود إصدار أعلى، يظهر تنبيه تحديث، ويُنزل APK داخل التطبيق، ويتحقق من SHA-256، ثم يفتح مثبت Android لتثبيت النسخة فوق القديمة.
 

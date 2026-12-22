@@ -123,3 +123,24 @@ tag جديد (مثال `flutter-v3.4.4`). الـworkflow بيبني بـ
 - عنوان Guerrilla Mail بيموت لو مفيش استخدام، لكن عضو Firebase بيفضل
   متأكّد، فالبوابة بتكمل شغل بعد ما الصندوق يموت. اللي محتاج صندوق جديد
   هو التحقق نفسه بس.
+
+## مصايد كلّفت دورة كاملة في 22 ديسمبر
+
+- **علامة البوابة (الـtag اللي فيه `print('QS_GATE_MARKER_V2')`) لازم تتقطع من
+  نفس الشجرة اللي الـrelease اتبنى منها.** أول مرة اتقطعت من commit قديم،
+  فكان الـpatch هيعمل فرق أصول (الأصل `working-poster.webp` مش موجود فيه)،
+  وشوربيرد رفض ينشره: `Not publishing: assets changed since the release`.
+  الصح: `git checkout -B marker origin/main` ثم ضيف سطر الـprint، وبعدين
+  tag وpush، وبعدين ابنِ الـpatch بـ`patch_ref` على العلامة دي.
+- **الـpatch بيتطبق على الـrelease اللي اتبنى له بالظبط، مش على أي إصدار
+  بنفس الاسم.** patch اتعمل لـ`3.4.4+3002010` مش هيتطبق على `3.4.4+3002013`،
+  والبوابة هتقول `marker on the next cold launch: 0` وتفشل في gate 2. كل
+  release جديد محتاج patch جديد على الـtrack.
+- **`mobile-release` بيرفض tag محدد إلا لو `publish_native=true`**، حتى لو
+  `hold_publish=true` هو اللي بيمنع النشر فعليًا. من غير الاتنين مع بعض
+  الـworkflow بيقف في خطوة `Calculate release version` برسالة
+  «Native release publishing is intentionally disabled».
+- **`mobile-publish-held` بقى بيقرا الـversionCode من الـAPK نفسه** (خطوة
+  `Read the version code out of the held APK`) ويكتبه في جسم الإصدار، بعد ما
+  إصدار 3.4.4 اتنشر بجسم من غير السطر ده واتصلّح بالإيد. لو عدّلت جسم إصدار
+  منشور، سيب `versionCode: <الرقم>` موجود.
