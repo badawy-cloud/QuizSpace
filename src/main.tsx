@@ -87,7 +87,8 @@ installChunkReloadHandler();
 // A tab left open across a deploy moves to the new build by itself instead of breaking on a dead chunk.
 startBuildWatcher();
 
-createRoot(document.getElementById('root')!).render(
+const appRoot = createRoot(document.getElementById('root')!);
+appRoot.render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
@@ -104,3 +105,7 @@ createRoot(document.getElementById('root')!).render(
     </QueryClientProvider>
   </StrictMode>,
 );
+
+// The inline guard in index.html reloads once when the entry chunk is gone; a booted app tells it
+// to stand down so the watchdog never fires on a page that is already running.
+(window as unknown as { __qsBooted?: () => void }).__qsBooted?.();

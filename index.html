@@ -42,6 +42,58 @@
       })();
     </script>
     <script>
+      // A deploy replaces every asset at once. A tab that was open while it landed can ask for the
+      // build's entry chunk and be told it is gone: nothing runs, so no part of the app can report it
+      // and the page stays black. This inline guard needs no chunk, so it is the one thing that still
+      // runs in that state. It reloads once into the deployed build, and if that does not help it
+      // draws a readable message with a retry button instead of leaving an empty screen.
+      (function () {
+        var RETRY_KEY = 'qs_boot_retry_at';
+        var booted = false;
+        window.__qsBooted = function () { booted = true; };
+        function emptyRoot() {
+          var root = document.getElementById('root');
+          return !root || root.childElementCount === 0;
+        }
+        function showFailure() {
+          var root = document.getElementById('root');
+          if (!root || root.childElementCount > 0) return;
+          root.innerHTML = '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#FDFBF7;color:#10233f;text-align:center;direction:rtl;font-family:Cairo,system-ui,sans-serif">'
+            + '<div><p style="font-weight:900;font-size:1rem;margin:0 0 6px">تعذر تحميل الصفحة</p>'
+            + '<p style="font-size:.8rem;color:#5b6b7c;margin:0 0 16px">جرى تحديث الموقع أثناء فتح الصفحة. أعد المحاولة.</p>'
+            + '<button type="button" onclick="location.reload()" style="padding:10px 18px;border:0;border-radius:12px;background:#0e7c76;color:#fff;font-weight:800;font-size:.8rem;cursor:pointer">إعادة المحاولة</button></div></div>';
+        }
+        function failed() {
+          if (booted) return;
+          var last = 0;
+          try { last = Number(sessionStorage.getItem(RETRY_KEY) || 0); } catch (e) { last = 0; }
+          if (Date.now() - last > 20000) {
+            try { sessionStorage.setItem(RETRY_KEY, String(Date.now())); } catch (e) { /* storage blocked */ }
+            var url = new URL(window.location.href);
+            url.searchParams.set('asset-retry', String(Date.now()));
+            window.location.replace(url.toString());
+            return;
+          }
+          showFailure();
+        }
+        // The entry chunk is a module script: when it 404s nothing runs, so the failure has to be
+        // caught at the document, in the capture phase.
+        document.addEventListener('error', function (event) {
+          var target = event.target;
+          if (!target || target.tagName !== 'SCRIPT') return;
+          var src = target.getAttribute('src') || '';
+          if (src.indexOf('/assets/') === -1 && src.indexOf('/src/main') === -1) return;
+          failed();
+        }, true);
+        window.addEventListener('unhandledrejection', function (event) {
+          var message = String((event.reason && event.reason.message) || event.reason || '');
+          if (/Failed to fetch dynamically imported module|Importing a module script failed|dynamically imported module/i.test(message)) failed();
+        });
+        // A chunk that hangs instead of failing would never fire the handler above.
+        setTimeout(function () { if (!booted && emptyRoot()) failed(); }, 15000);
+      })();
+    </script>
+    <script>
       (function () {
         var hostname = window.location.hostname.toLowerCase();
         if (!/(^|\.)github\.io$/i.test(hostname)) return;

@@ -72,6 +72,57 @@ self.addEventListener('activate', (event) => {
   })());
 });
 
+/** The entry script a document boots from, as its own HTML declares it. */
+function entryScriptOf(html) {
+  const match = /<script[^>]+type=["']module["'][^>]*src=["']([^"']+)["']/i.exec(html)
+    || /<script[^>]+src=["']([^"']*\/assets\/[^"']+\.js)["'][^>]*>/i.exec(html);
+  return match ? match[1] : '';
+}
+
+async function assetIsServed(url) {
+  try {
+    const response = await fetch(url, { cache: 'reload' });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Network first, and never hand back a shell whose own entry chunk is gone.
+ *
+ * A deploy is not atomic at the edge: for a moment the document can come from the new build while
+ * the chunk it points at is still missing, and a page whose entry chunk 404s runs nothing at all -
+ * a black screen with no error and no recovery. The document is fetched again (up to three tries)
+ * until its entry chunk answers, and a document that never gets one is not cached, so the next load
+ * cannot be answered from it either.
+ */
+async function networkFirstShell(request) {
+  const names = await currentCacheNames();
+  let lastResponse = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    let response = null;
+    try {
+      response = await fetch(attempt === 0 ? request : new Request(request, { cache: 'reload' }));
+    } catch {
+      response = null;
+    }
+    if (!response) break;
+    lastResponse = response;
+    if (!response.ok) continue;
+    const html = await response.clone().text().catch(() => '');
+    const entry = entryScriptOf(html);
+    if (!entry || await assetIsServed(new URL(entry, self.location.origin).toString())) {
+      caches.open(names.app).then((cache) => cache.put(appAsset('/index.html'), response.clone())).catch(() => {});
+      return response;
+    }
+    if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 700));
+  }
+  if (lastResponse && lastResponse.ok) return lastResponse;
+  const cache = await caches.open(names.app);
+  return (await cache.match(appAsset('/index.html'))) || (await cache.match(appAsset('/'))) || lastResponse || Response.error();
+}
+
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const requestUrl = new URL(event.request.url);
@@ -86,19 +137,7 @@ self.addEventListener('fetch', (event) => {
   if (isNavigation) {
     // Network first, always: the document a page boots from is the deployed one. The cached copy is
     // the same build's (the cache is named for it) and is only a fallback for a real outage.
-    event.respondWith(
-      fetch(event.request).then(async (response) => {
-        if (response.ok) {
-          const names = await currentCacheNames();
-          caches.open(names.app).then((cache) => cache.put(appAsset('/index.html'), response.clone())).catch(() => {});
-        }
-        return response;
-      }).catch(async () => {
-        const names = await currentCacheNames();
-        const cache = await caches.open(names.app);
-        return (await cache.match(appAsset('/index.html'))) || (await cache.match(appAsset('/'))) || Response.error();
-      })
-    );
+    event.respondWith(networkFirstShell(event.request));
     return;
   }
 
