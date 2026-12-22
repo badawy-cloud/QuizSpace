@@ -207,6 +207,14 @@ export function useQuizGenerator() {
           reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('تعذر قراءة ملف PDF.'));
           reader.readAsDataURL(file);
         });
+        // One pacer for the whole run, created before the first expensive call, because every call this
+        // run makes counts against the same 8-a-minute budget: the whole-file read, the per-page
+        // re-reads, the answer-key band and the page generations. It used to be created after the
+        // re-reads and used only for the page loop, so a seven-page paper spent eight OCR calls back to
+        // back, the budget was gone before the first page was generated, and the run stopped at two
+        // pages with two 429s. Pacing costs about two minutes on a paper this size and finishes it.
+        const pacer = new PageRequestPacer();
+        await pacer.beforeRequest();
         const ocr = await ocrAttachment({ name: file.name, data: dataUrl.slice(dataUrl.indexOf(',') + 1), mimeType: 'application/pdf', visionProvider: 'cerebras' });
         // A page that failed is treated like a page that came back empty: the run keeps what the other
         // pages gave, and the reader is told which pages are missing from the count. Aborting here gave
@@ -260,6 +268,7 @@ export function useQuizGenerator() {
             }),
             readPageAsImage: async pageNumber => {
               const rendered = await renderPdfPageImage(file, pageNumber);
+              await pacer.beforeRequest();
               const imageOcr = await ocrAttachment({ name: rendered.name, data: rendered.data, mimeType: rendered.mimeType });
               return imageOcr.text;
             },
@@ -273,6 +282,7 @@ export function useQuizGenerator() {
             pageNumbers: parts.map((_, index) => recoveredPageNumbers[index] || index + 1),
             readPageBand: async pageNumber => {
               const rendered = await renderPdfPageImage(file, pageNumber, { fromFraction: ANSWER_KEY_BAND_FROM });
+              await pacer.beforeRequest();
               const imageOcr = await ocrAttachment({ name: rendered.name, data: rendered.data, mimeType: rendered.mimeType });
               return imageOcr.text;
             },
@@ -282,9 +292,7 @@ export function useQuizGenerator() {
           // A page that is still empty after the re-read is named, not sent: a request on it would only
           // be told again that it holds nothing.
           reread.unread.forEach(pageNumber => { if (!unreadPages.includes(pageNumber)) unreadPages.push(pageNumber); });
-          // The worker allows eight expensive AI calls a minute, and a scan is one call per page:
-          // this spaces them by that window instead of sending them back to back.
-          const pacer = new PageRequestPacer();
+          // The pacer is the run's own, created above so every expensive call is counted by it.
           // What this run has read, so the fallback loop can skip the pages this one already produced
           // instead of reading the whole paper again.
           // The ledger is cleared once per user action, in the creator, not here: this pipeline can run

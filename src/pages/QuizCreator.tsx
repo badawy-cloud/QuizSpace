@@ -2195,6 +2195,11 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
             reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('تعذر قراءة ملف PDF.'));
             reader.readAsDataURL(uploadedFile);
           });
+          // One pacer for the whole fallback run, for the same reason as the primary: the whole-file
+          // read, every re-read and every page generation draw on one 8-a-minute budget, so a pacer
+          // that only spaces the page loop leaves the budget spent before the first page is sent.
+          const fallbackPacer = new PageRequestPacer();
+          await fallbackPacer.beforeRequest();
           const fallbackOcr = await ocrAttachment({ name: uploadedFile.name, data: dataUrl.slice(dataUrl.indexOf(',') + 1), mimeType: 'application/pdf', visionProvider: 'cerebras' });
           if (fallbackOcr.failed.length || fallbackOcr.truncated) throw new Error('تعذر قراءة كل صفحات PDF كاملة للتحقق من الأسئلة.');
           const expectedPageNumbers = Array.from({ length: fallbackOcr.pages }, (_, index) => index + 1);
@@ -2215,6 +2220,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
             onReread: pageNumber => setOcrProgress(prev => prev ? { ...prev, message: isAr ? `إعادة قراءة الصفحة ${pageNumber} من ${scanPages.length} كصورة...` : `Re-reading page ${pageNumber} of ${scanPages.length} as an image...` } : prev),
             readPageAsImage: async pageNumber => {
               const rendered = await renderPdfPageImage(uploadedFile, pageNumber);
+              await fallbackPacer.beforeRequest();
               const imageOcr = await ocrAttachment({ name: rendered.name, data: rendered.data, mimeType: rendered.mimeType, visionProvider: 'cerebras' });
               return imageOcr.text;
             },
@@ -2226,6 +2232,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
             pageNumbers: scanPages.map((_, index) => index + 1),
             readPageBand: async pageNumber => {
               const rendered = await renderPdfPageImage(uploadedFile, pageNumber, { fromFraction: ANSWER_KEY_BAND_FROM });
+              await fallbackPacer.beforeRequest();
               const imageOcr = await ocrAttachment({ name: rendered.name, data: rendered.data, mimeType: rendered.mimeType, visionProvider: 'cerebras' });
               return imageOcr.text;
             },
@@ -2239,7 +2246,6 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
           console.info(`SCAN-LEDGER fallback key=${fallbackScanKey} || ${ledgerDiagnostics()}`);
           const pagesAlreadyRead = scanPagesWithRows(fallbackScanKey);
           const mergedScan: any = { title: '', description: '', questions: recordedScanRows(fallbackScanKey), warnings: [] as string[] };
-          const fallbackPacer = new PageRequestPacer();
           for (let scanIndex = 0; scanIndex < scanPages.length; scanIndex += 1) {
             // A page that is still empty after its re-read is named and skipped, not sent.
             if (!String(scanPages[scanIndex] || '').trim()) {

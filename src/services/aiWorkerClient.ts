@@ -42,7 +42,14 @@ async function workerRequest<T>(path: string, body: unknown, timeoutMs = AI_REQU
     (error as Error & { status?: number }).status = response.status;
     throw error;
   } catch (err: any) {
-    console.error("AI Worker request failed:", err);
+    // The status alone does not say who refused: our own expensive-call guard, the daily quota, or the
+    // provider behind the route all arrive as a 429. The message and code are what tell them apart, and
+    // JSON.stringify of an Error drops both, so they are logged as fields.
+    console.error("AI Worker request failed:", {
+      status: err?.status,
+      code: err?.code,
+      message: err?.message,
+    });
 
     // Re-throw the original error message from the worker (payload.error) if available
     if (err?.message && !err.message.includes("Unable to reach")) {
