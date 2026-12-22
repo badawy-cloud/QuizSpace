@@ -81,8 +81,9 @@ const ARABIC_OPTION = /^\s*[\(\[]?\s*([أ-يa-dA-D])\s*[\)\.\(\-:]\s*(.+)$/u;
 const NUMERIC_OPTION = /^\s*([1-6])\s*[\)\.\(\-]\s*(.+)$/u;
 const BULLET_OPTION = /^\s*[\u2022\*\-–—]\s+(.+)$/u;
 /** «الإجابة الصحيحة: ب» — the sheet stating its own answer in words, as the export now prints it. */
-const ANSWER_LABEL = /^\s*الإجابة\s+(?:الصحيحة|النموذجية)\s*[:：]?\s*(.+)$/u;
+const ANSWER_LABEL = /^\s*(?:الإجابة\s+(?:الصحيحة|النموذجية)\s*[:：]?|(?:Correct\s+)?Answer\s*[:：])\s*(.+)$/iu;
 
+const KEY_HEADING = /^\s*(?:Answer\s+Key|مفتاح\s+(?:الإجابات|الاجابات)|الإجابات\s+الصحيحة|الاجابات\s+الصحيحة)\s*[:：]?\s*$/iu;
 const MARK_TOKENS = ['✓', '✔', '☑', '√', '(الصح)', 'الصح)', 'الإجابة:', 'الاجابة:', 'الجواب:'];
 
 /**
@@ -90,7 +91,7 @@ const MARK_TOKENS = ['✓', '✔', '☑', '√', '(الصح)', 'الصح)', 'ا�
  * letter as its own. The letter must stand alone (`(?![ء-يA-Za-z])`): in a question line the first
  * letter after the number is the start of a word ("13. في الحمض"), never a bare letter.
  */
-const KEY_ROW_NUMBER_FIRST = /(\d{1,3})\s*[-–—\.:)\]]\s*([أ-ي]|[a-dA-D])(?![ء-يA-Za-z])/gu;
+const KEY_ROW_NUMBER_FIRST = /(\d{1,3})(?:\s*[-–—\.:)\]]\s*|\s+)([أ-ي]|[a-dA-D])(?![ء-يA-Za-z])/gu;
 const KEY_ROW_LETTER_FIRST = /([أ-ي]|[a-dA-D])\s*[-–—\.:)\]]?\s*\(?\s*(\d{1,3})(?!\d)/gu;
 
 /** An option line whose text is only a number or a percentage, such as "A) 20%" or "B) 0.4 ✓". */
@@ -398,6 +399,9 @@ export function analyseQuestionPaper(
     // starts again at 2. The break says the next number opens a block whatever it is; without it every
     // right-column question was appended to the last left-column block.
     if (line.text.trim() === COLUMN_BREAK) { restart = true; continue; }
+    // The printed key at the end is not part of the last question: its rows read as numeric options
+    // and polluted Q65. Close the block; a later numbered question can still open a new one.
+    if (blocks.length && KEY_HEADING.test(line.text)) { current = null; continue; }
     const read = readQuestionNumber(line.text);
     // A two-column sheet numbers down each column - 1, 3, 5 on the left and 2, 4, 6 on the right - so the
     // step between questions is read from the paper's own first two, not assumed to be one. Without it
@@ -492,6 +496,9 @@ export function analyseQuestionPaper(
         labelAnswer = label[1].trim();
         continue;
       }
+      // Once the sheet has stated its answer under its options, the rest of the block is explanation
+      // prose, not stem or options.
+      if (labelAnswer && options_list.length >= 2) continue;
       const leading = takeLeadingMark(line.text);
       const option = stripOptionMarker(leading.rest);
       // A row of options that share one line ("A نص الخيار B نص الخيار") is read before the single-option
