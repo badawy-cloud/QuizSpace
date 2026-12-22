@@ -33,6 +33,10 @@ import 'services/push_service.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // The gate's marker: a Dart-only change, printed once at startup, so the
+  // emulator can tell the old code from the patched code in logcat.
+  // ignore: avoid_print
+  print('QS_GATE_MARKER_V2');
 
   // The page draws under the system bars from the first frame, so the status
   // bar is the page's colour and not a platform-drawn strip across the top.
