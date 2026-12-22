@@ -1083,12 +1083,12 @@ export default function QuizResolver({
   // never sent as a whole, so this is the only place the solving screen can learn
   // the right option, and it learns it only after the pick is in.
   const verdictIsSettled = !!currentVerdict && !currentVerdict.pending && !currentVerdict.failed;
-  const revealedCorrectIndex = verdictIsSettled && typeof currentVerdict.correctIndex === 'number'
+  const serverRevealedIndex = verdictIsSettled && typeof currentVerdict.correctIndex === 'number'
     ? currentVerdict.correctIndex
     : null;
   const revealedAnswerText = verdictIsSettled
     ? (currentVerdict.correctAnswer
-        || (revealedCorrectIndex !== null ? quiz?.questions[currentIdx]?.options?.[revealedCorrectIndex] ?? null : null))
+        || (serverRevealedIndex !== null ? quiz?.questions[currentIdx]?.options?.[serverRevealedIndex] ?? null : null))
     : null;
   const revealedExplanation = verdictIsSettled ? currentVerdict.explanation : null;
   const showCorrectAnswerLine = verdictIsSettled && currentVerdict.correct === false && !!revealedAnswerText;
@@ -2292,9 +2292,9 @@ export default function QuizResolver({
                   const isCorrect = isSelected && currentVerdict?.correct === true;
                   // A miss also reveals the right option: the server sends it with the
                   // verdict, so the answer is painted in the same frame as "wrong".
-                  const isRevealedCorrect = revealedCorrectIndex !== null
+                  const isRevealedCorrect = serverRevealedIndex !== null
                     && currentVerdict?.correct === false
-                    && oIdx === revealedCorrectIndex;
+                    && oIdx === serverRevealedIndex;
                   const showFeedback = isAnswersFrozen && !verdictFailed;
                   // The verdict is still in flight. The pick is kept and
                   // highlighted, but nothing is claimed about it yet: rose here

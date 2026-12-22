@@ -59,6 +59,9 @@ describe('saved quiz review integrity', () => {
     // said it was right. The styling must read the same verdict everything else reads.
     expect(resolver).toContain('const isCorrect = isSelected && currentVerdict?.correct === true;');
     expect(resolver).not.toContain('revealedCorrectIndex');
+    // The right option is revealed from the same verdict, not from the payload key:
+    // the server sends it with the verdict for the question just answered.
+    expect(resolver).toContain("const serverRevealedIndex = verdictIsSettled && typeof currentVerdict.correctIndex === 'number'");
   });
 
 });
