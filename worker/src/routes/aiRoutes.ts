@@ -10,7 +10,7 @@ import { groundEssayAnswer } from '../extraction/essayAnswerGrounding';
 import { dedupeOnStem, deduplicateSimilarQuestions } from '../transcriptionQuestionDedup';
 import { dropMetaQuestions } from '../extraction/metaQuestions';
 import { filterStemsNotInSource, stripConversationalPrefix } from '../extraction/verbatimStem';
-import { numberedQuestionLines, uncoveredQuestions, joinDetachedNumbers } from '../extraction/coverageGap';
+import { numberedQuestionLines, uncoveredQuestions, joinDetachedNumbers, renumberRowsToPaper } from '../extraction/coverageGap';
 import { findEssayHeadingsFromLines, headingsAsRows } from '../extraction/essayHeadings';
 import { findLabeledStatements } from '../extraction/labeledStatements';
 import { describeEmptyGeneration, filterGroundedQuestions } from '../transcriptionGrounding';
@@ -1006,6 +1006,11 @@ export async function handleAiRoutes(
               if (!coverageGapMissing.includes(question.number)) coverageGapMissing.push(question.number);
             }
           }
+
+          // The model numbers each part from 1, so a part's numbers collide with the paper's own and
+          // the cap below discards the colliding part whole - a different page group disappeared from
+          // every run. Renumber against the transcription's numbered lines before anything reads them.
+          firstNormalized = renumberRowsToPaper(firstNormalized, questionsInPart);
 
           const normalizedMismatch = findLanguageMismatches(firstNormalized, sourceLanguage);
           if (normalizedMismatch.length) {

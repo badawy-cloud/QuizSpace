@@ -161,3 +161,23 @@ export function joinDetachedNumbers(text: string): string {
   }
   return out.join('\n');
 }
+
+/**
+ * Give each row the paper's own number for the question it answers.
+ *
+ * The model numbers every part from 1, so page 2's questions arrive as 1..8 while page 1 already
+ * holds 1..7. Downstream the paper's numbering caps and de-duplicates rows, so the colliding part is
+ * thrown away whole - and because merge order decides who collides, a different page group vanished
+ * from every run, which read like flaky OCR for hours. Renumbering against the transcription's own
+ * numbered lines before the merge removes the collision; a row that matches no numbered line keeps
+ * the number it came with.
+ */
+export function renumberRowsToPaper<T extends Record<string, any>>(rows: T[], questions: NumberedQuestion[]): T[] {
+  if (!questions.length) return rows;
+  return (Array.isArray(rows) ? rows : []).map((row) => {
+    const match = questions.find(question => rowCoversQuestion(row, question));
+    if (!match) return row;
+    if (rowNumber(row) === match.number) return row;
+    return { ...row, number: match.number };
+  });
+}
