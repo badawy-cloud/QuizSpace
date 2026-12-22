@@ -25,8 +25,7 @@ import { findPageCardBands } from '../lib/pageCardCrop';
 import { printedKeyBlock } from '../lib/cardPrintedAnswers';
 import { numberingIsPaperWide, reconcileWithPrintedKey } from '../lib/printedKeyReconcile';
 import { parseAnswerKeyTable } from '../../worker/src/transcriptionAnswerKey';
-import { numberedQuestionLines } from '../../worker/src/extraction/coverageGap';
-import { letterMarksInPage } from '../lib/printedLetterMarks';
+import { applyBadgeIdentity, applyPrintedLetters, optionIndexForPrintedText, type PageBlock } from '../lib/badgeIdentity';
 
 
 export interface ProgressState {
@@ -377,8 +376,14 @@ export function useQuizGenerator() {
           // What each page actually returned. The banner's "read" count comes from these rows, not
           // from whether a coverage record happened to arrive with them.
           const pageOutcomes: Array<{ pageNumber: number; rows: number; hasCoverage: boolean }> = [];
-          // How many rows took their answer from a letter the page printed, rather than a position.
+          // Badge identity across the paper: rows identified by wording, answers taken from each
+          // card's printed line or tick, and badge numbers no row claimed (the pages' losses).
           let lettersUsed = 0;
+          let lettersApplied = 0;
+          let badgeIdentified = 0;
+          const badgeMissing: number[] = [];
+          const letterConflicts: Array<{ number: number; tick: number; printed: number }> = [];
+          const allBlocks: PageBlock[] = [];
           for (let index = 0; index < parts.length; index += 1) {
             const pageNumber = recoveredPageNumbers[index] || index + 1;
             if (!parts[index].trim()) {
@@ -436,31 +441,20 @@ export function useQuizGenerator() {
                   cappedPages.push(`${pageNumber} (${capped.rows.length})`);
                   part = { ...part, questions: capped.rows as any };
                 }
-                // The letter the page printed beside the tick, instead of the chip's position in the
-                // text stream. On a right-to-left card أ is printed last, so a writer counting position
-                // put the answer at the other end on every question whose answer is أ.
-                // REPORT ONLY. Nothing attaches to a row until the row carries the paper's own number:
-                // matching "the page's Nth block" to "the page's Nth row" is a count, not an order, and
-                // it put answers on the wrong questions twice tonight. The letters are counted so the
-                // record shows what the badge work will have to attach to, and applied by nothing.
-                const pageMarks = letterMarksInPage(parts[index]);
-                if (pageMarks.marks.length === part.questions.length) {
-                  pageMarks.marks.forEach((mark: number | null) => {
-                    if (Number.isInteger(mark)) lettersUsed += 1;
-                  });
-                }
-                // The row's own number on the paper, so the printed key can find it later. Only when
-                // the page returned exactly as many rows as it numbers: a page that lost or capped a
-                // row would otherwise shift every number after it, and a key applied to the wrong row
-                // is worse than no key at all.
-                const numberedInPage = numberedQuestionLines(parts[index]);
-                if (numberedInPage.length === part.questions.length) {
-                  part.questions.forEach((question: any, rowIndex: number) => {
-                    if (question && typeof question === 'object' && question.number === undefined) {
-                      question.number = numberedInPage[rowIndex];
-                    }
-                  });
-                }
+                // Identity first, then the letter. Each row takes the badge number of the card whose
+                // wording it carries — matched by stem, never by position, so a lost row shifts
+                // nothing after it. Only then does the card's printed answer (or its tick) attach,
+                // resolved through the option's printed text rather than the letter's index, because
+                // the writer may return chips in stream order where أ sits last.
+                const identity = applyBadgeIdentity(part.questions as any[], parts[index]);
+                const letters = applyPrintedLetters(identity.rows, identity.blocks);
+                part = { ...part, questions: letters.rows as any };
+                badgeIdentified += identity.identified;
+                badgeMissing.push(...identity.missing);
+                lettersUsed += letters.fromPrinted + letters.fromTick;
+                lettersApplied += letters.fromPrinted + letters.fromTick;
+                letterConflicts.push(...letters.conflicts);
+                allBlocks.push(...identity.blocks);
                 mergeExtractedRows(merged.questions, part.questions);
                 recordScanPage(scanKey, index, part.questions, parts[index]);
               }
@@ -491,7 +485,15 @@ export function useQuizGenerator() {
           const rowNumbers = (merged.questions as any[]).map(question => Number(question?.number)).filter(value => Number.isInteger(value) && value > 0);
           const printedKey = parsedKey && numberingIsPaperWide(rowNumbers) ? parsedKey : null;
           const keyReconcile = printedKey
-            ? reconcileWithPrintedKey(merged.questions as any[], printedKey.entries)
+            ? reconcileWithPrintedKey(merged.questions as any[], printedKey.entries, (question: any, letter: number) => {
+              // The key's letter becomes an option through the card's own chips where they were
+              // read; a row whose card was not parsed keeps the letter-as-index reading only when
+              // its answer did not already come from that card's printed line.
+              const block = allBlocks.find(entry => entry.number === Number(question?.number));
+              const text = block?.optionsByLetter.get(letter);
+              if (text) return optionIndexForPrintedText(question.options, text);
+              return question?.printedKeyIndex !== undefined ? -1 : letter;
+            })
             : { questions: merged.questions, filled: 0, corrected: 0, conflicts: [] as Array<{ number: number; read: number | null; key: number }> };
           if (printedKey) merged.questions = keyReconcile.questions;
           result = merged;
@@ -523,7 +525,10 @@ export function useQuizGenerator() {
             correctedFromKey: keyReconcile.corrected,
             conflictRows: keyReconcile.conflicts.slice(0, 10),
             lettersFound: lettersUsed,
-            lettersApplied: 0,
+            lettersApplied,
+            badgeIdentified,
+            badgeMissing: [...new Set(badgeMissing)].sort((a, b) => a - b),
+            letterConflicts: letterConflicts.slice(0, 10),
             skippedPages: keyTotals.skipped,
           });
           console.info('SCAN-ACCOUNTING', {

@@ -67,6 +67,10 @@ export const KEY_LETTERS = ['أ', 'ب', 'ج', 'د'];
 export function reconcileWithPrintedKey<T extends KeyedQuestion>(
   questions: T[],
   key: Map<number, number> | null | undefined,
+  // A key letter is an index only if the row's options sit in letter order. Where the card's own
+  // chips are known, the caller resolves the letter through the printed option text instead, and
+  // a letter that resolves to no option applies to nothing.
+  resolveIndex?: (question: T, letterIndex: number) => number,
 ): KeyReconcileResult<T> {
   const list = Array.isArray(questions) ? questions : [];
   if (!key || !key.size) return { questions: list, filled: 0, corrected: 0, conflicts: [] };
@@ -76,7 +80,9 @@ export function reconcileWithPrintedKey<T extends KeyedQuestion>(
   const out = list.map(question => {
     const number = Number(question?.number);
     if (!Number.isInteger(number) || !key.has(number)) return question;
-    const wanted = key.get(number) as number;
+    const letter = key.get(number) as number;
+    const wanted = resolveIndex ? resolveIndex(question, letter) : letter;
+    if (!Number.isInteger(wanted) || wanted < 0) return question;
     const options = Array.isArray(question.options) ? question.options : [];
     const answer = options[wanted];
     const current = Number(question.correctIndex);

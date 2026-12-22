@@ -26,6 +26,9 @@ import { withPageTimeout } from '../lib/pageRequestTimeout';
 import { numberedQuestionLines, uncoveredQuestions } from '../../worker/src/extraction/coverageGap';
 import { rereadUnreadablePages } from '../lib/scanPageReread';
 import { capRowsToPageNumbering } from '../lib/pageRowCap';
+import { applyBadgeIdentity, applyPrintedLetters, optionIndexForPrintedText, type PageBlock } from '../lib/badgeIdentity';
+import { numberingIsPaperWide, reconcileWithPrintedKey } from '../lib/printedKeyReconcile';
+import { parseAnswerKeyTable } from '../../worker/src/transcriptionAnswerKey';
 import { renderPdfPageImage } from '../lib/renderPdfPageImage';
 import { ANSWER_KEY_BAND_FROM, readAnswerKeyBands } from '../lib/pageAnswerKeyBand';
 import { OCR_REFUSAL_MESSAGE, outcomeIsRefusal, refusalRecord } from '../lib/ocrRefusal';
@@ -2251,6 +2254,10 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
           console.info(`SCAN-LEDGER fallback key=${fallbackScanKey} || ${ledgerDiagnostics()}`);
           const pagesAlreadyRead = scanPagesWithRows(fallbackScanKey);
           const mergedScan: any = { title: '', description: '', questions: recordedScanRows(fallbackScanKey), warnings: [] as string[] };
+          const fallbackBlocks: PageBlock[] = [];
+          let fallbackLettersApplied = 0;
+          let fallbackBadgeIdentified = 0;
+          const fallbackBadgeMissing: number[] = [];
           for (let scanIndex = 0; scanIndex < scanPages.length; scanIndex += 1) {
             // A page that is still empty after its re-read is named and skipped, not sent.
             if (!String(scanPages[scanIndex] || '').trim()) {
@@ -2289,7 +2296,15 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
                 // A page cannot yield more questions than it numbers; the cap keeps the page's own count.
                 const capped = capRowsToPageNumbering<any>(part.questions, scanPages[scanIndex]);
                 if (capped.capped) cappedFallbackPages.push(`${scanIndex + 1} (${capped.rows.length})`);
-                mergeExtractedRows(mergedScan.questions, capped.rows);
+                // Same identity-then-letter order as the primary pass: badge by wording, answer
+                // from the card's printed line or tick through the option's printed text.
+                const identity = applyBadgeIdentity(capped.rows as any[], scanPages[scanIndex]);
+                const letters = applyPrintedLetters(identity.rows, identity.blocks);
+                fallbackBadgeIdentified += identity.identified;
+                fallbackBadgeMissing.push(...identity.missing);
+                fallbackLettersApplied += letters.fromPrinted + letters.fromTick;
+                fallbackBlocks.push(...identity.blocks);
+                mergeExtractedRows(mergedScan.questions, letters.rows);
               }
             } catch (pageError) {
               mergedScan.warnings.push(`تعذر استخراج أسئلة الصفحة ${scanIndex + 1}: ${pageError instanceof Error ? pageError.message : String(pageError)}`);
@@ -2306,11 +2321,28 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
             conflicts: totals.conflicts + (Array.isArray(coverage?.answerKeyConflicts) ? coverage.answerKeyConflicts.length : 0),
             skipped: totals.skipped + (coverage?.answerKeySkipped ? 1 : 0),
           }), { tableRows: 0, filled: 0, conflicts: 0, skipped: 0 });
+          // The paper's printed key across the whole paper, only on badge-identified rows, with
+          // each letter resolved through its card's printed option text where the card was read.
+          const fallbackParsedKey = parseAnswerKeyTable(scanPages.join('\n\n'));
+          const fallbackRowNumbers = (mergedScan.questions as any[]).map((question: any) => Number(question?.number)).filter((value: number) => Number.isInteger(value) && value > 0);
+          const fallbackPrintedKey = fallbackParsedKey && numberingIsPaperWide(fallbackRowNumbers) ? fallbackParsedKey : null;
+          const fallbackKeyReconcile = fallbackPrintedKey
+            ? reconcileWithPrintedKey(mergedScan.questions as any[], fallbackPrintedKey.entries, (question: any, letter: number) => {
+              const block = fallbackBlocks.find(entry => entry.number === Number(question?.number));
+              const text = block?.optionsByLetter.get(letter);
+              if (text) return optionIndexForPrintedText(question.options, text);
+              return question?.printedKeyIndex !== undefined ? -1 : letter;
+            })
+            : null;
+          if (fallbackKeyReconcile) mergedScan.questions = fallbackKeyReconcile.questions;
           console.info('SCAN-ANSWER-KEY fallback', {
             bands: fallbackAnswerKey.bands,
-            tableRows: fallbackKeyTotals.tableRows,
-            filledFromTable: fallbackKeyTotals.filled,
-            conflicts: fallbackKeyTotals.conflicts,
+            tableRows: fallbackPrintedKey ? fallbackPrintedKey.count : fallbackKeyTotals.tableRows,
+            filledFromTable: fallbackKeyReconcile ? fallbackKeyReconcile.filled : fallbackKeyTotals.filled,
+            conflicts: fallbackKeyReconcile ? fallbackKeyReconcile.corrected : fallbackKeyTotals.conflicts,
+            lettersApplied: fallbackLettersApplied,
+            badgeIdentified: fallbackBadgeIdentified,
+            badgeMissing: [...new Set(fallbackBadgeMissing)].sort((a, b) => a - b),
             skippedPages: fallbackKeyTotals.skipped,
           });
           if (cappedFallbackPages.length) {
