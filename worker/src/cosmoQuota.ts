@@ -50,6 +50,29 @@ export async function cosmoUsageToday(env: Env, userId: string): Promise<CosmoUs
   return { requests: chat + ocr, files };
 }
 
+/**
+ * The owner tests his own product on this account, and a day of testing spent the same 120 requests a
+ * member gets - it cost him a whole afternoon of runs. Only a user the database marks is_admin is
+ * exempt; every member keeps the cap exactly as it was. The flag is read server-side with the service
+ * key, so a client cannot claim it.
+ */
+export async function isUnmeteredCosmoUser(env: Env, userId: string): Promise<boolean> {
+  if (!userId || userId === 'guest' || userId === 'placeholder-user') return false;
+  const url = typeof env.SUPABASE_URL === 'string' ? env.SUPABASE_URL.replace(/\/$/, '') : '';
+  const key = env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !key || url.includes('placeholder')) return false;
+  try {
+    const response = await fetch(`${url}/rest/v1/users?select=is_admin&uid=eq.${encodeURIComponent(userId)}&limit=1`, {
+      headers: { apikey: key, Authorization: `Bearer ${key}` },
+    });
+    if (!response.ok) return false;
+    const rows = await response.json().catch(() => []) as Array<{ is_admin?: boolean }>;
+    return Array.isArray(rows) && rows.some(row => row.is_admin === true);
+  } catch {
+    return false;
+  }
+}
+
 export type QuotaVerdict = { ok: true; usage: CosmoUsage | null } | { ok: false; status: number; code: string; message: string };
 
 /**
@@ -57,6 +80,8 @@ export type QuotaVerdict = { ok: true; usage: CosmoUsage | null } | { ok: false;
  * the failure is logged: an unreachable counter must not take the assistant down for everyone.
  */
 export async function checkCosmoQuota(env: Env, userId: string, kind: 'request' | 'file'): Promise<QuotaVerdict> {
+  // The admin account is not metered: testing the product must not compete with the members' cap.
+  if (await isUnmeteredCosmoUser(env, userId)) return { ok: true, usage: null };
   let usage: CosmoUsage | null = null;
   try {
     usage = await cosmoUsageToday(env, userId);

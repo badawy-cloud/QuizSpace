@@ -424,6 +424,24 @@ function buildQuestionTypeInstruction(types: PreferredQuestionType[], isAr = tru
     : `Allowed question types only: ${labels.join(' + ')}. Do not use any other type. ${distribution}\n[QUESTION_TYPES_ALLOWED:${machineTypes}]`;
 }
 
+/**
+ * The worker's own words when a daily cap refused the run.
+ *
+ * A capped run used to end in two console.warns and a page that looked exactly like a file with no
+ * questions in it. The worker already writes a sentence naming the limit and when it renews, so the
+ * page says that sentence instead of swallowing it. Shown once per run: the same refusal reaches this
+ * page through more than one fallback path.
+ */
+let lastDailyCapNotice = { text: '', at: 0 };
+function surfaceDailyCap(error: unknown): void {
+  const message = String((error as { message?: string } | null)?.message || '');
+  if (!/الحد اليومي|cosmo_daily_|daily (request|file)/i.test(message)) return;
+  const now = Date.now();
+  if (lastDailyCapNotice.text === message && now - lastDailyCapNotice.at < 60_000) return;
+  lastDailyCapNotice = { text: message, at: now };
+  showToast('error', message);
+}
+
 export default function QuizCreator({
   userId,
   userName,
@@ -2083,6 +2101,9 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
       fillGenericTitleAfterRun(title, Array.isArray(result?.questions) ? result.questions : []);
       return; // Handled completely
     } catch (err: any) {
+      // A cap is not a quiet fallback: the reader is told, in the worker's own words, before the
+      // fallback path spends anything else.
+      surfaceDailyCap(err);
       console.warn('Direct worker file extraction fallback triggered:', err);
       // Fallback path: extract text locally and generate the exact requested question count via client fallback AI
       let extractedText = '';
@@ -2300,6 +2321,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
           return;
         }
       } catch (fallbackError: any) {
+        surfaceDailyCap(fallbackError);
         console.warn('All file processing fallback paths failed:', fallbackError);
         if (fallbackError?.message) {
           err = fallbackError;
