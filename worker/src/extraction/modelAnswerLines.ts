@@ -6,6 +6,12 @@
  */
 export interface AttachReport {
   attached: number;
+  /** Printed lines whose letter and wording both named an option, whether or not the row needed it. */
+  usable: number;
+  /** Rows whose own key the printed line corrected, because letter and wording both named an option. */
+  overrode: number;
+  /** Labels that named a letter and a wording that disagreed: neither half was trusted. */
+  disagreed: number;
   /** Rows that were the label line itself, removed from the question list. */
   dropped: number;
   droppedSamples: string[];
@@ -26,6 +32,44 @@ function normalize(value: unknown): string {
     .toLowerCase();
 }
 
+/** «(د) 2021» and «ب» both name an option by its letter; a Latin a-d does the same. */
+const LABEL_LETTER = /^[\s(\[]*([\u0621-\u064Aa-dA-D])[\s)\].,:،؛-]*/u;
+const LETTER_INDEX: Record<string, number> = { 'ا': 0, 'أ': 0, 'إ': 0, 'آ': 0, 'a': 0, 'ب': 1, 'b': 1, 'ج': 2, 'c': 2, 'د': 3, 'd': 3 };
+
+function labelLetterIndex(value: unknown): number {
+  const match = String(value ?? '').match(LABEL_LETTER);
+  if (!match) return -1;
+  const index = LETTER_INDEX[match[1]];
+  return typeof index === 'number' ? index : -1;
+}
+
+/** The label's own wording, with the letter and its brackets taken off the front. */
+function labelWording(value: unknown): string {
+  return String(value ?? '').replace(LABEL_LETTER, '').trim();
+}
+
+/**
+ * Which option a printed label names. The letter and the wording are read separately so the caller
+ * can require them to agree: a label whose two halves disagree names nothing and is left alone.
+ */
+function labelTargets(value: unknown, options: string[]): { byLetter: number; byText: number } {
+  const byLetter = labelLetterIndex(value);
+  const wording = normalize(labelWording(value));
+  let byText = -1;
+  if (wording) {
+    // Exact wording first: a short option («ستة») never survives a length guard, and it is exactly
+    // the kind of option a letter-only read gets wrong.
+    byText = options.findIndex(option => normalize(option) === wording);
+    if (byText < 0) {
+      byText = options.findIndex(option => {
+        const candidate = normalize(option);
+        return candidate.length >= 4 && (wording.includes(candidate) || candidate.includes(wording));
+      });
+    }
+  }
+  return { byLetter, byText };
+}
+
 function hasKey(row: any): boolean {
   if (row?.type === 'essay') return Boolean(String(row?.correctAnswer || '').trim());
   return typeof row?.correctIndex === 'number' && row.correctIndex >= 0;
@@ -36,13 +80,23 @@ function hasKey(row: any): boolean {
  * lines out of the question list. A label with nothing above it is dropped and named, not published.
  */
 export function attachLabeledAnswers(rows: any[], sectionText: string): { rows: any[]; report: AttachReport } {
-  const report: AttachReport = { attached: 0, dropped: 0, droppedSamples: [] };
+  const report: AttachReport = { attached: 0, usable: 0, overrode: 0, disagreed: 0, dropped: 0, droppedSamples: [] };
   const text = String(sectionText || '');
   const list = Array.isArray(rows) ? [...rows] : [];
 
+  // A row's stem is the model's reading of the line, not the line itself, so an exact search misses
+  // the rows that most need a printed key. Longer prefixes first, then the opening words.
+  const locate = (stem: string): number => {
+    const attempts = [stem.slice(0, 40), stem.slice(0, 24), stem.split(/\s+/).slice(0, 4).join(' ')].filter(part => part.trim().length >= 6);
+    for (const attempt of attempts) {
+      const at = text.indexOf(attempt);
+      if (at >= 0) return at;
+    }
+    return -1;
+  };
   const positions = list.map(row => {
     const stem = String(row?.text || '').trim();
-    return stem ? text.indexOf(stem.slice(0, 40)) : -1;
+    return stem ? locate(stem) : -1;
   });
 
   const labelLines: Array<{ offset: number; kind: 'tf' | 'answer'; value: string }> = [];
@@ -107,6 +161,45 @@ export function attachLabeledAnswers(rows: any[], sectionText: string): { rows: 
       consumed.add(target);
       report.attached += 1;
     }
+  }
+
+  // Second pass: a printed line that names a letter and that question's own wording is better
+  // evidence than the mark a reader thought it saw. Every row kept its model-given key, so a label
+  // whose two halves agree corrects it; one whose halves disagree is left alone and counted.
+  for (const label of labelLines) {
+    if (label.kind !== 'answer') continue;
+    let target = -1;
+    for (let i = 0; i < list.length; i += 1) {
+      if (consumed.has(i)) continue;
+      if (positions[i] < 0 || positions[i] >= label.offset) continue;
+      if (target < 0 || positions[i] > positions[target]) target = i;
+    }
+    if (target < 0) continue;
+    const row = list[target];
+    // The nearest question above owns the line. If that question is an essay, the line is its model
+    // answer and the first pass already handled it; it is never handed to an earlier MCQ instead.
+    if (row?.type === 'essay') continue;
+    const options: string[] = Array.isArray(row?.options) ? row.options : [];
+    if (options.length < 2) continue;
+    const { byLetter, byText } = labelTargets(label.value, options);
+    const letterOk = byLetter >= 0 && byLetter < options.length;
+    const textOk = byText >= 0 && byText < options.length;
+    if (!letterOk || !textOk) continue;
+    if (byLetter !== byText) {
+      // The line says one thing by its letter and another by its words. Trusting either half would
+      // be a guess, so the row keeps what it had.
+      report.disagreed += 1;
+      consumed.add(target);
+      continue;
+    }
+    report.usable += 1;
+    consumed.add(target);
+    if (row.correctIndex === byLetter && normalize(row.correctAnswer) === normalize(options[byLetter])) continue;
+    row.correctIndex = byLetter;
+    row.correctAnswer = options[byLetter];
+    row.answerSource = 'label';
+    report.overrode += 1;
+    report.attached += 1;
   }
 
   const kept = list.filter(row => {

@@ -848,6 +848,12 @@ export async function handleAiRoutes(
     const sectionErrors: Array<{ index: number; message: string }> = [];
     // Labelled answers that landed on a question, and label lines removed instead of published.
     let modelAnswersAttached = 0;
+    // Printed answer lines that named a letter and that question's own wording, so they overrode a
+    // mark read from the image. Counted separately: the run has to say whether the rule reached the
+    // questions or whether the OCR lost the line.
+    let printedKeyOverrode = 0;
+    let printedKeyDisagreed = 0;
+    let printedKeyUsable = 0;
     let answerLabelsDropped = 0;
     const answerLabelSamples: string[] = [];
     // Essay answers the source does not support, dropped rather than shipped as a key.
@@ -977,6 +983,9 @@ export async function handleAiRoutes(
           // already in place and the table pass only fills what is still empty.
           const labeled = attachLabeledAnswers(firstNormalized, section.text);
           modelAnswersAttached += labeled.report.attached;
+          printedKeyOverrode += labeled.report.overrode;
+          printedKeyDisagreed += labeled.report.disagreed;
+          printedKeyUsable += labeled.report.usable;
           if (labeled.report.dropped) {
             answerLabelsDropped += labeled.report.dropped;
             for (const sample of labeled.report.droppedSamples) {
@@ -1300,6 +1309,7 @@ export async function handleAiRoutes(
       essayAnswersDropped,
       essayAnswerSamples,
       modelAnswersAttached,
+      printedKey: { usable: printedKeyUsable, overrode: printedKeyOverrode, disagreed: printedKeyDisagreed },
       answerLabelsDropped,
       answerLabelSamples,
       textUnclearRows: unclearRows.length,
@@ -1330,7 +1340,14 @@ export async function handleAiRoutes(
       ...(analyserSummary ? { analyser: analyserSummary } : {}),
       ...(scannedReviewRows
         ? {
-          warnings: ['هذه الأسئلة مستخرجة من ملف مصوّر (سكان)، وقراءتها تقديرية. راجع كل سؤال وإجابته قبل النشر.'],
+          warnings: [
+            'هذه الأسئلة مستخرجة من ملف مصوّر (سكان)، وقراءتها تقديرية. راجع كل سؤال وإجابته قبل النشر.',
+            // TEMP DIAGNOSTIC (one run, then reverted): whether the printed answer line reached the
+            // questions at all, and how often it was refused because its letter and wording disagreed.
+            ...(printedKeyUsable || printedKeyOverrode || printedKeyDisagreed
+              ? [`DIAG2 printed-key usable=${printedKeyUsable} overrode=${printedKeyOverrode} disagreed=${printedKeyDisagreed}`]
+              : []),
+          ],
           scannedReview: { rows: scannedReviewRows, ...(scannedOptionDefects ? { optionDefects: scannedOptionDefects } : {}), ...(scannedCap ? { cap: scannedCap } : {}) },
         }
         : {}),
