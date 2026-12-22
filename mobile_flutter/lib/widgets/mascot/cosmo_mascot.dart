@@ -3,7 +3,7 @@
 // assets/mascot/<state>.webp والحركة تحويلات (نطّة/تمايل/هزّة) فوقها.
 //
 // الشكل الافتراضي دائري زي الأفاتار: قرص ورقي بحلقة نحاسية والشخصية
-// مقصوصة من الوسط لفوق جوّاه، في كل مكان تظهر فيه (الاختبار،
+// والشخصية كاملة جوّاه، في كل مكان تظهر فيه (الاختبار،
 // الألعاب، الرئيسية). [CosmoMascot.circular] بـ false بترجع الجسم
 // الكامل المستطيل لو سطح احتاجه فعلًا.
 //
@@ -34,6 +34,7 @@ enum MascotState {
   success, // إنجاز/مرحلة مهمة: إبهام لفوق وعلامة صح
   error, // خطأ: مثلث تنبيه وإيديه على خدوده
   empty, // فاضي: واقف في صندوق فاضي وبيهز كتافه
+  sleep, // نايم: عينيه مقفولة وZzz طالعة (انتظار طويل/أوفلاين)
 }
 
 extension MascotStateLabel on MascotState {
@@ -51,6 +52,7 @@ extension MascotStateLabel on MascotState {
         MascotState.success => 'كوزمو بيحتفل بإنجاز',
         MascotState.error => 'كوزمو بينبّه إن فيه خطأ',
         MascotState.empty => 'كوزمو بيقول مفيش حاجة هنا',
+        MascotState.sleep => 'كوزمو نايم ومستني',
       };
 
   /// حالات لحظية بترجع لـ idle لوحدها بعد الاحتفال/التنبيه.
@@ -78,7 +80,8 @@ extension MascotStateLabel on MascotState {
         MascotState.sad ||
         MascotState.lose ||
         MascotState.error ||
-        MascotState.empty =>
+        MascotState.empty ||
+        MascotState.sleep =>
           null,
       };
 }
@@ -229,7 +232,10 @@ class _CosmoMascotState extends State<CosmoMascot>
             dy = size * 0.012;
           case MascotState.thinking:
             angle = wave * 0.03;
-          case MascotState.idle || MascotState.waiting || MascotState.empty:
+          case MascotState.idle ||
+              MascotState.waiting ||
+              MascotState.empty ||
+              MascotState.sleep:
             // تنفّس هادي
             dy = wave * size * 0.014;
             scale = 1 + wave * 0.008;
@@ -446,11 +452,10 @@ class _MascotMediaState extends State<_MascotMedia> {
             SizedBox(width: size, height: size),
       );
     }
-    // قصّة الأفاتار: الصورة بنسبة أبعادها الأصلية (640×800) من غير أي
-    // ضغط، وارتفاعها 1.9 ضعف القطر، فاللي يبان الراس والجذع كبار
-    // ومالي الدايرة زي الأفاتار — مش الجسم كله مضغوط جوّاها. النزول
-    // 4% بس بيخلي فوق الراس هامش صغير بدل ما تتقصّ من فوق.
-    final bustHeight = size * 1.9;
+    // عرض BEFORE اللي اختاره يوسف: الشخصية كاملة جوّه الدايرة
+    // بنسبة أبعادها الأصلية (640×800) من غير أي ضغط، وارتفاعها
+    // 92% من القطر ففيه هامش صغير فوق الراس وتحت الرجلين.
+    final bustHeight = size * 0.92;
     return SizedBox(
       width: size,
       height: size,
@@ -458,7 +463,7 @@ class _MascotMediaState extends State<_MascotMedia> {
         clipBehavior: Clip.none,
         children: [
           Positioned(
-            top: -size * .04,
+            top: size * .04,
             left: (size - bustHeight * 640 / 800) / 2,
             child: Image.asset(
               widget.state.assetPath,

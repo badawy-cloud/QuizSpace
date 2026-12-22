@@ -342,15 +342,14 @@ class _QuizCompanionState extends State<QuizCompanion> {
         ),
       );
     }
-    // صور الحالات 640×800: نفس قصّة أفاتار CosmoMascot بالظبط —
-    // الارتفاع 1.9 ضعف القطر وبنسبة الأبعاد الأصلية، فالراس والجذع
-    // كبار ومالي الدايرة، مش الجسم كله مضغوط جوّاها.
-    final bustHeight = widget.size * 1.9;
+    // صور الحالات 640×800: نفس عرض BEFORE في CosmoMascot — الشخصية
+    // كاملة جوّه الدايرة بارتفاع 92% من القطر وبنسبة الأبعاد الأصلية.
+    final bustHeight = widget.size * 0.92;
     return Stack(
       clipBehavior: Clip.none,
       children: [
         Positioned(
-          top: -widget.size * .04,
+          top: widget.size * .04,
           left: (widget.size - bustHeight * 640 / 800) / 2,
           child: Image.asset(
             asset,

@@ -23,11 +23,12 @@ export type MascotState =
   | 'streak' // سلسلة صح: شعلة فوق راسه
   | 'success' // إنجاز/مرحلة مهمة: إبهام لفوق وعلامة صح
   | 'error' // خطأ: مثلث تنبيه وإيديه على خدوده
-  | 'empty'; // فاضي: واقف في صندوق فاضي وبيهز كتافه
+  | 'empty' // فاضي: واقف في صندوق فاضي وبيهز كتافه
+  | 'sleep'; // نايم: عينيه مقفولة وZzz طالعة (انتظار طويل/أوفلاين)
 
 export const MASCOT_STATES: MascotState[] = [
   'idle', 'welcome', 'thinking', 'waiting', 'celebrate', 'wrong', 'sad',
-  'win', 'lose', 'streak', 'success', 'error', 'empty',
+  'win', 'lose', 'streak', 'success', 'error', 'empty', 'sleep',
 ];
 
 const LABELS: Record<MascotState, string> = {
@@ -44,6 +45,7 @@ const LABELS: Record<MascotState, string> = {
   success: 'كوزمو بيحتفل بإنجاز',
   error: 'كوزمو بينبّه إن فيه خطأ',
   empty: 'كوزمو بيقول مفيش حاجة هنا',
+  sleep: 'كوزمو نايم ومستني',
 };
 
 const base = (import.meta.env.BASE_URL || '/').replace(/\/?$/, '/');

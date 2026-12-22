@@ -2085,7 +2085,7 @@ class _QuizResultViewState extends State<QuizResultView> {
                         children: [
                           CosmoMascot(
                             state: _hasPendingEssay
-                                ? MascotState.waiting
+                                ? MascotState.sleep
                                 : percent >= 90
                                     ? MascotState.success
                                     : percent >= 70

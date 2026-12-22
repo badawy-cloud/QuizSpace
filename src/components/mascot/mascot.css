@@ -24,7 +24,8 @@
 /* تنفّس هادي */
 .qs-mascot--idle,
 .qs-mascot--waiting,
-.qs-mascot--empty {
+.qs-mascot--empty,
+.qs-mascot--sleep {
   animation: qs-mascot-breathe 2.6s ease-in-out infinite;
 }
 @keyframes qs-mascot-breathe {
@@ -99,10 +100,10 @@
 
 .qs-mascot-video { object-fit: cover; border-radius: 18%; }
 
-/* الدايرة (الافتراضي): قرص ورقي دافي بحلقة نحاسية، والراس والجذع
-   كبار ومالي الدايرة زي الأفاتار — نفس قصّة الأبلكيشن (ارتفاع الصورة
-   1.9 ضعف القطر وبنسبة أبعادها الأصلية 640×800 من غير أي ضغط،
-   ونازلة 4% بس عشان فوق الراس هامش). الفيديو المربع بيملأ الدايرة cover. */
+/* الدايرة (الافتراضي): قرص ورقي دافي بحلقة نحاسية، والشخصية كاملة
+   جوّاه (عرض BEFORE اللي اختاره يوسف) — نفس عرض الأبلكيشن: ارتفاع
+   الصورة 92% من القطر وبنسبة أبعادها الأصلية 640×800 من غير أي ضغط،
+   وهامش 4% فوق وتحت. الفيديو المربع بيملأ الدايرة cover. */
 .qs-mascot--circle {
   position: relative;
   overflow: hidden;
@@ -114,10 +115,10 @@
 }
 .qs-mascot--circle .qs-mascot-img {
   position: absolute;
-  width: 152%;
-  height: 190%;
-  left: -26%;
-  top: -4%;
+  width: 73.6%;
+  height: 92%;
+  left: 13.2%;
+  top: 4%;
   max-width: none;
   object-fit: contain;
 }

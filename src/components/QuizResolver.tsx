@@ -2542,7 +2542,7 @@ export default function QuizResolver({
                       : resultHeadline.icon === 'verifying'
                         ? 'thinking'
                         : resultHeadline.icon === 'pending' || resultHeadline.icon === 'saved'
-                          ? 'waiting'
+                          ? 'sleep'
                           : attemptHasNoAnswers
                             ? 'empty'
                             : 'lose'
