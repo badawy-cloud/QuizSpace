@@ -214,3 +214,44 @@ describe('the image reader labels its own page', () => {
     expect(result.pages[0]).toBe(READ_PAGE.trim());
   });
 });
+
+describe('a page that only reads one card at a time', () => {
+  const CARDS_READ = '1 صدر الإعلان العالمي لحقوق الإنسان في عام:\nأ) 1948\nب) 1945\nج) 1954\nد) 1966\nالإجابة الصحيحة: (أ) 1948\n\n2 عدد مواد الإعلان العالمي:\nأ) 20 مادة\nب) 50 مادة\nج) 10 مادة\nد) 30 مادة\nالإجابة الصحيحة: (د) 30 مادة';
+
+  it('reads the cards when the whole-page image pass left the page empty', async () => {
+    const asked: number[] = [];
+    const result = await rereadUnreadablePages({
+      pages: [CHECK_MARKS_ONLY],
+      pageNumbers: [1],
+      readPageAsImage: async () => '--- صفحة 1 ---\n✓ ✓ ✓',
+      readPageAsCards: async pageNumber => { asked.push(pageNumber); return CARDS_READ; },
+      onCardRead: pageNumber => asked.push(pageNumber),
+    });
+    expect(asked).toContain(1);
+    expect(result.unread).toEqual([]);
+    expect(result.pages[0]).toContain('الإجابة الصحيحة');
+  });
+
+  it('still names the page when the cards give nothing either', async () => {
+    const result = await rereadUnreadablePages({
+      pages: [CHECK_MARKS_ONLY],
+      pageNumbers: [1],
+      readPageAsImage: async () => '✓ ✓ ✓',
+      readPageAsCards: async () => '',
+    });
+    expect(result.unread).toEqual([1]);
+    expect(result.pages[0]).toBe('');
+  });
+
+  it('never asks for cards when the page already reads', async () => {
+    let asked = 0;
+    const result = await rereadUnreadablePages({
+      pages: [READ_PAGE],
+      pageNumbers: [1],
+      readPageAsImage: async () => READ_PAGE,
+      readPageAsCards: async () => { asked += 1; return CARDS_READ; },
+    });
+    expect(asked).toBe(0);
+    expect(result.unread).toEqual([]);
+  });
+});

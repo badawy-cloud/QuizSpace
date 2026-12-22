@@ -111,7 +111,13 @@ export async function rereadUnreadablePages(input: {
   pages: string[];
   pageNumbers: number[];
   readPageAsImage: (pageNumber: number) => Promise<string>;
+  /**
+   * Reads a page one card at a time, for a page the whole-page image pass could not rescue. Optional:
+   * without it a page that stays unreadable is named, exactly as before.
+   */
+  readPageAsCards?: (pageNumber: number) => Promise<string>;
   onReread?: (pageNumber: number) => void;
+  onCardRead?: (pageNumber: number) => void;
 }): Promise<PageRereadResult> {
   const pages = Array.isArray(input.pages) ? [...input.pages] : [];
   const numberedPaper = paperReadsAsNumbered(pages);
@@ -138,10 +144,29 @@ export async function rereadUnreadablePages(input: {
     const better = rereadText
       && (stemsAfter > stemsBefore || (stemsAfter === stemsBefore && lettersIn(rereadText) > lettersIn(before)));
     if (better) pages[index] = rereadText;
-    const stillBad = pageReadingProblem(pages[index], numberedPaper);
+    let stillBad = pageReadingProblem(pages[index], numberedPaper);
     if (stillBad === 'no-text' || stillBad === 'dump') {
-      // Still not a reading after the image pass: blank it so it is not sent, and name it. A dump
-      // that survives the re-read costs a request and returns invented rows.
+      // Still not a reading as a whole page: read it one card at a time before giving up. A page of
+      // cards summarises when it is sent whole, and one card per image is a question the reader can
+      // only get right or wrong. Page 1 of his paper is exactly this page.
+      if (input.readPageAsCards) {
+        input.onCardRead?.(pageNumber);
+        let cardText = '';
+        try {
+          cardText = stripPageMarkers(String((await input.readPageAsCards(pageNumber)) || ''));
+        } catch {
+          cardText = '';
+        }
+        const cardStems = numberedQuestionLines(cardText).length;
+        if (cardText && (cardStems > 0 || lettersIn(cardText) > lettersIn(pages[index]))) {
+          pages[index] = cardText;
+          stillBad = pageReadingProblem(pages[index], numberedPaper);
+        }
+      }
+    }
+    if (stillBad === 'no-text' || stillBad === 'dump') {
+      // Still not a reading after every pass: blank it so it is not sent, and name it. A dump that
+      // survives costs a request and returns invented rows.
       pages[index] = '';
       unread.push(pageNumber);
     }

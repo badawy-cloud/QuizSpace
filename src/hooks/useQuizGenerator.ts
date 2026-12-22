@@ -20,6 +20,8 @@ import { capRowsToPageNumbering } from '../lib/pageRowCap';
 import { renderPdfPageImage } from '../lib/renderPdfPageImage';
 import { ANSWER_KEY_BAND_FROM, readAnswerKeyBands } from '../lib/pageAnswerKeyBand';
 import { scanReadAccounting } from '../lib/scanReadAccounting';
+import { findPageCardBands } from '../lib/pageCardCrop';
+import { printedKeyBlock } from '../lib/cardPrintedAnswers';
 
 
 export interface ProgressState {
@@ -272,6 +274,33 @@ export function useQuizGenerator() {
               const imageOcr = await ocrAttachment({ name: rendered.name, data: rendered.data, mimeType: rendered.mimeType });
               return imageOcr.text;
             },
+            // A page the whole-page read could not rescue is read one card at a time: the page's own
+            // rules give the cards, one card per image is a question the reader cannot summarise, and
+            // the answer each card prints in its band is handed to the route as the numbered key it
+            // already knows how to check.
+            readPageAsCards: async pageNumber => {
+              const bands = await findPageCardBands(file, pageNumber);
+              if (bands.length < 2) {
+                console.info('SCAN-CARDS', { page: pageNumber, bands: bands.length, cards: 0, printedKey: 0 });
+                return '';
+              }
+              const cardTexts: string[] = [];
+              for (const band of bands) {
+                const rendered = await renderPdfPageImage(file, pageNumber, { fromFraction: band.from, toFraction: band.to });
+                await pacer.beforeRequest();
+                const cardOcr = await ocrAttachment({ name: rendered.name, data: rendered.data, mimeType: rendered.mimeType });
+                cardTexts.push(cardOcr.text);
+              }
+              const key = printedKeyBlock(cardTexts);
+              console.info('SCAN-CARDS', { page: pageNumber, bands: bands.length, cards: cardTexts.length, printedKey: key.pairs });
+              return [cardTexts.join('\n\n'), key.text].filter(Boolean).join('\n\n');
+            },
+            onCardRead: pageNumber => setProgress({
+              current: 0,
+              total: parts.length,
+              stage: 'scanning',
+              message: `جارٍ قراءة الصفحة ${pageNumber} من ${pageCount} بطاقة بطاقة...`,
+            }),
           });
           parts = reread.pages;
           // A page that names the paper's own answer key but carries no table of it is read again
