@@ -139,7 +139,14 @@ void main() {
 
     repository.fails = false;
     repository.verdict = true;
-    await tester.tap(find.text('جرّب تاني'));
+    // DIAG only, on a scratch branch.
+    final chip = find.text('جرّب تاني');
+    debugPrint('DIAG chipRect=${tester.getRect(chip)}');
+    debugPrint('DIAG solveRect=${tester.getRect(find.byType(QuizSolveView))}');
+    debugPrint('DIAG scrollRect=${tester.getRect(find.byType(Scrollable).first)}');
+    debugPrint('DIAG scrollPixels=${tester.state<ScrollableState>(find.byType(Scrollable).first).position.pixels}');
+    debugPrint('DIAG scaffoldRect=${tester.getRect(find.byType(Scaffold))}');
+    await tester.tap(chip);
     await tester.pumpAndSettle();
 
     expect(repository.checks, 2);
