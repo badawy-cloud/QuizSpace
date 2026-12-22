@@ -222,6 +222,13 @@ export function useQuizGenerator() {
         // A page that failed is treated like a page that came back empty: the run keeps what the other
         // pages gave, and the reader is told which pages are missing from the count. Aborting here gave
         // them nothing at all, which is how a seven-page paper arrived as "3 من 3".
+        // Which reader served this file, page by page, and under which model. Temporary, with the other
+        // SCAN-* lines: it comes out before launch.
+        console.info('SCAN-READERS', {
+          providers: ocr.providers,
+          models: ocr.models,
+          pages: (ocr.pageReaders || []).map(reader => `${reader.page}:${reader.provider || '?'}/${reader.model || '?'}`),
+        });
         // A refusal is not a paper with nothing in it. The route answers 200 and hands back pages with
         // no text, which would otherwise become "your pages were not read" - a statement about the
         // member's file when the fault was the service's. Say it once, plainly, before spending the

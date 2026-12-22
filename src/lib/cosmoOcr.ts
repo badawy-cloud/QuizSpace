@@ -26,7 +26,9 @@ export interface OcrLine { text: string; bold: boolean; red?: boolean }
 
 export interface OcrProviderFailure { page: number; provider?: string; model?: string; message: string }
 
-export interface OcrOutcome { text: string; pages: number; textPages: number[]; imagePages: number[]; failed: number[]; emptyPages?: number[]; providers: string[]; models: string[]; truncated: boolean; warnings?: string[]; wallMs?: number; lines?: OcrLine[]; failures?: OcrProviderFailure[] }
+export interface OcrPageReader { page: number; provider: string; model: string }
+
+export interface OcrOutcome { text: string; pages: number; textPages: number[]; imagePages: number[]; failed: number[]; emptyPages?: number[]; providers: string[]; models: string[]; truncated: boolean; warnings?: string[]; wallMs?: number; lines?: OcrLine[]; failures?: OcrProviderFailure[]; pageReaders?: OcrPageReader[] }
 
 const bytesOf = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 const OCR_IMAGE_MIME = 'image/jpeg';
@@ -152,6 +154,7 @@ export async function ocrAttachment(att: OcrSource): Promise<OcrOutcome> {
   // What the providers themselves said when a page failed. A refusal is not a blank page: the member
   // has to be told the service could not read the file, not that the file holds nothing.
   const providerFailures: OcrProviderFailure[] = [];
+  const pageReaders: OcrPageReader[] = [];
   if (images.length) {
     const [{ fetchWithAuth }, { getApiUrl }] = await Promise.all([import('./authFetch'), import('./origin')]);
     for (let start = 0; start < images.length; start += OCR_BATCH_PAGES) {
@@ -166,14 +169,19 @@ export async function ocrAttachment(att: OcrSource): Promise<OcrOutcome> {
         const payload = await res.json().catch(() => ({})) as { error?: string };
         throw new Error(payload.error || `OCR failed (${res.status})`);
       }
-      const data = await res.json() as { pages?: Array<{ page: number; text: string; failed?: boolean }>; failed?: number[]; provider?: string; model?: string; wallMs?: number; failures?: OcrProviderFailure[] };
+      const data = await res.json() as { pages?: Array<{ page: number; text: string; failed?: boolean; provider?: string; model?: string }>; failed?: number[]; provider?: string; model?: string; wallMs?: number; failures?: OcrProviderFailure[] };
       for (const failure of data.failures || []) providerFailures.push(failure);
       if (data.provider) providers.add(data.provider);
       if (data.model) models.add(data.model);
       for (const result of data.pages || []) {
         if (result.failed || !String(result.text || '').trim()) {
           failed.add(result.page);
-        } else imageText.set(result.page, result.text);
+        } else {
+          imageText.set(result.page, result.text);
+          // Which reader served which page: the only way to compare two readers, or to say which one a
+          // run actually used, without guessing from the aggregate.
+          pageReaders.push({ page: result.page, provider: String(result.provider || ''), model: String(result.model || '') });
+        }
       }
       for (const pageNumber of data.failed || []) failed.add(pageNumber);
     }
@@ -231,6 +239,7 @@ export async function ocrAttachment(att: OcrSource): Promise<OcrOutcome> {
     wallMs: Date.now() - startedAt,
     lines: collectedLines,
     failures: providerFailures,
+    pageReaders,
   };
 }
 
