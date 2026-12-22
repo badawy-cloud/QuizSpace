@@ -344,6 +344,29 @@ export function useQuizGenerator() {
                 warnings: [unreadSentence],
               };
           }
+          // TEMP DIAGNOSTIC (one run, then reverted): the banner says "8 questions dropped" without
+          // saying which gate dropped them, and the merge keeps only four of the reasons. This line
+          // reads the parts before the merge, so each drop is named with its own sample row.
+          {
+            const raw = partCoverages as any[];
+            const lines: string[] = [];
+            raw.forEach((c: any, index: number) => {
+              const reasons = c?.droppedByReason || {};
+              const untraceable = Array.isArray(c?.untraceableStemSamples) ? c.untraceableStemSamples : [];
+              const grounding = Array.isArray(c?.groundingDropSamples) ? c.groundingDropSamples : [];
+              if (!(c?.questionsDropped > 0) && !untraceable.length && !grounding.length) return;
+              const sample = (rows: any[], pick: (row: any) => string) => rows.slice(0, 2)
+                .map((row: any) => pick(row).replace(/\s+/g, ' ').slice(0, 26)).join(' ~ ');
+              const counts = `p${index + 1} drop=${c?.questionsDropped ?? 0} opts=${reasons.tooFewOptions ?? 0} key=${reasons.unresolvableAnswerKey ?? 0} ground=${reasons.unsupportedGrounding ?? 0} untr=${reasons.untraceableStems ?? 0} dup=${reasons.duplicates ?? 0} meta=${reasons.metaQuestions ?? 0} notsrc=${reasons.notInSource ?? 0}`;
+              const untrSample = untraceable.length ? ` untrSample=[${sample(untraceable, (row: any) => `${row?.question ?? ''}|${row?.missing ?? ''}`)}]` : '';
+              const groundSample = grounding.length ? ` groundSample=[${sample(grounding, (row: any) => `${row?.question ?? ''}|${row?.term ?? ''}`)}]` : '';
+              lines.push(`${counts}${untrSample}${groundSample}`);
+            });
+            if (lines.length) {
+              const diagLine = `DIAG ${lines.join(' || ')}`;
+              coverage = coverage ? { ...coverage, warnings: [...(coverage.warnings || []), diagLine] } : coverage;
+            }
+          }
           result.coverage = coverage || undefined;
         }
         console.info('Scanned-PDF quiz pipeline timing', { pageCount, ocrWallMs: ocr.wallMs, totalWallMs: Date.now() - scanTimer, transcriptionChars: ocr.text.length, warnings: result.warnings, coverage: result.coverage });
