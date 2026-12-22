@@ -201,7 +201,9 @@ export function useQuizGenerator() {
           reader.readAsDataURL(file);
         });
         const ocr = await ocrAttachment({ name: file.name, data: dataUrl.slice(dataUrl.indexOf(',') + 1), mimeType: 'application/pdf', visionProvider: 'cerebras' });
-        if (ocr.failed.length) throw new Error(`الصفحة ${ocr.failed[0]} ما اتقريتش. أعد المحاولة بعد التأكد من وضوح الصفحة.`);
+        // A page that failed is treated like a page that came back empty: the run keeps what the other
+        // pages gave, and the reader is told which pages are missing from the count. Aborting here gave
+        // them nothing at all, which is how a seven-page paper arrived as "3 من 3".
         const pageCount = ocr.pages;
         const pageNumbers = Array.from({ length: pageCount }, (_, index) => index + 1);
         const recoveredPageNumbers = [...ocr.text.matchAll(/^--- صفحة (\d+) ---$/gm)].map(match => Number(match[1]));
@@ -299,15 +301,34 @@ export function useQuizGenerator() {
           if (!merged.questions.length) throw new Error(merged.warnings[0] || 'تعذر استخراج أسئلة من صفحات الملف.');
           if (failedPages) merged.warnings.push(`تعذر استخراج أسئلة ${failedPages} من ${parts.length} صفحات.`);
           result = merged;
-          const coverage = partCoverages.length ? mergeGenerationCoverage(partCoverages, merged.questions.length) : null;
-          if (coverage && unreadPages.length) {
+          const unread = [...new Set(unreadPages)].sort((a, b) => a - b);
+          // One sentence for both cases, because to the reader they are one thing: the page was not read.
+          const unreadSentence = unread.length
+            ? `الصفحة ${unread.join('، ')} من ${pageCount} ما اتقريتش، فأسئلتها ناقصة من العدد ده.`
+            : '';
+          let coverage = partCoverages.length ? mergeGenerationCoverage(partCoverages, merged.questions.length) : null;
+          if (unreadSentence) {
             // The number the reader sees has to account for every page in the file, or a 24-question
-            // result looks like the whole paper.
-            const pagesText = [...unreadPages].sort((a, b) => a - b).join('، ');
-            coverage.warnings = [...new Set([
-              ...(coverage.warnings || []),
-              `الصفحة ${pagesText} من ${pageCount} رجعت من غير نص، فأسئلتها ناقصة من العدد ده.`,
-            ])];
+            // result looks like the whole paper. The sentence does not wait for coverage: a run whose
+            // provider sent none would otherwise keep the exact silence this names, and the count it
+            // prints would still claim every page was read.
+            coverage = coverage
+              ? { ...coverage, warnings: [...new Set([...(coverage.warnings || []), unreadSentence])] }
+              : {
+                sourceChars: ocr.text.length,
+                sectionCount: parts.length,
+                sectionsProcessed: parts.length - unread.length,
+                sectionsFailed: 0,
+                sectionsEmpty: 0,
+                questionsWithoutMarkedAnswer: 0,
+                groundingDropSamples: [],
+                questionsProposed: merged.questions.length,
+                questionsRepaired: 0,
+                questionsDropped: 0,
+                droppedByReason: { tooFewOptions: 0, unresolvableAnswerKey: 0, unsupportedGrounding: 0, duplicates: 0 },
+                questionsReturned: merged.questions.length,
+                warnings: [unreadSentence],
+              };
           }
           result.coverage = coverage || undefined;
         }
