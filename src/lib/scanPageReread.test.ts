@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { lettersIn, pageReadingProblem, paperReadsAsNumbered, readingLooksLikeDump, rereadUnreadablePages } from './scanPageReread';
+import { lettersIn, pageReadingProblem, paperReadsAsNumbered, readingLooksLikeDump, rereadUnreadablePages, stripPageMarkers } from './scanPageReread';
 
 // The reading his own exported paper came back with for page 1: numbers, a check mark each, and
 // fragments of the answer column. No stems, no options.
@@ -185,5 +185,23 @@ describe('a reading that is long but says one thing', () => {
 
   it('treats a paper as numbered when any page numbers its questions', () => {
     expect(paperReadsAsNumbered([READ_PAGE, 'صفحة بلا أرقام', 'صفحة تانية بلا أرقام', 'صفحة تالتة بلا أرقام'])).toBe(true);
+  });
+});
+
+describe('the image reader labels its own page', () => {
+  it('keeps the words and drops the label, so the caller sends one marker', () => {
+    const labelled = '--- صفحة 1 ---\nالدستور والتشريعات\n8 يُعرض المقبوض عليه على جهة التحقيق خلال:\nأ) 12 ساعة\n✓ ب) 24 ساعة';
+    const result = { pages: [labelled] };
+    expect(stripPageMarkers(labelled).startsWith('الدستور')).toBe(true);
+    expect(/---\s*صفحة/.test(stripPageMarkers(labelled))).toBe(false);
+  });
+
+  it('re-reads a page and hands back a reading with no label in it', async () => {
+    const result = await rereadUnreadablePages({
+      pages: [CHECK_MARKS_ONLY],
+      pageNumbers: [1],
+      readPageAsImage: async () => '--- صفحة 1 ---\n' + READ_PAGE,
+    });
+    expect(result.pages[0]).toBe(READ_PAGE.trim());
   });
 });

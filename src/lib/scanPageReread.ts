@@ -98,6 +98,11 @@ export interface PageRereadResult {
  * that is still empty afterwards is blanked here: the caller already skips a blank page and names
  * it, which is the honest outcome, and it costs no request.
  */
+/** Page labels are the caller's: a reading that arrives with one keeps its words, not its label. */
+export function stripPageMarkers(text: string): string {
+  return String(text || '').replace(/^\s*---\s*صفحة\s*\d+\s*---\s*$/gm, '').trim();
+}
+
 export async function rereadUnreadablePages(input: {
   pages: string[];
   pageNumbers: number[];
@@ -119,6 +124,10 @@ export async function rereadUnreadablePages(input: {
       rereadText = '';
     }
     reread.push(pageNumber);
+    // The image reader labels its own page: "--- صفحة 1 ---" comes back at the top of the text. The
+    // caller wraps every part in that same marker, so keeping it here sends two markers for a
+    // one-page request and the route refuses it as out of order (422). The label is the caller's.
+    rereadText = stripPageMarkers(rereadText);
     const before = pages[index];
     const stemsBefore = numberedQuestionLines(before).length;
     const stemsAfter = numberedQuestionLines(rereadText).length;
