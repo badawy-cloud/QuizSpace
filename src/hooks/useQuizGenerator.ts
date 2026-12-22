@@ -19,6 +19,7 @@ import { rereadUnreadablePages } from '../lib/scanPageReread';
 import { capRowsToPageNumbering } from '../lib/pageRowCap';
 import { renderPdfPageImage } from '../lib/renderPdfPageImage';
 import { ANSWER_KEY_BAND_FROM, readAnswerKeyBands } from '../lib/pageAnswerKeyBand';
+import { scanReadAccounting } from '../lib/scanReadAccounting';
 
 
 export interface ProgressState {
@@ -298,6 +299,9 @@ export function useQuizGenerator() {
     const cappedPages: string[] = [];
           const partCoverages: any[] = [];
           let failedPages = 0;
+          // What each page actually returned. The banner's "read" count comes from these rows, not
+          // from whether a coverage record happened to arrive with them.
+          const pageOutcomes: Array<{ pageNumber: number; rows: number; hasCoverage: boolean }> = [];
           for (let index = 0; index < parts.length; index += 1) {
             const pageNumber = recoveredPageNumbers[index] || index + 1;
             if (!parts[index].trim()) {
@@ -363,9 +367,10 @@ export function useQuizGenerator() {
               // whether the worker explained it or not. Counting only the parts that sent coverage is
               // what let a seven-page run report "4 من 4" with three pages silently missing.
               const returnedRows = Array.isArray(part.questions) ? part.questions.length : 0;
-              if ((!returnedRows || !part.coverage) && !unreadPages.includes(pageNumber)) {
-                unreadPages.push(pageNumber);
-              }
+              // A page that came back with questions was read. It used to be named unread whenever its
+              // coverage record was missing, which described a 47-question draft as coming from pages
+              // nobody had read. Rows are the evidence; coverage is the paperwork.
+              pageOutcomes.push({ pageNumber, rows: returnedRows, hasCoverage: Boolean(part.coverage) });
             } catch (error) {
               failedPages += 1;
               merged.warnings.push(`تعذر استخراج أسئلة الصفحة ${pageNumber}: ${error instanceof Error ? error.message : String(error)}`);
@@ -375,7 +380,23 @@ export function useQuizGenerator() {
           if (!merged.questions.length) throw new Error(merged.warnings[0] || 'تعذر استخراج أسئلة من صفحات الملف.');
           if (failedPages) merged.warnings.push(`تعذر استخراج أسئلة ${failedPages} من ${parts.length} صفحات.`);
           result = merged;
-          const unread = [...new Set(unreadPages)].sort((a, b) => a - b);
+          // One owner for the arithmetic the banner shows: which pages are unread, and how many of the
+          // file's pages were read. It is the same number in the sentence and in the record.
+          const accounting = scanReadAccounting({
+            pageCount: parts.length,
+            outcomes: pageOutcomes,
+            unreadWithoutOutcome: unreadPages,
+          });
+          const unread = accounting.unread;
+          // One line per run, naming every page's rows and whether its coverage arrived, so a banner
+          // that disagrees with the editor can be traced to a page instead of guessed at.
+          console.info('SCAN-ACCOUNTING', {
+            read: accounting.sectionsProcessed,
+            of: accounting.sectionCount,
+            unread: accounting.unread,
+            rowsWithoutCoverage: accounting.rowsWithoutCoverage,
+            pages: pageOutcomes.map(outcome => `${outcome.pageNumber}:${outcome.rows}${outcome.hasCoverage ? '' : '!'}`),
+          });
     if (cappedPages.length) {
       merged.warnings.push(`و${cappedPages.length} صفحة رجّعت أسئلة أكثر من عدد أسئلتها، فاحتفظنا بعددها: ${cappedPages.join('، ')}.`);
     }
@@ -394,14 +415,14 @@ export function useQuizGenerator() {
                 ...coverage,
                 // The denominator is the file's own page count, not the sum of the parts that
                 // reported: a reader counting pages would otherwise be told every page was read.
-                sectionCount: parts.length,
-                sectionsProcessed: Math.max(0, parts.length - unread.length),
+                sectionCount: accounting.sectionCount,
+                sectionsProcessed: accounting.sectionsProcessed,
                 warnings: [...new Set([...(coverage.warnings || []), unreadSentence])],
               }
               : {
                 sourceChars: ocr.text.length,
-                sectionCount: parts.length,
-                sectionsProcessed: parts.length - unread.length,
+                sectionCount: accounting.sectionCount,
+                sectionsProcessed: accounting.sectionsProcessed,
                 sectionsFailed: 0,
                 sectionsEmpty: 0,
                 questionsWithoutMarkedAnswer: 0,
