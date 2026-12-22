@@ -11,6 +11,8 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 
+import 'mascot_video_options.dart';
+
 /// حالات الماسكوت. كل حالة ليها صورة وحركة خاصة بيها.
 enum MascotState {
   idle, // هادي، بيتنفس
@@ -315,7 +317,12 @@ class _MascotMediaState extends State<_MascotMedia> {
     super.initState();
     final path = widget.state.videoPath;
     if (path == null || widget.reduceMotion) return;
-    final controller = VideoPlayerController.asset(path);
+    // كليب صامت: من غير تركيز صوت، فموسيقى الخلفية ما تتوقفش. السبب بالتفصيل
+    // في mascot_video_options.
+    final controller = VideoPlayerController.asset(
+      path,
+      videoPlayerOptions: qsSilentVideoOptions(),
+    );
     _video = controller;
     controller.addListener(_onVideoTick);
     controller.initialize().then((_) {

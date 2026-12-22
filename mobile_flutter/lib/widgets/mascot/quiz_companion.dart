@@ -6,6 +6,7 @@ import 'package:video_player/video_player.dart';
 
 import '../../design/qs_motion.dart';
 import '../../design/qs_tokens.dart';
+import 'mascot_video_options.dart';
 import 'quiz_companion_phase.dart';
 
 export 'quiz_companion_phase.dart';
@@ -177,7 +178,12 @@ class _QuizCompanionState extends State<QuizCompanion> {
   Future<void> _startVideo() async {
     if (_reduceMotion) return;
     try {
-      final controller = VideoPlayerController.asset(_workingClip);
+      // كليب صامت: من غير تركيز صوت، فموسيقى الخلفية (حتى من تطبيق تاني)
+      // ما تتوقفش لما الاختبار يتفتح. السبب بالتفصيل في mascot_video_options.
+      final controller = VideoPlayerController.asset(
+        _workingClip,
+        videoPlayerOptions: qsSilentVideoOptions(),
+      );
       _video = controller;
       await controller.initialize();
       if (!mounted) {

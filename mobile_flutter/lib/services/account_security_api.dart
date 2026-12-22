@@ -450,3 +450,23 @@ class AccountSecurityApi {
     });
   }
 }
+
+/// Adds the device handshake to a request the app makes to the Cloudflare
+/// worker.
+///
+/// The worker works out who an app caller is by asking the session function for
+/// its bootstrap, and that function refuses a member with two-factor on unless
+/// the request names this device and its session. Without these two headers the
+/// worker saw a signed-in member as a guest and answered his Cosmo question with
+/// "Sign in to create quizzes or chat with Cosmo" (Youssef, 22 Dec 12:17). A
+/// failure to read the handshake is not fatal: the call goes as it did before.
+Future<void> attachWorkerDeviceHeaders(HttpHeaders headers) async {
+  try {
+    final api = AccountSecurityApi.instance;
+    headers
+      ..set('x-qs-device-id', await api.deviceId())
+      ..set('x-qs-device-token', await api.sessionToken());
+  } catch (_) {
+    // No handshake on this install yet.
+  }
+}

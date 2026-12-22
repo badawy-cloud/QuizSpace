@@ -8,6 +8,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../security/app_integrity.dart';
 import '../security/pinned_http.dart';
+import '../services/account_security_api.dart';
 import 'whiteboard_models.dart';
 
 class WhiteboardService {
@@ -36,6 +37,7 @@ class WhiteboardService {
     final client = createPinnedHttpClient();
     try {
       final request = await client.postUrl(Uri.parse('$_workerUrl/api/ai/lesson-generate'));
+      await attachWorkerDeviceHeaders(request.headers);
       request.headers
         ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
         ..set(HttpHeaders.contentTypeHeader, 'application/json');
@@ -74,6 +76,7 @@ class WhiteboardService {
     final client = createPinnedHttpClient();
     try {
       final request = await client.postUrl(Uri.parse('$_workerUrl/api/ai/lesson-followup'));
+      await attachWorkerDeviceHeaders(request.headers);
       request.headers
         ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
         ..set(HttpHeaders.contentTypeHeader, 'application/json');
@@ -107,6 +110,7 @@ class WhiteboardService {
       final client = createPinnedHttpClient();
       try {
         final request = await client.postUrl(Uri.parse('$_workerUrl/api/ai/lesson-tts'));
+        await attachWorkerDeviceHeaders(request.headers);
         request.headers
           ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
           ..set(HttpHeaders.contentTypeHeader, 'application/json');
@@ -148,6 +152,7 @@ extension WhiteboardLibraryApi on WhiteboardService {
       final client = createPinnedHttpClient();
       try {
         final request = await client.getUrl(Uri.parse('${WhiteboardService._workerUrl}/api/ai/whiteboard-lessons'));
+        await attachWorkerDeviceHeaders(request.headers);
         request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
         final response = await request.close().timeout(const Duration(seconds: 30));
         final body = await utf8.decodeStream(response);
@@ -181,6 +186,7 @@ extension WhiteboardLibraryApi on WhiteboardService {
       final client = createPinnedHttpClient();
       try {
         final request = await client.getUrl(Uri.parse('${WhiteboardService._workerUrl}/api/ai/whiteboard-lessons/${Uri.encodeComponent(id)}'));
+        await attachWorkerDeviceHeaders(request.headers);
         request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
         final response = await request.close().timeout(const Duration(seconds: 30));
         if (response.statusCode != 200) return null;
@@ -203,6 +209,7 @@ extension WhiteboardLibraryApi on WhiteboardService {
       final client = createPinnedHttpClient();
       try {
         final request = await client.putUrl(Uri.parse('${WhiteboardService._workerUrl}/api/ai/whiteboard-lessons/${Uri.encodeComponent(lesson.id)}'));
+        await attachWorkerDeviceHeaders(request.headers);
         request.headers
           ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
           ..set(HttpHeaders.contentTypeHeader, 'application/json');
@@ -227,6 +234,7 @@ extension WhiteboardLibraryApi on WhiteboardService {
       final client = createPinnedHttpClient();
       try {
         final request = await client.deleteUrl(Uri.parse('${WhiteboardService._workerUrl}/api/ai/whiteboard-lessons/${Uri.encodeComponent(id)}'));
+        await attachWorkerDeviceHeaders(request.headers);
         request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
         final response = await request.close().timeout(const Duration(seconds: 30));
         await utf8.decodeStream(response);

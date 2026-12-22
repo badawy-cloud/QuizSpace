@@ -193,6 +193,9 @@ void main() {
         ),
         'تعذر الآن. حاول مرة أخرى.',
       );
+      // The session refusal the app shows a member whose account it cannot
+      // confirm: Arabic, and it says what to do rather than repeating the
+      // server's English sentence (Youssef, 22 Dec 12:17).
       expect(
         workerErrorMessage(
           status: 401,
@@ -200,8 +203,21 @@ void main() {
           paidMessage: 'مدفوع',
           failureMessage: 'فشل',
         ),
-        contains('سجّل الدخول'),
+        qsSessionUnconfirmedMessage,
       );
+      expect(
+        workerErrorMessage(
+          status: 401,
+          body: {
+            'error': 'Sign in to create quizzes or chat with Cosmo.',
+            'code': 'account_required',
+          },
+          paidMessage: 'مدفوع',
+          failureMessage: 'فشل',
+        ),
+        qsSessionUnconfirmedMessage,
+      );
+      expect(qsSessionUnconfirmedMessage, isNot(contains('Sign in')));
     });
   });
 
