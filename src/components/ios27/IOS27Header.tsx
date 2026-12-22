@@ -65,9 +65,32 @@ export default function IOS27Header({
     };
   }, [userId, isAuthenticated]);
 
+  // The bar is fixed, so the page has to clear it by the bar's real height. That height was written
+  // into the shell as a guess (4.75rem/5rem/6rem), and on a narrow phone the bar wraps to two lines
+  // and grows past the guess: the page then starts underneath the header, which is how the push
+  // banner ended up drawn over by the logo with its buttons behind the bar. The measured height is
+  // published as a custom property and the shell pads by it.
+  const headerRef = React.useRef<HTMLElement | null>(null);
+  React.useLayoutEffect(() => {
+    const node = headerRef.current;
+    if (!node || typeof document === 'undefined') return undefined;
+    const publish = () => {
+      const height = Math.round(node.getBoundingClientRect().height);
+      if (height > 0) document.documentElement.style.setProperty('--qs-header-height', `${height}px`);
+    };
+    publish();
+    if (typeof ResizeObserver === 'undefined') return () => document.documentElement.style.removeProperty('--qs-header-height');
+    const observer = new ResizeObserver(publish);
+    observer.observe(node);
+    return () => {
+      observer.disconnect();
+      document.documentElement.style.removeProperty('--qs-header-height');
+    };
+  }, []);
+
   const label = (ar: string, en: string) => (isAr ? ar : en);
   return (
-    <header className="quizspace-app-header fixed inset-x-0 top-0 z-40 select-none" dir={isAr ? 'rtl' : 'ltr'}>
+    <header ref={headerRef} className="quizspace-app-header fixed inset-x-0 top-0 z-40 select-none" dir={isAr ? 'rtl' : 'ltr'}>
       <div className="quizspace-header-shell mx-auto w-full max-w-[1440px] px-3 sm:px-5 lg:px-8">
         <div className="quizspace-header-bar flex min-h-14 items-center gap-2 rounded-2xl border px-2.5 py-2 sm:min-h-16 sm:px-3 lg:px-4">
           <button type="button" onClick={toggleSidebar} aria-expanded={isSidebarOpen} aria-controls="quizspace-primary-sidebar" aria-label={label(isSidebarOpen ? 'إغلاق القائمة' : 'فتح القائمة', isSidebarOpen ? 'Close navigation' : 'Open navigation')} className="quizspace-header-icon shrink-0">

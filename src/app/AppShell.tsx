@@ -102,7 +102,10 @@ export default function AppShell(props: AppShellProps) {
 
         <div data-app-scroll-shell="" className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${isCosmoTab ? 'h-full overflow-hidden' : 'min-h-dvh overflow-x-hidden'}`}>
           {/* Padding applied here to clear the fixed header for all banners and main content */}
-          <div className={`app-shell-content ${isCosmoTab ? 'app-shell-content--chat h-[calc(100dvh-4.5rem-env(safe-area-inset-top))] pt-[calc(env(safe-area-inset-top)+4.5rem)] sm:h-[calc(100dvh-5rem-env(safe-area-inset-top))] sm:pt-[calc(env(safe-area-inset-top)+5rem)] overflow-hidden flex-1 min-h-0' : (showAppHeader ? 'pt-[calc(env(safe-area-inset-top)+4.75rem)] sm:pt-[calc(env(safe-area-inset-top)+5rem)] md:pt-24' : 'pt-0')} flex flex-col w-full relative z-10`}>
+          <div
+            className={`app-shell-content ${isCosmoTab ? 'app-shell-content--chat h-[calc(100dvh-4.5rem-env(safe-area-inset-top))] pt-[calc(env(safe-area-inset-top)+4.5rem)] sm:h-[calc(100dvh-5rem-env(safe-area-inset-top))] sm:pt-[calc(env(safe-area-inset-top)+5rem)] overflow-hidden flex-1 min-h-0' : (showAppHeader ? '' : 'pt-0')} flex flex-col w-full relative z-10`}
+            style={showAppHeader && !isCosmoTab ? { paddingTop: 'calc(var(--qs-header-height, 4.75rem) + 0.75rem)' } : undefined}
+          >
 
             {/* Interactive Web Push API Opt-in Header Banner */}
             {showPushBanner && (
