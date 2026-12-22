@@ -10,6 +10,7 @@ import { groundEssayAnswer } from '../extraction/essayAnswerGrounding';
 import { dedupeOnStem, deduplicateSimilarQuestions } from '../transcriptionQuestionDedup';
 import { dropMetaQuestions } from '../extraction/metaQuestions';
 import { filterStemsNotInSource } from '../extraction/verbatimStem';
+import { numberedQuestionsInTranscription, missingQuestionNumbers, rowNumber } from '../extraction/coverageGap';
 import { findEssayHeadingsFromLines, headingsAsRows } from '../extraction/essayHeadings';
 import { findLabeledStatements } from '../extraction/labeledStatements';
 import { describeEmptyGeneration, filterGroundedQuestions } from '../transcriptionGrounding';
@@ -863,6 +864,11 @@ export async function handleAiRoutes(
     // the part's transcription is the reason they did not line up.
     const notInSourceDropSamples: Array<{ index: number; stem: string; share?: number }> = [];
     let numberedInSource = 0;
+    // A part that returns fewer rows than its transcription numbers has a gap we can name. One
+    // follow-up call asks for exactly those numbers; whatever survives is reported, never rounded.
+    let coverageGapRetried = 0;
+    let coverageGapFilled = 0;
+    const coverageGapMissing: number[] = [];
     let answerLabelsDropped = 0;
     const answerLabelSamples: string[] = [];
     // Essay answers the source does not support, dropped rather than shipped as a key.
@@ -953,7 +959,53 @@ export async function handleAiRoutes(
           if (!firstValidation.valid) throw new Error(firstValidation.errors.slice(0, 5).join('; '));
           const rawFirstQuestions = Array.isArray(firstPayload.questions) ? firstPayload.questions : [];
           attemptProposed = rawFirstQuestions.length;
-          const firstNormalized = normalizeQuestions(firstPayload, allowed);
+          let firstNormalized = normalizeQuestions(firstPayload, allowed);
+
+          // One follow-up for the numbers this part holds but did not return. The prompt names the
+          // missing numbers and repeats the same rules, so the reply is the same shape as the first
+          // and merges without a second parser. A part with no numbering (an unnumbered essay page)
+          // has no gap to compute and is left alone.
+          const numbersInPart = numberedQuestionsInTranscription(section.text);
+          // Only meaningful when the rows carry numbers to compare against. A part whose rows came back
+          // without numbers cannot have its gap computed, and guessing one would report questions as
+          // missing that are sitting in the editor.
+          const numberedRows = firstNormalized.filter((row: any) => rowNumber(row) !== null).length;
+          const gapComputable = numbersInPart.length > 0
+            && numberedRows >= Math.max(1, Math.ceil(firstNormalized.length / 2));
+          const gap = gapComputable ? missingQuestionNumbers(numbersInPart, firstNormalized) : [];
+          if (gap.length) {
+            coverageGapRetried += 1;
+            try {
+              const gapPrompt = buildTranscriptionQuizPrompt(
+                section.text,
+                `${customInstruction ? `${customInstruction}\n\n` : ''}مطلوب الآن فقط الأسئلة المرقمة التالية: ${gap.join('، ')}. لا تعد أي سؤال آخر، ولا تكرر سؤالًا سبق.`,
+                allowed,
+                literalMode,
+              );
+              const gapResponse = await generateSectionText(env, [{ role: 'user', content: gapPrompt }], {
+                max_tokens: 8_000, temperature: 0.1, noReasoning: true, timeoutMs: 90_000, minTier: 'strong',
+              });
+              const gapProtocol = parseTextProtocolQuestions(gapResponse.text);
+              const gapPayload: any = gapProtocol.questions.length > 0
+                ? { title: '', description: '', questions: gapProtocol.questions }
+                : extractJson(gapResponse.text);
+              const gapRows = normalizeQuestions(gapPayload, allowed).filter((row: any) => {
+                const number = rowNumber(row);
+                return number !== null && gap.includes(number);
+              });
+              const already = new Set(firstNormalized.map((row: any) => String(row?.text ?? '').trim()));
+              const fresh = gapRows.filter((row: any) => !already.has(String(row?.text ?? '').trim()));
+              if (fresh.length) {
+                firstNormalized = [...firstNormalized, ...fresh];
+                coverageGapFilled += fresh.length;
+              }
+            } catch {
+              // A failed follow-up leaves the gap as it was, and the gap is named below.
+            }
+            for (const number of missingQuestionNumbers(numbersInPart, firstNormalized)) {
+              if (!coverageGapMissing.includes(number)) coverageGapMissing.push(number);
+            }
+          }
 
           const normalizedMismatch = findLanguageMismatches(firstNormalized, sourceLanguage);
           if (normalizedMismatch.length) {
@@ -1254,7 +1306,9 @@ export async function handleAiRoutes(
       // A scan's transcription is an approximate reading, so a stem that only partly lines up is a
       // draft to check rather than a question that was never on the paper: it is kept and flagged,
       // and the count is reported on its own line. The text-layer path keeps the plain drop.
-      numberedInSource = paperNumbers.size;
+      // The paper's own numbering, read tolerantly: the OCR writes "40 ليس من أبعاد..." with the
+      // number at the start of the line, and on some pages the number sits on a line of its own.
+      numberedInSource = numberedQuestionsInTranscription(transcription).length;
       const inSource = filterStemsNotInSource(questions as any[], transcription, { flagBelowThreshold: true, floorShare: 0.4 });
       questions = inSource.rows as typeof questions;
       droppedNotInSource = inSource.dropped.length;
@@ -1369,6 +1423,11 @@ export async function handleAiRoutes(
               ? [`DIAG2 printed-key lines=${printedKeyLabels} usable=${printedKeyUsable} overrode=${printedKeyOverrode} disagreed=${printedKeyDisagreed}`]
               : []),
             // Kept, not dropped: a reader has to know that some rows are drafts, and how many.
+            // Named, not rounded: a reader counting the paper has to see which questions the run could
+            // not get even after asking for them a second time.
+            ...(coverageGapMissing.length
+              ? [`ولم نتمكن من ${coverageGapMissing.length} سؤال موجود في الملف بعد إعادة الطلب: ${coverageGapMissing.slice(0, 20).join('، ')}.`]
+              : []),
             ...(flaggedNotInSource
               ? [`و${flaggedNotInSource} سؤال منهم لم نجد نصّه حرفيًا في قراءة الملف، فاعتبرناه مسودة تحتاج مراجعة.`]
               : []),
@@ -1393,6 +1452,7 @@ export async function handleAiRoutes(
         notInSource: droppedNotInSource,
         notInSourceFlagged: flaggedNotInSource,
         sourceNumbered: numberedInSource,
+        coverageGap: { retried: coverageGapRetried, filled: coverageGapFilled, missing: coverageGapMissing.slice(0, 20) },
         notInSourceDropSamples: notInSourceDropSamples.slice(0, 3),
         essayHeadings: essayHeadingsAdded,
       },
