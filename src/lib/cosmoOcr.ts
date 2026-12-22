@@ -4,7 +4,7 @@
  */
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfjsWorkerUrl from 'pdfjs-dist/build/pdf.worker.mjs?url';
-import { isUnreadableArabicLayer } from './pdfTextLayerRejection';
+import { isUnreadableArabicLayer, readsReversedArabic } from './pdfTextLayerRejection';
 import { PageRequestPacer } from './pageRequestPacer';
 import { pdfItemsToText, buildPdfTextLines, redFlagsForItems } from '../../worker/src/pdfTextLines';
 import { readColumns } from '../../worker/src/pdfColumns';
@@ -70,7 +70,9 @@ async function perPageInputs(att: OcrSource, collectedLines: OcrLine[]): Promise
       const text = textLayerItems(content.items as Array<Record<string, unknown>>);
       // A page whose own layer is noise is drawn, not transcribed: the characters on it were never the
       // document, and reading them is how a solved paper arrived as sixteen rows of glyph soup.
-      if (text.trim() && !isUnreadableArabicLayer(text)) {
+      // Two reasons to draw a page instead of reading it: its characters are noise, or its characters
+      // are Arabic in the wrong order. Both are pages whose text was never the document.
+      if (text.trim() && !isUnreadableArabicLayer(text) && !readsReversedArabic(text)) {
         // Font weight per line, from the file itself. `getOperatorList` has to run first: before it,
         // every font in the page is unresolved and every line would look regular.
         const opList = await page.getOperatorList();

@@ -8,6 +8,8 @@
  *
  * The token is the contract; the two halves live in different bundles and share nothing else.
  */
+import { isReversedArabicLine } from '../../worker/src/pdfTextLines';
+
 export const PDF_TEXT_LAYER_REJECTED = 'PDF_TEXT_LAYER_REJECTED';
 
 export interface PdfTextLayerRejection {
@@ -48,6 +50,29 @@ const VISIBLE_ALLOWED = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\u
  * Only a page whose own script is Arabic is judged. An English page that carries an Arabic heading has
  * a clean layer, and drawing it would trade a correct read for a slower, lossier one.
  */
+/**
+ * True when a page's own layer is real Arabic letters in the wrong order.
+ *
+ * A broken export stores each line in visual order: the characters are Arabic, so a noise test passes
+ * them, and transcribing them gives the model the document backwards - the failure this whole lane
+ * started from. The page is drawn and read as an image instead, which is the one reading that does not
+ * depend on the order the file chose.
+ *
+ * Only lines long enough to judge are counted, and half of them have to read reversed: one odd line is
+ * not a reason to draw a whole page.
+ */
+export function readsReversedArabic(text: string): boolean {
+  const lines = String(text ?? '').split('\n').map(line => line.trim()).filter(Boolean);
+  let judged = 0;
+  let reversed = 0;
+  for (const line of lines) {
+    if ((line.match(/[\u0621-\u064A\u066E-\u06D3\u06FA-\u06FF]+/g) || []).length < 3) continue;
+    judged += 1;
+    if (isReversedArabicLine(line)) reversed += 1;
+  }
+  return judged >= 2 && reversed / judged > 0.5;
+}
+
 export function isUnreadableArabicLayer(text: string): boolean {
   const value = String(text ?? '');
   if (!ARABIC_SCRIPT.test(value)) return false;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PDF_TEXT_LAYER_REJECTED, parsePdfTextLayerRejection, pdfTextLayerRejectionNotice, isUnreadableArabicLayer } from './pdfTextLayerRejection';
+import { PDF_TEXT_LAYER_REJECTED, parsePdfTextLayerRejection, pdfTextLayerRejectionNotice, isUnreadableArabicLayer, readsReversedArabic } from './pdfTextLayerRejection';
 
 describe('the worker telling this side a PDF layer cannot be read', () => {
   it('reads the rejection out of a job error message', () => {
@@ -43,5 +43,27 @@ describe('a page whose own layer is noise', () => {
   it('still judges an Arabic page that carries English terms', () => {
     const arabicPaper = `سؤال ١: أي مما يلي يعتبر من حقوق الإنسان الأساسية؟ أ) التعليم ب) الصحة ج) العمل د) كل ما سبق ${'×Υˆ'.repeat(20)}`;
     expect(isUnreadableArabicLayer(arabicPaper)).toBe(true);
+  });
+});
+
+describe('a page whose own layer reads backwards', () => {
+  it('flags a page stored in visual order', () => {
+    const page = ['1 :ماع يف ناسنإلا قوقحل يملاعلا نالعإلا ردص', 'ددعتم نم رايتخالا ةلئسأ كنب'].join('\n');
+    expect(readsReversedArabic(page)).toBe(true);
+  });
+
+  it('keeps a page in reading order', () => {
+    const page = ['صدر الإعلان العالمي لحقوق الإنسان في عام 1948', 'بنك أسئلة الاختيار من متعدد'].join('\n');
+    expect(readsReversedArabic(page)).toBe(false);
+  });
+
+  it('does not draw a page for one line that reads oddly', () => {
+    const page = ['صدر الإعلان العالمي لحقوق الإنسان في عام 1948', 'ددعتم نم رايتخالا ةلئسأ كنب'].join('\n');
+    expect(readsReversedArabic(page)).toBe(false);
+  });
+
+  it('says nothing about a page with no Arabic in it', () => {
+    expect(readsReversedArabic('Veterinary Economics - 80 MCQs\n1. Which of these is a ruminant?')).toBe(false);
+    expect(readsReversedArabic('')).toBe(false);
   });
 });
