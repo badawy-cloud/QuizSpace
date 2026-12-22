@@ -21,7 +21,7 @@ export const MIN_PAGE_LETTERS = 40;
 /** A numbered paper's page with no numbered stem and fewer letters than this is a failed reading. */
 export const SPARSE_PAGE_LETTERS = 400;
 
-export type PageReadingProblem = 'no-text' | 'too-short' | 'no-numbered-stems' | null;
+export type PageReadingProblem = 'no-text' | 'dump' | 'too-short' | 'no-numbered-stems' | null;
 
 export function lettersIn(text: string): number {
   return (String(text || '').match(/\p{L}/gu) || []).length;
@@ -34,21 +34,51 @@ export function lettersIn(text: string): number {
  * stems and is not a failed reading, so the numbering rules only apply once most of the paper's
  * pages carry numbered stems.
  */
+/**
+ * A reading that is long and structured but says the same thing over and over.
+ *
+ * One page came back as a markdown outline - "التحليل:", then "قسم 16" / "النص: حسناً" repeated
+ * down the page - 6159 characters of the word "okay" with the page's own words nowhere in it. It is
+ * long, so a length test passed it, and it has no numbered stems, so on a paper judged unnumbered
+ * it passed that test too, and the model invented 91 questions from it. A page of real questions
+ * uses words; a dump repeats a handful.
+ */
+export function readingLooksLikeDump(text: string): boolean {
+  const words = (String(text || '').match(/\p{L}+/gu) || []).map(word => word.toLowerCase());
+  if (words.length < 20) return false;
+  if (new Set(words).size / words.length < 0.35) return true;
+  const counts = new Map<string, number>();
+  for (const word of words) counts.set(word, (counts.get(word) || 0) + 1);
+  let most = 0;
+  counts.forEach(count => { if (count > most) most = count; });
+  return most / words.length >= 0.3;
+}
+
 export function pageReadingProblem(text: string, paperIsNumbered: boolean): PageReadingProblem {
   const letters = lettersIn(text);
   if (letters < MIN_PAGE_LETTERS) return 'no-text';
+  // A dump is never a page of questions, whether or not the paper numbers its questions.
+  if (readingLooksLikeDump(text)) return 'dump';
   if (numberedQuestionLines(text).length > 0) return null;
   if (!paperIsNumbered) return null;
   if (letters < SPARSE_PAGE_LETTERS) return 'too-short';
   return 'no-numbered-stems';
 }
 
-/** Whether most of a paper's pages carry numbered stems. */
+/**
+ * Whether this paper numbers its questions at all.
+ *
+ * One page carrying numbered stems is enough. Waiting for a majority was wrong in practice: a run
+ * where two of seven pages came back numbered made the other five look like unnumbered pages of an
+ * unnumbered paper, so the pages whose reading had collapsed - a markdown outline of the word
+ * "okay", in one case - were sent as they were and the model invented 91 questions from one of
+ * them. Two numbered stems anywhere in the file is a paper that numbers its questions.
+ */
 export function paperReadsAsNumbered(pages: string[]): boolean {
   const list = Array.isArray(pages) ? pages : [];
   if (!list.length) return false;
-  const numbered = list.filter(page => numberedQuestionLines(page).length > 0).length;
-  return numbered * 2 > list.length;
+  const numberedStems = list.reduce((sum, page) => sum + numberedQuestionLines(page).length, 0);
+  return numberedStems >= 2;
 }
 
 export interface PageRereadResult {
@@ -95,7 +125,10 @@ export async function rereadUnreadablePages(input: {
     const better = rereadText
       && (stemsAfter > stemsBefore || (stemsAfter === stemsBefore && lettersIn(rereadText) > lettersIn(before)));
     if (better) pages[index] = rereadText;
-    if (pageReadingProblem(pages[index], numberedPaper) === 'no-text') {
+    const stillBad = pageReadingProblem(pages[index], numberedPaper);
+    if (stillBad === 'no-text' || stillBad === 'dump') {
+      // Still not a reading after the image pass: blank it so it is not sent, and name it. A dump
+      // that survives the re-read costs a request and returns invented rows.
       pages[index] = '';
       unread.push(pageNumber);
     }

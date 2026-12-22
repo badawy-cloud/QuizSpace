@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { lettersIn, pageReadingProblem, paperReadsAsNumbered, rereadUnreadablePages } from './scanPageReread';
+import { lettersIn, pageReadingProblem, paperReadsAsNumbered, readingLooksLikeDump, rereadUnreadablePages } from './scanPageReread';
 
 // The reading his own exported paper came back with for page 1: numbers, a check mark each, and
 // fragments of the answer column. No stems, no options.
@@ -46,12 +46,12 @@ describe('a page that was never really read', () => {
   });
 
   it('flags a long unnumbered page on a numbered paper', () => {
-    const long = 'كلمة '.repeat(120);
+    const long = 'يتناول هذا الفصل التطور التاريخي للقانون الدولي لحقوق الإنسان منذ الإعلان العالمي مروراً بالعهدين الدوليين ثم الاتفاقيات المتخصصة التي عالجت منع التمييز والتعذيب وحقوق الطفل والمرأة وذوي الإعاقة، ويناقش أثر هذه الصكوك في الدساتير العربية الحديثة وما رافقها من تعديلات تشريعية في قوانين العمل والتعليم والصحة والضمان الاجتماعي، ثم يعرض لآليات الحماية الإقليمية والدولية ودور المنظمات غير الحكومية في الرقابة على الالتزامات، ويختم بمناقشة التحديات المعاصرة التي تفرضها الأزمات الاقتصادية والهجرة والنزاعات المسلحة على فاعلية هذه المنظومة وتطبيقها العملي في الدول النامية.';
     expect(pageReadingProblem(long, true)).toBe('no-numbered-stems');
   });
 
   it('flags a short unnumbered page on a numbered paper as too short', () => {
-    const short = 'كلمة '.repeat(20);
+    const short = 'تتناول هذه الصفحة مقدمة عامة عن الحقوق والواجبات الأساسية للمواطن في الدستور دون أن تعرض أي أسئلة مرقّمة.';
     expect(pageReadingProblem(short, true)).toBe('too-short');
   });
 });
@@ -96,7 +96,7 @@ describe('re-reading the pages that were not read', () => {
   });
 
   it('keeps the first reading when the re-read is worse', async () => {
-    const sparse = 'هذه صفحة فيها بعض الكلام عن حقوق الإنسان والتعليم والصحة والعمل والضمان الاجتماعي في الدستور المصري'.repeat(6);
+    const sparse = 'يعرض هذا النص ملخصاً لمحاور الورقة التي تتناول الحقوق الاقتصادية والاجتماعية والثقافية في الدستور المصري، ثم ينتقل إلى مناقشة آليات الرقابة البرلمانية على تنفيذ الالتزامات الدستورية، ويشير إلى دور المحكمة الدستورية العليا في تفسير النصوص المتعلقة بالحق في التعليم والصحة والضمان الاجتماعي، ويختم بملاحظات حول التحديات التطبيقية التي تواجه تلك الحقوق في ظل القيود المالية والاقتصادية الراهنة.';
     const result = await rereadUnreadablePages({
       pages: [sparse, READ_PAGE, READ_PAGE],
       pageNumbers: [1, 2, 3],
@@ -104,5 +104,86 @@ describe('re-reading the pages that were not read', () => {
     });
     expect(result.reread).toEqual([1]);
     expect(result.pages[0]).toBe(sparse);
+  });
+});
+
+// The reading that produced 91 questions: a markdown outline of the word "okay", 6159 characters.
+const DUMP = `--- صفحة 1 ---
+
+**التحليل:**
+
+*   **الصفحة:**
+
+    *   **العنوان:** *حسناً*
+    *   **المحتويات:**
+
+        *   **قسم 16:**
+
+            *   **النص:** *حسناً*
+
+        *   **قسم 17:**
+
+            *   **النص:** *حسناً*
+
+        *   **قسم 18:**
+
+            *   **النص:** *حسناً*
+
+        *   **قسم 19:**
+
+            *   **النص:** *حسناً*
+
+        *   **قسم 20:**
+
+            *   **النص:** *حسناً*
+
+        *   **قسم 21:**
+
+            *   **النص:** *حسناً*
+
+        *   **قسم 22:**
+
+            *   **النص:** *حسناً*
+
+        *   **قسم 23:**
+
+            *   **النص:** *حسناً*
+
+        *   **قسم 24:**
+
+            *   **النص:** *حسناً*
+
+        *   **قسم 25:**
+
+            *   **النص:** *حسناً*
+
+        *   **قسم 26:**
+
+            *   **النص:** *حسناً*
+
+        *   **قسم 27:**
+
+            *   **النص:** *حسناً*
+
+        *   **قسم 28:**
+
+            *   **النص:** *حسناً*`;
+
+describe('a reading that is long but says one thing', () => {
+  it('calls the outline dump a dump, whatever its length', () => {
+    expect(readingLooksLikeDump(DUMP)).toBe(true);
+    expect(pageReadingProblem(DUMP, false)).toBe('dump');
+  });
+
+  it('does not call a real page a dump', () => {
+    expect(readingLooksLikeDump(READ_PAGE)).toBe(false);
+  });
+
+  it('does not call a short page a dump', () => {
+    expect(readingLooksLikeDump('حسناً حسناً حسناً')).toBe(false);
+  });
+
+  it('treats a paper as numbered when any page numbers its questions', () => {
+    expect(paperReadsAsNumbered([READ_PAGE, 'صفحة بلا أرقام', 'صفحة تانية بلا أرقام', 'صفحة تالتة بلا أرقام'])).toBe(true);
   });
 });

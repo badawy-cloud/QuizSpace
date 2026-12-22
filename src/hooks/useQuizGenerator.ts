@@ -16,6 +16,7 @@ import { mergeExtractedRows } from '../lib/mergeExtractedQuestions';
 import { parsePdfTextLayerRejection, pdfTextLayerRejectionNotice } from '../lib/pdfTextLayerRejection';
 import { PageRequestPacer, isRateLimitedError } from '../lib/pageRequestPacer';
 import { rereadUnreadablePages } from '../lib/scanPageReread';
+import { capRowsToPageNumbering } from '../lib/pageRowCap';
 import { renderPdfPageImage } from '../lib/renderPdfPageImage';
 
 
@@ -279,6 +280,8 @@ export function useQuizGenerator() {
           // TEMP DIAGNOSTIC: the key this pass computed, and every key the ledger holds with its pages.
           console.info(`SCAN-LEDGER primary key=${scanKey} || ${ledgerDiagnostics()}`);
           const merged: any = { title: '', description: '', questions: [], warnings: [] as string[] };
+    // Pages that returned more questions than they number: the cap keeps the page's own count.
+    const cappedPages: string[] = [];
           const partCoverages: any[] = [];
           let failedPages = 0;
           for (let index = 0; index < parts.length; index += 1) {
@@ -331,6 +334,13 @@ export function useQuizGenerator() {
               if (!merged.title && part.title) merged.title = part.title;
               if (!merged.description && part.description) merged.description = part.description;
               if (Array.isArray(part.questions)) {
+                // A page cannot yield more questions than it numbers: one page returned 91 rows for
+                // seven questions and every copy was kept.
+                const capped = capRowsToPageNumbering<any>(part.questions, parts[index]);
+                if (capped.capped) {
+                  cappedPages.push(`${pageNumber} (${capped.rows.length})`);
+                  part = { ...part, questions: capped.rows as any };
+                }
                 mergeExtractedRows(merged.questions, part.questions);
                 recordScanPage(scanKey, index, part.questions, parts[index]);
               }
@@ -352,6 +362,9 @@ export function useQuizGenerator() {
           if (failedPages) merged.warnings.push(`تعذر استخراج أسئلة ${failedPages} من ${parts.length} صفحات.`);
           result = merged;
           const unread = [...new Set(unreadPages)].sort((a, b) => a - b);
+    if (cappedPages.length) {
+      merged.warnings.push(`و${cappedPages.length} صفحة رجّعت أسئلة أكثر من عدد أسئلتها، فاحتفظنا بعددها: ${cappedPages.join('، ')}.`);
+    }
           // One sentence for both cases, because to the reader they are one thing: the page was not read.
           const unreadSentence = unread.length
             ? `الصفحة ${unread.join('، ')} من ${parts.length} ما اتقريتش، فأسئلتها ناقصة من العدد ده.`
@@ -386,29 +399,6 @@ export function useQuizGenerator() {
                 questionsReturned: merged.questions.length,
                 warnings: [unreadSentence],
               };
-          }
-          // TEMP DIAGNOSTIC (one run, then reverted): the banner says "8 questions dropped" without
-          // saying which gate dropped them, and the merge keeps only four of the reasons. This line
-          // reads the parts before the merge, so each drop is named with its own sample row.
-          {
-            const raw = partCoverages as any[];
-            const lines: string[] = [];
-            raw.forEach((c: any, index: number) => {
-              const reasons = c?.droppedByReason || {};
-              const untraceable = Array.isArray(c?.untraceableStemSamples) ? c.untraceableStemSamples : [];
-              const grounding = Array.isArray(c?.groundingDropSamples) ? c.groundingDropSamples : [];
-              if (!(c?.questionsDropped > 0) && !untraceable.length && !grounding.length) return;
-              const sample = (rows: any[], pick: (row: any) => string) => rows.slice(0, 2)
-                .map((row: any) => pick(row).replace(/\s+/g, ' ').slice(0, 26)).join(' ~ ');
-              const counts = `p${index + 1} drop=${c?.questionsDropped ?? 0} opts=${reasons.tooFewOptions ?? 0} key=${reasons.unresolvableAnswerKey ?? 0} ground=${reasons.unsupportedGrounding ?? 0} untr=${reasons.untraceableStems ?? 0} dup=${reasons.duplicates ?? 0} meta=${reasons.metaQuestions ?? 0} notsrc=${reasons.notInSource ?? 0}`;
-              const untrSample = untraceable.length ? ` untrSample=[${sample(untraceable, (row: any) => `${row?.question ?? ''}|${row?.missing ?? ''}`)}]` : '';
-              const groundSample = grounding.length ? ` groundSample=[${sample(grounding, (row: any) => `${row?.question ?? ''}|${row?.term ?? ''}`)}]` : '';
-              lines.push(`${counts}${untrSample}${groundSample}`);
-            });
-            if (lines.length) {
-              const diagLine = `DIAG ${lines.join(' || ')}`;
-              coverage = coverage ? { ...coverage, warnings: [...(coverage.warnings || []), diagLine] } : coverage;
-            }
           }
           result.coverage = coverage || undefined;
         }

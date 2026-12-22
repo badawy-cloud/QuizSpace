@@ -25,6 +25,7 @@ import { ledgerDiagnostics, recordedScanRows, resetScanLedger, scanPageRowCount,
 import { withPageTimeout } from '../lib/pageRequestTimeout';
 import { numberedQuestionLines, uncoveredQuestions } from '../../worker/src/extraction/coverageGap';
 import { rereadUnreadablePages } from '../lib/scanPageReread';
+import { capRowsToPageNumbering } from '../lib/pageRowCap';
 import { renderPdfPageImage } from '../lib/renderPdfPageImage';
 import { renumberExtractedQuestions } from '../lib/renumberExtractedQuestions';
 import { showToast } from '../components/Toast';
@@ -1879,6 +1880,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
     // reads it. It used to be declared inside the scan branch only, so the warning that reads it threw
     // a ReferenceError whenever it ran - the segment never printed and the warning never published.
     const skippedPageNotes: string[] = [];
+    const cappedFallbackPages: string[] = [];
     const activeExtractionMode = modeOverride || extractionMode;
     if (isGenerating) return;
       const appendFigureQuestions = async (target: any, baseInstruction: string): Promise<GenerationCoverage[]> => {
@@ -2260,13 +2262,21 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
               if (part.coverage) fallbackCoverages.push(part.coverage);
               if (!mergedScan.title && part.title) mergedScan.title = part.title;
               if (!mergedScan.description && part.description) mergedScan.description = part.description;
-              if (Array.isArray(part.questions)) mergeExtractedRows(mergedScan.questions, part.questions);
+              if (Array.isArray(part.questions)) {
+                // A page cannot yield more questions than it numbers; the cap keeps the page's own count.
+                const capped = capRowsToPageNumbering<any>(part.questions, scanPages[scanIndex]);
+                if (capped.capped) cappedFallbackPages.push(`${scanIndex + 1} (${capped.rows.length})`);
+                mergeExtractedRows(mergedScan.questions, capped.rows);
+              }
             } catch (pageError) {
               mergedScan.warnings.push(`تعذر استخراج أسئلة الصفحة ${scanIndex + 1}: ${pageError instanceof Error ? pageError.message : String(pageError)}`);
             }
           }
           // A page the fallback never sent is a hole in the count, and the reader hears it here: the
           // banner is the only place a short paper is distinguishable from a short file.
+          if (cappedFallbackPages.length) {
+            mergedScan.warnings.push(`و${cappedFallbackPages.length} صفحة رجّعت أسئلة أكثر من عدد أسئلتها، فاحتفظنا بعددها: ${cappedFallbackPages.join('، ')}.`);
+          }
           if (skippedPageNotes.length) {
             const named = [...new Set(skippedPageNotes)].sort((left, right) => Number(left) - Number(right));
             mergedScan.warnings.push(`الصفحة ${named.join('، ')} من ${scanPages.length} ما اتقريتش، فأسئلتها ناقصة من العدد ده.`);
