@@ -219,7 +219,7 @@ void main() {
       final before = _requests.length;
       await tester.tap(_inDrawer(label).first, warnIfMissed: false);
       await tester.pump(const Duration(milliseconds: 700));
-      await _wait(tester, seconds: 7);
+      await _wait(tester, seconds: 5);
       await _dismissTour(tester);
       final made = _requests.sublist(before);
       final unique = <String>{};
