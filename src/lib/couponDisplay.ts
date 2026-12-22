@@ -1,4 +1,5 @@
 import { supabase, isSupabaseConfigured } from './supabaseClient';
+import { createSingleFlight } from './singleFlight';
 
 export type CouponLang = 'ar' | 'en';
 
@@ -21,7 +22,14 @@ export interface DisplayCoupon {
 export const COUPON_BAR_VISIBILITY_KEY = 'quizspace_coupon_bar_visible';
 export const COUPON_BAR_VISIBILITY_EVENT = 'quizspace:coupon-bar-visibility';
 
-const COUPON_COLUMNS = 'id,code,discount_percent,expiry_date,is_active,used_count,max_uses,applicable_plans';
+// A coupon row is read whole. Naming the columns was what broke this bar: the read asked for
+// is_public, a column the live table does not have yet, and PostgREST answered 400 on every page
+// load, so the bar could never render. select('*') returns whatever the table has, and the rule
+// below reads is_public when it is there and treats a row as advertisable when the column is not.
+const COUPON_COLUMNS = '*';
+
+/** One coupon read at a time: the home bar and the store both ask on the same page load. */
+const activeCouponFlights = createSingleFlight<DisplayCoupon | null>({ ttlMs: 0, failureBackoffMs: 3_000 });
 
 /**
  * The same three rules the database applies when a coupon is redeemed
@@ -94,10 +102,13 @@ async function readPlanLabels(ids: string[], lang: CouponLang): Promise<{ label:
  */
 export async function getActiveDisplayCoupon(lang: CouponLang = 'ar'): Promise<DisplayCoupon | null> {
   if (!isSupabaseConfigured) return null;
+  return activeCouponFlights.get('active', () => readActiveDisplayCoupon(lang));
+}
+
+async function readActiveDisplayCoupon(lang: CouponLang): Promise<DisplayCoupon | null> {
   const { data, error } = await supabase
     .from('coupon_codes')
     .select(COUPON_COLUMNS)
-    .eq('is_public', true)
     .eq('is_active', true)
     .order('discount_percent', { ascending: false });
   if (error) {
@@ -105,7 +116,11 @@ export async function getActiveDisplayCoupon(lang: CouponLang = 'ar'): Promise<D
     return null;
   }
   const now = new Date();
-  const row = (data || []).find((candidate: any) => isCouponRedeemable(candidate, now));
+  // is_public is the hardening column: when the table has it, only a public coupon is advertised.
+  // When it does not, every row is a candidate exactly as it was before that column existed.
+  const row = (data || []).find(
+    (candidate: any) => candidate?.is_public !== false && isCouponRedeemable(candidate, now),
+  );
   if (!row) return null;
   const planIds = String(row.applicable_plans || '')
     .split(',')
