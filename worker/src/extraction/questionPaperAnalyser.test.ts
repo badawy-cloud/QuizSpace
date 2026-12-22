@@ -177,3 +177,52 @@ describe('wrapped options and unnumbered papers', () => {
     expect(rows.map(row => row.options.length)).toEqual([4, 4]);
   });
 });
+
+describe('printed answer precedence and shape papers', () => {
+  it('lets the printed answer outrank a tick, and flags the conflict', () => {
+    const paper = [
+      '1. ما لون السماء في يوم صاف؟', 'أ) أحمر ✓', 'ب) أزرق', 'ج) أخضر', 'د) أصفر',
+      'الإجابة الصحيحة: (ب) أزرق',
+    ].join('\n');
+    const analysis = analyseQuestionPaper(paper);
+    expect(analysis.questions[0].correctIndex).toBe(1);
+    expect(analysis.questions[0].answerConflict).toBe(true);
+  });
+
+  it('trusts neither side when the printed letter and wording disagree', () => {
+    const paper = [
+      '1. أي تركيب يمتص الضوء؟', 'أ) الكلوروفيل', 'ب) الجدار الخلوي', 'ج) النواة', 'د) السيتوبلازم',
+      'الإجابة الصحيحة: (ب) الكلوروفيل',
+    ].join('\n');
+    const analysis = analyseQuestionPaper(paper);
+    expect(analysis.questions[0].correctIndex).toBeNull();
+    expect(analysis.questions[0].needsModel).toBe(true);
+  });
+
+  it('reads an unnumbered Arabic paper and inline true/false options', () => {
+    const paper = [
+      'ما عاصمة اليابان؟', 'أ) سيول', 'ب) طوكيو', 'ج) بكين', 'د) بانكوك', 'الإجابة: ب',
+      'أي حيوان من الثدييات؟', 'أ) القرش', 'ب) الدلفين', 'ج) الأخطبوط', 'د) البطريق', 'الإجابة: ب',
+    ].join('\n');
+    const rows = analyserToPipelineQuestions(analyseQuestionPaper(paper)) as any[];
+    expect(rows.map(row => row.correctAnswer)).toEqual(['طوكيو', 'الدلفين']);
+
+    const tf = [
+      '1. الشمس نجم.', 'صح / خطأ', 'الإجابة: صح',
+      '2. The moon is a star.', 'True / False', 'Answer: False',
+    ].join('\n');
+    const tfRows = analyserToPipelineQuestions(analyseQuestionPaper(tf)) as any[];
+    expect(tfRows.map(row => [row.type, row.correctAnswer])).toEqual([['tf', 'صح'], ['tf', 'False']]);
+  });
+
+  it('stops the last question at a singular key heading', () => {
+    const paper = [
+      '1. ما عاصمة اليابان؟', 'أ) سيول', 'ب) طوكيو', 'ج) بكين', 'د) بانكوك',
+      '2. Which planet is red?', 'A) Venus', 'B) Mars', 'C) Jupiter', 'D) Saturn',
+      'مفتاح الإجابة', 'ب-1 B-2',
+    ].join('\n');
+    const rows = analyserToPipelineQuestions(analyseQuestionPaper(paper)) as any[];
+    expect(rows.map(row => row.correctAnswer)).toEqual(['طوكيو', 'Mars']);
+    expect(rows[1].options).toHaveLength(4);
+  });
+});

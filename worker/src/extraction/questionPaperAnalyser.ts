@@ -29,6 +29,8 @@ export interface AnalyserQuestion {
   modelAnswer?: string;
   /** How the answer was found, so a reviewer can see why it is there. */
   answerSource: 'marked' | 'key' | 'label' | 'none';
+  /** The paper's own signals disagree (tick vs printed answer, or letter vs wording). */
+  answerConflict?: boolean;
   /** Set when the block could not be resolved without a model: no options, or no answer found. */
   needsModel: boolean;
   reasons: string[];
@@ -85,7 +87,7 @@ const BULLET_OPTION = /^\s*[\u2022\*\-–—]\s+(.+)$/u;
 /** «الإجابة الصحيحة: ب» — the sheet stating its own answer in words, as the export now prints it. */
 const ANSWER_LABEL = /^\s*(?:(?:الإجابة|الاجابة|الجواب)(?:\s+(?:الصحيحة|النموذجية|المثالية|الصحيح))?\s*[:：]|(?:Correct\s+Answer|Model\s+Answer|Answer|Ans\.?)\s*[:：])\s*(.+)$/iu;
 
-const KEY_HEADING = /^\s*(?:Answer\s+Key|مفتاح\s+(?:الإجابات|الاجابات)|الإجابات\s+الصحيحة|الاجابات\s+الصحيحة)\s*[:：]?\s*$/iu;
+const KEY_HEADING = /^\s*(?:Answer\s+(?:Key|Sheet)|Answers|مفتاح\s+(?:الإجابات|الاجابات|الإجابة|الاجابة|الحل)|الإجابات\s+الصحيحة|الاجابات\s+الصحيحة)\s*[:：]?\s*$/iu;
 const MARK_TOKENS = ['✓', '✔', '☑', '√', '(الصح)', 'الصح)', 'الإجابة:', 'الاجابة:', 'الجواب:'];
 
 /**
@@ -312,6 +314,8 @@ function parseKey(text: string): Map<number, string> {
   const headingAt = Math.max(
     text.lastIndexOf('مفتاح الإجابات'),
     text.lastIndexOf('مفتاح الاجابات'),
+    text.lastIndexOf('مفتاح الإجابة'),
+    text.lastIndexOf('مفتاح الاجابة'),
     text.lastIndexOf('الإجابات الصحيحة'),
     text.lastIndexOf('الاجابات الصحيحة'),
     text.lastIndexOf('Answer Key'),
@@ -542,7 +546,9 @@ export function analyseQuestionPaper(
     if (first) {
       while (first.lines.length > 1
         && first.lines[0].text.trim().length < 60
-        && !/[?:…]\s*$/u.test(first.lines[0].text.trim())) first.lines.shift();
+        && !isOptionLine(first.lines[0].text)
+        && !ANSWER_LABEL.test(first.lines[0].text)
+        && !/[?:؟…]\s*$/u.test(first.lines[0].text.trim())) first.lines.shift();
     }
   }
 
@@ -575,6 +581,13 @@ export function analyseQuestionPaper(
       if (labelAnswer && options_list.length >= 2) continue;
       if (labelAnswer && labelAnswer.split(/\s+/).length >= 3 && options_list.length === 0 && !stripOptionMarker(line.text)) {
         labelAnswer = `${labelAnswer} ${line.text.trim()}`.trim();
+        continue;
+      }
+      // True/false options can share one line with no letters at all: "صح / خطأ", "True / False".
+      const tfInline = line.text.trim().match(/^(صح|صحيح|خطأ|خاطئ|True|False)\s*\/\s*(صح|صحيح|خطأ|خاطئ|True|False)\s*([✓✔☑√])?$/iu);
+      if (tfInline && stemLines.length && !options_list.length) {
+        options_list.push({ label: 'أ', text: tfInline[1], marked: false });
+        options_list.push({ label: 'ب', text: tfInline[2], marked: Boolean(tfInline[3]) });
         continue;
       }
       const leading = takeLeadingMark(line.text);
@@ -671,7 +684,10 @@ export function analyseQuestionPaper(
     const tfPair = optionWords.length === 2
       && ((trueWords.has(optionWords[0]) && falseWords.has(optionWords[1]))
         || (falseWords.has(optionWords[0]) && trueWords.has(optionWords[1])));
-    const labelWord = stripMarks(labelAnswer).replace(/^[\s(\[]*[أ-يa-fA-F][\s)\].,:-]*\s*/u, '').trim().toLowerCase();
+    const rawLabelWord = stripMarks(labelAnswer).trim().toLowerCase();
+    const labelWord = (trueWords.has(rawLabelWord) || falseWords.has(rawLabelWord))
+      ? rawLabelWord
+      : rawLabelWord.replace(/^[\s(\[]*[أ-يa-fA-F][\s)\].,:-]*\s*/u, '').trim();
     const labelIsTf = trueWords.has(labelWord) || falseWords.has(labelWord);
     const type: AnalyserQuestion['type'] = tfPair
       ? 'tf'
@@ -710,20 +726,15 @@ export function analyseQuestionPaper(
         if (option.text && boldSet.has(boldKey(option.text))) option.marked = true;
       }
     }
-    const markedAt = options_list.findIndex(option => option.marked);
-    if (markedAt >= 0) {
-      correctIndex = markedAt;
-      // A shape-segmented paper is one whose structure we could not read from its own numbering, so a
-      // mark found in it is not enough to call an answer settled: the row goes back for review instead.
-      // A red option is the exception: the paper itself printed the answer, which is a mark we can see.
-      const trusted = !shapeSegmented || redAt >= 0;
-      if (!trusted) correctIndex = null;
-      answerSource = trusted ? 'marked' : 'none';
-    } else if (labelAnswer && options_list.length) {
-      // «الإجابة الصحيحة: ب» names the answer by its letter, or by its own wording.
-      // «الإجابة الصحيحة: ب( 1948» names the letter first and then repeats the option's own text.
-      const printedLetter = labelAnswer.match(/^[\s(\[]*([أ-يa-fA-F])/u)?.[1] || '';
-      const byLetter = letterIndex(printedLetter || labelAnswer);
+    // The printed answer under the question outranks a tick: a tick can be a student's, the printed
+    // line is the paper's own key. When the printed letter and the wording beside it name different
+    // options, neither is trusted and the row goes back for review instead of guessing.
+    let labelWanted = -1;
+    let labelDisagrees = false;
+    if (labelAnswer && options_list.length) {
+      const printedLetter = labelAnswer.match(/^[\s(\[]*([أ-يa-fA-F])\s*[)\].,:-]/u)?.[1]
+        || (/^[أ-يa-fA-F]$/u.test(labelAnswer.trim()) ? labelAnswer.trim() : '');
+      const byLetter = printedLetter ? letterIndex(printedLetter) : -1;
       const byText = options_list.findIndex(option => option.text
         && (option.text === stripMarks(labelAnswer) || option.text.toLowerCase() === labelWord));
       // Chips may arrive in stream order with أ printed last, so the letter's position is not the
@@ -732,13 +743,27 @@ export function analyseQuestionPaper(
         ? options_list.findIndex(option => option.label.toLowerCase() === printedLetter.toLowerCase()
           || (printedLetter === 'ا' && option.label === 'أ'))
         : -1;
-      const wanted = byText >= 0 ? byText
-        : byOptionLabel >= 0 ? byOptionLabel
-          : byLetter >= 0 && byLetter < options_list.length ? byLetter : -1;
-      if (wanted >= 0) {
-        correctIndex = wanted;
-        answerSource = 'label';
-      }
+      const letterTarget = byOptionLabel >= 0 ? byOptionLabel
+        : byLetter >= 0 && byLetter < options_list.length ? byLetter : -1;
+      if (byText >= 0 && letterTarget >= 0 && byText !== letterTarget) labelDisagrees = true;
+      else labelWanted = byText >= 0 ? byText : letterTarget;
+    }
+    const markedAt = options_list.findIndex(option => option.marked);
+    let answerConflict = labelDisagrees;
+    if (labelWanted >= 0) {
+      correctIndex = labelWanted;
+      answerSource = 'label';
+      if (markedAt >= 0 && markedAt !== labelWanted) answerConflict = true;
+    } else if (markedAt >= 0) {
+      correctIndex = markedAt;
+      // A shape-segmented paper is one whose structure we could not read from its own numbering, so a
+      // mark found in it is not enough to call an answer settled: the row goes back for review instead.
+      // A red option is the exception: the paper itself printed the answer, which is a mark we can see.
+      const trusted = !shapeSegmented || redAt >= 0;
+      if (!trusted) correctIndex = null;
+      answerSource = trusted ? 'marked' : 'none';
+    } else if (labelDisagrees) {
+      reasons.push('printed answer letter and wording disagree');
     } else if (!shapeSegmented && key.has(block.number) && options_list.length) {
       // A shape-segmented block carries a number this code invented, so a key entry cannot belong to it.
       const wanted = letterIndex(key.get(block.number) as string);
@@ -759,6 +784,7 @@ export function analyseQuestionPaper(
       options: options_list,
       correctIndex,
       ...(modelAnswer ? { modelAnswer } : {}),
+      ...(answerConflict ? { answerConflict } : {}),
       answerSource,
       needsModel: reasons.length > 0,
       reasons,
