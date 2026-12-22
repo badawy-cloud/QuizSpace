@@ -99,6 +99,20 @@ export function parseToolCall(text: string): CosmoToolCall | null {
 
 const QUIZ_NOUN = /(اختبار|كويز|امتحان|سؤال|أسئلة|اسئلة|\bquiz\b|\btest\b)/i;
 const QUIZ_VERB = /(اعمل|أعمل|اعملي|أعملي|سوي|سوّي|اعمله|أعمله|ولد|ولّد|طلع|طلّع|جهّز|جهز|حضّر|حضر|generate|create|make|build)/i;
+/**
+ * How he actually asks, in his own words: «عاوز اختبار في المنصة اسمه physiology». None of these are make-verbs, so
+ * the net below never saw the clearest request he sends - it went to the model alone, and the model answered by
+ * narrating that it had started. A want is a request.
+ */
+const QUIZ_WANT = /(عاوز|عايز|عاوزه|عاوزة|عايزه|محتاج|محتاجه|محتاجة|أريد|اريد|عاوزين|نفسي|حابب|حابه|حابة|ممكن\s+(?:تعمل|اعمل|أعمل))/i;
+/**
+ * …but a want is only a request to build one when the quiz is what is wanted. «عاوز أعرف حاجة عن الاختبار» and
+ * «ايه الفرق بين اختبار وتقييم» both name a quiz and want nothing built, and a quiz nobody asked for is its own
+ * kind of damage.
+ */
+const QUIZ_ABOUT_ONLY = /(أعرف|اعرف|أفهم|افهم|أذاكر|اذاكر|أسأل|اسأل|أشوف|اشوف|افهمني|اشرح|اشرحلي|الفرق\s+بين|ايه\s+الفرق|إيه\s+الفرق|يعني\s+ايه|يعني\s+إيه|أعدل|اعدل|أحذف|احذف|أمسح|امسح|أفتح|افتح|أنشر|انشر|أشارك|شارك|أراجع|اراجع|أحل|احل)/i;
+/** The name he gave the quiz, when he gave one: «اسمه physiology» / «ب اسم physiology» / «باسم physiology». */
+const QUIZ_NAME = /(?:اسمه|اسمها|اسمة|باسم|ب\s+اسم|اسم|called|named)\s*[:«"]?\s*([^\n،,.؟?]{2,80})/i;
 const FILE_HINT = /(من\s+(?:هذا\s+|ده\s+|ال)?ملف|from\s+(?:the|this)\s+file)/i;
 
 const FILE_FORMAT_HINT = /(\bpdf\b|بي\s?دي\s?اف|بى\s?دى\s?اف|\btxt\b|ملف\s+نصي|ملف\s+نص\b|\bcsv\b|\bmarkdown\b)/i;
@@ -242,12 +256,96 @@ export function detectQuizIntent(prompt: string): QuizIntent | null {
   const text = (prompt || '').trim();
   if (!text || text.length > 2000) return null;
   if (!QUIZ_NOUN.test(text)) return null;
-  if (!FILE_HINT.test(text) && !QUIZ_VERB.test(text)) return null;
+  const made = QUIZ_VERB.test(text) || FILE_HINT.test(text);
+  // A want counts only when nothing in the sentence is asking to understand a quiz instead of making one.
+  if (!made && !(QUIZ_WANT.test(text) && !QUIZ_ABOUT_ONLY.test(text))) return null;
   const amountMatch = /(\d{1,3})\s*(?:سؤال|أسئلة|اسئلة|questions?)/i.exec(text);
   const amount = amountMatch ? Math.min(500, Math.max(3, Number(amountMatch[1]))) : 0;
   const difficulty = /صعب|hard|difficult/i.test(text) ? 'صعب' : /سهل|easy/i.test(text) ? 'سهل' : 'متوسط';
   const mode = /(استخرج|استخراج|كما هي|كما هى|extract)/i.test(text) ? 'extract' : 'generate';
-  return { topic: text.slice(0, 600), amount, difficulty, mode };
+  // When he names the quiz, the name is the subject: «physiology», not the whole sentence with the ask in it.
+  const named = QUIZ_NAME.exec(text)?.[1]?.trim();
+  const topic = (named && named.length >= 2 ? named : text).slice(0, 600);
+  return { topic, amount, difficulty, mode };
+}
+
+/**
+ * What this turn actually did, so a claim can be checked against it. A reply that says "I opened it" is only true when
+ * the opening tool ran; a reply that says "I'll look" is only acceptable when the search behind it already happened.
+ */
+export interface ActedThisTurn {
+  tools?: readonly string[];
+  actions?: readonly string[];
+}
+
+const QUIZ_START_CLAIM = /(بدأت\s+(?:عملية\s+)?(?:توليد|إنشاء|انشاء|تحضير)\s*(?:ال)?(?:اختبار|كويز|امتحان)|بدأ\s+(?:توليد|إنشاء)\s+(?:ال)?اختبار|جاري\s+(?:توليد|إنشاء)\s+(?:ال)?(?:اختبار|كويز))/;
+const QUIZ_OPEN_CLAIM = /(?:هفتح\s+(?:لك|ليك)|فتحت\s+(?:لك|ليك)|فتحته\s+(?:لك|ليك)|سأفتح\s+(?:لك|ليك)|i'?ll open|i opened)/i;
+const SEARCH_CLAIM = /(?:هدوّ?ر|هبحث|بحثت\s+(?:لك|ليك)|سأبحث|هشوف|هجيب\s+(?:لك|ليك)|i'?ll (?:search|look|check)|let me (?:search|look|check))/i;
+const WAIT_CLAIM = /(?:لحظة\s*(?:واحدة|واحده|صغيرة|صغيره)|ثواني|استنّى|استنى|انتظر|one (?:moment|second)|just a (?:moment|second)|give me a (?:moment|second))/i;
+
+/**
+ * A promise the turn cannot keep, or a claim it cannot back: the reply says work is happening or has happened, and
+ * nothing in the turn did it. This is the fault he hit - "حاضر، هدوّر على الاختبار ده في المنصة. لحظة واحدة." and then
+ * silence, with no search ever run - so the check is written against what the turn actually did, not against how the
+ * sentence is phrased alone.
+ */
+export function promisesWorkWithoutActing(text: string, acted: ActedThisTurn = {}): boolean {
+  const clean = sanitizeCosmoText(text);
+  if (!clean) return false;
+  const tools = acted.tools || [];
+  const actions = acted.actions || [];
+  if (QUIZ_START_CLAIM.test(clean) && !tools.includes('generate_quiz') && !actions.includes('generate_quiz')) return true;
+  if (QUIZ_OPEN_CLAIM.test(clean) && !tools.includes('open_quiz') && !actions.includes('quiz')) return true;
+  if (SEARCH_CLAIM.test(clean) && !tools.some(tool => tool.startsWith('search_'))) return true;
+  // A bare "one moment" is a promise of whatever comes next, so it only stands when something already ran.
+  if (WAIT_CLAIM.test(clean) && tools.length === 0 && actions.length === 0) return true;
+  return false;
+}
+
+/**
+ * The one round that turns a promise into work. It is deliberately not a rewrite of the model's words: the model is
+ * told the promise it just made was empty and must either call the tool now or say plainly that it cannot. When even
+ * that comes back as another promise, the person gets the honest line below instead of waiting forever.
+ */
+export const COSMO_ACTION_NUDGE = 'ردّك وعد المستخدم بحاجة أو قال إنها اتعملت، ومفيش أداة اتنفذت في الدور ده. نادِ الآن الأداة المناسبة للطلب بنفس صيغة النداء وحدها وبدون أي نص، وسيوصلك ناتجها. لو مفيش أداة تنفّذ الطلب ده، اكتب ردًا صادقًا قصيرًا يقول للمستخدم إنك مش قادر تنفّذه هنا، وبدون أي وعد.';
+
+export const COSMO_PROMISE_FAILED_TEXT = 'معلش، مش قدرت أنفّذ الطلب ده دلوقتي، فمش هعدك بحاجة مش هتحصل. جرّب تبعته تاني أو قولهولي بشكل تاني وأنا أنفّذه.';
+
+/**
+ * One retry that forces the promised work through the real tool, the same shape as deliverFileViaTool. Returns null
+ * when there was nothing to recover, so a normal answer is never touched.
+ */
+export async function recoverUnkeptPromise(
+  env: Env,
+  work: any[],
+  priorText: string,
+  ctx: CosmoToolContext,
+  genOptions: Record<string, unknown>,
+  acted: ActedThisTurn = {},
+): Promise<{ text: string; tool?: string; label?: string; action?: CosmoAction } | null> {
+  if (!promisesWorkWithoutActing(priorText, acted)) return null;
+  const asked = [...work, { role: 'assistant', content: priorText || '...' }, { role: 'user', content: COSMO_ACTION_NUDGE }];
+  try {
+    const retry = await generateWithProviderChain(env, asked, { timeoutMs: 60_000, ...genOptions } as never);
+    const call = parseToolCall(retry.text);
+    if (!call) {
+      // An honest "I cannot do this here" is a finished turn; a second promise is not.
+      return { text: promisesWorkWithoutActing(retry.text, acted) ? COSMO_PROMISE_FAILED_TEXT : retry.text };
+    }
+    const outcome = await runCosmoTool(call, ctx);
+    const answered = await generateWithProviderChain(env, [
+      ...asked,
+      { role: 'assistant', content: retry.text },
+      { role: 'user', content: `<tool_result name="${call.name}" ok="${outcome.ok}">\n${outcome.result}\n</tool_result>\nأجب المستخدم الآن بلغته معتمدًا على النتيجة، وبدون أي وعد بعمل لسه هيحصل.` },
+    ], { timeoutMs: 60_000, ...genOptions } as never);
+    const actedNow = { tools: [...(acted.tools || []), call.name], actions: [...(acted.actions || []), ...(outcome.action ? [outcome.action.type] : [])] };
+    const text = promisesWorkWithoutActing(answered.text, actedNow) ? COSMO_PROMISE_FAILED_TEXT : answered.text;
+    return { text, tool: call.name, label: outcome.label, action: outcome.action };
+  } catch (error) {
+    console.warn('cosmo promise recovery failed', error);
+    // A tool or provider that broke is a failure the person must see, not silence after a promise.
+    return { text: COSMO_PROMISE_FAILED_TEXT };
+  }
 }
 
 const str = (v: unknown, max: number): string | null => (typeof v === 'string' && v.trim() && v.length <= max ? v.trim() : null);

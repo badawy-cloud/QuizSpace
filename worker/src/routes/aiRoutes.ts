@@ -68,7 +68,7 @@ import { COSMO_LIMIT_UPLOAD_TEXT, checkCosmoQuota, uploadTooLarge } from '../cos
 import { canReadQuizForEssayGrade } from '../essayGradeAccess';
 import { checkAiDailyCap } from '../aiDailyCaps';
 import { latestCosmoFile } from '../cosmoFiles';
-import { COSMO_CONVERT_INSTRUCTION, COSMO_EDIT_INSTRUCTION, COSMO_MAX_TOOL_ROUNDS, COSMO_PDF_INSTRUCTION, COSMO_TOOL_INSTRUCTION, detectEditIntent, detectConvertIntent, detectPdfIntent, runCosmoEditLoop, runCosmoConvertLoop, runCosmoPdfLoop, COSMO_FILE_DONE_TEXT, fileDeliveryText, deliverFileViaTool, detectFileIntent, detectQuizIntent, enforceFileTruth, parseToolCall, runCosmoTool } from '../cosmoTools';
+import { COSMO_CONVERT_INSTRUCTION, COSMO_EDIT_INSTRUCTION, COSMO_MAX_TOOL_ROUNDS, COSMO_PDF_INSTRUCTION, COSMO_TOOL_INSTRUCTION, detectEditIntent, detectConvertIntent, detectPdfIntent, runCosmoEditLoop, runCosmoConvertLoop, runCosmoPdfLoop, COSMO_FILE_DONE_TEXT, fileDeliveryText, deliverFileViaTool, detectFileIntent, detectQuizIntent, enforceFileTruth, parseToolCall, recoverUnkeptPromise, runCosmoTool } from '../cosmoTools';
 import { json, routePath, type RouteContext, type RouteResult, isAuthenticated } from '../routes';
 import { IMAGE_PROMPT_MAX, readImageJob, submitImageJob } from '../providerImages';
 
@@ -2599,6 +2599,7 @@ ${extraInstruction}`;
       }
     }
     if (!isAnswerReview) text = enforceFileTruth(text, madeFile, askedFile, toolErrored);
+    let startedQuiz = false;
     if (!isAnswerReview && !madeFile) {
       const intent = detectQuizIntent(typeof body.prompt === 'string' ? body.prompt : '');
       if (intent) {
@@ -2609,10 +2610,33 @@ ${extraInstruction}`;
         cosmoTool = { name: 'generate_quiz', status: outcome.ok ? 'done' : 'error', label: outcome.label };
         if (outcome.action) {
           cosmoAction = outcome.action;
+          startedQuiz = true;
           const fileName = typeof body.attachment?.name === 'string' ? body.attachment.name.trim().slice(0, 60) : '';
           const label = fileName ? `من ملف «${fileName}»` : `عن «${intent.topic.slice(0, 80)}»`;
           text = `تمام! بدأت توليد الاختبار ${label}، وهيظهر هنا أول ما يخلص.`;
         }
+      }
+    }
+    // A promise the turn did not keep ("هدوّر ... لحظة واحدة") must never be the whole reply: the retry makes the
+    // model do the thing it just announced, and when it cannot, the person is told so in the same turn.
+    if (!isAnswerReview && !madeFile && !startedQuiz) {
+      const requestText = messages.filter((message: any) => message.role === 'user').slice(-4)
+        .map((message: any) => (typeof message.content === 'string' ? message.content : ''))
+        .join('\n');
+      const recovered = await recoverUnkeptPromise(
+        env,
+        messages,
+        text,
+        { env, request, userId: String(userId), isGuest: userId === 'guest' || userId === 'placeholder-user', requestText },
+        { reasoning_effort, preferInception: true },
+        // This route runs at most one tool per turn, and both paths that do set madeFile or startedQuiz above, so a
+        // promise reaching here has nothing behind it.
+        { tools: [], actions: [] },
+      );
+      if (recovered) {
+        text = recovered.text;
+        if (recovered.tool) cosmoTool = { name: recovered.tool, status: 'done', label: recovered.label || recovered.tool };
+        if (recovered.action) cosmoAction = recovered.action;
       }
     }
     return json({ text, cosmo_action: cosmoAction, cosmo_tool: cosmoTool }, 200, headers);
@@ -2671,6 +2695,8 @@ ${extraInstruction}`;
           let madeFile = false;
           let toolErrored = false;
           const used: string[] = [];
+          // Every action the client was handed this turn, so a claim can be checked against what really happened.
+          const actionsRun: string[] = [];
           for (;;) {
             const call = parseToolCall(result.text);
             if (!call) break;
@@ -2692,6 +2718,7 @@ ${extraInstruction}`;
             if (outcome.action) {
               if (outcome.action.type === 'generate_quiz') startedQuiz = true;
               if (outcome.action.type === 'file') madeFile = true;
+              actionsRun.push(outcome.action.type);
               send({ cosmo_action: outcome.action });
             }
             work.push(
@@ -2710,6 +2737,7 @@ ${extraInstruction}`;
             if (delivered?.outcome.action) {
               send({ cosmo_tool: { name: 'create_file', status: 'done', label: delivered.outcome.label } });
               send({ cosmo_action: delivered.outcome.action });
+              actionsRun.push(delivered.outcome.action.type);
               madeFile = true;
               result = { ...result, text: fileDeliveryText(delivered.outcome.action) };
             }
@@ -2729,9 +2757,32 @@ ${extraInstruction}`;
             send({ cosmo_tool: { name: 'generate_quiz', status: outcome.ok ? 'done' : 'error', label: outcome.label } });
             if (outcome.action) {
               send({ cosmo_action: outcome.action });
+              actionsRun.push(outcome.action.type);
+              startedQuiz = true;
               const fileName = typeof body.attachment?.name === 'string' ? body.attachment.name.trim().slice(0, 60) : '';
               const label = fileName ? `من ملف «${fileName}»` : `عن «${forcedQuiz.topic.slice(0, 80)}»`;
               result = { ...result, text: `تمام! بدأت توليد الاختبار ${label}، وهيظهر هنا أول ما يخلص.` };
+            }
+          }
+          // A promise the turn did not keep is the fault he hit: «حاضر، هدوّر على الاختبار ده في المنصة. لحظة واحدة.»
+          // and then nothing, with no search ever run. One forced round makes the model do what it announced; if it
+          // still only promises, the turn ends with the honest line instead of a promise nobody will keep.
+          if (!madeFile && !startedQuiz) {
+            const requestText = work.filter((message: any) => message.role === 'user').slice(-4)
+              .map((message: any) => (typeof message.content === 'string' ? message.content : ''))
+              .join('\n');
+            const recovered = await recoverUnkeptPromise(
+              env,
+              work,
+              result.text,
+              { env, request, userId: String(userId), isGuest, requestText },
+              { reasoning_effort, preferInception: true },
+              { tools: used, actions: actionsRun },
+            );
+            if (recovered) {
+              if (recovered.tool) send({ cosmo_tool: { name: recovered.tool, status: 'done', label: recovered.label || recovered.tool } });
+              if (recovered.action) send({ cosmo_action: recovered.action });
+              result = { ...result, text: recovered.text };
             }
           }
           meta.setAiProvider(result.provider);
