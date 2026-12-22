@@ -88,22 +88,23 @@ Rules:
 - For Essay/Short answer questions, use type "essay" and leave options as an empty array [].
 - For MCQ and true/false questions, set correctIndex only when the source explicitly provides the answer; it must point to the matching option. If the source has no answer key, use null and do not guess.
 - Set correctAnswer to the exact answer text when it is explicitly available; never fabricate an answer or explanation.
-- Return JSON only in the following format:
+- Return JSON only, in exactly this shape. The words inside ⟨⟩ mark a slot the file's own text goes into; they are never written into the answer.
 {
-  "title": "Quiz Title",
-  "description": "Quiz Description",
+  "title": "⟨a title taken from the file, or built from its first line⟩",
+  "description": "⟨one line describing the file⟩",
   "questions": [
     {
       "number": 1,
-      "text": "Question text...",
+      "text": "⟨the question, copied from the file⟩",
       "type": "mcq",
-      "options": ["Option 1", "Option 2"],
+      "options": ["⟨option 1 from the file⟩", "⟨option 2 from the file⟩"],
       "correctIndex": 0,
-      "correctAnswer": "The correct answer text",
-      "explanation": "Brief explanation"
+      "correctAnswer": "⟨the answer the file itself prints⟩",
+      "explanation": ""
     }
   ]
 }
+- These instructions are not part of the file: never copy an example, a placeholder or a sentence from them into a question.
 ${customInstruction?.trim() ? `Additional instructions: ${customInstruction.trim().slice(0, 2000)}` : ''}`;
 }
 

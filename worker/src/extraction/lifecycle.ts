@@ -649,7 +649,8 @@ export async function processExtractionJobChunk(
           },
         },
       ],
-    }], AI_VISION_FALLBACKS);
+    // The same temperature the text path uses for a copy job: low enough to stay literal to the page.
+    }], AI_VISION_FALLBACKS, { temperature: 0.1 });
     const questions = normalizeQuestions(parseJson(request.text), parseAllowedQuestionTypes(parent.custom_instruction)).map((question) => ({
       ...question,
       fingerprint: questionFingerprint(question),

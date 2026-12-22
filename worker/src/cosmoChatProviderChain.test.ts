@@ -9,7 +9,9 @@ const clientSource = readFileSync(resolve(process.cwd(), 'src/services/aiWorkerC
 describe('Cosmo chat provider wiring', () => {
   it('uses Mercury 3 for text', () => {
     expect(providerSource).toContain("export const INCEPTION_MODEL = 'mercury-3'");
-    expect(providerSource).toContain("[[callInception, 'inception', INCEPTION_MODEL], [callXkiro, 'xkiro', XKIRO_VISION_MODEL]]");
+    // Inception leads the text chain until mercury-3 retires on 28 December 2026; Groq then writes in its place.
+    expect(providerSource).toContain("if (retired) chain.push([callGroqText, 'groq', GROQ_TEXT_MODEL]);");
+    expect(providerSource).toContain("else chain.push([callInception, 'inception', INCEPTION_MODEL]);");
     expect(workerSource).toContain('const result = await generateWithProviderChain(env, messages');
   });
 

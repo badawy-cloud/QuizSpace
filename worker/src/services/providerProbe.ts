@@ -8,6 +8,7 @@ import {
   CEREBRAS_VISION_MODEL,
   ZAI_VISION_MODEL,
   GEMINI_VISION_MODEL,
+  NIM_TEXT_MODEL,
   xkiroChatBody,
 } from '../providerChain';
 
@@ -18,7 +19,7 @@ import {
 const PROBE_TIMEOUT_MS = 8_000;
 const PROBE_PROMPT = 'ping';
 
-export const PROBE_PROVIDERS = ['gemini', 'xkiro', 'inception', 'cerebras', 'groq', 'zai', 'workers-ai-text'] as const;
+export const PROBE_PROVIDERS = ['gemini', 'xkiro', 'inception', 'nim', 'cerebras', 'groq', 'zai', 'workers-ai-text'] as const;
 export type ProbeProvider = typeof PROBE_PROVIDERS[number];
 
 export type ProbeResult = {
@@ -37,6 +38,7 @@ export function providerHasCredentials(env: Env, provider: string): boolean {
     case 'groq': return Boolean(env.GROQ_API_KEY);
     case 'zai': return Boolean(env.ZAI_API_KEY);
     case 'gemini': return Boolean(env.GEMINI_API_KEY);
+    case 'nim': return providerKeyPool(env, 'nim').length > 0;
     case 'workers-ai-text': return Boolean(env.AI);
     default: return false;
   }
@@ -154,6 +156,24 @@ export async function probeProvider(env: Env, provider: string): Promise<ProbeRe
       } finally {
         clearTimeout(timer);
       }
+    }
+    case 'nim': {
+      const pool = providerKeyPool(env, 'nim');
+      if (!pool.length) return { ok: false, latencyMs: 0, status: null, message: 'no key' };
+      // One spent key must not read as "NIM is down": the probe walks the pool and parks the key that refused.
+      let last: ProbeResult = { ok: false, latencyMs: 0, status: null, message: 'no key answered' };
+      for (const entry of keysForAttempt('nim', pool).attempt) {
+        const result = await probeChatProvider('https://integrate.api.nvidia.com/v1/chat/completions', entry.key, {
+          model: NIM_TEXT_MODEL, messages, max_tokens: 1,
+        });
+        if (result.ok) { releaseKey('nim', entry.index); return result; }
+        last = { ...result, message: scrubKeys(env, result.message) };
+        const failure = Object.assign(new Error(last.message), { status: result.status, retryAfterMs: result.retryAfterMs });
+        if (!isKeyPaceFailure(failure)) return last;
+        parkKey('nim', entry.index, keyParkMs(failure));
+        console.warn(`nim probe: key ${entry.index} parked after ${result.status ?? 'an error'}`);
+      }
+      return last;
     }
     case 'zai':
       if (!env.ZAI_API_KEY) return { ok: false, latencyMs: 0, status: null, message: 'no key' };

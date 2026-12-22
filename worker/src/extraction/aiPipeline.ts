@@ -296,7 +296,9 @@ export async function generateQuestionsFromText(
         const response = await callAiWithFallback(env, chunkMessages, AI_TEXT_FALLBACKS, {
           // An Arabic question with four options and an explanation needs roughly 350-450 tokens; a smaller budget cut the JSON short and lost most of a section's questions.
           maxTokens: chunkTarget ? Math.min(12_000, Math.max(4_000, chunkTarget * 450)) : 8_000,
-          temperature: 0.2,
+          // A copy job wants the least imagination the provider will allow: 0.1, not 0, because some providers treat
+          // 0 as "unset". Only a composing run, which writes its own questions, keeps 0.2.
+          temperature: job.extraction_mode === 'generate' ? 0.2 : 0.1,
           validateResponse: text => {
             const quiz = parseJson(text);
             const questions = validateGeneratedQuestions(normalizeQuestions(quiz, allowedTypes));
@@ -492,7 +494,8 @@ export async function extractJobQuiz(
     env,
     [{ role: 'user', content }],
     AI_VISION_FALLBACKS,
-    { maxTokens: job.extraction_mode === 'generate' && job.requested_question_count ? 8_000 : 12_000, temperature: 0.2 },
+    // Reading a file is a copy job: 0.1 keeps the model literal to the page. A composing run keeps 0.2.
+    { maxTokens: job.extraction_mode === 'generate' && job.requested_question_count ? 8_000 : 12_000, temperature: job.extraction_mode === 'generate' ? 0.2 : 0.1 },
   );
   const quiz = parseJson(response.text);
   const questions = normalizeQuestions(quiz, parseAllowedQuestionTypes(job.custom_instruction));

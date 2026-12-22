@@ -91,7 +91,7 @@ function safeExtractionProgressMessage(message: string | undefined, isAr: boolea
   const value = String(message || '').trim();
   if (!value) return fallback;
   const sanitized = value
-    .replace(/\b(nemotron|mercury(?:-decide)?|openrouter|openai|groq|inception|xkiro)\b/gi, isAr ? 'المحرك' : 'the engine')
+    .replace(/\b(nemotron|mercury(?:-decide)?|openrouter|openai|groq|inception|xkiro|nvidia|nim)\b/gi, isAr ? 'المحرك' : 'the engine')
     .replace(/\b(?:ai\s+)?model\b/gi, isAr ? 'المحرك' : 'the engine')
     .replace(/\bprovider\b/gi, isAr ? 'المحرك' : 'the engine');
   return sanitized || fallback;

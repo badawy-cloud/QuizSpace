@@ -28,6 +28,7 @@ const BASE_SECRET: Record<string, string> = {
   cerebras: 'CEREBRAS_API_KEY',
   groq: 'GROQ_API_KEY',
   zai: 'ZAI_API_KEY',
+  nim: 'NVIDIA_NIM_API_KEY',
 };
 
 /** Rate limit with no `retry-after`: short park, because a pace refusal is usually a moment. */

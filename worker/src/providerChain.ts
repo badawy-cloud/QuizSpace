@@ -38,6 +38,10 @@ export const PROVIDER_TIERS: Record<string, ModelTier> = {
   'workers-ai': 'weak',
   zai: 'unmeasured',
   gemini: 'unmeasured',
+  // The owner named NIM for extraction and JSON on 22 Dec 2026, but a tier is a number on his own files and NIM has
+  // none yet, so it sits at medium: every text and vision call can use it, and the strong-only literal extraction
+  // path skips it until a measurement places it. PROVIDER_TIER_FORCE=nim is that measurement.
+  nim: 'medium',
 };
 
 const TIER_RANK: Record<ModelTier, number> = { weak: 0, medium: 1, strong: 2, unmeasured: 1 };
@@ -85,6 +89,16 @@ export type ProviderOptions = {
 };
 
 export const INCEPTION_MODEL = 'mercury-3';
+/**
+ * Inception's mercury-3 is available to the owner until 28 December 2026; from that day Groq writes in its place.
+ * The date is one constant so the switch happens on its own: a deployment nobody touches again still stops sending
+ * work to a model that no longer answers.
+ */
+export const MERCURY3_RETIRES_AT = Date.parse('2026-12-28T00:00:00Z');
+
+export function mercury3Retired(now = Date.now()): boolean {
+  return now >= MERCURY3_RETIRES_AT;
+}
 /**
  * The model that served every xKiro request before the switch. It stays in the chain as the fallback, so naming a
  * new model can slow a request down but can never take a feature off the air.
@@ -178,6 +192,17 @@ export const GROQ_TEXT_MODEL = 'openai/gpt-oss-120b';
 export const ZAI_VISION_MODEL = 'glm-4.6v-flash';
 export const ZAI_TEXT_MODEL = 'glm-4.7-flash';
 export const WORKERS_AI_TEXT_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
+/**
+ * NVIDIA NIM (build.nvidia.com), chosen by the owner on 22 Dec 2026 for both halves of the work: the vision model
+ * reads scanned Arabic papers, and the text model writes extraction and JSON. It is free for development and
+ * evaluation, about 40 requests a minute with no daily cap, and the key runs to 22 June 2027, so it is what answers
+ * when a per-day quota is spent (Gemini Flash-Lite's 500, Groq's). The catalogue speaks the OpenAI chat shape, which
+ * is why its calls look like Groq's.
+ */
+export const NIM_VISION_MODEL = 'meta/llama-3.2-90b-vision-instruct';
+export const NIM_TEXT_MODEL = 'meta/llama-3.3-70b-instruct';
+/** Asked only where reasoning is the job itself: linking an answer key, or a row the reader is unsure of. */
+export const NIM_REASONING_MODEL = 'deepseek-ai/deepseek-r1';
 
 /**
  * What one provider attempt returns. A string is a plain answer; the object carries which pool key served it,
@@ -198,6 +223,7 @@ const XKIRO_URL = 'https://api.xkiro.com/v1/chat/completions';
 const CEREBRAS_URL = 'https://api.cerebras.ai/v1/chat/completions';
 const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const ZAI_URL = 'https://api.z.ai/api/paas/v4/chat/completions';
+const NIM_URL = 'https://integrate.api.nvidia.com/v1/chat/completions';
 
 function timeoutFor(ms: number) {
   const controller = new AbortController();
@@ -537,6 +563,59 @@ function callZaiText(env: Env, messages: ProviderMessage[], options: ProviderOpt
   return callZai(env, messages, options, ZAI_TEXT_MODEL);
 }
 
+/**
+ * NVIDIA NIM. One request shape for both halves, because the catalogue takes the OpenAI chat shape.
+ *
+ * Its key is a pool like every other provider's (NVIDIA_NIM_API_KEY_1..24, then NVIDIA_NIM_API_KEYS, then
+ * NVIDIA_NIM_API_KEY), so a second key is a secret and never an edit. `reasoning_effort` is not sent: the catalogue
+ * rejects a field a model does not declare, and the reasoning model reasons on its own. `response_format` is left out
+ * for the same reason; the prompts already ask for JSON and the caller's validator is what decides.
+ */
+async function callNim(env: Env, messages: ProviderMessage[], options: ProviderOptions, model: string): Promise<ProviderOutput> {
+  const pool = providerKeyPool(env, 'nim');
+  if (!pool.length) throw new Error('NVIDIA NIM is unavailable for this request');
+  const plan = keysForAttempt('nim', pool);
+  const tried: number[] = [];
+  let lastError: unknown;
+  for (const entry of plan.attempt) {
+    tried.push(entry.index);
+    try {
+      const text = await requestJson(NIM_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${entry.key}` },
+        body: JSON.stringify({
+          model,
+          messages,
+          max_tokens: options.max_tokens || 8_000,
+          ...(options.temperature != null ? { temperature: options.temperature } : {}),
+        }),
+      }, 'nim', model, options.timeoutMs || 60_000);
+      releaseKey('nim', entry.index);
+      return { text, model, ...(pool.length > 1 ? { keyIndex: entry.index } : {}) };
+    } catch (rawError) {
+      // Some providers echo the credential in an error body; nothing leaves here carrying a key.
+      const error = scrubProviderError(env, rawError);
+      if (!isKeyPaceFailure(error)) throw error;
+      const waitMs = keyParkMs(error);
+      parkKey('nim', entry.index, waitMs);
+      console.warn(`nim ${model} key ${entry.index} parked for ${Math.round(waitMs / 1_000)}s after ${keyFailureKind(error)}`);
+      lastError = error;
+    }
+  }
+  // One key is the plain single-key setup: hand back exactly what it said.
+  if (tried.length <= 1 && lastError) throw lastError;
+  const status = (lastError as { status?: number } | null)?.status;
+  throw new ProviderKeyPoolError('nim', tried.length, typeof status === 'number' ? status : null, lastWord(lastError));
+}
+
+function callNimText(env: Env, messages: ProviderMessage[], options: ProviderOptions) {
+  return callNim(env, messages, options, NIM_TEXT_MODEL);
+}
+
+function callNimVision(env: Env, messages: ProviderMessage[], options: ProviderOptions) {
+  return callNim(env, messages, options, NIM_VISION_MODEL);
+}
+
 /** Last resort for text: Workers AI needs no key at all, so a text feature still answers when every keyed provider is
  * spent. It shares the account's 10,000 free neurons a day with image generation, so it is the last entry, never first. */
 async function callWorkersAiText(env: Env, messages: ProviderMessage[], options: ProviderOptions) {
@@ -700,6 +779,7 @@ function hasCredentials(env: Env, provider: string) {
     case 'groq': return Boolean(env.GROQ_API_KEY);
     case 'zai': return Boolean(env.ZAI_API_KEY);
     case 'gemini': return Boolean(env.GEMINI_API_KEY);
+    case 'nim': return hasProviderKeys(env, 'nim');
     default: return false;
   }
 }
@@ -752,42 +832,67 @@ export async function generateSectionText(env: Env, messages: ProviderMessage[],
   return generateWithProviderChain(env, messages, options);
 }
 
+/**
+ * The order an image is read in.
+ *
+ * Gemini Flash-Lite first: the owner measured it as the best reader of his own papers on 22 Dec 2026, fully correct
+ * in a second with 500 requests a day per project. NIM's vision model second: it reads the same pages, has no daily
+ * cap, and exists so a spent daily quota does not leave a scanned page unread. The free readers follow, Workers AI
+ * last, because its neurons are a 10,000-a-day budget shared with image generation.
+ */
+function visionAttempts(env: Env): Array<[ProviderCall, string, string]> {
+  const free: Array<[ProviderCall, string, string]> = [
+    [callCerebrasVision, 'cerebras', CEREBRAS_VISION_MODEL],
+    [callGroqVision, 'groq', GROQ_VISION_MODEL],
+    [callZaiVision, 'zai', ZAI_VISION_MODEL],
+  ];
+  // The order below keeps the chain that was already there and puts NIM second, as the owner asked. The old chain
+  // was not the same in both cases - with a Gemini key the free readers sat ahead of xKiro, and without one xKiro
+  // led - so the two shapes are written out rather than forced into one.
+  const chain: Array<[ProviderCall, string, string]> = env.GEMINI_API_KEY
+    ? [
+        [callGeminiVision, 'gemini', GEMINI_VISION_MODEL],
+        [callNimVision, 'nim', NIM_VISION_MODEL],
+        ...free,
+        [callXkiro, 'xkiro', XKIRO_VISION_MODEL],
+      ]
+    : [
+        [callXkiro, 'xkiro', XKIRO_VISION_MODEL],
+        [callNimVision, 'nim', NIM_VISION_MODEL],
+        ...free,
+      ];
+  if (env.AI) chain.push([callWorkersAiVision, 'workers-ai', WORKERS_AI_VISION_MODEL]);
+  return chain;
+}
+
+/**
+ * The order a text call is answered in.
+ *
+ * Inception's mercury-3 leads until it retires on 28 December 2026; after that Groq writes in its place, which is the
+ * owner's instruction from 22 Dec 2026 rather than an edit to remember that day. xKiro stays behind the leading
+ * model, NIM follows as the fallback with no daily cap, then the free tiers, and Workers AI ends the chain because it
+ * needs no key at all. A caller that explicitly asks for xKiro (preferXkiro) still gets it first.
+ */
+function textAttempts(options: ProviderOptions, now = Date.now()): Array<[ProviderCall, string, string]> {
+  const retired = mercury3Retired(now);
+  const chain: Array<[ProviderCall, string, string]> = [];
+  if (options.preferXkiro) chain.push([callXkiro, 'xkiro', XKIRO_VISION_MODEL]);
+  if (retired) chain.push([callGroqText, 'groq', GROQ_TEXT_MODEL]);
+  else chain.push([callInception, 'inception', INCEPTION_MODEL]);
+  if (!options.preferXkiro) chain.push([callXkiro, 'xkiro', XKIRO_VISION_MODEL]);
+  chain.push([callNimText, 'nim', NIM_TEXT_MODEL]);
+  if (!retired) chain.push([callGroqText, 'groq', GROQ_TEXT_MODEL]);
+  chain.push([callZaiText, 'zai', ZAI_TEXT_MODEL], [callWorkersAiText, 'workers-ai-text', WORKERS_AI_TEXT_MODEL]);
+  return chain;
+}
+
 export async function generateWithProviderChain(env: Env, messages: ProviderMessage[], options: ProviderOptions = {}): Promise<ProviderAnswer> {
   const multimodal = isMultimodal(messages);
-  const attempts: Array<[ProviderCall, string, string]> = multimodal
-    ? [
-        // Gemini first for anything with an image: it is the reader that handles Arabic RTL, colour and tick
-        // marks on the same page, which is the case the text parsers cannot reach at all.
-        ...(env.GEMINI_API_KEY ? [[callGeminiVision, 'gemini', GEMINI_VISION_MODEL] as [ProviderCall, string, string]] : []),
-        [callXkiro, 'xkiro', XKIRO_VISION_MODEL],
-        // A 429 from the primary reader must not end the turn: this is the fallback that exists for it.
-        ...(env.AI ? [[callWorkersAiVision, 'workers-ai', WORKERS_AI_VISION_MODEL] as [ProviderCall, string, string]] : []),
-      ]
-    // Inception first for every text call, site-wide: the owner has a large quota there and prefers
-    // how it writes. preferInception is kept on the call sites but no longer changes the order - the
-    // text chain starts at Inception whether or not a caller asks for it. The rest of the chain is
-    // untouched, so a dead or exhausted Inception still falls through exactly as before.
-    // A caller that explicitly asks for xKiro (preferXkiro) still gets it first; everything else
-    // starts at Inception.
-    : options.preferXkiro
-      ? [[callXkiro, 'xkiro', XKIRO_VISION_MODEL], [callInception, 'inception', INCEPTION_MODEL]]
-      : [[callInception, 'inception', INCEPTION_MODEL], [callXkiro, 'xkiro', XKIRO_VISION_MODEL]];
-  // Free tiers sit behind the paid chain: they answer when a quota is spent, and a deployment with no free key behaves
-  // exactly as it did before they existed. Text ends on Workers AI, which needs no key at all.
-  if (multimodal) {
-    // The free readers go ahead of Workers AI: both read Arabic better than the 11B model, and Workers AI's neurons are
-    // a 10,000-a-day budget shared with image generation, so it should be the last thing asked, not the second.
-    attempts.splice(1, 0, [callCerebrasVision, 'cerebras', CEREBRAS_VISION_MODEL], [callGroqVision, 'groq', GROQ_VISION_MODEL], [callZaiVision, 'zai', ZAI_VISION_MODEL]);
-  }
-  else attempts.push(
-    [callGroqText, 'groq', GROQ_TEXT_MODEL],
-    [callZaiText, 'zai', ZAI_TEXT_MODEL],
-    [callWorkersAiText, 'workers-ai-text', WORKERS_AI_TEXT_MODEL],
-  );
+  const attempts: Array<[ProviderCall, string, string]> = multimodal ? visionAttempts(env) : textAttempts(options);
   // Free first for housekeeping work. The order only changes, never the set: a deployment without free keys
   // behaves exactly as it did before.
   if (options.preferFree) {
-    const freeOrder = ['groq', 'zai', 'workers-ai-text', 'xkiro', 'inception'];
+    const freeOrder = ['nim', 'groq', 'zai', 'workers-ai-text', 'xkiro', 'inception'];
     const rank = (provider: string) => {
       const index = freeOrder.indexOf(provider);
       return index < 0 ? freeOrder.length : index;

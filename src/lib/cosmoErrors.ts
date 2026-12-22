@@ -2,7 +2,7 @@
  * What a student sees when Cosmo fails. A provider name, a model name and a status code are diagnostics, not an
  * explanation: they belong in the log, and the person gets one clean line in their own language.
  */
-const PROVIDER_DIAGNOSTIC = /(failed \(\d{3}\)|rate.?limit|too many requests|\b(429|500|502|503|504)\b|xkiro|cohere|inception|mercury|workers ai|provider)/i;
+const PROVIDER_DIAGNOSTIC = /(failed \(\d{3}\)|rate.?limit|too many requests|\b(429|500|502|503|504)\b|xkiro|cohere|inception|mercury|workers ai|nvidia|nim|provider)/i;
 
 export const COSMO_BUSY_TEXT = 'كوزمو مشغول دلوقتي ومقدرتش أرد. جرّب تاني بعد دقيقة.';
 export const COSMO_BUSY_TEXT_EN = 'Cosmo is busy right now and could not answer. Try again in a minute.';

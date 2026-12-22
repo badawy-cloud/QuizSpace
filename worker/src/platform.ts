@@ -48,6 +48,12 @@ export interface Env {
   UNSUBSCRIBE_SECRET?: string;
   /** Google AI Studio key for the Gemini flash models (vision reader for Arabic and visual PDFs). */
   GEMINI_API_KEY?: string;
+  /**
+   * NVIDIA NIM key(s). Free for development and evaluation, about 40 requests a minute with no daily cap, so it is
+   * the fallback behind Gemini Flash-Lite for vision and part of the text chain. `NVIDIA_NIM_API_KEY_1..24` or
+   * `NVIDIA_NIM_API_KEYS` also work: the pool is read the same way as every other provider's.
+   */
+  NVIDIA_NIM_API_KEY?: string;
   /** '0' switches off the independent answer audit that runs after question generation. */
   EXTRACTION_ANSWER_AUDIT?: string;
   /** '1' mounts the temporary provider-evaluation admin route. Off by default. */

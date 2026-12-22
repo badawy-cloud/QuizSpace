@@ -25,7 +25,7 @@ import { parseTextProtocolQuestions } from '../transcriptionTextProtocol';
 import { parseAnswerKeyTable, reconcileAnswerKeys } from '../transcriptionAnswerKey';
 import { detectOutputLanguage, findLanguageMismatches, languageExamples, literalExamples } from '../transcriptionLanguage';
 import { findStatementRows } from '../transcriptionQuestionShape';
-import { generateSectionText, isProviderBusy, providerMeetsTier, providerRetryAfterMs } from '../providerChain';
+import { generateSectionText, isProviderBusy, mercury3Retired, providerMeetsTier, providerRetryAfterMs } from '../providerChain';
 import { startFlowJob, finishFlowJob, reportFlowJobProgress } from '../extractionFlowJob';
 import type { FlowJobInput } from '../extractionFlowJob';
 import { capRowsToPaperNumbering, dropFailedOptionRows } from '../extraction/scanRowLimits';
@@ -1832,7 +1832,10 @@ export async function handleAiRoutes(
         return json({ error: 'A long file is taught in parts.', code: 'source_needs_sections' }, 409, headers);
       }
     }
-    meta.setAiProvider('inception>xkiro');
+    // Inception leads while mercury-3 is available; from 28 December 2026 Groq takes its place, the same switch the
+    // text chain makes, so a lesson still streams on the day the model is retired.
+    const lessonProviders = mercury3Retired() ? (['groq', 'xkiro'] as const) : (['inception', 'xkiro'] as const);
+    meta.setAiProvider(lessonProviders.join('>'));
     const prompt = buildLessonPrompt(streamRequest);
     const encoder = new TextEncoder();
     const body$ = new ReadableStream({
@@ -1853,7 +1856,7 @@ export async function handleAiRoutes(
           const wanted = streamRequest.steps;
           // The lesson decides its own length: a short idea gets two boards, a longer one six.
           const minSteps = Math.max(2, wanted - 2);
-          for (const provider of ['inception', 'xkiro'] as const) {
+          for (const provider of lessonProviders) {
             try {
               let attemptPrompt = prompt;
               if (stepCount > 0) {
@@ -1881,7 +1884,7 @@ export async function handleAiRoutes(
               const finished = attemptScanner.finish();
               if (finished && typeof finished.title === 'string' && finished.title.trim()) send('header', finished);
               if (fallbackFrom) served = { ...served, provider: `${fallbackFrom}>${served.provider}` };
-              if (stepCount > 0 && stepCount < minSteps && provider === 'inception') { fallbackFrom = provider; throw new Error('stream ended before enough steps'); }
+              if (stepCount > 0 && stepCount < minSteps && provider === lessonProviders[0]) { fallbackFrom = provider; throw new Error('stream ended before enough steps'); }
               break;
             } catch (error) {
               lastError = error;

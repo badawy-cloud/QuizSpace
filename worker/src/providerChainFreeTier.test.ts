@@ -10,6 +10,7 @@ import {
   generateWithProviderChain,
   providerHealth,
   resetProviderHealth,
+  mercury3Retired,
   streamProviderText,
 } from './providerChain';
 
@@ -238,7 +239,8 @@ describe('free provider fallbacks behind the paid chain', () => {
     stubProviderFetch((url) => jsonResponse({ error: 'rate limited' }, 429));
     const env = { ...baseEnv, XKIRO_API_KEY: 'xkiro-key', INCEPTION_API_KEY: 'inception-key' } as Env;
 
-    // Inception is asked first for text now, so it is named first in the failure.
-    await expect(generateWithProviderChain(env, TEXT_MESSAGES)).rejects.toThrow(/inception[\s\S]*xkiro/);
+    // Inception is asked first for text while mercury-3 is available, so it is named first in the failure;
+    // from 28 December 2026 Groq leads the chain and is named first instead.
+    await expect(generateWithProviderChain(env, TEXT_MESSAGES)).rejects.toThrow(mercury3Retired() ? /groq[\s\S]*xkiro/ : /inception[\s\S]*xkiro/);
   });
 });
