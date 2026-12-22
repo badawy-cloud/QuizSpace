@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 import '../design/qs_tokens.dart';
 import '../design/qs_widgets.dart';
 import '../services/account_security_api.dart';
+import 'code_boxes.dart';
 import 'account_widgets.dart';
 
 class QsSecurityGate extends StatefulWidget {
@@ -41,7 +42,9 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
   String? _notice;
   String? _emailChallengeId;
   bool _denied = false;
-  final TextEditingController _codeController = TextEditingController();
+  String _code = '';
+  DateTime? _resendAt;
+  Timer? _resendTicker;
 
   @override
   void initState() {
@@ -55,7 +58,7 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
   void dispose() {
     _pollTimer?.cancel();
     _approvalTimer?.cancel();
-    _codeController.dispose();
+    _resendTicker?.cancel();
     super.dispose();
   }
 
@@ -128,7 +131,7 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
   }
 
   Future<void> _submitCode() async {
-    final code = _codeController.text.trim();
+    final code = _code.trim();
     if (code.length < 6) return;
     setState(() {
       _busy = true;
@@ -159,6 +162,16 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
       if (!mounted) return;
       setState(() {
         _emailChallengeId = challengeId;
+        _resendAt = DateTime.now().add(const Duration(seconds: 60));
+        _resendTicker?.cancel();
+        _resendTicker = Timer.periodic(const Duration(seconds: 1), (timer) {
+          if (!mounted) {
+            timer.cancel();
+            return;
+          }
+          if (!DateTime.now().isBefore(_resendAt!)) timer.cancel();
+          setState(() {});
+        });
         _notice = 'اتبعت كود من 6 أرقام لبريدك. اكتبه هنا خلال 10 دقائق.';
       });
     } on AccountSecurityApiException catch (error) {
@@ -210,7 +223,15 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
         busy: _busy,
         error: _error,
         notice: _notice,
-        codeController: _codeController,
+        code: _code,
+        onCodeChanged: (value) => setState(() => _code = value),
+        onCodeCompleted: (value) {
+          setState(() => _code = value);
+          unawaited(_submitCode());
+        },
+        resendIn: _resendAt == null
+            ? null
+            : _resendAt!.difference(DateTime.now()),
         onSubmit: _submitCode,
         onEmailCode: state.emailAvailable ? _sendEmailCode : null,
         onSignOut: widget.onSignOut,
@@ -256,7 +277,10 @@ class _ChallengeScreen extends StatelessWidget {
     required this.busy,
     required this.error,
     required this.notice,
-    required this.codeController,
+    required this.code,
+    required this.onCodeChanged,
+    required this.onCodeCompleted,
+    this.resendIn,
     required this.onSubmit,
     required this.onEmailCode,
     required this.onSignOut,
@@ -267,7 +291,13 @@ class _ChallengeScreen extends StatelessWidget {
   final bool busy;
   final String? error;
   final String? notice;
-  final TextEditingController codeController;
+  final String code;
+  final ValueChanged<String> onCodeChanged;
+  final ValueChanged<String> onCodeCompleted;
+
+  /// Time left before the email code can be asked for again, when one was
+  /// just sent. Null hides the countdown.
+  final Duration? resendIn;
   final VoidCallback onSubmit;
   final VoidCallback? onEmailCode;
   final Future<void> Function() onSignOut;
@@ -335,16 +365,18 @@ class _ChallengeScreen extends StatelessWidget {
                   icon: Icons.block_outlined,
                 ),
               const SizedBox(height: QsSpace.md),
-              TextField(
-                controller: codeController,
+              // Six boxes, one digit each: the caret moves on by itself, a
+              // pasted code lands whole, and the last digit submits.
+              QsCodeBoxes(
+                enabled: !busy,
+                onChanged: onCodeChanged,
+                onCompleted: onCodeCompleted,
+              ),
+              const SizedBox(height: QsSpace.sm),
+              Text(
+                'كود تطبيق المصادقة، أو كود البريد، أو كود استرداد',
                 textAlign: TextAlign.center,
-                textDirection: TextDirection.ltr,
-                autofillHints: const [AutofillHints.oneTimeCode],
-                style: QsType.cardTitle(t).copyWith(letterSpacing: 4),
-                decoration: const InputDecoration(
-                  hintText: '000000',
-                  labelText: 'كود تطبيق المصادقة / البريد / الاسترداد',
-                ),
+                style: QsType.micro(t).copyWith(height: 1.5),
               ),
               if (notice != null) ...[
                 const SizedBox(height: QsSpace.sm),
@@ -370,9 +402,13 @@ class _ChallengeScreen extends StatelessWidget {
               if (onEmailCode != null) ...[
                 const SizedBox(height: QsSpace.sm),
                 QsGhostButton(
-                  label: 'ابعتلي كود على البريد',
+                  label: resendIn == null || resendIn! <= Duration.zero
+                      ? 'ابعتلي كود على البريد'
+                      : 'إعادة الإرسال بعد ${_mmss(resendIn!)}',
                   icon: Icons.alternate_email_rounded,
-                  onPressed: busy ? null : onEmailCode,
+                  onPressed: busy || (resendIn != null && resendIn! > Duration.zero)
+                      ? null
+                      : onEmailCode,
                 ),
               ],
               const SizedBox(height: QsSpace.sm),
@@ -386,6 +422,12 @@ class _ChallengeScreen extends StatelessWidget {
       ),
     );
   }
+}
+
+/// m:ss for the resend countdown.
+String _mmss(Duration d) {
+  final seconds = d.inSeconds < 0 ? 0 : d.inSeconds;
+  return '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}';
 }
 
 class _ApprovalOverlay extends StatelessWidget {
