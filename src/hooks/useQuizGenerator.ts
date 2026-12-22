@@ -23,6 +23,9 @@ import { scanReadAccounting } from '../lib/scanReadAccounting';
 import { OCR_REFUSAL_MESSAGE, outcomeIsRefusal, refusalRecord } from '../lib/ocrRefusal';
 import { findPageCardBands } from '../lib/pageCardCrop';
 import { printedKeyBlock } from '../lib/cardPrintedAnswers';
+import { reconcileWithPrintedKey } from '../lib/printedKeyReconcile';
+import { parseAnswerKeyTable } from '../../worker/src/transcriptionAnswerKey';
+import { numberedQuestionLines } from '../../worker/src/extraction/coverageGap';
 
 
 export interface ProgressState {
@@ -430,6 +433,18 @@ export function useQuizGenerator() {
                   cappedPages.push(`${pageNumber} (${capped.rows.length})`);
                   part = { ...part, questions: capped.rows as any };
                 }
+                // The row's own number on the paper, so the printed key can find it later. Only when
+                // the page returned exactly as many rows as it numbers: a page that lost or capped a
+                // row would otherwise shift every number after it, and a key applied to the wrong row
+                // is worse than no key at all.
+                const numberedInPage = numberedQuestionLines(parts[index]);
+                if (numberedInPage.length === part.questions.length) {
+                  part.questions.forEach((question: any, rowIndex: number) => {
+                    if (question && typeof question === 'object' && question.number === undefined) {
+                      question.number = numberedInPage[rowIndex];
+                    }
+                  });
+                }
                 mergeExtractedRows(merged.questions, part.questions);
                 recordScanPage(scanKey, index, part.questions, parts[index]);
               }
@@ -450,6 +465,15 @@ export function useQuizGenerator() {
           }
           if (!merged.questions.length) throw new Error(merged.warnings[0] || 'تعذر استخراج أسئلة من صفحات الملف.');
           if (failedPages) merged.warnings.push(`تعذر استخراج أسئلة ${failedPages} من ${parts.length} صفحات.`);
+          // The paper's own key, applied across the whole paper. The route reads the table and uses it
+          // only inside the page that carries it, which on a page-at-a-time read means it never meets
+          // the questions it describes. Where it parses cleanly it wins; a row it says nothing about is
+          // left exactly as it was read.
+          const printedKey = parseAnswerKeyTable(parts.join('\n\n'));
+          const keyReconcile = printedKey
+            ? reconcileWithPrintedKey(merged.questions as any[], printedKey.entries)
+            : { questions: merged.questions, filled: 0, corrected: 0, conflicts: [] as Array<{ number: number; read: number | null; key: number }> };
+          if (printedKey) merged.questions = keyReconcile.questions;
           result = merged;
           // One owner for the arithmetic the banner shows: which pages are unread, and how many of the
           // file's pages were read. It is the same number in the sentence and in the record.
@@ -473,9 +497,11 @@ export function useQuizGenerator() {
           }), { tableRows: 0, filled: 0, conflicts: 0, skipped: 0 });
           console.info('SCAN-ANSWER-KEY', {
             bands: answerKeyBands,
-            tableRows: keyTotals.tableRows,
-            filledFromTable: keyTotals.filled,
-            conflicts: keyTotals.conflicts,
+            tableRows: printedKey ? printedKey.count : keyTotals.tableRows,
+            filledFromTable: keyReconcile.filled,
+            conflicts: keyReconcile.corrected,
+            correctedFromKey: keyReconcile.corrected,
+            conflictRows: keyReconcile.conflicts.slice(0, 10),
             skippedPages: keyTotals.skipped,
           });
           console.info('SCAN-ACCOUNTING', {
