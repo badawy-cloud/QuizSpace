@@ -294,6 +294,14 @@ open_settings() {
         break
       fi
     done
+    # The page this walk wants is titled «الأمان والحساب»; it has no
+    # «الإعدادات» label on it, so looking only for that left the walk scrolling
+    # a page it was already standing on.
+    if [ "$(exists sec-nav-scroll-$i 'الأمان والحساب')" = "FOUND" ]; then
+      echo "security nav: the security page is open (attempt $i)"
+      dump sec-02-settings
+      return 0
+    fi
     if [ "$(exists sec-nav-scroll-$i 'الإعدادات')" = "FOUND" ]; then
       tap_text sec-nav-scroll-$i 'الإعدادات' || true
       sleep 5
@@ -313,6 +321,11 @@ open_settings() {
     sleep 2
   done
   dump sec-nav
+  if [ "$(exists sec-nav 'الأمان والحساب')" = "FOUND" ]; then
+    echo "security nav: the security page is open (after the scroll loop)"
+    cp "$OUT/sec-nav.xml" "$OUT/sec-02-settings.xml" 2>/dev/null || true
+    return 0
+  fi
   echo "security: «الإعدادات» was never reachable; the screen shows: $(screen_text sec-nav)"
   return 1
 }
@@ -335,9 +348,31 @@ for i in 1 2 3; do
     break
   fi
 done
+# A pending change was on that page when the walk first reached it («تعديلات غير
+# محفوظة» / «تغيير واحد مستني المراجعة»). Record what مراجعة does with it: that
+# is the only control on the page that has shown a sign of reaching the server.
+pending_review() {
+  dump sec-00-pending
+  if [ "$(exists sec-00-pending 'مراجعة')" != "FOUND" ]; then
+    echo "security 0: no pending change on the page when the walk arrived"
+    return 0
+  fi
+  echo "security 0: a pending change was waiting; before: $(screen_text sec-00-pending)"
+  tap_text sec-00-pending 'مراجعة' || true
+  sleep 8
+  shoot sec-00-review
+  dump sec-00-review
+  echo "security 0 after 'مراجعة': $(screen_text sec-00-review)"
+}
+
+# What this walk can and cannot prove, written down so nobody repeats it:
+# account-security answers 401 session_revoked to a bare token. It needs the
+# device register_session handshake the app performs at launch, so a curl can
+# never answer these four questions - only a device can.
 if open_settings; then
   shoot sec-02-settings
   dump sec-02-settings
+  pending_review
   if [ "$(exists sec-02-settings 'لسه بتتفعّل')" = "FOUND" ]; then
     echo "security: the cards are replaced by the «لسه بتتفعّل» message, so register_session or sessions() failed before any button existed"
   else
