@@ -222,8 +222,11 @@ void main() {
       for (final widget in tester.widgetList<Text>(find.byType(Text)))
         if (widget.data != null) widget.data!,
     ];
-    // FSI/PDI around the percent run: «الدقة 0%», never «%0 دقة».
-    expect(texts, contains('الدقة \u20680%\u2069'));
+    // No completions yet is «الدقة —», not a 0% that would read as a score
+    // (8074cdd made the dash the honest state). The isolation rule still
+    // holds for the runs that do carry digits: the XP line below, and the
+    // percent once there are completions.
+    expect(texts, contains('الدقة —'));
     expect(texts, contains('\u20682450 XP\u2069'));
     expect(texts.join('\n'), isNot(contains('%0')));
     // The continue rail is there with the member's quizzes.

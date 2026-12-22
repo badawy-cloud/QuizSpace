@@ -894,8 +894,87 @@ class _SolveBody extends StatelessWidget {
           child: child,
         ),
       ),
-      child: SingleChildScrollView(
+      // The state row (companion, verdict, retry, timer) is pinned above the
+      // paper, not inside the card. Inside it, scrolling to the options pushed
+      // it off the top: the member lost the timer, the «couldn't verify» line
+      // and the «جرّب تاني» button, and a tap where the button was drawn landed
+      // on the page behind it. State belongs where it can always be read.
+      child: Column(
         key: ValueKey(page),
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+                QsSpace.page, QsSpace.md, QsSpace.page, 0),
+            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                QuizCompanion(
+                                  key: ValueKey('companion-$page'),
+                                  outcome: companionOutcome,
+                                  pickedAt: view.pickedAt[page],
+                                  questionKey: page,
+                                  pickLabel: selectedIndex >= 0 &&
+                                          selectedIndex < QuizSolveView.letters.length
+                                      ? QuizSolveView.letters[selectedIndex]
+                                      : null,
+                                  streak: correctStreak >= 3,
+                                  size: MediaQuery.sizeOf(context).width >= 430 ? 104 : 92,
+                                ),
+                                const SizedBox(width: QsSpace.sm),
+                                Expanded(
+                                  child: Wrap(
+                                    spacing: 6,
+                                    runSpacing: 6,
+                                    crossAxisAlignment: WrapCrossAlignment.center,
+                                    children: [
+                                      Text(
+                                        status,
+                                        style: QsType.micro(t).copyWith(
+                                            color: statusColor,
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w800),
+                                      ),
+                                      if (checkFailed)
+                                        QsPressable(
+                                          borderRadius: QsRadius.chip,
+                                          onTap: () => view.onRetryCheck?.call(page),
+                                          semanticLabel: 'جرّب تاني',
+                                          child: Container(
+                                            constraints:
+                                                const BoxConstraints(minHeight: 44),
+                                            padding:
+                                                const EdgeInsets.symmetric(horizontal: 12),
+                                            alignment: Alignment.center,
+                                            decoration: BoxDecoration(
+                                              color: t.paperDeep,
+                                              borderRadius:
+                                                  BorderRadius.circular(QsRadius.chip),
+                                              border: Border.all(color: t.lineStrong),
+                                            ),
+                                            child: Text(
+                                              'جرّب تاني',
+                                              style: QsType.micro(t).copyWith(
+                                                  color: t.ink,
+                                                  fontSize: 11.5,
+                                                  fontWeight: FontWeight.w800),
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: QsSpace.sm),
+                                _TimerRing(
+                                  remainingSeconds: view.remainingSeconds,
+                                  totalSeconds:
+                                      quiz.timeLimit > 0 ? quiz.timeLimit * 60 : 0,
+                                ),
+                              ],
+                            ),
+          ),
+          Expanded(
+            child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(
             QsSpace.page, QsSpace.md, QsSpace.page, QsSpace.lg),
         child: Hero(
@@ -908,73 +987,6 @@ class _SolveBody extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    QuizCompanion(
-                      key: ValueKey('companion-$page'),
-                      outcome: companionOutcome,
-                      pickedAt: view.pickedAt[page],
-                      questionKey: page,
-                      pickLabel: selectedIndex >= 0 &&
-                              selectedIndex < QuizSolveView.letters.length
-                          ? QuizSolveView.letters[selectedIndex]
-                          : null,
-                      streak: correctStreak >= 3,
-                      size: MediaQuery.sizeOf(context).width >= 430 ? 104 : 92,
-                    ),
-                    const SizedBox(width: QsSpace.sm),
-                    Expanded(
-                      child: Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Text(
-                            status,
-                            style: QsType.micro(t).copyWith(
-                                color: statusColor,
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w800),
-                          ),
-                          if (checkFailed)
-                            QsPressable(
-                              borderRadius: QsRadius.chip,
-                              onTap: () => view.onRetryCheck?.call(page),
-                              semanticLabel: 'جرّب تاني',
-                              child: Container(
-                                constraints:
-                                    const BoxConstraints(minHeight: 44),
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 12),
-                                alignment: Alignment.center,
-                                decoration: BoxDecoration(
-                                  color: t.paperDeep,
-                                  borderRadius:
-                                      BorderRadius.circular(QsRadius.chip),
-                                  border: Border.all(color: t.lineStrong),
-                                ),
-                                child: Text(
-                                  'جرّب تاني',
-                                  style: QsType.micro(t).copyWith(
-                                      color: t.ink,
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w800),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: QsSpace.sm),
-                    _TimerRing(
-                      remainingSeconds: view.remainingSeconds,
-                      totalSeconds:
-                          quiz.timeLimit > 0 ? quiz.timeLimit * 60 : 0,
-                    ),
-                  ],
-                ),
-                const SizedBox(height: QsSpace.md),
                 Text(
                   question.text,
                   textAlign: TextAlign.center,
@@ -1037,6 +1049,9 @@ class _SolveBody extends StatelessWidget {
             ),
           ),
         ),
+      ),
+          ),
+        ],
       ),
     );
   }

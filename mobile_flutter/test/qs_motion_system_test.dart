@@ -46,8 +46,8 @@ void main() {
   group('tokens: paper, ink, brass', () {
     test('semantic roles carry the brief values in both themes', () {
       const light = QsTokens.light;
-      expect(light.paper, const Color(0xFFF7F0DF));
-      expect(light.paperRaised, const Color(0xFFFCF7EA));
+      expect(light.paper, const Color(0xFFFBF8F1));
+      expect(light.paperRaised, const Color(0xFFFFFFFF));
       expect(light.ink, const Color(0xFF123B2F));
       expect(light.brass, const Color(0xFFA87F33));
       expect(light.brassBright, const Color(0xFFC9A24B));
@@ -57,8 +57,8 @@ void main() {
       expect(light.onPrimary, light.paper);
 
       const dark = QsTokens.dark;
-      expect(dark.paper, const Color(0xFF0B1E17));
-      expect(dark.paperRaised, const Color(0xFF12291F));
+      expect(dark.paper, const Color(0xFF121714));
+      expect(dark.paperRaised, const Color(0xFF1A211D));
       expect(dark.ink, const Color(0xFFF1E8D2));
       expect(dark.brass, const Color(0xFFD4AF5A));
       expect(dark.brassBright, const Color(0xFFE8C97E));
@@ -70,7 +70,7 @@ void main() {
 
     test('petrol/coral/teal are retired; paperLifted carries the step', () {
       expect(QsTokens.light.paperLifted, QsTokens.light.paperDeep);
-      expect(QsTokens.dark.paperLifted, const Color(0xFF1A3527));
+      expect(QsTokens.dark.paperLifted, const Color(0xFF232B26));
       for (final t in [QsTokens.light, QsTokens.dark]) {
         expect(t.paper, isNot(const Color(0xFF007472)));
         expect(t.primaryFill, isNot(const Color(0xFFEE8361)));
