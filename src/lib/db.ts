@@ -5547,8 +5547,14 @@ export async function getMotivationUsageSummary(days = 30): Promise<MotivationUs
   return normalizeMotivationUsageSummary(data);
 }
 
-export async function addReferral(referredUserId: string) {
-  const { data, error } = await supabase.rpc('add_referral', { p_referred_user_id: referredUserId });
+// Referrals: the invited member attaches whoever invited them, by @handle or uid.
+// The old add_referral(p_referred_user_id) never existed in the database - the
+// server contract is attach_referral, which takes the actor from the session and
+// pays both sides 50 points through the rewards ledger (once ever, never
+// yourself, 5 credited attaches per referrer per month). The app calls the same
+// function through attach_referral_for.
+export async function attachReferral(referrerCodeOrId: string) {
+  const { data, error } = await supabase.rpc('attach_referral', { p_referrer: referrerCodeOrId });
   if (error) return { success: false, message: error.message };
   return data;
 }
