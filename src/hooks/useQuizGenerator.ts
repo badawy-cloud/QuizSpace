@@ -26,6 +26,7 @@ import { printedKeyBlock } from '../lib/cardPrintedAnswers';
 import { numberingIsPaperWide, reconcileWithPrintedKey } from '../lib/printedKeyReconcile';
 import { parseAnswerKeyTable } from '../../worker/src/transcriptionAnswerKey';
 import { numberedQuestionLines } from '../../worker/src/extraction/coverageGap';
+import { letterMarksInPage } from '../lib/printedLetterMarks';
 
 
 export interface ProgressState {
@@ -376,6 +377,8 @@ export function useQuizGenerator() {
           // What each page actually returned. The banner's "read" count comes from these rows, not
           // from whether a coverage record happened to arrive with them.
           const pageOutcomes: Array<{ pageNumber: number; rows: number; hasCoverage: boolean }> = [];
+          // How many rows took their answer from a letter the page printed, rather than a position.
+          let lettersUsed = 0;
           for (let index = 0; index < parts.length; index += 1) {
             const pageNumber = recoveredPageNumbers[index] || index + 1;
             if (!parts[index].trim()) {
@@ -432,6 +435,22 @@ export function useQuizGenerator() {
                 if (capped.capped) {
                   cappedPages.push(`${pageNumber} (${capped.rows.length})`);
                   part = { ...part, questions: capped.rows as any };
+                }
+                // The letter the page printed beside the tick, instead of the chip's position in the
+                // text stream. On a right-to-left card أ is printed last, so a writer counting position
+                // put the answer at the other end on every question whose answer is أ.
+                const pageMarks = letterMarksInPage(parts[index]);
+                if (pageMarks.marks.length === part.questions.length) {
+                  part.questions.forEach((question: any, rowIndex: number) => {
+                    const mark = pageMarks.marks[rowIndex];
+                    if (!Number.isInteger(mark) || !question || typeof question !== 'object') return;
+                    const options = Array.isArray(question.options) ? question.options : [];
+                    if ((mark as number) < 0 || (mark as number) >= options.length) return;
+                    question.correctIndex = mark;
+                    if (options[mark as number] !== undefined) question.correctAnswer = options[mark as number];
+                    question.answerSource = 'letter';
+                    lettersUsed += 1;
+                  });
                 }
                 // The row's own number on the paper, so the printed key can find it later. Only when
                 // the page returned exactly as many rows as it numbers: a page that lost or capped a
@@ -506,6 +525,7 @@ export function useQuizGenerator() {
             conflicts: keyReconcile.corrected,
             correctedFromKey: keyReconcile.corrected,
             conflictRows: keyReconcile.conflicts.slice(0, 10),
+            lettersFromText: lettersUsed,
             skippedPages: keyTotals.skipped,
           });
           console.info('SCAN-ACCOUNTING', {
