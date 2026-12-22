@@ -29,3 +29,10 @@ describe('a reversed marker after multi-word option text', () => {
     expect(repairReversedOptionMarkers('1948 (أ) ✓')).toBe('أ) 1948 *');
   });
 });
+
+describe('badge chips printed after their text', () => {
+  it('puts the chip label in front', () => {
+    expect(repairReversedOptionMarkers('1945 ب)')).toBe('ب) 1945');
+    expect(repairReversedOptionMarkers('الجيل الثاني ج) ✓')).toBe('ج) الجيل الثاني *');
+  });
+});

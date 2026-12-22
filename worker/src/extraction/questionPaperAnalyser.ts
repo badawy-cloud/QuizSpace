@@ -240,6 +240,13 @@ export function repairReversedOptionMarkers(line: string): string {
   if (singleReversed && !/[؟?]\s*$/.test(singleReversed[1].trim())) {
     return withMark(singleReversed[2] || singleReversed[4] || '', singleReversed[3], singleReversed[1].trim());
   }
+  // Badge cards also print "1945 ب)": text first, then the chip label and its bracket.
+  const chipLabelAfterText = value.match(/^\s*(.+?)\s+([أ-يa-fA-F])\)\s*([✓✔☑√])?\s*$/u);
+  if (chipLabelAfterText
+    && chipLabelAfterText[1].trim().split(/\s+/).length <= 6
+    && !/[؟?:：]\s*$/.test(chipLabelAfterText[1].trim())) {
+    return withMark(chipLabelAfterText[3] || '', chipLabelAfterText[2], chipLabelAfterText[1].trim());
+  }
   // Badge cards print the chip after its text: "30 مادة (د ✓" and "1948 (أ) ✓".
   const chipAfterText = value.match(/^\s*(.+?)\s+\(\s*([أ-يa-fA-F])\s*\)?\s*([✓✔☑√])?\s*$/u);
   if (chipAfterText
@@ -415,6 +422,10 @@ export function analyseQuestionPaper(
   let stride = 1;
   let strideKnown = false;
   let numbering = 'western';
+  // Badge cards print the stem above a badge that stands alone, so wordy lines seen before a block
+  // opens are kept for that block instead of being dropped as preamble.
+  let pendingStem: AnalyserLine[] = [];
+  const SECTION_HEADING = /^\s*(?:القسم|الجزء|section|part|unit)(?:\s|:|：|$)/iu;
 
   for (const rawLine of lines) {
     if (!rawLine.text.trim()) continue;
@@ -429,6 +440,12 @@ export function analyseQuestionPaper(
     // The printed key at the end is not part of the last question: its rows read as numeric options
     // and polluted Q65. Close the block; a later numbered question can still open a new one.
     if (blocks.length && KEY_HEADING.test(line.text)) { current = null; continue; }
+    // A new section may restart its numbering at 1. The heading is the paper saying so; without
+    // honouring it, the whole second section was appended to the last question of the first.
+    if (SECTION_HEADING.test(line.text)) {
+      if (blocks.length) { restart = true; current = null; pendingStem = []; }
+      continue;
+    }
     const read = readQuestionNumber(line.text);
     // A two-column sheet numbers down each column - 1, 3, 5 on the left and 2, 4, 6 on the right - so the
     // step between questions is read from the paper's own first two, not assumed to be one. Without it
@@ -437,10 +454,17 @@ export function analyseQuestionPaper(
     const candidate = read ? read.number : 0;
     const learnsStride = Boolean(read) && !strideKnown && blocks.length >= 1
       && candidate > lastNumber && candidate - lastNumber <= 3;
-    const opens = Boolean(read) && (blocks.length === 0
+    // Numeric options are numbered too: "1) ضلعان / 2) ثلاثة أضلاع" inside question 1 must not open
+    // question 2 at its second option. A candidate that continues the numeric-option sequence
+    // directly above it stays an option; the real next question does not continue that sequence.
+    const previousLine = current?.lines[current.lines.length - 1]?.text || '';
+    const previousNumericOption = previousLine.match(NUMERIC_OPTION);
+    const numericOptionSequence = Boolean(current && read && NUMERIC_OPTION.test(line.text)
+      && previousNumericOption && Number(previousNumericOption[1]) === candidate - 1);
+    const opens = Boolean(read) && !numericOptionSequence && (blocks.length === 0
       ? candidate === 1 || candidate <= 3
       : restart
-        ? candidate !== lastNumber
+        ? true
         : candidate === lastNumber + stride || learnsStride);
     if (read && opens) {
       if (line.text.includes('١') || line.text.includes('۱')) numbering = 'arabic-indic';
@@ -448,13 +472,33 @@ export function analyseQuestionPaper(
         const step = read.number - lastNumber;
         if (step >= 1 && step <= 3) { stride = step; strideKnown = true; }
       }
-      current = { number: read.number, lines: read.rest ? [{ text: read.rest, bold: line.bold }] : [] };
+      // A badge standing alone takes the stem printed above it: pending lines before the first
+      // block, or trailing wordy lines that were appended to the previous card after its options.
+      let openingLines: AnalyserLine[] = read.rest ? [{ text: read.rest, bold: line.bold }] : [];
+      if (!read.rest) {
+        if (pendingStem.length) openingLines = pendingStem;
+        else if (current) {
+          const trailing: AnalyserLine[] = [];
+          const hasOptionsOrAnswer = current.lines.some(entry => isOptionLine(entry.text) || ANSWER_LABEL.test(entry.text));
+          while (hasOptionsOrAnswer && current.lines.length) {
+            const last = current.lines[current.lines.length - 1];
+            if (isOptionLine(last.text) || ANSWER_LABEL.test(last.text) || readQuestionNumber(last.text)) break;
+            trailing.unshift(current.lines.pop() as AnalyserLine);
+          }
+          // Only move a short stem, never a paragraph of explanation.
+          if (trailing.length && trailing.length <= 3) openingLines = trailing;
+          else current.lines.push(...trailing);
+        }
+      }
+      pendingStem = [];
+      current = { number: read.number, lines: openingLines };
       blocks.push(current);
       expected = read.number + 1;
       restart = false;
       continue;
     }
     if (current) current.lines.push(line);
+    else if (!isOptionLine(line.text) && !ANSWER_LABEL.test(line.text)) pendingStem.push(line);
   }
 
   // A paper can carry no question numbers at all (an English sheet, or an export whose list numbering
@@ -543,7 +587,7 @@ export function analyseQuestionPaper(
         continue;
       }
       // An option line only counts once the stem has started and the marker looks like an option.
-      if (option && stemLines.length && (option.label || options_list.length)) {
+      if (option && stemLines.length && (option.label || options_list.length || BULLET_OPTION.test(leading.rest))) {
         // Two options can share one line in either script ("A) 20% B) 25% ✓"). Taking the whole line as
         // one option lost the second one and gave its tick to the first - p7 answered A on every row
         // where the tick sat after option B. Split the line at its markers first.
@@ -662,10 +706,19 @@ export function analyseQuestionPaper(
     } else if (labelAnswer && options_list.length) {
       // «الإجابة الصحيحة: ب» names the answer by its letter, or by its own wording.
       // «الإجابة الصحيحة: ب( 1948» names the letter first and then repeats the option's own text.
-      const byLetter = letterIndex(labelAnswer.match(/^[\s(\[]*([أ-يa-fA-F])/u)?.[1] || labelAnswer);
+      const printedLetter = labelAnswer.match(/^[\s(\[]*([أ-يa-fA-F])/u)?.[1] || '';
+      const byLetter = letterIndex(printedLetter || labelAnswer);
       const byText = options_list.findIndex(option => option.text
         && (option.text === stripMarks(labelAnswer) || option.text.toLowerCase() === labelWord));
-      const wanted = byLetter >= 0 && byLetter < options_list.length ? byLetter : byText;
+      // Chips may arrive in stream order with أ printed last, so the letter's position is not the
+      // option's index. The option carrying that printed label, or the wording beside it, is.
+      const byOptionLabel = printedLetter
+        ? options_list.findIndex(option => option.label.toLowerCase() === printedLetter.toLowerCase()
+          || (printedLetter === 'ا' && option.label === 'أ'))
+        : -1;
+      const wanted = byText >= 0 ? byText
+        : byOptionLabel >= 0 ? byOptionLabel
+          : byLetter >= 0 && byLetter < options_list.length ? byLetter : -1;
       if (wanted >= 0) {
         correctIndex = wanted;
         answerSource = 'label';

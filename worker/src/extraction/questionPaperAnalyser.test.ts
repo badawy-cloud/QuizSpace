@@ -115,3 +115,41 @@ describe('true/false and essay rows', () => {
     expect(analysis.summary).toMatchObject({ withAnswer: 2, needsModel: 0 });
   });
 });
+
+describe('segmentation shapes from generated banks', () => {
+  it('restarts numbering at a section heading', () => {
+    const paper = [
+      'القسم الأول: اختيار من متعدد',
+      '1. ما عاصمة فرنسا؟', 'أ) لندن', 'ب) باريس', 'ج) روما', 'د) مدريد', 'الإجابة الصحيحة: (ب) باريس',
+      'القسم الثاني: صح وخطأ',
+      '1. القمر نجم مضيء بذاته.', 'أ) صح', 'ب) خطأ', 'الإجابة الصحيحة: (ب) خطأ',
+    ].join('\n');
+    const rows = analyserToPipelineQuestions(analyseQuestionPaper(paper)) as any[];
+    expect(rows.map(row => [row.number, row.type, row.correctAnswer])).toEqual([
+      [1, 'mcq', 'باريس'], [1, 'tf', 'خطأ'],
+    ]);
+  });
+
+  it('does not open a question at a numeric option, and reads bullet options', () => {
+    const paper = [
+      '1. كم عدد أضلاع المثلث؟', '1) ضلعان', '2) ثلاثة أضلاع ✓', '3) أربعة أضلاع', '4) خمسة أضلاع',
+      '2. أي مما يلي فاكهة؟', '- الخيار', '- التفاح ✓', '- الجزر', '- البطاطس',
+    ].join('\n');
+    const rows = analyserToPipelineQuestions(analyseQuestionPaper(paper)) as any[];
+    expect(rows.map(row => row.correctAnswer)).toEqual(['ثلاثة أضلاع', 'التفاح']);
+    expect(rows.map(row => row.options.length)).toEqual([4, 4]);
+  });
+
+  it('reads a badge card whose stem sits above its badge and chips arrive out of letter order', () => {
+    const paper = [
+      'صدر الإعلان العالمي لحقوق الإنسان في عام:', '1',
+      '1945 ب)', '1954 ج)', '1966 د)', '1948 (أ) ✓', 'الإجابة الصحيحة: (أ) 1948',
+      'عدد مواد الإعلان العالمي لحقوق الإنسان:', '2',
+      'أ) 20 مادة', 'ب) 50 مادة', 'ج) 10 مواد', '30 مادة (د ✓', 'الإجابة الصحيحة: (د) 30 مادة',
+    ].join('\n');
+    const rows = analyserToPipelineQuestions(analyseQuestionPaper(paper)) as any[];
+    expect(rows.map(row => row.correctAnswer)).toEqual(['1948', '30 مادة']);
+    expect(rows[0].text).toContain('صدر الإعلان');
+    expect(rows[0].options).toEqual(['1945', '1954', '1966', '1948']);
+  });
+});
