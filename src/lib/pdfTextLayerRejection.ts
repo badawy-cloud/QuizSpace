@@ -39,19 +39,25 @@ const ARABIC_LETTER = /[\u0621-\u064A\u066E-\u06D3\u06FA-\u06FF]/;
 const VISIBLE_ALLOWED = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFFA-Za-z0-9\s\u2000-\u206F\u00A0-\u00BF\u060C\u061B\u061F\u066A-\u066D\u2010-\u2027\u2030-\u205E\u2190-\u21FF]/;
 
 /**
- * True when a page's text layer holds Arabic that no reader could use.
+ * True when a page is written in Arabic and the Arabic its layer holds is not readable.
  *
  * The same rule the worker applies to a whole PDF, applied here one page at a time: this side is the
  * one that can draw a page, so a page whose layer is noise is drawn and read as an image instead of
  * being transcribed from characters that were never the document.
+ *
+ * Only a page whose own script is Arabic is judged. An English page that carries an Arabic heading has
+ * a clean layer, and drawing it would trade a correct read for a slower, lossier one.
  */
 export function isUnreadableArabicLayer(text: string): boolean {
   const value = String(text ?? '');
   if (!ARABIC_SCRIPT.test(value)) return false;
   const visible = value.replace(/\s+/g, '');
   if (!visible) return false;
-  const arabicLetters = (value.match(/[\u0621-\u064A\u066E-\u06D3\u06FA-\u06FF]/g) || []).length;
-  if (arabicLetters / visible.length < 0.5) return true;
+  // Which script the page is written in, counted over letters alone: digits, punctuation and the
+  // Arabic-Indic numerals an Arabic page carries say nothing about the language of the page.
+  const letters = value.match(/[A-Za-z\u0621-\u064A\u066E-\u06D3\u06FA-\u06FF]/g) || [];
+  const arabicLetters = letters.filter(char => ARABIC_LETTER.test(char)).length;
+  if (!letters.length || arabicLetters / letters.length < 0.5) return false;
   const noise = Array.from(visible).filter(char => !VISIBLE_ALLOWED.test(char)).length;
   if (noise / visible.length > 0.12) return true;
   const words = value.split(/\s+/).filter(Boolean);

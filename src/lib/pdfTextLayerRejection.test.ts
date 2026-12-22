@@ -34,4 +34,14 @@ describe('a page whose own layer is noise', () => {
     expect(isUnreadableArabicLayer('Veterinary Economics - 80 MCQs')).toBe(false);
     expect(isUnreadableArabicLayer('')).toBe(false);
   });
+
+  it('leaves an English page alone when its heading is Arabic', () => {
+    const englishPaper = `بنك أسئلة\nVeterinary Economics - 80 MCQs\n1. Which of the following is a ruminant?\na) Horse b) Cow c) Dog d) Cat`;
+    expect(isUnreadableArabicLayer(englishPaper)).toBe(false);
+  });
+
+  it('still judges an Arabic page that carries English terms', () => {
+    const arabicPaper = `سؤال ١: أي مما يلي يعتبر من حقوق الإنسان الأساسية؟ أ) التعليم ب) الصحة ج) العمل د) كل ما سبق ${'×Υˆ'.repeat(20)}`;
+    expect(isUnreadableArabicLayer(arabicPaper)).toBe(true);
+  });
 });
