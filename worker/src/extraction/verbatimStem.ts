@@ -137,6 +137,24 @@ function contiguousMatchShare(stemTokens: string[], sourceTokens: string[]): num
  * A stem of fewer than four words is left alone: a one-word or two-word stem carries too little to
  * be judged, and dropping it would cost a real question from a short-answer paper.
  */
+/**
+ * The share of a stem's own words that the page uses at all, in any order.
+ *
+ * A paraphrase keeps the paper's vocabulary and drops its order: «ما عدد مجالات التنمية المذكورة؟»
+ * against a page that prints «عدد مجالات التنمية المذكورة:» shares every word and no run, which the
+ * contiguous test scores at 0.2 and the gate deleted. Measured on his paper: the real paraphrases
+ * score 1.00, invented rows score 0.00, and a question that only borrows a phrase scores 0.43 - so
+ * the bar sits at 0.8 and the row is kept and flagged, never silently accepted as a copy.
+ */
+const PARAPHRASE_VOCAB_SHARE = 0.8;
+
+function vocabularyShare(stemTokens: string[], sourceTokens: string[]): number {
+  const distinct = [...new Set(stemTokens.filter(token => token.length >= 3))];
+  if (!distinct.length) return 0;
+  const source = new Set(sourceTokens);
+  return distinct.filter(token => source.has(token)).length / distinct.length;
+}
+
 export interface VerbatimStemOptions {
   /**
    * Keep a row whose stem only partly lines up, flagged for review, instead of dropping it. For a
@@ -187,6 +205,15 @@ export function filterStemsNotInSource<T extends Record<string, any>>(
     if (options.flagBelowThreshold && share >= floorShare) {
       // The row is kept and marked, not thrown away: the reader sees a draft to check, and the count
       // of these is reported separately from the rows that were dropped.
+      flagged.push({ index: index + 1, stem: String(row?.text || '').slice(0, 140), share: Number(share.toFixed(2)) });
+      kept.push({ ...row, reviewRequired: true, stemNotInSource: true });
+      return;
+    }
+    // A paraphrase is a real question from the page: its words are the page's own, only the order is
+    // the model's. It is kept and flagged for a person, exactly like a partial match, while a row
+    // built from words the page never uses stays dropped - the invented-stem control is what proves
+    // this has not gone soft.
+    if (options.flagBelowThreshold && vocabularyShare(tokens, sourceTokens) >= PARAPHRASE_VOCAB_SHARE) {
       flagged.push({ index: index + 1, stem: String(row?.text || '').slice(0, 140), share: Number(share.toFixed(2)) });
       kept.push({ ...row, reviewRequired: true, stemNotInSource: true });
       return;
