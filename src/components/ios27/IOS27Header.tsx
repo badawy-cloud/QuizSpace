@@ -90,8 +90,8 @@ export default function IOS27Header({
   }, []);
 
   const label = (ar: string, en: string) => (isAr ? ar : en);
-  // Header discipline (Cloudflare/Apple): four top-level destinations and one
-  // filled primary action. Everything else lives in the sidebar/footer.
+  // Header discipline (Cloudflare/Apple): top-level destinations only, no
+  // create CTA in the bar. Everything else lives in the sidebar/footer.
   const primaryNav: Array<[string, string, string]> = [
     ['explore', 'الاختبارات', 'Quizzes'],
     ['categories', 'التصنيفات', 'Categories'],
@@ -123,10 +123,7 @@ export default function IOS27Header({
               </button>
             ))}
           </nav>
-          <button type="button" onClick={() => setTab('create')} className="ms-auto inline-flex min-h-11 shrink-0 items-center rounded-full bg-[#EE8361] px-3 text-xs font-black text-[#14100c] shadow-md shadow-[#EE8361]/25 transition hover:brightness-110 active:scale-95 sm:px-4 sm:text-sm lg:ms-0">
-            {label('أنشئ اختبارًا', 'Create a quiz')}
-          </button>
-          <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+          <div className="ms-auto flex shrink-0 items-center gap-1 sm:gap-1.5 lg:ms-0">
             {isAuthenticated && <button type="button" onClick={() => setTab('rewards')} aria-label={label('فتح الألعاب والمكافآت', 'Open games and rewards')} title={label('الألعاب', 'Games')} className="quizspace-header-icon quizspace-header-games"><Gamepad2 aria-hidden="true" /><span className="quizspace-header-games-dot" aria-hidden="true" /></button>}
             {isAuthenticated && <button type="button" onClick={() => setTab('notifications')} aria-label={label('فتح الإشعارات', 'Open notifications')} className="quizspace-header-icon relative"><Bell aria-hidden="true" />{unreadCount > 0 && <span className="quizspace-header-badge">{unreadCount > 99 ? '99+' : unreadCount}</span>}</button>}
             <button type="button" onClick={() => setDarkMode(!darkMode)} aria-label={label(darkMode ? 'الوضع الفاتح' : 'الوضع الداكن', darkMode ? 'Light mode' : 'Dark mode')} className="quizspace-header-icon">{darkMode ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}</button>
