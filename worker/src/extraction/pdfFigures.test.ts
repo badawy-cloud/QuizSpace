@@ -62,7 +62,7 @@ describe('extractPdfFigures', () => {
   });
 
   it('attaches the figure to the extracted row and leaves bare rows bare', async () => {
-    const questions = [
+    const questions: any[] = [
       { number: 1, text: 'What is the capital of France?', options: ['Paris', 'Rome'] },
       { number: 2, text: 'What is the name of the apparatus shown in the figure?', options: ['Kymograph', 'Glucometer'] },
       { number: 3, text: 'Which hormone lowers blood glucose?', options: ['Insulin', 'Adrenaline'] },
