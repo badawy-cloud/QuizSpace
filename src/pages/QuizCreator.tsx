@@ -2369,15 +2369,55 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
             return Boolean(merged);
           }))) {
           // fallbackResult was produced from the rendered pages.
-        } else {
-          // Never turn a filename into a fake topic. If the source could not
-          // be read locally, the worker/vision path must be retried with the
-          // original file instead of generating unrelated questions.
-          if (uploadedFile?.type?.startsWith('image/')) {
+        } else if (uploadedFile && (uploadedFile.type.startsWith('image/') || /\.(jpe?g|png|webp|gif|bmp)$/i.test(uploadedFile.name))) {
+          // The fallback used to have no image branch at all: a clear educational infographic
+          // fell into the final else and was blamed for being unclear without ever being read.
+          // Read the image itself, then build questions from its content - apparatus labels,
+          // flowcharts and ready-made Q&A included.
+          const imageMimeType = uploadedFile.type.startsWith('image/')
+            ? uploadedFile.type
+            : (/\.png$/i.test(uploadedFile.name) ? 'image/png' : /\.webp$/i.test(uploadedFile.name) ? 'image/webp' : 'image/jpeg');
+          const imageDataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onerror = () => reject(new Error(isAr ? 'تعذر فتح ملف الصورة من جهازك.' : 'Could not open the image file from your device.'));
+            reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error(isAr ? 'تعذر فتح ملف الصورة من جهازك.' : 'Could not open the image file from your device.'));
+            reader.readAsDataURL(uploadedFile);
+          });
+          setOcrProgress(prev => prev ? { ...prev, percentage: 55, message: isAr ? 'جاري قراءة الصورة وبناء أسئلة من محتواها...' : 'Reading the image and building questions from its content...' } : prev);
+          const imageOcr = await ocrAttachment({ name: uploadedFile.name, data: imageDataUrl.slice(imageDataUrl.indexOf(',') + 1), mimeType: imageMimeType, visionProvider: 'cerebras' });
+          // A refusal is the service's, never the picture's: say so, and charge nothing.
+          if (outcomeIsRefusal(imageOcr)) {
+            console.error(refusalRecord(imageOcr));
+            throw new Error(OCR_REFUSAL_MESSAGE);
+          }
+          if (imageOcr.failed.length || imageOcr.truncated) {
+            throw new Error(isAr
+              ? 'تعذر قراءة الصورة الآن: خدمة القراءة لم تُكمل الطلب. لم يتم إنشاء أي أسئلة ولم تُخصم محاولة، جرّب تاني بعد شوية.'
+              : 'The image could not be read right now: the reading service did not complete the request. No questions were created and no attempt was used; please try again shortly.');
+          }
+          // Only a genuinely empty read may be told the picture holds no clear study text.
+          if (!imageOcr.text.trim()) {
             throw new Error(isAr
               ? 'لم نجد في هذه الصورة نصًا دراسيًا واضحًا نبني منه أسئلة. جرّب صورة أوضح وأقرب للصفحة، بإضاءة جيدة وبدون قصّ للنص. لم يتم إنشاء أي أسئلة ولم تُخصم محاولة.'
               : 'We could not find clear study text in this image. Try a sharper, closer photo with good light and no cropped text. No questions were created and no attempt was used.');
           }
+          extractedText = imageOcr.text;
+          const composed = await generateQuizFromTranscription({
+            transcription: imageOcr.text,
+            pageCount: 1,
+            customInstruction: `${fallbackInstruction || 'Generate questions only from the source document, preserve its language, and do not invent information.'}\nغطِّ محتوى الصورة كاملًا: العناوين، أسماء الأجهزة والأدوات، المخططات والجداول وخطواتها، وأي أسئلة جاهزة بإجاباتها كما هي، من دون تكرار أو معلومات خارج المصدر.`,
+          });
+          if (composed.coverage) fallbackCoverages.push(composed.coverage);
+          if (!Array.isArray(composed.questions) || !composed.questions.length) {
+            throw new Error(isAr
+              ? 'قرينا الصورة، لكن محرك التوليد لم يرجع أي أسئلة منها. لم يتم إنشاء أي أسئلة ولم تُخصم محاولة، جرّب تاني بعد شوية.'
+              : 'We read the image, but the generation engine returned no questions from it. No questions were created and no attempt was used; please try again shortly.');
+          }
+          fallbackResult = { title: composed.title, description: composed.description, quiz: composed };
+        } else {
+          // Never turn a filename into a fake topic. If the source could not
+          // be read locally, the worker/vision path must be retried with the
+          // original file instead of generating unrelated questions.
           throw new Error(isAr ? 'تعذرت قراءة هذا الملف: الأرجح أنه PDF مصوّر أو بخط لا يُستخرج نصه بشكل صحيح. جرّب رفع صور واضحة للصفحات أو نسخة نصية من الملف. لم يتم إنشاء أي أسئلة ولم تُخصم محاولة.' : 'This file could not be read: it is probably a scanned PDF or uses a font whose text cannot be extracted. Try clear page images or a text version. No questions were created and no attempt was used.');
         }
 
