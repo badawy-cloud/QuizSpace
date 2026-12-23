@@ -27,6 +27,7 @@ import 'package:flutter/material.dart';
 import 'qs_game_type.dart';
 import 'qs_motion.dart';
 import 'qs_tokens.dart';
+import '../widgets/mascot/cosmo_mascot.dart';
 
 /// How often a game may be played, as the owner ruled on 2026-12-13.
 ///
@@ -824,7 +825,27 @@ class QsGameStartScreen extends StatelessWidget {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          QsRise(index: 0, child: logo),
+                          QsRise(
+                            index: 0,
+                            child: Stack(
+                              clipBehavior: Clip.none,
+                              children: [
+                                logo,
+                                // The circular mascot rides every game's
+                                // start screen, same avatar shape as
+                                // everywhere else.
+                                const PositionedDirectional(
+                                  end: -28,
+                                  bottom: -8,
+                                  child: CosmoMascot(
+                                    state: MascotState.welcome,
+                                    size: 52,
+                                    circular: true,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
                           const SizedBox(height: 12),
                           QsRise(
                             index: 1,

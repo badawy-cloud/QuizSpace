@@ -67,16 +67,26 @@ export function validateAndCleanQuiz(data: any): GeneratedQuiz {
       const candidateOptions = Array.isArray(q.options)
         ? q.options.map((opt: any) => String(opt || '').trim()).filter(Boolean)
         : [];
-      options = candidateOptions.length >= 2
-        ? candidateOptions
-        : ['خيّار أ', 'خيّار ب', 'خيّار ج', 'خيّار د'];
+      // Never invent placeholder options («خيّار أ»…) and then point the answer
+      // key at one: a card the provider left without two real, distinct
+      // options is unusable, and the unresolved check below rejects it
+      // instead of saving a question nobody can answer.
+      const seenOptions = new Set<string>();
+      options = candidateOptions.filter((option) => {
+        const key = normalizeAnswer(option);
+        if (seenOptions.has(key)) return false;
+        seenOptions.add(key);
+        return true;
+      });
       const suppliedIndex = typeof q.correctIndex === 'number' && Number.isInteger(q.correctIndex)
         ? q.correctIndex
         : -1;
-      const inferredIndex = inferCorrectIndex(q.correctAnswer, options);
-      correctIndex = suppliedIndex >= 0 && suppliedIndex < options.length
-        ? suppliedIndex
-        : inferredIndex ?? -1;
+      const suppliedAnswer = suppliedIndex >= 0 && suppliedIndex < candidateOptions.length
+        ? candidateOptions[suppliedIndex]
+        : undefined;
+      const inferredIndex = inferCorrectIndex(suppliedAnswer, options)
+        ?? inferCorrectIndex(q.correctAnswer, options);
+      correctIndex = options.length >= 2 ? (inferredIndex ?? -1) : -1;
     } else if (type === 'tf') {
       options = ['صح', 'خطأ'];
       const suppliedIndex = typeof q.correctIndex === 'number' && Number.isInteger(q.correctIndex)

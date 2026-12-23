@@ -15,7 +15,7 @@ import type { AnswerSource } from './transcriptionTextProtocol';
 /** A letter that names an option, in either script. */
 const OPTION_LETTERS: Record<string, number> = {
   a: 0, b: 1, c: 2, d: 3, e: 4, f: 5,
-  'أ': 0, 'ا': 0, 'ب': 1, 'ج': 2, 'د': 3,
+  'أ': 0, 'ا': 0, 'ب': 1, 'ج': 2, 'د': 3, 'ه': 4, 'و': 5,
 };
 
 const KEY_HEADING = /(?:answer\s*key|key\s*to\s*answers|answers?\s*key|مفتاح\s*الإجابات|مفتاح\s*الإجابة|الإجابات\s*الصحيحة|نموذج\s*الإجابات)/iu;
@@ -24,7 +24,7 @@ const KEY_HEADING = /(?:answer\s*key|key\s*to\s*answers|answers?\s*key|مفتا�
  * A number and the letter that answers it, as one token group: `1 c`, `1-c`, `1) c`, `Q1: C`.
  * Both sides are bounded so a number inside a sentence is not read as a table row.
  */
-const KEY_PAIR = /(?<![\p{L}\p{N}])(?:q\s*)?(\d{1,4})\s*[-.):–]?\s*([a-d]|[أ-د])(?![\p{L}\p{N}])/giu;
+const KEY_PAIR = /(?<![\p{L}\p{N}])(?:q\s*)?(\d{1,4})\s*[-.):–]?\s*([a-f]|[اأبجدهو])(?![\p{L}\p{N}])/giu;
 
 export interface AnswerKeyTable {
   /** Document question number to the zero-based option index the table names. */
@@ -75,7 +75,7 @@ export function parseAnswerKeyTable(transcript: string): AnswerKeyTable | null {
 }
 
 const QUESTION_NUMBER = /^\s*(?:q\s*)?(\d{1,4}|[\u0660-\u0669]{1,4})\s*(?:[.)\-:]\s*|\s{2,})(\S.*)$/imu;
-const OPTION_LINE = /^\s*(?:[a-dA-D]|[أ-د])\s*(?:[.)\-:]\s*|\s{2,})\S/u;
+const OPTION_LINE = /^\s*(?:[a-fA-F]|[اأبجدهو])\s*(?:[.)\-:]\s*|\s{2,})\S/u;
 
 function toWesternDigits(value: string): string {
   return value.replace(/[\u0660-\u0669]/gu, digit => String(digit.charCodeAt(0) - 0x0660));
@@ -97,7 +97,7 @@ export function questionNumbersIn(sectionText: string): number[] {
     if (!match) continue;
     const value = Number(toWesternDigits(match[1]));
     if (!Number.isInteger(value) || value < 1) continue;
-    if (/^[a-dأ-د][.)]?\s*$/iu.test(match[2].trim())) continue;
+    if (/^[a-fاأبجدهو][.)]?\s*$/iu.test(match[2].trim())) continue;
     let options = 0;
     for (let next = index + 1; next < lines.length; next += 1) {
       if (QUESTION_NUMBER.test(lines[next])) break;

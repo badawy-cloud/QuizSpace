@@ -35,6 +35,7 @@ import { isPassingQuizResult, quizResultCelebrationKey, releaseQuizResultCelebra
 import { quizResultHeadline } from '../lib/quizResultHeading';
 import { CosmoMascot } from './mascot/CosmoMascot';
 import { QuizCompanion, useAnswerCompanion, type CompanionOutcome } from './mascot/QuizCompanion';
+import { QuizCompanionRail, QuizProgressRail } from './QuizDesktopRails';
 
 import { translations } from '../lib/i18n';
 import { CountUp, ShinyText } from './reactbits';
@@ -1688,6 +1689,8 @@ export default function QuizResolver({
   return (
     <div
       className={`quiz-resolver-shell relative isolate mx-auto max-w-3xl space-y-4 overflow-hidden rounded-[2rem] pb-8 pb-28 sm:space-y-6 sm:pb-32 print:bg-white print:p-0 ${
+        !isQuizCompleted && !isFlashcardMode && !isZenMode ? 'quiz-solving-desktop' : ''
+      } ${
         isZenMode ? '!fixed !inset-0 !z-[60] !max-w-none !h-[100dvh] !rounded-none !bg-[var(--color-theme-canvas,#031717)] !p-4 sm:!p-8 !overflow-y-auto' : ''
       }`}
     >
@@ -2087,8 +2090,34 @@ export default function QuizResolver({
             )
           ) : (
             <>
+            {/* على الكمبيوتر (≥1024px) السؤال بيقعد في الوسط وحواليه جناحين:
+                تقدم/خريطة/وقت، وماسكوت/ملاحظات/إجراءات. تحت كده الجناحين
+                مخفيين والتخطيط عمود واحد زي ما كان. */}
+            <div className="quiz-desktop-layout">
+              <QuizProgressRail
+                isAr={isAr}
+                total={quiz.questions.length}
+                currentIdx={currentIdx}
+                progressPercent={progressPercent}
+                entries={quiz.questions.map((_, i) => ({
+                  answered: i in userAnswers || Boolean(essayAnswers[i]?.trim()),
+                  correct: answerCorrectness(i),
+                }))}
+                timeLeft={timeLeft}
+                timeLimit={quiz.timeLimit}
+                onJump={(i) => {
+                  const answered = i in userAnswers || Boolean(essayAnswers[i]?.trim());
+                  if (i > currentIdx && !answered) return;
+                  setCurrentIdx(i);
+                  setSelectedIdx(userAnswers[i] ?? null);
+                  setEssayAnswerText(essayAnswers[i] ?? '');
+                  setEssayAssessed(essayAssessments[i] ?? null);
+                  setIsAnswersFrozen(answered);
+                }}
+              />
+              <div className="quiz-desktop-center min-w-0 space-y-4 sm:space-y-5">
               {/* Progress Details row */}
-              <div className="flex items-center justify-between text-xs text-slate-500 print:hidden px-1">
+              <div className="quiz-progress-row flex items-center justify-between text-xs text-slate-500 print:hidden px-1">
                 <span className="font-bold text-primary flex items-center gap-1.5">
                   <span className="w-2 h-2 rounded-full bg-primary animate-pulse" />
                   <span>{isAr ? `السؤال ${currentIdx + 1} من ${quiz.questions.length}` : `Question ${currentIdx + 1} of ${quiz.questions.length}`}</span>
@@ -2153,6 +2182,7 @@ export default function QuizResolver({
                   }
                   streak={correctStreak >= 3}
                   size={116}
+                  className="quiz-companion-inline"
                 />
               {currentQuestion.type === 'essay' ? (
                 <span className="text-xs font-bold text-slate-600 dark:text-slate-300 tracking-wide">
@@ -2435,6 +2465,24 @@ export default function QuizResolver({
               )}
 
           </div>
+              </div>
+
+              <QuizCompanionRail
+                isAr={isAr}
+                quizId={quizId}
+                currentIdx={currentIdx}
+                phase={companionPhase}
+                streak={correctStreak}
+                canAdvance={isAnswersFrozen}
+                advanceHint={currentQuestion.type === 'essay'
+                  ? (isAr ? 'أكّد إجابتك المقالية عشان تكمّل' : 'Confirm your written answer to continue')
+                  : undefined}
+                isLast={currentIdx + 1 === quiz.questions.length}
+                onNext={handleNextQuestion}
+                onOpenOverview={() => setIsQuestionsOverviewOpen(true)}
+                onToggleZen={() => setIsZenMode(true)}
+              />
+            </div>
 
 
           {/* Action button bar — Fixed to bottom for instant accessibility on mobile and desktop */}

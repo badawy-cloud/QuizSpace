@@ -21,7 +21,7 @@ export interface PageBlock {
   /** The paper's own question number, from its badge. */
   number: number;
   stem: string;
-  /** Printed letter index (أ=0 … د=3) → the option text printed beside it. */
+  /** Printed letter index (أ=0 … و=5) → the option text printed beside it. */
   optionsByLetter: Map<number, string>;
   /** Letter index of the chip the reader ticked, or null. */
   tickedLetter: number | null;
@@ -33,15 +33,17 @@ export interface PageBlock {
   printedText?: string;
 }
 
-const LETTER_INDEX: Record<string, number> = { 'أ': 0, 'ا': 0, 'ب': 1, 'ج': 2, 'د': 3, a: 0, b: 1, c: 2, d: 3 };
+const LETTER_INDEX: Record<string, number> = { 'أ': 0, 'ا': 0, 'ب': 1, 'ج': 2, 'د': 3, 'ه': 4, 'و': 5, a: 0, b: 1, c: 2, d: 3, e: 4, f: 5 };
 const TICK = /[✓✔☑✅]/;
-const PRINTED_ANSWER = /(?:الإجابة\s*الصحيحة|الجواب\s*الصحيح|answer\s*key)\s*[:：]?\s*[(\[]?\s*([أ-دa-d])\s*[)\]]?/iu;
+const PRINTED_ANSWER = /(?:الإجابة\s*الصحيحة|الجواب\s*الصحيح|answer\s*key)\s*[:：]?\s*[(\[]?\s*([اأبجدهوa-f])\s*[)\]]?/iu;
 /** A badge standing alone: "1", "1.", "**48.**", "٤٨". */
 const BADGE_ALONE = /^\s*[*_`#>\s]*(?:q\s*)?(\d{1,4}|[\u0660-\u0669]{1,4})\s*[*_`]*\s*[.)\-:]?\s*[*_`]*\s*$/iu;
 /** A badge opening its stem: "40 ليس من أبعاد…", "41) من صاحب…". */
 const BADGE_INLINE = /^\s*[*_`#>\s]*(?:q\s*)?(\d{1,4}|[\u0660-\u0669]{1,4})\s*[*_`]*\s*(?:[).:\-–—]\s*[*_`]*|\s+)(\S.*)$/iu;
-/** A chip line: a letter in chip position with option text beside it, in either order. */
-const CHIP_LETTER = /(?:^|[\s(])([أ-د]|[a-d])(?=[)\s.:]|$)/iu;
+/** A chip line: a letter in chip position with option text beside it, in either order. The sixth
+ * Arabic chip is و, which is also the conjunction, so it only counts with its punctuation ("و)"):
+ * a bare و in a wrapped stem is the word "and", not a chip. The analyser draws the same line. */
+const CHIP_LETTER = /(?:^|[\s(])(?:([اأبجده]|[a-f])(?=[)\s.:]|$)|(و)(?=[).:]))/iu;
 
 function toWestern(value: string): number {
   return Number(String(value).replace(/[\u0660-\u0669]/gu, d => String(d.charCodeAt(0) - 0x0660)));
@@ -70,7 +72,7 @@ function wordyStem(text: string): boolean {
 function chipIn(line: string): { letter: number; text: string } | null {
   const match = CHIP_LETTER.exec(line);
   if (!match) return null;
-  const letter = LETTER_INDEX[match[1].toLocaleLowerCase()];
+  const letter = LETTER_INDEX[(match[1] ?? match[2]).toLocaleLowerCase()];
   if (letter === undefined) return null;
   const text = line
     .replace(match[0], ' ')

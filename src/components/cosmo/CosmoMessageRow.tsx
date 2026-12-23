@@ -22,6 +22,7 @@ import { CosmoTypewriter } from './CosmoTypewriter';
 import { QuizShowcaseCard, CreatedQuizMeta } from './CosmoQuizShowcase';
 import { CosmoMode } from './CosmoModes';
 import { CosmoToolChips, type CosmoToolChip, type CosmoUiAction } from './CosmoToolChips';
+import { usePrefersReducedMotion } from '../../hooks/usePrefersReducedMotion';
 
 const ASSISTANT_NAME_AR = 'كوزمو AI';
 const ACCENT = '#007472';
@@ -70,6 +71,7 @@ function MessageRowImpl({
   isAr: boolean;
 }) {
   const rowRef = useRef<HTMLDivElement>(null);
+  const reducedMotion = usePrefersReducedMotion();
   const [feedback, setFeedback] = useState<'liked' | 'disliked' | null>(null);
   const [pdfState, setPdfState] = useState<'idle' | 'busy' | 'error'>('idle');
 
@@ -94,9 +96,14 @@ function MessageRowImpl({
   };
 
   useEffect(() => {
-    if (!rowRef.current) return;
-    gsap.from(rowRef.current, { y: 16, opacity: 0, duration: 0.35, ease: 'power2.out' });
-  }, [index]);
+    // Entrance once, on mount only (rows are keyed by message id): an index
+    // shift from a new message must not replay every row above it, and
+    // reduced motion gets the row in place at once.
+    if (!rowRef.current || reducedMotion) return;
+    const tween = gsap.from(rowRef.current, { y: 12, opacity: 0, duration: 0.32, ease: 'power2.out', clearProps: 'transform,opacity' });
+    return () => { tween.kill(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   return (
     <div ref={rowRef} data-index={index} className="w-full">
@@ -142,7 +149,7 @@ function MessageRowImpl({
                     e.stopPropagation();
                     onEditMessage(msg);
                   }}
-                  className="p-1 rounded-md transition-colors cursor-pointer opacity-0 group-hover:opacity-100 hover:bg-[#007472]/15"
+                  className="grid h-11 w-11 place-items-center rounded-md opacity-70 transition-colors cursor-pointer hover:bg-[#007472]/15 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2AC3BB] sm:h-8 sm:w-8 sm:opacity-0 sm:group-hover:opacity-100"
                   style={{ color: theme.MUTED }}
                   title={isAr ? 'تعديل الرسالة' : 'Edit message'}
                   aria-label={isAr ? 'تعديل الرسالة' : 'Edit message'}
@@ -202,7 +209,7 @@ function MessageRowImpl({
             <div className="flex items-center gap-1.5 mt-2 px-1 flex-wrap">
               <button
                 onClick={() => onCopy(msg)}
-                className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer"
+                className="flex min-h-11 items-center gap-1 rounded-lg px-2.5 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2AC3BB]"
                 onMouseEnter={e => ((e.currentTarget as HTMLElement).style.background = theme.HOVER)}
                 onMouseLeave={e => ((e.currentTarget as HTMLElement).style.background = 'transparent')}
                 style={{ color: copiedMsgId === msg.id ? '#10B981' : theme.MUTED }}
@@ -216,20 +223,20 @@ function MessageRowImpl({
                 onClick={() => void downloadPdf()}
                 disabled={pdfState === 'busy'}
                 aria-busy={pdfState === 'busy'}
-                className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer disabled:cursor-wait disabled:opacity-70"
+                className="flex min-h-11 items-center gap-1 rounded-lg px-2.5 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2AC3BB] disabled:cursor-wait disabled:opacity-70"
                 onMouseEnter={e => ((e.currentTarget as HTMLElement).style.background = theme.HOVER)}
                 onMouseLeave={e => ((e.currentTarget as HTMLElement).style.background = 'transparent')}
                 style={{ color: pdfState === 'error' ? '#EF4444' : theme.MUTED }}
                 title="تحميل PDF"
                 aria-label="تحميل PDF"
               >
-                {pdfState === 'busy' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileDown className="w-3.5 h-3.5" />}
+                {pdfState === 'busy' ? <Loader2 className="w-3.5 h-3.5 motion-safe:animate-spin" /> : <FileDown className="w-3.5 h-3.5" />}
                 <span>{pdfState === 'busy' ? 'بيتجهّز...' : pdfState === 'error' ? 'تعذر التحميل' : 'تحميل PDF'}</span>
               </button>
               {onRegenerate && (
                 <button
                   onClick={() => onRegenerate(msg)}
-                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer"
+                  className="flex min-h-11 items-center gap-1 rounded-lg px-2.5 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2AC3BB]"
                   onMouseEnter={e => ((e.currentTarget as HTMLElement).style.background = theme.HOVER)}
                   onMouseLeave={e => ((e.currentTarget as HTMLElement).style.background = 'transparent')}
                   style={{ color: theme.MUTED }}
@@ -241,8 +248,9 @@ function MessageRowImpl({
                 </button>
               )}
               <button
+                aria-pressed={feedback === 'liked'}
                 onClick={() => setFeedback(f => (f === 'liked' ? null : 'liked'))}
-                className="p-1.5 rounded-lg transition-colors cursor-pointer"
+                className="grid h-11 w-11 place-items-center rounded-lg transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2AC3BB]"
                 onMouseEnter={e => ((e.currentTarget as HTMLElement).style.background = theme.HOVER)}
                 onMouseLeave={e => ((e.currentTarget as HTMLElement).style.background = 'transparent')}
                 style={{ color: feedback === 'liked' ? (theme.IS_DARK ? '#F3B79B' : '#B4552C') : theme.MUTED }}
@@ -252,8 +260,9 @@ function MessageRowImpl({
                 <ThumbsUp className="w-3.5 h-3.5" />
               </button>
               <button
+                aria-pressed={feedback === 'disliked'}
                 onClick={() => setFeedback(f => (f === 'disliked' ? null : 'disliked'))}
-                className="p-1.5 rounded-lg transition-colors cursor-pointer"
+                className="grid h-11 w-11 place-items-center rounded-lg transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2AC3BB]"
                 onMouseEnter={e => ((e.currentTarget as HTMLElement).style.background = theme.HOVER)}
                 onMouseLeave={e => ((e.currentTarget as HTMLElement).style.background = 'transparent')}
                 style={{ color: feedback === 'disliked' ? '#EF4444' : theme.MUTED }}

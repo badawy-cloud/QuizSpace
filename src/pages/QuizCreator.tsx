@@ -21,7 +21,7 @@ import { answerProvenance, answerIsConfirmed, answerCorrectedByAudit, questionRe
 import { useQuizGenerator } from '../hooks/useQuizGenerator';
 import { ocrAttachment } from '../lib/cosmoOcr';
 import { generateQuizFromTranscription, requestQuizTitle } from '../services/aiWorkerClient';
-import { ledgerDiagnostics, recordedScanRows, resetScanLedger, scanPageRowCount, scanPageTextAlreadyRead, scanPagesWithRows, scanRunKey } from '../lib/scanPageLedger';
+import { recordedScanRows, resetScanLedger, scanPageRowCount, scanPageTextAlreadyRead, scanPagesWithRows, scanRunKey } from '../lib/scanPageLedger';
 import { withPageTimeout } from '../lib/pageRequestTimeout';
 import { numberedQuestionLines, uncoveredQuestions } from '../../worker/src/extraction/coverageGap';
 import { rereadUnreadablePages } from '../lib/scanPageReread';
@@ -2257,14 +2257,9 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
           // for the pages it did not produce, and re-reading the rest is what put twenty-one rows into
           // p8's draft for a twelve-question paper.
           const fallbackScanKey = scanRunKey(uploadedFile);
-          // TEMP DIAGNOSTIC: the key this pass computed, and every key the ledger holds with its pages.
-          console.info(`SCAN-LEDGER fallback key=${fallbackScanKey} || ${ledgerDiagnostics()}`);
           const pagesAlreadyRead = scanPagesWithRows(fallbackScanKey);
           const mergedScan: any = { title: '', description: '', questions: recordedScanRows(fallbackScanKey), warnings: [] as string[] };
           const fallbackBlocks: PageBlock[] = [];
-          let fallbackLettersApplied = 0;
-          let fallbackBadgeIdentified = 0;
-          const fallbackBadgeMissing: number[] = [];
           for (let scanIndex = 0; scanIndex < scanPages.length; scanIndex += 1) {
             // A page that is still empty after its re-read is named and skipped, not sent.
             if (!String(scanPages[scanIndex] || '').trim()) {
@@ -2283,8 +2278,6 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
               ? uncoveredQuestions(pageQuestions, recordedScanRows(fallbackScanKey) as any[]).length === 0
               : (pagesAlreadyRead.has(scanIndex) || scanPageTextAlreadyRead(fallbackScanKey, scanPages[scanIndex]));
             if (pageCovered) {
-              // TEMP DIAGNOSTIC: a skipped page says what the ledger holds for it. Zero rows means the
-              // page was read and produced nothing; rows means it produced rows that did not survive.
               skippedPageNotes.push(String(scanIndex + 1));
               continue;
             }
@@ -2307,9 +2300,6 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
                 // from the card's printed line or tick through the option's printed text.
                 const identity = applyBadgeIdentity(capped.rows as any[], scanPages[scanIndex]);
                 const letters = applyPrintedLetters(identity.rows, identity.blocks);
-                fallbackBadgeIdentified += identity.identified;
-                fallbackBadgeMissing.push(...identity.missing);
-                fallbackLettersApplied += letters.fromPrinted + letters.fromTick;
                 fallbackBlocks.push(...identity.blocks);
                 mergeExtractedRows(mergedScan.questions, letters.rows);
               }
@@ -2317,17 +2307,6 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
               mergedScan.warnings.push(`تعذر استخراج أسئلة الصفحة ${scanIndex + 1}: ${pageError instanceof Error ? pageError.message : String(pageError)}`);
             }
           }
-          // A page the fallback never sent is a hole in the count, and the reader hears it here: the
-          // banner is the only place a short paper is distinguishable from a short file.
-          // Same record as the primary pass: whether the paper's answer key was read, and what the
-          // route did with it. The fallback is often the pass that fills the editor, so its numbers
-          // have to be readable too.
-          const fallbackKeyTotals = fallbackCoverages.reduce((totals, coverage: any) => ({
-            tableRows: totals.tableRows + (Number(coverage?.answerKeyTableRows) || 0),
-            filled: totals.filled + (Number(coverage?.answersFromKeyTable) || 0),
-            conflicts: totals.conflicts + (Array.isArray(coverage?.answerKeyConflicts) ? coverage.answerKeyConflicts.length : 0),
-            skipped: totals.skipped + (coverage?.answerKeySkipped ? 1 : 0),
-          }), { tableRows: 0, filled: 0, conflicts: 0, skipped: 0 });
           // The paper's printed key across the whole paper, only on badge-identified rows, with
           // each letter resolved through its card's printed option text where the card was read.
           const fallbackParsedKey = parseAnswerKeyTable(scanPages.join('\n\n'));
@@ -2350,19 +2329,11 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
             })
             : null;
           if (fallbackKeyReconcile) mergedScan.questions = fallbackKeyReconcile.questions;
-          console.info('SCAN-ANSWER-KEY fallback', {
-            bands: fallbackAnswerKey.bands,
-            tableRows: fallbackPrintedKey ? fallbackPrintedKey.count : fallbackKeyTotals.tableRows,
-            filledFromTable: fallbackKeyReconcile ? fallbackKeyReconcile.filled : fallbackKeyTotals.filled,
-            conflicts: fallbackKeyReconcile ? fallbackKeyReconcile.corrected : fallbackKeyTotals.conflicts,
-            lettersApplied: fallbackLettersApplied,
-            badgeIdentified: fallbackBadgeIdentified,
-            badgeMissing: [...new Set(fallbackBadgeMissing)].sort((a, b) => a - b),
-            skippedPages: fallbackKeyTotals.skipped,
-          });
           if (cappedFallbackPages.length) {
             mergedScan.warnings.push(`و${cappedFallbackPages.length} صفحة رجّعت أسئلة أكثر من عدد أسئلتها، فاحتفظنا بعددها: ${cappedFallbackPages.join('، ')}.`);
           }
+          // A page the fallback never sent is a hole in the count, and the reader hears it here: the
+          // banner is the only place a short paper is distinguishable from a short file.
           if (skippedPageNotes.length) {
             const named = [...new Set(skippedPageNotes)].sort((left, right) => Number(left) - Number(right));
             mergedScan.warnings.push(`الصفحة ${named.join('، ')} من ${scanPages.length} ما اتقريتش، فأسئلتها ناقصة من العدد ده.`);

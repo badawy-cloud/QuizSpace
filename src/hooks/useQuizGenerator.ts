@@ -9,7 +9,7 @@ import type { GenerationCoverage } from '../types';
 import { generateQuizWithFallback, validateAndCleanQuiz } from './useQuizzes';
 import { ocrAttachment } from '../lib/cosmoOcr';
 import { createExtractionJob, getExtractionJob, generateQuizFromTranscription } from '../services/aiWorkerClient';
-import { ledgerDiagnostics, recordScanPage, scanRunKey } from '../lib/scanPageLedger';
+import { recordScanPage, scanRunKey } from '../lib/scanPageLedger';
 import { withPageTimeout } from '../lib/pageRequestTimeout';
 import { mergeGenerationCoverage } from '../lib/generationCoverage';
 import { mergeExtractedRows } from '../lib/mergeExtractedQuestions';
@@ -56,17 +56,25 @@ export function normalizeGenerationQuestionCount(totalQuestions: number, sourceL
   return Math.min(500, Math.max(10, estimatedFromSource));
 }
 
-async function generateQuestionBatches(options: {
+export async function generateQuestionBatches(options: {
   prompt: string;
   totalQuestions: number;
   batchSize: number;
   excludedQuestions: string[];
   automatic: boolean;
   onProgress: (completed: number, totalBatches: number, batchNumber: number) => void;
-}): Promise<{ questions: any[]; title: string; description: string; lastError: Error | null }> {
+  generate?: typeof generateQuizWithFallback;
+}): Promise<{ questions: any[]; title: string; description: string; lastError: Error | null; duplicatesRemoved: number }> {
+  const generate = options.generate ?? generateQuizWithFallback;
   const batchCount = Math.ceil(options.totalQuestions / options.batchSize);
   const results: Array<{ index: number; data: GeneratedQuiz | null; error: Error | null }> = [];
   let nextIndex = 0;
+  // Every stem already dealt joins the exclusion list for the next batch.
+  // The batches used to share one empty list, so batch two happily rewrote
+  // batch one's questions and the run arrived short after dedupe.
+  const excluded = [...options.excludedQuestions];
+  const dealt: any[] = [];
+  let duplicatesRemoved = 0;
 
   // The text provider is currently a single-provider path. Parallel browser
   // requests make 429/503 bursts much more likely and leave the UI at 0/N
@@ -78,7 +86,16 @@ async function generateQuestionBatches(options: {
       const amount = Math.min(options.batchSize, options.totalQuestions - index * options.batchSize);
       options.onProgress(index * options.batchSize, batchCount, index + 1);
       try {
-        const data = await generateQuizWithFallback(options.prompt, amount, options.excludedQuestions, options.automatic);
+        const data = await generate(options.prompt, amount, [...excluded], options.automatic);
+        const valid = filterValidGeneratedQuestions([...dealt, ...(data?.questions || [])]);
+        const fresh = dedupeGeneratedQuestions(valid);
+        duplicatesRemoved += fresh.duplicateCount;
+        dealt.length = 0;
+        dealt.push(...fresh.questions);
+        for (const question of fresh.questions) {
+          const stem = String(question?.text || '').trim();
+          if (stem && !excluded.includes(stem)) excluded.push(stem);
+        }
         results.push({ index, data, error: null });
       } catch (error) {
         results.push({ index, data: null, error: error instanceof Error ? error : new Error(String(error)) });
@@ -89,10 +106,11 @@ async function generateQuestionBatches(options: {
   await worker();
   results.sort((a, b) => a.index - b.index);
   return {
-    questions: results.flatMap(result => result.data?.questions || []),
+    questions: dealt,
     title: results.find(result => result.data?.title)?.data?.title || '',
     description: results.find(result => result.data?.description)?.data?.description || '',
     lastError: results.find(result => result.error)?.error || null,
+    duplicatesRemoved,
   };
 }
 
@@ -226,13 +244,6 @@ export function useQuizGenerator() {
         // A page that failed is treated like a page that came back empty: the run keeps what the other
         // pages gave, and the reader is told which pages are missing from the count. Aborting here gave
         // them nothing at all, which is how a seven-page paper arrived as "3 من 3".
-        // Which reader served this file, page by page, and under which model. Temporary, with the other
-        // SCAN-* lines: it comes out before launch.
-        console.info('SCAN-READERS', {
-          providers: ocr.providers,
-          models: ocr.models,
-          pages: (ocr.pageReaders || []).map(reader => `${reader.page}:${reader.provider || '?'}/${reader.model || '?'}`),
-        });
         // A refusal is not a paper with nothing in it. The route answers 200 and hands back pages with
         // no text, which would otherwise become "your pages were not read" - a statement about the
         // member's file when the fault was the service's. Say it once, plainly, before spending the
@@ -300,10 +311,7 @@ export function useQuizGenerator() {
             // already knows how to check.
             readPageAsCards: async pageNumber => {
               const bands = await findPageCardBands(file, pageNumber);
-              if (bands.length < 2) {
-                console.info('SCAN-CARDS', { page: pageNumber, bands: bands.length, cards: 0, printedKey: 0 });
-                return '';
-              }
+              if (bands.length < 2) return '';
               const cardTexts: string[] = [];
               for (let cardIndex = 0; cardIndex < bands.length; cardIndex += 1) {
                 const band = bands[cardIndex];
@@ -321,15 +329,6 @@ export function useQuizGenerator() {
                 cardTexts.push(cardOcr.text);
               }
               const key = printedKeyBlock(cardTexts);
-              // The head of each card's own reading, so where the number actually sits can be read off
-              // the record instead of guessed at from the crop.
-              console.info('SCAN-CARDS', {
-                page: pageNumber,
-                bands: bands.length,
-                cards: cardTexts.length,
-                printedKey: key.pairs,
-                heads: cardTexts.map(text => String(text || '').replace(/\s+/g, ' ').trim().slice(0, 70)),
-              });
               return [cardTexts.join('\n\n'), key.text].filter(Boolean).join('\n\n');
             },
             onCardRead: pageNumber => setProgress({
@@ -354,7 +353,6 @@ export function useQuizGenerator() {
             },
           });
           parts = answerKey.pages;
-          const answerKeyBands = answerKey.bands;
           // A page that is still empty after the re-read is named, not sent: a request on it would only
           // be told again that it holds nothing.
           reread.unread.forEach(pageNumber => { if (!unreadPages.includes(pageNumber)) unreadPages.push(pageNumber); });
@@ -367,8 +365,6 @@ export function useQuizGenerator() {
           // again - fourteen AI requests where seven do, with a second, differently worded copy of
           // every question handed to the merge.
           const scanKey = scanRunKey(file);
-          // TEMP DIAGNOSTIC: the key this pass computed, and every key the ledger holds with its pages.
-          console.info(`SCAN-LEDGER primary key=${scanKey} || ${ledgerDiagnostics()}`);
           const merged: any = { title: '', description: '', questions: [], warnings: [] as string[] };
     // Pages that returned more questions than they number: the cap keeps the page's own count.
     const cappedPages: string[] = [];
@@ -378,12 +374,7 @@ export function useQuizGenerator() {
           // from whether a coverage record happened to arrive with them.
           const pageOutcomes: Array<{ pageNumber: number; rows: number; hasCoverage: boolean }> = [];
           // Badge identity across the paper: rows identified by wording, answers taken from each
-          // card's printed line or tick, and badge numbers no row claimed (the pages' losses).
-          let lettersUsed = 0;
-          let lettersApplied = 0;
-          let badgeIdentified = 0;
-          const badgeMissing: number[] = [];
-          const letterConflicts: Array<{ number: number; tick: number; printed: number }> = [];
+          // card's printed line or tick.
           const allBlocks: PageBlock[] = [];
           for (let index = 0; index < parts.length; index += 1) {
             const pageNumber = recoveredPageNumbers[index] || index + 1;
@@ -450,11 +441,6 @@ export function useQuizGenerator() {
                 const identity = applyBadgeIdentity(part.questions as any[], parts[index]);
                 const letters = applyPrintedLetters(identity.rows, identity.blocks);
                 part = { ...part, questions: letters.rows as any };
-                badgeIdentified += identity.identified;
-                badgeMissing.push(...identity.missing);
-                lettersUsed += letters.fromPrinted + letters.fromTick;
-                lettersApplied += letters.fromPrinted + letters.fromTick;
-                letterConflicts.push(...letters.conflicts);
                 allBlocks.push(...identity.blocks);
                 mergeExtractedRows(merged.questions, part.questions);
                 recordScanPage(scanKey, index, part.questions, parts[index]);
@@ -514,39 +500,6 @@ export function useQuizGenerator() {
             unreadWithoutOutcome: unreadPages,
           });
           const unread = accounting.unread;
-          // One line per run, naming every page's rows and whether its coverage arrived, so a banner
-          // that disagrees with the editor can be traced to a page instead of guessed at.
-          // Whether the paper's own answer key was read, and what the route did with it: the table's
-          // row count, how many keys it filled, how many it found in conflict with a read mark, and why
-          // it was skipped. A band that arrives as prose is dropped silently, so this line is the only
-          // place the difference between "read" and "dropped" is visible.
-          const keyTotals = partCoverages.reduce((totals, coverage) => ({
-            tableRows: totals.tableRows + (Number(coverage?.answerKeyTableRows) || 0),
-            filled: totals.filled + (Number(coverage?.answersFromKeyTable) || 0),
-            conflicts: totals.conflicts + (Array.isArray(coverage?.answerKeyConflicts) ? coverage.answerKeyConflicts.length : 0),
-            skipped: totals.skipped + (coverage?.answerKeySkipped ? 1 : 0),
-          }), { tableRows: 0, filled: 0, conflicts: 0, skipped: 0 });
-          console.info('SCAN-ANSWER-KEY', {
-            bands: answerKeyBands,
-            tableRows: printedKey ? printedKey.count : keyTotals.tableRows,
-            filledFromTable: keyReconcile.filled,
-            conflicts: keyReconcile.corrected,
-            correctedFromKey: keyReconcile.corrected,
-            conflictRows: keyReconcile.conflicts.slice(0, 10),
-            lettersFound: lettersUsed,
-            lettersApplied,
-            badgeIdentified,
-            badgeMissing: [...new Set(badgeMissing)].sort((a, b) => a - b),
-            letterConflicts: letterConflicts.slice(0, 10),
-            skippedPages: keyTotals.skipped,
-          });
-          console.info('SCAN-ACCOUNTING', {
-            read: accounting.sectionsProcessed,
-            of: accounting.sectionCount,
-            unread: accounting.unread,
-            rowsWithoutCoverage: accounting.rowsWithoutCoverage,
-            pages: pageOutcomes.map(outcome => `${outcome.pageNumber}:${outcome.rows}${outcome.hasCoverage ? '' : '!'}`),
-          });
     if (cappedPages.length) {
       merged.warnings.push(`و${cappedPages.length} صفحة رجّعت أسئلة أكثر من عدد أسئلتها، فاحتفظنا بعددها: ${cappedPages.join('، ')}.`);
     }
@@ -613,6 +566,7 @@ export function useQuizGenerator() {
           }),
         });
         accumulatedQuestions = generated.questions;
+        if (generated.duplicatesRemoved > 0) setDuplicatesRemoved(generated.duplicatesRemoved);
         finalTitle = generated.title;
         finalDescription = generated.description;
         lastGenerationError = generated.lastError;
@@ -639,6 +593,7 @@ export function useQuizGenerator() {
           }),
         });
         accumulatedQuestions = generated.questions;
+        if (generated.duplicatesRemoved > 0) setDuplicatesRemoved(generated.duplicatesRemoved);
         finalTitle = generated.title;
         finalDescription = generated.description;
         lastGenerationError = generated.lastError;
@@ -812,55 +767,43 @@ export function useQuizGenerator() {
         throw new Error(`لم يُخرج المستخرج العدد المطلوب من الملف (${accumulatedQuestions.length}/${generationQuestionCount}). سيتم إعادة بناء الأسئلة من محتوى الملف نفسه دون استخدام نص المستخدم وحده.`);
       }
 
-      // STRICT ENFORCEMENT OF REQUIRED QUESTION COUNT (إجبار العدد المطلوب)
+      // Top up to the requested count with real questions only. This used
+      // to clone earlier questions with a «(تطبيق مكمل)» suffix when the
+      // provider came back short, so the quiz silently held the same
+      // question twice. Now: bounded extra attempts, each excluding every
+      // stem already dealt and deduped on arrival; if the provider still
+      // cannot fill the count, the quiz ships short and says so in the
+      // progress line below instead of padding with copies.
       if (type !== 'file_direct' && !automaticCount && generationQuestionCount > 0 && accumulatedQuestions.length < generationQuestionCount) {
-        const missingCount = generationQuestionCount - accumulatedQuestions.length;
-        setProgress({
-          current: accumulatedQuestions.length,
-          total: generationQuestionCount,
-          stage: 'generating',
-          message: `جاري استكمال وتأكيد العدد المطلوب بالكامل (${accumulatedQuestions.length}/${generationQuestionCount} أسئلة)... توليد ${missingCount} أسئلة مكملة.`,
-        });
-
-        try {
-          const contextPrompt = type === 'topic'
-            ? (topic || 'موضوع مخصص')
-            : `صاغ أسئلة مكملة حول العنوان والمحتوى التالي لتكملة العدد المطلوب (${generationQuestionCount} سؤال):\nالعنوان: ${finalTitle || 'محتوى المستند'}\n\n${(text || '').slice(0, 3000)}`;
-
-          const extraData = await generateQuizWithFallback(
-            contextPrompt,
-            missingCount,
-            accumulatedQuestions.map((q: any) => String(q?.text || ''))
-          );
-
-          if (extraData?.questions && Array.isArray(extraData.questions) && extraData.questions.length > 0) {
-            const validExtra = filterValidGeneratedQuestions(extraData.questions);
-            if (validExtra.length > 0) {
-              accumulatedQuestions = [...accumulatedQuestions, ...validExtra];
-            }
-          }
-        } catch (fillError) {
-          console.warn('Supplementary question fill attempt notice:', fillError);
-        }
-
-        // If the AI still returned fewer questions than requested, generate distinct variations to strictly force exact count
-        let cloneCounter = 1;
-        while (generationQuestionCount > 0 && accumulatedQuestions.length < generationQuestionCount) {
-          const baseIndex = (cloneCounter - 1) % Math.max(1, accumulatedQuestions.length);
-          const baseQ = accumulatedQuestions[baseIndex];
-          if (!baseQ) break;
-          const cloneNum = accumulatedQuestions.length + 1;
-          const clonedText = baseQ.text
-            ? (baseQ.text.includes('؟') ? baseQ.text.replace('؟', ` (تطبيق مكمل ${cloneNum})؟`) : `${baseQ.text} (${cloneNum})`)
-            : `سؤال مكمل رقم ${cloneNum}`;
-
-          accumulatedQuestions.push({
-            ...baseQ,
-            id: `q-forced-${cloneNum}-${Date.now()}`,
-            number: cloneNum,
-            text: clonedText,
+        const contextPrompt = type === 'topic'
+          ? (topic || 'موضوع مخصص')
+          : `صاغ أسئلة مكملة حول العنوان والمحتوى التالي لتكملة العدد المطلوب (${generationQuestionCount} سؤال):\nالعنوان: ${finalTitle || 'محتوى المستند'}\n\n${(text || '').slice(0, 3000)}`;
+        for (let attempt = 0; attempt < 3 && accumulatedQuestions.length < generationQuestionCount; attempt += 1) {
+          const missingCount = generationQuestionCount - accumulatedQuestions.length;
+          setProgress({
+            current: accumulatedQuestions.length,
+            total: generationQuestionCount,
+            stage: 'generating',
+            message: `جاري استكمال العدد المطلوب (${accumulatedQuestions.length}/${generationQuestionCount} أسئلة)... توليد ${missingCount} أسئلة مكملة.`,
           });
-          cloneCounter++;
+          try {
+            const extraData = await generateQuizWithFallback(
+              contextPrompt,
+              missingCount,
+              accumulatedQuestions.map((q: any) => String(q?.text || '')),
+            );
+            const merged = dedupeGeneratedQuestions(
+              filterValidGeneratedQuestions([...accumulatedQuestions, ...(extraData?.questions || [])]),
+            );
+            if (merged.duplicateCount > 0) {
+              setDuplicatesRemoved((current) => current + merged.duplicateCount);
+            }
+            if (merged.questions.length === accumulatedQuestions.length) break;
+            accumulatedQuestions = merged.questions;
+          } catch (fillError) {
+            console.warn('Supplementary question fill attempt notice:', fillError);
+            break;
+          }
         }
       }
 
@@ -938,7 +881,9 @@ export function useQuizGenerator() {
         current: accumulatedQuestions.length,
         total: generationQuestionCount,
         stage: 'complete',
-        message: 'تم توليد وحفظ الاختبار بنجاح! ',
+        message: generationQuestionCount > 0 && preparedQuestions.length < generationQuestionCount
+          ? `تم توليد وحفظ ${preparedQuestions.length} سؤالاً من ${generationQuestionCount} مطلوبة؛ المزود لم يُكمل العدد ولم نكرر أسئلة لملئه.`
+          : 'تم توليد وحفظ الاختبار بنجاح!',
       });
 
       if (fileUploadName) {

@@ -13,7 +13,20 @@ const ACCENT = '#007472';
  * marker inside it, and drops a ** that never closes rather than printing it.
  */
 // `==نص==` is the one colour mark Cosmo is told to use: a key term or a result the eye should land on first.
-const INLINE_TOKEN = /(`[^`]+`)|(\[[^\]]+\]\([^)]+\))|(\*\*\*(?=[^*\s])[\s\S]*?[^\s*]\*\*\*)|(\*\*(?=[^*\s])[\s\S]*?[^\s*]\*\*)|(==(?=[^=\s])[\s\S]*?[^\s=]==)|(\*(?=[^*\s])[^*\s](?:[^*]*?[^\s*])?\*)|(_(?=[^_\s])[^_\s](?:[^_]*?[^\s_])?_)/g;
+const INLINE_TOKEN = /(`[^`]+`)|(\[[^\]]+\]\([^)]+\))|(https?:\/\/[^\s<>()[\]{}"']+)|(\*\*\*(?=[^*\s])[\s\S]*?[^\s*]\*\*\*)|(\*\*(?=[^*\s])[\s\S]*?[^\s*]\*\*)|(==(?=[^=\s])[\s\S]*?[^\s=]==)|(~~(?=[^~\s])[\s\S]*?[^\s~]~~)|(\*(?=[^*\s])[^*\s](?:[^*]*?[^\s*])?\*)|(_(?=[^_\s])[^_\s](?:[^_]*?[^\s_])?_)/g;
+
+/** Only destinations a reply may actually send the reader to. A model-written
+ *  `javascript:`/`data:` href renders as its label text, never as a live link. */
+export function safeCosmoHref(href: string): string | null {
+  const trimmed = href.trim();
+  if (trimmed.startsWith('/') || trimmed.startsWith('#')) return trimmed;
+  try {
+    const url = new URL(trimmed);
+    return ['http:', 'https:', 'mailto:'].includes(url.protocol) ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
 
 /** A ** with no partner is a stray marker, not text: drop it instead of showing it. */
 const stripStrayBoldMarkers = (text: string) => text.replace(/\*\*/g, '');
@@ -47,27 +60,33 @@ export function renderInlineMd(line: string, keyPrefix: string, theme: CosmoPale
           {piece.slice(1, -1)}
         </code>
       );
-    } else if (piece.startsWith('[')) {
-      const linkMatch = piece.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
-      const label = linkMatch ? linkMatch[1] : piece;
-      const href = linkMatch ? linkMatch[2] : '#';
-      const isInternal = href.startsWith('/');
+    } else if (piece.startsWith('[') || /^https?:\/\//.test(piece)) {
+      const linkMatch = piece.startsWith('[') ? piece.match(/^\[([^\]]+)\]\(([^)]+)\)$/) : null;
+      // A bare URL keeps its trailing sentence punctuation outside the link.
+      const bare = linkMatch ? null : piece.replace(/[.,;:!?؟،؛]+$/, '');
+      const label = linkMatch ? linkMatch[1] : (bare as string);
+      const href = safeCosmoHref(linkMatch ? linkMatch[2] : (bare as string));
+      if (!href) {
+        pushText(label);
+      } else {
+        const isInternal = href.startsWith('/') || href.startsWith('#');
+        parts.push(
+          <a
+            key={`${keyPrefix}-link-${index}`}
+            href={href}
+            target={isInternal ? undefined : '_blank'}
+            rel={isInternal ? undefined : 'noreferrer noopener'}
+            className="select-text font-semibold underline decoration-2 underline-offset-4 [overflow-wrap:anywhere] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2AC3BB] focus-visible:ring-offset-2"
+            style={{ color: theme.IS_DARK ? '#2AC3BB' : '#007472' }}
+          >
+            <bdi dir="auto">{label}</bdi>
+          </a>
+        );
+      }
+      if (bare && bare.length < piece.length) pushText(piece.slice(bare.length));
+    } else if (piece.startsWith('~~')) {
       parts.push(
-        <a
-          key={`${keyPrefix}-link-${index}`}
-          href={href}
-          target={isInternal ? undefined : '_blank'}
-          rel={isInternal ? undefined : 'noreferrer noopener'}
-          className="inline-flex items-center gap-1 mx-1 px-2.5 py-0.5 rounded-full text-xs font-bold border transition-all duration-200 hover:scale-105"
-          style={{
-            background: theme.IS_DARK ? 'rgba(42,195,187,0.15)' : 'rgba(0,116,114,0.1)',
-            borderColor: 'rgba(42,195,187,0.4)',
-            color: theme.IS_DARK ? '#2AC3BB' : '#007472',
-          }}
-        >
-          <span>{label}</span>
-          <span className="text-xs">↗</span>
-        </a>
+        <s key={`${keyPrefix}-s-${index}`}>{piece.slice(2, -2)}</s>
       );
     } else if (piece.startsWith('==')) {
       parts.push(
@@ -101,7 +120,19 @@ export function renderInlineMd(line: string, keyPrefix: string, theme: CosmoPale
 }
 
 export function CodeBlock({ content, lang, theme }: { content: string; lang?: string; theme: CosmoPalette }) {
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle');
+  const copied = copyState === 'copied';
+  const copyCode = async () => {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
+      await navigator.clipboard.writeText(content);
+      setCopyState('copied');
+    } catch {
+      // Honest failure: never claim a copy that did not happen.
+      setCopyState('error');
+    }
+    window.setTimeout(() => setCopyState('idle'), 2200);
+  };
   return (
     <div
       dir="ltr"
@@ -112,29 +143,18 @@ export function CodeBlock({ content, lang, theme }: { content: string; lang?: st
         className="flex items-center justify-between px-4 py-2 border-b"
         style={{ borderColor: 'rgba(255,255,255,0.08)', background: '#111827' }}
       >
-        <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1.5" aria-hidden="true">
-            <span className="w-3 h-3 rounded-full bg-rose-500/80 inline-block" />
-            <span className="w-3 h-3 rounded-full bg-amber-500/80 inline-block" />
-            <span className="w-3 h-3 rounded-full bg-emerald-500/80 inline-block" />
-          </div>
-          <span className="text-xs font-mono px-2 py-0.5 rounded text-slate-400 bg-slate-800/80">{lang || 'code'}</span>
-        </div>
+        <span className="text-xs font-mono px-2 py-0.5 rounded text-slate-400 bg-slate-800/80">{lang || 'code'}</span>
         <button
           type="button"
-          onClick={() => {
-            navigator.clipboard?.writeText(content).catch(() => {});
-            setCopied(true);
-            window.setTimeout(() => setCopied(false), 1500);
-          }}
-          aria-label={copied ? 'تم النسخ' : 'نسخ الكود'}
-          className="flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-lg transition-all cursor-pointer bg-slate-800 hover:bg-slate-700 text-slate-300"
+          onClick={() => void copyCode()}
+          aria-label={copied ? 'تم نسخ الكود' : copyState === 'error' ? 'تعذر نسخ الكود، حدّده وانسخه يدويًا' : 'نسخ الكود'}
+          className="flex min-h-11 items-center gap-1.5 rounded-lg bg-slate-800 px-3 text-xs font-semibold text-slate-300 transition-colors duration-150 hover:bg-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2AC3BB] cursor-pointer"
         >
           {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-          <span>{copied ? 'تم النسخ' : 'نسخ الكود'}</span>
+          <span aria-live="polite">{copied ? 'تم النسخ' : copyState === 'error' ? 'تعذر النسخ — حدّد الكود' : 'نسخ الكود'}</span>
         </button>
       </div>
-      <pre className="p-4 overflow-x-auto text-[13px] leading-relaxed font-mono text-slate-200">
+      <pre className="select-text p-4 overflow-x-auto text-[13px] leading-relaxed font-mono text-slate-200">
         <code>{content}</code>
       </pre>
     </div>
@@ -154,7 +174,7 @@ export function FormattedText({ text, fg, theme }: { text: string; fg: string; t
   if (lastEnd < text.length) blocks.push({ type: 'text', content: text.slice(lastEnd) });
 
   return (
-    <div className="space-y-2 leading-7 text-[15px] pe-7" style={{ color: fg }}>
+    <div className="select-text space-y-2 leading-7 text-[15px] pe-7" style={{ color: fg }}>
       {blocks.map((block, blockIdx) => {
         if (block.type === 'code') {
           return <CodeBlock key={`code-${blockIdx}`} content={block.content} lang={block.lang} theme={theme} />;
@@ -281,6 +301,25 @@ export function FormattedText({ text, fg, theme }: { text: string; fg: string; t
               >
                 {renderInlineMd(line.replace(/^##? /, ''), `h3-${i}`, theme)}
               </h3>
+            );
+            i++;
+            continue;
+          }
+
+          if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
+            rendered.push(<hr key={`hr-${i}`} className="my-4 border-0 border-t" style={{ borderColor: theme.BORDER }} />);
+            i++;
+            continue;
+          }
+          if (line.startsWith('> ')) {
+            rendered.push(
+              <blockquote
+                key={`q-${i}`}
+                className="border-s-[3px] ps-3"
+                style={{ borderColor: ACCENT, color: theme.MUTED }}
+              >
+                {renderInlineMd(line.slice(2), `q-${i}`, theme)}
+              </blockquote>
             );
             i++;
             continue;

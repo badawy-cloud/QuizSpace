@@ -27,6 +27,23 @@ describe('parseAnswerKeyTable', () => {
     expect(table?.entries.get(4)).toBe(3);
   });
 
+  it('reads fifth and sixth option letters instead of dropping the whole table', () => {
+    // Two e/f (or ه/و) answers used to make the table read as sparse, so it was rejected whole
+    // and every key answer on the sheet was lost, not only those two.
+    const latin = parseAnswerKeyTable('answer key\n1 e  2 f  3 a  4 b  5 c  6 d');
+    expect(latin?.count).toBe(6);
+    expect(latin?.entries.get(1)).toBe(4);
+    expect(latin?.entries.get(2)).toBe(5);
+    const arabic = parseAnswerKeyTable('مفتاح الإجابات\n1 ه  2 و  3 أ  4 ب  5 ج  6 د');
+    expect(arabic?.count).toBe(6);
+    expect(arabic?.entries.get(1)).toBe(4);
+    expect(arabic?.entries.get(2)).toBe(5);
+  });
+
+  it('does not read the conjunction و after a number in prose as a key', () => {
+    expect(parseAnswerKeyTable('يتناول الفصل 1 و 2 و 3 موضوعات عدة، ويقع السد جنوب أسوان.')).toBeNull();
+  });
+
   it('finds no table in prose that happens to contain a few number-letter pairs', () => {
     const prose = 'بدأ المشروع في 9 يناير 1960. ويقع السد جنوب أسوان. وتضم البحيرة 169 مليار متر مكعب. الشكل 3 ب يوضح ذلك.';
     expect(parseAnswerKeyTable(prose)).toBeNull();

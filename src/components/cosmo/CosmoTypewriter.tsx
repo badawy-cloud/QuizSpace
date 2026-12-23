@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { FormattedText } from './CosmoMarkdown';
 import { type CosmoPalette } from './CosmoPalette';
+import { usePrefersReducedMotion } from '../../hooks/usePrefersReducedMotion';
 
 export interface CosmoTypewriterProps {
   fullText: string;
@@ -13,11 +14,10 @@ export interface CosmoTypewriterProps {
   onReveal?: (length: number) => void;
 }
 
-const prefersReducedMotion = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
 export function useTypewriterBuffer(targetText: string, speedMs: number = 14, startAt?: number, onReveal?: (length: number) => void): string {
+  const reducedMotion = usePrefersReducedMotion();
   // If targetText is empty, start empty; otherwise start with first char for instant reactivity
-  const [displayedText, setDisplayedText] = useState(() => prefersReducedMotion() ? targetText : targetText ? targetText.slice(0, Math.max(1, Math.min(startAt ?? 1, targetText.length))) : '');
+  const [displayedText, setDisplayedText] = useState(() => reducedMotion ? targetText : targetText ? targetText.slice(0, Math.max(1, Math.min(startAt ?? 1, targetText.length))) : '');
   const displayedLengthRef = useRef(displayedText.length);
   const targetTextRef = useRef(targetText);
   targetTextRef.current = targetText;
@@ -25,6 +25,14 @@ export function useTypewriterBuffer(targetText: string, speedMs: number = 14, st
   onRevealRef.current = onReveal;
 
   useEffect(() => {
+    if (reducedMotion) {
+      // Reduced motion (including toggled mid-stream): the whole reply at
+      // once, no typing effect to sit through.
+      displayedLengthRef.current = targetTextRef.current.length;
+      setDisplayedText(targetTextRef.current);
+      onRevealRef.current?.(targetTextRef.current.length);
+      return;
+    }
     let lastTime = performance.now();
     let rafId: number;
 
@@ -56,7 +64,7 @@ export function useTypewriterBuffer(targetText: string, speedMs: number = 14, st
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [targetText, speedMs]);
+  }, [targetText, speedMs, reducedMotion]);
 
   return displayedText;
 }
@@ -76,7 +84,7 @@ export function CosmoTypewriter({
       <FormattedText text={displayedText} fg={theme.FG} theme={theme} />
       {isStreaming && (
         <span
-          className="inline-block w-2 h-4 bg-[#2AC3BB] animate-pulse ml-1 align-middle rounded-xs"
+          className="ml-1 inline-block h-4 w-2 rounded-xs bg-[#2AC3BB] align-middle motion-safe:animate-pulse"
           aria-hidden="true"
         />
       )}

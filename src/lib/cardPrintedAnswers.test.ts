@@ -18,6 +18,14 @@ describe('the answer a card prints', () => {
     expect(questionNumberInCard('سؤال بلا رقم')).toBe(0);
   });
 
+  it('reads a fifth or sixth printed answer letter', () => {
+    expect(printedAnswerIn('7\nأي مما يلي من الفواكه؟\nالإجابة الصحيحة: (ه) التفاح')).toBe('ه');
+    expect(printedAnswerIn('7\nWhich is a fruit?\nanswer key: (e) apple')).toBe('e');
+    const block = printedKeyBlock([CARD_1, CARD_2, CARD_3, '4\nسؤال\nالإجابة الصحيحة: (ب) خيار', '5\nسؤال\nالإجابة الصحيحة: (ه) التفاح']);
+    expect(block.pairs).toBe(5);
+    expect(block.text).toContain('5 ه');
+  });
+
   it('prints no answer for a card that prints none', () => {
     expect(printedAnswerIn('سؤال\nأ) خيار')).toBe('');
   });

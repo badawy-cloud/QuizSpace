@@ -114,3 +114,13 @@ describe('CosmoMascot', () => {
     }
   });
 });
+
+describe('CosmoMascot animated opt-out (message rows)', () => {
+  it('animated={false} renders the still circular character, no video', () => {
+    const { container } = render(<CosmoMascot state="thinking" size={40} animated={false} autoReturn={false} />);
+    expect(container.querySelector('video')).toBeNull();
+    const img = container.querySelector('img.qs-mascot-img');
+    expect(img?.getAttribute('src')).toContain('mascot/thinking.webp');
+    expect(container.querySelector('.qs-mascot--circle')).not.toBeNull();
+  });
+});

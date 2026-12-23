@@ -637,6 +637,11 @@ export default function PromptBar({
         <textarea
           ref={inputRef}
           className="prompt-bar__input"
+          dir="auto"
+          autoCapitalize="sentences"
+          autoCorrect="on"
+          spellCheck
+          enterKeyHint="send"
           rows={1}
           value={draft}
           placeholder={listening ? labels.listening : placeholder}

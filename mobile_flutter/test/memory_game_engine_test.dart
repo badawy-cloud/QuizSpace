@@ -124,10 +124,13 @@ void main() {
   });
 
   group('score and policy', () {
-    test('a match is worth 100 times the combo plus 5 a second left', () {
-      expect(matchScore(combo: 1, secondsLeft: 45), 325);
-      expect(matchScore(combo: 3, secondsLeft: 10), 350);
-      expect(matchScore(combo: 1, secondsLeft: 0), 100);
+    test('a match is worth 32 times the combo plus 6 a second left', () {
+      // The web's cosmicMatchPairScore, so both boards pay on one scale and
+      // a slow clear lands under the server cap instead of on it.
+      expect(matchScore(combo: 1, secondsLeft: 45), 302);
+      expect(matchScore(combo: 3, secondsLeft: 10), 156);
+      expect(matchScore(combo: 1, secondsLeft: 0), 32);
+      expect(matchScore(combo: 0, secondsLeft: -5), 32);
     });
 
     test('coins stay a quarter of the score, never under ten', () {

@@ -270,11 +270,19 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
           }
         }
       }
-      if (tile >= 0) {
-        _filled[slot] = _bank[tile];
-        _slotBankTile[slot] = tile;
-        _usedBankTiles.add(tile);
+      // No tile, no hint: charging and locking an empty slot here left the
+      // word impossible to complete, because a hinted slot takes no taps.
+      if (tile < 0) {
+        if (sitting != null) {
+          _filled[slot] = _bank[sitting];
+          _slotBankTile[slot] = sitting;
+          _usedBankTiles.add(sitting);
+        }
+        return;
       }
+      _filled[slot] = _bank[tile];
+      _slotBankTile[slot] = tile;
+      _usedBankTiles.add(tile);
       _hintsWord++;
       _hintSlots.add(slot);
       _hints++;

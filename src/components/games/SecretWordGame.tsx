@@ -549,11 +549,26 @@ export const SecretWordGame: React.FC<SecretWordGameProps> = ({
       }
     }
     if (target < 0) return;
-    const poolIndex = board.pool.findIndex(
+    let poolIndex = board.pool.findIndex(
       (letter, at) => letter === stage.password[target] && !usedPool.includes(at),
     );
-    if (poolIndex < 0) return;
     const next = [...slots];
+    if (poolIndex < 0) {
+      // The letter the hint needs is already placed, in a wrong slot: take
+      // it from there (never from a revealed slot) instead of leaving the
+      // hint button dead on every press.
+      for (let at = 0; at < next.length; at += 1) {
+        if (at === target || revealedSlots.includes(at)) continue;
+        const held = next[at];
+        if (held !== null && board.pool[held] === stage.password[target]
+          && board.pool[held] !== stage.password[at]) {
+          poolIndex = held;
+          next[at] = null;
+          break;
+        }
+      }
+    }
+    if (poolIndex < 0) return;
     next[target] = poolIndex;
     setSlots(next);
     setRevealedSlots((previous) => [...previous, target]);
@@ -619,6 +634,10 @@ export const SecretWordGame: React.FC<SecretWordGameProps> = ({
       setWrongSlots((previous) => (previous === null ? null : marksFor(next)));
       return next;
     });
+    // The letters after the removed one slide a slot earlier, so the
+    // hint's locked slots slide with them — otherwise the lock lands on
+    // the wrong letter and the revealed one becomes removable.
+    setRevealedSlots((previous) => previous.map((at) => (at > slot ? at - 1 : at)));
   };
 
   const openStage = (id: number) => {

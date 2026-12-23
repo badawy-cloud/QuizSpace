@@ -1,6 +1,6 @@
 import React from 'react';
 import { BookOpen, BrainCircuit, FileText, GraduationCap, ArrowUpLeft } from 'lucide-react';
-import { COSMO_AVATAR } from './CosmoAvatar';
+import { CosmoMascot } from '../mascot/CosmoMascot';
 import { CosmoPalette } from './CosmoPalette';
 import { MagneticButton } from '../reactbits';
 
@@ -33,9 +33,9 @@ export const STARTERS = [
     icon: GraduationCap,
     title: 'ضع لي خطة مراجعة للامتحان',
     sub: 'جدول دراسي مركز وتوقعات لأهم الأسئلة',
-    color: '#9B8AFB',
-    bg: 'rgba(155,138,251,0.09)',
-    border: 'rgba(155,138,251,0.24)',
+    color: '#B0894F',
+    bg: 'rgba(176,137,79,0.09)',
+    border: 'rgba(176,137,79,0.28)',
   },
 ];
 
@@ -59,9 +59,10 @@ export function CosmoWelcomeHero({
     <div className="flex min-h-full px-3 py-4 sm:px-8 sm:py-10" dir={isAr ? 'rtl' : 'ltr'}>
       <div className="m-auto w-full max-w-[56rem]">
         <div className="mx-auto max-w-2xl text-center">
-          <div className="relative mx-auto mb-2.5 h-11 w-11 overflow-hidden rounded-[18px] border border-[#2AC3BB]/40 bg-[#072424] p-1 shadow-[0_16px_40px_rgba(0,116,114,0.22)] sm:mb-4 sm:h-14 sm:w-14 sm:rounded-[22px]">
-            <img src={COSMO_AVATAR} alt="Cosmo AI" className="h-full w-full rounded-[17px] object-cover" />
-            <span className="absolute bottom-1 right-1 h-3 w-3 rounded-full border-2 border-[#072424] bg-emerald-400" aria-label={isAr ? 'متصل' : 'Online'} />
+          {/* الدايرة المعتمدة: الشخصية كاملة من غير قصّ، بحالة ترحيب */}
+          <div className="relative mx-auto mb-2.5 w-fit sm:mb-4">
+            <CosmoMascot state="welcome" size={72} />
+            <span className="absolute bottom-1 right-1 h-3.5 w-3.5 rounded-full border-2 border-white bg-emerald-400 dark:border-slate-900" aria-label={isAr ? 'متصل' : 'Online'} />
           </div>
           <h1 className="mx-auto max-w-xl text-balance text-2xl font-black leading-[1.35] tracking-tight sm:text-4xl sm:leading-[1.3]" style={{ color: theme.FG }}>
             {isAr ? (
@@ -98,14 +99,14 @@ export function CosmoWelcomeHero({
               style={{ background: theme.CARD, borderColor: theme.BORDER, color: theme.FG }}
               aria-label={title}
             >
-              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border transition-transform duration-200 group-hover:rotate-[-4deg] group-hover:scale-105" style={{ background: bg, borderColor: border }}>
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border transition-transform duration-200 motion-safe:group-hover:rotate-[-4deg] motion-safe:group-hover:scale-105" style={{ background: bg, borderColor: border }}>
                 <Icon className="h-5 w-5" style={{ color }} aria-hidden="true" />
               </span>
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-sm font-bold">{title}</span>
                 <span className="mt-1 hidden truncate text-xs sm:block" style={{ color: theme.MUTED }}>{sub}</span>
               </span>
-              <ArrowUpLeft className="h-4 w-4 shrink-0 opacity-40 transition-all duration-200 group-hover:-translate-x-0.5 group-hover:-translate-y-0.5 group-hover:opacity-100" style={{ color }} aria-hidden="true" />
+              <ArrowUpLeft className="h-4 w-4 shrink-0 opacity-40 transition duration-200 motion-safe:group-hover:-translate-x-0.5 motion-safe:group-hover:-translate-y-0.5 group-hover:opacity-100" style={{ color }} aria-hidden="true" />
             </MagneticButton>
           ))}
         </div>

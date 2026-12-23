@@ -150,10 +150,12 @@ List<MemoryCard> buildMemoryDeck(
   return cards;
 }
 
-/// What a match is worth, from CosmicMatchGame: a hundred times the combo plus
-/// five for every second left on the clock.
+/// What a match is worth, from CosmicMatchGame: 32 times the combo plus six
+/// for every second left. The old 100/5 weights put every cleared board over
+/// the server's 1600 score cap, so a slow clear paid exactly what a perfect
+/// round paid and the score stopped meaning anything.
 int matchScore({required int combo, required int secondsLeft}) =>
-    100 * combo + secondsLeft * 5;
+    32 * (combo < 1 ? 1 : combo) + 6 * (secondsLeft < 0 ? 0 : secondsLeft);
 
 /// Coins a score is worth, from the web's recordGamePlay: a quarter of the
 /// score, never under ten.

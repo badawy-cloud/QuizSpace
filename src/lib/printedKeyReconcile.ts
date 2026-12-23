@@ -4,7 +4,7 @@
  * Page 7 of his paper prints the answer to all fifty questions in a five-pair grid, and every card
  * also prints its own answer in words. The route reads that table and then uses it only within the
  * page that carries it, so on a paper read a page at a time the key never meets the questions it
- * describes: SCAN-ANSWER-KEY reported 49 rows read and 0 conflicts, while six questions per run came
+ * describes: a run reported 49 rows read and 0 conflicts, while six questions per run came
  * out with the wrong answer.
  *
  * The key is the paper's own statement, so where it parses cleanly it wins. A row that disagrees with

@@ -2,7 +2,7 @@
 import React from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, render } from '@testing-library/react';
-import { FormattedText, renderInlineMd } from './CosmoMarkdown';
+import { FormattedText, renderInlineMd, safeCosmoHref } from './CosmoMarkdown';
 import type { CosmoPalette } from './CosmoPalette';
 
 afterEach(cleanup);
@@ -116,5 +116,39 @@ describe('Cosmo reply formatting the bubble renders', () => {
     expect(container.querySelectorAll('table').length).toBe(1);
     expect(container.querySelector('td strong')?.textContent).toBe('النتيجة');
     expect(container.textContent).not.toContain('==');
+  });
+});
+
+describe('Cosmo markdown links stay copyable and safe', () => {
+  it('linkifies a bare URL as plain selectable text, punctuation outside', () => {
+    const { container } = render(
+      <FormattedText text={'المصدر: https://example.com/lesson.'} fg={THEME.FG} theme={THEME} />,
+    );
+    const link = container.querySelector('a');
+    expect(link?.getAttribute('href')).toBe('https://example.com/lesson');
+    expect(link?.textContent).toBe('https://example.com/lesson');
+    expect(container.textContent).toContain('https://example.com/lesson.');
+    expect(link?.className).toContain('select-text');
+  });
+
+  it('never renders a javascript: href as a live link', () => {
+    const { container } = render(
+      <FormattedText text={'[اضغط هنا](javascript:alert(1))'} fg={THEME.FG} theme={THEME} />,
+    );
+    expect(container.querySelector('a')).toBeNull();
+    expect(container.textContent).toContain('اضغط هنا');
+    expect(safeCosmoHref('javascript:alert(1)')).toBeNull();
+    expect(safeCosmoHref('data:text/html,x')).toBeNull();
+    expect(safeCosmoHref('/explore')).toBe('/explore');
+    expect(safeCosmoHref('https://example.com')).toBe('https://example.com');
+  });
+
+  it('renders blockquotes and rules instead of printing their markers', () => {
+    const { container } = render(
+      <FormattedText text={'> تعريف: الخلية وحدة البناء\n\n---\n\nالخلاصة'} fg={THEME.FG} theme={THEME} />,
+    );
+    expect(container.querySelector('blockquote')?.textContent).toContain('تعريف: الخلية');
+    expect(container.querySelector('hr')).not.toBeNull();
+    expect(container.textContent).not.toContain('---');
   });
 });

@@ -2,9 +2,15 @@ export function filterValidGeneratedQuestions<T extends { text?: unknown; type?:
   return (questions || []).filter((question) => {
     if (String(question?.text || '').trim().length === 0) return false;
     if (question?.type !== 'mcq') return true;
-    // Never put an unusable MCQ card with blank options into the editor.
-    return Array.isArray(question?.options)
-      && question.options.filter((option) => String(option || '').trim().length > 0).length >= 2;
+    // Never put an unusable MCQ card into the editor: blank options, or the
+    // same option twice (['القاهرة', 'القاهرة']) leaves two right answers.
+    if (!Array.isArray(question?.options)) return false;
+    const distinct = new Set(
+      question.options
+        .map((option) => normalizeQuestionText(option))
+        .filter((option) => option.length > 0),
+    );
+    return distinct.size >= 2;
   });
 }
 

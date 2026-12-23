@@ -55,6 +55,10 @@ export const CosmicMatchGame: React.FC<CosmicMatchGameProps> = ({
   // belong to the run, so the timer waits for that press.
   const [started, setStarted] = useState(false);
   const timerRef = useRef<any>(null);
+  const flipBackRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (flipBackRef.current) clearTimeout(flipBackRef.current);
+  }, []);
 
   // Wins this visit, counted only to key the star award below. A level game
   // under the unlimited policy: no allowance read, no attempts tile, no lockout.
@@ -97,6 +101,7 @@ export const CosmicMatchGame: React.FC<CosmicMatchGameProps> = ({
 
   // Restart game
   const handleRestart = useCallback(() => {
+    if (flipBackRef.current) clearTimeout(flipBackRef.current);
     setCards(generateMemoryCards());
     setFlippedIndices([]);
     setMatchedPairIds(new Set());
@@ -160,7 +165,8 @@ export const CosmicMatchGame: React.FC<CosmicMatchGameProps> = ({
       } else {
         // NO MATCH -> reset combo & flip back after delay
         setCombo(1);
-        setTimeout(() => {
+        if (flipBackRef.current) clearTimeout(flipBackRef.current);
+        flipBackRef.current = setTimeout(() => {
           setFlippedIndices([]);
           setIsLocked(false);
         }, 800);

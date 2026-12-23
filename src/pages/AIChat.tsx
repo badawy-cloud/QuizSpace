@@ -30,7 +30,6 @@ import {
   Plus,
   PanelLeftOpen,
   ShieldCheck,
-  Star,
   ShieldAlert,
   EyeOff,
   ArrowDown,
@@ -39,6 +38,7 @@ import {
   Copy,
   Paperclip,
   Globe,
+  X,
 } from 'lucide-react';
 import { type OrbState } from 'thinking-orbs';
 import {
@@ -60,7 +60,8 @@ import {
   buildModeInstruction,
 } from '../components/cosmo/CosmoModes';
 import { useCosmoPalette } from '../components/cosmo/CosmoPalette';
-import { COSMO_AVATAR } from '../components/cosmo/CosmoAvatar';
+import { AssistantAvatar } from '../components/cosmo/CosmoAvatar';
+import { CosmoMascot } from '../components/mascot/CosmoMascot';
 import { MessageRow, Message } from '../components/cosmo/CosmoMessageRow';
 import { CreatedQuizMeta } from '../components/cosmo/CosmoQuizShowcase';
 import { uploadCosmoFileWithRepair, PdfReviewError } from '../lib/cosmoFile';
@@ -1317,7 +1318,7 @@ export default function AIChat({
   return (
     <div
       ref={containerRef}
-      className="chat-container relative flex h-full w-full overflow-hidden select-none"
+      className="chat-container relative flex h-full w-full overflow-hidden select-text"
       style={{
         fontFamily: 'var(--font-sans)',
         background: theme.BG,
@@ -1371,8 +1372,8 @@ export default function AIChat({
       <div className="flex-1 flex flex-col min-w-0 min-h-0 relative z-10">
         {/* Header Bar */}
         <header
-          className="flex-shrink-0 border-b px-2 py-2 backdrop-blur-xl sm:px-6 sm:py-3"
-          style={{ borderColor: theme.BORDER_SOFT, background: theme.IS_DARK ? 'rgba(3, 23, 23, 0.72)' : 'rgba(248, 250, 252, 0.72)' }}
+          className="flex-shrink-0 select-none border-b px-2 py-2 backdrop-blur-xl sm:px-6 sm:py-3"
+          style={{ borderColor: theme.BORDER_SOFT, background: theme.IS_DARK ? 'rgba(11, 21, 20, 0.78)' : 'rgba(255, 255, 255, 0.78)' }}
         >
           <div className="mx-auto flex w-full max-w-[56rem] items-center justify-between">
           <div className="flex items-center gap-2.5">
@@ -1388,9 +1389,7 @@ export default function AIChat({
               </button>
             )}
             <div className="flex items-center gap-2">
-              <div className="relative h-8 w-8 overflow-hidden rounded-[14px] border border-[#2AC3BB]/30 p-0.5 sm:h-9 sm:w-9" style={{ background: theme.CARD }}>
-                <img src={COSMO_AVATAR} alt="Cosmo AI" className="w-full h-full object-cover rounded-lg" />
-              </div>
+              <AssistantAvatar size={36} state={isAnalyzing ? 'thinking' : 'idle'} showStatus={false} />
               <div>
                 <div className="flex items-center gap-1.5">
                   <span className="text-sm font-bold tracking-tight" style={{ color: theme.FG }}>{isAr ? ASSISTANT_NAME_AR : ASSISTANT_NAME_EN}</span>
@@ -1427,7 +1426,7 @@ export default function AIChat({
 
             <button
               onClick={() => setIsIncognito(v => !v)}
-              className="flex items-center gap-1.5 px-2 py-1.5 sm:px-3 rounded-xl text-xs font-bold border transition-colors cursor-pointer shadow-xs hover:scale-105 active:scale-95"
+              className="flex items-center gap-1.5 px-2 py-1.5 sm:px-3 rounded-xl text-xs font-bold border transition cursor-pointer shadow-xs motion-safe:hover:scale-105 motion-safe:active:scale-95"
               style={{
                 background: isIncognito ? 'rgba(245,158,11,0.2)' : theme.HOVER_SOFT,
                 borderColor: isIncognito ? '#f59e0b' : 'transparent',
@@ -1442,7 +1441,7 @@ export default function AIChat({
 
             <button
               onClick={startNewChat}
-              className="flex items-center gap-1.5 px-2 py-1.5 sm:px-3 rounded-xl text-xs font-bold border transition-colors cursor-pointer shadow-xs hover:scale-105 active:scale-95"
+              className="flex items-center gap-1.5 px-2 py-1.5 sm:px-3 rounded-xl text-xs font-bold border transition cursor-pointer shadow-xs motion-safe:hover:scale-105 motion-safe:active:scale-95"
               style={{
                 background: theme.IS_DARK ? 'rgba(0,116,114,0.15)' : 'rgba(0,116,114,0.08)',
                 borderColor: 'rgba(0,116,114,0.3)',
@@ -1459,7 +1458,7 @@ export default function AIChat({
 
         {/* Incognito Warning Banner */}
         {isIncognito && (
-          <div className="w-full px-4 py-2.5 bg-amber-500/10 border-b border-amber-500/30 flex items-center justify-between text-xs text-amber-300">
+          <div className="flex w-full select-none items-center justify-between border-b border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs" style={{ color: theme.IS_DARK ? '#FCD34D' : '#92400E' }}>
             <div className="flex items-center gap-2">
               <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
               <span>
@@ -1470,7 +1469,7 @@ export default function AIChat({
             </div>
             <button
               onClick={() => setIsIncognito(false)}
-              className="px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 transition-colors cursor-pointer"
+              className="min-h-11 rounded-lg bg-amber-500/20 px-3 text-xs font-bold transition-colors hover:bg-amber-500/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 cursor-pointer" style={{ color: theme.IS_DARK ? '#FDE68A' : '#78350F' }}
             >
               {isAr ? 'إلغاء المؤقتة' : 'Exit Incognito'}
             </button>
@@ -1488,7 +1487,7 @@ export default function AIChat({
         <div
           ref={scrollAreaRef}
           onScroll={handleScroll}
-          className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-smooth"
+          className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain motion-safe:scroll-smooth"
           style={{ paddingBottom: composerHeight + 16 }}
           dir={isAr ? 'rtl' : 'ltr'}
         >
@@ -1496,7 +1495,7 @@ export default function AIChat({
           <div
             aria-hidden="true"
             className="pointer-events-none sticky top-0 z-20 -mb-[140px] h-[140px] w-full"
-            style={{ backgroundImage: `linear-gradient(to bottom, ${theme.IS_DARK ? '#031717' : '#f8fafc'} 0%, ${theme.IS_DARK ? '#031717' : '#f8fafc'} 60px, transparent 140px)` }}
+            style={{ backgroundImage: `linear-gradient(to bottom, ${theme.BG} 0%, ${theme.BG} 60px, transparent 140px)` }}
           />
           {/* React Bits Reactive Waves Thinking Background */}
           <div
@@ -1576,11 +1575,12 @@ export default function AIChat({
 
               {/* Error state */}
               {lastError && !isAnalyzing && (
-                <div role="alert" className="mx-auto flex w-full max-w-md flex-col items-center gap-3 rounded-2xl border border-rose-500/25 bg-rose-500/[0.07] px-4 py-4">
-                  <p className="text-center text-sm font-semibold leading-6 text-rose-400">{lastError}</p>
+                <div role="alert" className="mx-auto flex w-full max-w-md select-text flex-col items-center gap-3 rounded-2xl border border-rose-500/25 bg-rose-500/[0.07] px-4 py-4">
+                  <CosmoMascot state="error" size={72} animated={false} autoReturn={false} />
+                  <p className="text-center text-sm font-semibold leading-6" style={{ color: theme.IS_DARK ? '#FDA4AF' : '#BE123C' }}>{lastError}</p>
                   <button
                     onClick={isQuizGenerationError ? confirmQuizGeneration : retryLastMessage}
-                    className="flex min-h-11 w-full max-w-xs items-center justify-center gap-1.5 rounded-full px-4 py-2 text-sm font-bold text-white shadow-md cursor-pointer"
+                    className="flex min-h-11 w-full max-w-xs items-center justify-center gap-1.5 rounded-full px-4 py-2 text-sm font-bold text-white shadow-md transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2AC3BB] focus-visible:ring-offset-2 cursor-pointer"
                     style={{ background: ACCENT }}
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
@@ -1598,7 +1598,7 @@ export default function AIChat({
         {showScrollBottom && (
           <button
             onClick={scrollToBottom}
-            className="absolute bottom-28 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 px-3 py-1.5 rounded-full shadow-lg border text-xs font-semibold backdrop-blur-md cursor-pointer transition-colors hover:scale-105"
+            className="absolute bottom-28 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 px-3 py-1.5 rounded-full shadow-lg border text-xs font-semibold backdrop-blur-md cursor-pointer transition motion-safe:hover:scale-105"
             style={{ background: theme.SURFACE, borderColor: theme.BORDER, color: theme.FG }}
           >
             <ArrowDown className="w-3.5 h-3.5 text-[#EE8361]" />
@@ -1615,7 +1615,7 @@ export default function AIChat({
                 <button
                   key={suggestion.label}
                   onClick={() => sendMessage(suggestion.prompt)}
-                  className="min-h-9 shrink-0 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-bold transition-colors hover:scale-105 active:scale-95 cursor-pointer border"
+                  className="min-h-11 shrink-0 select-none whitespace-nowrap rounded-xl border px-3 py-2 text-xs font-bold transition cursor-pointer motion-safe:hover:scale-105 motion-safe:active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2AC3BB]"
                   style={{
                     color: theme.IS_DARK ? '#F0C7A3' : '#B4552C',
                     background: theme.IS_DARK ? 'rgba(238,131,97,0.1)' : 'rgba(238,131,97,0.07)',
@@ -1654,11 +1654,11 @@ export default function AIChat({
                 </div>
                 <button
                   onClick={() => { selectedAttachmentRef.current = null; setSelectedAttachment(null); }}
-                  className="p-1 rounded-full text-white bg-rose-500 hover:bg-rose-600 transition-colors shadow-xs ml-1 cursor-pointer"
+                  className="ms-1 grid h-11 w-11 shrink-0 place-items-center rounded-full bg-rose-500 text-white shadow-xs transition-colors hover:bg-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400 cursor-pointer"
                   title="إلغاء المرفق"
                   aria-label="إلغاء المرفق"
                 >
-                  <span className="text-xs">✕</span>
+                  <X className="h-4 w-4" aria-hidden="true" />
                 </button>
               </div>
             )}
@@ -1678,11 +1678,11 @@ export default function AIChat({
                 </div>
                 <button
                   onClick={() => { extraAttachmentRef.current = null; setExtraAttachment(null); }}
-                  className="p-1 rounded-full text-white bg-rose-500 hover:bg-rose-600 transition-colors shadow-xs ml-1 cursor-pointer"
+                  className="ms-1 grid h-11 w-11 shrink-0 place-items-center rounded-full bg-rose-500 text-white shadow-xs transition-colors hover:bg-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400 cursor-pointer"
                   title="إلغاء المرفق التاني"
                   aria-label="إلغاء المرفق التاني"
                 >
-                  <span className="text-xs">✕</span>
+                  <X className="h-4 w-4" aria-hidden="true" />
                 </button>
               </div>
             )}
@@ -1690,7 +1690,7 @@ export default function AIChat({
             {/* Persistent Active Session File Chip */}
             {!selectedAttachment && activeFileAttachment && (
               <div
-                className="relative flex w-full items-center gap-2.5 mb-2 rounded-2xl border px-2.5 py-2 shadow-sm animate-in fade-in"
+                className="relative flex w-full items-center gap-2.5 mb-2 rounded-2xl border px-2.5 py-2 shadow-sm motion-safe:animate-in motion-safe:fade-in"
                 style={{ background: theme.SURFACE, borderColor: 'rgba(42,195,187,0.3)' }}
               >
                 <div className="w-8 h-8 rounded-lg flex items-center justify-center bg-[#007472]/15 text-[#007472] dark:bg-[#2AC3BB]/15 dark:text-[#2AC3BB]">
@@ -1720,11 +1720,11 @@ export default function AIChat({
                     activeFileAttachmentRef.current = null;
                     setActiveFileAttachment(null);
                   }}
-                  className="p-1 rounded-full text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 transition-colors ml-1 cursor-pointer"
+                  className="ms-1 grid h-11 w-11 shrink-0 place-items-center rounded-full text-slate-400 transition-colors hover:bg-rose-500/10 hover:text-rose-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400 cursor-pointer"
                   title={isAr ? 'إلغاء ربط الملف بالمحادثة' : 'Detach file from conversation'}
                   aria-label={isAr ? 'إلغاء ربط الملف بالمحادثة' : 'Detach file from conversation'}
                 >
-                  <span className="text-xs">✕</span>
+                  <X className="h-4 w-4" aria-hidden="true" />
                 </button>
               </div>
             )}
@@ -1785,9 +1785,9 @@ export default function AIChat({
                 onStop={handleStopGenerating}
                 onAttach={handlePromptAttach}
                 onDictate={handlePromptDictate}
-                background={darkMode ? '#072424' : '#ffffff'}
+                background={darkMode ? '#10201E' : '#ffffff'}
                 color={theme.FG}
-                menuBackground={darkMode ? '#1e293b' : '#334155'}
+                menuBackground={darkMode ? '#132623' : '#334155'}
                 sparkColor={darkMode ? '#2AC3BB' : '#007472'}
                 sparkBoost={isAnalyzing ? 0 : 1}
                 width={900}
@@ -1825,9 +1825,8 @@ export default function AIChat({
         <div className="absolute inset-0 flex items-center justify-center z-40 backdrop-blur-sm" style={{ background: theme.OVERLAY_BACKDROP }}>
           <div className="rounded-3xl p-8 max-w-sm text-center space-y-4 shadow-2xl border"
             style={{ background: theme.OVERLAY_BG, border: `1px solid ${theme.BORDER}`, color: theme.FG }}>
-            <div className="w-16 h-16 rounded-2xl flex items-center justify-center mx-auto shadow-xl shadow-[#007472]/25"
-              style={{ background: 'linear-gradient(135deg, #007472, #2AC3BB)' }}>
-              <Star className="w-8 h-8 text-white" />
+            <div className="mx-auto w-fit">
+              <CosmoMascot state="welcome" size={88} />
             </div>
             <h3 className="text-lg font-bold" style={{ color: theme.FG }}>
               {isAr ? 'سجل دخولك لبدء التعلم مع كوزمو' : 'Sign in to chat with Cosmo AI'}
@@ -1837,8 +1836,8 @@ export default function AIChat({
             </p>
             <button
               onClick={() => onOpenAuthModal?.('register')}
-              className="w-full py-3.5 rounded-xl font-bold text-sm text-white shadow-lg shadow-[#007472]/30 transition-colors active:scale-95 cursor-pointer"
-              style={{ background: 'linear-gradient(135deg, #007472, #2AC3BB)' }}>
+              className="min-h-11 w-full rounded-xl py-3.5 text-sm font-bold text-white shadow-lg shadow-[#007472]/30 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2AC3BB] focus-visible:ring-offset-2 motion-safe:active:scale-95 cursor-pointer"
+              style={{ background: ACCENT }}>
               {isAr ? 'تسجيل الدخول / إنشاء حساب مجاني' : 'Sign in / Create Free Account'}
             </button>
           </div>

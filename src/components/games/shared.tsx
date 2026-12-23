@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import confetti from 'canvas-confetti';
 import gsap from 'gsap';
+import { CosmoMascot } from '../mascot/CosmoMascot';
 
 /**
  * Pieces every game shares, so the section moves with one hand: the
@@ -184,7 +185,14 @@ export const GameStartScreen: React.FC<GameStartScreenProps> = ({
   return (
     <div className="qs-start-overlay" data-testid={testId}>
       <div className="flex w-full max-w-sm flex-col items-center text-center">
-        <div ref={logoRef} className="qs-rise" style={{ '--qs-i': 0 } as React.CSSProperties}>{logo}</div>
+        <div ref={logoRef} className="qs-rise relative" style={{ '--qs-i': 0 } as React.CSSProperties}>
+          {logo}
+          {/* The circular mascot rides every game's start screen, the same
+              avatar shape he wears everywhere else. */}
+          <span className="absolute -bottom-2 -end-7" data-testid="qs-start-mascot" aria-hidden="true">
+            <CosmoMascot state="welcome" size={52} circular />
+          </span>
+        </div>
         <h2
           className="qs-rise mt-3 text-[30px] font-black leading-tight"
           style={{ '--qs-i': 1 } as React.CSSProperties}

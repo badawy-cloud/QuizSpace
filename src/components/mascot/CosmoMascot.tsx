@@ -8,6 +8,7 @@
 // حالات الاحتفال والغلط بترجع لوحدها لـ idle بعد شوية (autoReturn)،
 // وكل الحركة بتقف مع prefers-reduced-motion.
 import React, { useEffect, useState } from 'react';
+import { usePrefersReducedMotion } from '../../hooks/usePrefersReducedMotion';
 import './mascot.css';
 
 export type MascotState =
@@ -78,6 +79,9 @@ export interface CosmoMascotProps {
   autoReturn?: boolean;
   onReturnedToIdle?: () => void;
   className?: string;
+  /** false = الصورة الثابتة بس (من غير فيديو): لصفوف الرسايل الكتير،
+      عشان كل صف ما يشغّلش فيديو لوحده. حركة التنفس CSS بتفضل شغالة. */
+  animated?: boolean;
 }
 
 export function CosmoMascot({
@@ -87,12 +91,12 @@ export function CosmoMascot({
   autoReturn = true,
   onReturnedToIdle,
   className,
+  animated = true,
 }: CosmoMascotProps) {
   const [returned, setReturned] = useState(false);
   const [videoDone, setVideoDone] = useState(false);
-  const reduceMotion =
-    typeof window !== 'undefined' &&
-    window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  // حيّ: لو المستخدم بدّل إعداد تقليل الحركة والمحادثة مفتوحة، الحركة تقف فورًا.
+  const reduceMotion = usePrefersReducedMotion() || !animated;
 
   useEffect(() => {
     setReturned(false);

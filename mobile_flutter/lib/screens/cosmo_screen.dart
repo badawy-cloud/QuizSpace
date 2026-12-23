@@ -1009,6 +1009,23 @@ class CosmoView extends StatefulWidget {
 }
 
 class _CosmoViewState extends State<CosmoView> {
+  final FocusNode _composerFocus = FocusNode();
+  bool _composerFocused = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _composerFocus.addListener(() {
+      if (mounted) setState(() => _composerFocused = _composerFocus.hasFocus);
+    });
+  }
+
+  @override
+  void dispose() {
+    _composerFocus.dispose();
+    super.dispose();
+  }
+
   static const _suggestions = [
     (
       Icons.description_outlined,
@@ -1186,7 +1203,13 @@ class _CosmoViewState extends State<CosmoView> {
                           child: Padding(
                             padding:
                                 const EdgeInsets.only(bottom: QsSpace.sm),
-                            child: QsPressable(
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const CosmoMascot(
+                                    state: MascotState.error, size: 44),
+                                const SizedBox(width: QsSpace.sm),
+                                QsPressable(
                               borderRadius: QsRadius.chip,
                               semanticLabel: 'حاول تاني',
                               onTap: () => widget.onRetry!(),
@@ -1215,6 +1238,8 @@ class _CosmoViewState extends State<CosmoView> {
                                   ],
                                 ),
                               ),
+                                ),
+                              ],
                             ),
                           ),
                         );
@@ -1253,13 +1278,19 @@ class _CosmoViewState extends State<CosmoView> {
                   ),
                   const SizedBox(height: QsSpace.sm),
                 ],
-                Container(
+                AnimatedContainer(
+                  duration: qsReduceMotion(context)
+                      ? Duration.zero
+                      : QsMotion.press,
+                  curve: QsMotion.easeEnter,
                   padding: const EdgeInsets.fromLTRB(
                       QsSpace.md, QsSpace.sm, QsSpace.sm, QsSpace.sm),
                   decoration: BoxDecoration(
                     color: t.isDark ? t.paperDeep : t.paper,
                     borderRadius: BorderRadius.circular(22),
-                    border: Border.all(color: t.lineStrong),
+                    border: Border.all(
+                        color: _composerFocused ? t.accent : t.lineStrong,
+                        width: _composerFocused ? 1.6 : 1),
                   ),
                   child: Column(
                     children: [
@@ -1288,9 +1319,14 @@ class _CosmoViewState extends State<CosmoView> {
                         ),
                       TextField(
                         controller: widget.inputController,
+                        focusNode: _composerFocus,
                         minLines: 1,
                         maxLines: 4,
+                        keyboardType: TextInputType.multiline,
                         textInputAction: TextInputAction.newline,
+                        textCapitalization: TextCapitalization.sentences,
+                        autocorrect: true,
+                        enableSuggestions: true,
                         decoration: InputDecoration(
                           hintText: 'اكتب سؤالك، أو الصق ملاحظاتك هنا...',
                           filled: false,
@@ -1352,11 +1388,14 @@ class _CosmoViewState extends State<CosmoView> {
                 if (widget.note != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 6),
-                    child: Text(
-                      widget.note!,
-                      style: QsType.micro(t).copyWith(
-                          color: widget.noteIsError ? t.brick : t.inkSoft),
-                      textAlign: TextAlign.center,
+                    child: Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        widget.note!,
+                        style: QsType.micro(t).copyWith(
+                            color: widget.noteIsError ? t.brick : t.inkSoft),
+                        textAlign: TextAlign.center,
+                      ),
                     ),
                   ),
               ],
@@ -1394,7 +1433,7 @@ class _ComposerButton extends StatelessWidget {
         borderRadius: 999,
         onTap: onTap,
         child: AnimatedContainer(
-          duration: QsMotion.press,
+          duration: qsReduceMotion(context) ? Duration.zero : QsMotion.press,
           width: 44,
           height: 44,
           decoration: BoxDecoration(
@@ -1563,7 +1602,7 @@ class _SendButton extends StatelessWidget {
       semanticLabel: stopping ? 'إيقاف الرد' : 'إرسال',
       onTap: enabled ? onTap : (stopping ? onStop : null),
       child: AnimatedContainer(
-        duration: QsMotion.press,
+        duration: qsReduceMotion(context) ? Duration.zero : QsMotion.press,
         width: 48,
         height: 48,
         decoration: BoxDecoration(
@@ -2183,25 +2222,62 @@ class _CosmoCode extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (language != null) ...[
-            Directionality(
-              textDirection: TextDirection.ltr,
-              child: Text(language!,
-                  style: QsType.micro(t).copyWith(
-                      color: onSurface
-                          ? t.onPrimary.withValues(alpha: .8)
-                          : t.inkSoft,
-                      fontWeight: FontWeight.w800)),
-            ),
-            const SizedBox(height: 4),
-          ],
+          Row(
+            children: [
+              if (language != null)
+                Directionality(
+                  textDirection: TextDirection.ltr,
+                  child: Text(language!,
+                      style: QsType.micro(t).copyWith(
+                          color: onSurface
+                              ? t.onPrimary.withValues(alpha: .8)
+                              : t.inkSoft,
+                          fontWeight: FontWeight.w800)),
+                ),
+              const Spacer(),
+              QsPressable(
+                borderRadius: QsRadius.chip,
+                minHitSize: 44,
+                semanticLabel: 'انسخ الكود',
+                onTap: () async {
+                  final messenger = ScaffoldMessenger.of(context);
+                  try {
+                    await Clipboard.setData(ClipboardData(text: code));
+                    messenger.showSnackBar(
+                        const SnackBar(content: Text('اتنسخ الكود')));
+                  } catch (_) {
+                    messenger.showSnackBar(const SnackBar(
+                        content:
+                            Text('تعذر النسخ دلوقتي. حدّد الكود وانسخه.')));
+                  }
+                },
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.copy_rounded,
+                          size: 14,
+                          color: onSurface ? t.onPrimary : t.inkSoft),
+                      const SizedBox(width: 4),
+                      Text('انسخ الكود',
+                          style: QsType.micro(t).copyWith(
+                              color: onSurface ? t.onPrimary : t.inkSoft,
+                              fontWeight: FontWeight.w800)),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
           Directionality(
             textDirection: TextDirection.ltr,
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
-              child: Text(
+              child: SelectableText(
                 code,
-                softWrap: false,
                 style: TextStyle(
                   fontFamily: 'monospace',
                   fontSize: 12.5,
@@ -2300,13 +2376,22 @@ class _StreamingCursor extends StatefulWidget {
 class _StreamingCursorState extends State<_StreamingCursor> {
   Timer? _timer;
   bool _lit = true;
+  bool _reduceMotion = false;
 
   @override
-  void initState() {
-    super.initState();
-    _timer = Timer.periodic(const Duration(milliseconds: 530), (_) {
-      if (mounted) setState(() => _lit = !_lit);
-    });
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduce = qsReduceMotion(context);
+    if (reduce == _reduceMotion && _timer != null) return;
+    _reduceMotion = reduce;
+    _timer?.cancel();
+    _timer = null;
+    _lit = true;
+    if (!reduce) {
+      _timer = Timer.periodic(const Duration(milliseconds: 530), (_) {
+        if (mounted) setState(() => _lit = !_lit);
+      });
+    }
   }
 
   @override
@@ -2322,7 +2407,9 @@ class _StreamingCursorState extends State<_StreamingCursor> {
       padding: const EdgeInsets.only(top: 2),
       child: AnimatedOpacity(
         opacity: _lit ? 1 : 0.15,
-        duration: const Duration(milliseconds: 180),
+        duration: _reduceMotion
+            ? Duration.zero
+            : const Duration(milliseconds: 180),
         child: Container(
           width: 8,
           height: 16,
@@ -2348,10 +2435,13 @@ class _WorkingBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final steps = <(String, bool, bool)>[
-      if (hasAttachment) ('بيقرأ المرفق', true, _reached(CosmoStage.reading)),
-      ('السؤال عند Cosmo', !hasAttachment, _reached(CosmoStage.thinking)),
-      ('بيكتب الرد', false, _reached(CosmoStage.writing)),
+    // (label, stage) in the order a turn actually takes them. A step is
+    // done once the stage has moved past it, current while it is the stage,
+    // and not started before that — never three spinners at once.
+    final steps = <(String, CosmoStage)>[
+      if (hasAttachment) ('بيقرأ المرفق', CosmoStage.reading),
+      ('السؤال عند Cosmo', CosmoStage.thinking),
+      ('بيكتب الرد', CosmoStage.writing),
     ];
     return Align(
       alignment: AlignmentDirectional.centerEnd,
@@ -2373,7 +2463,11 @@ class _WorkingBubble extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            const CosmoMascot(state: MascotState.thinking, size: 76),
+            CosmoMascot(
+                state: stage == CosmoStage.stopping
+                    ? MascotState.waiting
+                    : MascotState.thinking,
+                size: 76),
             const SizedBox(width: 10),
             Flexible(
               child: Column(
@@ -2385,46 +2479,76 @@ class _WorkingBubble extends StatelessWidget {
               runSpacing: 6,
               children: [
                 for (final step in steps)
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: step.$3 ? t.primaryFill : t.paperDeep,
-                      borderRadius: BorderRadius.circular(999),
-                      border:
-                          Border.all(color: step.$3 ? t.brass : t.lineStrong),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (step.$3) ...[
-                          Icon(Icons.check_rounded,
-                              size: 12, color: t.onPrimary),
-                          const SizedBox(width: 4),
-                        ] else ...[
-                          SizedBox(
-                            width: 9,
-                            height: 9,
-                            child: CircularProgressIndicator(
-                                strokeWidth: 1.6, color: t.accent),
-                          ),
-                          const SizedBox(width: 5),
+                  Builder(builder: (context) {
+                    final done = _past(step.$2);
+                    final current = !done && _reached(step.$2);
+                    return Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: done ? t.primaryFill : t.paperDeep,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                            color: done
+                                ? t.brass
+                                : current
+                                    ? t.accent
+                                    : t.lineStrong),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (done) ...[
+                            Icon(Icons.check_rounded,
+                                size: 12, color: t.onPrimary),
+                            const SizedBox(width: 4),
+                          ] else if (current) ...[
+                            SizedBox(
+                              width: 9,
+                              height: 9,
+                              child: qsReduceMotion(context)
+                                  ? Icon(Icons.hourglass_top_rounded,
+                                      size: 10, color: t.accent)
+                                  : CircularProgressIndicator(
+                                      strokeWidth: 1.6, color: t.accent),
+                            ),
+                            const SizedBox(width: 5),
+                          ] else ...[
+                            Container(
+                              width: 7,
+                              height: 7,
+                              decoration: BoxDecoration(
+                                  color: t.inkFaint, shape: BoxShape.circle),
+                            ),
+                            const SizedBox(width: 5),
+                          ],
+                          Text(step.$1,
+                              style: QsType.micro(t).copyWith(
+                                  color: done
+                                      ? t.onPrimary
+                                      : current
+                                          ? t.ink
+                                          : t.inkSoft,
+                                  fontWeight:
+                                      done || current ? FontWeight.w700 : null)),
                         ],
-                        Text(step.$1,
-                            style: QsType.micro(t).copyWith(
-                                color: step.$3 ? t.onPrimary : t.inkSoft,
-                                fontWeight: step.$3 ? FontWeight.w700 : null)),
-                      ],
-                    ),
-                  ),
+                      ),
+                    );
+                  }),
               ],
             ),
                   const SizedBox(height: 6),
-                  Text(
-                      stage == CosmoStage.stopping
-                          ? 'بوقف الرد…'
-                          : 'Cosmo بيكتب…',
-                      style: QsType.micro(t)),
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(
+                        switch (stage) {
+                          CosmoStage.reading => 'Cosmo بيقرأ المرفق…',
+                          CosmoStage.writing => 'Cosmo بيكتب الرد…',
+                          CosmoStage.stopping => 'بوقف الرد…',
+                          _ => 'Cosmo بيفكّر…',
+                        },
+                        style: QsType.micro(t)),
+                  ),
                 ],
               ),
             ),
@@ -2432,6 +2556,18 @@ class _WorkingBubble extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  bool _past(CosmoStage step) {
+    const order = [
+      CosmoStage.reading,
+      CosmoStage.thinking,
+      CosmoStage.writing,
+      CosmoStage.stopping,
+    ];
+    final now = order.indexOf(stage);
+    final target = order.indexOf(step);
+    return now >= 0 && target >= 0 && now > target;
   }
 
   bool _reached(CosmoStage step) {

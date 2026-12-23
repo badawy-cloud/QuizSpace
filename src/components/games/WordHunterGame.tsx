@@ -351,12 +351,12 @@ export const WordHunterGame: React.FC<WordHunterGameProps> = ({
   };
 
   const clearSlots = () => {
-    if (phase !== 'playing') return;
+    if (phase !== 'playing' || busyRef.current) return;
     setSlots(slots.map(() => null));
   };
 
   const shuffleTiles = () => {
-    if (phase !== 'playing') return;
+    if (phase !== 'playing' || busyRef.current) return;
     const placed = new Set(slots.filter((slot): slot is number => slot !== null));
     const loose = shuffled(tiles.filter((tile) => !placed.has(tile.id)));
     let cursor = 0;
@@ -368,7 +368,7 @@ export const WordHunterGame: React.FC<WordHunterGameProps> = ({
   // press did nothing. The tile comes from the loose tiles first, then
   // from a wrong slot; a correctly placed tile is never stolen.
   const useHint = () => {
-    if (phase !== 'playing' || !entry) return;
+    if (phase !== 'playing' || busyRef.current || !entry) return;
     const letters = Array.from(entry.word);
     const slot = letters.findIndex((letter, index) => placedLetters[index] !== letter);
     if (slot < 0) return;

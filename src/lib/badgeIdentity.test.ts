@@ -146,3 +146,51 @@ describe('a column read that dumps chips at the foot of the page', () => {
     expect(applied.fromPrinted).toBe(2);
   });
 });
+
+describe('five- and six-option cards', () => {
+  // The analyser reads أ-و / A-F, but the badge path stopped at د/d: a card whose answer was the
+  // fifth or sixth chip lost its printed line and its tick, and the row kept no answer at all.
+  const SIX = `1. أي مما يلي من الفواكه؟
+أ) الخيار
+ب) الجزر
+ج) البطاطس
+د) البصل
+ه) التفاح
+و) الخس
+الإجابة الصحيحة: (ه) التفاح
+2. ما الفرق بين التفاح
+و الخس من حيث التصنيف الغذائي؟
+أ) كلاهما فاكهة
+ب) كلاهما خضار
+ج) التفاح فاكهة
+د) الخس فاكهة
+ه) لا فرق
+و) التفاح فاكهة والخس خضار ✓
+الإجابة الصحيحة: (و) التفاح فاكهة والخس خضار`;
+
+  it('parses ه/و chips, the printed line and the tick', () => {
+    const blocks = parsePageBlocks(SIX);
+    expect(blocks.map(block => block.number)).toEqual([1, 2]);
+    expect([...blocks[0].optionsByLetter.keys()]).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(blocks[0].printedLetter).toBe(4);
+    expect(blocks[1].tickedLetter).toBe(5);
+    expect(blocks[1].printedLetter).toBe(5);
+  });
+
+  it('does not read the bare conjunction و in a wrapped stem as the sixth chip', () => {
+    const blocks = parsePageBlocks(SIX);
+    expect(blocks[1].stem).toContain('و الخس من حيث التصنيف');
+    expect(blocks[1].optionsByLetter.get(5)).toBe('التفاح فاكهة والخس خضار');
+  });
+
+  it('attaches the fifth and sixth answers to their rows by option text', () => {
+    const rows = [
+      { text: 'أي مما يلي من الفواكه؟', options: ['الخيار', 'الجزر', 'البطاطس', 'البصل', 'التفاح', 'الخس'], correctIndex: -1 },
+      { text: 'ما الفرق بين التفاح و الخس من حيث التصنيف الغذائي؟', options: ['كلاهما فاكهة', 'كلاهما خضار', 'التفاح فاكهة', 'الخس فاكهة', 'لا فرق', 'التفاح فاكهة والخس خضار'], correctIndex: -1 },
+    ];
+    const identity = applyBadgeIdentity(rows, SIX);
+    const applied = applyPrintedLetters(identity.rows, identity.blocks);
+    expect(applied.rows.map(row => row.correctIndex)).toEqual([4, 5]);
+    expect(applied.fromPrinted).toBe(2);
+  });
+});

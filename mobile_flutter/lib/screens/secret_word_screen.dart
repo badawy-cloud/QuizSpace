@@ -96,6 +96,11 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
   /// How many of the answer's slots the second hint has filled in. The player
   /// fills the rest, starting at this slot.
   int _secretLetters = 0;
+
+  /// Bank tiles a revealed letter consumed. They stay spent even though
+  /// they leave [_picked], or the same physical tile could be picked again
+  /// and spell the answer with a letter the bank only held once.
+  final Set<int> _revealedBankTiles = {};
   bool _riddleStage = false;
   bool _finished = false;
   bool _finishedOverlayClosed = false;
@@ -240,6 +245,7 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
       _hints = 0;
       _lastHintedWord = null;
       _secretLetters = 0;
+      _revealedBankTiles.clear();
       _wrongTries = 0;
       _riddleStage = false;
       _finished = false;
@@ -305,6 +311,16 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
   void _revealSecretLetter() {
     if (!_canRevealSecretLetter) return;
     setState(() {
+      // The revealed letter takes the first slot the player had filled, so
+      // that pick leaves the row and every later pick keeps its slot.
+      // Without this the row grew a letter longer than the answer and
+      // could never check out, while the hint still charged.
+      if (_picked.isNotEmpty) {
+        final consumed = _picked.removeAt(0);
+        if (_letterBank[consumed] == _puzzle.answer[_secretLetters]) {
+          _revealedBankTiles.add(consumed);
+        }
+      }
       _secretLetters += 1;
       _riddleFlash = null;
     });
@@ -507,8 +523,8 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
 
   void _pickLetter(int index) {
     if (_finished) return;
-    if (_picked.contains(index)) return;
-    if (_picked.length >= _puzzle.answer.length) return;
+    if (_picked.contains(index) || _revealedBankTiles.contains(index)) return;
+    if (_picked.length >= _puzzle.answer.length - _secretLetters) return;
     HapticFeedback.selectionClick();
     setState(() {
       _picked.add(index);
@@ -845,7 +861,7 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
         hintSlots: _secretLetters,
         tray: [
           for (var i = 0; i < _letterBank.length; i++)
-            (letter: _letterBank[i], spent: _picked.contains(i)),
+            (letter: _letterBank[i], spent: _picked.contains(i) || _revealedBankTiles.contains(i)),
         ],
         accent: swAccent(t),
         flash: _riddleFlash,

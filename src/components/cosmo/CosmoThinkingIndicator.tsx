@@ -17,11 +17,11 @@ const ACCENT_CYAN = '#2AC3BB';
 export function StreamingRow({ text, theme, onReveal }: { text: string; theme: CosmoPalette; onReveal?: (length: number) => void }) {
   return (
     <div className="flex items-start gap-4 max-w-3xl">
-      <AssistantAvatar />
+      <AssistantAvatar state="thinking" />
       <div className="flex-1 min-w-0">
         <p className="text-sm font-semibold mb-2 flex items-center gap-2" style={{ color: theme.FG }}>
           <span>{ASSISTANT_NAME_AR}</span>
-          <span className="text-xs px-2 py-0.5 rounded-full font-semibold bg-[#007472]/15 text-[#007472] dark:bg-[#2AC3BB]/15 dark:text-[#2AC3BB] border border-[#2AC3BB]/30 animate-pulse">
+          <span className="text-xs px-2 py-0.5 rounded-full font-semibold bg-[#007472]/15 text-[#007472] dark:bg-[#2AC3BB]/15 dark:text-[#2AC3BB] border border-[#2AC3BB]/30 motion-safe:animate-pulse">
             جاري الكتابة...
           </span>
         </p>
@@ -105,7 +105,7 @@ export function ThinkingRow({
 
   return (
     <div className="flex items-start gap-4 max-w-3xl">
-      <AssistantAvatar />
+      <AssistantAvatar state="thinking" />
       <div className="flex-1 min-w-0">
         <p className="text-sm font-semibold mb-2" style={{ color: theme.FG }}>
           {ASSISTANT_NAME_AR}
@@ -129,7 +129,7 @@ export function ThinkingRow({
                 {tasks.map(task => (
                   <li key={task.key} className="flex items-center gap-2 text-xs leading-5" style={{ color: task.status === 'running' ? theme.FG : theme.SUBTLE_TEXT }}>
                     {task.status === 'running' ? (
-                      <Loader2 className="h-3 w-3 flex-none animate-spin" style={{ color: accent }} aria-hidden="true" />
+                      <Loader2 className="h-3 w-3 flex-none motion-safe:animate-spin" style={{ color: accent }} aria-hidden="true" />
                     ) : task.status === 'error' ? (
                       <AlertCircle className="h-3 w-3 flex-none text-rose-400" aria-hidden="true" />
                     ) : (

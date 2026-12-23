@@ -101,6 +101,7 @@ export const DailySpinWheel: React.FC<DailySpinWheelProps> = ({
   }, []);
 
   const animFrameRef = useRef<number | null>(null);
+  const spinningRef = useRef(false);
   const lastSoundTickRef = useRef<number>(0);
 
   // Cleanup anim frame
@@ -113,7 +114,8 @@ export const DailySpinWheel: React.FC<DailySpinWheelProps> = ({
   // Spin: the server rolls the prize and pays it, then the wheel lands on the
   // index it returned. A refusal is shown as a refusal, never as a prize.
   const handleSpin = useCallback(async () => {
-    if (isSpinning || claimedToday) return;
+    if (spinningRef.current || isSpinning || claimedToday) return;
+    spinningRef.current = true;
 
     setIsSpinning(true);
     setSpinError(null);
@@ -125,6 +127,7 @@ export const DailySpinWheel: React.FC<DailySpinWheelProps> = ({
 
     const claim = await claimLuckyWheel();
     if (!claim.ok) {
+      spinningRef.current = false;
       setIsSpinning(false);
       if (claim.reason === 'already_claimed') {
         setClaimedToday(true);
@@ -165,6 +168,7 @@ export const DailySpinWheel: React.FC<DailySpinWheelProps> = ({
         animFrameRef.current = requestAnimationFrame(animateWheel);
       } else {
         // The wheel stops exactly on the wedge the server paid.
+        spinningRef.current = false;
         setIsSpinning(false);
         setClaimedToday(true);
         setWonPrize({

@@ -9,7 +9,7 @@
  */
 
 /** The band a card prints under its chips. */
-const PRINTED_ANSWER = /(?:الإجابة\s*الصحيحة|الجواب\s*الصحيح|answer\s*key)\s*[:：]?\s*[(\[]?\s*([أ-دa-d])\s*[)\]]?/iu;
+const PRINTED_ANSWER = /(?:الإجابة\s*الصحيحة|الجواب\s*الصحيح|answer\s*key)\s*[:：]?\s*[(\[]?\s*([اأبجدهوa-f])\s*[)\]]?/iu;
 
 /** The question's own number, as a card prints it: "1", "1.", "١". */
 const CARD_NUMBER = /^\s*(?:q\s*)?(\d{1,4}|[\u0660-\u0669]{1,4})\s*(?:[.)\-:]\s*|\s)/iu;
