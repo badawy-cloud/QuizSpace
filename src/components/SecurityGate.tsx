@@ -168,15 +168,16 @@ export function SecurityChallengePanel({ lang }: { lang: 'ar' | 'en' }) {
       try {
         const status = await pollApproval(challenge.id);
         if (stopped) return;
-        if (status === 'approved') {
-          window.clearInterval(timer);
-          await refreshSecurity();
+        if (status === 'approved' || status === 'expired' || status === 'consumed') {
+          // Force a fresh register: the cached heartbeat still says
+          // needs_verification, so a plain refresh left this screen standing
+          // after the trusted device picked the number. Keep polling until
+          // the gate actually clears (bounded, so a stuck server cannot spin).
+          const result = await refreshSecurity(true);
+          if (!result?.needsVerification) window.clearInterval(timer);
         } else if (status === 'denied') {
           setDenied(true);
           window.clearInterval(timer);
-        } else if (status === 'expired' || status === 'consumed') {
-          window.clearInterval(timer);
-          await refreshSecurity();
         }
       } catch {
         /* transient: keep waiting */
@@ -200,7 +201,7 @@ export function SecurityChallengePanel({ lang }: { lang: 'ar' | 'en' }) {
       } else {
         await verifySecurityCode('totp', entered);
       }
-      await refreshSecurity();
+      await refreshSecurity(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : (isAr ? 'الكود غير صحيح.' : 'Wrong code.'));
       setCode('');

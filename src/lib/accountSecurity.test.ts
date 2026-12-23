@@ -93,6 +93,14 @@ describe('account security wiring contract', () => {
     expect(edge).toContain('case "request_approval"');
   });
 
+  it('approval actually clears the gate: forced register, consumed challenge', () => {
+    const lib = readFileSync(new URL('./accountSecurity.ts', import.meta.url), 'utf8');
+    const gate = readFileSync(new URL('../components/SecurityGate.tsx', import.meta.url), 'utf8');
+    expect(lib).toContain("registerFlights.invalidate('register')");
+    expect(gate).toContain('refreshSecurity(true)');
+    expect(edge).toContain('.eq("status", "approved")');
+  });
+
   it('deletion is scheduled with a grace window and refuses admins', () => {
     expect(edge).toContain('DELETION_GRACE_MS');
     expect(edge).toContain('admin_account');

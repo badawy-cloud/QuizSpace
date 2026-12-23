@@ -124,7 +124,14 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
         if (!mounted) return;
         if (status == 'approved') {
           _pollTimer?.cancel();
-          await _register();
+          // Keep registering until the gate actually clears: one register
+          // right after approval could still read the pre-approval state
+          // and leave the confirmation screen standing.
+          for (var attempt = 0; attempt < 5; attempt++) {
+            await _register();
+            if (!mounted || _state?.needsVerification != true) break;
+            await Future<void>.delayed(const Duration(seconds: 2));
+          }
         } else if (status == 'denied') {
           _pollTimer?.cancel();
           setState(() => _denied = true);

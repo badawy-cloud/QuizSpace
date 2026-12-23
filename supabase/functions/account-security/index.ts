@@ -673,6 +673,11 @@ async function pollChallenge(ctx: Ctx, identity: Identity, body: Row): Promise<R
     return response({ status: "expired" });
   }
   if (challenge.status === "approved") {
+    // Consume it in the same step: a second poll must not trust again and
+    // rotate the session token out from under the register that follows.
+    await ctx.client.from("qs_login_challenges")
+      .update({ status: "consumed", resolved_at: new Date().toISOString() })
+      .eq("id", challenge.id).eq("status", "approved");
     const token = await trustSession(ctx, identity, found.session);
     return response({ status: "approved", trusted: true, session_token: token });
   }

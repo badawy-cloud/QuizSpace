@@ -71,7 +71,7 @@ interface AuthContextType {
   securityChallenge: RegisterResult | null;
   /** Scheduled account deletion the member can still cancel, when present. */
   deletionScheduled: RegisterResult['deletion'];
-  refreshSecurity: () => Promise<RegisterResult | null>;
+  refreshSecurity: (force?: boolean) => Promise<RegisterResult | null>;
   accountBlockedMessage: string | null;
   passwordRecovery: boolean;
   clearPasswordRecovery: () => void;
@@ -249,7 +249,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setMfaRequired(legacyMfaRequired || Boolean(securityChallenge?.needsVerification));
   }, [legacyMfaRequired, securityChallenge]);
 
-  const refreshSecurity = useCallback(async (): Promise<RegisterResult | null> => {
+  const refreshSecurity = useCallback(async (force = false): Promise<RegisterResult | null> => {
     const { data: { session: active } } = await supabase.auth.getSession();
     if (!active?.user) {
       setSecurityChallenge(null);
@@ -257,7 +257,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return null;
     }
     try {
-      const result = await registerDeviceSession();
+      const result = await registerDeviceSession(force);
       if (result.revoked) {
         await supabase.auth.signOut({ scope: 'local' });
         setSession(null);

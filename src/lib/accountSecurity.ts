@@ -138,7 +138,11 @@ async function call(action: string, extra: Record<string, unknown> = {}): Promis
 // without ever stacking up.
 const registerFlights = createSingleFlight<RegisterResult>({ ttlMs: 20_000, failureBackoffMs: 5_000 });
 
-export async function registerDeviceSession(): Promise<RegisterResult> {
+export async function registerDeviceSession(force = false): Promise<RegisterResult> {
+  // After an approval or a correct code the cached heartbeat result still
+  // says needs_verification for up to its TTL, which left the confirmation
+  // screen standing after the trusted device had already picked the number.
+  if (force) registerFlights.invalidate('register');
   return registerFlights.get('register', () => registerDeviceSessionUncached());
 }
 
