@@ -3,6 +3,7 @@ import type { Env } from './platform';
 import {
   GEMINI_VISION_MODEL,
   MERCURY3_RETIRES_AT,
+  NIM_TEXT_FALLBACK_MODEL,
   NIM_TEXT_MODEL,
   NIM_VISION_MODEL,
   generateWithProviderChain,
@@ -131,7 +132,7 @@ describe('NVIDIA NIM in the provider chain', () => {
 
   it('shows up on the admin model card with the key that makes it reachable', () => {
     const withoutKey = buildModelCatalog(baseEnv).filter((entry) => entry.provider === 'nim');
-    expect(withoutKey.map((entry) => entry.model).sort()).toEqual([NIM_TEXT_MODEL, NIM_VISION_MODEL].sort());
+    expect(withoutKey.map((entry) => entry.model).sort()).toEqual([NIM_TEXT_FALLBACK_MODEL, NIM_TEXT_MODEL, NIM_VISION_MODEL].sort());
     expect(withoutKey.every((entry) => entry.configured === false)).toBe(true);
 
     const withKey = buildModelCatalog({ ...baseEnv, NVIDIA_NIM_API_KEY: 'nvapi-key' } as Env).filter((entry) => entry.provider === 'nim');

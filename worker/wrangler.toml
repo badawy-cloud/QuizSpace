@@ -11,7 +11,10 @@ compatibility_date = "2026-07-24"
 # spent quota or a rejected key is parked in the worker's memory and the next key answers the request
 # (see src/providerKeys.ts).
 # Optional free-tier fallbacks, each switched on only by its own secret:
-# GROQ_API_KEY (Groq Cloud), ZAI_API_KEY (Z.AI / GLM Flash). Workers AI needs no key.
+# GEMINI_API_KEY (Gemini vision reader), NVIDIA_NIM_API_KEY (NVIDIA NIM: vision second behind
+# Gemini, text fallback behind xKiro; NVIDIA_NIM_API_KEY_1..24 / NVIDIA_NIM_API_KEYS pools also
+# work), CEREBRAS_API_KEY, GROQ_API_KEY (Groq Cloud), ZAI_API_KEY (Z.AI / GLM Flash).
+# Workers AI needs no key. Without NVIDIA_NIM_API_KEY the chain simply skips NVIDIA.
 
 # Plain configuration, not secrets.
 [vars]

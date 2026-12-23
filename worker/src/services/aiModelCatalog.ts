@@ -11,6 +11,7 @@ import {
   ZAI_TEXT_MODEL,
   ZAI_VISION_MODEL,
   GEMINI_VISION_MODEL,
+  NIM_TEXT_FALLBACK_MODEL,
   NIM_TEXT_MODEL,
   NIM_VISION_MODEL,
 } from '../providerChain';
@@ -24,11 +25,12 @@ import { hasProviderKeys } from '../providerKeys';
 export function buildModelCatalog(env: Env): ModelInfo[] {
   return [
     { provider: 'gemini', model: GEMINI_VISION_MODEL, label: 'Gemini · 2.5 flash (free tier)', tier: 'free', capabilities: ['vision', 'text'], configured: Boolean(env.GEMINI_API_KEY) },
-    { provider: 'nim', model: NIM_VISION_MODEL, label: 'NVIDIA NIM · llama-3.2-90b-vision (free)', tier: 'free', capabilities: ['vision'], configured: hasProviderKeys(env, 'nim') },
+    { provider: 'nim', model: NIM_VISION_MODEL, label: `NVIDIA NIM · ${NIM_VISION_MODEL} (free)`, tier: 'free', capabilities: ['vision'], configured: hasProviderKeys(env, 'nim') },
     { provider: 'xkiro', model: SUBQ_VISION_MODEL, label: 'xKiro · subq-savant-1.4 (free)', tier: 'free', capabilities: ['vision', 'text'], configured: hasProviderKeys(env, 'xkiro') },
     { provider: 'xkiro', model: XKIRO_VISION_MODEL, label: 'xKiro · cohere/command-a-plus (fallback)', tier: 'paid', capabilities: ['vision', 'text'], configured: hasProviderKeys(env, 'xkiro') },
     { provider: 'inception', model: INCEPTION_MODEL, label: 'Inception · mercury-3', tier: 'paid', capabilities: ['text'], configured: Boolean(env.INCEPTION_API_KEY) },
-    { provider: 'nim', model: NIM_TEXT_MODEL, label: 'NVIDIA NIM · llama-3.3-70b (free)', tier: 'free', capabilities: ['text'], configured: hasProviderKeys(env, 'nim') },
+    { provider: 'nim', model: NIM_TEXT_MODEL, label: `NVIDIA NIM · ${NIM_TEXT_MODEL} (free)`, tier: 'free', capabilities: ['text'], configured: hasProviderKeys(env, 'nim') },
+    { provider: 'nim', model: NIM_TEXT_FALLBACK_MODEL, label: `NVIDIA NIM · ${NIM_TEXT_FALLBACK_MODEL} (free, text fallback)`, tier: 'free', capabilities: ['text'], configured: hasProviderKeys(env, 'nim') },
     { provider: 'cerebras', model: CEREBRAS_VISION_MODEL, label: 'Cerebras · qwen-3.8-27b', tier: 'free', capabilities: ['vision'], configured: Boolean(env.CEREBRAS_API_KEY) },
     { provider: 'groq', model: GROQ_VISION_MODEL, label: 'Groq · qwen3.8-27b', tier: 'free', capabilities: ['vision'], configured: Boolean(env.GROQ_API_KEY) },
     { provider: 'groq', model: GROQ_TEXT_MODEL, label: 'Groq · gpt-oss-120b', tier: 'free', capabilities: ['text'], configured: Boolean(env.GROQ_API_KEY) },
