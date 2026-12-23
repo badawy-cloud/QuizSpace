@@ -540,12 +540,13 @@ export function analyseQuestionPaper(
     // block above it has no options yet.
     const currentComplete = Boolean(current && (current.lines.filter(entry => isOptionLine(entry.text)).length >= 2
       || current.lines.some(entry => ANSWER_LABEL.test(entry.text))));
+    const readRest = read?.rest ?? '';
     const opens = Boolean(read) && !numericOptionSequence && (blocks.length === 0
-      ? candidate <= 3 || (read.rest.length >= 12 && /[؟?:]/u.test(read.rest))
+      ? candidate <= 3 || (readRest.length >= 12 && /[؟?:]/u.test(readRest))
       : restart
         ? true
         : candidate === lastNumber + stride || learnsStride
-          || (currentComplete && candidate >= lastNumber && read.rest.length >= 8));
+          || (currentComplete && candidate >= lastNumber && readRest.length >= 8));
     if (read && opens) {
       if (line.text.includes('١') || line.text.includes('۱')) numbering = 'arabic-indic';
       if (!strideKnown && blocks.length >= 1) {
