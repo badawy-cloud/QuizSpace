@@ -18,6 +18,7 @@ import { PageRequestPacer, isRateLimitedError } from '../lib/pageRequestPacer';
 import { rereadUnreadablePages } from '../lib/scanPageReread';
 import { capRowsToPageNumbering } from '../lib/pageRowCap';
 import { renderPdfPageImage } from '../lib/renderPdfPageImage';
+import { attachPdfFiguresInBrowser } from '../lib/pdfFiguresClient';
 import { ANSWER_KEY_BAND_FROM, readAnswerKeyBands } from '../lib/pageAnswerKeyBand';
 import { scanReadAccounting } from '../lib/scanReadAccounting';
 import { OCR_REFUSAL_MESSAGE, outcomeIsRefusal, refusalRecord } from '../lib/ocrRefusal';
@@ -791,6 +792,16 @@ export function useQuizGenerator() {
         accumulatedQuestions = dedupeResult.questions;
         setDuplicatesRemoved(dedupeResult.duplicateCount);
         console.warn(`Generation returned ${dedupeResult.duplicateCount} repeated question(s); kept one of each.`);
+      }
+
+      // The figure printed inside each question. The worker attaches these inside extraction
+      // jobs, but a PDF from the web creator takes the scanned-page pipeline above and never
+      // becomes a job, so without this the rows reach the editor bare. Rows a job already
+      // gave an image keep it.
+      if (type === 'file_direct' && sourceFile
+        && (sourceFile.type === 'application/pdf' || sourceFile.name.toLowerCase().endsWith('.pdf'))) {
+        const attached = await attachPdfFiguresInBrowser(accumulatedQuestions, sourceFile);
+        if (attached) console.info('PDF figures attached to extracted questions', { attached });
       }
 
       // A file job must remain source-grounded. Never fill a short extraction

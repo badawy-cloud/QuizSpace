@@ -30,6 +30,7 @@ import { applyBadgeIdentity, applyPrintedLetters, optionIndexForPrintedText, typ
 import { numberingIsPaperWide, reconcileWithPrintedKey } from '../lib/printedKeyReconcile';
 import { parseAnswerKeyTable } from '../../worker/src/transcriptionAnswerKey';
 import { renderPdfPageImage } from '../lib/renderPdfPageImage';
+import { attachPdfFiguresInBrowser } from '../lib/pdfFiguresClient';
 import { ANSWER_KEY_BAND_FROM, readAnswerKeyBands } from '../lib/pageAnswerKeyBand';
 import { OCR_REFUSAL_MESSAGE, outcomeIsRefusal, refusalRecord } from '../lib/ocrRefusal';
 import { renumberExtractedQuestions } from '../lib/renumberExtractedQuestions';
@@ -2413,6 +2414,11 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
           // The figures add their own questions, so the coverage is published after they are merged
           // and not before: a banner published one step early reported 16 while the editor held 23.
           const fallbackFigureCoverages = await appendFigureQuestions(fallbackResult, fallbackInstruction || '');
+          // Same figure attachment as the primary path: this fallback composed its rows in
+          // the browser too, so no worker job ever gave them their printed figures.
+          if (uploadedFile && (uploadedFile.type === 'application/pdf' || uploadedFile.name.toLowerCase().endsWith('.pdf'))) {
+            await attachPdfFiguresInBrowser(fallbackResult.quiz.questions, uploadedFile);
+          }
           await prepareAndSolveExtractedQuiz(fallbackResult);
           const fallbackMerged = mergeGenerationCoverage(
             [...(fallbackCoverages.length ? fallbackCoverages : [fallbackResult?.quiz?.coverage]), ...fallbackFigureCoverages],
