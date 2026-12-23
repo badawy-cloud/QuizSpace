@@ -116,3 +116,33 @@ describe('the printed letter attaches by option text, not position', () => {
     expect(applied.fromPrinted + applied.fromTick).toBe(0);
   });
 });
+
+describe('a column read that dumps chips at the foot of the page', () => {
+  // Generated Arabic paper, page 3 as the reader returned it: right column first, so each
+  // card's ج/أ chips land after the last card. The printed line still names the answer.
+  const COLUMN_PAGE = `17
+في الشكل الموضح، ما اسم الجزء الأخضر المسؤول عن البناء الضوئي؟
+ب) الجذر
+د) الزهرة
+الإجابة الصحيحة: (أ) الورقة
+18
+كم يوما تستغرق فترة حمل البقرة تقريبا؟
+ب) 280 يوما ✓
+د) 340 يوما
+الإجابة الصحيحة: (ب) 280 يوما
+ج) الساق
+أ) الورقة ✓`;
+
+  it('resolves the printed answer by its words when the chip is not on the card', () => {
+    const rows = [
+      { text: 'في الشكل الموضح، ما اسم الجزء الأخضر المسؤول عن البناء الضوئي؟', options: ['الجذر', 'الزهرة', 'الساق', 'الورقة'], correctIndex: 0 },
+      { text: 'كم يوما تستغرق فترة حمل البقرة تقريبا؟', options: ['280 يوما', '340 يوما', '200 يوم', '150 يوما'], correctIndex: 0 },
+    ];
+    const identity = applyBadgeIdentity(rows, COLUMN_PAGE);
+    expect(identity.rows.map(row => (row as any).paperNumber)).toEqual([17, 18]);
+    const applied = applyPrintedLetters(identity.rows, identity.blocks);
+    expect(applied.rows[0].correctAnswer).toBe('الورقة');
+    expect(applied.rows[0].correctIndex).toBe(3);
+    expect(applied.fromPrinted).toBe(2);
+  });
+});

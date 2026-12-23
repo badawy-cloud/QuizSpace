@@ -171,3 +171,15 @@ describe('rows the paper numbered differently', () => {
     expect(target).toHaveLength(1);
   });
 });
+
+describe('badge-identified rows with alike stems', () => {
+  it('keeps both when the paper numbered them differently', () => {
+    // Generated Arabic paper: Q1 and Q11 share 7 of 9 stem words; Q11 was merged away
+    // because badge identity set badgeNumber while the merge only read paperNumber.
+    const target: any[] = [];
+    mergeExtractedRows(target, [{ text: 'في الشكل الموضح، ما اسم العضو المسؤول عن ضخ الدم؟', number: 1, badgeNumber: 1, options: ['القلب'] }]);
+    const added = mergeExtractedRows(target, [{ text: 'في الشكل الموضح، ما اسم العضو المسؤول عن الإبصار؟', number: 11, badgeNumber: 11, options: ['العين'] }]);
+    expect(added).toBe(1);
+    expect(target.map(row => row.number)).toEqual([1, 11]);
+  });
+});

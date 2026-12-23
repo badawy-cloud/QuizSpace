@@ -27,6 +27,10 @@ export interface PageBlock {
   tickedLetter: number | null;
   /** Letter index from the card's printed answer line, or null. */
   printedLetter: number | null;
+  /** The answer text the card printed beside that letter, when it printed one. A page read in
+   * columns can dump a card's ج/أ chips at the foot of the page, away from their card; the
+   * printed line still names the answer in words, and words resolve where the chip cannot. */
+  printedText?: string;
 }
 
 const LETTER_INDEX: Record<string, number> = { 'أ': 0, 'ا': 0, 'ب': 1, 'ج': 2, 'د': 3, a: 0, b: 1, c: 2, d: 3 };
@@ -104,7 +108,12 @@ export function parsePageBlocks(pageText: string): PageBlock[] {
     const printed = PRINTED_ANSWER.exec(line);
     if (printed && current) {
       const letter = LETTER_INDEX[printed[1].toLocaleLowerCase()];
-      if (letter !== undefined && current.printedLetter === null) current.printedLetter = letter;
+      if (letter !== undefined && current.printedLetter === null) {
+        current.printedLetter = letter;
+        const rest = line.slice((printed.index ?? 0) + printed[0].length)
+          .replace(/[✓✔☑✅()[\]*_`]/g, ' ').replace(/\s+/g, ' ').trim();
+        if (rest) current.printedText = rest;
+      }
       continue;
     }
 
@@ -181,7 +190,7 @@ export function applyBadgeIdentity<T extends Record<string, any>>(rows: T[], pag
     if (!best || best.score < 0.6 || (second && second.score >= best.score - 0.05 && second.score >= 0.6)) return row;
     claimed.add(best.block.number);
     identified += 1;
-    return { ...row, number: best.block.number, badgeNumber: best.block.number };
+    return { ...row, number: best.block.number, badgeNumber: best.block.number, paperNumber: best.block.number };
   });
   return {
     rows: out,
@@ -233,7 +242,10 @@ export function applyPrintedLetters<T extends Record<string, any>>(rows: T[], bl
       const text = block.optionsByLetter.get(letter);
       return text ? optionIndexForPrintedText(row.options, text) : -1;
     };
-    const printedIndex = resolve(block.printedLetter);
+    let printedIndex = resolve(block.printedLetter);
+    if (printedIndex < 0 && block.printedText) {
+      printedIndex = optionIndexForPrintedText(row.options, block.printedText);
+    }
     const tickIndex = resolve(block.tickedLetter);
     if (printedIndex < 0 && tickIndex < 0) return row;
     if (printedIndex >= 0 && tickIndex >= 0 && printedIndex !== tickIndex) {

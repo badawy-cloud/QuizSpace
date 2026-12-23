@@ -492,6 +492,14 @@ export function useQuizGenerator() {
               const block = allBlocks.find(entry => entry.number === Number(question?.number));
               const text = block?.optionsByLetter.get(letter);
               if (text) return optionIndexForPrintedText(question.options, text);
+              // The card was read but its chip for this letter was not (a column read can dump
+              // chips at the foot of the page). The printed line's own words still resolve; the
+              // letter as an index does not — أ printed last makes index 0 the ب chip, and that
+              // fallback turned two right answers wrong on the generated Arabic paper.
+              if (block?.printedText && block.printedLetter === letter) {
+                return optionIndexForPrintedText(question.options, block.printedText);
+              }
+              if (block) return -1;
               return question?.printedKeyIndex !== undefined ? -1 : letter;
             })
             : { questions: merged.questions, filled: 0, corrected: 0, conflicts: [] as Array<{ number: number; read: number | null; key: number }> };
