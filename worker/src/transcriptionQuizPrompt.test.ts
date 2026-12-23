@@ -47,7 +47,10 @@ describe('buildTranscriptionQuizPrompt', () => {
     expect(result.duplicatesDropped).toBe(1);
     expect(result.questions).toHaveLength(1);
     expect(result.questions[0].options).toHaveLength(4);
-    expect(result.questions[0].number).toBe(1);
+    // The fuller copy wins whole, number included: dedupe preserves a row's own
+    // number instead of renumbering by position, so a paper row keeps its badge
+    // identity (Q22 must not come back as whatever index it lands on).
+    expect(result.questions[0].number).toBe(2);
   });
 
   it('does not merge distinct facts that share the same answer but have low content overlap', () => {
