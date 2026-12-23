@@ -659,10 +659,10 @@ export function InteractiveQuizCard({
 
         {/* Info */}
         <div className="space-y-2 block" style={{ textAlign: isAr ? 'right' : 'left' }}>
-          <h4 className="font-display font-black text-lg text-slate-900 dark:text-slate-100 group-hover:text-primary transition-colors duration-200 leading-snug">
+          <h4 className="font-display font-black text-lg text-slate-900 dark:text-slate-100 group-hover:text-primary transition-colors duration-200 leading-snug line-clamp-2 min-h-[3.5rem]">
             {quiz.title}
           </h4>
-          <BidiText as="p" className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed line-clamp-2 font-medium">
+          <BidiText as="p" className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed line-clamp-2 min-h-8 font-medium">
             {quiz.description || (isAr ? 'اختبار تفاعلي مميز لقياس مهاراتك ومعارفك في هذا المجال.' : 'An interactive knowledge challenge to test your skills.')}
           </BidiText>
 
@@ -797,6 +797,14 @@ export function InteractiveQuizCard({
               <button type="button" onClick={openPdfSettings} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-black text-slate-700 dark:text-slate-200 hover:bg-primary/10 hover:text-primary transition-colors"><Printer className="h-4 w-4 text-primary" />{isAr ? 'طباعة' : 'Print'}</button>
             </div>
           )}
+          <button
+            type="button"
+            onClick={openPdfSettings}
+            className="flex shrink-0 whitespace-nowrap items-center justify-center gap-1.5 px-3 h-10 rounded-xl border border-slate-200/80 bg-transparent hover:bg-slate-100/80 dark:border-white/15 dark:hover:bg-white/10 text-slate-700 dark:text-slate-100 font-bold text-xs transition-all cursor-pointer"
+          >
+            <Eye className="w-4 h-4" />
+            <span>{isAr ? 'معاينة' : 'Preview'}</span>
+          </button>
           <button
             onClick={(e) => {
               e.stopPropagation();

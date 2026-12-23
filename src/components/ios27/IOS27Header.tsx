@@ -23,6 +23,7 @@ export interface IOS27HeaderProps {
 }
 
 export default function IOS27Header({
+  currentTab,
   setTab,
   toggleSidebar,
   isSidebarOpen = false,
@@ -89,6 +90,22 @@ export default function IOS27Header({
   }, []);
 
   const label = (ar: string, en: string) => (isAr ? ar : en);
+  // Header discipline (Cloudflare/Apple): four top-level destinations and one
+  // filled primary action. Everything else lives in the sidebar/footer.
+  const primaryNav: Array<[string, string, string]> = [
+    ['explore', 'الاختبارات', 'Quizzes'],
+    ['categories', 'التصنيفات', 'Categories'],
+    ['billing', 'الأسعار', 'Pricing'],
+  ];
+  // Second level: contextual strip on discovery screens, global bar stays put.
+  const discoveryNav: Array<[string, string, string]> = [
+    ['explore', 'كل الاختبارات', 'All quizzes'],
+    ['categories', 'التصنيفات', 'Categories'],
+    ['leaderboard', 'المتصدرون', 'Leaderboard'],
+    ['community', 'المجتمع', 'Community'],
+    ['classrooms', 'الفصول', 'Classrooms'],
+  ];
+  const showDiscoveryNav = discoveryNav.some(([tab]) => tab === currentTab);
   return (
     <header ref={headerRef} className="quizspace-app-header fixed inset-x-0 top-0 z-40 select-none" dir={isAr ? 'rtl' : 'ltr'}>
       <div className="quizspace-header-shell mx-auto w-full max-w-[1440px] px-3 sm:px-5 lg:px-8">
@@ -96,8 +113,18 @@ export default function IOS27Header({
           <button type="button" onClick={toggleSidebar} aria-expanded={isSidebarOpen} aria-controls="quizspace-primary-sidebar" aria-label={label(isSidebarOpen ? 'إغلاق القائمة' : 'فتح القائمة', isSidebarOpen ? 'Close navigation' : 'Open navigation')} className="quizspace-header-icon shrink-0">
             {isSidebarOpen ? <X aria-hidden="true" /> : <Menu aria-hidden="true" />}
           </button>
-          <button type="button" onClick={() => setTab('landing')} aria-label={label('العودة للرئيسية', 'Go to home')} className="quizspace-header-logo min-w-0 flex-1 justify-start">
+          <button type="button" onClick={() => setTab('landing')} aria-label={label('العودة للرئيسية', 'Go to home')} className="quizspace-header-logo min-w-0 justify-start">
             <MainLogo size="sm" showText />
+          </button>
+          <nav aria-label={label('التنقل الرئيسي', 'Primary')} className="mx-auto hidden items-center gap-1 lg:flex">
+            {primaryNav.map(([tab, ar, en]) => (
+              <button key={tab} type="button" onClick={() => setTab(tab)} aria-current={currentTab === tab ? 'page' : undefined} className={`min-h-11 rounded-full px-4 text-sm font-bold transition-colors ${currentTab === tab ? 'bg-black/5 text-slate-900 dark:bg-white/10 dark:text-white' : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'}`}>
+                {label(ar, en)}
+              </button>
+            ))}
+          </nav>
+          <button type="button" onClick={() => setTab('create')} className="ms-auto inline-flex min-h-11 shrink-0 items-center rounded-full bg-[#EE8361] px-3 text-xs font-black text-[#14100c] shadow-md shadow-[#EE8361]/25 transition hover:brightness-110 active:scale-95 sm:px-4 sm:text-sm lg:ms-0">
+            {label('أنشئ اختبارًا', 'Create a quiz')}
           </button>
           <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
             {isAuthenticated && <button type="button" onClick={() => setTab('rewards')} aria-label={label('فتح الألعاب والمكافآت', 'Open games and rewards')} title={label('الألعاب', 'Games')} className="quizspace-header-icon quizspace-header-games"><Gamepad2 aria-hidden="true" /><span className="quizspace-header-games-dot" aria-hidden="true" /></button>}
@@ -107,6 +134,15 @@ export default function IOS27Header({
             {isAuthenticated ? <button type="button" onClick={() => setTab('profile')} aria-label={label(`فتح ${accountName}`, `Open ${accountName}`)} className="quizspace-header-account"><UserRound aria-hidden="true" /><span className="hidden max-w-28 truncate md:inline">{accountName}</span></button> : <button type="button" onClick={onLogin} aria-label={label('التسجيل / الدخول', 'Register / Sign in')} className="quizspace-header-login"><LogIn aria-hidden="true" className="rtl:-scale-x-100" /><span className="whitespace-nowrap">{label('دخول', 'Sign in')}</span></button>}
           </div>
         </div>
+        {showDiscoveryNav && (
+          <nav aria-label={label('اكتشف', 'Discover')} className="mt-2 flex gap-1 overflow-x-auto rounded-2xl border border-black/5 bg-white/70 px-2 py-1 backdrop-blur-xl dark:border-white/10 dark:bg-slate-950/70">
+            {discoveryNav.map(([tab, ar, en]) => (
+              <button key={tab} type="button" onClick={() => setTab(tab)} aria-current={currentTab === tab ? 'page' : undefined} className={`min-h-11 shrink-0 rounded-full px-4 text-xs font-black transition-colors sm:text-sm ${currentTab === tab ? 'bg-[#007472] text-white' : 'text-slate-600 hover:bg-black/5 dark:text-slate-300 dark:hover:bg-white/10'}`}>
+                {label(ar, en)}
+              </button>
+            ))}
+          </nav>
+        )}
       </div>
     </header>
   );

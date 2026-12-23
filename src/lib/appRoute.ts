@@ -29,6 +29,45 @@ const TAB_ALIASES: Record<string, string> = {
   membership: 'billing',
 };
 
+// Clean public paths (Cloudflare/Apple lesson: the URL is the taxonomy).
+// Discovery/play addresses are short nouns; management screens keep /dashboard/<tab>.
+// Every old address (hash routes, /dashboard/<tab>, ?tab=) still resolves below.
+export const PUBLIC_PATH_TABS: Record<string, string> = {
+  quizzes: 'explore',
+  categories: 'categories',
+  create: 'create',
+  pricing: 'billing',
+  help: 'support',
+  store: 'store',
+  leaderboard: 'leaderboard',
+  community: 'community',
+  classrooms: 'classrooms',
+  offers: 'offers',
+  rewards: 'rewards',
+};
+
+const CANONICAL_TAB_PATHS: Record<string, string> = {
+  landing: '',
+  explore: 'quizzes',
+  categories: 'categories',
+  create: 'create',
+  billing: 'pricing',
+  support: 'help',
+  store: 'store',
+  leaderboard: 'leaderboard',
+  community: 'community',
+  classrooms: 'classrooms',
+  offers: 'offers',
+  rewards: 'rewards',
+};
+
+/** Canonical clean path for a tab, relative to the app base ('' = home). */
+export function canonicalPathForTab(tab: string): string {
+  const normalized = normalizeDashboardTab(tab);
+  if (normalized in CANONICAL_TAB_PATHS) return CANONICAL_TAB_PATHS[normalized];
+  return `dashboard/${normalized}`;
+}
+
 /** Unknown dashboard sub-routes (for example #/dashboard/saved) must show the not-found page, not an empty one. */
 export function normalizeDashboardTab(tab: string): string {
   if (tab === 'saved') return 'bookmarks';
@@ -70,6 +109,10 @@ export function resolveActiveTab(searchParams: SearchParamsLike, loc: RouteLocat
   if (pathParts[0] === 'legal' && pathParts[1]) {
     return `legal-${pathParts[1]}`;
   }
+  if (pathParts[0] === 'quizzes' && pathParts[1]) return 'quiz';
+  if (pathParts[0] === 'creators' && pathParts[1]) return 'profile';
+  if (pathParts[0] === 'play' && pathParts[1]) return 'classrooms';
+  if (pathParts[0] in PUBLIC_PATH_TABS) return PUBLIC_PATH_TABS[pathParts[0]];
   if (pathParts[0] === 'quiz' || pathParts[0] === 'dashboard') {
     return 'landing';
   }
@@ -105,6 +148,10 @@ export function resolveActiveTab(searchParams: SearchParamsLike, loc: RouteLocat
     if (parts[0] === 'join' && parts[1]) {
       return 'classrooms';
     }
+    if (parts[0] === 'quizzes' && parts[1]) return 'quiz';
+    if (parts[0] === 'creators' && parts[1]) return 'profile';
+    if (parts[0] === 'play' && parts[1]) return 'classrooms';
+    if (parts[0] in PUBLIC_PATH_TABS) return PUBLIC_PATH_TABS[parts[0]];
     if (parts[0] === 'quiz' || parts[0] === 'dashboard' || parts[0] === 'main-content') {
       return 'landing';
     }
@@ -134,11 +181,11 @@ export function resolveActiveQuizId(searchParams: SearchParamsLike, loc: RouteLo
 
   if (hash) {
     const hashClean = hash.replace(/^#\/?/, '').split('?')[0];
-    const match = hashClean.match(/^quiz\/([^\/]+)/);
+    const match = hashClean.match(/^(?:quiz|quizzes)\/([^\/]+)/);
     if (match) return match[1];
   }
 
-  const match = path.match(/^\/quiz\/([^\/]+)/) || path.match(/^\/apps\/([^\/]+)/);
+  const match = path.match(/^\/(?:quiz|quizzes)\/([^\/]+)/) || path.match(/^\/apps\/([^\/]+)/);
   if (match) return match[1];
 
   return null;
@@ -175,11 +222,11 @@ export function resolveUrlProfileId(searchParams: SearchParamsLike, loc: RouteLo
 
   if (hash) {
     const hashClean = hash.replace(/^#\/?/, '').split('?')[0];
-    const match = hashClean.match(/^profile\/([^\/]+)/);
+    const match = hashClean.match(/^(?:profile|creators)\/([^\/]+)/);
     if (match) return match[1];
   }
 
-  const match = path.match(/^\/profile\/([^\/]+)/);
+  const match = path.match(/^\/(?:profile|creators)\/([^\/]+)/);
   if (match) return match[1];
 
   return null;

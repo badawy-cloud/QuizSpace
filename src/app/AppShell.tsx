@@ -212,36 +212,50 @@ export default function AppShell(props: AppShellProps) {
 
           {/* Footer copyright — hidden on the Cosmo chat page so the chat
               surface stays edge-to-edge under the fixed header */}
-          <footer className={`theme-surface w-full border-t py-6 text-center text-xs theme-muted font-medium print:hidden transition-colors ${isCosmoTab ? 'hidden' : ''}`}>
-            <p>
-              {lang === 'ar' ? 'جميع الحقوق محفوظة لموقع Quiz Space © 2026 - بواسطة ' : 'All rights reserved © 2026 Quiz Space - Built by '}
-              <a
-                href="https://jo-badawy.lovable.app/"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="font-bold text-cyan-600 underline-offset-2 hover:underline dark:text-cyan-400 whitespace-nowrap"
-              >
-                {lang === 'ar' ? 'يوسف بدوي' : 'Youssef Badawy'}
-              </a>
-            </p>
-            <nav className="mt-3 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 px-4" aria-label={lang === 'ar' ? 'روابط قانونية' : 'Legal links'}>
-              {[
-                ['terms', lang === 'ar' ? 'الشروط' : 'Terms'],
-                ['privacy', lang === 'ar' ? 'الخصوصية' : 'Privacy'],
-                ['cookies', lang === 'ar' ? 'ملفات الارتباط' : 'Cookies'],
-                ['acceptable-use', lang === 'ar' ? 'الاستخدام المقبول' : 'Acceptable use'],
-                ['contact', lang === 'ar' ? 'التواصل' : 'Contact'],
-              ].map(([page, label]) => (
-                <button
-                  key={page}
-                  type="button"
-                  onClick={() => handleSetTab(`legal-${page}`, true)}
-                  className="min-h-11 px-2 inline-flex items-center transition-colors hover:text-cyan-500"
-                >
-                  {label}
-                </button>
+          <footer className={`theme-surface w-full border-t py-10 text-xs theme-muted font-medium print:hidden transition-colors ${isCosmoTab ? 'hidden' : ''}`}>
+            {/* Footer as sitemap, grouped by intent (Cloudflare/Apple). */}
+            <nav className="mx-auto grid w-full max-w-6xl grid-cols-2 gap-8 px-4 text-start sm:px-6 md:grid-cols-4 lg:px-8" aria-label={lang === 'ar' ? 'خريطة الموقع' : 'Site map'}>
+              {([
+                [lang === 'ar' ? 'العب' : 'Play', [['explore', lang === 'ar' ? 'الاختبارات' : 'Quizzes'], ['categories', lang === 'ar' ? 'التصنيفات' : 'Categories'], ['leaderboard', lang === 'ar' ? 'المتصدرون' : 'Leaderboard'], ['rewards', lang === 'ar' ? 'الألعاب والمكافآت' : 'Games & rewards']]],
+                [lang === 'ar' ? 'أنشئ' : 'Create', [['create', lang === 'ar' ? 'أنشئ اختبارًا' : 'Create a quiz'], ['my-quizzes', lang === 'ar' ? 'اختباراتي' : 'My quizzes'], ['classrooms', lang === 'ar' ? 'الفصول' : 'Classrooms'], ['aichat', 'Cosmo']]],
+                [lang === 'ar' ? 'المنصة' : 'Platform', [['billing', lang === 'ar' ? 'الأسعار' : 'Pricing'], ['store', lang === 'ar' ? 'المتجر' : 'Store'], ['community', lang === 'ar' ? 'المجتمع' : 'Community'], ['support', lang === 'ar' ? 'المساعدة' : 'Help']]],
+                [lang === 'ar' ? 'الحساب' : 'Account', [['profile', lang === 'ar' ? 'حسابي' : 'My account'], ['bookmarks', lang === 'ar' ? 'المحفوظة' : 'Saved'], ['achievements', lang === 'ar' ? 'إنجازاتي' : 'Achievements'], ['settings', lang === 'ar' ? 'الإعدادات' : 'Settings']]],
+              ] as Array<[string, Array<[string, string]>]>).map(([group, links]) => (
+                <div key={group}>
+                  <h2 className="mb-3 text-sm font-black text-slate-800 dark:text-slate-100">{group}</h2>
+                  <ul className="space-y-1">
+                    {links.map(([tab, label]) => (
+                      <li key={tab}>
+                        <button type="button" onClick={() => handleSetTab(tab)} className="inline-flex min-h-11 items-center transition-colors hover:text-cyan-500">
+                          {label}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
               ))}
             </nav>
+            <div className="mx-auto mt-8 flex w-full max-w-6xl flex-col items-center gap-3 border-t border-black/5 px-4 pt-6 text-center dark:border-white/10 sm:px-6 lg:px-8">
+              <p>
+                {lang === 'ar' ? 'جميع الحقوق محفوظة لموقع Quiz Space © 2026 - بواسطة ' : 'All rights reserved © 2026 Quiz Space - Built by '}
+                <a href="https://jo-badawy.lovable.app/" target="_blank" rel="noopener noreferrer" className="font-bold text-cyan-600 underline-offset-2 hover:underline dark:text-cyan-400 whitespace-nowrap">
+                  {lang === 'ar' ? 'يوسف بدوي' : 'Youssef Badawy'}
+                </a>
+              </p>
+              <nav className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2" aria-label={lang === 'ar' ? 'روابط قانونية' : 'Legal links'}>
+                {[
+                  ['terms', lang === 'ar' ? 'الشروط' : 'Terms'],
+                  ['privacy', lang === 'ar' ? 'الخصوصية' : 'Privacy'],
+                  ['cookies', lang === 'ar' ? 'ملفات الارتباط' : 'Cookies'],
+                  ['acceptable-use', lang === 'ar' ? 'الاستخدام المقبول' : 'Acceptable use'],
+                  ['contact', lang === 'ar' ? 'التواصل' : 'Contact'],
+                ].map(([page, label]) => (
+                  <button key={page} type="button" onClick={() => handleSetTab(`legal-${page}`, true)} className="min-h-11 px-2 inline-flex items-center transition-colors hover:text-cyan-500">
+                    {label}
+                  </button>
+                ))}
+              </nav>
+            </div>
           </footer>
         </div>
       </div>

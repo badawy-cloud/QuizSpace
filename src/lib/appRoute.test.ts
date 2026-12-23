@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveActiveQuizId, resolveActiveTab, resolveUrlProfileId, resolveOfferSlug, usesSharedFrameTab, readLocationParams } from './appRoute';
+import { resolveActiveQuizId, resolveActiveTab, resolveUrlProfileId, resolveOfferSlug, usesSharedFrameTab, readLocationParams, canonicalPathForTab } from './appRoute';
 
 const sp = (q = '') => new URLSearchParams(q);
 
@@ -142,5 +142,27 @@ describe('offers routes', () => {
     expect(resolveOfferSlug({ pathname: '/', hash: '#/offer/' })).toBeNull();
     expect(resolveOfferSlug({ pathname: '/', hash: '#/offer/bad slug!' })).toBeNull();
     expect(resolveOfferSlug({ pathname: '/', hash: '#/dashboard/offers' })).toBeNull();
+  });
+});
+
+describe('clean public paths', () => {
+  it('resolves short noun paths and keeps old addresses working', () => {
+    expect(resolveActiveTab(sp(), { pathname: '/quizzes', hash: '' })).toBe('explore');
+    expect(resolveActiveTab(sp(), { pathname: '/quizzes/q9', hash: '' })).toBe('quiz');
+    expect(resolveActiveTab(sp(), { pathname: '/pricing', hash: '' })).toBe('billing');
+    expect(resolveActiveTab(sp(), { pathname: '/help', hash: '' })).toBe('support');
+    expect(resolveActiveTab(sp(), { pathname: '/play/ABC123', hash: '' })).toBe('classrooms');
+    expect(resolveActiveTab(sp(), { pathname: '/creators/u7', hash: '' })).toBe('profile');
+    expect(resolveActiveTab(sp(), { pathname: '/dashboard/explore', hash: '' })).toBe('explore');
+    expect(resolveActiveTab(sp(), { pathname: '/', hash: '#/quizzes' })).toBe('explore');
+    expect(resolveActiveQuizId(sp(), { pathname: '/quizzes/q9', hash: '' })).toBe('q9');
+    expect(resolveUrlProfileId(sp(), { pathname: '/creators/u7', hash: '' })).toBe('u7');
+  });
+  it('builds canonical paths, management stays under dashboard', () => {
+    expect(canonicalPathForTab('landing')).toBe('');
+    expect(canonicalPathForTab('explore')).toBe('quizzes');
+    expect(canonicalPathForTab('billing')).toBe('pricing');
+    expect(canonicalPathForTab('settings')).toBe('dashboard/settings');
+    expect(canonicalPathForTab('my-quizzes')).toBe('dashboard/my-quizzes');
   });
 });

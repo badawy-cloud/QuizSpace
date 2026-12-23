@@ -80,7 +80,7 @@ import SEO from './components/SEO';
 import { decideTabAccess } from './lib/tabAccess';
 import { hasWhiteboardAccess } from './lib/whiteboard/access';
 import { useDelayedUnmount } from './hooks/useDelayedUnmount';
-import { resolveAppBasePath, resolveActiveTab, resolveActiveQuizId, resolveUrlProfileId, resolveOfferSlug, usesSharedFrameTab, readLocationParams, KNOWN_TABS } from './lib/appRoute';
+import { resolveAppBasePath, resolveActiveTab, resolveActiveQuizId, resolveUrlProfileId, resolveOfferSlug, usesSharedFrameTab, readLocationParams, KNOWN_TABS, canonicalPathForTab } from './lib/appRoute';
 
 function normalizeUserPhoto(value: unknown): string | null {
   const raw = String(value || '').trim();
@@ -264,17 +264,19 @@ export default function App() {
       return;
     }
 
-    nextParams.set('tab', tab);
+    // Clean canonical address: /quizzes, /pricing, /help... (management keeps
+    // /dashboard/<tab>). The tab lives in the path, not in ?tab=.
+    nextParams.delete('tab');
     nextParams.delete('quizId'); // Clear active quiz when changing tabs
 
     const isProfile = tab === 'profile';
     if (isProfile) {
       const profileId = nextParams.get('profileId') || userId || '';
-      if (profileId) nextParams.set('profileId', profileId);
+      nextParams.delete('profileId');
       window.history.pushState(null, '', withQuery(`${basePath}profile/${profileId}`, nextParams));
     } else {
       nextParams.delete('profileId');
-      window.history.pushState(null, '', withQuery(`${basePath}dashboard/${tab}`, nextParams));
+      window.history.pushState(null, '', withQuery(`${basePath}${canonicalPathForTab(tab)}`, nextParams));
     }
   }, [userId, getAppBasePath, setSearchParams]);
 
@@ -282,16 +284,13 @@ export default function App() {
     const nextParams = readLocationParams(window.location);
     const basePath = getAppBasePath();
     if (quizId) {
-      nextParams.set('quizId', quizId);
-      nextParams.set('tab', 'quiz');
-      window.history.pushState(null, '', withQuery(`${basePath}quiz/${quizId}`, nextParams));
+      nextParams.delete('quizId');
+      nextParams.delete('tab');
+      window.history.pushState(null, '', withQuery(`${basePath}quizzes/${quizId}`, nextParams));
     } else {
       nextParams.delete('quizId');
-      if (nextParams.get('tab') === 'quiz') {
-        nextParams.set('tab', 'landing');
-      }
-      const tab = nextParams.get('tab') || 'landing';
-      window.history.pushState(null, '', withQuery(`${basePath}dashboard/${tab}`, nextParams));
+      nextParams.delete('tab');
+      window.history.pushState(null, '', withQuery(basePath, nextParams));
     }
   }, [getAppBasePath]);
 
@@ -299,16 +298,13 @@ export default function App() {
     const nextParams = readLocationParams(window.location);
     const basePath = getAppBasePath();
     if (profileId) {
-      nextParams.set('profileId', profileId);
-      nextParams.set('tab', 'profile');
+      nextParams.delete('profileId');
+      nextParams.delete('tab');
       window.history.pushState(null, '', withQuery(`${basePath}profile/${profileId}`, nextParams));
     } else {
       nextParams.delete('profileId');
-      if (nextParams.get('tab') === 'profile') {
-        nextParams.set('tab', 'landing');
-      }
-      const tab = nextParams.get('tab') || 'landing';
-      window.history.pushState(null, '', withQuery(`${basePath}dashboard/${tab}`, nextParams));
+      nextParams.delete('tab');
+      window.history.pushState(null, '', withQuery(basePath, nextParams));
     }
   }, [getAppBasePath]);
 
@@ -537,7 +533,7 @@ export default function App() {
       authRedirectQuizIdRef.current = null;
       setAuthRedirectQuizId(null);
       setActiveQuizId(pendingQuizId);
-      window.history.pushState(null, '', `${basePath}quiz/${pendingQuizId}`);
+      window.history.pushState(null, '', `${basePath}quizzes/${pendingQuizId}`);
     } else if (pendingQuizId === 'login-trigger') {
       authRedirectQuizIdRef.current = null;
       setAuthRedirectQuizId(null);
@@ -635,8 +631,8 @@ export default function App() {
     });
     if (access === 'admin-denied') {
       const basePath = getAppBasePath();
-      const landingParams = new URLSearchParams({ tab: 'landing' });
-      window.history.replaceState(null, '', withQuery(`${basePath}dashboard/landing`, landingParams));
+      const landingParams = new URLSearchParams();
+      window.history.replaceState(null, '', withQuery(basePath, landingParams));
       setSearchParams(landingParams);
       return;
     }
@@ -648,8 +644,8 @@ export default function App() {
     }
     if (access === 'billing-required') {
       const basePath = getAppBasePath();
-      const billingParams = new URLSearchParams({ tab: 'billing' });
-      window.history.pushState(null, '', withQuery(`${basePath}dashboard/billing`, billingParams));
+      const billingParams = new URLSearchParams();
+      window.history.pushState(null, '', withQuery(`${basePath}pricing`, billingParams));
       setSearchParams(billingParams);
       setActiveTab('billing');
       setNavKey(prev => prev + 1);
@@ -672,16 +668,16 @@ export default function App() {
       return;
     }
 
-    currentParams.set('tab', tab);
+    currentParams.delete('tab');
     currentParams.delete('quizId'); // Clear active quiz when changing tabs
 
     if (tab === 'profile') {
       const targetProfileId = validOverrideId ? overrideProfileId : userId;
-      currentParams.set('profileId', targetProfileId || '');
+      currentParams.delete('profileId');
       window.history.pushState(null, '', withQuery(`${basePath}profile/${targetProfileId}`, currentParams));
     } else {
       currentParams.delete('profileId');
-      window.history.pushState(null, '', withQuery(`${basePath}dashboard/${tab}`, currentParams));
+      window.history.pushState(null, '', withQuery(`${basePath}${canonicalPathForTab(tab)}`, currentParams));
     }
     };
 
@@ -692,8 +688,8 @@ export default function App() {
       return;
     }
     const basePath = getAppBasePath();
-    const params = new URLSearchParams({ tab: 'offer' });
-    window.history.pushState(null, '', `${basePath}offer/${slug}?${params.toString()}`);
+    const params = new URLSearchParams();
+    window.history.pushState(null, '', `${basePath}offer/${slug}`);
     setNavKey(prev => prev + 1);
     setSearchParams(params);
   };
@@ -712,8 +708,8 @@ export default function App() {
   React.useEffect(() => {
     if (activeTab !== 'aichat' || hasActiveMembership || authContext.loading || !isStatsLoaded) return;
     const basePath = getAppBasePath();
-    const billingParams = new URLSearchParams({ tab: 'billing' });
-    window.history.replaceState(null, '', withQuery(`${basePath}dashboard/billing`, billingParams));
+    const billingParams = new URLSearchParams();
+    window.history.replaceState(null, '', withQuery(`${basePath}pricing`, billingParams));
     setSearchParams(billingParams);
     setActiveTab('billing');
   }, [activeTab, hasActiveMembership, authContext.loading, isStatsLoaded]);
@@ -729,7 +725,7 @@ export default function App() {
       // Logged in user: start quiz directly
       const basePath = getAppBasePath();
       setActiveQuizId(quizId);
-      window.history.pushState(null, '', `${basePath}quiz/${quizId}`);
+      window.history.pushState(null, '', `${basePath}quizzes/${quizId}`);
     }
   };
 
@@ -1039,7 +1035,7 @@ export default function App() {
               const isAuthQuiz = authRedirectQuizId !== 'login-trigger';
               if (isAuthQuiz && authRedirectQuizId) {
                 setActiveQuizId(authRedirectQuizId);
-                window.history.pushState(null, '', `${getAppBasePath()}quiz/${authRedirectQuizId}`);
+                window.history.pushState(null, '', `${getAppBasePath()}quizzes/${authRedirectQuizId}`);
               }
               authRedirectQuizIdRef.current = null;
               setAuthRedirectQuizId(null);
@@ -1050,7 +1046,7 @@ export default function App() {
               setAuthRedirectQuizId(null);
               setLoginRedirectTab(null);
               setActiveQuizId(quizId);
-              window.history.pushState(null, '', `${getAppBasePath()}quiz/${quizId}`);
+              window.history.pushState(null, '', `${getAppBasePath()}quizzes/${quizId}`);
             }}
           />
         )}
