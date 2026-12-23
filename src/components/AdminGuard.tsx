@@ -49,7 +49,7 @@ export default function AdminGuard({ userId, children }: AdminGuardProps) {
 
   useEffect(() => {
     if (isAuthorized === false && !isChecking) {
-      window.location.hash = '#/dashboard/landing';
+      window.history.pushState(null, '', '/');
     }
   }, [isAuthorized, isChecking]);
 

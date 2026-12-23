@@ -88,7 +88,7 @@ export function moveItem<T>(items: T[], from: number, to: number): T[] {
 }
 
 export function offerShareUrl(slug: string, origin: string): string {
-  return `${origin.replace(/\/$/, '')}/#/offer/${slug}`;
+  return `${origin.replace(/\/$/, '')}/offer/${slug}`;
 }
 
 export function validateOfferImage(file: { type: string; size: number }): string | null {

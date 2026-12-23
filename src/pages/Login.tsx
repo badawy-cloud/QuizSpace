@@ -27,7 +27,11 @@ import { validateSignUpFields } from '../lib/authFormValidation';
 export default function Login() {
   const { signIn, signInWithGoogle, signUp, verifyMfaCode, mfaRequired, securityChallenge, accountBlockedMessage } = useAuth();
 
-  const [isRegister, setIsRegister] = useState(false);
+  const [isRegister, setIsRegister] = useState(() => {
+    const path = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+    return path.endsWith('/register') || path.endsWith('/signup')
+      || new URLSearchParams(window.location.search).get('mode') === 'register';
+  });
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [username, setUsername] = useState('');
@@ -58,7 +62,7 @@ export default function Login() {
   };
 
   const goHome = () => {
-    window.location.hash = '#/';
+    window.history.pushState(null, '', '/');
   };
 
   const resetFormState = () => {
@@ -105,7 +109,7 @@ export default function Login() {
       } else {
         const result = await signIn(cleanEmail, password);
         if (result.status === 'SUCCESS') {
-          window.location.hash = '#/dashboard/landing';
+          window.history.pushState(null, '', '/');
         }
       }
     } catch (err: any) {
@@ -130,7 +134,7 @@ export default function Login() {
     setError('');
     try {
       await verifyMfaCode(otpCode);
-      window.location.hash = '#/dashboard/landing';
+      window.history.pushState(null, '', '/');
     } catch (err: any) {
       setError(err.message || (isAr ? 'رمز التحقق غير صحيح أو منتهي الصلاحية.' : 'Invalid or expired verification code.'));
     } finally {
@@ -194,8 +198,8 @@ export default function Login() {
         </div>
       </header>
 
-      <div className="relative z-10 mx-auto grid min-h-[calc(100vh-5.5rem)] w-full max-w-6xl items-center gap-10 py-10 lg:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)] lg:gap-16 lg:py-16">
-        <section className="order-2 flex flex-col justify-center lg:order-1">
+      <div className="relative z-10 mx-auto grid w-full max-w-6xl items-center gap-10 py-6 sm:py-10 lg:min-h-[calc(100vh-5.5rem)] lg:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)] lg:gap-16 lg:py-16">
+        <section className="order-2 hidden flex-col justify-center lg:order-1 lg:flex">
           <div className="mb-7 inline-flex w-fit items-center gap-2 rounded-full border border-primary/20 bg-white/80 px-3.5 py-2 text-xs font-black tracking-wide text-primary shadow-[0_10px_24px_-14px_rgba(0,116,114,0.5)] dark:bg-primary/10 dark:text-primary-light dark:shadow-none">
             <span className="h-1.5 w-1.5 rounded-full bg-cyan-300 shadow-[0_0_0_4px_rgba(103,232,249,0.12)]" aria-hidden="true" />
             {isAr ? 'منصة تعلم ذكية بالعربية' : 'A smarter learning space'}
@@ -249,13 +253,13 @@ export default function Login() {
           </div>
         </section>
 
-        <section className="order-1 lg:order-2">
-          <div className="soft-auth__panel mx-auto w-full max-w-[29rem] rounded-[2rem] border border-white/80 bg-white/95 p-5 dark:border-slate-800 dark:bg-slate-900/95 sm:p-8 backdrop-blur-xl">
+        <section className="order-1 w-full min-w-0 lg:order-2">
+          <div className="soft-auth__panel mx-auto w-full max-w-[29rem] rounded-[1.5rem] sm:rounded-[2rem] border border-white/80 bg-white/95 p-5 dark:border-slate-800 dark:bg-slate-900/95 sm:p-8 backdrop-blur-xl">
             {authStep === 'email' ? (
               <EmailVerificationStep
                 email={email.trim().toLowerCase()}
                 lang={lang}
-                onVerified={() => { window.location.hash = '#/dashboard/landing'; }}
+                onVerified={() => { window.history.pushState(null, '', '/'); }}
                 onBack={() => {
                   setAuthStep('form');
                   setError('');

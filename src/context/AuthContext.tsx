@@ -416,7 +416,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (authorizationCode || hash.includes('access_token')) {
           window.history.replaceState({}, document.title, `${callbackUrl.pathname}${callbackUrl.search}`);
           if (!callbackUrl.hash.includes('type=recovery')) {
-            window.location.hash = '#/dashboard/landing';
+            window.history.pushState(null, '', '/');
             // Coming back from the OAuth redirect is a sign-in too: same single reload, same guard.
             reloadOnceAfterSignIn();
           }

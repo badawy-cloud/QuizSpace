@@ -141,7 +141,7 @@ export default function LegalPage({ page, lang }: LegalPageProps) {
               <ExternalLink className="h-4 w-4" />
             </a>
           )}
-          <a href="#/dashboard/landing" className="mt-2 inline-flex items-center gap-2 text-sm font-black text-[#007472] transition hover:text-[#2AC3BB] dark:text-[#2AC3BB]">
+          <a href="/" className="mt-2 inline-flex items-center gap-2 text-sm font-black text-[#007472] transition hover:text-[#2AC3BB] dark:text-[#2AC3BB]">
             <BackIcon className="h-4 w-4" />
             {isAr ? 'العودة إلى Quiz Space' : 'Back to Quiz Space'}
           </a>

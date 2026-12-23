@@ -185,7 +185,7 @@ export default function NotificationCenter({ userId, lang }: NotificationCenterP
     void markRead(item);
     if (await quizStillExists(targetQuizId)) {
       setGoneNotice(null);
-      window.location.hash = `#/quiz/${targetQuizId}`;
+      window.history.pushState(null, '', `/quiz/${targetQuizId}`);
       return;
     }
     setGoneNotice(isAr

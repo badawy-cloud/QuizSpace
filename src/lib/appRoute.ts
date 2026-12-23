@@ -13,7 +13,7 @@ export const KNOWN_TABS = new Set(['landing', 'explore', 'categories', 'communit
 // quiz id, the single offer screen from its slug, and not-found has its own screen. The app's own
 // offer links carry `tab=offer` in the query, and the query is read before the hash, so leaving
 // offer out of this set sent every in-app offer link to the not-found screen.
-const INTERNAL_TABS = new Set(['quiz', 'offer', 'not-found']);
+const INTERNAL_TABS = new Set(['quiz', 'offer', 'not-found', 'auth']);
 const AUTH_PATHS = new Set(['auth', 'login', 'signin', 'sign-in', 'register', 'signup']);
 
 // Names that reach the URL from places that are not dashboard screens: the sub-tabs inside the
@@ -73,10 +73,9 @@ export function resolveActiveTab(searchParams: SearchParamsLike, loc: RouteLocat
   if (pathParts[0] === 'quiz' || pathParts[0] === 'dashboard') {
     return 'landing';
   }
-  // The obvious sign-in URLs must not dead-end on the not-found screen. They render the landing
-  // screen, and the shell opens the sign-in dialog on top of it.
+  // The sign-in URLs are their own page (/auth), not a dialog over the landing screen.
   if (AUTH_PATHS.has(pathParts[0])) {
-    return 'landing';
+    return 'auth';
   }
   if (pathParts[0]) {
     const knownTabs = new Set(['landing', 'explore', 'categories', 'community', 'classrooms', 'bookmarks', 'achievements', 'leaderboard', 'analytics', 'billing', 'notifications', 'create', 'profile', 'customization', 'aichat', 'whiteboard', 'my-quizzes', 'settings', 'support', 'admin', 'store', 'rewards', 'offers']);

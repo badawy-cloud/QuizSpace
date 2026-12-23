@@ -29,7 +29,7 @@ async function completeNativeAuthCallback(rawUrl: string) {
         : null;
       const quizId = hashQuiz || (sharedQuiz && /^[A-Za-z0-9_-]{1,256}$/.test(sharedQuiz) ? sharedQuiz : null);
       if (quizId) {
-        window.location.hash = `#/quiz/${encodeURIComponent(quizId)}`;
+        window.history.pushState(null, '', `/quiz/${encodeURIComponent(quizId)}`);
         return;
       }
     }
@@ -48,7 +48,7 @@ async function completeNativeAuthCallback(rawUrl: string) {
         if (error) throw error;
       }
     }
-    window.location.hash = '#/dashboard/landing';
+    window.history.pushState(null, '', '/');
   } catch (error) {
     console.error('Native auth callback could not be completed', error instanceof Error ? error.message : 'unknown');
   }

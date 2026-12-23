@@ -207,7 +207,7 @@ function DecryptedClassMessage({ msg, classId, isAr, onStartQuiz }: { msg: any; 
             if (onStartQuiz && quizId) {
               onStartQuiz(quizId);
             } else {
-              window.location.hash = `#/quiz/${quizId}`;
+              window.history.pushState(null, '', `/quiz/${quizId}`);
             }
           }}
           className="w-full py-2 bg-[#EE8361] hover:brightness-110 text-[#14100c] rounded-xl text-xs font-black shadow-md transition-all cursor-pointer text-center"

@@ -50,6 +50,10 @@ const AuthModal = lazyWithChunkRecovery(
   () => import('./components/AuthModal').then(m => ({ default: m.AuthModal })),
   'auth-modal',
 );
+const LoginPage = lazyWithChunkRecovery(
+  () => import('./pages/Login').then(m => ({ default: m.default })),
+  'login-page',
+);
 const DailyBoxReveal = lazyWithChunkRecovery(
   () => import('./components/rewards/DailyBoxReveal').then(m => ({ default: m.DailyBoxReveal })),
   'daily-box-reveal',
@@ -267,10 +271,10 @@ export default function App() {
     if (isProfile) {
       const profileId = nextParams.get('profileId') || userId || '';
       if (profileId) nextParams.set('profileId', profileId);
-      window.history.pushState(null, '', withQuery(`${basePath}#/profile/${profileId}`, nextParams));
+      window.history.pushState(null, '', withQuery(`${basePath}profile/${profileId}`, nextParams));
     } else {
       nextParams.delete('profileId');
-      window.history.pushState(null, '', withQuery(`${basePath}#/dashboard/${tab}`, nextParams));
+      window.history.pushState(null, '', withQuery(`${basePath}dashboard/${tab}`, nextParams));
     }
   }, [userId, getAppBasePath, setSearchParams]);
 
@@ -280,14 +284,14 @@ export default function App() {
     if (quizId) {
       nextParams.set('quizId', quizId);
       nextParams.set('tab', 'quiz');
-      window.history.pushState(null, '', withQuery(`${basePath}#/quiz/${quizId}`, nextParams));
+      window.history.pushState(null, '', withQuery(`${basePath}quiz/${quizId}`, nextParams));
     } else {
       nextParams.delete('quizId');
       if (nextParams.get('tab') === 'quiz') {
         nextParams.set('tab', 'landing');
       }
       const tab = nextParams.get('tab') || 'landing';
-      window.history.pushState(null, '', withQuery(`${basePath}#/dashboard/${tab}`, nextParams));
+      window.history.pushState(null, '', withQuery(`${basePath}dashboard/${tab}`, nextParams));
     }
   }, [getAppBasePath]);
 
@@ -297,14 +301,14 @@ export default function App() {
     if (profileId) {
       nextParams.set('profileId', profileId);
       nextParams.set('tab', 'profile');
-      window.history.pushState(null, '', withQuery(`${basePath}#/profile/${profileId}`, nextParams));
+      window.history.pushState(null, '', withQuery(`${basePath}profile/${profileId}`, nextParams));
     } else {
       nextParams.delete('profileId');
       if (nextParams.get('tab') === 'profile') {
         nextParams.set('tab', 'landing');
       }
       const tab = nextParams.get('tab') || 'landing';
-      window.history.pushState(null, '', withQuery(`${basePath}#/dashboard/${tab}`, nextParams));
+      window.history.pushState(null, '', withQuery(`${basePath}dashboard/${tab}`, nextParams));
     }
   }, [getAppBasePath]);
 
@@ -341,20 +345,24 @@ export default function App() {
   const [showOnboarding, setShowOnboarding] = React.useState(false);
   const [popupBlocked, setPopupBlocked] = React.useState(false);
   const [networkFailedError, setNetworkFailedError] = React.useState(false);
-  const [isAuthModalOpen, setIsAuthModalOpen] = React.useState(false);
-  const [authModalMode, setAuthModalMode] = React.useState<'login' | 'register'>('register');
-
-  // A member who bookmarks or shares /auth (or /login, /register) should land on the sign-in dialog,
-  // not on the not-found screen. The route table sends those paths to the landing screen; this opens
-  // the dialog on top of it once, on the first load.
-  React.useEffect(() => {
-    const path = window.location.pathname.replace(/\/+$/, '').toLowerCase();
-    const match = /^\/(auth|login|signin|sign-in|register|signup)$/.exec(path);
-    if (!match) return;
-    const wantsRegister = match[1] === 'register' || match[1] === 'signup';
-    setAuthModalMode(wantsRegister ? 'register' : 'login');
-    setIsAuthModalOpen(true);
+  const [isAuthModalOpen, setAuthModalOpenState] = React.useState(false);
+  // Signing in is a page with its own path (/auth), not a dialog over whatever
+  // screen the member happened to be on. Every login button in the shell calls
+  // this, so the address bar always moves to /auth (register keeps its mode).
+  const setIsAuthModalOpen = React.useCallback((open: boolean) => {
+    if (!open) { setAuthModalOpenState(false); return; }
+    const basePath = getAppBasePath();
+    const register = authModalModeRef.current === 'register';
+    window.history.pushState(null, '', `${basePath}auth${register ? '?mode=register' : ''}`);
+  }, [getAppBasePath]);
+  const [authModalMode, setAuthModalModeState] = React.useState<'login' | 'register'>('login');
+  const authModalModeRef = React.useRef<'login' | 'register'>('login');
+  const setAuthModalMode = React.useCallback((mode: 'login' | 'register') => {
+    authModalModeRef.current = mode;
+    setAuthModalModeState(mode);
   }, []);
+
+  // /auth (and /login, /register) render the sign-in page itself; see activeTab === 'auth' below.
 
   const [showPostRegisterModal, setShowPostRegisterModal] = React.useState(false);
   const [navKey, setNavKey] = React.useState(0);
@@ -529,7 +537,7 @@ export default function App() {
       authRedirectQuizIdRef.current = null;
       setAuthRedirectQuizId(null);
       setActiveQuizId(pendingQuizId);
-      window.history.pushState(null, '', `${basePath}#/quiz/${pendingQuizId}`);
+      window.history.pushState(null, '', `${basePath}quiz/${pendingQuizId}`);
     } else if (pendingQuizId === 'login-trigger') {
       authRedirectQuizIdRef.current = null;
       setAuthRedirectQuizId(null);
@@ -543,7 +551,7 @@ export default function App() {
       setActiveTab(pendingTab);
       if (pendingTab === 'profile') {
         setUrlProfileId(id);
-        window.history.pushState(null, '', `${basePath}#/profile/${id}`);
+        window.history.pushState(null, '', `${basePath}profile/${id}`);
       } else {
         setUrlProfileId(null);
         window.history.pushState(null, '', basePath);
@@ -596,7 +604,7 @@ export default function App() {
       window.setTimeout(() => {
         const target = new URL(getAppBasePath(), window.location.origin);
         target.searchParams.set('signed-out', String(Date.now()));
-        target.hash = '#/dashboard/landing';
+        target.pathname = '/'; target.hash = '';
         window.location.replace(target.toString());
       }, 400);
     }
@@ -628,7 +636,7 @@ export default function App() {
     if (access === 'admin-denied') {
       const basePath = getAppBasePath();
       const landingParams = new URLSearchParams({ tab: 'landing' });
-      window.history.replaceState(null, '', withQuery(`${basePath}#/dashboard/landing`, landingParams));
+      window.history.replaceState(null, '', withQuery(`${basePath}dashboard/landing`, landingParams));
       setSearchParams(landingParams);
       return;
     }
@@ -641,7 +649,7 @@ export default function App() {
     if (access === 'billing-required') {
       const basePath = getAppBasePath();
       const billingParams = new URLSearchParams({ tab: 'billing' });
-      window.history.pushState(null, '', withQuery(`${basePath}#/dashboard/billing`, billingParams));
+      window.history.pushState(null, '', withQuery(`${basePath}dashboard/billing`, billingParams));
       setSearchParams(billingParams);
       setActiveTab('billing');
       setNavKey(prev => prev + 1);
@@ -670,10 +678,10 @@ export default function App() {
     if (tab === 'profile') {
       const targetProfileId = validOverrideId ? overrideProfileId : userId;
       currentParams.set('profileId', targetProfileId || '');
-      window.history.pushState(null, '', withQuery(`${basePath}#/profile/${targetProfileId}`, currentParams));
+      window.history.pushState(null, '', withQuery(`${basePath}profile/${targetProfileId}`, currentParams));
     } else {
       currentParams.delete('profileId');
-      window.history.pushState(null, '', withQuery(`${basePath}#/dashboard/${tab}`, currentParams));
+      window.history.pushState(null, '', withQuery(`${basePath}dashboard/${tab}`, currentParams));
     }
     };
 
@@ -685,7 +693,7 @@ export default function App() {
     }
     const basePath = getAppBasePath();
     const params = new URLSearchParams({ tab: 'offer' });
-    window.history.pushState(null, '', `${basePath}#/offer/${slug}?${params.toString()}`);
+    window.history.pushState(null, '', `${basePath}offer/${slug}?${params.toString()}`);
     setNavKey(prev => prev + 1);
     setSearchParams(params);
   };
@@ -705,7 +713,7 @@ export default function App() {
     if (activeTab !== 'aichat' || hasActiveMembership || authContext.loading || !isStatsLoaded) return;
     const basePath = getAppBasePath();
     const billingParams = new URLSearchParams({ tab: 'billing' });
-    window.history.replaceState(null, '', withQuery(`${basePath}#/dashboard/billing`, billingParams));
+    window.history.replaceState(null, '', withQuery(`${basePath}dashboard/billing`, billingParams));
     setSearchParams(billingParams);
     setActiveTab('billing');
   }, [activeTab, hasActiveMembership, authContext.loading, isStatsLoaded]);
@@ -721,7 +729,7 @@ export default function App() {
       // Logged in user: start quiz directly
       const basePath = getAppBasePath();
       setActiveQuizId(quizId);
-      window.history.pushState(null, '', `${basePath}#/quiz/${quizId}`);
+      window.history.pushState(null, '', `${basePath}quiz/${quizId}`);
     }
   };
 
@@ -771,9 +779,9 @@ export default function App() {
     const wasAuthenticated = wasAuthenticatedRef.current;
     wasAuthenticatedRef.current = authContext.isAuthenticated;
     if (wasAuthenticated || !authContext.isAuthenticated || activeQuizId) return;
-    if (KNOWN_TABS.has(activeTab) || activeTab === 'offer' || activeTab.startsWith('legal-')) return;
+    if ((KNOWN_TABS.has(activeTab) || activeTab === 'offer' || activeTab.startsWith('legal-')) && activeTab !== 'auth') return;
     const basePath = getAppBasePath();
-    window.history.replaceState(null, '', `${basePath}#/dashboard/landing`);
+    window.history.replaceState(null, '', `${basePath}dashboard/landing`);
     setSearchParams(new URLSearchParams());
   }, [authContext.isAuthenticated, activeTab, activeQuizId, getAppBasePath, setSearchParams]);
 
@@ -859,6 +867,10 @@ export default function App() {
           )}
           {bootstrapError ? (
         <BootstrapErrorScreen lang={lang} failures={bootstrapFailures} onRetry={retryBootstrap} />
+      ) : activeTab === 'auth' && !authContext.isAuthenticated ? (
+        <React.Suspense fallback={null}>
+          <LoginPage />
+        </React.Suspense>
       ) : isBootstrapLoading ? (
         <div className="fixed inset-0 z-[9999] flex min-h-screen items-center justify-center bg-slate-50/95 dark:bg-[#031717]/95 px-6 text-center backdrop-blur-xl" dir={lang === 'ar' ? 'rtl' : 'ltr'} role="status" aria-live="polite">
           <CosmicLoader size="lg" message={bootstrapMessage} />
@@ -1027,7 +1039,7 @@ export default function App() {
               const isAuthQuiz = authRedirectQuizId !== 'login-trigger';
               if (isAuthQuiz && authRedirectQuizId) {
                 setActiveQuizId(authRedirectQuizId);
-                window.history.pushState(null, '', `${getAppBasePath()}#/quiz/${authRedirectQuizId}`);
+                window.history.pushState(null, '', `${getAppBasePath()}quiz/${authRedirectQuizId}`);
               }
               authRedirectQuizIdRef.current = null;
               setAuthRedirectQuizId(null);
@@ -1038,7 +1050,7 @@ export default function App() {
               setAuthRedirectQuizId(null);
               setLoginRedirectTab(null);
               setActiveQuizId(quizId);
-              window.history.pushState(null, '', `${getAppBasePath()}#/quiz/${quizId}`);
+              window.history.pushState(null, '', `${getAppBasePath()}quiz/${quizId}`);
             }}
           />
         )}

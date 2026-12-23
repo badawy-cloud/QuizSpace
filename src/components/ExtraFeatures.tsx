@@ -1143,7 +1143,7 @@ export function CommunitySection({ lang, userId, userName, userEmail, userRole, 
                       </span>
                       {solver.quizId && (
                         <a
-                          href={`#/quiz/${solver.quizId}`}
+                          href={`/quiz/${solver.quizId}`}
                           className="text-xs font-bold text-primary hover:underline"
                         >
                           {isAr ? 'خوض الاختبار ' : 'Try Quiz '}
@@ -2543,7 +2543,7 @@ export function LeaderboardSection({ lang, quizzes }: { lang: 'ar' | 'en', quizz
   };
 
   const handleNavigateProfile = (user: GlobalLeaderboardUser) => {
-    const target = user.customId ? `#/profile/${user.customId}` : `#/profile/${user.userId}`;
+    const target = user.customId ? `/profile/${user.customId}` : `/profile/${user.userId}`;
     window.location.hash = target;
   };
 

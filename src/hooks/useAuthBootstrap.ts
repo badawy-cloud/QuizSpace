@@ -277,7 +277,7 @@ export function useAuthBootstrap(options: AuthBootstrapOptions) {
           authRedirectQuizIdRef.current = null;
           setAuthRedirectQuizId(null);
           setActiveQuizId(pendingQuizId);
-          window.history.pushState(null, '', `${basePath}#/quiz/${pendingQuizId}`);
+          window.history.pushState(null, '', `${basePath}quiz/${pendingQuizId}`);
         } else if (pendingQuizId === 'login-trigger') {
           authRedirectQuizIdRef.current = null;
           setAuthRedirectQuizId(null);
@@ -291,7 +291,7 @@ export function useAuthBootstrap(options: AuthBootstrapOptions) {
           setActiveTab(pendingTab);
           if (pendingTab === 'profile') {
             setUrlProfileId(user.id);
-            window.history.pushState(null, '', `${basePath}#/profile/${user.id}`);
+            window.history.pushState(null, '', `${basePath}profile/${user.id}`);
           } else {
             setUrlProfileId(null);
             window.history.pushState(null, '', basePath);

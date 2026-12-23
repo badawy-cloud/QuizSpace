@@ -741,7 +741,7 @@ export default function UserProfile({
             name={profileData?.name || currentUserName || (isAr ? 'طالب متميز' : 'Star Student')}
             role={profileData?.planName || (isAr ? 'عضو Quiz Space' : 'Quiz Space Member')}
             level={isAr ? `المستوى ${level}` : `Level ${level}`}
-            profileUrl={`https://www.quiz-space.live/#/profile/${profileData?.userId || ''}`}
+            profileUrl={`https://www.quiz-space.live/profile/${profileData?.userId || ''}`}
             lang={lang}
             onClose={() => setIsLanyardOpen(false)}
           />
@@ -1953,7 +1953,7 @@ export default function UserProfile({
                         if (onNavigate) {
                           onNavigate(`profile?id=${u.id}`);
                         } else {
-                          window.location.hash = `#/profile?id=${u.id}`;
+                          window.history.pushState(null, '', `/profile/${u.id}`);
                         }
                       }}
                       className="flex items-center justify-between rounded-2xl border border-slate-200/70 bg-slate-50/80 p-3 dark:border-slate-800 dark:bg-slate-800/50 hover:border-[#2AC3BB]/40 transition cursor-pointer"

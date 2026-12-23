@@ -291,7 +291,7 @@ export function MyQuizzes({
           </div>
           <button
             type="button"
-            onClick={() => { window.location.hash = '#/dashboard/create'; }}
+            onClick={() => { window.history.pushState(null, '', '/dashboard/create'); }}
             className="mt-2 inline-flex items-center gap-2 px-6 py-3 rounded-2xl bg-[#EE8361] hover:brightness-110 text-[#14100c] font-black text-xs transition-all duration-200 active:scale-95 shadow-md shadow-[#EE8361]/25 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#EE8361]"
           >
             <Gem className="w-4 h-4" />

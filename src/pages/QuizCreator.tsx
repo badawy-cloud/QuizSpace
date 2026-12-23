@@ -3283,7 +3283,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
                   return;
                 }
                 // No local draft: only a remembered job can bring work back, and that needs the route.
-                window.location.hash = '#/dashboard/create?resume=1';
+                window.history.pushState(null, '', '/dashboard/create?resume=1');
               }}
               className="mt-3 inline-flex min-h-11 items-center rounded-xl border border-[#007472]/25 bg-[#007472]/5 px-4 text-xs font-black text-[#007472] transition hover:bg-[#007472]/10 dark:border-[#2AC3BB]/30 dark:bg-[#2AC3BB]/10 dark:text-[#2AC3BB]"
             >
@@ -3787,7 +3787,7 @@ A computer is a digital electronic machine...
                   type="button"
                   onClick={() => {
                     const basePath = window.location.hostname.includes('github.io') ? '/quiz-space/' : '/';
-                    window.history.pushState(null, '', `${basePath}#/dashboard/settings?tab=settings&section=connected`);
+                    window.history.pushState(null, '', `${basePath}dashboard/settings?section=connected`);
                   }}
                   className="text-xs text-[#007472] hover:text-[#007472] dark:text-[#2AC3BB] dark:hover:text-[#2AC3BB] font-bold hover:underline cursor-pointer flex items-center gap-1.5 bg-[#007472]/5 dark:bg-[#2AC3BB]/10 px-4 py-2.5 rounded-xl border border-[#007472]/15 dark:border-[#2AC3BB]/20 hover:border-[#007472]/30"
                 >
