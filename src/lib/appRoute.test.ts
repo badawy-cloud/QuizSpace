@@ -23,6 +23,13 @@ describe('resolveActiveTab', () => {
     expect(resolveActiveTab(sp(), { pathname: '/', hash: '#/legal/terms' })).toBe('legal-terms');
     expect(resolveActiveTab(sp(), { pathname: '/', hash: '#/join/code' })).toBe('classrooms');
   });
+  it('resolves /dashboard/landing and every known dashboard path, never not-found', () => {
+    for (const tab of ['landing', 'explore', 'create', 'profile', 'aichat', 'settings', 'offers']) {
+      expect(resolveActiveTab(sp(), { pathname: `/dashboard/${tab}`, hash: '' })).toBe(tab);
+    }
+    expect(resolveActiveTab(sp(), { pathname: '/auth', hash: '' })).toBe('auth');
+  });
+
   it('sends the obvious sign-in URLs to the auth page instead of not-found', () => {
     for (const path of ['/auth', '/login', '/signin', '/register', '/signup']) {
       expect(resolveActiveTab(sp(), { pathname: path, hash: '' })).toBe('auth');

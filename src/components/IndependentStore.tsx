@@ -184,6 +184,7 @@ export function IndependentStore({ userId, isPremium, planName, rewards, onRewar
   // The catalog RPCs refuse non-admin accounts server-side, so the edit control is only offered
   // when the server says this session can write. It is re-read on every load.
   const [canEditCatalog, setCanEditCatalog] = React.useState(false);
+  const [category, setCategory] = React.useState<'all' | 'offers' | 'frames' | 'bundles' | 'cosmetics' | 'owned'>('all');
 
   const [paymentMethod, setPaymentMethod] = React.useState<'vodafone_cash' | 'instapay'>('vodafone_cash');
   const [reference, setReference] = React.useState('');
@@ -343,6 +344,16 @@ export function IndependentStore({ userId, isPremium, planName, rewards, onRewar
   const frames = uniqueProfileFrames(items.filter((item) => item.item_type === 'frame' && !item.is_featured));
   const bundles = items.filter((item) => item.item_type === 'points_bundle' && !item.is_featured);
   const cosmetics = items.filter((item) => item.item_type === 'cosmetic' && !item.is_featured);
+  const ownedItems = items.filter((item) => owned(item.id));
+  const categories = [
+    { id: 'all' as const, label: lang === 'ar' ? 'الكل' : 'All', count: items.length },
+    { id: 'offers' as const, label: lang === 'ar' ? 'العروض' : 'Offers', count: offers.length },
+    { id: 'frames' as const, label: t.frames, count: frames.length },
+    { id: 'bundles' as const, label: t.bundles, count: bundles.length },
+    { id: 'cosmetics' as const, label: lang === 'ar' ? 'الكوزمتكس' : 'Cosmetics', count: cosmetics.length },
+    { id: 'owned' as const, label: lang === 'ar' ? 'مملوكاتي' : 'My items', count: ownedItems.length },
+  ].filter((entry) => entry.id === 'all' || entry.count > 0);
+  const show = (id: typeof category) => category === 'all' || category === id;
   const planRank = (planName || '').toLowerCase().includes('diamond') || (planName || '').includes('الماس') ? 4 : (isPremium ? 2 : 1);
   const rankFor = (plan: string) => plan === 'diamond' ? 4 : plan === 'gold' ? 3 : plan === 'silver' ? 2 : 1;
   const renderCard = (item: StoreItem) => {
@@ -464,7 +475,23 @@ export function IndependentStore({ userId, isPremium, planName, rewards, onRewar
   return <div className="space-y-8">
     <div className="relative flex flex-col gap-5 overflow-hidden rounded-[28px] border border-slate-200/80 bg-white dark:border-[#2AC3BB]/30 dark:bg-[#072424] dark:bg-gradient-to-br dark:from-[#031717] dark:via-[#007472]/25 dark:to-[#072424] p-5 shadow-sm dark:shadow-[0_14px_38px_rgba(0,116,114,0.15)] sm:flex-row sm:items-center sm:justify-between sm:p-6"><div className="absolute -end-8 -top-12 h-32 w-32 rounded-full bg-[#2AC3BB]/15 blur-3xl pointer-events-none" /><div className="relative"><div className="flex items-center gap-2 text-xl font-black text-slate-900 dark:text-[#FCF6EE]"><span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#007472]/10 dark:bg-[#007472]/20 text-[#007472] dark:text-[#2AC3BB]"><Store className="h-5 w-5" /></span><ShinyText text={t.store} speed={3.5} /></div><p className="mt-2 max-w-xl text-xs font-semibold leading-6 text-slate-600 dark:text-[#8BAEAD]">{lang === 'ar' ? 'اجمع النقاط من الألعاب ثم استبدلها بإطاراتك المفضلة.' : 'Collect points from games and exchange them for your favorite frames.'}</p></div><div className="relative"><RewardPill rewards={rewards} lang={lang} /></div></div>
     {loading ? <div className="flex justify-center py-16"><Loader2 className="h-8 w-8 animate-spin text-[#007472] dark:text-[#2AC3BB]" /></div> : <div className="space-y-10">
-      {offers.length > 0 && (
+      <div className="flex gap-2 overflow-x-auto pb-1" role="tablist" aria-label={lang === 'ar' ? 'أصناف المتجر' : 'Store categories'}>
+        {categories.map((entry) => (
+          <button key={entry.id} type="button" role="tab" aria-selected={category === entry.id} onClick={() => setCategory(entry.id)} className={`inline-flex min-h-10 shrink-0 items-center gap-2 rounded-full border px-4 text-xs font-black transition cursor-pointer ${category === entry.id ? 'border-[#007472] bg-[#007472] text-white dark:border-[#2AC3BB] dark:bg-[#2AC3BB] dark:text-slate-950' : 'border-slate-200 bg-white text-slate-700 hover:border-[#007472]/50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200'}`}>
+            {entry.label}
+            <span className={`rounded-full px-2 py-0.5 text-[11px] ${category === entry.id ? 'bg-white/20' : 'bg-slate-100 dark:bg-slate-800'}`}>{entry.count}</span>
+          </button>
+        ))}
+      </div>
+      {category === 'owned' && (
+        <section>
+          <h2 className="mb-4 flex items-center gap-2 text-lg font-black text-slate-900 dark:text-white"><Package className="h-5 w-5 text-emerald-500" />{lang === 'ar' ? 'مملوكاتي' : 'My items'}</h2>
+          {ownedItems.length > 0
+            ? <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{ownedItems.map(renderCard)}</div>
+            : <p className="rounded-3xl border border-dashed border-slate-300 p-8 text-center text-sm font-bold text-slate-500 dark:border-slate-700 dark:text-slate-400">{lang === 'ar' ? 'لسه ما اشتريتش حاجة من المتجر.' : 'You have not bought anything yet.'}</p>}
+        </section>
+      )}
+      {show('offers') && offers.length > 0 && (
         <section>
           <h2 className="mb-4 flex items-center gap-2 text-lg font-black text-slate-900 dark:text-white">
             <Star className="h-5 w-5 text-rose-500" />
@@ -504,7 +531,7 @@ export function IndependentStore({ userId, isPremium, planName, rewards, onRewar
         </section>
       )}
 
-      <section>
+      {show('frames') && <section>
         <h2 className="mb-4 flex items-center gap-2 text-lg font-black text-slate-900 dark:text-white">
           <Crown className="h-5 w-5 text-amber-500" />
           {t.frames}
@@ -512,9 +539,9 @@ export function IndependentStore({ userId, isPremium, planName, rewards, onRewar
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {frames.map(renderCard)}
         </div>
-      </section>
+      </section>}
 
-      <section>
+      {show('bundles') && <section>
         <h2 className="mb-4 flex items-center gap-2 text-lg font-black text-slate-900 dark:text-white">
           <WalletCards className="h-5 w-5 text-emerald-500" />
           {t.bundles}
@@ -546,9 +573,9 @@ export function IndependentStore({ userId, isPremium, planName, rewards, onRewar
             </div>;
           })}
         </div>
-      </section>
+      </section>}
 
-      {cosmetics.length > 0 && <section>
+      {show('cosmetics') && cosmetics.length > 0 && <section>
         <h2 className="mb-4 flex items-center gap-2 text-lg font-black text-slate-900 dark:text-white"><Star className="h-5 w-5 text-[#2AC3BB]" />{lang === 'ar' ? 'الكوزمتكس والإضافات' : 'Cosmetics & extras'}</h2>
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{cosmetics.map((item) => {
           const payment = getStorePaymentMode(item);

@@ -781,7 +781,7 @@ export default function App() {
     if (wasAuthenticated || !authContext.isAuthenticated || activeQuizId) return;
     if ((KNOWN_TABS.has(activeTab) || activeTab === 'offer' || activeTab.startsWith('legal-')) && activeTab !== 'auth') return;
     const basePath = getAppBasePath();
-    window.history.replaceState(null, '', `${basePath}dashboard/landing`);
+    window.history.replaceState(null, '', basePath);
     setSearchParams(new URLSearchParams());
   }, [authContext.isAuthenticated, activeTab, activeQuizId, getAppBasePath, setSearchParams]);
 
