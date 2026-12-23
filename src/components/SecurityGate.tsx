@@ -6,6 +6,7 @@ import {
   cancelAccountDeletion,
   pendingApprovals,
   pollApproval,
+  requestApproval,
   requestEmailCode,
   resolveApproval,
   verifySecurityCode,
@@ -145,7 +146,14 @@ export function SecurityChallengePanel({ lang }: { lang: 'ar' | 'en' }) {
   const [denied, setDenied] = useState(false);
   const [recovery, setRecovery] = useState(false);
   const [resendLeft, setResendLeft] = useState(0);
-  const challenge = securityChallenge?.challenge ?? null;
+  // One channel at a time: trusted-device approval OR email code, never both.
+  const [channel, setChannel] = useState<'approval' | 'email'>(
+    securityChallenge?.verificationChannel ?? 'approval',
+  );
+  const [approvalChallenge, setApprovalChallenge] = useState(securityChallenge?.challenge ?? null);
+  const challenge = channel === 'approval' ? approvalChallenge : null;
+  const trustedAvailable = securityChallenge?.trustedDeviceAvailable !== false;
+  const autoEmailSent = useRef(false);
 
   useEffect(() => {
     if (resendLeft <= 0) return;
@@ -207,6 +215,8 @@ export function SecurityChallengePanel({ lang }: { lang: 'ar' | 'en' }) {
     try {
       const { challengeId } = await requestEmailCode();
       setEmailChallengeId(challengeId);
+      setChannel('email');
+      setApprovalChallenge(null);
       setResendLeft(60);
       setNotice(isAr
         ? 'اتبعت كود من 6 أرقام لبريدك. اكتبه هنا خلال 10 دقائق.'
@@ -218,8 +228,44 @@ export function SecurityChallengePanel({ lang }: { lang: 'ar' | 'en' }) {
     }
   };
 
+  const switchToApproval = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const { challenge: next } = await requestApproval();
+      setApprovalChallenge(next);
+      setEmailChallengeId(null);
+      setChannel('approval');
+      setNotice(null);
+      setDenied(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : (isAr ? 'تعذر طلب الموافقة.' : 'Could not request approval.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // No trusted device anywhere (app reinstalled, nothing signed in elsewhere):
+  // the email code is the channel, sent once automatically. The server rate
+  // limits it, so a remount cannot spam the inbox.
+  useEffect(() => {
+    if (autoEmailSent.current) return;
+    if (securityChallenge && !trustedAvailable && securityChallenge.emailAvailable) {
+      autoEmailSent.current = true;
+      void sendEmail();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [securityChallenge?.needsVerification, trustedAvailable]);
+
   return (
     <div className="space-y-5 text-center" dir={isAr ? 'rtl' : 'ltr'}>
+      {!trustedAvailable ? (
+        <p className="rounded-2xl border border-[#007472]/25 bg-[#007472]/5 p-3 text-xs font-bold leading-6 text-slate-700 dark:border-[#2AC3BB]/25 dark:bg-[#2AC3BB]/5 dark:text-slate-200">
+          {isAr
+            ? 'مفيش جهاز موثوق مسجل في حتة تانية، فالتحقق هيبقى بكود يوصلك على البريد.'
+            : 'No trusted device is signed in anywhere else, so verification is by email code.'}
+        </p>
+      ) : null}
       {challenge && !denied ? (
         <div className="rounded-2xl border border-[#007472]/25 bg-[#007472]/5 p-4 dark:border-[#2AC3BB]/25 dark:bg-[#2AC3BB]/5">
           <p className="flex items-center justify-center gap-2 text-xs font-black text-slate-700 dark:text-slate-200">
@@ -306,7 +352,18 @@ export function SecurityChallengePanel({ lang }: { lang: 'ar' | 'en' }) {
         </button>
       </form>
 
-      {securityChallenge?.emailAvailable ? (
+      {channel === 'email' && trustedAvailable ? (
+        <button
+          type="button"
+          onClick={switchToApproval}
+          disabled={busy}
+          className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-200 px-4 text-xs font-black text-slate-700 transition hover:border-primary/50 hover:text-primary disabled:opacity-50 dark:border-white/10 dark:text-slate-200"
+        >
+          <Smartphone className="h-4 w-4" />
+          {isAr ? 'بدل كده: الموافقة من جهازي الموثوق' : 'Instead: approve from my trusted device'}
+        </button>
+      ) : null}
+      {securityChallenge?.emailAvailable && channel !== 'email' ? (
         <button
           type="button"
           onClick={sendEmail}
@@ -316,7 +373,20 @@ export function SecurityChallengePanel({ lang }: { lang: 'ar' | 'en' }) {
           <Mail className="h-4 w-4" />
           {resendLeft > 0
             ? (isAr ? `إعادة الإرسال بعد ${mmss(resendLeft)}` : `Resend in ${mmss(resendLeft)}`)
-            : (isAr ? 'ابعتلي كود على البريد' : 'Email me a code')}
+            : (isAr ? 'ابعتلي كود على البريد بدل الموافقة' : 'Email me a code instead')}
+        </button>
+      ) : null}
+      {securityChallenge?.emailAvailable && channel === 'email' ? (
+        <button
+          type="button"
+          onClick={sendEmail}
+          disabled={busy || resendLeft > 0}
+          className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-200 px-4 text-xs font-black text-slate-700 transition hover:border-primary/50 hover:text-primary disabled:opacity-50 dark:border-white/10 dark:text-slate-200"
+        >
+          <Mail className="h-4 w-4" />
+          {resendLeft > 0
+            ? (isAr ? `إعادة إرسال الكود بعد ${mmss(resendLeft)}` : `Resend the code in ${mmss(resendLeft)}`)
+            : (isAr ? 'ابعت كود جديد على البريد' : 'Send a new email code')}
         </button>
       ) : null}
     </div>

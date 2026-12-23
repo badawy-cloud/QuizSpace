@@ -79,8 +79,18 @@ describe('account security wiring contract', () => {
 
   it('email codes are hashed, expiring and rate limited', () => {
     expect(edge).toContain('EMAIL_CODE_TTL_MS');
-    expect(edge).toContain("recentChallengeCount(ctx, identity.uid, \"email\") >= 5");
+    expect(edge).toContain("recentChallengeCount(ctx, identity.uid, \"email\") >= CHANNEL_HOURLY_LIMIT");
     expect(edge).toContain('email_not_configured');
+  });
+
+  it('one verification channel at a time, email when no trusted device exists', () => {
+    expect(edge).toContain('trusted_device_available: false');
+    expect(edge).toContain('verification_channel: "email"');
+    expect(edge).toContain('expirePendingChannel(ctx, String(found.session.id), "approval")');
+    expect(edge).toContain('expirePendingChannel(ctx, String(found.session.id), "email")');
+    expect(edge).toContain('CHANNEL_COOLDOWN_MS');
+    expect(edge).toContain('send_app_notification');
+    expect(edge).toContain('case "request_approval"');
   });
 
   it('deletion is scheduled with a grace window and refuses admins', () => {

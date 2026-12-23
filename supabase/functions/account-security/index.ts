@@ -312,6 +312,56 @@ function clientIp(request: Request): string {
   return (request.headers.get("cf-connecting-ip") || forwarded || "").slice(0, 64);
 }
 
+
+// One verification channel at a time (Youssef, 23 Dec): either the trusted
+// device approves by number matching, or an email code is sent - never both
+// together. Picking one channel expires the other channel's pending
+// challenge for this session, and each channel is rate limited on its own.
+const CHANNEL_COOLDOWN_MS = 60_000;
+const CHANNEL_HOURLY_LIMIT = 5;
+
+async function otherTrustedDevice(ctx: Ctx, uid: string, sessionId: string): Promise<{ exists: boolean; recent: boolean }> {
+  const { data } = await ctx.client.from("qs_device_sessions")
+    .select("last_seen_at").eq("user_id", uid).eq("trusted", true)
+    .is("revoked_at", null).neq("id", sessionId)
+    .order("last_seen_at", { ascending: false }).limit(1);
+  const last = (data as Row[] | null)?.[0]?.last_seen_at;
+  return {
+    exists: Boolean(last),
+    recent: Boolean(last && Date.now() - new Date(String(last)).getTime() < 10 * 60_000),
+  };
+}
+
+async function expirePendingChannel(ctx: Ctx, sessionId: string, kind: string): Promise<void> {
+  await ctx.client.from("qs_login_challenges")
+    .update({ status: "expired", resolved_at: new Date().toISOString() })
+    .eq("device_session_id", sessionId).eq("kind", kind).eq("status", "pending");
+}
+
+/** Seconds until this channel may send again, or 0 when it may send now. */
+async function channelCooldownLeft(ctx: Ctx, uid: string, kind: string): Promise<number> {
+  const { data } = await ctx.client.from("qs_login_challenges")
+    .select("created_at").eq("user_id", uid).eq("kind", kind)
+    .order("created_at", { ascending: false }).limit(1);
+  const last = (data as Row[] | null)?.[0]?.created_at;
+  if (!last) return 0;
+  const left = CHANNEL_COOLDOWN_MS - (Date.now() - new Date(String(last)).getTime());
+  return left > 0 ? Math.ceil(left / 1000) : 0;
+}
+
+/** The approval request also lands in the account's messages/notifications. */
+async function notifyApprovalRequest(ctx: Ctx, uid: string, deviceName: string): Promise<void> {
+  try {
+    await ctx.client.rpc("send_app_notification", {
+      p_user_id: uid,
+      p_type: "security",
+      p_title: "محاولة تسجيل دخول جديدة",
+      p_body: `جهاز «${deviceName}» بيحاول يدخل حسابك. افتح Quiz Space على جهازك الموثوق واختار الرقم الظاهر على شاشته عشان توافق، أو ارفض لو مش أنت.`,
+      p_sender_name: "Quiz Space",
+    });
+  } catch { /* the approval prompt itself still polls; a lost notice must not block sign-in */ }
+}
+
 // ---- actions ----
 
 async function registerSession(ctx: Ctx, identity: Identity, request: Request, body: Row): Promise<Response> {
@@ -393,6 +443,21 @@ async function registerSession(ctx: Ctx, identity: Identity, request: Request, b
   };
   if (!base.needs_verification) return response(base);
 
+  // No other trusted device (app deleted and reinstalled, nothing signed in
+  // elsewhere): there is nobody to approve by number, so do not mint an
+  // approval challenge nobody can answer. The one channel left is the
+  // email code; the client offers it (and TOTP) instead.
+  const otherTrusted = await otherTrustedDevice(ctx, identity.uid, String(session.id));
+  if (!otherTrusted.exists) {
+    return response({
+      ...base,
+      trusted_device_available: false,
+      trusted_recent: false,
+      verification_channel: "email",
+      challenge: null,
+    });
+  }
+
   // Number-matching approval challenge, reused while still fresh so polling
   // clients do not mint a new number every heartbeat.
   const { data: existing } = await ctx.client.from("qs_login_challenges").select("*")
@@ -400,7 +465,7 @@ async function registerSession(ctx: Ctx, identity: Identity, request: Request, b
     .gt("expires_at", now).order("created_at", { ascending: false }).limit(1);
   let challenge = (existing as Row[] | null)?.[0] ?? null;
   if (!challenge) {
-    if (await recentChallengeCount(ctx, identity.uid, "approval") >= 10) {
+    if (await recentChallengeCount(ctx, identity.uid, "approval") >= CHANNEL_HOURLY_LIMIT) {
       return response({ ...base, challenge: null, rate_limited: true });
     }
     const matchNumber = randomInt(10, 99);
@@ -417,6 +482,7 @@ async function registerSession(ctx: Ctx, identity: Identity, request: Request, b
     }).select("*").single();
     if (error) throw new Error("security_not_ready");
     challenge = data as Row;
+    await notifyApprovalRequest(ctx, identity.uid, deviceName);
   }
 
   const { data: trustedRows } = await ctx.client.from("qs_device_sessions")
@@ -428,6 +494,8 @@ async function registerSession(ctx: Ctx, identity: Identity, request: Request, b
 
   return response({
     ...base,
+    trusted_device_available: true,
+    verification_channel: "approval",
     trusted_recent: trustedRecent,
     challenge: {
       id: challenge.id,
@@ -500,9 +568,16 @@ async function requestEmailCode(ctx: Ctx, identity: Identity, body: Row): Promis
   if (!apiKey || !identity.email) {
     return fail("email_not_configured", 503, "إرسال أكواد البريد لسه مش مفعّل على السيرفر. استخدم تطبيق المصادقة أو الموافقة من جهاز موثوق.");
   }
-  if (await recentChallengeCount(ctx, identity.uid, "email") >= 5) {
+  if (await recentChallengeCount(ctx, identity.uid, "email") >= CHANNEL_HOURLY_LIMIT) {
     return fail("rate_limited", 429, "طلبت أكواد كتير. استنى شوية وحاول تاني.");
   }
+  const cooldown = await channelCooldownLeft(ctx, identity.uid, "email");
+  if (cooldown > 0) {
+    return fail("rate_limited", 429, `استنى ${cooldown} ثانية قبل ما تطلب كود جديد.`);
+  }
+  // Email is now the one live channel: any pending trusted-device approval
+  // for this session dies, so the two never run together.
+  await expirePendingChannel(ctx, String(found.session.id), "approval");
   const code = String(randomInt(0, 999_999)).padStart(6, "0");
   const { data, error } = await ctx.client.from("qs_login_challenges").insert({
     user_id: identity.uid,
@@ -533,6 +608,56 @@ async function requestEmailCode(ctx: Ctx, identity: Identity, body: Row): Promis
     return fail("email_failed", 502, "تعذر إرسال الكود للبريد دلوقتي. جرّب تطبيق المصادقة.");
   }
   return response({ challenge_id: (data as Row).id, expires_at: (data as Row).expires_at });
+}
+
+
+async function requestApproval(ctx: Ctx, identity: Identity, request: Request, body: Row): Promise<Response> {
+  const found = await requireSession(ctx, identity, body);
+  if (found instanceof Response) return found;
+  const otherTrusted = await otherTrustedDevice(ctx, identity.uid, String(found.session.id));
+  if (!otherTrusted.exists) {
+    return fail("no_trusted_device", 409, "مفيش جهاز موثوق مسجل في حتة تانية. استخدم كود البريد.");
+  }
+  const now = new Date().toISOString();
+  const { data: existing } = await ctx.client.from("qs_login_challenges").select("*")
+    .eq("device_session_id", found.session.id).eq("kind", "approval").eq("status", "pending")
+    .gt("expires_at", now).order("created_at", { ascending: false }).limit(1);
+  let challenge = (existing as Row[] | null)?.[0] ?? null;
+  if (!challenge) {
+    if (await recentChallengeCount(ctx, identity.uid, "approval") >= CHANNEL_HOURLY_LIMIT) {
+      return fail("rate_limited", 429, "طلبت موافقات كتير. استنى شوية وحاول تاني.");
+    }
+    const cooldown = await channelCooldownLeft(ctx, identity.uid, "approval");
+    if (cooldown > 0) {
+      return fail("rate_limited", 429, `استنى ${cooldown} ثانية قبل ما تطلب موافقة جديدة.`);
+    }
+    // Approval is now the one live channel: pending email codes die.
+    await expirePendingChannel(ctx, String(found.session.id), "email");
+    const matchNumber = randomInt(10, 99);
+    const deviceName = str(found.session.device_name, 120) || "جهاز جديد";
+    const { data, error } = await ctx.client.from("qs_login_challenges").insert({
+      user_id: identity.uid,
+      device_session_id: found.session.id,
+      kind: "approval",
+      match_number: matchNumber,
+      options: matchOptions(matchNumber),
+      requester_device_name: deviceName,
+      requester_platform: str(found.session.platform, 16),
+      requester_ip: clientIp(request) || null,
+      expires_at: new Date(Date.now() + CHALLENGE_TTL_MS).toISOString(),
+    }).select("*").single();
+    if (error) throw new Error("security_not_ready");
+    challenge = data as Row;
+    await notifyApprovalRequest(ctx, identity.uid, deviceName);
+  }
+  return response({
+    challenge: {
+      id: challenge.id,
+      match_number: challenge.match_number,
+      expires_at: challenge.expires_at,
+    },
+    trusted_recent: otherTrusted.recent,
+  });
 }
 
 async function pollChallenge(ctx: Ctx, identity: Identity, body: Row): Promise<Response> {
@@ -1008,6 +1133,7 @@ Deno.serve(async (request: Request) => {
       case "register_session": return await registerSession(ctx, identity, request, body);
       case "verify_code": return await verifyCode(ctx, identity, body);
       case "request_email_code": return await requestEmailCode(ctx, identity, body);
+      case "request_approval": return await requestApproval(ctx, identity, request, body);
       case "poll_challenge": return await pollChallenge(ctx, identity, body);
       case "pending_approvals": return await pendingApprovals(ctx, identity, body);
       case "resolve_approval": return await resolveApproval(ctx, identity, body);

@@ -24,6 +24,10 @@ export interface RegisterResult {
   challenge: SecurityChallenge | null;
   trustedRecent: boolean;
   emailAvailable: boolean;
+  /** Another trusted device exists that could approve by number matching. */
+  trustedDeviceAvailable: boolean;
+  /** The one live verification channel: trusted-device approval or email code. */
+  verificationChannel: 'approval' | 'email';
   deletion: { requested_at: string; delete_after: string } | null;
   notReady?: boolean;
   revoked?: boolean;
@@ -159,6 +163,8 @@ async function registerDeviceSessionUncached(): Promise<RegisterResult> {
         : null,
       trustedRecent: body.trusted_recent === true,
       emailAvailable: body.email_available === true,
+      trustedDeviceAvailable: body.trusted_device_available !== false,
+      verificationChannel: body.verification_channel === 'email' ? 'email' : 'approval',
       deletion: body.deletion ?? null,
     };
   } catch (error) {
@@ -171,6 +177,7 @@ async function registerDeviceSessionUncached(): Promise<RegisterResult> {
       return {
         twoFactorEnabled: false, trusted: false, needsVerification: false,
         challenge: null, trustedRecent: false, emailAvailable: false,
+        trustedDeviceAvailable: false, verificationChannel: 'email',
         deletion: null, revoked: true,
       };
     }
@@ -181,6 +188,8 @@ async function registerDeviceSessionUncached(): Promise<RegisterResult> {
       challenge: null,
       trustedRecent: false,
       emailAvailable: false,
+      trustedDeviceAvailable: true,
+      verificationChannel: 'approval',
       deletion: null,
       notReady: true,
     };
@@ -194,6 +203,19 @@ export async function verifySecurityCode(method: 'totp' | 'email', code: string,
 export async function requestEmailCode(): Promise<{ challengeId: string; expiresAt: string }> {
   const body = await call('request_email_code');
   return { challengeId: String(body.challenge_id), expiresAt: String(body.expires_at) };
+}
+
+/** Switch the one live channel back to trusted-device approval (expires any email code). */
+export async function requestApproval(): Promise<{ challenge: SecurityChallenge; trustedRecent: boolean }> {
+  const body = await call('request_approval');
+  return {
+    challenge: {
+      id: String(body.challenge.id),
+      matchNumber: Number(body.challenge.match_number),
+      expiresAt: String(body.challenge.expires_at),
+    },
+    trustedRecent: body.trusted_recent === true,
+  };
 }
 
 export async function pollApproval(challengeId: string): Promise<string> {

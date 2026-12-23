@@ -35,6 +35,8 @@ class SecurityGateState {
     this.matchNumber,
     this.trustedRecent = false,
     this.emailAvailable = false,
+    this.trustedDeviceAvailable = true,
+    this.verificationChannel = 'approval',
     this.deletionDeleteAfter,
     this.notReady = false,
     this.revoked = false,
@@ -47,6 +49,12 @@ class SecurityGateState {
   final int? matchNumber;
   final bool trustedRecent;
   final bool emailAvailable;
+
+  /// Another trusted device exists that could approve by number matching.
+  final bool trustedDeviceAvailable;
+
+  /// The one live verification channel: 'approval' or 'email', never both.
+  final String verificationChannel;
   final DateTime? deletionDeleteAfter;
 
   /// Server side not switched on yet: the app behaves exactly as before.
@@ -69,6 +77,9 @@ class SecurityGateState {
           : null,
       trustedRecent: body['trusted_recent'] == true,
       emailAvailable: body['email_available'] == true,
+      trustedDeviceAvailable: body['trusted_device_available'] != false,
+      verificationChannel:
+          body['verification_channel'] == 'email' ? 'email' : 'approval',
       deletionDeleteAfter: deletion is Map
           ? DateTime.tryParse(deletion['delete_after']?.toString() ?? '')
           : null,
@@ -333,6 +344,18 @@ class AccountSecurityApi {
   Future<String> requestEmailCode() async {
     final body = await call('request_email_code');
     return body['challenge_id']?.toString() ?? '';
+  }
+
+  /// Switch the one live channel back to trusted-device approval.
+  Future<({String challengeId, int? matchNumber})> requestApproval() async {
+    final body = await call('request_approval');
+    final challenge = body['challenge'];
+    return (
+      challengeId: challenge is Map ? challenge['id']?.toString() ?? '' : '',
+      matchNumber: challenge is Map
+          ? (challenge['match_number'] as num?)?.toInt()
+          : null,
+    );
   }
 
   Future<String> pollChallenge(String challengeId) async {

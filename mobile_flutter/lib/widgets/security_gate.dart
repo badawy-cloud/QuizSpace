@@ -42,6 +42,10 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
   String? _notice;
   String? _emailChallengeId;
   bool _denied = false;
+  // One channel at a time: 'approval' or 'email', never both together.
+  String _channel = 'approval';
+  int? _matchNumber;
+  bool _autoEmailSent = false;
   String _code = '';
   bool _recovery = false;
   final GlobalKey<QsCodeBoxesState> _codeBoxesKey =
@@ -75,9 +79,25 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
         await widget.onSignOut();
         return;
       }
-      setState(() => _state = state);
-      if (state.needsVerification && state.challengeId != null) {
+      setState(() {
+        _state = state;
+        _channel = state.verificationChannel;
+        _matchNumber = state.matchNumber;
+      });
+      if (state.needsVerification &&
+          _channel == 'approval' &&
+          state.challengeId != null) {
         _startChallengePoll(state.challengeId!);
+      }
+      // No trusted device anywhere (app reinstalled, nothing signed in
+      // elsewhere): the email code is the channel, sent once automatically.
+      // The server rate limits it, so a remount cannot spam the inbox.
+      if (state.needsVerification &&
+          !state.trustedDeviceAvailable &&
+          state.emailAvailable &&
+          !_autoEmailSent) {
+        _autoEmailSent = true;
+        unawaited(_sendEmailCode());
       }
       unawaited(_pollApprovals());
     } on AccountSecurityApiException catch (error) {
@@ -178,7 +198,10 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
     try {
       final challengeId = await _api.requestEmailCode();
       if (!mounted) return;
+      _pollTimer?.cancel();
       setState(() {
+        _channel = 'email';
+        _matchNumber = null;
         _emailChallengeId = challengeId;
         _resendAt = DateTime.now().add(const Duration(seconds: 60));
         _resendTicker?.cancel();
@@ -192,6 +215,29 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
         });
         _notice = 'اتبعت كود من 6 أرقام لبريدك. اكتبه هنا خلال 10 دقائق.';
       });
+    } on AccountSecurityApiException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _switchToApproval() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final next = await _api.requestApproval();
+      if (!mounted) return;
+      setState(() {
+        _channel = 'approval';
+        _emailChallengeId = null;
+        _matchNumber = next.matchNumber;
+        _notice = null;
+        _denied = false;
+      });
+      if (next.challengeId.isNotEmpty) _startChallengePoll(next.challengeId);
     } on AccountSecurityApiException catch (error) {
       if (mounted) setState(() => _error = error.message);
     } finally {
@@ -254,6 +300,11 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
         resendIn: _resendAt?.difference(DateTime.now()),
         onSubmit: _submitCode,
         onEmailCode: state.emailAvailable ? _sendEmailCode : null,
+        channel: _channel,
+        matchNumber: _matchNumber,
+        trustedDeviceAvailable: state.trustedDeviceAvailable,
+        onApprovalChannel:
+            state.trustedDeviceAvailable ? _switchToApproval : null,
         onSignOut: widget.onSignOut,
       );
     }
@@ -308,6 +359,10 @@ class _ChallengeScreen extends StatelessWidget {
     required this.onSubmit,
     required this.onEmailCode,
     required this.onSignOut,
+    required this.channel,
+    required this.matchNumber,
+    required this.trustedDeviceAvailable,
+    required this.onApprovalChannel,
   });
 
   final SecurityGateState state;
@@ -333,6 +388,12 @@ class _ChallengeScreen extends StatelessWidget {
   final VoidCallback? onEmailCode;
   final Future<void> Function() onSignOut;
 
+  /// The one live channel: 'approval' or 'email'.
+  final String channel;
+  final int? matchNumber;
+  final bool trustedDeviceAvailable;
+  final VoidCallback? onApprovalChannel;
+
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
@@ -355,7 +416,7 @@ class _ChallengeScreen extends StatelessWidget {
                 style: QsType.small(t).copyWith(height: 1.6),
               ),
               const SizedBox(height: QsSpace.md),
-              if (state.matchNumber != null && !denied)
+              if (channel == 'approval' && matchNumber != null && !denied)
                 QsCard(
                   padding: const EdgeInsets.all(QsSpace.md),
                   child: Column(
@@ -369,7 +430,7 @@ class _ChallengeScreen extends StatelessWidget {
                       Directionality(
                         textDirection: TextDirection.ltr,
                         child: Text(
-                          '${state.matchNumber}',
+                          '$matchNumber',
                           style: QsType.hero(t).copyWith(
                             fontSize: 56,
                             color: t.accent,
@@ -473,11 +534,30 @@ class _ChallengeScreen extends StatelessWidget {
                 busy: busy,
                 onPressed: busy ? null : onSubmit,
               ),
+              if (!trustedDeviceAvailable) ...[
+                const SizedBox(height: QsSpace.sm),
+                QsAccountBanner(
+                  text:
+                      'مفيش جهاز موثوق مسجل في حتة تانية، فالتحقق هيبقى بكود يوصلك على البريد.',
+                  color: t.accent,
+                  icon: Icons.alternate_email_rounded,
+                ),
+              ],
+              if (channel == 'email' && onApprovalChannel != null) ...[
+                const SizedBox(height: QsSpace.sm),
+                QsGhostButton(
+                  label: 'بدل كده: الموافقة من جهازي الموثوق',
+                  icon: Icons.phonelink_lock_outlined,
+                  onPressed: busy ? null : onApprovalChannel,
+                ),
+              ],
               if (onEmailCode != null) ...[
                 const SizedBox(height: QsSpace.sm),
                 QsGhostButton(
                   label: resendIn == null || resendIn! <= Duration.zero
-                      ? 'ابعتلي كود على البريد'
+                      ? (channel == 'email'
+                          ? 'ابعت كود جديد على البريد'
+                          : 'ابعتلي كود على البريد بدل الموافقة')
                       : 'إعادة الإرسال بعد ${_mmss(resendIn!)}',
                   icon: Icons.alternate_email_rounded,
                   onPressed: busy || (resendIn != null && resendIn! > Duration.zero)
