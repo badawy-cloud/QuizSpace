@@ -38,6 +38,11 @@ class QuizQuestionDraft {
   int correctIndex = 0;
   String type;
 
+  /// The figure printed inside this question in the source file, when the
+  /// extractor attached one. A picture question without its picture cannot
+  /// be answered, so the draft carries it through editing and publishing.
+  String imageUrl = '';
+
   bool get isEssay => type == 'essay';
 
   /// The question's own id when this draft came from a quiz already stored, so
@@ -63,6 +68,7 @@ class QuizQuestionDraft {
         'correctAnswer': modelAnswer.text.trim(),
         if (explanation.text.trim().isNotEmpty)
           'explanation': explanation.text.trim(),
+        if (imageUrl.trim().isNotEmpty) 'imageUrl': imageUrl.trim(),
       };
     }
     // Trailing blank options are not part of the question: a two-option quiz
@@ -86,6 +92,7 @@ class QuizQuestionDraft {
       'correctAnswer': texts[key],
       if (explanation.text.trim().isNotEmpty)
         'explanation': explanation.text.trim(),
+      if (imageUrl.trim().isNotEmpty) 'imageUrl': imageUrl.trim(),
     };
   }
 
@@ -110,6 +117,8 @@ class QuizQuestionDraft {
     draft.question.text =
         (map['text'] ?? map['question'] ?? '').toString().trim();
     draft.explanation.text = (map['explanation'] ?? '').toString().trim();
+    draft.imageUrl =
+        (map['imageUrl'] ?? map['image_url'] ?? '').toString().trim();
     if (type == 'essay') {
       draft.modelAnswer.text =
           (map['correctAnswer'] ?? map['correct_answer'] ?? '')
@@ -2607,6 +2616,25 @@ class _QuestionCardState extends State<_QuestionCard> {
                 labelText: 'نص السؤال',
                 prefixIcon: Icon(Icons.help_outline_rounded)),
           ),
+          if (state.imageUrl.trim().isNotEmpty) ...[
+            const SizedBox(height: QsSpace.md),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(QsRadius.tile),
+              child: Image.network(
+                state.imageUrl.trim(),
+                fit: BoxFit.contain,
+                errorBuilder: (context, error, stackTrace) => const SizedBox.shrink(),
+              ),
+            ),
+            Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: TextButton.icon(
+                onPressed: () => setState(() => state.imageUrl = ''),
+                icon: const Icon(Icons.delete_outline_rounded, size: 16),
+                label: const Text('حذف صورة السؤال'),
+              ),
+            ),
+          ],
           const SizedBox(height: QsSpace.md),
           Text('نوع السؤال',
               style: QsType.micro(t)

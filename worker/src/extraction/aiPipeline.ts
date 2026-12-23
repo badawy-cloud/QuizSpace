@@ -5,6 +5,7 @@ import { PDFDocument } from 'pdf-lib';
 import { stripInternalMarkers } from '../pdfColumns';
 import { extractPdfTextContent, extractQuestionsFromText, readPdfTextLayer, PdfTextLayerRejectedError } from '../documentExtraction';
 import { analyseQuestionPaper } from './questionPaperAnalyser';
+import { attachPdfFigures } from './pdfFigures';
 import { applyMarkedAnswers } from './markedAnswers';
 import { readDocxLines } from './docxBoldLines';
 import { generateWithProviderChain } from '../providerChain';
@@ -359,7 +360,7 @@ export async function generateQuestionsFromText(
   };
 }
 
-export async function extractJobQuiz(
+async function extractJobQuizInner(
   source: Uint8Array,
   job: ExtractionJobRow,
   env: ExtractionJobEnv,
@@ -509,4 +510,27 @@ export async function extractJobQuiz(
     provider: response.model,
     chunks: 1,
   };
+}
+
+
+/**
+ * The job's quiz, with each question carrying the figure printed inside it. Every PDF path
+ * (text layer, vision, generate) lands here, so web and app get the same rows; a figure that
+ * cannot be read or stored never costs the extraction itself.
+ */
+export async function extractJobQuiz(
+  source: Uint8Array,
+  job: ExtractionJobRow,
+  env: ExtractionJobEnv,
+  onProgress: (processed: number, total: number, questionCount: number) => Promise<void>,
+): ReturnType<typeof extractJobQuizInner> {
+  const result = await extractJobQuizInner(source, job, env, onProgress);
+  if (job.file_mime_type !== 'application/pdf' || !result.questions?.length) return result;
+  try {
+    const { attached } = await attachPdfFigures(result.questions, source, env, job.user_id, job.id);
+    if (attached) console.info('PDF figures attached to extracted questions', { jobId: job.id, attached });
+  } catch (error) {
+    console.warn('PDF figure attachment skipped:', error);
+  }
+  return result;
 }
