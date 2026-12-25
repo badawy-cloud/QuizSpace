@@ -41,7 +41,7 @@ const LETTER_INDEX: Record<string, number> = { 'ا': 0, 'أ': 0, 'إ': 0, 'آ': 
 function labelLetterIndex(value: unknown): number {
   const match = String(value ?? '').match(LABEL_LETTER);
   if (!match) return -1;
-  const index = LETTER_INDEX[match[1]] ?? LETTER_INDEX[match[1].toLowerCase()];
+  const index = LETTER_INDEX[match[1]];
   return typeof index === 'number' ? index : -1;
 }
 
