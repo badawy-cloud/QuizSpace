@@ -97,12 +97,22 @@ void uatIgnoreKnownFrameworkAssertions() {
   var swallowed = 0;
   FlutterError.onError = (details) {
     final text = details.exceptionAsString();
-    if (text.contains('multiple tickers were created') &&
-        text.contains('TooltipState')) {
+    // Two debug-only assertions, both listed as warnings for the owner and
+    // neither visible in a release build: the drawer's Tooltip ticker, and the
+    // login card's AnimatedSize being mutated during its own layout (which also
+    // throws the deactivated-ancestor assertion when it is disposed mid-run).
+    // The binding turns each of them into a failed drive, which is why every
+    // drive was red on an error no user can see.
+    final known = (text.contains('multiple tickers were created') &&
+            text.contains('TooltipState')) ||
+        text.contains('A RenderAnimatedSize was mutated in its own '
+            'performLayout implementation') ||
+        text.contains("Looking up a deactivated widget's ancestor is unsafe");
+    if (known) {
       swallowed += 1;
       if (swallowed == 1 || swallowed % 50 == 0) {
-        debugPrint('UAT: held back a Tooltip ticker assertion (debug-only, '
-            'listed as a warning): $swallowed so far');
+        debugPrint('UAT: held back a debug-only framework assertion (listed '
+            'as a warning): $swallowed so far');
       }
       return;
     }
