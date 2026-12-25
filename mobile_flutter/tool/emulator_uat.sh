@@ -85,26 +85,34 @@ app_pid=$(adb -s "$serial" shell pidof "$package" | tr -d '\r')
 echo "${app_pid:-none}" | tee logs/app-pid.txt
 echo "the app is in front: $(head -n1 logs/cold-launch-window.txt)"
 
-echo "== the drives =="
-# Each drive is its own process with its own ceiling, so one hanging drive
-# cannot hide the next one's evidence. The session's results are summarised at
-# the end and any failure fails the job.
 drives_failed=''
-for target in \
-  integration_test/app_uat_test.dart \
-  integration_test/secret_word_flow_test.dart \
-  integration_test/quiz_flow_test.dart
-do
-  name=$(basename "$target" .dart)
-  DRIVE_TARGET="$target" DRIVE_NAME="$name" DRIVE_TIMEOUT_SECONDS="${DRIVE_TIMEOUT_SECONDS:-600}" \
-    bash tool/run_drive.sh || drives_failed="$drives_failed $name"
-done
+if [ "${LAUNCH_ONLY:-0}" != "1" ]; then
+  echo "== the drives =="
+  # Each drive is its own process with its own ceiling, so one hanging drive
+  # cannot hide the next one's evidence. The session's results are summarised at
+  # the end and any failure fails the job.
+  for target in \
+    integration_test/app_uat_test.dart \
+    integration_test/secret_word_flow_test.dart \
+    integration_test/quiz_flow_test.dart
+  do
+    name=$(basename "$target" .dart)
+    DRIVE_TARGET="$target" DRIVE_NAME="$name" DRIVE_TIMEOUT_SECONDS="${DRIVE_TIMEOUT_SECONDS:-600}" \
+      bash tool/run_drive.sh || drives_failed="$drives_failed $name"
+  done
 
-# The in-app sign-up drive, only when an address was supplied: this writes a
-# real account, so a run nobody asked for must not do it.
-if [ -n "${UAT_SIGNUP_EMAIL:-}" ]; then
-  DRIVE_TARGET=integration_test/signup_uat_test.dart DRIVE_NAME=signup DRIVE_TIMEOUT_SECONDS="${DRIVE_TIMEOUT_SECONDS:-600}" \
-    bash tool/run_drive.sh || drives_failed="$drives_failed signup"
+  # The in-app sign-up drive, only when an address was supplied: this writes a
+  # real account, so a run nobody asked for must not do it.
+  if [ -n "${UAT_SIGNUP_EMAIL:-}" ]; then
+    DRIVE_TARGET=integration_test/signup_uat_test.dart DRIVE_NAME=signup DRIVE_TIMEOUT_SECONDS="${DRIVE_TIMEOUT_SECONDS:-600}" \
+      bash tool/run_drive.sh || drives_failed="$drives_failed signup"
+  fi
+else
+  # LAUNCH_ONLY: this job is the launch proof and nothing else. The three drives
+  # that used to run here are matrix jobs now, each on its own emulator, because
+  # the second and third could not start after the first one ended (run
+  # 51821353575, "The log reader stopped unexpectedly").
+  echo "== the drives run in their own jobs (LAUNCH_ONLY=1) =="
 fi
 
 echo "== crash check =="

@@ -288,6 +288,27 @@ jobs:
             timeout: 40
             drive_seconds: '2160'
             soft: false
+          # The three drives the launch session used to run back to back on one
+          # emulator. The second and third never started there: after the first
+          # drive ended, flutter drive's launch died with "The log reader stopped
+          # unexpectedly" (run 51821353575), so they reported a device failure
+          # that said nothing about the app. One emulator each, as every other
+          # drive has.
+          - drive: app-uat
+            target: integration_test/app_uat_test.dart
+            timeout: 35
+            drive_seconds: '1800'
+            soft: false
+          - drive: secret-word
+            target: integration_test/secret_word_flow_test.dart
+            timeout: 35
+            drive_seconds: '1800'
+            soft: false
+          - drive: quiz-flow
+            target: integration_test/quiz_flow_test.dart
+            timeout: 35
+            drive_seconds: '1800'
+            soft: false
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -411,11 +432,11 @@ jobs:
   # secret-word and quiz drives against it.
   # ---------------------------------------------------------------------------
   launch-session:
-    name: Drive - launch, secret word, quiz flow
+    name: Launch - the app under test opens and holds the foreground
     needs: build-debug-apk
     if: inputs.skip_drives != 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -458,6 +479,9 @@ jobs:
           SECRET_WORD_REFERENCE_LAYOUT: ${{ inputs.reference_layout == true }}
           UAT_APK_PATH: ${{ github.workspace }}/mobile_flutter/build/uat-artifact/apk-under-test.apk
           DRIVE_TIMEOUT_SECONDS: '720'
+          # This job installs the bytes a person installs, proves a window of
+          # ours is on screen, and photographs it. The drives have their own jobs.
+          LAUNCH_ONLY: '1'
         with:
           api-level: ${{ env.API_LEVEL }}
           target: google_apis
@@ -465,7 +489,7 @@ jobs:
           profile: pixel_6
           disable-animations: true
           emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
-          script: timeout 45m bash mobile_flutter/tool/emulator_uat.sh
+          script: timeout 22m bash mobile_flutter/tool/emulator_uat.sh
 
       - name: Upload frames, logs and the launch screenshots
         if: always()
