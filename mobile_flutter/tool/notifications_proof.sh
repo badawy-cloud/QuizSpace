@@ -42,6 +42,17 @@ mkdir -p logs build/uat-screenshots
   done
   adb -s "$serial" shell dumpsys package "$package" 2>/dev/null \
     | grep 'POST_NOTIFICATIONS' >> logs/notifications-grant.txt 2>&1 || true
+
+  # The banner is up for the few seconds the drive holds its frame, and the app
+  # clears it when the drive ends: the dump taken after the drive found nothing
+  # and failed the job in run 51821353575 while the app's own proof passed. The
+  # record is read while it is still posted.
+  for _ in $(seq 1 300); do
+    adb -s "$serial" shell dumpsys notification --noredact 2>/dev/null \
+      | grep -A20 -E 'NotificationRecord.*com.quizspace.badawy|pkg=com.quizspace.badawy' > logs/notifications-posted.txt 2>/dev/null || true
+    if grep -q 'إشعار تجريبي' logs/notifications-posted.txt 2>/dev/null; then break; fi
+    sleep 3
+  done
 ) &
 grant_loop=$!
 
@@ -57,9 +68,8 @@ adb -s "$serial" shell dumpsys notification --noredact > logs/notifications-dump
 channel_block=$(grep -A6 'quizspace_default' logs/notifications-dumpsys.txt | head -n 20 || true)
 printf '%s\n' "$channel_block" | tee logs/notifications-channel.txt
 
-echo "== the posted notification, from the device =="
-adb -s "$serial" shell dumpsys notification --noredact | grep -A20 -E 'NotificationRecord.*com.quizspace.badawy|pkg=com.quizspace.badawy' > logs/notifications-posted.txt 2>&1 || true
-head -n 30 logs/notifications-posted.txt
+echo "== the posted notification, read while it was up =="
+head -n 30 logs/notifications-posted.txt 2>/dev/null || true
 
 # The shade, opened the way a person opens it, with the banner in it.
 adb -s "$serial" shell cmd statusbar expand-notifications >/dev/null 2>&1 || true
