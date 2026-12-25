@@ -237,6 +237,22 @@ if '.icon.Default' not in text:
     else:
         raise SystemExit('No place to insert the icon aliases in AndroidManifest.xml')
 
+# FCM's own defaults, so a push the app is not showing is drawn by the system
+# with the app's small icon and into the channel the server already names.
+# Without the icon meta-data Android 8 and later drops a notification that has
+# none, and without the channel meta-data the SDK invents its own low-importance
+# channel, which is a silent notification on a phone set to anything but loud.
+for fcm_name, fcm_attribute in (
+    ('com.google.firebase.messaging.default_notification_icon', 'android:resource="@drawable/ic_stat_quizspace"'),
+    ('com.google.firebase.messaging.default_notification_channel_id', 'android:value="quizspace_default"'),
+):
+    if fcm_name not in text:
+        meta = f'        <meta-data\n            android:name="{fcm_name}"\n            {fcm_attribute} />\n'
+        if '</application>' in text:
+            text = text.replace('</application>', meta + '    </application>', 1)
+        else:
+            raise SystemExit('No place to insert the FCM notification defaults in AndroidManifest.xml')
+
 # UAT only: the drives photograph the Flutter surface, and on Android that
 # capture needs the surface converted to an image view. Under Impeller on the
 # software renderer a headless emulator uses, that conversion is what the drives

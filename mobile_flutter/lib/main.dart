@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:firebase_auth/firebase_auth.dart' as firebase;
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -81,6 +84,13 @@ Future<void> main() async {
 
   try {
     await Firebase.initializeApp();
+    // A push that arrives while the app is not in front is handled in an
+    // isolate of its own; this is the hook it calls. Registered here, once,
+    // right after Firebase is up, because the platform can start that isolate
+    // before any screen exists.
+    if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
+      FirebaseMessaging.onBackgroundMessage(quizSpaceBackgroundPush);
+    }
     await Supabase.initialize(
       url: supabaseUrl,
       publishableKey: supabaseAnonKey,

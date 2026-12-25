@@ -8,6 +8,11 @@ activity.write_text(
 
 import android.Manifest
 import android.app.DownloadManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -18,6 +23,8 @@ import android.os.Environment
 import android.provider.Settings
 import java.security.MessageDigest
 import androidx.annotation.NonNull
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -37,6 +44,13 @@ class MainActivity : FlutterActivity() {
     private var pendingPermissionResult: MethodChannel.Result? = null
     private var deepLinkEvents: EventChannel.EventSink? = null
     private var pendingDeepLink: String? = null
+    // The notification surface the app draws its own pushes on, and the channel
+    // the server already names (dispatch-notification-push sends
+    // channel_id "quizspace_default").
+    private val notificationChannelName = "io.quizspace.mobile/notifications"
+    private val defaultNotificationChannelId = "quizspace_default"
+    private val notificationLinkExtra = "io.quizspace.mobile.NOTIFICATION_LINK"
+    private var nextNotificationId = 4300
 
     // The released build's identity. The verdict is decided here, in compiled
     // native code, as well as in Dart: either side saying "modified" keeps the
@@ -106,6 +120,33 @@ class MainActivity : FlutterActivity() {
                 "terminate" -> {
                     result.success(null)
                     stopModifiedBuild()
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        // A push that arrives while the app is open has no system surface of its
+        // own: Android only draws a notification for a push the app is not
+        // showing. Dart asks this channel to draw one, and a tap on it comes back
+        // through onNewIntent carrying the link the payload named.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, notificationChannelName).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "ensureChannel" -> {
+                    ensureNotificationChannel(call.argument<String>("id") ?: defaultNotificationChannelId)
+                    result.success(true)
+                }
+                "show" -> {
+                    showNotification(
+                        title = call.argument<String>("title").orEmpty(),
+                        body = call.argument<String>("body").orEmpty(),
+                        channelId = call.argument<String>("channelId") ?: defaultNotificationChannelId,
+                        link = call.argument<String>("link"),
+                    )
+                    result.success(true)
+                }
+                "cancelAll" -> {
+                    NotificationManagerCompat.from(this).cancelAll()
+                    result.success(true)
                 }
                 else -> result.notImplemented()
             }
@@ -332,13 +373,71 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        // A tap on a notification this app drew carries the link the push named;
+        // a shared link carries its own. Both take the same road to Dart.
         val link = intent.dataString?.trim().orEmpty()
+            .ifEmpty { intent.getStringExtra(notificationLinkExtra)?.trim().orEmpty() }
         if (link.isEmpty()) return
         if (deepLinkEvents != null) {
             deepLinkEvents?.success(link)
         } else {
             pendingDeepLink = link
         }
+    }
+
+    /**
+     * The channel the server already names. A channel that does not exist makes
+     * Android fall back to the FCM default one, which is importance default and
+     * silent, so the app creates its own once, at its own importance and with
+     * the system notification sound.
+     */
+    private fun ensureNotificationChannel(id: String) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (manager.getNotificationChannel(id) != null) return
+        val channel = NotificationChannel(id, "Quiz Space", NotificationManager.IMPORTANCE_HIGH)
+        channel.description = "Quiz results, rewards, messages and account notices"
+        channel.enableVibration(true)
+        channel.setSound(
+            RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION),
+            AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build(),
+        )
+        manager.createNotificationChannel(channel)
+    }
+
+    /**
+     * Draws a push the app was open for, on the channel the message named. The
+     * tap carries the link the payload carried, so it lands on the same screen a
+     * shared link would.
+     */
+    private fun showNotification(title: String, body: String, channelId: String, link: String?) {
+        ensureNotificationChannel(channelId)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val id = nextNotificationId++
+        val intent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            if (!link.isNullOrBlank()) putExtra(notificationLinkExtra, link)
+        }
+        val pending = PendingIntent.getActivity(
+            this,
+            id,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(this, channelId)
+            .setSmallIcon(R.drawable.ic_stat_quizspace)
+            .setContentTitle(title.ifEmpty { "Quiz Space" })
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .build()
+        NotificationManagerCompat.from(this).notify(id, notification)
     }
 
     private fun requestPermission(call: MethodCall, result: MethodChannel.Result) {
@@ -593,4 +692,29 @@ class MainActivity : FlutterActivity() {
 ''',
     encoding='utf-8',
 )
+# The small icon Android draws in the status bar for a push. A notification
+# without one is dropped on Android 8 and later, and the launcher icon is never
+# a legal small icon (it is drawn as a white silhouette), so the app carries its
+# own: the orbit ring with the Q's tail, white on transparent.
+drawable = root / 'android/app/src/main/res/drawable'
+drawable.mkdir(parents=True, exist_ok=True)
+(drawable / 'ic_stat_quizspace.xml').write_text(
+    '''<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M12,2a10,10 0 1,0 0,20a10,10 0 1,0 0,-20zM12,5.4a6.6,6.6 0 1,1 0,13.2a6.6,6.6 0 1,1 0,-13.2z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M14.9,14.9l3.6,3.6l-2.0,2.0l-3.6,-3.6z" />
+</vector>
+''',
+    encoding='utf-8',
+)
 print(f'Prepared native permission and background update bridge at {activity}')
+print(f'Prepared the push notification icon at {drawable / "ic_stat_quizspace.xml"}')
