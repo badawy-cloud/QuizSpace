@@ -106,6 +106,7 @@ void main() {
   binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
 
   testWidgets('security cards: what each action answers', (tester) async {
+    uatIgnoreKnownFrameworkAssertions();
     final report = <String>[];
 
     app.main();

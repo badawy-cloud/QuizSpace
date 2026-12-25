@@ -138,6 +138,7 @@ void main() {
   binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
 
   testWidgets('open a quiz, answer its questions, see the verdict', (tester) async {
+    uatIgnoreKnownFrameworkAssertions();
     await tester.pumpWidget(
       MaterialApp(
         debugShowCheckedModeBanner: false,

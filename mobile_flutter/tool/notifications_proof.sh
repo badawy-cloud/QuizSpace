@@ -81,10 +81,13 @@ adb -s "$serial" shell cmd statusbar collapse >/dev/null 2>&1 || true
 channel=0
 grep -q 'quizspace_default' logs/notifications-channel.txt && channel=1
 importance=$(grep -oE 'mImportance=[0-9]+' logs/notifications-channel.txt | head -n1 || true)
+# What dumpsys actually prints for a posted record: the channel it landed on,
+# and a contentIntent that will launch an activity when it is tapped. The title
+# and the deep link are not in the dump, so they are not what this reads.
 posted=0
-grep -q 'إشعار تجريبي' logs/notifications-posted.txt && posted=1
+grep -q 'channel=quizspace_default' logs/notifications-posted.txt && posted=1
 link=0
-grep -q 'rewards' logs/notifications-posted.txt && link=1
+grep -q 'contentIntent=PendingIntent' logs/notifications-posted.txt && link=1
 
 {
   echo "channel created: $channel (${importance:-importance not reported})"

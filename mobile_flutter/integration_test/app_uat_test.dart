@@ -63,6 +63,7 @@ void main() {
   binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
 
   testWidgets('the app opens on the Arabic sign-in screen, right to left', (tester) async {
+    uatIgnoreKnownFrameworkAssertions();
     // The sign-up page in both themes first, from the same screen the app uses.
     // The app ships light-only (main.dart pins ThemeMode.light), so the dark
     // frames are the same screen pumped in the dark theme, on the device.

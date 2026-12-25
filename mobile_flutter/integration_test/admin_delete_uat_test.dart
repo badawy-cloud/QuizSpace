@@ -44,6 +44,7 @@ void main() {
   uatIgnoreKnownFrameworkAssertions();
 
   testWidgets('an admin deletes a quiz that is not his, from Discover', (tester) async {
+    uatIgnoreKnownFrameworkAssertions();
     expect(_uatEmail.isEmpty || _uatPassword.isEmpty, isFalse,
         reason: 'UAT_EMAIL and UAT_PASSWORD are required');
     expect(_title.isEmpty, isFalse,

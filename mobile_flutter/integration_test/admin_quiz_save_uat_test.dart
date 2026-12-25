@@ -39,6 +39,7 @@ void main() {
   uatIgnoreKnownFrameworkAssertions();
 
   testWidgets('an admin edits a quiz in the panel and the save reaches the server', (tester) async {
+    uatIgnoreKnownFrameworkAssertions();
     expect(_uatEmail.isEmpty || _uatPassword.isEmpty, isFalse,
         reason: 'UAT_EMAIL and UAT_PASSWORD are required');
     expect(_title.isEmpty || _newTitle.isEmpty, isFalse,

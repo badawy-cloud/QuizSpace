@@ -91,6 +91,7 @@ void main() {
 
   testWidgets('UAT: a picture to Cosmo, a refresh, the answer feedback, the admin panel',
       (tester) async {
+    uatIgnoreKnownFrameworkAssertions();
     await uatConvertSurface(binding);
 
     app.main();

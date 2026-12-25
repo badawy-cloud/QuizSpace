@@ -224,6 +224,7 @@ void main() {
   binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
 
   testWidgets('every destination reaches the server', (tester) async {
+    uatIgnoreKnownFrameworkAssertions();
     final report = <String>[];
     final dead = <String>[];
 

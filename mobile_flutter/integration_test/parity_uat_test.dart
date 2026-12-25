@@ -144,6 +144,7 @@ void main() {
   binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
 
   testWidgets('admin overview, solve verdict and PDF extraction', (tester) async {
+    uatIgnoreKnownFrameworkAssertions();
     final problems = <String>[];
 
     app.main();

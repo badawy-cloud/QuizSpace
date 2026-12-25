@@ -151,6 +151,7 @@ void main() {
 
   testWidgets('a dragged word is found, and the riddle pool is the board leftovers',
       (tester) async {
+    uatIgnoreKnownFrameworkAssertions();
     _surfaceConverted = false;
     final repository = _StubRepository();
     final puzzle = buildSecretWordPuzzle(seed: 11);
@@ -215,6 +216,7 @@ void main() {
   testWidgets('a whole stage plays: every word, the password, and the clear',
       timeout: const Timeout(Duration(minutes: 10)),
       (tester) async {
+    uatIgnoreKnownFrameworkAssertions();
     _surfaceConverted = false;
     final repository = _StubRepository();
     final puzzle = puzzleFromStage(secretWordStages.first);

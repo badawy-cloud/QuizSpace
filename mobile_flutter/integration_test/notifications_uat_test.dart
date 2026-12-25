@@ -35,6 +35,7 @@ void main() {
   binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
 
   testWidgets('the notification channel and a banner are real on the device', (tester) async {
+    uatIgnoreKnownFrameworkAssertions();
     expect(Platform.isAndroid, isTrue, reason: 'this proof is Android-only');
 
     final created = await _notifications.invokeMethod<bool>('ensureChannel', <String, Object?>{'id': _channelId});

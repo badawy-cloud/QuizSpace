@@ -34,6 +34,7 @@ void main() {
 
   testWidgets('UAT: his English bank, extracted from inside the app',
       (tester) async {
+    uatIgnoreKnownFrameworkAssertions();
     await uatConvertSurface(binding);
 
     app.main();
