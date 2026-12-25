@@ -35,7 +35,6 @@
 
 import 'dart:convert';
 import 'dart:typed_data';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -47,6 +46,7 @@ import 'package:quizspace_mobile/screens/admin_quiz_editor_screen.dart';
 import 'package:quizspace_mobile/screens/auth_screen.dart';
 import 'package:quizspace_mobile/screens/quiz_solve_screen.dart';
 import 'package:quizspace_mobile/services/extraction_service.dart';
+import 'uat_frames.dart';
 
 const String _adminEmail = String.fromEnvironment('UAT_ADMIN_EMAIL');
 const String _adminPassword = String.fromEnvironment('UAT_ADMIN_PASSWORD');
@@ -166,7 +166,7 @@ void main() {
     await repository.signIn(email: email, password: password);
     debugPrint('UAT parity: signed in with the ${useAdmin ? 'super admin' : 'UAT'} account ($email)');
 
-    await binding.convertFlutterSurfaceToImage();
+    await uatConvertSurface(binding);
     await tester.pump(const Duration(milliseconds: 500));
 
     // 1. The super admin's overview. This is a direct pump of the screen, not a
@@ -180,7 +180,7 @@ void main() {
       ));
       final loaded = await pumpUntil(tester, find.text('مؤشرات المنصة'), timeout: const Duration(seconds: 120));
       await tester.pump(const Duration(seconds: 2));
-      await binding.takeScreenshot('30-admin-overview');
+      await uatShot(binding, '30-admin-overview');
       final worklist = <String>[
         'سؤال من غير مفتاح إجابة',
         'كل أسئلة البنك عندها مفتاح إجابة',
@@ -223,7 +223,7 @@ void main() {
         timeout: const Duration(seconds: 60),
       );
       await tester.pump(const Duration(seconds: 1));
-      await binding.takeScreenshot('31-solve-verdict');
+      await uatShot(binding, '31-solve-verdict');
 
       var verdict = _showing(find.text('الإجابة خاطئة'))
           ? 'wrong'
@@ -245,7 +245,7 @@ void main() {
             await tester.tap(find.text(second.options.first).first);
             await pumpUntilAny(tester, [find.text('الإجابة خاطئة'), find.text('الإجابة صحيحة')], timeout: const Duration(seconds: 45));
             await tester.pump(const Duration(seconds: 1));
-            await binding.takeScreenshot('32-solve-verdict-2');
+            await uatShot(binding, '32-solve-verdict-2');
             verdict = _showing(find.text('الإجابة خاطئة'))
                 ? 'wrong'
                 : (_showing(find.text('الإجابة صحيحة')) ? 'right' : 'none');
@@ -432,7 +432,7 @@ Future<void> _adminKeyEditStage(
       await tester.tap(find.text('حفظ'));
       final saved = await pumpUntil(tester, find.textContaining('اتحفظ التعديل'), timeout: const Duration(seconds: 120));
       await tester.pump(const Duration(seconds: 1));
-      await binding.takeScreenshot('33-admin-key-edited');
+      await uatShot(binding, '33-admin-key-edited');
       debugPrint('UAT parity: the editor ${saved ? 'reported the save' : 'never confirmed the save'}');
       expect(saved, isTrue, reason: 'the editor never confirmed the save for quiz $quizId');
 

@@ -14,6 +14,7 @@ import 'package:quizspace_mobile/design/qs_widgets.dart';
 import 'package:quizspace_mobile/main.dart' as app;
 import 'package:quizspace_mobile/screens/auth_screen.dart';
 import 'package:quizspace_mobile/screens/native_app_shell.dart';
+import 'uat_frames.dart';
 
 const String _uatEmail = String.fromEnvironment('UAT_EMAIL');
 const String _uatPassword = String.fromEnvironment('UAT_PASSWORD');
@@ -95,7 +96,7 @@ void main() {
     expect(field.controller?.text, _newTitle,
         reason: 'the editor is not showing the title the server stored');
 
-    await binding.takeScreenshot('admin-save-done');
+    await uatShot(binding, 'admin-save-done');
     debugPrint('UAT: saved «$_title» as «$_newTitle» from the admin editor');
   });
 }

@@ -35,6 +35,7 @@ import 'package:quizspace_mobile/main.dart' as app;
 import 'package:quizspace_mobile/screens/auth_screen.dart';
 import 'package:quizspace_mobile/screens/settings_screen.dart';
 import 'package:quizspace_mobile/widgets/account_widgets.dart';
+import 'uat_frames.dart';
 
 const String _adminEmail = String.fromEnvironment('UAT_ADMIN_EMAIL');
 const String _adminPassword = String.fromEnvironment('UAT_ADMIN_PASSWORD');
@@ -128,7 +129,7 @@ void main() {
     await repository.signIn(email: email, password: password);
     debugPrint('security UAT: signed in as $email');
 
-    await binding.convertFlutterSurfaceToImage();
+    await uatConvertSurface(binding);
     await tester.pump(const Duration(milliseconds: 500));
 
     // The real settings screen, not a stand-in: the report was about what a
@@ -138,12 +139,12 @@ void main() {
       home: SettingsScreen(repository: repository),
     ));
     await tester.pump(const Duration(seconds: 2));
-    await binding.takeScreenshot('40-settings-opened');
+    await uatShot(binding, '40-settings-opened');
 
     final sectionTitle = find.text('الأمان والحساب');
     final reached = await _scrollTo(tester, sectionTitle);
     report.add('settings: reached «الأمان والحساب» = $reached');
-    await binding.takeScreenshot('41-security-section');
+    await uatShot(binding, '41-security-section');
 
     // The cards answer "not ready" by replacing themselves with one message.
     // If that is what the member sees, it is the finding and there is nothing
@@ -152,7 +153,7 @@ void main() {
     if (notReady.evaluate().isNotEmpty) {
       report.add('cards: NOT RENDERED - the section shows the "لسه بتتفعّل" message, '
           'so register_session or sessions() failed before any button existed');
-      await binding.takeScreenshot('42-cards-not-ready');
+      await uatShot(binding, '42-cards-not-ready');
       debugPrint('security UAT report:\n${report.join('\n')}');
       return;
     }
@@ -164,7 +165,7 @@ void main() {
         await _scrollTo(tester, find.text('الأجهزة والجلسات النشطة'));
     report.add('cards: rendered = $cardsRendered');
     await _wait(tester, seconds: 4);
-    await binding.takeScreenshot('42-cards-loaded');
+    await uatShot(binding, '42-cards-loaded');
 
     /// Taps one action and records what the page says afterwards.
     Future<void> tapAction(String id, Finder finder, {int waitSeconds = 14}) async {
@@ -174,11 +175,11 @@ void main() {
         return;
       }
       await tester.pump(const Duration(milliseconds: 400));
-      await binding.takeScreenshot('$id-before');
+      await uatShot(binding, '$id-before');
       final before = _banners(tester);
       await tester.tap(finder.first, warnIfMissed: false);
       await _wait(tester, seconds: waitSeconds);
-      await binding.takeScreenshot('$id-after');
+      await uatShot(binding, '$id-after');
       final after = _banners(tester);
       final appeared = after.where((b) => !before.contains(b)).toList();
       report.add('$id: tapped; banners after = '
@@ -203,7 +204,7 @@ void main() {
         await _scrollTo(tester, driveConnect)) {
       report.add('44-drive: NOT TAPPED - Drive is not connected, the card only offers '
           '«اربط Google Drive», which leaves the app for Google consent');
-      await binding.takeScreenshot('44-drive-connect-only');
+      await uatShot(binding, '44-drive-connect-only');
     } else {
       report.add('44-drive: card not found');
     }
@@ -214,7 +215,7 @@ void main() {
     final sessionsTitle = find.text('الأجهزة والجلسات النشطة');
     final sessionsShown = await _scrollTo(tester, sessionsTitle);
     report.add('45-sessions: card on screen = $sessionsShown');
-    await binding.takeScreenshot('45-sessions');
+    await uatShot(binding, '45-sessions');
     if (_tapSessionRevoke) {
       await tapAction('46-sessions-revoke',
           find.text('تسجيل الخروج من كل الأجهزة التانية'));
@@ -231,7 +232,7 @@ void main() {
     final deleteForm = find.textContaining('للتأكيد اكتب بريد حسابك');
     report.add('47-delete: confirm form visible = '
         '${deleteForm.evaluate().isNotEmpty}');
-    await binding.takeScreenshot('48-delete-form');
+    await uatShot(binding, '48-delete-form');
     final back = find.text('تراجع — خلي حسابي');
     if (back.evaluate().isNotEmpty) {
       await tester.tap(back.first, warnIfMissed: false);
@@ -239,7 +240,7 @@ void main() {
       report.add('48-delete: backed out of the form without scheduling');
     }
 
-    await binding.takeScreenshot('49-security-final');
+    await uatShot(binding, '49-security-final');
     debugPrint('security UAT report:\n${report.join('\n')}');
   });
 }

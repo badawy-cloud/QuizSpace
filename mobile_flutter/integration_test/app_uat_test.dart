@@ -9,7 +9,6 @@
 // site, and no credential ever lives in the repository.
 
 import 'dart:io' show Platform;
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -22,6 +21,7 @@ import 'package:quizspace_mobile/models/quiz_models.dart';
 import 'package:quizspace_mobile/screens/auth_screen.dart';
 import 'package:quizspace_mobile/screens/native_app_shell.dart';
 import 'package:quizspace_mobile/screens/quiz_solve_screen.dart';
+import 'uat_frames.dart';
 
 const String _uatEmail = String.fromEnvironment('UAT_EMAIL');
 const String _uatPassword = String.fromEnvironment('UAT_PASSWORD');
@@ -68,7 +68,7 @@ void main() {
       // The app draws under the system bars from its first frame; the frame
       // harness has to be in the same mode or it captures a different phone.
       await QsOverlay.enableEdgeToEdge();
-      await binding.convertFlutterSurfaceToImage();
+      await uatConvertSurface(binding);
       await tester.pump(const Duration(seconds: 1));
     }
     final repository = QuizSpaceRepository(
@@ -82,10 +82,10 @@ void main() {
         home: AuthScreen(key: ValueKey('auth-$name'), repository: repository),
       ));
       await tester.pump(const Duration(milliseconds: 700));
-      await binding.takeScreenshot('03-signin-$name');
+      await uatShot(binding, '03-signin-$name');
       await tester.tap(find.text('حساب جديد'));
       await tester.pump(const Duration(milliseconds: 700));
-      await binding.takeScreenshot('04-signup-$name');
+      await uatShot(binding, '04-signup-$name');
       // The surface capture above has no system bars in it, so the bars are
       // photographed by the phone itself, from the host, while this frame is on
       // screen. Hold it long enough for the sampler to catch it more than once.
@@ -133,7 +133,7 @@ void main() {
       ),
     ));
     await tester.pump(const Duration(milliseconds: 700));
-    await binding.takeScreenshot('05-quiz-light');
+    await uatShot(binding, '05-quiz-light');
     // The signed-in shell opts out of the bottom SafeArea, so the bar over this
     // frame is the one that shows whether anything sits under the gesture pill.
     debugPrint('UAT: holding the game frame for the device capture');
@@ -155,7 +155,7 @@ void main() {
     // instead. The app animates continuously, so this waits a fixed frame
     // rather than pumpAndSettle, which would never return.
     await tester.pump(const Duration(seconds: 1));
-    await binding.takeScreenshot('01-sign-in');
+    await uatShot(binding, '01-sign-in');
 
     // Arabic labels, not placeholders.
     expect(find.text('البريد الإلكتروني'), findsWidgets);
@@ -184,7 +184,7 @@ void main() {
     expect(signedIn, isTrue, reason: 'signing in did not reach the app shell');
 
     await tester.pump(const Duration(seconds: 4));
-    await binding.takeScreenshot('02-home');
+    await uatShot(binding, '02-home');
 
     // The shell paints right to left and the home tab is the Arabic home.
     expect(Directionality.of(tester.element(find.byType(NativeAppShell))), TextDirection.rtl);
@@ -198,7 +198,7 @@ void main() {
     }
 
     await openDrawer();
-    await binding.takeScreenshot('03-drawer');
+    await uatShot(binding, '03-drawer');
 
     const tabs = <String, String>{
       'استكشاف': '04-explore',
@@ -214,7 +214,7 @@ void main() {
       }
       await tester.tap(label.first);
       await tester.pump(const Duration(seconds: 3));
-      await binding.takeScreenshot(entry.value);
+      await uatShot(binding, entry.value);
       await openDrawer();
     }
 

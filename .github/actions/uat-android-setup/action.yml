@@ -1,0 +1,119 @@
+name: UAT Android setup
+description: >-
+  Everything a UAT job needs before an emulator boots: the checkout, Java 17,
+  Flutter, a warm Gradle cache, the generated Android project, the Firebase
+  config, the Google server client ID, the manifest hardening and the native
+  bridges, and the launcher icon variants. Shared so the build job and every
+  drive job are set up by the same code rather than by six drifting copies.
+
+inputs:
+  firebase_config_json:
+    description: The Firebase Android config (the FIREBASE_ANDROID_CONFIG_JSON secret).
+    required: true
+  uat_manifest:
+    description: >-
+      Set 1 to add the UAT-only manifest switches (Impeller off, so the surface
+      capture the drives take actually works on the software renderer). The
+      release build never passes it, so what ships is unchanged.
+    required: false
+    default: '1'
+
+runs:
+  using: composite
+  steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - name: Set up Java 17 for Android Gradle
+      uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '17'
+
+    - name: Set up Flutter
+      uses: subosito/flutter-action@v2
+      with:
+        flutter-version: '3.35.7'
+        channel: stable
+        cache: true
+
+    # The Kotlin and Gradle artifacts come from Maven Central, which throttles a
+    # busy IP with 429s and has already failed a run at this step. A warm cache
+    # turns that download into a hit, which is the cure rather than a retry into
+    # the same wall. Keyed on the gradle files and the lock file, so a
+    # dependency change still fetches what it needs.
+    - name: Cache Gradle dependencies
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.gradle/caches
+          ~/.gradle/wrapper
+        key: gradle-${{ runner.os }}-${{ hashFiles('mobile_flutter/android/**/*.gradle*', 'mobile_flutter/android/gradle/wrapper/gradle-wrapper.properties', 'mobile_flutter/pubspec.lock') }}
+        restore-keys: |
+          gradle-${{ runner.os }}-
+
+    - name: Generate Android project files
+      shell: bash
+      working-directory: mobile_flutter
+      run: flutter create --platforms=android --project-name badawy --org com.quizspace .
+
+    - name: Remove generated placeholder test
+      shell: bash
+      working-directory: mobile_flutter
+      run: rm -f test/widget_test.dart
+
+    - name: Resolve packages
+      shell: bash
+      working-directory: mobile_flutter
+      run: flutter pub get
+
+    - name: Configure Firebase Android project
+      shell: bash
+      working-directory: mobile_flutter
+      env:
+        FIREBASE_ANDROID_CONFIG_JSON: ${{ inputs.firebase_config_json }}
+      run: |
+        set -euo pipefail
+        test -n "$FIREBASE_ANDROID_CONFIG_JSON"
+        mkdir -p config
+        printf '%s' "$FIREBASE_ANDROID_CONFIG_JSON" > config/google-services.json
+        python3 tool/prepare_android_firebase.py
+
+    - name: Resolve Google server client ID without exposing it
+      shell: bash
+      working-directory: mobile_flutter
+      run: |
+        set -euo pipefail
+        GOOGLE_SERVER_CLIENT_ID=$(python3 - <<'PY'
+        import json
+        from pathlib import Path
+
+        data = json.loads(Path('config/google-services.json').read_text(encoding='utf-8'))
+        packages = [item.get('client_info', {}).get('android_client_info', {}).get('package_name') for item in data.get('client', [])]
+        if 'com.quizspace.badawy' not in packages:
+            raise SystemExit('Firebase config does not contain the Native package com.quizspace.badawy')
+        ids = [oauth.get('client_id') for item in data.get('client', []) for oauth in item.get('oauth_client', []) if oauth.get('client_type') == 3 and oauth.get('client_id')]
+        if not ids:
+            raise SystemExit('Firebase config is missing the Web OAuth client required for Google ID tokens')
+        print(ids[0])
+        PY
+        )
+        echo "::add-mask::$GOOGLE_SERVER_CLIENT_ID"
+        echo "GOOGLE_SERVER_CLIENT_ID=$GOOGLE_SERVER_CLIENT_ID" >> "$GITHUB_ENV"
+
+    - name: Configure Android manifest and native bridges
+      shell: bash
+      working-directory: mobile_flutter
+      env:
+        UAT_MANIFEST: ${{ inputs.uat_manifest }}
+      run: |
+        set -euo pipefail
+        python3 tool/patch_android_manifest.py android/app/src/main/AndroidManifest.xml
+        python3 tool/prepare_native_permissions.py
+
+    - name: Generate dynamic launcher icon variants
+      shell: bash
+      working-directory: mobile_flutter
+      run: |
+        python3 -m pip install --quiet pillow
+        python3 tool/generate_app_icons.py

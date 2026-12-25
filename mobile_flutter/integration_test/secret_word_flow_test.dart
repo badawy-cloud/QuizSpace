@@ -7,7 +7,6 @@
 // written to the live database.
 
 import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -20,6 +19,7 @@ import 'package:quizspace_mobile/design/qs_tokens.dart';
 import 'package:quizspace_mobile/design/theme_pref.dart';
 import 'package:quizspace_mobile/models/reward_models.dart';
 import 'package:quizspace_mobile/screens/secret_word_screen.dart';
+import 'uat_frames.dart';
 
 const _boardKey = Key('secret-word-board');
 
@@ -32,7 +32,7 @@ const _boardKey = Key('secret-word-board');
 bool _surfaceConverted = false;
 Future<void> _convertOnce(IntegrationTestWidgetsFlutterBinding binding) async {
   if (_surfaceConverted) return;
-  await binding.convertFlutterSurfaceToImage();
+  await uatConvertSurface(binding);
   _surfaceConverted = true;
 }
 
@@ -44,7 +44,7 @@ Future<void> _convertOnce(IntegrationTestWidgetsFlutterBinding binding) async {
 /// when it does not.
 Future<void> _shoot(IntegrationTestWidgetsFlutterBinding binding, String name) async {
   try {
-    await binding.takeScreenshot(name).timeout(const Duration(seconds: 15));
+    await uatShot(binding, name);
   } on TimeoutException {
     debugPrint('UAT: screenshot $name did not come back in 15s; continuing without it');
   } catch (error) {
@@ -179,13 +179,13 @@ void main() {
     // conversion stays for the screenshots that follow.
     await _convertOnce(binding);
     await tester.pump(const Duration(milliseconds: 400));
-    await binding.takeScreenshot('20-secret-word-board');
+    await uatShot(binding, '20-secret-word-board');
 
     // The first word, found by dragging across its cells.
     await _dragWord(tester, puzzle, puzzle.words.first);
     expect(find.text('1/${puzzle.words.length}'), findsOneWidget,
         reason: 'the drag did not find the first word');
-    await binding.takeScreenshot('21-secret-word-first-found');
+    await uatShot(binding, '21-secret-word-first-found');
 
     // The rest, one drag each, until the board hands over to the riddle.
     for (final word in puzzle.words.skip(1)) {
@@ -208,7 +208,7 @@ void main() {
         reason: 'the pool is not the answer plus four decoys');
     expect(wordsCoverAnswer(tiles, puzzle.answer), isTrue,
         reason: 'the answer cannot be spelled from the pool');
-    await binding.takeScreenshot('22-secret-word-riddle');
+    await uatShot(binding, '22-secret-word-riddle');
   });
 
   testWidgets('a whole stage plays: every word, the password, and the clear',

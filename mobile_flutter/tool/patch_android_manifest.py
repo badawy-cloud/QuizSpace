@@ -237,5 +237,21 @@ if '.icon.Default' not in text:
     else:
         raise SystemExit('No place to insert the icon aliases in AndroidManifest.xml')
 
+# UAT only: the drives photograph the Flutter surface, and on Android that
+# capture needs the surface converted to an image view. Under Impeller on the
+# software renderer a headless emulator uses, that conversion is what the drives
+# were waiting on when they hung. The release build never sets UAT_MANIFEST, so
+# what ships keeps Impeller and this file's production output is unchanged.
+import os
+
+if os.environ.get('UAT_MANIFEST') == '1' and 'EnableImpeller' not in text:
+    impeller = ('        <meta-data\n'
+                '            android:name="io.flutter.embedding.android.EnableImpeller"\n'
+                '            android:value="false" />\n')
+    if '</application>' in text:
+        text = text.replace('</application>', impeller + '    </application>', 1)
+    else:
+        raise SystemExit('No place to insert the UAT Impeller switch in AndroidManifest.xml')
+
 path.write_text(text, encoding='utf-8')
 print(f'Configured Android permissions and deep link in {path}')

@@ -18,6 +18,7 @@ import 'package:quizspace_mobile/design/qs_widgets.dart';
 import 'package:quizspace_mobile/main.dart' as app;
 import 'package:quizspace_mobile/screens/auth_screen.dart';
 import 'package:quizspace_mobile/screens/native_app_shell.dart';
+import 'uat_frames.dart';
 
 const String _uatEmail = String.fromEnvironment('UAT_EMAIL');
 const String _uatPassword = String.fromEnvironment('UAT_PASSWORD');
@@ -96,7 +97,7 @@ void main() {
         timeout: const Duration(seconds: 20));
     expect(stillThere, isFalse, reason: 'the card is still on Discover after the delete');
 
-    await binding.takeScreenshot('admin-delete-done');
+    await uatShot(binding, 'admin-delete-done');
     debugPrint('UAT: deleted «$_title» through the admin path and the card is gone');
   });
 }

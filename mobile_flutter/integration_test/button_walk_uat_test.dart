@@ -31,6 +31,7 @@ import 'package:quizspace_mobile/main.dart' as app;
 import 'package:quizspace_mobile/security/pinned_http.dart';
 import 'package:quizspace_mobile/screens/auth_screen.dart';
 import 'package:quizspace_mobile/screens/native_app_shell.dart';
+import 'uat_frames.dart';
 
 const String _email = String.fromEnvironment('UAT_EMAIL');
 const String _password = String.fromEnvironment('UAT_PASSWORD');
@@ -187,14 +188,18 @@ void main() {
     expect(shellShown, isTrue,
         reason: 'the signed-in app never reached the shell: the security gate, the update gate or a crash held it');
 
-    await binding.convertFlutterSurfaceToImage();
+    await uatConvertSurface(binding);
     await tester.pump(const Duration(milliseconds: 600));
     await _dismissTour(tester);
     // The shell's own first load - profile, inbox, the plan - is what the
     // header draws from. It is not attributed to a destination.
     await _wait(tester, seconds: 5);
     report.add('shell: opened; start-up requests = ${_requests.length}');
-    await binding.takeScreenshot('50-shell-opened');
+    // Every screen this walk opens is held for the host sampler, which names the
+    // frame after the label. The in-app capture below can fail on the emulator;
+    // the photograph of the display cannot.
+    await uatHoldFrame('shell-opened');
+    await uatShot(binding, '50-shell-opened');
 
     var index = 0;
     for (final destination in _destinations) {
@@ -205,12 +210,16 @@ void main() {
       if (!opened) {
         report.add('$id: DRAWER DID NOT OPEN - the menu button is gone or the drawer never mounted');
         dead.add('$id (drawer)');
+        await uatHoldFrame('$id-no-drawer');
+        await uatShot(binding, '5${index.toString().padLeft(2, '0')}-$id-no-drawer');
         continue;
       }
       final found = await _scrollDrawerTo(tester, label);
       if (!found) {
         report.add('$id: ROW NOT IN THE DRAWER («$label» not found)');
         dead.add('$id (missing row)');
+        await uatHoldFrame('$id-no-row');
+        await uatShot(binding, '5${index.toString().padLeft(2, '0')}-$id-no-row');
         // Close the drawer the way the scrim does, so the next visit starts clean.
         await tester.tapAt(const Offset(10, 400));
         await tester.pump(const Duration(milliseconds: 400));
@@ -227,7 +236,8 @@ void main() {
         if (unique.length >= 4) break;
         unique.add(entry);
       }
-      await binding.takeScreenshot('5${index.toString().padLeft(2, '0')}-$id');
+      await uatHoldFrame(id);
+      await uatShot(binding, '5${index.toString().padLeft(2, '0')}-$id');
       if (made.isEmpty) {
         report.add('$id: 0 requests | NOTHING REACHED THE SERVER on open');
         dead.add(id);

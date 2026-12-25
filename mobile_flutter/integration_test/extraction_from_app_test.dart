@@ -6,7 +6,6 @@
 // create screen because the system picker cannot be driven from a test. Nothing
 // is published: the run stops at the filled form and never presses save.
 import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -14,6 +13,7 @@ import 'package:quizspace_mobile/main.dart' as app;
 import 'package:quizspace_mobile/screens/auth_screen.dart';
 import 'package:quizspace_mobile/screens/native_app_shell.dart';
 import 'package:quizspace_mobile/screens/quiz_creator_screen.dart';
+import 'uat_frames.dart';
 
 const _email = String.fromEnvironment('UAT_EMAIL');
 const _password = String.fromEnvironment('UAT_PASSWORD');
@@ -33,7 +33,7 @@ void main() {
 
   testWidgets('UAT: his English bank, extracted from inside the app',
       (tester) async {
-    await binding.convertFlutterSurfaceToImage();
+    await uatConvertSurface(binding);
 
     app.main();
     expect(await _pumpUntil(tester, find.byType(AuthScreen)), isTrue,
@@ -74,7 +74,7 @@ void main() {
     final read = await _pumpUntil(tester, note, timeout: const Duration(seconds: 360));
     await tester.pump(const Duration(seconds: 1));
     try {
-      await binding.takeScreenshot('01-extraction-in-app').timeout(const Duration(seconds: 15));
+      await uatShot(binding, '01-extraction-in-app');
     } catch (error) {
       debugPrint('UAT: the extraction screenshot failed ($error)');
     }

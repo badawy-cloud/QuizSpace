@@ -10,7 +10,6 @@
 // needs no secret but the account's own email and password.
 import 'dart:async';
 import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -23,6 +22,7 @@ import 'package:quizspace_mobile/screens/auth_screen.dart';
 import 'package:quizspace_mobile/screens/cosmo_screen.dart';
 import 'package:quizspace_mobile/screens/native_app_shell.dart';
 import 'package:quizspace_mobile/services/cosmo_attachments.dart';
+import 'uat_frames.dart';
 
 const _email = String.fromEnvironment('UAT_EMAIL');
 const _password = String.fromEnvironment('UAT_PASSWORD');
@@ -60,7 +60,7 @@ Future<bool> _pumpUntil(WidgetTester tester, Finder finder,
 /// The frame capture is evidence, not the test: bound it and keep going.
 Future<void> _shoot(IntegrationTestWidgetsFlutterBinding binding, String name) async {
   try {
-    await binding.takeScreenshot(name).timeout(const Duration(seconds: 15));
+    await uatShot(binding, name);
   } on TimeoutException {
     debugPrint('UAT: screenshot $name did not come back in 15s; continuing without it');
   } catch (error) {
@@ -90,7 +90,7 @@ void main() {
 
   testWidgets('UAT: a picture to Cosmo, a refresh, the answer feedback, the admin panel',
       (tester) async {
-    await binding.convertFlutterSurfaceToImage();
+    await uatConvertSurface(binding);
 
     app.main();
     final opened = await _pumpUntil(tester, find.byType(AuthScreen));

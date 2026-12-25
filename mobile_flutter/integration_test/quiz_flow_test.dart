@@ -13,6 +13,7 @@ import 'package:quizspace_mobile/data/quizspace_repository.dart';
 import 'package:quizspace_mobile/design/qs_tokens.dart';
 import 'package:quizspace_mobile/models/quiz_models.dart';
 import 'package:quizspace_mobile/screens/quiz_solve_screen.dart';
+import 'uat_frames.dart';
 
 /// Answers from memory: no account, no network, no writes.
 class OfflineRepository extends QuizSpaceRepository {
@@ -151,14 +152,14 @@ void main() {
     // Android cannot read the Flutter surface for a screenshot until it has been
     // converted to an image view, and the conversion needs a pumped frame: the
     // binding throws on the first takeScreenshot without it.
-    await binding.convertFlutterSurfaceToImage();
+    await uatConvertSurface(binding);
     await tester.pump(const Duration(milliseconds: 400));
-    await binding.takeScreenshot('10-quiz-question');
+    await uatShot(binding, '10-quiz-question');
 
     // One tap commits the answer and the screen says whether it was right.
     await tapVisible(tester, find.text('القاهرة'));
     expect(await pumpUntil(tester, find.text('الإجابة صحيحة')), isTrue, reason: 'the answer was not marked correct');
-    await binding.takeScreenshot('11-quiz-answered');
+    await uatShot(binding, '11-quiz-answered');
 
     // Second question, answered wrong on purpose: the review must read «إجابة غير صحيحة».
     await tapVisible(tester, find.text('التالي'));
@@ -168,7 +169,7 @@ void main() {
     // different strings in two different places, and asserting the review's wording here is what
     // failed the first run of this drive.
     expect(await pumpUntil(tester, find.text('الإجابة خاطئة')), isTrue, reason: 'the wrong answer was not marked wrong');
-    await binding.takeScreenshot('12-quiz-wrong');
+    await uatShot(binding, '12-quiz-wrong');
 
     // Third question is the essay: it takes typed text and is never graded on
     // the spot, so it has to read «في انتظار التصحيح» in the review.
@@ -177,13 +178,13 @@ void main() {
     expect(find.text('سؤال مقالي — بيتصحح يدويًا'), findsWidgets, reason: 'the essay field badge is missing');
     await tester.enterText(find.byType(TextField).first, 'الماء بيتبخر من البحر وبعدين يتكثف ويرجع مطر.');
     await tester.pump(const Duration(milliseconds: 400));
-    await binding.takeScreenshot('13-quiz-essay');
+    await uatShot(binding, '13-quiz-essay');
 
     // Fourth question carries no key: the server says unknown, not wrong.
     await tapVisible(tester, find.text('التالي'));
     expect(await pumpUntil(tester, find.text('السؤال 4 من 4')), isTrue, reason: 'the fourth question never rendered');
     await tapVisible(tester, find.text('المشتري'));
-    await binding.takeScreenshot('14-quiz-no-key');
+    await uatShot(binding, '14-quiz-no-key');
 
     await tapVisible(tester, find.text('إنهاء وحفظ'));
 
@@ -194,7 +195,7 @@ void main() {
       reason: 'the verdict screen never rendered',
     );
     await tester.pump(const Duration(seconds: 1));
-    await binding.takeScreenshot('15-quiz-verdict');
+    await uatShot(binding, '15-quiz-verdict');
 
     // The review. It is a lazily built list, so each reading is checked by
     // dragging to it rather than expecting all four to exist in one frame, and
@@ -204,7 +205,7 @@ void main() {
     await tapVisible(tester, find.text('مراجعة الإجابات'));
     expect(await pumpUntil(tester, find.text('إجابة صحيحة')), isTrue, reason: 'the review never rendered');
     await tester.pump(const Duration(seconds: 1));
-    await binding.takeScreenshot('16-quiz-review-top');
+    await uatShot(binding, '16-quiz-review-top');
 
     Future<bool> dragUntilText(String text, {int steps = 8}) async {
       for (var i = 0; i < steps; i++) {
@@ -216,7 +217,7 @@ void main() {
     }
 
     expect(await dragUntilText('إجابة غير صحيحة'), isTrue, reason: 'the wrong answer is not in the review');
-    await binding.takeScreenshot('17-quiz-review-wrong');
+    await uatShot(binding, '17-quiz-review-wrong');
 
     expect(await dragUntilText('في انتظار التصحيح'), isTrue,
         reason: 'the essay is not reading as waiting for a person');
@@ -225,10 +226,10 @@ void main() {
       findsWidgets,
       reason: 'the written answer is not shown back in the review',
     );
-    await binding.takeScreenshot('18-quiz-review-essay');
+    await uatShot(binding, '18-quiz-review-essay');
 
     expect(await dragUntilText('مش متأكدين من الإجابة'), isTrue,
         reason: 'the keyless question is not reading as unknown');
-    await binding.takeScreenshot('19-quiz-review-unknown');
+    await uatShot(binding, '19-quiz-review-unknown');
   });
 }
