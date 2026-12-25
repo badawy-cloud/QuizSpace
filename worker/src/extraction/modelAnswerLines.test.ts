@@ -89,3 +89,16 @@ describe('a printed letter in capitals', () => {
     expect(report.overrode).toBe(1);
   });
 });
+
+describe('a row whose stem opens with words the file never printed', () => {
+  it('still finds its place in the text, so the printed key can attach', () => {
+    const section = [
+      'صدر الإعلان العالمي لحقوق الإنسان في عام:',
+      '1948 A 1945 B',
+      'الإجابة الصحيحة: (B) 1945',
+    ].join('\n');
+    const rows: any[] = [{ text: 'حسب النص، صدر الإعلان العالمي لحقوق الإنسان في عام:', type: 'mcq', options: ['1948 A', '1945 B'], correctIndex: 0 }];
+    const { rows: out } = attachLabeledAnswers(rows, section);
+    expect(out[0].correctIndex).toBe(1);
+  });
+});

@@ -94,6 +94,19 @@ export function attachLabeledAnswers(rows: any[], sectionText: string): { rows: 
       const at = text.indexOf(attempt);
       if (at >= 0) return at;
     }
+    // A row written from the file often opens with words of its own that the file never printed, so
+    // every prefix misses and the row is left with no position - and a row with no position can never
+    // receive the printed key. Fall back to a window of words taken from inside the stem: the file's
+    // own wording is in there, just not at the front.
+    const words = stem.split(/\s+/).filter(Boolean);
+    for (let size = 5; size >= 3; size -= 1) {
+      for (let start = 0; start + size <= words.length; start += 1) {
+        const window = words.slice(start, start + size).join(' ');
+        if (window.length < 8) continue;
+        const at = text.indexOf(window);
+        if (at >= 0) return at;
+      }
+    }
     return -1;
   };
   const positions = list.map(row => {
