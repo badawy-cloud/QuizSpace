@@ -71,6 +71,10 @@ const List<List<String>> _destinations = <List<String>>[
   <String>['profile', 'الملف'],
 ];
 
+/// Destinations long enough that the bottom of the page is a screen of its
+/// own, and where the last row is what a member has to be able to reach.
+const Set<String> _scrollToEndIds = <String>{'store', 'offers', 'billing'};
+
 /// Which drawer group holds each destination. The drawer is an accordion of
 /// five groups («تعلّم», «تواصل», «تقدّمي», «أدوات», «حساب»), so a row that is not
 /// in the open group is not missing, it is folded away. Hard-coded for the same
@@ -318,6 +322,21 @@ void main() {
       }
       await uatHoldFrame(id);
       await uatShot(binding, '5${index.toString().padLeft(2, '0')}-$id');
+      // The store's complaint was the last row, and a frame of the top of the
+      // list cannot show it: the row that was cut sits below the fold either
+      // way. Scroll the page to its end the way a person does and photograph
+      // what is left on screen, so the gesture strip and the last row are in
+      // the same frame.
+      if (_scrollToEndIds.contains(id)) {
+        for (var drag = 0; drag < 8; drag++) {
+          await tester.dragFrom(
+              const Offset(360, 1250), const Offset(0, -620));
+          await tester.pump(const Duration(milliseconds: 350));
+        }
+        await _wait(tester, seconds: 2);
+        await uatHoldFrame('$id-bottom');
+        await uatShot(binding, '5${index.toString().padLeft(2, '0')}-$id-bottom');
+      }
       if (made.isEmpty) {
         note('$id: 0 requests | NOTHING REACHED THE SERVER on open');
         dead.add(id);
