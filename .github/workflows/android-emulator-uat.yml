@@ -141,6 +141,34 @@ jobs:
           firebase_config_json: ${{ secrets.FIREBASE_ANDROID_CONFIG_JSON }}
           uat_manifest: '1'
 
+      # Which of the two is wrong, the password or the emulator. The drives'
+      # sign-in goes through the Firebase SDK on the emulator, and a refusal
+      # there cannot say whether the account or the device is the reason. This
+      # asks Firebase directly, from the runner, with the same key the app is
+      # built with, and prints only the answer's code: never the address, never
+      # the password, and the key is masked before it is used.
+      - name: Check the UAT credential against Firebase itself
+        if: always()
+        working-directory: mobile_flutter
+        env:
+          UAT_EMAIL: ${{ secrets.UAT_EMAIL }}
+          UAT_PASSWORD: ${{ secrets.UAT_PASSWORD }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          [ -n "${UAT_PASSWORD:-}" ] && echo "::add-mask::$UAT_PASSWORD"
+          [ -n "${UAT_EMAIL:-}" ] && echo "::add-mask::$UAT_EMAIL"
+          if [ ! -f config/google-services.json ]; then echo "no Firebase config in this run"; exit 0; fi
+          api_key=$(python3 -c "import json;print(json.load(open('config/google-services.json'))['client'][0]['api_key'][0]['current_key'])")
+          if [ -z "$api_key" ]; then echo "no API key in the Firebase config"; exit 0; fi
+          echo "::add-mask::$api_key"
+          body=$(python3 -c "import json,sys;print(json.dumps({'email':sys.argv[1],'password':sys.argv[2],'returnSecureToken':True}))" "$UAT_EMAIL" "$UAT_PASSWORD")
+          response=$(curl -sS -X POST "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=$api_key" -H 'Content-Type: application/json' -d "$body" 2>&1)
+          code=$(printf '%s' "$response" | jq -r '.error.message // "SIGNED_IN"' 2>/dev/null)
+          if [ -z "$code" ]; then code="the answer was not JSON"; fi
+          echo "the UAT credential against Firebase: $code"
+          echo "the UAT credential against Firebase: $code" >> "$GITHUB_STEP_SUMMARY"
+
       # The APK under test, when the caller names a Native CI run. Its sha256 is
       # printed so the bytes on the emulator can be matched to the run that built
       # them, and its versionCode is read from the APK itself.
