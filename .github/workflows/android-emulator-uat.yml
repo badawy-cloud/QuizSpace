@@ -197,7 +197,7 @@ jobs:
           sha256sum build/uat-artifact/apk-under-test.apk
 
       - name: Upload the APK under test
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: uat-debug-apk
           path: mobile_flutter/build/uat-artifact/apk-under-test.apk
@@ -285,7 +285,7 @@ jobs:
 
       - name: Upload frames, drive log and logcat
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: uat-${{ github.run_number }}-${{ matrix.drive }}
           path: |
@@ -340,7 +340,7 @@ jobs:
 
       - name: Upload the notification evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: uat-${{ github.run_number }}-notifications
           path: |
@@ -407,7 +407,7 @@ jobs:
 
       - name: Upload frames, logs and the launch screenshots
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: uat-${{ github.run_number }}-launch
           path: |
@@ -474,7 +474,7 @@ jobs:
 
       - name: Upload frames, drive log and logcat
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: uat-${{ github.run_number }}-${{ matrix.drive }}
           path: |
@@ -545,7 +545,7 @@ jobs:
 
       - name: Upload frames, drive log and logcat
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: uat-${{ github.run_number }}-${{ matrix.drive }}
           path: |
@@ -598,7 +598,7 @@ jobs:
 
       - name: Upload the tamper evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: uat-${{ github.run_number }}-tamper
           path: |
