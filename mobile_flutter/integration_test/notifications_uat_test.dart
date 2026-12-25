@@ -45,7 +45,7 @@ void main() {
     // The host grants it while this runs, and the app is installed a few seconds
     // into the drive, so the ask is retried until it lands or the wait is over.
     var shown = false;
-    for (var attempt = 1; attempt <= 20 && !shown; attempt++) {
+    for (var attempt = 1; attempt <= 90 && !shown; attempt++) {
       shown = await _notifications.invokeMethod<bool>('show', <String, Object?>{
             'title': _title,
             'body': _body,
@@ -58,7 +58,7 @@ void main() {
         await Future<void>.delayed(const Duration(seconds: 2));
       }
     }
-    expect(shown, isTrue, reason: 'the native side refused to draw the notification for 40 seconds');
+    expect(shown, isTrue, reason: 'the native side refused to draw the notification for three minutes');
     debugPrint('UAT: the banner was posted on $_channelId');
 
     // The shade is what a person sees, so the frame is the shade.
