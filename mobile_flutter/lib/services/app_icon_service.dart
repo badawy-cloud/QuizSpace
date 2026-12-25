@@ -173,14 +173,28 @@ class AppIconService {
   }
 
   /// On launch: if automatic mode is on and the season or occasion has
-  /// moved since the icon was last applied, switch it. Silent and
+  /// moved since the icon was last applied, ask for the switch. Silent and
   /// best-effort — the launcher icon must never delay or break a launch.
+  ///
+  /// It asks the native side for the *deferred* switch (`setAutoIcon`), not the
+  /// immediate one. Switching the launcher icon disables the activity-alias the
+  /// running activity was started through, and that finishes the activity: the
+  /// app used to close itself about a second after its first frame on a fresh
+  /// install, which is the first thing a new member saw. The native side applies
+  /// the switch when the app next leaves the screen; a manual pick in settings
+  /// still goes through [_apply] and changes at once.
   Future<void> applyAutoOnLaunch({DateTime? today}) async {
     try {
       if (!await autoEnabled()) return;
       final wanted = AppIconSchedule.variantForDate(today ?? DateTime.now());
       if (wanted == await currentVariant()) return;
-      await _apply(wanted);
+      await _channel.invokeMethod<bool>('setAutoIcon', {'variant': wanted.id});
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_variantKey, wanted.id);
+      } catch (_) {
+        // The switch is remembered natively; only the local copy failed.
+      }
     } catch (_) {}
   }
 }

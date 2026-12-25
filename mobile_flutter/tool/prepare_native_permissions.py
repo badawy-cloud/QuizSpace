@@ -51,6 +51,10 @@ class MainActivity : FlutterActivity() {
     private val defaultNotificationChannelId = "quizspace_default"
     private val notificationLinkExtra = "io.quizspace.mobile.NOTIFICATION_LINK"
     private var nextNotificationId = 4300
+    // A launcher icon the automatic schedule asked for but that could not be
+    // switched yet: see setAutoAppIcon.
+    private val appIconPreferencesName = "quizspace_app_icon"
+    private val pendingIconKey = "pending_variant"
 
     // The released build's identity. The verdict is decided here, in compiled
     // native code, as well as in Dart: either side saying "modified" keeps the
@@ -107,6 +111,9 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, appIconChannelName).setMethodCallHandler { call, result ->
             when (call.method) {
                 "setIcon" -> result.success(setAppIcon(call.argument<String>("variant")))
+                // The automatic switch: never applied while this activity is
+                // the one on screen (see setAutoAppIcon).
+                "setAutoIcon" -> result.success(setAutoAppIcon(call.argument<String>("variant")))
                 "getCurrentIcon" -> result.success(currentAppIcon())
                 else -> result.notImplemented()
             }
@@ -326,6 +333,69 @@ class MainActivity : FlutterActivity() {
      * Deep links and FCM target MainActivity itself, not an alias, so
      * they are unaffected. Unknown ids are refused, never guessed.
      */
+    /**
+     * The automatic switch, asked for at launch by the schedule in Dart.
+     *
+     * It must never disable the alias this activity was started through: that
+     * finishes the activity, and it is how the app came to close itself about a
+     * second after its first frame on a fresh install (the activity is launched
+     * through `.icon.Default`, the winter switch disabled `.icon.Default`, and
+     * the task went with it). So the wanted variant is only remembered here and
+     * applied when the app next leaves the screen, in onStop, where nothing of
+     * ours is visible and finishing the task costs the person nothing.
+     *
+     * A manual pick in settings still goes through setIcon and switches at once:
+     * a person who taps an icon expects to see it change.
+     */
+    private fun setAutoAppIcon(variant: String?): Boolean {
+        val suffix = appIconAliases[variant] ?: return false
+        return try {
+            if (appIconComponent(suffix).className == componentName?.className.orEmpty()) {
+                // Already the icon this activity was started through.
+                appIconPreferences().edit().remove(pendingIconKey).apply()
+                return true
+            }
+            appIconPreferences().edit().putString(pendingIconKey, variant).apply()
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** Applies a remembered automatic switch, now that nothing is on screen. */
+    private fun applyPendingAppIcon() {
+        val pending = appIconPreferences().getString(pendingIconKey, null) ?: return
+        val suffix = appIconAliases[pending]
+        if (suffix == null) {
+            appIconPreferences().edit().remove(pendingIconKey).apply()
+            return
+        }
+        try {
+            packageManager.setComponentEnabledSetting(
+                appIconComponent(suffix),
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                PackageManager.DONT_KILL_APP,
+            )
+            for ((id, other) in appIconAliases) {
+                if (id == pending) continue
+                packageManager.setComponentEnabledSetting(
+                    appIconComponent(other),
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP,
+                )
+            }
+        } catch (_: Exception) {
+        }
+        appIconPreferences().edit().remove(pendingIconKey).apply()
+    }
+
+    private fun appIconPreferences() = getSharedPreferences(appIconPreferencesName, MODE_PRIVATE)
+
+    override fun onStop() {
+        super.onStop()
+        applyPendingAppIcon()
+    }
+
     private fun setAppIcon(variant: String?): Boolean {
         val target = appIconAliases[variant] ?: return false
         return try {
