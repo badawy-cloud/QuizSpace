@@ -112,8 +112,13 @@ Future<bool> _openGroupFor(WidgetTester tester, String id) async {
   if (label == null) return false;
   final header = find.descendant(of: find.byType(Drawer), matching: find.text(label));
   if (header.evaluate().isEmpty) return false;
+  // The groups sit below the fold of a 300pt drawer, so a tap without this
+  // lands on nothing: the header has to be brought on screen first, the way a
+  // person scrolls the drawer to reach it.
+  await tester.ensureVisible(header.first);
+  await tester.pump(const Duration(milliseconds: 300));
   await tester.tap(header.first, warnIfMissed: false);
-  await tester.pump(const Duration(milliseconds: 500));
+  await tester.pump(const Duration(milliseconds: 600));
   return true;
 }
 
