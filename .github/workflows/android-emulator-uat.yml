@@ -220,14 +220,17 @@ jobs:
           - drive: button-walk
             target: integration_test/button_walk_uat_test.dart
             timeout: 40
+            drive_seconds: '2160'
             soft: true
           - drive: parity
             target: integration_test/parity_uat_test.dart
             timeout: 45
+            drive_seconds: '2460'
             soft: false
           - drive: security
             target: integration_test/security_settings_uat_test.dart
             timeout: 40
+            drive_seconds: '2160'
             soft: false
     steps:
       - name: Set up the Android project
@@ -262,7 +265,7 @@ jobs:
           DRIVE_NAME: ${{ matrix.drive }}
           # The drive gets 4 minutes less than its job, so the artifact step and
           # the logcat capture always run and the job never dies at its ceiling.
-          DRIVE_TIMEOUT_SECONDS: ${{ (matrix.timeout - 4) * 60 }}
+          DRIVE_TIMEOUT_SECONDS: ${{ matrix.drive_seconds }}
         with:
           api-level: ${{ env.API_LEVEL }}
           target: google_apis
@@ -391,7 +394,7 @@ jobs:
           UAT_ADMIN_PASSWORD: ${{ secrets.UAT_ADMIN_PASSWORD }}
           DRIVE_TARGET: ${{ matrix.target }}
           DRIVE_NAME: ${{ matrix.drive }}
-          DRIVE_TIMEOUT_SECONDS: ${{ (55 - 4) * 60 }}
+          DRIVE_TIMEOUT_SECONDS: '3060'
         with:
           api-level: ${{ env.API_LEVEL }}
           target: google_apis
@@ -459,7 +462,7 @@ jobs:
           UAT_ADMIN_SAVE_NEW_TITLE: ${{ inputs.admin_save_new_title }}
           DRIVE_TARGET: ${{ matrix.target }}
           DRIVE_NAME: ${{ matrix.drive }}
-          DRIVE_TIMEOUT_SECONDS: ${{ (45 - 4) * 60 }}
+          DRIVE_TIMEOUT_SECONDS: '2460'
         with:
           api-level: ${{ env.API_LEVEL }}
           target: google_apis
