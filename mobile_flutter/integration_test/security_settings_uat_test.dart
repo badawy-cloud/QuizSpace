@@ -136,9 +136,15 @@ void main() {
 
     // The real settings screen, not a stand-in: the report was about what a
     // member sees when he opens it.
+    // SettingsScreen's own root is QsPaper, not a Scaffold: in the app it is
+    // hosted inside the shell's Scaffold, which is where its text fields get
+    // the Material they draw on. Pumping the screen bare left them with no
+    // Material ancestor above them, and the debug assertion for that failed
+    // the drive six times over fields that work in the app. The host here is
+    // the one the app gives it.
     await tester.pumpWidget(MaterialApp(
       debugShowCheckedModeBanner: false,
-      home: SettingsScreen(repository: repository),
+      home: Scaffold(body: SettingsScreen(repository: repository)),
     ));
     await tester.pump(const Duration(seconds: 2));
     await uatShot(binding, '40-settings-opened');
