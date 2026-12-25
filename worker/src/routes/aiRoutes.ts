@@ -875,9 +875,6 @@ export async function handleAiRoutes(
     let printedKeyDisagreed = 0;
     let printedKeyLabels = 0;
     let printedKeyUsable = 0;
-    // Rows whose answer came from the printed label's words because its letter named a different
-    // option: the band prints the option's own text, so those words are the file's.
-    let printedKeyWordingWins = 0;
     // Rows a scan read whose stem is only partly in the transcription: kept and flagged, counted apart
     // from the rows that were dropped.
     let flaggedNotInSource = 0;
@@ -1075,7 +1072,6 @@ export async function handleAiRoutes(
           printedKeyDisagreed += labeled.report.disagreed;
           printedKeyLabels += labeled.report.labels;
           printedKeyUsable += labeled.report.usable;
-          printedKeyWordingWins += labeled.report.wordingWon;
           if (labeled.report.dropped) {
             answerLabelsDropped += labeled.report.dropped;
             for (const sample of labeled.report.droppedSamples) {
@@ -1415,7 +1411,7 @@ export async function handleAiRoutes(
       essayAnswersDropped,
       essayAnswerSamples,
       modelAnswersAttached,
-      printedKey: { labels: printedKeyLabels, usable: printedKeyUsable, overrode: printedKeyOverrode, disagreed: printedKeyDisagreed, wordingWins: printedKeyWordingWins },
+      printedKey: { labels: printedKeyLabels, usable: printedKeyUsable, overrode: printedKeyOverrode, disagreed: printedKeyDisagreed },
       answerLabelsDropped,
       answerLabelSamples,
       textUnclearRows: unclearRows.length,
