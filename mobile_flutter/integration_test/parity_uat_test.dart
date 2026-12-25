@@ -146,7 +146,7 @@ void main() {
     final problems = <String>[];
 
     app.main();
-    final opened = await pumpUntil(tester, find.byType(AuthScreen));
+    final opened = await uatOpenSignIn(tester, pumpUntil);
     expect(opened, isTrue, reason: 'the app never reached the sign-in screen: it crashed or stayed on a loading screen');
 
     final useAdmin = _adminEmail.isNotEmpty && _adminPassword.isNotEmpty;

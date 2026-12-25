@@ -56,7 +56,7 @@ void main() {
     }
 
     app.main();
-    final opened = await _pumpUntil(tester, find.byType(AuthScreen),
+    final opened = await uatOpenSignIn(tester, _pumpUntil,
         timeout: const Duration(seconds: 120));
     expect(opened, isTrue, reason: 'the app never reached the sign-in screen');
 

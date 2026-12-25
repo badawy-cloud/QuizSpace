@@ -142,7 +142,7 @@ void main() {
 
     app.main();
 
-    final opened = await pumpUntil(tester, find.byType(AuthScreen));
+    final opened = await uatOpenSignIn(tester, pumpUntil);
     expect(
       opened,
       isTrue,

@@ -36,7 +36,7 @@ void main() {
     await uatConvertSurface(binding);
 
     app.main();
-    expect(await _pumpUntil(tester, find.byType(AuthScreen)), isTrue,
+    expect(await uatOpenSignIn(tester, _pumpUntil), isTrue,
         reason: 'the app never reached the sign-in screen');
     if (_email.isEmpty || _password.isEmpty) {
       debugPrint('UAT: no UAT_EMAIL/UAT_PASSWORD supplied; nothing signed-in can run.');

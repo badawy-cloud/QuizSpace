@@ -49,7 +49,7 @@ void main() {
         reason: 'UAT_ADMIN_DELETE_TITLE must name the throwaway quiz to delete');
 
     app.main();
-    final opened = await _pumpUntil(tester, find.byType(AuthScreen));
+    final opened = await uatOpenSignIn(tester, _pumpUntil);
     expect(opened, isTrue, reason: 'the app never reached the sign-in screen');
 
     await tester.enterText(find.byType(TextFormField).at(0), _uatEmail);

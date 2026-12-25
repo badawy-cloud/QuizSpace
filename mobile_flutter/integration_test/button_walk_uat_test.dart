@@ -173,7 +173,7 @@ void main() {
     pinnedRequestObserver = _record;
 
     app.main();
-    final authShown = await _pumpUntil(tester, find.byType(AuthScreen));
+    final authShown = await uatOpenSignIn(tester, _pumpUntil);
     expect(authShown, isTrue,
         reason: 'the app never reached the sign-in screen: it crashed or stayed on a loading screen');
 

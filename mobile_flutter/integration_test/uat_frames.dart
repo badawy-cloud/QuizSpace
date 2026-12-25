@@ -16,7 +16,10 @@
 // rather than waited on.
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
+import 'package:quizspace_mobile/screens/auth_screen.dart';
 
 /// Converts the Flutter surface to an image view, which Android needs before it
 /// will hand a screenshot over. Returns whether it worked.
@@ -55,4 +58,27 @@ Future<void> uatShot(
 Future<void> uatHoldFrame(String label, {Duration hold = const Duration(seconds: 6)}) async {
   debugPrint('UAT: holding the $label frame for the device capture');
   await Future<void>.delayed(hold);
+}
+
+/// The app opens on the guest showcase, not on the sign-in form: the form is
+/// behind the showcase's own call to action. A drive that waits for AuthScreen
+/// on a fresh start waits forever, which is what happened on 25 December when
+/// the showcase landed and every drive began failing at its first assertion.
+/// This walks the same door a person does.
+Future<bool> uatOpenSignIn(
+  WidgetTester tester,
+  Future<bool> Function(WidgetTester, Finder, {Duration timeout}) pumpUntil, {
+  Duration timeout = const Duration(seconds: 90),
+}) async {
+  final auth = find.byType(AuthScreen);
+  if (await pumpUntil(tester, auth, timeout: timeout)) return true;
+  final cta = find.text('\u0625\u0646\u0634\u0627\u0621 \u062d\u0633\u0627\u0628 \u0645\u062c\u0627\u0646\u064a \u0623\u0648 \u062a\u0633\u062c\u064a\u0644 \u0627\u0644\u062f\u062e\u0648\u0644');
+  if (cta.evaluate().isNotEmpty) {
+    debugPrint('UAT: the guest showcase is up; opening the sign-in form the way a person does');
+    await tester.tap(cta.first, warnIfMissed: false);
+    await tester.pump(const Duration(milliseconds: 600));
+    if (await pumpUntil(tester, auth, timeout: const Duration(seconds: 45))) return true;
+  }
+  debugPrint('UAT: neither the sign-in form nor the showcase\'s call to action appeared');
+  return false;
 }

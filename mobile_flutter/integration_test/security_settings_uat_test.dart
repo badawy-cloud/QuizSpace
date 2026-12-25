@@ -108,7 +108,7 @@ void main() {
     final report = <String>[];
 
     app.main();
-    final opened = await _pumpUntil(tester, find.byType(AuthScreen));
+    final opened = await uatOpenSignIn(tester, _pumpUntil);
     expect(opened, isTrue,
         reason: 'the app never reached the sign-in screen: it crashed or stayed on a loading screen');
 

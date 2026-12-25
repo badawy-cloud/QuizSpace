@@ -93,7 +93,7 @@ void main() {
     await uatConvertSurface(binding);
 
     app.main();
-    final opened = await _pumpUntil(tester, find.byType(AuthScreen));
+    final opened = await uatOpenSignIn(tester, _pumpUntil);
     expect(opened, isTrue, reason: 'the app never reached the sign-in screen');
 
     if (_email.isEmpty || _password.isEmpty) {
