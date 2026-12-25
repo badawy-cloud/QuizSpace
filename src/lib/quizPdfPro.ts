@@ -742,7 +742,18 @@ function drawBookletCard(ctx: Ctx, question: Question, number: number, essayHeig
   const answerLetter = options.length && typeof question.correctIndex === 'number' && question.correctIndex >= 0 && question.correctIndex < options.length
     ? LETTERS[question.correctIndex]
     : '';
-  const answerLabelHeight = answerLetter ? 13 : 0;
+  // The letter and the option's own words, together: «الإجابة الصحيحة: (A) 1948». A bare letter is not
+  // a key a machine can attach - the extractor binds a printed label to an option by that option's
+  // wording, and once a transcription drops the letters printed beside the options, "A" names nothing.
+  // On a 50-question export every printed key was dropped that way and 14 rows came back with the last
+  // option chosen. The reference sheet the owner sent prints both, and so does this.
+  font(ctx, 'Cairo', 'bold', 7.5);
+  const answerText = answerLetter ? String(options[question.correctIndex] ?? '').trim() : '';
+  const answerLine = answerLetter
+    ? `${textOf('الإجابة الصحيحة')}: (${answerLetter})${answerText ? ` ${answerText}` : ''}`
+    : '';
+  const answerLines = answerLine ? wrap(ctx, answerLine, innerWidth) : [];
+  const answerLabelHeight = answerLines.length ? 6 + (answerLines.length - 1) * 9.5 + 7 : 0;
 
   const cardHeight =
     20 + (questionLines.length - 1) * 15 + 8 + (options.length ? optionsHeight : essayHeight + 8) + answerLabelHeight + explanationHeight + 14;
@@ -818,10 +829,10 @@ function drawBookletCard(ctx: Ctx, question: Question, number: number, essayHeig
     });
   }
 
-  if (answerLetter) {
+  if (answerLines.length) {
     font(ctx, 'Cairo', 'bold', 7.5);
     pdf.setTextColor(...GREEN_TEXT);
-    pdf.text(`${textOf('الإجابة الصحيحة')}: ${answerLetter}`, innerRight - 2, y + 7, { align: 'right' });
+    drawBlock(ctx, answerLines, innerRight - 2, y + 7, 9.5, 'right');
     y += answerLabelHeight;
   }
 
