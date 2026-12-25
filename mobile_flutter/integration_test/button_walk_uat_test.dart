@@ -110,16 +110,26 @@ const Map<String, String> _groupOf = <String, String>{
 Future<bool> _openGroupFor(WidgetTester tester, String id) async {
   final label = _groupOf[id];
   if (label == null) return false;
-  final header = find.descendant(of: find.byType(Drawer), matching: find.text(label));
-  if (header.evaluate().isEmpty) return false;
-  // The groups sit below the fold of a 300pt drawer, so a tap without this
-  // lands on nothing: the header has to be brought on screen first, the way a
-  // person scrolls the drawer to reach it.
-  await tester.ensureVisible(header.first);
-  await tester.pump(const Duration(milliseconds: 300));
-  await tester.tap(header.first, warnIfMissed: false);
-  await tester.pump(const Duration(milliseconds: 600));
-  return true;
+  final drawer = find.byType(Drawer);
+  final header = find.descendant(of: drawer, matching: find.text(label));
+  final scrollables = find.descendant(of: drawer, matching: find.byType(Scrollable));
+  // The drawer is a lazy list: a group below the fold is not built at all, so
+  // find.text cannot see it and ensureVisible has nothing to bring into view.
+  // Scroll the drawer down the way a person does, one page at a time, until the
+  // group's header is built, then open it.
+  for (var attempt = 0; attempt < 12; attempt++) {
+    if (header.evaluate().isNotEmpty) {
+      await tester.ensureVisible(header.first);
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.tap(header.first, warnIfMissed: false);
+      await tester.pump(const Duration(milliseconds: 600));
+      return true;
+    }
+    if (scrollables.evaluate().isEmpty) return false;
+    await tester.drag(scrollables.first, const Offset(0, -220));
+    await tester.pump(const Duration(milliseconds: 300));
+  }
+  return false;
 }
 
 /// Every request the pinned transport sent, in order, as "METHOD host/path".
