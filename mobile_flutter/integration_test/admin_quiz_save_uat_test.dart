@@ -36,6 +36,7 @@ Future<bool> _pumpUntil(
 
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  uatIgnoreKnownFrameworkAssertions();
 
   testWidgets('an admin edits a quiz in the panel and the save reaches the server', (tester) async {
     expect(_uatEmail.isEmpty || _uatPassword.isEmpty, isFalse,

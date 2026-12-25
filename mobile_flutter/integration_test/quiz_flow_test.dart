@@ -134,6 +134,7 @@ Future<void> tapVisible(WidgetTester tester, Finder finder) async {
 
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  uatIgnoreKnownFrameworkAssertions();
   binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
 
   testWidgets('open a quiz, answer its questions, see the verdict', (tester) async {

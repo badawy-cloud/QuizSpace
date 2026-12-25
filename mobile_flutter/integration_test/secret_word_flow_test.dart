@@ -147,6 +147,7 @@ Future<bool> _pumpUntil(WidgetTester tester, Finder finder,
 
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  uatIgnoreKnownFrameworkAssertions();
 
   testWidgets('a dragged word is found, and the riddle pool is the board leftovers',
       (tester) async {

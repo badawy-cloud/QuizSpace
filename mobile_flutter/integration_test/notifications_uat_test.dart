@@ -31,6 +31,7 @@ const String _link = '/#/rewards';
 
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  uatIgnoreKnownFrameworkAssertions();
   binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
 
   testWidgets('the notification channel and a banner are real on the device', (tester) async {

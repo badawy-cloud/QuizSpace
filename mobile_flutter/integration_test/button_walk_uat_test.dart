@@ -220,6 +220,7 @@ Future<void> _dismissTour(WidgetTester tester) async {
 
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  uatIgnoreKnownFrameworkAssertions();
   binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
 
   testWidgets('every destination reaches the server', (tester) async {

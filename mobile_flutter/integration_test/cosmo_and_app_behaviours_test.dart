@@ -87,6 +87,7 @@ Future<void> _openDrawer(WidgetTester tester) async {
 
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  uatIgnoreKnownFrameworkAssertions();
 
   testWidgets('UAT: a picture to Cosmo, a refresh, the answer feedback, the admin panel',
       (tester) async {

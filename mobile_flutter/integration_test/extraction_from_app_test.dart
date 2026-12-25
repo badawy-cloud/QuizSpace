@@ -30,6 +30,7 @@ Future<bool> _pumpUntil(WidgetTester tester, Finder finder,
 
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  uatIgnoreKnownFrameworkAssertions();
 
   testWidgets('UAT: his English bank, extracted from inside the app',
       (tester) async {

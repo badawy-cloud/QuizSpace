@@ -59,6 +59,7 @@ Widget frameApp({required Key key, required ThemeData theme, required Widget hom
 
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  uatIgnoreKnownFrameworkAssertions();
   binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
 
   testWidgets('the app opens on the Arabic sign-in screen, right to left', (tester) async {

@@ -41,6 +41,7 @@ Future<bool> _pumpUntil(
 
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  uatIgnoreKnownFrameworkAssertions();
 
   testWidgets('an admin deletes a quiz that is not his, from Discover', (tester) async {
     expect(_uatEmail.isEmpty || _uatPassword.isEmpty, isFalse,

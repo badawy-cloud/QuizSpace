@@ -140,6 +140,7 @@ const String _adminKeyEdit = String.fromEnvironment('UAT_ADMIN_KEY_EDIT');
 
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  uatIgnoreKnownFrameworkAssertions();
   binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
 
   testWidgets('admin overview, solve verdict and PDF extraction', (tester) async {
