@@ -229,7 +229,7 @@ void main() {
     // Printed the moment it is known, not at the end: a framework assertion
     // raised late in the walk used to take the whole report with it.
     void note(String line) {
-      note(line);
+      report.add(line);
       debugPrint('button walk: $line');
     }
 
