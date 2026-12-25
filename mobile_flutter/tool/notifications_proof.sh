@@ -23,12 +23,15 @@ mkdir -p logs build/uat-screenshots
 # trying while the drive runs; the test retries the banner for the same reason.
 (
   : > logs/notifications-grant.txt
-  for _ in $(seq 1 40); do
-    {
-      adb -s "$serial" shell pm grant "$package" android.permission.POST_NOTIFICATIONS
-      # The app-level switch the permission feeds; some images only honour this.
-      adb -s "$serial" shell appops set "$package" POST_NOTIFICATION allow
-    } >> logs/notifications-grant.txt 2>&1
+  # The app is not on the device until the drive has built and installed it,
+  # which takes minutes, so this waits for the package rather than guessing:
+  # it keeps trying until the grant actually lands.
+  for _ in $(seq 1 300); do
+    if adb -s "$serial" shell pm grant "$package" android.permission.POST_NOTIFICATIONS >> logs/notifications-grant.txt 2>&1; then
+      adb -s "$serial" shell appops set "$package" POST_NOTIFICATION allow >> logs/notifications-grant.txt 2>&1 || true
+      echo "granted POST_NOTIFICATIONS" >> logs/notifications-grant.txt
+      break
+    fi
     sleep 2
   done
 ) &
