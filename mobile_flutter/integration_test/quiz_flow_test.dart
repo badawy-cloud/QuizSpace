@@ -205,6 +205,10 @@ void main() {
     // finder across drags and failed with "Bad state: No element", which reported
     // a finder fault instead of a product one.
     await tapVisible(tester, find.text('مراجعة الإجابات'));
+    // The host photographs the display here, so the frame shows what the tap
+    // actually opened: the drive's own failure screenshot is taken after the
+    // process is gone and only ever catches the launcher.
+    await uatHoldFrame('quiz-after-review-tap');
     expect(await pumpUntil(tester, find.text('إجابة صحيحة')), isTrue, reason: 'the review never rendered');
     await tester.pump(const Duration(seconds: 1));
     await uatShot(binding, '16-quiz-review-top');

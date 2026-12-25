@@ -245,6 +245,9 @@ void main() {
     for (final word in puzzle.words) {
       await _dragWord(tester, puzzle, word);
     }
+    // The host photographs the display here: the stage that was played either
+    // shows the password tray, or shows where the drags actually left it.
+    await uatHoldFrame('stage-one-after-drags');
     expect(await _pumpUntil(tester, find.byKey(const ValueKey('bank-0'))),
         isTrue, reason: 'the password phase never appeared');
     await tester.pump(const Duration(milliseconds: 400));
