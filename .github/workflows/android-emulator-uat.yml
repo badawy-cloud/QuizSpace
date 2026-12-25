@@ -190,7 +190,8 @@ jobs:
             --dart-define=SUPABASE_URL="$SUPABASE_URL" \
             --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" \
             --dart-define=AI_WORKER_URL="$AI_WORKER_URL" \
-            --dart-define=GOOGLE_SERVER_CLIENT_ID="$GOOGLE_SERVER_CLIENT_ID"
+            --dart-define=GOOGLE_SERVER_CLIENT_ID="$GOOGLE_SERVER_CLIENT_ID" \
+            --dart-define=UAT_DISABLE_AUTO_ICON=true
           mkdir -p build/uat-artifact
           cp build/app/outputs/flutter-apk/app-debug.apk build/uat-artifact/apk-under-test.apk
           sha256sum build/uat-artifact/apk-under-test.apk

@@ -63,7 +63,15 @@ Future<void> main() async {
   // The launcher icon follows the season and the occasions when the
   // person turned that on in settings. Best-effort, never before the
   // first frame waits on it.
-  unawaited(AppIconService().applyAutoOnLaunch());
+  // Off in a UAT build, and only there. Switching the launcher alias that is
+  // hosting the running activity finishes that activity: on a fresh install the
+  // app closes itself about a second after its first frame, which is its own
+  // defect (reported separately) and is fatal to a drive, because the driver
+  // then waits on a VM service that no longer exists. A release build never
+  // carries this define.
+  if (!const bool.fromEnvironment('UAT_DISABLE_AUTO_ICON')) {
+    unawaited(AppIconService().applyAutoOnLaunch());
+  }
 
   unawaited(loadSecurityFlags()
       .then((flags) => setPinningAllowed(flags.pinningEnabled)));

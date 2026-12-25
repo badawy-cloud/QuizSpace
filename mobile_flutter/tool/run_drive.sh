@@ -88,6 +88,7 @@ timeout --signal=TERM --kill-after=120s "$timeout_seconds" \
     --dart-define=UAT_SIGNUP_EMAIL="${UAT_SIGNUP_EMAIL:-}" \
     --dart-define=UAT_SIGNUP_PASSWORD="${UAT_SIGNUP_PASSWORD:-}" \
     --dart-define=SECRET_WORD_REFERENCE_LAYOUT="${SECRET_WORD_REFERENCE_LAYOUT:-false}" \
+    --dart-define=UAT_DISABLE_AUTO_ICON=true \
     --dart-define=UAT_ADMIN_KEY_EDIT="${UAT_ADMIN_KEY_EDIT:-0}" \
     --dart-define=UAT_ADMIN_DELETE_TITLE="${UAT_ADMIN_DELETE_TITLE:-}" \
     --dart-define=UAT_ADMIN_SAVE_TITLE="${UAT_ADMIN_SAVE_TITLE:-}" \
