@@ -1986,6 +1986,27 @@ class QuizResultView extends StatefulWidget {
 class _QuizResultViewState extends State<QuizResultView> {
   bool _reviewOpen = false;
 
+  /// The review opens below the verdict, out of sight on a phone: without this
+  /// the button looked like it did nothing (the frame taken six seconds after
+  /// the tap showed the verdict, unchanged, with the button still saying
+  /// «مراجعة الإجابات»).
+  final GlobalKey _reviewSectionKey = GlobalKey();
+
+  void _toggleReview() {
+    setState(() => _reviewOpen = !_reviewOpen);
+    if (!_reviewOpen) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final context = _reviewSectionKey.currentContext;
+      if (context == null) return;
+      Scrollable.ensureVisible(
+        context,
+        duration: const Duration(milliseconds: 420),
+        curve: Curves.easeOutCubic,
+        alignment: 0.0,
+      );
+    });
+  }
+
   int get _score => int.tryParse('${widget.result['score'] ?? 0}') ?? 0;
 
   int get _total {
@@ -2211,8 +2232,7 @@ class _QuizResultViewState extends State<QuizResultView> {
                                 ? 'إخفاء مراجعة الإجابات'
                                 : 'مراجعة الإجابات',
                             icon: Icons.fact_check_outlined,
-                            onPressed: () =>
-                                setState(() => _reviewOpen = !_reviewOpen),
+                            onPressed: _toggleReview,
                           ),
                           const SizedBox(height: QsSpace.sm),
                           Row(
@@ -2262,8 +2282,9 @@ class _QuizResultViewState extends State<QuizResultView> {
                   ),
                   if (_reviewOpen) ...[
                     const SizedBox(height: QsSpace.lg),
-                    const QsRise(
-                      child: QsSectionHeader(
+                    QsRise(
+                      key: _reviewSectionKey,
+                      child: const QsSectionHeader(
                           title: 'التقرير المفصل للإجابات',
                           subtitle:
                               'كل الأسئلة مع الإجابة اللي سجلتها والشرح.'),
