@@ -112,7 +112,7 @@ Future<bool> _openGroupFor(WidgetTester tester, String id) async {
   if (label == null) return false;
   final drawer = find.byType(Drawer);
   final header = find.descendant(of: drawer, matching: find.text(label));
-  final scrollables = find.descendant(of: drawer, matching: find.byType(Scrollable));
+  final list = find.descendant(of: drawer, matching: find.byType(ListView));
   // The drawer is a lazy list: a group below the fold is not built at all, so
   // find.text cannot see it and ensureVisible has nothing to bring into view.
   // Scroll the drawer down the way a person does, one page at a time, until the
@@ -125,8 +125,8 @@ Future<bool> _openGroupFor(WidgetTester tester, String id) async {
       await tester.pump(const Duration(milliseconds: 600));
       return true;
     }
-    if (scrollables.evaluate().isEmpty) return false;
-    await tester.drag(scrollables.first, const Offset(0, -220));
+    if (list.evaluate().isEmpty) return false;
+    await tester.drag(list.first, const Offset(0, -220));
     await tester.pump(const Duration(milliseconds: 300));
   }
   return false;
@@ -183,8 +183,11 @@ Future<bool> _openDrawer(WidgetTester tester) async {
 Future<bool> _scrollDrawerTo(WidgetTester tester, String label) async {
   final row = _inDrawer(label);
   if (row.evaluate().isNotEmpty) return true;
+  // The drawer's search field carries a Scrollable of its own, so the first
+  // Scrollable inside the Drawer is the text field and dragging it does
+  // nothing. The list is the one to move.
   final scrollables = find.descendant(
-    of: find.byType(Drawer),
+    of: find.descendant(of: find.byType(Drawer), matching: find.byType(ListView)),
     matching: find.byType(Scrollable),
   );
   if (scrollables.evaluate().isEmpty) return false;
