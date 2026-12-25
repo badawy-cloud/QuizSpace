@@ -21,9 +21,8 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Checkout repository
-      uses: actions/checkout@v4
-
+    # The job checks the repository out first: a local action cannot be loaded
+    # from a workspace that is still empty.
     - name: Set up Java 17 for Android Gradle
       uses: actions/setup-java@v4
       with:

@@ -132,6 +132,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Set up the Android project
         uses: ./.github/actions/uat-android-setup
         with:
@@ -233,6 +236,9 @@ jobs:
             drive_seconds: '2160'
             soft: false
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Set up the Android project
         uses: ./.github/actions/uat-android-setup
         with:
@@ -299,6 +305,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Set up the Android project
         uses: ./.github/actions/uat-android-setup
         with:
@@ -369,6 +378,9 @@ jobs:
           - drive: extraction
             target: integration_test/extraction_from_app_test.dart
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Set up the Android project
         uses: ./.github/actions/uat-android-setup
         with:
@@ -435,6 +447,9 @@ jobs:
             target: integration_test/admin_quiz_save_uat_test.dart
             gated_on: save
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Set up the Android project
         uses: ./.github/actions/uat-android-setup
         with:
@@ -495,6 +510,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Set up the Android project
         uses: ./.github/actions/uat-android-setup
         with:
