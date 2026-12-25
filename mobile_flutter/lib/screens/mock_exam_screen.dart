@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:characters/characters.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -368,26 +369,40 @@ class MockExamView extends StatelessWidget {
           LayoutBuilder(builder: (context, constraints) {
             const gap = QsSpace.sm;
             final column = (constraints.maxWidth - gap) / 2;
-            final chips = <Widget>[
-              _ChoiceChip(
-                label: 'كل المواد',
-                detail: '$allCount سؤال',
-                selected: subject == '__all__',
-                onTap: () => onPickSubject('__all__'),
+            final chips = <(String, Widget)>[
+              (
+                'كل المواد',
+                _ChoiceChip(
+                  label: 'كل المواد',
+                  detail: '$allCount سؤال',
+                  selected: subject == '__all__',
+                  onTap: () => onPickSubject('__all__'),
+                )
               ),
               for (final entry in subjects)
-                _ChoiceChip(
-                  label: entry.label,
-                  detail: '${entry.questionCount} سؤال',
-                  selected: subject == entry.subject,
-                  onTap: () => onPickSubject(entry.subject),
+                (
+                  entry.label,
+                  _ChoiceChip(
+                    label: entry.label,
+                    detail: '${entry.questionCount} سؤال',
+                    selected: subject == entry.subject,
+                    onTap: () => onPickSubject(entry.subject),
+                  )
                 ),
             ];
             return Wrap(
               spacing: gap,
               runSpacing: gap,
               children: [
-                for (final chip in chips) SizedBox(width: column, child: chip),
+                // A subject too long for half a row takes the whole row rather
+                // than being cut to a stub.
+                for (final (label, chip) in chips)
+                  SizedBox(
+                    width: label.characters.length > 14
+                        ? constraints.maxWidth
+                        : column,
+                    child: chip,
+                  ),
               ],
             );
           }),
