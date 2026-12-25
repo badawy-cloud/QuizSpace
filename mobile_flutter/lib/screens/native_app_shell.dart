@@ -378,7 +378,10 @@ class _NativeAppShellState extends State<NativeAppShell>
     _ShellTab(
       id: 'error-bank',
       label: 'بنك الأخطاء',
-      title: 'بنك الأخطاء والمراجعة الذكية',
+      // The header bar is Youssef's and does not scale its title, so the
+      // long name truncated to «بنك الأخطاء والمراج..». The destination
+      // takes the short name the drawer already uses.
+      title: 'بنك الأخطاء',
       icon: Icons.fact_check_outlined,
       selectedIcon: Icons.fact_check_rounded,
       page: ErrorBankScreen(repository: widget.repository),
@@ -1034,8 +1037,11 @@ class _NativeAppShellState extends State<NativeAppShell>
             versionLabel: _versionLabel,
           ),
         ),
+        // Only the bar's own tabs have a bar to cover the system gesture
+        // strip; everywhere else (المتجر, العروض, الاشتراكات ...) dropping the
+        // bottom inset ran the last row under it and cut it.
         body: SafeArea(
-          bottom: false,
+          bottom: !showBottomBar,
           child: Column(
             children: [
               QsHeaderBar(
