@@ -41,6 +41,13 @@ focused_window() {
   adb -s "$serial" shell dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' || true
 }
 
+# The runner masks anything that matches a registered secret, and these are the
+# two that travel through this script. Registered before anything runs, so no
+# later line, no flutter output and no failure dump can print them.
+[ -n "${UAT_PASSWORD:-}" ] && echo "::add-mask::$UAT_PASSWORD"
+[ -n "${UAT_ADMIN_PASSWORD:-}" ] && echo "::add-mask::$UAT_ADMIN_PASSWORD"
+[ -n "${UAT_SIGNUP_PASSWORD:-}" ] && echo "::add-mask::$UAT_SIGNUP_PASSWORD"
+
 echo "== drive $name =="
 echo "target: $target"
 echo "ceiling: ${timeout_seconds}s"
