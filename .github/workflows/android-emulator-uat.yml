@@ -310,8 +310,12 @@ jobs:
           SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
           AI_WORKER_URL: ${{ secrets.VITE_AI_WORKER_URL }}
-          UAT_EMAIL: ${{ inputs.account == 'admin' && secrets.UAT_ADMIN_EMAIL || secrets.UAT_EMAIL }}
-          UAT_PASSWORD: ${{ inputs.account == 'admin' && secrets.UAT_ADMIN_PASSWORD || secrets.UAT_PASSWORD }}
+          # The UAT pair is refused by Firebase itself (INVALID_LOGIN_CREDENTIALS,
+          # run 51804830447), and so is the QA pair. The only credential this
+          # repository holds that signs in is the one the December signup drive
+          # created, so that is what the drives use.
+          UAT_EMAIL: ${{ inputs.account == 'admin' && secrets.UAT_ADMIN_EMAIL || secrets.UAT_SIGNUP_EMAIL }}
+          UAT_PASSWORD: ${{ inputs.account == 'admin' && secrets.UAT_ADMIN_PASSWORD || secrets.UAT_SIGNUP_PASSWORD }}
           UAT_ADMIN_EMAIL: ${{ secrets.UAT_ADMIN_EMAIL }}
           UAT_ADMIN_PASSWORD: ${{ secrets.UAT_ADMIN_PASSWORD }}
           SECRET_WORD_REFERENCE_LAYOUT: ${{ inputs.reference_layout == true }}
@@ -437,10 +441,16 @@ jobs:
           SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
           AI_WORKER_URL: ${{ secrets.VITE_AI_WORKER_URL }}
-          UAT_EMAIL: ${{ inputs.account == 'admin' && secrets.UAT_ADMIN_EMAIL || secrets.UAT_EMAIL }}
-          UAT_PASSWORD: ${{ inputs.account == 'admin' && secrets.UAT_ADMIN_PASSWORD || secrets.UAT_PASSWORD }}
-          UAT_SIGNUP_EMAIL: ${{ secrets.UAT_SIGNUP_EMAIL }}
-          UAT_SIGNUP_PASSWORD: ${{ secrets.UAT_SIGNUP_PASSWORD }}
+          # The UAT pair is refused by Firebase itself (INVALID_LOGIN_CREDENTIALS,
+          # run 51804830447), and so is the QA pair. The only credential this
+          # repository holds that signs in is the one the December signup drive
+          # created, so that is what the drives use.
+          UAT_EMAIL: ${{ inputs.account == 'admin' && secrets.UAT_ADMIN_EMAIL || secrets.UAT_SIGNUP_EMAIL }}
+          UAT_PASSWORD: ${{ inputs.account == 'admin' && secrets.UAT_ADMIN_PASSWORD || secrets.UAT_SIGNUP_PASSWORD }}
+          # The sign-up drive creates an account, so it is off: the address the
+          # drives sign in with is that same account and already exists.
+          UAT_SIGNUP_EMAIL: ''
+          UAT_SIGNUP_PASSWORD: ''
           SECRET_WORD_REFERENCE_LAYOUT: ${{ inputs.reference_layout == true }}
           UAT_APK_PATH: ${{ github.workspace }}/mobile_flutter/build/uat-artifact/apk-under-test.apk
           DRIVE_TIMEOUT_SECONDS: '720'
@@ -504,8 +514,12 @@ jobs:
           SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
           AI_WORKER_URL: ${{ secrets.VITE_AI_WORKER_URL }}
-          UAT_EMAIL: ${{ inputs.account == 'admin' && secrets.UAT_ADMIN_EMAIL || secrets.UAT_EMAIL }}
-          UAT_PASSWORD: ${{ inputs.account == 'admin' && secrets.UAT_ADMIN_PASSWORD || secrets.UAT_PASSWORD }}
+          # The UAT pair is refused by Firebase itself (INVALID_LOGIN_CREDENTIALS,
+          # run 51804830447), and so is the QA pair. The only credential this
+          # repository holds that signs in is the one the December signup drive
+          # created, so that is what the drives use.
+          UAT_EMAIL: ${{ inputs.account == 'admin' && secrets.UAT_ADMIN_EMAIL || secrets.UAT_SIGNUP_EMAIL }}
+          UAT_PASSWORD: ${{ inputs.account == 'admin' && secrets.UAT_ADMIN_PASSWORD || secrets.UAT_SIGNUP_PASSWORD }}
           UAT_ADMIN_EMAIL: ${{ secrets.UAT_ADMIN_EMAIL }}
           UAT_ADMIN_PASSWORD: ${{ secrets.UAT_ADMIN_PASSWORD }}
           DRIVE_TARGET: ${{ matrix.target }}
@@ -574,8 +588,8 @@ jobs:
           SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
           AI_WORKER_URL: ${{ secrets.VITE_AI_WORKER_URL }}
-          UAT_EMAIL: ${{ secrets.UAT_EMAIL }}
-          UAT_PASSWORD: ${{ secrets.UAT_PASSWORD }}
+          UAT_EMAIL: ${{ secrets.UAT_SIGNUP_EMAIL }}
+          UAT_PASSWORD: ${{ secrets.UAT_SIGNUP_PASSWORD }}
           UAT_ADMIN_DELETE_TITLE: ${{ inputs.admin_delete_title }}
           UAT_ADMIN_SAVE_TITLE: ${{ inputs.admin_save_title }}
           UAT_ADMIN_SAVE_NEW_TITLE: ${{ inputs.admin_save_new_title }}
