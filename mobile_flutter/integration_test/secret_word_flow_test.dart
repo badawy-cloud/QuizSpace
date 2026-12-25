@@ -236,6 +236,16 @@ void main() {
       ),
     ));
     await tester.pump(const Duration(seconds: 1));
+    // No seed: the screen opens on the game's start screen, and the board is
+    // behind «ابدأ اللعب». The drive used to drag straight away, so its drags
+    // landed on the start screen and the stage never played (the frame taken
+    // after the last drag shows the start screen with «مراحل خلصتها 0»).
+    final start = find.text('ابدأ اللعب');
+    if (start.evaluate().isNotEmpty) {
+      debugPrint('UAT: the game opens on its start screen; starting stage one');
+      await tester.tap(start.first, warnIfMissed: false);
+      await tester.pump(const Duration(milliseconds: 800));
+    }
     expect(await _pumpUntil(tester, find.byKey(_boardKey)), isTrue,
         reason: 'the board never rendered on the device');
     await tester.pump(const Duration(milliseconds: 400));
