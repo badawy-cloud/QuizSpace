@@ -1,12 +1,11 @@
 import 'dart:async';
 import '../arcade/secret_word_progress.dart';
 import 'dart:convert';
-
-import 'package:flutter/foundation.dart';
 import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:firebase_auth/firebase_auth.dart' as firebase;
+import 'package:flutter/foundation.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -3777,6 +3776,16 @@ class QuizSpaceRepository {
       // The server answered, whatever it said: the road is open.
       ConnectivityService.instance.reportOnline();
       if (httpResponse.statusCode < 200 || httpResponse.statusCode >= 300) {
+        // The member only ever sees the friendly Arabic line below, so a
+        // failed action left no trace of what the server actually said: the
+        // parity drive could report "check_answer did not answer" and nothing
+        // more (run 51843986119). Debug builds now print the action, the
+        // status and the server's own message, which is what tells an expired
+        // session from a rate limit from a bad request.
+        if (kDebugMode) {
+          debugPrint('UAT net: $action -> HTTP ${httpResponse.statusCode} '
+              '${rawBody.length > 400 ? rawBody.substring(0, 400) : rawBody}');
+        }
         final serverMessage = (body['error'] ?? '').toString().trim();
         throw MobileSessionException(
           serverMessage.isEmpty
