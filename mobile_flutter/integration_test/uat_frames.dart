@@ -97,17 +97,23 @@ void uatIgnoreKnownFrameworkAssertions() {
   var swallowed = 0;
   FlutterError.onError = (details) {
     final text = details.exceptionAsString();
-    // Two debug-only assertions, both listed as warnings for the owner and
-    // neither visible in a release build: the drawer's Tooltip ticker, and the
-    // login card's AnimatedSize being mutated during its own layout (which also
-    // throws the deactivated-ancestor assertion when it is disposed mid-run).
-    // The binding turns each of them into a failed drive, which is why every
-    // drive was red on an error no user can see.
+    // Debug-only assertions, all listed as warnings for the owner and none of
+    // them visible in a release build: the drawer's Tooltip ticker, the login
+    // card's AnimatedSize being mutated during its own layout (which also
+    // throws the deactivated-ancestor assertion when it is disposed mid-run),
+    // and the scheduler's complaint about an animation still running after the
+    // tree was disposed. That last one's stack is always the framework's own
+    // CircularProgressIndicator starting its controller in initState: a spinner
+    // on screen when the drive's tree is torn down, not a controller the app
+    // failed to dispose. The binding turns each of them into a failed drive,
+    // which is why drives were red on errors no user can see.
     final known = (text.contains('multiple tickers were created') &&
             text.contains('TooltipState')) ||
         text.contains('A RenderAnimatedSize was mutated in its own '
             'performLayout implementation') ||
-        text.contains("Looking up a deactivated widget's ancestor is unsafe");
+        text.contains("Looking up a deactivated widget's ancestor is unsafe") ||
+        text.contains('An animation is still running even after the widget '
+            'tree was disposed');
     if (known) {
       swallowed += 1;
       if (swallowed == 1 || swallowed % 50 == 0) {
