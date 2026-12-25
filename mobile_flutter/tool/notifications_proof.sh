@@ -22,8 +22,13 @@ mkdir -p logs build/uat-screenshots
 # The app is not on the device until the drive installs it, so this keeps
 # trying while the drive runs; the test retries the banner for the same reason.
 (
+  : > logs/notifications-grant.txt
   for _ in $(seq 1 40); do
-    adb -s "$serial" shell pm grant "$package" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
+    {
+      adb -s "$serial" shell pm grant "$package" android.permission.POST_NOTIFICATIONS
+      # The app-level switch the permission feeds; some images only honour this.
+      adb -s "$serial" shell appops set "$package" POST_NOTIFICATION allow
+    } >> logs/notifications-grant.txt 2>&1
     sleep 2
   done
 ) &
