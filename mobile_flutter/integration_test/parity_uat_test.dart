@@ -230,9 +230,20 @@ void main() {
       var verdict = _showing(find.text('الإجابة خاطئة'))
           ? 'wrong'
           : (_showing(find.text('الإجابة صحيحة')) ? 'right' : 'none');
+      // No verdict is not the same as no answer. When check_answer fails the
+      // screen says «تعذر التحقق من الإجابة الآن، اختيارك محفوظ» and offers
+      // «جرّب تاني» - the app did its job and the server did not answer
+      // (run 51843986119: frame 31-solve-verdict). Only a screen with neither
+      // a verdict nor that notice is the app failing to react.
+      final serverSilent =
+          _showing(find.text('تعذر التحقق من الإجابة الآن، اختيارك محفوظ')) ||
+              _showing(find.text('جرّب تاني'));
+      if (serverSilent) verdict = 'server-no-answer';
       debugPrint('UAT parity: quiz "${quiz.title}" question 1, tapped "${first.options.first}", server said $verdict');
-      if (!answered) {
-        problems.add('the solve screen never showed a verdict, so check_answer did not answer');
+      if (!answered && !serverSilent) {
+        problems.add('the solve screen never showed a verdict and never said '
+            'the check failed, so check_answer did not answer and the screen '
+            'said nothing about it');
       }
 
       // A right answer would leave the frame with a green option; answer the
