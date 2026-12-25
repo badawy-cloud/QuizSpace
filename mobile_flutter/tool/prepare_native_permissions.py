@@ -143,13 +143,12 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
                 "show" -> {
-                    showNotification(
+                    result.success(showNotification(
                         title = call.argument<String>("title").orEmpty(),
                         body = call.argument<String>("body").orEmpty(),
                         channelId = call.argument<String>("channelId") ?: defaultNotificationChannelId,
                         link = call.argument<String>("link"),
-                    )
-                    result.success(true)
+                    ))
                 }
                 "cancelAll" -> {
                     NotificationManagerCompat.from(this).cancelAll()
@@ -480,12 +479,14 @@ class MainActivity : FlutterActivity() {
      * tap carries the link the payload carried, so it lands on the same screen a
      * shared link would.
      */
-    private fun showNotification(title: String, body: String, channelId: String, link: String?) {
+    private fun showNotification(title: String, body: String, channelId: String, link: String?): Boolean {
         ensureNotificationChannel(channelId)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
-            return
+            // The system would drop it, so say so rather than reporting a banner
+            // that never appears.
+            return false
         }
         val id = nextNotificationId++
         val intent = Intent(this, MainActivity::class.java).apply {
@@ -507,7 +508,12 @@ class MainActivity : FlutterActivity() {
             .setAutoCancel(true)
             .setContentIntent(pending)
             .build()
-        NotificationManagerCompat.from(this).notify(id, notification)
+        return try {
+            NotificationManagerCompat.from(this).notify(id, notification)
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun requestPermission(call: MethodCall, result: MethodChannel.Result) {

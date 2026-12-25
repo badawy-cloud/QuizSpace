@@ -71,6 +71,52 @@ const List<List<String>> _destinations = <List<String>>[
   <String>['profile', 'الملف'],
 ];
 
+/// Which drawer group holds each destination. The drawer is an accordion of
+/// five groups («تعلّم», «تواصل», «تقدّمي», «أدوات», «حساب»), so a row that is not
+/// in the open group is not missing, it is folded away. Hard-coded for the same
+/// reason the destination list is: this is the screen's contract.
+const Map<String, String> _groupOf = <String, String>{
+  'landing': 'تعلّم',
+  'explore': 'تعلّم',
+  'categories': 'تعلّم',
+  'create': 'تعلّم',
+  'my-quizzes': 'تعلّم',
+  'bookmarks': 'تعلّم',
+  'classrooms': 'تعلّم',
+  'community': 'تواصل',
+  'messages': 'تواصل',
+  'knowledge-duel': 'تواصل',
+  'analytics': 'تقدّمي',
+  'mock-exam': 'تقدّمي',
+  'error-bank': 'تقدّمي',
+  'leaderboard': 'تقدّمي',
+  'achievements': 'تقدّمي',
+  'rewards': 'تقدّمي',
+  'daily-tasks': 'تقدّمي',
+  'store': 'تقدّمي',
+  'offers': 'تقدّمي',
+  'billing': 'تقدّمي',
+  'aichat': 'أدوات',
+  'whiteboard': 'أدوات',
+  'notifications': 'حساب',
+  'profile': 'حساب',
+  'customization': 'حساب',
+  'settings': 'حساب',
+  'support': 'حساب',
+  'admin': 'حساب',
+};
+
+/// Opens the group that holds [id], so the row can be reached.
+Future<bool> _openGroupFor(WidgetTester tester, String id) async {
+  final label = _groupOf[id];
+  if (label == null) return false;
+  final header = find.descendant(of: find.byType(Drawer), matching: find.text(label));
+  if (header.evaluate().isEmpty) return false;
+  await tester.tap(header.first, warnIfMissed: false);
+  await tester.pump(const Duration(milliseconds: 500));
+  return true;
+}
+
 /// Every request the pinned transport sent, in order, as "METHOD host/path".
 final List<String> _requests = <String>[];
 
@@ -214,7 +260,14 @@ void main() {
         await uatShot(binding, '5${index.toString().padLeft(2, '0')}-$id-no-drawer');
         continue;
       }
-      final found = await _scrollDrawerTo(tester, label);
+      var found = await _scrollDrawerTo(tester, label);
+      if (!found) {
+        // Folded away, not missing: open the group this row lives in and look
+        // again before calling it absent.
+        if (await _openGroupFor(tester, id)) {
+          found = await _scrollDrawerTo(tester, label);
+        }
+      }
       if (!found) {
         report.add('$id: ROW NOT IN THE DRAWER («$label» not found)');
         dead.add('$id (missing row)');

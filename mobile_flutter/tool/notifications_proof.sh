@@ -15,6 +15,12 @@ package="${PACKAGE:-com.quizspace.badawy}"
 cd "$(dirname "$0")/.." || exit 1
 mkdir -p logs build/uat-screenshots
 
+# Android 13 and later drop every notification from an app that has not been
+# granted POST_NOTIFICATIONS, and the app only asks for it once someone signs
+# in. This drive has no account, so the permission is granted here: the run is
+# about the channel and the banner, not about the permission prompt.
+adb -s "$serial" shell pm grant "$package" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
+
 export DRIVE_TARGET=integration_test/notifications_uat_test.dart
 export DRIVE_NAME=notifications
 export DRIVE_TIMEOUT_SECONDS="${DRIVE_TIMEOUT_SECONDS:-600}"
@@ -27,7 +33,7 @@ channel_block=$(grep -A6 'quizspace_default' logs/notifications-dumpsys.txt | he
 printf '%s\n' "$channel_block" | tee logs/notifications-channel.txt
 
 echo "== the posted notification, from the device =="
-adb -s "$serial" shell dumpsys notification --noredact | grep -A12 'pkg=com.quizspace.badawy' > logs/notifications-posted.txt 2>&1 || true
+adb -s "$serial" shell dumpsys notification --noredact | grep -A20 -E 'NotificationRecord.*com.quizspace.badawy|pkg=com.quizspace.badawy' > logs/notifications-posted.txt 2>&1 || true
 head -n 30 logs/notifications-posted.txt
 
 # The shade, opened the way a person opens it, with the banner in it.
@@ -39,7 +45,7 @@ adb -s "$serial" shell cmd statusbar collapse >/dev/null 2>&1 || true
 
 channel=0
 grep -q 'quizspace_default' logs/notifications-channel.txt && channel=1
-importance=$(grep -oE 'importance=[A-Z_]+' logs/notifications-channel.txt | head -n1 || true)
+importance=$(grep -oE 'mImportance=[0-9]+' logs/notifications-channel.txt | head -n1 || true)
 posted=0
 grep -q 'إشعار تجريبي' logs/notifications-posted.txt && posted=1
 link=0
