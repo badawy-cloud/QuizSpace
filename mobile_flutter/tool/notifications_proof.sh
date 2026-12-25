@@ -19,13 +19,22 @@ mkdir -p logs build/uat-screenshots
 # granted POST_NOTIFICATIONS, and the app only asks for it once someone signs
 # in. This drive has no account, so the permission is granted here: the run is
 # about the channel and the banner, not about the permission prompt.
-adb -s "$serial" shell pm grant "$package" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
+# The app is not on the device until the drive installs it, so this keeps
+# trying while the drive runs; the test retries the banner for the same reason.
+(
+  for _ in $(seq 1 40); do
+    adb -s "$serial" shell pm grant "$package" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
+    sleep 2
+  done
+) &
+grant_loop=$!
 
 export DRIVE_TARGET=integration_test/notifications_uat_test.dart
 export DRIVE_NAME=notifications
 export DRIVE_TIMEOUT_SECONDS="${DRIVE_TIMEOUT_SECONDS:-600}"
 bash tool/run_drive.sh
 drive=$?
+kill "$grant_loop" 2>/dev/null || true
 
 echo "== the channel, from the device =="
 adb -s "$serial" shell dumpsys notification --noredact > logs/notifications-dumpsys.txt 2>&1 || true

@@ -40,13 +40,25 @@ void main() {
     expect(created, isTrue, reason: 'the native side refused to create the channel the server names');
     debugPrint('UAT: the $_channelId channel exists');
 
-    final shown = await _notifications.invokeMethod<bool>('show', <String, Object?>{
-      'title': _title,
-      'body': _body,
-      'channelId': _channelId,
-      'link': _link,
-    });
-    expect(shown, isTrue, reason: 'the native side refused to draw the notification');
+    // Android refuses the banner until POST_NOTIFICATIONS is granted, and the
+    // app only asks for it once someone signs in, which this drive does not do.
+    // The host grants it while this runs, and the app is installed a few seconds
+    // into the drive, so the ask is retried until it lands or the wait is over.
+    var shown = false;
+    for (var attempt = 1; attempt <= 20 && !shown; attempt++) {
+      shown = await _notifications.invokeMethod<bool>('show', <String, Object?>{
+            'title': _title,
+            'body': _body,
+            'channelId': _channelId,
+            'link': _link,
+          }) ??
+          false;
+      if (!shown) {
+        debugPrint('UAT: the banner was refused (attempt $attempt); waiting for the permission');
+        await Future<void>.delayed(const Duration(seconds: 2));
+      }
+    }
+    expect(shown, isTrue, reason: 'the native side refused to draw the notification for 40 seconds');
     debugPrint('UAT: the banner was posted on $_channelId');
 
     // The shade is what a person sees, so the frame is the shade.
