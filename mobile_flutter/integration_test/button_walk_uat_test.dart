@@ -328,10 +328,16 @@ void main() {
       // what is left on screen, so the gesture strip and the last row are in
       // the same frame.
       if (_scrollToEndIds.contains(id)) {
-        for (var drag = 0; drag < 8; drag++) {
-          await tester.dragFrom(
-              const Offset(360, 1250), const Offset(0, -620));
-          await tester.pump(const Duration(milliseconds: 350));
+        // Drag the page's own vertical scrollable, not a point on the screen:
+        // the walk runs on a converted surface, and a fixed point in logical
+        // pixels missed the list entirely - the "bottom" frames came back
+        // byte-identical to the tops.
+        final vertical = find.byWidgetPredicate((w) =>
+            w is Scrollable && w.axisDirection == AxisDirection.down);
+        for (var drag = 0; drag < 10; drag++) {
+          if (vertical.evaluate().isEmpty) break;
+          await tester.drag(vertical.first, const Offset(0, -560));
+          await tester.pump(const Duration(milliseconds: 300));
         }
         await _wait(tester, seconds: 2);
         await uatHoldFrame('$id-bottom');
