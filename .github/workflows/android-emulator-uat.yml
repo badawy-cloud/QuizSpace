@@ -295,6 +295,61 @@ jobs:
           retention-days: 30
 
   # ---------------------------------------------------------------------------
+  # The notification chain, which needs no account: the app's own channel, the
+  # banner it draws for a push that arrives while it is open, and the link a tap
+  # carries. The proof is read back out of Android itself, not out of the app.
+  # ---------------------------------------------------------------------------
+  notifications:
+    name: Drive - notification channel and banner
+    needs: build-debug-apk
+    if: inputs.skip_drives != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up the Android project
+        uses: ./.github/actions/uat-android-setup
+        with:
+          firebase_config_json: ${{ secrets.FIREBASE_ANDROID_CONFIG_JSON }}
+          uat_manifest: '1'
+
+      - name: Enable KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Boot the emulator and run the notification proof
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          AI_WORKER_URL: ${{ secrets.VITE_AI_WORKER_URL }}
+          DRIVE_TIMEOUT_SECONDS: '1200'
+        with:
+          api-level: ${{ env.API_LEVEL }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
+          script: bash mobile_flutter/tool/notifications_proof.sh
+
+      - name: Upload the notification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: uat-${{ github.run_number }}-notifications
+          path: |
+            mobile_flutter/build/uat-screenshots/
+            mobile_flutter/logs/
+          if-no-files-found: warn
+          retention-days: 30
+
+  # ---------------------------------------------------------------------------
   # The launch session: installs the APK under test the way a person does,
   # proves a window of ours is actually on screen, then runs the launch,
   # secret-word and quiz drives against it.

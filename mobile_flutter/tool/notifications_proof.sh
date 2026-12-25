@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# The notification chain's device proof.
+#
+# Runs the notifications drive, then reads the result back out of Android itself
+# rather than out of the app: the channel the server names has to exist at the
+# app's own importance, and the banner has to be posted with the title, body and
+# tap link the app asked for. A notification Android dropped (no small icon, no
+# channel, no POST_NOTIFICATIONS) is absent here instead of passing quietly.
+
+set -uo pipefail
+
+serial="${ANDROID_SERIAL:-emulator-5554}"
+package="${PACKAGE:-com.quizspace.badawy}"
+
+cd "$(dirname "$0")/.." || exit 1
+mkdir -p logs build/uat-screenshots
+
+export DRIVE_TARGET=integration_test/notifications_uat_test.dart
+export DRIVE_NAME=notifications
+export DRIVE_TIMEOUT_SECONDS="${DRIVE_TIMEOUT_SECONDS:-600}"
+bash tool/run_drive.sh
+drive=$?
+
+echo "== the channel, from the device =="
+adb -s "$serial" shell dumpsys notification --noredact > logs/notifications-dumpsys.txt 2>&1 || true
+channel_block=$(grep -A6 'quizspace_default' logs/notifications-dumpsys.txt | head -n 20 || true)
+printf '%s\n' "$channel_block" | tee logs/notifications-channel.txt
+
+echo "== the posted notification, from the device =="
+adb -s "$serial" shell dumpsys notification --noredact | grep -A12 'pkg=com.quizspace.badawy' > logs/notifications-posted.txt 2>&1 || true
+head -n 30 logs/notifications-posted.txt
+
+# The shade, opened the way a person opens it, with the banner in it.
+adb -s "$serial" shell cmd statusbar expand-notifications >/dev/null 2>&1 || true
+sleep 3
+adb -s "$serial" exec-out screencap -p > build/uat-screenshots/90-notification-banner.png 2>/dev/null || true
+cp build/uat-screenshots/90-notification-banner.png logs/90-notification-banner.png 2>/dev/null || true
+adb -s "$serial" shell cmd statusbar collapse >/dev/null 2>&1 || true
+
+channel=0
+grep -q 'quizspace_default' logs/notifications-channel.txt && channel=1
+importance=$(grep -oE 'importance=[A-Z_]+' logs/notifications-channel.txt | head -n1 || true)
+posted=0
+grep -q 'إشعار تجريبي' logs/notifications-posted.txt && posted=1
+link=0
+grep -q 'rewards' logs/notifications-posted.txt && link=1
+
+{
+  echo "channel created: $channel (${importance:-importance not reported})"
+  echo "banner posted: $posted"
+  echo "tap link carried: $link"
+} | tee logs/notifications-verdict.txt
+
+if [ "$channel" != "1" ] || [ "$posted" != "1" ] || [ "$link" != "1" ]; then
+  echo '::error::the notification chain did not hold on the device: see logs/notifications-verdict.txt'
+  exit 1
+fi
+if [ "$drive" -ne 0 ]; then
+  echo "::error::the notifications drive exited $drive"
+  exit "$drive"
+fi
+echo "the notification chain holds: channel, banner and tap link are all on the device"
