@@ -226,6 +226,13 @@ void main() {
     final report = <String>[];
     final dead = <String>[];
 
+    // Printed the moment it is known, not at the end: a framework assertion
+    // raised late in the walk used to take the whole report with it.
+    void note(String line) {
+      note(line);
+      debugPrint('button walk: $line');
+    }
+
     expect(
       _email.isNotEmpty && _password.isNotEmpty,
       isTrue,
@@ -258,7 +265,7 @@ void main() {
     // The shell's own first load - profile, inbox, the plan - is what the
     // header draws from. It is not attributed to a destination.
     await _wait(tester, seconds: 5);
-    report.add('shell: opened; start-up requests = ${_requests.length}');
+    note('shell: opened; start-up requests = ${_requests.length}');
     // Every screen this walk opens is held for the host sampler, which names the
     // frame after the label. The in-app capture below can fail on the emulator;
     // the photograph of the display cannot.
@@ -272,7 +279,7 @@ void main() {
       final label = destination[1];
       final opened = await _openDrawer(tester);
       if (!opened) {
-        report.add('$id: DRAWER DID NOT OPEN - the menu button is gone or the drawer never mounted');
+        note('$id: DRAWER DID NOT OPEN - the menu button is gone or the drawer never mounted');
         dead.add('$id (drawer)');
         await uatHoldFrame('$id-no-drawer');
         await uatShot(binding, '5${index.toString().padLeft(2, '0')}-$id-no-drawer');
@@ -287,7 +294,7 @@ void main() {
         }
       }
       if (!found) {
-        report.add('$id: ROW NOT IN THE DRAWER («$label» not found)');
+        note('$id: ROW NOT IN THE DRAWER («$label» not found)');
         dead.add('$id (missing row)');
         await uatHoldFrame('$id-no-row');
         await uatShot(binding, '5${index.toString().padLeft(2, '0')}-$id-no-row');
@@ -310,14 +317,14 @@ void main() {
       await uatHoldFrame(id);
       await uatShot(binding, '5${index.toString().padLeft(2, '0')}-$id');
       if (made.isEmpty) {
-        report.add('$id: 0 requests | NOTHING REACHED THE SERVER on open');
+        note('$id: 0 requests | NOTHING REACHED THE SERVER on open');
         dead.add(id);
       } else {
-        report.add('$id: ${made.length} request(s) | ${unique.join(' ; ')}');
+        note('$id: ${made.length} request(s) | ${unique.join(' ; ')}');
       }
     }
 
-    report.add('dead on open (no request at all): ${dead.isEmpty ? 'none' : dead.join(', ')}');
+    note('dead on open (no request at all): ${dead.isEmpty ? 'none' : dead.join(', ')}');
     debugPrint('button walk report:\n${report.join('\n')}');
   });
 }
