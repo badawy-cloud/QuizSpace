@@ -335,13 +335,17 @@ void main() {
         final vertical = find.byWidgetPredicate((w) =>
             w is Scrollable && w.axisDirection == AxisDirection.down);
         if (vertical.evaluate().isNotEmpty) {
-          // Jump to the end rather than guess how many drags the list needs:
-          // ten drags still left the store a screen short of its last row.
+          // Jump to the end, and again: a lazy list only builds its last rows
+          // once it is near them, and every row it builds moves the end
+          // further down. One jump left the store two screens short.
           final state = tester.state<ScrollableState>(vertical.first);
-          state.position.jumpTo(state.position.maxScrollExtent);
-          await tester.pump(const Duration(milliseconds: 400));
-          // A lazy list builds its last rows only once it is there.
-          await tester.pump(const Duration(milliseconds: 600));
+          for (var jump = 0; jump < 8; jump++) {
+            state.position.jumpTo(state.position.maxScrollExtent);
+            await tester.pump(const Duration(milliseconds: 350));
+          }
+          debugPrint('UAT walk: $id bottom at '
+              '${state.position.pixels.toStringAsFixed(0)} of '
+              '${state.position.maxScrollExtent.toStringAsFixed(0)}');
         }
         await _wait(tester, seconds: 2);
         await uatHoldFrame('$id-bottom');
