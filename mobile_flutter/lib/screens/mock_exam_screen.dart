@@ -363,10 +363,12 @@ class MockExamView extends StatelessWidget {
         children: [
           Text('المادة', style: QsType.cardTitle(t).copyWith(fontSize: 15)),
           const SizedBox(height: QsSpace.sm),
-          Wrap(
-            spacing: QsSpace.sm,
-            runSpacing: QsSpace.sm,
-            children: [
+          // Two even columns. A free-wrap of chips of different widths made
+          // every row start at a different place, so the block zigzagged.
+          LayoutBuilder(builder: (context, constraints) {
+            const gap = QsSpace.sm;
+            final column = (constraints.maxWidth - gap) / 2;
+            final chips = <Widget>[
               _ChoiceChip(
                 label: 'كل المواد',
                 detail: '$allCount سؤال',
@@ -380,8 +382,15 @@ class MockExamView extends StatelessWidget {
                   selected: subject == entry.subject,
                   onTap: () => onPickSubject(entry.subject),
                 ),
-            ],
-          ),
+            ];
+            return Wrap(
+              spacing: gap,
+              runSpacing: gap,
+              children: [
+                for (final chip in chips) SizedBox(width: column, child: chip),
+              ],
+            );
+          }),
           const SizedBox(height: QsSpace.lg),
           Text('عدد الأسئلة',
               style: QsType.cardTitle(t).copyWith(fontSize: 15)),
@@ -696,12 +705,16 @@ class _ChoiceChip extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                label,
-                style: QsType.micro(t).copyWith(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w800,
-                  color: selected ? t.onPrimary : t.ink,
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: QsType.micro(t).copyWith(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w800,
+                    color: selected ? t.onPrimary : t.ink,
+                  ),
                 ),
               ),
               if (detail != null) ...[

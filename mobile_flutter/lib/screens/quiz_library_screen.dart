@@ -232,8 +232,10 @@ class _QuizLibraryViewState extends State<QuizLibraryView> {
                   Expanded(
                       child: Text('اختباراتي',
                           style: QsType.hero(t).copyWith(fontSize: 24))),
+                  // A bare «0» between the refresh chip and the heading read
+                  // as a stray badge; it is the count of the member's quizzes.
                   QsPill(
-                      label: qsIsolate('${quizzes.length}'),
+                      label: '${qsIsolate('${quizzes.length}')} اختبار',
                       tone: QsPillTone.brass),
                   const SizedBox(width: QsSpace.sm),
                   QsPressable(
@@ -291,16 +293,13 @@ class _QuizLibraryViewState extends State<QuizLibraryView> {
                   body: widget.errorMessage!,
                   onRetry: () => widget.onRefresh())
             else if (quizzes.isEmpty)
-              QsEmptyState(
+              // One refresh, in the header above: the empty state used to
+              // carry a second one under the same words.
+              const QsEmptyState(
                 icon: Icons.menu_book_rounded,
                 title: 'لسه مفيش اختبارات منشورة',
                 body:
                     'استخدم تبويب إنشاء لعمل اختبار يدوي أو تجهيز اختبار من ملف.',
-                action: QsPrimaryButton(
-                    label: 'تحديث',
-                    icon: Icons.refresh_rounded,
-                    expand: false,
-                    onPressed: () => widget.onRefresh()),
               )
             else if (visible.isEmpty)
               QsEmptyState(

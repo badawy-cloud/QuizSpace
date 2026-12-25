@@ -1089,20 +1089,26 @@ class _NativeAppShellState extends State<NativeAppShell>
                               fading: index == _fadingIndex,
                               enterDx: _enterDx,
                               switchCount: _switchCount,
-                              // The creator's own السابق/التالي bar pins
-                              // to its page bottom; the floating bar
-                              // overlays the page, so the creator page
-                              // stops above it instead of underneath.
-                              child: _tabs[index].id == 'create'
-                                  ? Padding(
-                                      padding: EdgeInsets.only(
-                                        bottom: QsSpace.bottomBarClearanceFor(
-                                                context) -
-                                            QsSpace.xl,
-                                      ),
-                                      child: _tabs[index].page,
-                                    )
-                                  : _tabs[index].page,
+                              // The floating bar overlays the page, so the
+                              // page ends above it: the strip is reserved
+                              // here, once, for every destination. The
+                              // screens used to do this themselves and the
+                              // ones that forgot - categories, the mock
+                              // exam, the store - had their last card
+                              // sliced by the bar. The creator's own
+                              // السابق/التالي bar pins to its page bottom,
+                              // so its page stops one step higher.
+                              child: Padding(
+                                padding: EdgeInsets.only(
+                                  bottom: showBottomBar
+                                      ? QsSpace.bottomBarClearanceFor(context) -
+                                          (_tabs[index].id == 'create'
+                                              ? QsSpace.xl
+                                              : 0)
+                                      : 0,
+                                ),
+                                child: _tabs[index].page,
+                              ),
                             ),
                           ),
                       // The bar floats over the page on its main

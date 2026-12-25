@@ -1583,16 +1583,12 @@ class _SummaryChips extends StatelessWidget {
         done: hasCover,
       ),
     ];
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Row(
-        children: [
-          for (var i = 0; i < chips.length; i++) ...[
-            if (i > 0) const SizedBox(width: QsSpace.sm),
-            chips[i],
-          ],
-        ],
-      ),
+    // Wrapped, not scrolled: the strip used to run off the screen edge and
+    // cut the last chip mid-word («الوقت مفتـ…»). Every state now reads whole.
+    return Wrap(
+      spacing: QsSpace.sm,
+      runSpacing: QsSpace.sm,
+      children: chips,
     );
   }
 

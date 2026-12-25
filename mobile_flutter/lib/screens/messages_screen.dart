@@ -239,16 +239,28 @@ class _MessagesViewState extends State<MessagesView> {
                     semanticLabel: 'قائمة المحظورين',
                     onTap: widget.onOpenBlocked,
                     child: Container(
-                      width: 48,
                       height: 48,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
                       alignment: Alignment.center,
                       decoration: BoxDecoration(
                         color: t.paperDeep,
-                        shape: BoxShape.circle,
+                        borderRadius:
+                            BorderRadius.circular(QsRadius.chip),
                         border: Border.all(color: t.lineStrong),
                       ),
-                      child:
-                          Icon(Icons.block_rounded, size: 20, color: t.inkSoft),
+                      // It opens the blocked-members list, and it used to be
+                      // a bare circle with a «no entry» sign: a door with no
+                      // name on it.
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.block_rounded, size: 18, color: t.inkSoft),
+                          const SizedBox(width: 4),
+                          Text('المحظورين',
+                              style: QsType.micro(t)
+                                  .copyWith(color: t.inkSoft, fontSize: 11)),
+                        ],
+                      ),
                     ),
                   ),
                 ],

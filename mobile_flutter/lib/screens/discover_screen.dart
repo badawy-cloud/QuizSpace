@@ -459,8 +459,9 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       color: t.accent,
       backgroundColor: t.paperRaised,
       child: ListView.builder(
-        padding: EdgeInsets.fromLTRB(QsSpace.page, QsSpace.lg, QsSpace.page,
-            QsSpace.bottomBarClearanceFor(context)),
+        // The shell reserves the floating bar's strip for every page now.
+        padding: const EdgeInsets.fromLTRB(
+            QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.xl),
         itemCount: header.length + (showCards ? quizzes.length : 0),
         itemBuilder: (context, index) {
           if (index < header.length) return header[index];

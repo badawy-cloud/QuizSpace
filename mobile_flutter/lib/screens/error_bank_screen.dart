@@ -127,7 +127,12 @@ class _ErrorBankScreenState extends State<ErrorBankScreen> {
       backgroundColor: t.paper,
       appBar: AppBar(
         backgroundColor: t.paperRaised,
-        title: const Text('بنك الأخطاء والمراجعة الذكية'),
+        // Scales to the bar instead of truncating to «بنك الأخطاء والمراجـ…».
+        title: const FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: AlignmentDirectional.centerStart,
+          child: Text('بنك الأخطاء والمراجعة الذكية'),
+        ),
       ),
       body: QsPaper(
         child: _loading
