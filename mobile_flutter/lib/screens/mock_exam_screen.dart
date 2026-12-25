@@ -708,7 +708,9 @@ class _ChoiceChip extends StatelessWidget {
               Flexible(
                 child: Text(
                   label,
-                  maxLines: 1,
+                  // Two lines: a fixed column is narrow, and one line turned
+                  // every long subject into «الطب والصـ...».
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: QsType.micro(t).copyWith(
                     fontSize: 12.5,
