@@ -232,8 +232,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # No --build-number: the drives build the same pubspec version (code 1),
+          # and an install of version 1 over an APK stamped 3009000 is a
+          # downgrade Android refuses (INSTALL_FAILED_VERSION_DOWNGRADE), after
+          # which flutter drive uninstalls the app under test to install its own.
+          # The same code on both sides keeps the install in place.
           flutter build apk --debug \
-            --build-number=3009000 \
             ${{ inputs.reference_layout == true && '--dart-define=SECRET_WORD_REFERENCE_LAYOUT=true' || '' }} \
             --dart-define=SUPABASE_URL="$SUPABASE_URL" \
             --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" \

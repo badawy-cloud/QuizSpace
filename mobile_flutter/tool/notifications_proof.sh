@@ -26,14 +26,22 @@ mkdir -p logs build/uat-screenshots
   # The app is not on the device until the drive has built and installed it,
   # which takes minutes, so this waits for the package rather than guessing:
   # it keeps trying until the grant actually lands.
+  # `pm grant` exits 0 even when it fails ("Error: No UID for <package> in user
+  # 0", printed before the app is installed), so the grant is read back from the
+  # device instead of trusted. That silent success is why the banner stayed
+  # refused through ninety attempts in run 51818475184.
   for _ in $(seq 1 300); do
-    if adb -s "$serial" shell pm grant "$package" android.permission.POST_NOTIFICATIONS >> logs/notifications-grant.txt 2>&1; then
-      adb -s "$serial" shell appops set "$package" POST_NOTIFICATION allow >> logs/notifications-grant.txt 2>&1 || true
-      echo "granted POST_NOTIFICATIONS" >> logs/notifications-grant.txt
+    if adb -s "$serial" shell dumpsys package "$package" 2>/dev/null \
+        | grep -q 'android.permission.POST_NOTIFICATIONS: granted=true'; then
+      echo "granted POST_NOTIFICATIONS (read back from the device)" >> logs/notifications-grant.txt
       break
     fi
+    adb -s "$serial" shell pm grant "$package" android.permission.POST_NOTIFICATIONS >> logs/notifications-grant.txt 2>&1 || true
+    adb -s "$serial" shell appops set "$package" POST_NOTIFICATION allow >> logs/notifications-grant.txt 2>&1 || true
     sleep 2
   done
+  adb -s "$serial" shell dumpsys package "$package" 2>/dev/null \
+    | grep 'POST_NOTIFICATIONS' >> logs/notifications-grant.txt 2>&1 || true
 ) &
 grant_loop=$!
 

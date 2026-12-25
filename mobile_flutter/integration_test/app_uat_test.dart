@@ -16,6 +16,7 @@ import 'package:integration_test/integration_test.dart';
 import 'package:quizspace_mobile/data/quizspace_repository.dart';
 import 'package:quizspace_mobile/design/qs_overlay.dart';
 import 'package:quizspace_mobile/design/qs_tokens.dart';
+import 'package:quizspace_mobile/design/qs_widgets.dart';
 import 'package:quizspace_mobile/main.dart' as app;
 import 'package:quizspace_mobile/models/quiz_models.dart';
 import 'package:quizspace_mobile/screens/auth_screen.dart';
@@ -176,9 +177,12 @@ void main() {
     await tester.enterText(find.byType(TextFormField).at(1), _uatPassword);
     await tester.pump(const Duration(milliseconds: 400));
 
-    final signInButton = find.widgetWithText(FilledButton, 'تسجيل الدخول');
+    // The submit button is the app's own QsPrimaryButton, not a Material
+    // FilledButton, and the segmented tab above it carries the same words: the
+    // button is the last one in the sheet.
+    final signInButton = find.widgetWithText(QsPrimaryButton, 'تسجيل الدخول');
     expect(signInButton, findsWidgets, reason: 'the sign-in button was not found on the sign-in screen');
-    await tester.tap(signInButton.first);
+    await tester.tap(signInButton.last);
 
     final signedIn = await pumpUntil(tester, find.byType(NativeAppShell), timeout: const Duration(seconds: 150));
     expect(signedIn, isTrue, reason: 'signing in did not reach the app shell');
