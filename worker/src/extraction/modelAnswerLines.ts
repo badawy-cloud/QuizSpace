@@ -14,6 +14,14 @@ export interface AttachReport {
   overrode: number;
   /** Labels that named a letter and a wording that disagreed: neither half was trusted. */
   disagreed: number;
+  /**
+   * Rows whose answer came from the label's words alone, because the letter named a different option.
+   *
+   * The band prints the option's own text, so those words are the file's; the letter depends on the
+   * order the transcription happened to give the options. Counted separately so a run says how many
+   * answers rested on that reading rather than on the letter.
+   */
+  wordingWon: number;
   /** Rows that were the label line itself, removed from the question list. */
   dropped: number;
   droppedSamples: string[];
@@ -54,7 +62,21 @@ function labelWording(value: unknown): string {
  * Which option a printed label names. The letter and the wording are read separately so the caller
  * can require them to agree: a label whose two halves disagree names nothing and is left alone.
  */
-function labelTargets(value: unknown, options: string[]): { byLetter: number; byText: number } {
+/** An option's own words, with the letter the file printed beside it taken off. */
+function optionWording(option: unknown): string {
+  const tokens = String(option ?? '').trim().split(/\s+/).filter(Boolean);
+  const bare = (token: string) => String(token || '').replace(/[()\[\].,:،؛-]/g, '');
+  const isLetter = (token: string) => {
+    const cleaned = bare(token);
+    if (Array.from(cleaned).length !== 1) return false;
+    return typeof (LETTER_INDEX[normalize(cleaned)] ?? LETTER_INDEX[cleaned.toLowerCase()]) === 'number';
+  };
+  if (tokens.length > 1 && isLetter(tokens[tokens.length - 1])) return normalize(tokens.slice(0, -1).join(' '));
+  if (tokens.length > 1 && isLetter(tokens[0])) return normalize(tokens.slice(1).join(' '));
+  return normalize(tokens.join(' '));
+}
+
+function labelTargets(value: unknown, options: string[]): { byLetter: number; byText: number; exact: number[] } {
   const byLetter = labelLetterIndex(value);
   const wording = normalize(labelWording(value));
   let byText = -1;
@@ -69,7 +91,11 @@ function labelTargets(value: unknown, options: string[]): { byLetter: number; by
       });
     }
   }
-  return { byLetter, byText };
+  // Options whose own words are exactly the label's words, letter stripped. More than one is a tie
+  // and decides nothing; a near match never counts.
+  const exact: number[] = [];
+  if (wording) options.forEach((option, index) => { if (optionWording(option) === wording) exact.push(index); });
+  return { byLetter, byText, exact };
 }
 
 function hasKey(row: any): boolean {
@@ -82,7 +108,7 @@ function hasKey(row: any): boolean {
  * lines out of the question list. A label with nothing above it is dropped and named, not published.
  */
 export function attachLabeledAnswers(rows: any[], sectionText: string): { rows: any[]; report: AttachReport } {
-  const report: AttachReport = { attached: 0, labels: 0, usable: 0, overrode: 0, disagreed: 0, dropped: 0, droppedSamples: [] };
+  const report: AttachReport = { attached: 0, labels: 0, usable: 0, overrode: 0, disagreed: 0, wordingWon: 0, dropped: 0, droppedSamples: [] };
   const text = String(sectionText || '');
   const list = Array.isArray(rows) ? [...rows] : [];
 
@@ -140,7 +166,10 @@ export function attachLabeledAnswers(rows: any[], sectionText: string): { rows: 
       // Counted once: when the label itself arrived as a row, the filter below removes it and counts
       // it there. Two counters for one broken line would double the number a reader sees.
       const representedByRow = list.some(row => ANSWER_LABEL.test(String(row?.text || '').trim()) || TRUE_FALSE_LABEL.test(String(row?.text || '').trim()));
-      if (!representedByRow) {
+      // A question sits above this label even when it already carried its own key: the second pass
+      // still reconciles that row, so counting the label as dropped named a loss that never happened.
+      const hasQuestionAbove = positions.some(position => position >= 0 && position < label.offset);
+      if (!representedByRow && !hasQuestionAbove) {
         report.dropped += 1;
         if (report.droppedSamples.length < 20) report.droppedSamples.push(label.value.slice(0, 140));
       }
@@ -197,15 +226,36 @@ export function attachLabeledAnswers(rows: any[], sectionText: string): { rows: 
     if (row?.type === 'essay') continue;
     const options: string[] = Array.isArray(row?.options) ? row.options : [];
     if (options.length < 2) continue;
-    const { byLetter, byText } = labelTargets(label.value, options);
+    const { byLetter, byText, exact } = labelTargets(label.value, options);
     const letterOk = byLetter >= 0 && byLetter < options.length;
     const textOk = byText >= 0 && byText < options.length;
     if (!letterOk || !textOk) continue;
     if (byLetter !== byText) {
-      // The line says one thing by its letter and another by its words. Trusting either half would
-      // be a guess, so the row keeps what it had.
-      report.disagreed += 1;
+      // The line says one thing by its letter and another by its words. When the words are exactly one
+      // option's own text they are the file's own reading and the letter is the half that depends on
+      // the order the transcription gave the options, so the words win - and the row is counted and
+      // logged, so a run says how many answers rested on that. A near match or a tie decides nothing
+      // and the row keeps what it had.
+      const decided = exact.length === 1 ? exact[0] : -1;
+      if (decided < 0) {
+        report.disagreed += 1;
+        consumed.add(target);
+        continue;
+      }
+      report.wordingWon += 1;
+      console.info('SCAN-ANSWER-WORDING', JSON.stringify({
+        row: target + 1,
+        stem: String(row?.text || '').slice(0, 70),
+        label: String(label.value || '').slice(0, 70),
+        letterSaid: byLetter,
+        wordsSaid: decided,
+      }));
       consumed.add(target);
+      if (row.correctIndex === decided) continue;
+      row.correctIndex = decided;
+      row.correctAnswer = options[decided];
+      row.answerSource = 'label';
+      report.attached += 1;
       continue;
     }
     report.usable += 1;

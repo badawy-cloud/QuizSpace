@@ -59,13 +59,28 @@ describe('attachLabeledAnswers', () => {
     expect(report.overrode).toBe(1);
   });
 
-  it('keeps the mark when the printed letter and wording disagree', () => {
+  it('lets the words win when the letter points elsewhere and the words are one option exactly', () => {
+    // The row lists the options in a different order from the sheet, so the letter (ب) and the words
+    // name different rows. The band prints the option's own text, so the words are the file's reading
+    // and the letter is the half that depends on the transcription's order.
     const section = ['أي تركيب يمتص الضوء؟', 'الإجابة الصحيحة: (ب) الكلوروفيل'].join('\n');
     const rows: any[] = [{ text: 'أي تركيب يمتص الضوء؟', type: 'mcq', options: ['الكلوروفيل', 'الجدار'], correctIndex: 1 }];
     const { rows: out, report } = attachLabeledAnswers(rows, section);
-    expect(out[0].correctIndex).toBe(1);
-    expect(report.disagreed).toBe(1);
-    expect(report.overrode).toBe(0);
+    expect(out[0].correctIndex).toBe(0);
+    expect(report.wordingWon).toBe(1);
+    expect(report.disagreed).toBe(0);
+  });
+
+  it('decides nothing when the words are a near match or a tie', () => {
+    const near = ['أي تركيب يمتص الضوء؟', 'الإجابة الصحيحة: (ب) الكلوروفيل الأخضر'].join('\n');
+    const nearRows: any[] = [{ text: 'أي تركيب يمتص الضوء؟', type: 'mcq', options: ['الكلوروفيل', 'الجدار'], correctIndex: 1 }];
+    expect(attachLabeledAnswers(nearRows, near).rows[0].correctIndex).toBe(1);
+
+    const tie = ['أي تركيب يمتص الضوء؟', 'الإجابة الصحيحة: (ب) الجدار'].join('\n');
+    const tieRows: any[] = [{ text: 'أي تركيب يمتص الضوء؟', type: 'mcq', options: ['الجدار', 'الجدار'], correctIndex: 0 }];
+    const tieResult = attachLabeledAnswers(tieRows, tie);
+    expect(tieResult.report.wordingWon).toBe(0);
+    expect(tieResult.report.disagreed).toBe(1);
   });
 
   it('says nothing about a section with no label', () => {
@@ -73,7 +88,7 @@ describe('attachLabeledAnswers', () => {
     const rows: any[] = [{ text: 'ما هي وظيفة الجذور؟', type: 'essay', options: [], correctIndex: 0 }];
     const { rows: out, report } = attachLabeledAnswers(rows, section);
     expect(out).toHaveLength(1);
-    expect(report).toEqual({ attached: 0, labels: 0, usable: 0, overrode: 0, disagreed: 0, dropped: 0, droppedSamples: [] });
+    expect(report).toEqual({ attached: 0, labels: 0, usable: 0, overrode: 0, disagreed: 0, wordingWon: 0, dropped: 0, droppedSamples: [] });
   });
 });
 
