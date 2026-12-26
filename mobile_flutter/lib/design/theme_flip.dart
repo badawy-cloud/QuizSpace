@@ -116,6 +116,13 @@ class _ThemeFlipLayerState extends State<ThemeFlipLayer>
       if (_canAnimate) {
         _coverColor = context.qs.paper;
         _cover.duration = ThemeFlipLayer.coverDuration;
+        // With the system's animations off, a normal AnimationController
+        // jumps straight to its end - which is why every "cover" frame was
+        // the app after the flip even once the ceiling stopped cutting it
+        // short. A drive that forces the cover keeps the animation.
+        _cover.animationBehavior = ThemeFlipLayer.forceCover == true
+            ? AnimationBehavior.preserve
+            : AnimationBehavior.normal;
         // The ceiling is a guard on a cover that never finishes, not a second
         // copy of its length: a drive that slows the cover for a screenshot
         // was hitting this timeout and getting the immediate flip instead.
