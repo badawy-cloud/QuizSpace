@@ -2,7 +2,7 @@ import { repairLeadingDashNumbering } from './extraction/questionPaperAnalyser';
 import { extractText as extractPdfText } from 'unpdf';
 import { getDocument } from 'unpdf/pdfjs';
 import { generateWithProviderChain } from './providerChain';
-import { FsmQuestionParser } from './fsmQuestionParser';
+import { FsmQuestionParser, linkGlobalAnswerKeys } from './fsmQuestionParser';
 import { pdfItemsToText, looksReadable, isReversedArabicLine, reverseVisualLine } from './pdfTextLines';
 
 export interface DocumentExtractionEnv {
@@ -620,7 +620,15 @@ function parseFsmQuestionsForLegacyOutput(text: string, allowedTypes: AllowedQue
   const parsed = FsmQuestionParser.parseLines(
     text.split(/\r?\n/).map(line => ({ text: line, pageNumber: 1 })),
   );
-  return parsed.questions
+  // A file with no images is read literally, so its printed key grid is the authority: where the grid
+  // has an entry for a question's number the grid's answer wins and the model's is superseded; where it
+  // has none the model's answer stands. Both are counted so a silent zero cannot pass for a pass.
+  const keyReport = { fromGrid: 0, supersededModel: 0, modelKept: 0 };
+  const linked = linkGlobalAnswerKeys(parsed.questions, parsed.answerKeyEntries, keyReport, { gridIsAuthority: true });
+  if (keyReport.fromGrid || keyReport.supersededModel || keyReport.modelKept) {
+    console.info('TEXT-PATH-KEYGRID', JSON.stringify(keyReport));
+  }
+  return linked
     .filter(question => allowedTypes.includes(question.questionType === 'true_false' ? 'tf' : question.questionType === 'essay' ? 'essay' : 'mcq'))
     .map((question, index) => {
       const correctIndex = question.options.findIndex(option => option.isCorrect);
