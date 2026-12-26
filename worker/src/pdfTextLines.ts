@@ -11,9 +11,6 @@ export interface PdfTextItemLike {
 
 const ARABIC_RE = /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/u;
 const PRESENTATION_RE = /[\uFB50-\uFDFF\uFE70-\uFEFF]/u;
-/** Letters that make a run read as Arabic rather than as symbols that happen to sit in the block. */
-const ARABIC_LETTER = /[\u0621-\u064A\u066E-\u06D3\u06FA-\u06FF]/;
-const LATIN_OR_ARABIC_LETTER = /[A-Za-z\u0621-\u064A\u066E-\u06D3\u06FA-\u06FF]/g;
 const LINE_TOLERANCE = 3;
 
 /**
@@ -159,62 +156,23 @@ function normalizeLine(text: string): string {
   return fixLigatureOrder(text.normalize('NFKC')).replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '').replace(/\s+/g, ' ').trim();
 }
 
-/**
- * Which script a text is written in, as the share of its letters that are Arabic.
- *
- * Letters alone: digits, punctuation and the Arabic-Indic numerals an Arabic page carries say nothing
- * about the language of the page. A bilingual page whose Arabic is a minority annotation is an English
- * page carrying Arabic, not an Arabic page - the distinction this whole guard turns on.
- */
-export function arabicLetterShare(text: string): number {
-  const letters = String(text ?? '').match(LATIN_OR_ARABIC_LETTER) || [];
-  if (!letters.length) return 0;
-  return letters.filter(char => ARABIC_LETTER.test(char)).length / letters.length;
-}
-
-/** True when Arabic text looks like real words instead of detached single letters or glyph soup. */
+/** True when text looks like real Arabic words instead of detached single letters. */
 export function looksReadable(text: string): boolean {
   const words = text.split(/\s+/).filter(Boolean);
   if (words.length < 5) return false;
   const single = words.filter(w => w.length === 1 && ARABIC_RE.test(w)).length;
   if (single / words.length >= 0.35) return false;
+  // A layer read from a font whose glyph map is broken comes back as Latin, Greek and symbol noise
+  // around the few Arabic words it did map. Arabic text that is really Arabic is mostly Arabic.
+  const arabicLetters = (text.match(/[\u0621-\u064A\u066E-\u06D3\u06FA-\u06FF]/g) || []).length;
+  const visible = text.replace(/\s+/g, '').length;
+  if (visible > 0 && arabicLetters / visible < 0.5) return false;
   // Words of one and two letters throughout are detached glyphs, not words.
   const total = words.reduce((sum, word) => sum + word.length, 0);
   if (total / words.length < 2.2) return false;
   // A layer read through a broken glyph map is a third of it symbol noise; a real document, even a
   // mixed Arabic/English one, stays in the low single figures.
   return glyphNoiseRatio(text) <= 0.12;
-}
-
-/**
- * The one rule for "this page's own text layer is not the document": true when it is unreadable.
- *
- * A page is judged by its own script. An Arabic page is judged by whether its Arabic reads as words. An
- * English page - and a bilingual page whose Arabic is the minority annotation - is not judged as Arabic
- * at all: its Arabic is a heading over a clean layer, and demanding that the page be mostly Arabic
- * rejected every bilingual document as "unreadable Arabic" - an Arabic/English review guide whose
- * English carried most of the letters was thrown away whole and read again as images at vision cost.
- * The scripts are counted over letters, so a page of mostly numbers and punctuation is not mistaken for
- * an English one.
- *
- * This is the rule the browser's page-by-page scan path applies (`isUnreadableArabicLayer` in
- * src/lib/pdfTextLayerRejection.ts delegates here), applied where the layer is first read, so the worker
- * and the browser cannot drift apart on what "unreadable" means.
- */
-export function isUnreadableTextLayer(text: string): boolean {
-  const value = String(text ?? '');
-  if (!value.trim()) return false;
-  // Only a page whose own script is Arabic is judged. A page with no Arabic has no Arabic to be
-  // unreadable, and drawing it would trade a correct read for a slower, lossier one.
-  if (!ARABIC_RE.test(value)) return false;
-  if (arabicLetterShare(value) < 0.5) return false;
-  // Glyph noise is judged however little text there is: a layer read through a broken font map is symbol
-  // soup whatever its word count.
-  if (glyphNoiseRatio(value) > 0.12) return true;
-  // Too little to judge is not the same as unreadable. A cover page carrying a short Arabic title is not
-  // a broken layer, and rejecting it would send a whole document to vision over one caption.
-  if (value.split(/\s+/).filter(Boolean).length < 5) return false;
-  return !looksReadable(value);
 }
 
 const NOISE_ALLOWED = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFFA-Za-z0-9\s\u2000-\u206F\u00A0-\u00BF\u060C\u061B\u061F\u066A-\u066D\u2010-\u2027\u2030-\u205E\u2190-\u21FF]/;

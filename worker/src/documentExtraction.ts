@@ -3,7 +3,7 @@ import { extractText as extractPdfText } from 'unpdf';
 import { getDocument } from 'unpdf/pdfjs';
 import { generateWithProviderChain } from './providerChain';
 import { FsmQuestionParser } from './fsmQuestionParser';
-import { pdfItemsToText, isUnreadableTextLayer, isReversedArabicLine, reverseVisualLine } from './pdfTextLines';
+import { pdfItemsToText, looksReadable, isReversedArabicLine, reverseVisualLine } from './pdfTextLines';
 
 export interface DocumentExtractionEnv {
   INCEPTION_API_KEY?: string;
@@ -856,42 +856,28 @@ function repairVisualOrder(text: string): string {
 }
 
 /**
- * The code a rejected text layer is reported under. Stable, because clients and logs key on it: the
- * worker used to send it alone, and a phone displayed `PDF_TEXT_LAYER_REJECTED|pdfjs|13890` verbatim.
+ * Reads a PDF's text layer. Pages with Arabic are rebuilt from glyph positions (see pdfTextLines.ts)
+ * because Arabic PDFs store detached glyphs in visual order; other pages keep the plain pdf.js order.
+ * When the Arabic text is still unreadable (custom font maps, broken text layer) an empty string is
+ * returned so callers fall back to reading the page images instead of sending garbage to the model.
+ */
+/**
+ * What a PDF's own text layer turned out to be, and which reader produced it. A rejected layer has to
+ * be reportable: the worker cannot rasterise a PDF, so the browser is what reads the pages as images,
+ * and it can only do that if the job says the layer was rejected instead of handing over a PDF whose
+ * embedded layer the provider would read again.
  */
 export const PDF_TEXT_LAYER_REJECTED = 'PDF_TEXT_LAYER_REJECTED';
 
 /**
- * What the reader is told when a file's own layer could not be read, in both languages.
- *
- * The clients render this rather than writing their own wording: the message reaches a member's screen,
- * so it is a sentence, not a token, and it says what was done instead of what failed.
- */
-export function pdfTextLayerRejectedMessage(chars: number): { ar: string; en: string } {
-  const arSize = chars > 0 ? ` (${chars} حرفًا)` : '';
-  const enSize = chars > 0 ? ` (${chars} characters)` : '';
-  return {
-    ar: `طبقة النص داخل الملف مش مقروءة${arSize}، فقرأنا صفحاته كصور بدلًا منها.`,
-    en: `The file's own text layer could not be read${enSize}, so its pages were read as images instead.`,
-  };
-}
-
-/**
- * The rejection a job reports when a PDF's own layer is not the document.
- *
- * The job's `error_message` is what a member's client renders, so it carries a stable code and the human
- * sentence in both languages. The code is the contract the clients key on; the messages are the words
- * they show. `PDF_TEXT_LAYER_REJECTED|pdfjs|13890` on its own read like a crash when a phone displayed it
- * verbatim, which is what this shape exists to stop.
+ * A PDF whose own text layer exists but is not readable Arabic. The worker cannot rasterise, so this
+ * is not something the worker can recover from on its own: it is the signal the browser needs to draw
+ * the pages and send them as images. Sending the PDF on to the provider instead looks like a fallback
+ * and is not one - the provider reads the same broken layer out of the file.
  */
 export class PdfTextLayerRejectedError extends Error {
   constructor(public readonly reader: string, public readonly chars: number) {
-    super(JSON.stringify({
-      code: PDF_TEXT_LAYER_REJECTED,
-      reader,
-      chars,
-      message: pdfTextLayerRejectedMessage(chars),
-    }));
+    super(`${PDF_TEXT_LAYER_REJECTED}|${reader}|${chars}`);
     this.name = 'PdfTextLayerRejectedError';
   }
 }
@@ -922,31 +908,20 @@ export async function readPdfTextLayer(data: Uint8Array): Promise<PdfTextLayerRe
   // plain-text fallback unguarded and a scrambled layer reached the model as if it were a paper.
   let reader: PdfTextLayerRead['reader'] = 'pdfjs';
   let text: string;
-  // One entry per page when the pages could be read one by one, or the whole document when it had to be
-  // read in one piece. Readability is judged on these, so a page is never judged by its neighbours.
-  let judged: string[];
   if (pages) {
-    // Repairing each page and joining is the same text as repairing the join: the repair works line by
-    // line, and the blank line between pages is left alone.
-    judged = pages.map(page => repairVisualOrder(page));
-    text = judged.join('\n\n').trim();
+    text = repairVisualOrder(pages.join('\n\n').trim());
   } else {
     reader = 'pdf-text-fallback';
     const result = await extractPdfText(data, { mergePages: true });
     const raw = result.text as unknown;
     const plain = typeof raw === 'string' ? raw : Array.isArray(raw) ? raw.join('\n') : '';
     text = repairVisualOrder(plain);
-    judged = [text];
   }
-  // Judged page by page and by each page's own script (see isUnreadableTextLayer). One page that is not
-  // the document rejects the layer: the alternative is sending six pages and silently dropping the
-  // seventh, and the browser redraws all of them with nothing lost but a vision pass.
-  const unreadablePages = judged.filter(page => isUnreadableTextLayer(page)).length;
-  if (unreadablePages > 0) {
+  if (ARABIC_CHAR.test(text) && !looksReadable(text)) {
     // Saying so is the point: the caller reads the pages as images instead, and a run that drops
     // the text has to say why rather than report an empty paper.
     console.warn(
-      `[extraction] PDF text layer is not readable (${unreadablePages} of ${judged.length} pages, ${text.length} characters read via ${reader}); reading the pages as images instead.`,
+      `[extraction] PDF text layer is not readable Arabic (${text.length} characters read via ${reader}); reading the pages as images instead.`,
     );
     return { text: '', reader, chars: text.length, rejected: true };
   }

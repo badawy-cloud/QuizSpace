@@ -46,7 +46,7 @@ import BidiText from '../components/BidiText';
 import ShinyText from '../components/ShinyText';
 import OverlayPortal from '../components/OverlayPortal';
 import { encryptMessage } from '../lib/encryption';
-import { pdfItemsToText, isUnreadableTextLayer } from '../lib/pdfTextLines';
+import { pdfItemsToText, looksReadable } from '../lib/pdfTextLines';
 import { useSearchParams } from '../hooks/useSearchParams';
 import { applySourceAnswerKey, applyVerifiedAnswerReviews, normalizeSingleQuestionReviewResponse } from '../lib/extractedAnswerReview';
 import { mergeExtractedRows } from '../lib/mergeExtractedQuestions';
@@ -265,7 +265,7 @@ const extractHybridPagesFromPdf = async (
         const textContent = await page.getTextContent();
         const pageText = pdfItemsToText(textContent.items as any[]);
         // If page contains less than 150 characters, it is most likely a scanned page or image
-        if (pageText.length > 150 && !isUnreadableTextLayer(pageText)) {
+        if (pageText.length > 150 && (!/[\u0600-\u06FF\uFB50-\uFDFF\uFE70-\uFEFF]/u.test(pageText) || looksReadable(pageText))) {
           onPageProgress(i, pdf.numPages, 'text');
           pages.push({ pageNumber: i, type: 'text', text: pageText });
         } else {
@@ -2148,7 +2148,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
             const pageTexts = await extractTextFromPdf(uploadedFile);
             extractedText = pageTexts.filter(Boolean).join('\n\n').trim();
             // Detached or reordered Arabic letters mean the text layer is unusable: never send it to the model.
-            if (isUnreadableTextLayer(extractedText)) extractedText = '';
+            if (/[\u0600-\u06FF\uFB50-\uFDFF\uFE70-\uFEFF]/u.test(extractedText) && !looksReadable(extractedText)) extractedText = '';
           } catch (pdfErr) {
             console.warn('Local PDF text extraction attempt notice:', pdfErr);
           }

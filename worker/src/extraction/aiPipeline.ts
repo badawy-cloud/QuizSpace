@@ -3,7 +3,7 @@ import { generatedQuestionTarget } from './generatedTarget';
 import { applyAuditVerdicts, auditableQuestions, buildAuditPrompt, parseAuditVerdicts } from './answerAudit';
 import { PDFDocument } from 'pdf-lib';
 import { stripInternalMarkers } from '../pdfColumns';
-import { extractPdfTextContent, extractQuestionsFromText, readPdfTextLayer, pdfTextLayerRejectedMessage, PdfTextLayerRejectedError } from '../documentExtraction';
+import { extractPdfTextContent, extractQuestionsFromText, readPdfTextLayer, PdfTextLayerRejectedError } from '../documentExtraction';
 import { analyseQuestionPaper } from './questionPaperAnalyser';
 import { attachPdfFigures } from './pdfFigures';
 import { applyMarkedAnswers } from './markedAnswers';
@@ -382,20 +382,11 @@ async function extractJobQuizInner(
         return extractPdfVision(source, job, env, onProgress);
       }
     }
-    // A layer that exists and cannot be read is not a scan: handing the PDF on as text would give the
-    // provider that same broken layer and its noise back as if it were the paper. It goes to the vision
-    // path instead - the same reader a scan takes, a few pages per call, under the same page limits and
-    // pacing - because this is the side that can send a page to a model. The rejection used to be thrown
-    // and left to the clients: the browser could draw the pages, a phone could not, so the same file was
-    // a quiz on one and a dead end on the other. The token is still logged and still reaches the member,
-    // as a sentence in the quiz description rather than as a crash.
+    // A layer that exists and cannot be read is not a scan: the provider would read that same layer
+    // out of the PDF and return its noise as if it were the paper. Say so, and let the browser draw
+    // the pages - it is the only side that can rasterise.
     const layer = await readPdfTextLayer(source);
-    if (layer.rejected) {
-      const rejection = new PdfTextLayerRejectedError(layer.reader, layer.chars);
-      console.warn(`[extraction] ${rejection.message}; reading the pages as images instead.`, { jobId: job.id, pages: pageCount });
-      const vision = await extractPdfVision(source, job, env, onProgress);
-      return { ...vision, description: `${vision.description} ${pdfTextLayerRejectedMessage(layer.chars).ar}`.trim() };
-    }
+    if (layer.rejected) throw new PdfTextLayerRejectedError(layer.reader, layer.chars);
     text = layer.text;
     if (text.trim().length > 40) {
       // Structured Question Banks already contain the question, choices and

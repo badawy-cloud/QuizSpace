@@ -7,28 +7,6 @@ describe('the worker telling this side a PDF layer cannot be read', () => {
     expect(rejection).toEqual({ reader: 'pdf-text-fallback', chars: 25889 });
   });
 
-  it('reads the structured rejection and shows the sentence the worker sent', () => {
-    const error = JSON.stringify({
-      code: PDF_TEXT_LAYER_REJECTED,
-      reader: 'pdfjs',
-      chars: 13890,
-      message: {
-        ar: 'طبقة النص داخل الملف مش مقروءة (13890 حرفًا)، فقرأنا صفحاته كصور بدلًا منها.',
-        en: "The file's own text layer could not be read (13890 characters), so its pages were read as images instead.",
-      },
-    });
-    const rejection = parsePdfTextLayerRejection(error);
-    expect(rejection?.reader).toBe('pdfjs');
-    expect(rejection?.chars).toBe(13890);
-    expect(pdfTextLayerRejectionNotice(rejection!)).toContain('13890');
-    expect(pdfTextLayerRejectionNotice(rejection!)).toContain('صور');
-  });
-
-  it('leaves another job error that happens to be JSON alone', () => {
-    expect(parsePdfTextLayerRejection(JSON.stringify({ code: 'SOMETHING_ELSE', chars: 3 }))).toBeNull();
-    expect(parsePdfTextLayerRejection('{"broken":')).toBeNull();
-  });
-
   it('leaves every other failure alone', () => {
     expect(parsePdfTextLayerRejection('تعذر إكمال استخراج الأسئلة من الملف.')).toBeNull();
     expect(parsePdfTextLayerRejection('')).toBeNull();

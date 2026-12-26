@@ -40,7 +40,7 @@ describe('PDF text reader when pdf.js cannot start', () => {
     expect(text).toBe('');
     expect(console.warn).toHaveBeenCalledTimes(1);
     const warning = String(vi.mocked(console.warn).mock.calls[0][0]);
-    expect(warning).toContain('not readable');
+    expect(warning).toContain('not readable Arabic');
     expect(warning).toContain('pdf-text-fallback');
     expect(warning).toContain(`${SCRAMBLED.length} characters`);
   });
