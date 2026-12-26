@@ -41,12 +41,13 @@ describe('the stalled extraction sweep', () => {
 
     expect(result).toEqual({ candidates: 2, requeued: 2 });
     expect(calls[0]).toContain('status.eq.pending,updated_at.lt.');
-    expect(calls[0]).toContain('status.eq.processing,processing_lease_expires_at.lt.');
+    expect(calls[0]).toContain('processing_lease_expires_at.is.null');
     expect(calls[0]).toContain(`limit=${STALLED_JOB_SWEEP_LIMIT}`);
     // A pending job is only taken while it is still older than the grace window; a processing job only
     // while its lease is still expired. A live worker renews the lease, so it never matches again.
     expect(calls[1]).toContain('status=eq.pending&updated_at=lt.');
-    expect(calls[2]).toContain('status=eq.processing&processing_lease_expires_at=lt.');
+    expect(calls[2]).toContain('status=eq.processing&updated_at=lt.');
+    expect(calls[2]).toContain('processing_lease_expires_at.is.null');
     expect(send).toHaveBeenCalledTimes(2);
   });
 
