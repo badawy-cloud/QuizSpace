@@ -835,8 +835,11 @@ export default function App() {
   // and hiding it on one screen made it look broken there. Cosmo is the one page it stays off,
   // because that screen belongs to the composer. A quiz in progress and the auth screens keep it
   // off too, because both take the whole screen.
+  // Gated on the member the app actually has, for the same reason the feedback tab is: authContext's
+  // isAuthenticated is `!!user && !mfaRequired`, and `user` is null on a restored session even though
+  // the member is signed in - so the box never appeared for a signed-in member.
   const showDailyBoxWidget = Boolean(
-    userId && authContext.isAuthenticated && !activeQuizId && !isAuthModalOpen && activeTab !== 'aichat',
+    userId && !userId.startsWith('user-guest') && !activeQuizId && !isAuthModalOpen && activeTab !== 'aichat',
   );
 
   // The box's reveal is owned here, above the shell switch below: the claim refreshes the profile,
