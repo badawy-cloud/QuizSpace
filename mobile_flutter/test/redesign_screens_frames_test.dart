@@ -24,11 +24,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 const Key _shotKey = Key('screens-frame');
 
 class _ScreensStub extends QuizSpaceRepository {
-  _ScreensStub({this.admin = false})
+  _ScreensStub()
       : super(
             supabaseUrl: 'https://offline.invalid', supabaseAnonKey: 'offline');
-
-  final bool admin;
   bool signedOut = false;
 
   @override
@@ -42,7 +40,7 @@ class _ScreensStub extends QuizSpaceRepository {
         activeFrameId: 'frame_royal_emerald',
         isPremium: false,
         isFounder: true,
-        isAdmin: admin,
+        isAdmin: false,
         xp: 2450,
         createdQuizzes: const [
           QuizModel(
