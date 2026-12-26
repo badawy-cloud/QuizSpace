@@ -42,6 +42,7 @@ function jobRow(overrides: Record<string, unknown> = {}) {
     quiz_description: null,
     provider: null,
     error_message: null,
+      warnings: null,
     processing_started_at: null,
     processing_lease_expires_at: null,
     completed_at: null,

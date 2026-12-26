@@ -108,7 +108,10 @@ jobs:
         # primary extraction path was dead for an afternoon and the build was green throughout.
         #
         # The gate is the missing-name class (TS2304 cannot find name, TS2552 name not found, TS2307
-        # cannot find module), because those are the errors that cannot run. The 15 errors that remain
+        # cannot find module, TS2305 module has no exported member), because those are the errors that
+        # cannot run. TS2305 was the one that got away: an import of a name the module does not export
+        # printed here and then killed the build eight seconds later, so a gate that said success was
+        # the last thing to pass before a red main. The 15 errors that remain
         # in src today are type-precision (TS2322/2339/2345/2554) in files this gate is not about, and
         # they are printed here every run so they stay visible; once they are at zero this becomes a
         # plain `tsc -p tsconfig.src.json --noEmit` that fails on anything.
@@ -118,7 +121,7 @@ jobs:
           total=$(grep -c 'error TS' /tmp/tsc-src.log || true)
           echo "typecheck: ${total:-0} error(s) in src"
           grep 'error TS' /tmp/tsc-src.log | head -40 || true
-          fatal=$(grep -E 'error TS(2304|2552|2307)' /tmp/tsc-src.log || true)
+          fatal=$(grep -E 'error TS(2304|2552|2307|2305)' /tmp/tsc-src.log || true)
           if [ -n "$fatal" ]; then
             echo "::error::src uses a name or module that does not exist - this is a runtime ReferenceError, not a type complaint"
             echo "$fatal"

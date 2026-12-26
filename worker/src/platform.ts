@@ -107,6 +107,9 @@ export function publicExtractionJob(job: ExtractionJobRow) {
     processedChunks: job.processed_chunks,
     totalChunks: job.total_chunks,
     progressMessage: job.progress_message,
+    // What the member should know about how the file was read, in their own words. An empty list means
+    // there was nothing to say, so a client never has to tell "no warnings" from "no column".
+    warnings: Array.isArray(job.warnings) ? job.warnings : [],
     sourceFileName: job.source_file_name,
     extractedQuestions: questions.length,
     completedQuestions: job.status === 'complete' ? questions.length : 0,

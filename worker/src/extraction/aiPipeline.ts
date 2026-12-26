@@ -365,7 +365,7 @@ async function extractJobQuizInner(
   job: ExtractionJobRow,
   env: ExtractionJobEnv,
   onProgress: (processed: number, total: number, questionCount: number) => Promise<void>,
-): Promise<{ title: string; description: string; questions: any[]; provider: string; chunks: number; sourceQuestionCount?: number; duplicateQuestions?: string[] }> {
+): Promise<{ title: string; description: string; questions: any[]; provider: string; chunks: number; sourceQuestionCount?: number; duplicateQuestions?: string[]; warnings?: string[] }> {
   const mimeType = job.file_mime_type;
   const isLiteral = job.extraction_mode === 'literal';
   let text = '';
@@ -394,7 +394,10 @@ async function extractJobQuizInner(
       const rejection = new PdfTextLayerRejectedError(layer.reader, layer.chars);
       console.warn(`[extraction] ${rejection.message}; reading the pages as images instead.`, { jobId: job.id, pages: pageCount });
       const vision = await extractPdfVision(source, job, env, onProgress);
-      return { ...vision, description: `${vision.description} ${pdfTextLayerRejectedMessage(layer.chars).ar}`.trim() };
+      // The notice is a warning on the job, not part of the quiz: a sentence in the description would
+      // outlive the extraction and follow the quiz wherever it is listed. Clients render this list in
+      // their own banner; the description stays the document's own.
+      return { ...vision, warnings: [pdfTextLayerRejectedMessage(layer.chars).ar] };
     }
     text = layer.text;
     if (text.trim().length > 40) {

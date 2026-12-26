@@ -118,6 +118,7 @@ describe('worker/src/extraction/prompts: Prompt Generation & Heuristics', () => 
       quiz_description: null,
       provider: null,
       error_message: null,
+      warnings: null,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     };

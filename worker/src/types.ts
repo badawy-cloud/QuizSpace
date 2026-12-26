@@ -14,6 +14,8 @@ export interface ExtractionJobRow {
   total_chunks: number | null;
   progress_message: string | null;
   questions_json: unknown[] | null;
+  /** Member-facing notes about how the file was read, such as a text layer read as page images. */
+  warnings: string[] | null;
   quiz_title: string | null;
   quiz_description: string | null;
   provider: string | null;

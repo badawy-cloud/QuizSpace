@@ -587,6 +587,7 @@ export async function processExtractionJob(
         ? `اكتمل تحليل المصدر وبناء ${result.questions.length} سؤالاً مرتبة بالإجابة والشرح.${extractionCountSuffix(result)}`
         : `اكتمل استخراج ${result.questions.length} سؤالاً جاهزاً للمراجعة.${extractionCountSuffix(result)}`,
       questions_json: result.questions,
+      warnings: result.warnings ?? null,
       quiz_title: result.title,
       quiz_description: result.description,
       provider: result.provider,

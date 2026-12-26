@@ -79,6 +79,15 @@ function normalizeLine(text: string): string {
 }
 
 /** True when text looks like real Arabic words instead of detached single letters. */
+/**
+ * The rule for "this page's own layer is not the document" is the worker's, imported rather than copied.
+ *
+ * The worker applies it when it reads a PDF's own text layer; this side applies it to a page of a scan.
+ * Two copies of a readability rule drift until the same page is readable on one side and unreadable on
+ * the other, which is how a bilingual paper became a dead end on the phone.
+ */
+export { isUnreadableTextLayer, arabicLetterShare } from '../../worker/src/pdfTextLines';
+
 export function looksReadable(text: string): boolean {
   const words = text.split(/\s+/).filter(Boolean);
   if (words.length < 5) return false;

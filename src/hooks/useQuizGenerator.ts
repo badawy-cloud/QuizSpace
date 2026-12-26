@@ -11,7 +11,7 @@ import { ocrAttachment } from '../lib/cosmoOcr';
 import { createExtractionJob, getExtractionJob, generateQuizFromTranscription } from '../services/aiWorkerClient';
 import { recordScanPage, scanRunKey } from '../lib/scanPageLedger';
 import { withPageTimeout } from '../lib/pageRequestTimeout';
-import { mergeGenerationCoverage } from '../lib/generationCoverage';
+import { mergeGenerationCoverage, publishGenerationCoverage } from '../lib/generationCoverage';
 import { mergeExtractedRows } from '../lib/mergeExtractedQuestions';
 import { parsePdfTextLayerRejection, pdfTextLayerRejectionNotice } from '../lib/pdfTextLayerRejection';
 import { PageRequestPacer, isRateLimitedError } from '../lib/pageRequestPacer';
@@ -700,6 +700,24 @@ export function useQuizGenerator() {
           }
         }
         if (!data && !usedScanFallback) throw new Error('انتهت مهلة متابعة الاستخراج. افتح صفحة إنشاء الاختبار مجدداً لاستئناف المهمة.');
+
+        // How the file was read, in the worker's own words. A text layer it could not trust is read as
+        // page images instead of failing, and the member should hear that from the same banner as the
+        // rest of the run rather than from a sentence buried in the quiz's description.
+        if (!usedScanFallback && job.warnings?.length) {
+          publishGenerationCoverage({
+            sourceChars: 0,
+            sectionCount: job.totalChunks || 1,
+            sectionsProcessed: job.processedChunks || job.totalChunks || 1,
+            sectionsFailed: 0,
+            questionsProposed: data?.questions?.length || 0,
+            questionsRepaired: 0,
+            questionsDropped: 0,
+            droppedByReason: { tooFewOptions: 0, unresolvableAnswerKey: 0, unsupportedGrounding: 0, duplicates: 0 },
+            questionsReturned: data?.questions?.length || 0,
+            warnings: job.warnings,
+          });
+        }
 
         if (!usedScanFallback && data?.questions && Array.isArray(data.questions)) {
           const fileQuestions = filterValidGeneratedQuestions(data.questions);

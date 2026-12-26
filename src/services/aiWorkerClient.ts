@@ -127,6 +127,8 @@ export interface ExtractionJob {
   progressMessage: string | null;
   quiz: GeneratedQuiz | null;
   errorMessage: string | null;
+  /** What the worker wants the member to know about how the file was read. */
+  warnings?: string[];
   sourceFileName?: string | null;
   extractedQuestions?: number;
   completedQuestions?: number;
