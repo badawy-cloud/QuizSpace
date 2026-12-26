@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:firebase_auth/firebase_auth.dart' as firebase;
+import 'package:flutter/foundation.dart';
 
 import '../security/pinned_http.dart';
 import 'account_security_api.dart';
@@ -116,7 +117,16 @@ class FeedbackService {
           .transform(utf8.decoder)
           .join()
           .timeout(const Duration(seconds: 8));
-      if (response.statusCode >= 200 && response.statusCode < 300) return;
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        // The reply is not shown to anyone; in a debug build it is printed so
+        // a run can say what the worker answered, including the row it
+        // archived the report as when it sends one back.
+        if (kDebugMode) {
+          debugPrint('UAT feedback: HTTP ${response.statusCode} '
+              '${raw.length > 300 ? raw.substring(0, 300) : raw}');
+        }
+        return;
+      }
 
       // The member gets one readable line. The status is kept for the log,
       // never for the screen.

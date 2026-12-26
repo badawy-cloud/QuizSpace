@@ -20,6 +20,7 @@ import 'package:quizspace_mobile/design/theme_pref.dart';
 import 'package:quizspace_mobile/main.dart' as app;
 import 'package:quizspace_mobile/screens/support_screen.dart';
 import 'package:quizspace_mobile/screens/whiteboard_screen.dart';
+import 'package:quizspace_mobile/services/feedback_service.dart';
 import 'uat_frames.dart';
 
 const String _userEmail = String.fromEnvironment('UAT_EMAIL');
@@ -106,6 +107,11 @@ void main() {
     }
 
     // ------------------------------------------------------------- feedback
+    // Printed so a run says which host it posted to: the endpoint is a
+    // build-time secret, and "the row did not arrive" is unanswerable without
+    // knowing where it was sent.
+    debugPrint('ui-packs UAT: feedback endpoint = '
+        '${FeedbackService.workerUrl.replaceFirst(RegExp(r'/+$'), '')}/api/feedback');
     await tester.pumpWidget(MaterialApp(
       debugShowCheckedModeBanner: false,
       theme: QsTheme.light(),
