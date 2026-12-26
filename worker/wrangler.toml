@@ -32,7 +32,10 @@ EXTRACTION_ANSWER_AUDIT = "1"
 COSMO_UNMETERED_EMAILS = "qa.agent.test.20260903@gmail.com"
 
 [triggers]
-crons = ["*/15 * * * *"]
+# Two ticks. The quarter hour carries everything that sweeps, mails and expires. The five-minute tick
+# exists for one thing: reviving an extraction job whose worker died, so a member who closes the app and
+# comes straight back sees it moving instead of a job doing nothing until the next quarter hour.
+crons = ["*/15 * * * *", "*/5 * * * *"]
 
 # Shared provider health: one object holds which AI providers are up or parked, so a worker restart cannot
 # forget a spent quota. The object probes on its own alarm and the chain reads it before every attempt.

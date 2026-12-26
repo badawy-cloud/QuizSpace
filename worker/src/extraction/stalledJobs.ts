@@ -25,6 +25,9 @@ import { enqueueExtractionJob } from '../queue';
  * `pending` with a conditional update, so the second one finds nothing to claim.
  */
 
+/** The trigger this sweep runs on, so the scheduled handler can tell the two ticks apart. */
+export const EXTRACTION_SWEEP_CRON = '*/5 * * * *';
+
 /** How long a pending job may sit before the sweep assumes its queue message was lost. */
 export const STALLED_JOB_PENDING_GRACE_MS = 2 * 60 * 1000;
 /** One sweep's ceiling: a backlog drains over a few runs instead of stampeding the queue. */

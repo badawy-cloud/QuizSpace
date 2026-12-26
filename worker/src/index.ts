@@ -40,7 +40,7 @@ import { handleFeedbackRoutes } from './routes/feedbackRoute';
 import { handleCosmoRoutes } from './cosmoRoutes';
 import { handleExtractionRoutes } from './extractionRoutes';
 import { deleteStaleExtractionUploads } from './extraction/storage';
-import { sweepStalledExtractionJobs } from './extraction/stalledJobs';
+import { EXTRACTION_SWEEP_CRON, sweepStalledExtractionJobs } from './extraction/stalledJobs';
 import { requirePaidAssistant } from './paidGate';
 import { checkAiDailyCap } from './aiDailyCaps';
 import { handleQuizClassifyRoutes } from './routes/quizClassifyRoutes';
@@ -534,7 +534,15 @@ export default {
       ctx.waitUntil(flushProviderHealth());
     }
   },
-  async scheduled(_event: unknown, env: Env, ctx: { waitUntil: (p: Promise<unknown>) => void }): Promise<void> {
+  async scheduled(event: { cron?: string } | unknown, env: Env, ctx: { waitUntil: (p: Promise<unknown>) => void }): Promise<void> {
+    // The five-minute tick does one thing. Everything below stays on the quarter hour: it sweeps mail,
+    // subscriptions and deletions, and running that three times as often would be a different system.
+    if (String((event as { cron?: string } | null)?.cron || '') === EXTRACTION_SWEEP_CRON) {
+      ctx.waitUntil(sweepStalledExtractionJobs(env)
+        .then(result => { if (result.requeued) console.log('Stalled extraction sweep', JSON.stringify(result)); })
+        .catch(error => console.error('Stalled extraction sweep failed', error)));
+      return;
+    }
     // A heartbeat before anything else: if the cron stops firing, or the isolate is killed
     // before the sweep can finish, this row is the difference between knowing that and
     // guessing it from quiz timestamps.
@@ -554,11 +562,6 @@ export default {
     ctx.waitUntil(sendOfferEmails(env).catch(error => console.error('Offer emails failed', error)));
     ctx.waitUntil(deleteExpiredCosmoFiles(env).catch(error => console.error('Cosmo file cleanup failed', error)));
     ctx.waitUntil(deleteStaleExtractionUploads(env).catch(error => console.error('Extraction upload sweep failed', error)));
-    // A job outlives the client that started it, and now it also outlives the client that would have
-    // revived it: recovery belongs to the cron, not to somebody's next page load.
-    ctx.waitUntil(sweepStalledExtractionJobs(env)
-      .then(result => { if (result.requeued) console.log('Stalled extraction sweep', JSON.stringify(result)); })
-      .catch(error => console.error('Stalled extraction sweep failed', error)));
     ctx.waitUntil(expireLapsedSubscriptions(env).catch(error => console.error('Subscription expiry sweep failed', error)));
     ctx.waitUntil(processDueAccountDeletions(env).catch(error => console.error('Account deletion sweep failed', error)));
     // Every quiz that is still filed as عام gets a real subject here, whichever path created it.
