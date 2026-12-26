@@ -601,11 +601,17 @@ export async function processExtractionJob(
     }
   } catch (error) {
     console.error('Extraction job failed.', { jobId: job.id, error });
+    // A job older than the upload retention window cannot be finished, however it was revived: its source
+    // file has been swept. That is a different thing from a failure and it has a different next step, so
+    // it says so instead of borrowing "the task stopped before finishing", which told the member nothing.
+    const sourceExpired = /Source upload is no longer available/i.test(String(error instanceof Error ? error.message : error));
     try {
       await updateClaimedJob(env, authHeader, job.id, token, {
         status: 'error',
-        progress_message: 'توقفت المهمة قبل اكتمال الاستخراج.',
-        error_message: cleanMessage(error),
+        progress_message: sourceExpired ? 'الملف الأصلي مش متاح خلاص.' : 'توقفت المهمة قبل اكتمال الاستخراج.',
+        error_message: sourceExpired
+          ? 'الملف اللي اترفع اتحذف بعد مدة الاحتفاظ بيه (48 ساعة)، فمش ممكن نكمّل قراءته. ارفع الملف تاني لو لسه محتاج الأسئلة.'
+          : cleanMessage(error),
         processing_token: null,
         processing_lease_expires_at: null,
       });
