@@ -26,6 +26,7 @@ import { parseAnswerKeyTable, reconcileAnswerKeys } from '../transcriptionAnswer
 import { detectOutputLanguage, findLanguageMismatches, languageExamples, literalExamples } from '../transcriptionLanguage';
 import { findStatementRows } from '../transcriptionQuestionShape';
 import { generateSectionText, isProviderBusy, mercury3Retired, providerMeetsTier, providerRetryAfterMs } from '../providerChain';
+import { runCosmoToolTurn } from '../cosmoToolTurn';
 import { startFlowJob, finishFlowJob, reportFlowJobProgress } from '../extractionFlowJob';
 import type { FlowJobInput } from '../extractionFlowJob';
 import { capRowsToPaperNumbering, dropFailedOptionRows } from '../extraction/scanRowLimits';
@@ -2505,31 +2506,32 @@ ${extraInstruction}`;
       }
       // Word/Excel to PDF: the file's own text as a text-preserving copy. A prompt that also asks for a change stays
       // with the edit tools, because a copy of the unedited file would be the wrong file.
-      if (!isAnswerReviewRequest && att && userId !== 'guest' && userId !== 'placeholder-user'
-        && detectConvertIntent(typeof body.prompt === 'string' ? body.prompt : '', att)) {
+      // A turn that carries a file is a tool turn, like any other. Three keyword-gated loops used to live
+      // here - convert, edit, PDF - and each saw one subset of the tools: a request that crossed them
+      // half-completed («استخرج الصفحات ٢-٥ وبعدين لخّصهم PDF» extracted and never summarised), and a tool
+      // outside the chosen subset was refused as «غير متاحة هنا» - create_file inside the PDF loop. The
+      // guards those loops existed for are not in the loops: read-before-edit, the placeholder refusal and
+      // the size and page review all live inside runCosmoTool. So the file turn runs the same loop the
+      // streaming route runs, with the whole tool set, and only the keyword gate is gone.
+      if (att && userId !== 'guest' && userId !== 'placeholder-user') {
         meta.setAiOperation('cosmo_chat');
         const work = [...messages];
-        work[0] = { ...work[0], content: `${work[0].content}\n${COSMO_CONVERT_INSTRUCTION}` };
-        const converted = await runCosmoConvertLoop(env, work, { env, request, userId: String(userId), isGuest: false, attachment: att, attachments: attachmentInputs }, { reasoning_effort, preferInception: true });
-        return json({ text: converted.text, cosmo_action: converted.action, cosmo_tool: converted.tool }, 200, headers);
-      }
-      if (!isAnswerReviewRequest && att && userId !== 'guest' && userId !== 'placeholder-user' && detectEditIntent(typeof body.prompt === 'string' ? body.prompt : '', att)) {
-        meta.setAiOperation('cosmo_chat');
-        const work = [...messages];
-        work[0] = { ...work[0], content: `${work[0].content}\n${COSMO_EDIT_INSTRUCTION}` };
-        const edited = await runCosmoEditLoop(env, work, { env, request, userId: String(userId), isGuest: false, attachment: att, attachments: attachmentInputs }, { reasoning_effort, preferInception: true });
-        return json({ text: edited.text, cosmo_action: edited.action, cosmo_tool: edited.tool }, 200, headers);
-      }
-      // PDF page work (extract pages, merge, fill a form) runs on the attached PDF only, under the same
-      // read-before-edit guard as Word and Excel. A quiz-extraction request is left to the quiz pipeline.
-      if (!isAnswerReviewRequest && att && userId !== 'guest' && userId !== 'placeholder-user'
-        && !detectQuizIntent(typeof body.prompt === 'string' ? body.prompt : '')
-        && detectPdfIntent(typeof body.prompt === 'string' ? body.prompt : '', att)) {
-        meta.setAiOperation('cosmo_chat');
-        const work = [...messages];
-        work[0] = { ...work[0], content: `${work[0].content}\n${COSMO_PDF_INSTRUCTION}` };
-        const pdf = await runCosmoPdfLoop(env, work, { env, request, userId: String(userId), isGuest: false, attachment: att, attachments: attachmentInputs }, { reasoning_effort, preferInception: true });
-        return json({ text: pdf.text, cosmo_action: pdf.action, cosmo_tool: pdf.tool }, 200, headers);
+        work[0] = { ...work[0], content: `${work[0].content}\n${COSMO_TOOL_INSTRUCTION}` };
+        const turn = await runCosmoToolTurn({
+          env,
+          request,
+          userId: String(userId),
+          isGuest: false,
+          messages: work,
+          prompt: typeof body.prompt === 'string' ? body.prompt : '',
+          attachmentName: typeof att.name === 'string' ? att.name : undefined,
+          attachment: att,
+          attachments: attachmentInputs,
+          reasoning_effort,
+        });
+        const lastTool = [...turn.events].reverse().find(event => event.cosmo_tool)?.cosmo_tool;
+        const lastAction = [...turn.events].reverse().find(event => event.cosmo_action)?.cosmo_action;
+        return json({ text: turn.text, cosmo_action: lastAction, cosmo_tool: lastTool }, 200, headers);
       }
     }
     const isAnswerReview = isAnswerReviewRequest;
@@ -2707,104 +2709,20 @@ ${extraInstruction}`;
           }
         }, COSMO_STREAM_KEEPALIVE_MS);
         try {
-          const work = [...messages];
-          let result = await generateWithProviderChain(env, work, { timeoutMs: 60_000, reasoning_effort, preferInception: true });
-          let rounds = 0;
-          let startedQuiz = false;
-          let madeFile = false;
-          let toolErrored = false;
-          const used: string[] = [];
-          // Every action the client was handed this turn, so a claim can be checked against what really happened.
-          const actionsRun: string[] = [];
-          for (;;) {
-            const call = parseToolCall(result.text);
-            if (!call) break;
-            if (rounds >= COSMO_MAX_TOOL_ROUNDS) {
-              work.push({ role: 'assistant', content: result.text }, { role: 'user', content: 'وصلت للحد الأقصى من الأدوات. أجب الآن مباشرة بما لديك بدون نداء أدوات.' });
-              result = await generateWithProviderChain(env, work, { timeoutMs: 60_000, reasoning_effort, preferInception: true });
-              if (parseToolCall(result.text)) result = { ...result, text: 'تعذر إكمال الطلب بالأدوات المتاحة. حاول صياغته بشكل آخر.' };
-              break;
-            }
-            rounds += 1;
-            send({ cosmo_tool: { name: call.name, status: 'running' } });
-            const requestText = work.filter((message: any) => message.role === 'user').slice(-4)
-              .map((message: any) => (typeof message.content === 'string' ? message.content : ''))
-              .join('\n');
-            const outcome = await runCosmoTool(call, { env, request, userId: String(userId), isGuest, requestText });
-            // Only a tool that worked counts as done: a failed one must not excuse a claim that it happened.
-            if (outcome.ok) used.push(call.name);
-            send({ cosmo_tool: { name: call.name, status: outcome.ok ? 'done' : 'error', label: outcome.label } });
-            if (outcome.ok === false && !outcome.askTopic) toolErrored = true;
-            if (outcome.action) {
-              if (outcome.action.type === 'generate_quiz') startedQuiz = true;
-              if (outcome.action.type === 'file') madeFile = true;
-              actionsRun.push(outcome.action.type);
-              send({ cosmo_action: outcome.action });
-            }
-            work.push(
-              { role: 'assistant', content: result.text },
-              { role: 'user', content: `<tool_result name="${call.name}" ok="${outcome.ok}">\n${outcome.result}\n</tool_result>\nأجب المستخدم الآن بلغته معتمدًا على النتيجة، أو نادِ أداة أخرى إن لزم.` },
-            );
-            result = await generateWithProviderChain(env, work, { timeoutMs: 60_000, reasoning_effort, preferInception: true });
-          }
-          // Safety net: "summarise X as a PDF" must end with a real file, and a reply may only say a file was made
-          // when the server really produced one. Same tool, same checks as the attachment route.
-          const askedFile = !startedQuiz && detectFileIntent(typeof body.prompt === 'string' ? body.prompt : '', hasCosmoAttachment(body));
-          if (askedFile && !madeFile) {
-            const delivered = await deliverFileViaTool(env, work, result.text, { env, request, userId: String(userId), isGuest }, { reasoning_effort, preferInception: true });
-            const retryOutcome: any = delivered?.outcome;
-            if (retryOutcome && retryOutcome.ok === false && !retryOutcome.askTopic) toolErrored = true;
-            if (delivered?.outcome.action) {
-              send({ cosmo_tool: { name: 'create_file', status: 'done', label: delivered.outcome.label } });
-              send({ cosmo_action: delivered.outcome.action });
-              actionsRun.push(delivered.outcome.action.type);
-              madeFile = true;
-              result = { ...result, text: fileDeliveryText(delivered.outcome.action) };
-            }
-          }
-          // A refusal that says the request itself is missing what the file needs ends the turn as a question, not as
-          // a failure notice: the person answers it in one line and the next message makes the file.
-          result = { ...result, text: enforceFileTruth(result.text, madeFile, askedFile, toolErrored) };
-          // Safety net: a clear "make me a quiz" request must always start the real generation pipeline, even when
-          // the model answers with narration instead of the tool block. Same tool, same arguments, same client path.
-          const forcedQuiz = startedQuiz ? null : detectQuizIntent(typeof body.prompt === 'string' ? body.prompt : '');
-          if (forcedQuiz) {
-            send({ cosmo_tool: { name: 'generate_quiz', status: 'running' } });
-            const outcome = await runCosmoTool(
-              { name: 'generate_quiz', args: { ...forcedQuiz } },
-              { env, request, userId: String(userId), isGuest },
-            );
-            send({ cosmo_tool: { name: 'generate_quiz', status: outcome.ok ? 'done' : 'error', label: outcome.label } });
-            if (outcome.action) {
-              send({ cosmo_action: outcome.action });
-              actionsRun.push(outcome.action.type);
-              startedQuiz = true;
-              const fileName = typeof body.attachment?.name === 'string' ? body.attachment.name.trim().slice(0, 60) : '';
-              const label = fileName ? `من ملف «${fileName}»` : `عن «${forcedQuiz.topic.slice(0, 80)}»`;
-              result = { ...result, text: `تمام! بدأت توليد الاختبار ${label}، وهيظهر هنا أول ما يخلص.` };
-            }
-          }
-          // A promise the turn did not keep is the fault he hit: «حاضر، هدوّر على الاختبار ده في المنصة. لحظة واحدة.»
-          // and then nothing, with no search ever run. One forced round makes the model do what it announced; if it
-          // still only promises, the turn ends with the honest line instead of a promise nobody will keep.
-          if (!madeFile && !startedQuiz) {
-            const requestText = work.filter((message: any) => message.role === 'user').slice(-4)
-              .map((message: any) => (typeof message.content === 'string' ? message.content : ''))
-              .join('\n');
-            const recovered = await recoverUnkeptPromise(
-              env,
-              work,
-              result.text,
-              { env, request, userId: String(userId), isGuest, requestText },
-              { reasoning_effort, preferInception: true },
-              { tools: used, actions: actionsRun },
-            );
-            if (recovered) {
-              if (recovered.tool) send({ cosmo_tool: { name: recovered.tool, status: 'done', label: recovered.label || recovered.tool } });
-              if (recovered.action) send({ cosmo_action: recovered.action });
-              result = { ...result, text: recovered.text };
-            }
-          }
+          // One implementation of the turn, shared with the regular chat route: same tool set, same guards,
+          // same safety nets. The events it emits are exactly the frames this stream used to send itself.
+          const turn = await runCosmoToolTurn({
+            env,
+            request,
+            userId: String(userId),
+            isGuest,
+            messages,
+            prompt: typeof body.prompt === 'string' ? body.prompt : '',
+            attachmentName: typeof body.attachment?.name === 'string' ? body.attachment.name : undefined,
+            reasoning_effort,
+            onEvent: send,
+          });
+          const result = { text: turn.text, provider: turn.provider || '', model: turn.model || '' };
           meta.setAiProvider(result.provider);
           meta.setAiModel(result.model);
           if (userId !== 'guest') {

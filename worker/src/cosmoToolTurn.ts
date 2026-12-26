@@ -1,0 +1,193 @@
+/**
+ * One Cosmo turn with the whole tool set, shared by both chat routes.
+ *
+ * The two routes used to disagree about what a turn is. `/api/ai/chat/stream` gave the model the tool
+ * instruction and let it call tools until it had an answer. `/api/ai/chat` - the route both clients send
+ * every file turn to - gave the model no tool prompt at all, and instead picked ONE specialised loop by
+ * keyword: convert, edit or PDF. A request that crossed those lines half-completed («استخرج الصفحات ٢-٥
+ * وبعدين لخّصهم PDF» extracted and never summarised), and a tool outside the chosen subset was refused as
+ * "غير متاحة هنا" - `create_file` inside the PDF loop, for instance.
+ *
+ * The guards the specialised loops existed for are not in the loops: they are inside runCosmoTool
+ * (read-before-edit through `state`, placeholder refusal, size and page review before storing). So one
+ * loop with the full tool set keeps every guard and loses only the keyword gate.
+ *
+ * What has to travel with it, because the tools refuse without it:
+ *   - `requestText`: create_file checks the user's own words before it makes a file.
+ *   - `state`: the shared read-before-edit flag, created once per turn and passed to every tool call.
+ */
+import {
+  COSMO_MAX_TOOL_ROUNDS,
+  detectFileIntent,
+  detectQuizIntent,
+  deliverFileViaTool,
+  enforceFileTruth,
+  fileDeliveryText,
+  parseToolCall,
+  recoverUnkeptPromise,
+  runCosmoTool,
+} from './cosmoTools';
+import type { CosmoAttachment, CosmoToolOutcome } from './cosmoTools';
+import type { Env } from './platform';
+import { generateWithProviderChain } from './providerChain';
+
+export interface CosmoToolTurnEvent {
+  cosmo_tool?: { name: string; status: 'running' | 'done' | 'error'; label?: string };
+  cosmo_action?: unknown;
+}
+
+export interface CosmoToolTurnArgs {
+  env: Env;
+  request: Request;
+  userId: string;
+  isGuest: boolean;
+  /** The conversation, already carrying the tool instruction in its system message. */
+  messages: Array<{ role: string; content: unknown }>;
+  /** The user's own words, for the intent safety nets (file and quiz). */
+  prompt: string;
+  /** The attached file's name, for the quiz label. */
+  attachmentName?: string;
+  /** The file's own bytes, for the tools that read and edit it. */
+  attachment?: CosmoAttachment;
+  attachments?: CosmoAttachment[];
+  reasoning_effort?: 'low' | 'medium' | 'high';
+  /** Streaming routes pass their send; a plain route passes nothing and gets the events back. */
+  onEvent?: (event: CosmoToolTurnEvent) => void;
+}
+
+export interface CosmoToolTurnResult {
+  text: string;
+  provider?: string;
+  model?: string;
+  used: string[];
+  actions: string[];
+  startedQuiz: boolean;
+  madeFile: boolean;
+  toolErrored: boolean;
+  events: CosmoToolTurnEvent[];
+}
+
+export async function runCosmoToolTurn(args: CosmoToolTurnArgs): Promise<CosmoToolTurnResult> {
+  const { env, request, userId, isGuest, messages, prompt } = args;
+  const events: CosmoToolTurnEvent[] = [];
+  const emit = (event: CosmoToolTurnEvent) => {
+    events.push(event);
+    args.onEvent?.(event);
+  };
+  const work = [...messages] as any[];
+  const requestOptions = { timeoutMs: 60_000, reasoning_effort: args.reasoning_effort, preferInception: true };
+  const ctx = { env, request, userId, isGuest, attachment: args.attachment, attachments: args.attachments } as any;
+  // One state for the whole turn: read_file sets it and the edit tools read it, whichever round they run in.
+  const state = { read: false };
+
+  let result = await generateWithProviderChain(env as any, work, requestOptions);
+  let rounds = 0;
+  let startedQuiz = false;
+  let madeFile = false;
+  let toolErrored = false;
+  const used: string[] = [];
+  const actionsRun: string[] = [];
+  const requestTextFor = () => work.filter((message: any) => message.role === 'user').slice(-4)
+    .map((message: any) => (typeof message.content === 'string' ? message.content : ''))
+    .join('\n');
+
+  for (;;) {
+    const call = parseToolCall(result.text);
+    if (!call) break;
+    if (rounds >= COSMO_MAX_TOOL_ROUNDS) {
+      work.push({ role: 'assistant', content: result.text }, { role: 'user', content: 'وصلت للحد الأقصى من الأدوات. أجب الآن مباشرة بما لديك بدون نداء أدوات.' });
+      result = await generateWithProviderChain(env as any, work, requestOptions);
+      if (parseToolCall(result.text)) result = { ...result, text: 'تعذر إكمال الطلب بالأدوات المتاحة. حاول صياغته بشكل آخر.' };
+      break;
+    }
+    rounds += 1;
+    emit({ cosmo_tool: { name: call.name, status: 'running' } });
+    const outcome = await runCosmoTool(call, { ...ctx, requestText: requestTextFor(), state });
+    if (outcome.ok) used.push(call.name);
+    emit({ cosmo_tool: { name: call.name, status: outcome.ok ? 'done' : 'error', label: outcome.label } });
+    if (outcome.ok === false && !outcome.askTopic) toolErrored = true;
+    if (outcome.action) {
+      if (outcome.action.type === 'generate_quiz') startedQuiz = true;
+      if (outcome.action.type === 'file') madeFile = true;
+      actionsRun.push(outcome.action.type);
+      emit({ cosmo_action: outcome.action });
+    }
+    work.push(
+      { role: 'assistant', content: result.text },
+      { role: 'user', content: `<tool_result name="${call.name}" ok="${outcome.ok}">\n${outcome.result}\n</tool_result>\nأجب المستخدم الآن بلغته معتمدًا على النتيجة، أو نادِ أداة أخرى إن لزم.` },
+    );
+    result = await generateWithProviderChain(env as any, work, requestOptions);
+  }
+
+  // Safety net: "summarise X as a PDF" must end with a real file, and a reply may only say a file was made
+  // when the server really produced one. Same tool, same checks as the attachment route.
+  const askedFile = !startedQuiz && detectFileIntent(prompt, Boolean(args.attachmentName));
+  if (askedFile && !madeFile) {
+    const delivered = await deliverFileViaTool(env as any, work, result.text, { ...ctx, requestText: requestTextFor(), state }, requestOptions);
+    const retryOutcome: any = delivered?.outcome;
+    if (retryOutcome && retryOutcome.ok === false && !retryOutcome.askTopic) toolErrored = true;
+    if (delivered?.outcome.action) {
+      emit({ cosmo_tool: { name: 'create_file', status: 'done', label: delivered.outcome.label } });
+      emit({ cosmo_action: delivered.outcome.action });
+      actionsRun.push(delivered.outcome.action.type);
+      madeFile = true;
+      result = { ...result, text: fileDeliveryText(delivered.outcome.action) };
+    }
+  }
+  // A refusal that says the request itself is missing what the file needs ends the turn as a question, not as
+  // a failure notice: the person answers it in one line and the next message makes the file.
+  result = { ...result, text: enforceFileTruth(result.text, madeFile, askedFile, toolErrored) };
+
+  // Safety net: a clear "make me a quiz" request must always start the real generation pipeline, even when
+  // the model answers with narration instead of the tool block. Same tool, same arguments, same client path.
+  const forcedQuiz = startedQuiz ? null : detectQuizIntent(prompt);
+  if (forcedQuiz) {
+    emit({ cosmo_tool: { name: 'generate_quiz', status: 'running' } });
+    const outcome = await runCosmoTool(
+      { name: 'generate_quiz', args: { ...forcedQuiz } },
+      { env, request, userId, isGuest, requestText: requestTextFor(), state } as any,
+    );
+    emit({ cosmo_tool: { name: 'generate_quiz', status: outcome.ok ? 'done' : 'error', label: outcome.label } });
+    if (outcome.action) {
+      emit({ cosmo_action: outcome.action });
+      actionsRun.push(outcome.action.type);
+      startedQuiz = true;
+      const fileName = (args.attachmentName || '').trim().slice(0, 60);
+      const label = fileName ? `من ملف «${fileName}»` : `عن «${forcedQuiz.topic.slice(0, 80)}»`;
+      result = { ...result, text: `تمام! بدأت توليد الاختبار ${label}، وهيظهر هنا أول ما يخلص.` };
+    }
+  }
+
+  // A promise the turn did not keep is the fault he hit: «حاضر، هدوّر على الاختبار ده في المنصة. لحظة واحدة.»
+  // and then nothing, with no search ever run. One forced round makes the model do what it announced; if it
+  // still only promises, the turn ends with the honest line instead of a promise nobody will keep.
+  if (!madeFile && !startedQuiz) {
+    const recovered = await recoverUnkeptPromise(
+      env as any,
+      work,
+      result.text,
+      { ...ctx, requestText: requestTextFor(), state },
+      requestOptions,
+      { tools: used, actions: actionsRun },
+    );
+    if (recovered) {
+      if (recovered.tool) emit({ cosmo_tool: { name: recovered.tool, status: 'done', label: recovered.label || recovered.tool } });
+      if (recovered.action) emit({ cosmo_action: recovered.action });
+      result = { ...result, text: recovered.text };
+    }
+  }
+
+  return {
+    text: result.text,
+    provider: result.provider,
+    model: result.model,
+    used,
+    actions: actionsRun,
+    startedQuiz,
+    madeFile,
+    toolErrored,
+    events,
+  };
+}
+
+export type { CosmoToolOutcome };

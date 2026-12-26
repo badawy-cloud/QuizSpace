@@ -188,10 +188,13 @@ describe('both chat doors run the recovery', () => {
     const stream = source.slice(streamStart);
     // The app streams text-only messages and falls back to the POST route; the web uses both doors too, so a promise
     // left unkept on one of them is still a promise left unkept.
-    expect(chat).toContain('recoverUnkeptPromise(');
-    expect(stream).toContain('recoverUnkeptPromise(');
-    expect(chat).toContain('!madeFile && !startedQuiz');
-    expect(stream).toContain('!madeFile && !startedQuiz');
+    // Both doors now run the SAME turn: the recovery used to be written twice, once per route, and a route
+    // that forgot it was one edit away from promising into the void.
+    expect(chat).toContain('runCosmoToolTurn(');
+    expect(stream).toContain('runCosmoToolTurn(');
+    const turn = readFileSync(resolve(process.cwd(), 'worker/src/cosmoToolTurn.ts'), 'utf8');
+    expect(turn).toContain('recoverUnkeptPromise(');
+    expect(turn).toContain('!madeFile && !startedQuiz');
   });
 });
 
