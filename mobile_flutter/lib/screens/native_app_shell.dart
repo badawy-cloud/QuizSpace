@@ -456,7 +456,17 @@ class _NativeAppShellState extends State<NativeAppShell>
       title: 'Cosmo',
       icon: Icons.auto_fix_high_outlined,
       selectedIcon: Icons.auto_fix_high_rounded,
-      page: CosmoScreen(repository: widget.repository, onNavigate: _openFromCosmo),
+      page: CosmoScreen(
+        repository: widget.repository,
+        onNavigate: _openFromCosmo,
+        // The Cosmo screen has its own top row of circles (Youssef,
+        // 2026-12-27: the style has no title bar), so it borrows the shell's
+        // two doors and its own plan pill's two words.
+        onMenu: () => _scaffoldKey.currentState?.openDrawer(),
+        onSearch: _openGlobalSearch,
+        planLabel: _planLabel.isEmpty ? null : 'حساب $_planLabel',
+        onUpgrade: () => _select('billing'),
+      ),
     ),
     _ShellTab(
       id: 'whiteboard',
@@ -1080,7 +1090,10 @@ class _NativeAppShellState extends State<NativeAppShell>
               // pane's extra band is what the page is seen sliding under.
               Column(
                 children: [
-                  const SizedBox(height: QsHeaderBar.rowHeight),
+                  // The Cosmo page brings its own top row: the header's row
+                  // is not reserved for it, and its glass is not drawn.
+                  if (selected.id != 'aichat')
+                    const SizedBox(height: QsHeaderBar.rowHeight),
                   Expanded(
                     child: NotificationListener<ScrollNotification>(
                       onNotification: _onScroll,
@@ -1178,6 +1191,7 @@ class _NativeAppShellState extends State<NativeAppShell>
               // The glass. Its row sits where the reserved slot is and its
               // extra band reaches over the top of the page, so the page's
               // content is seen moving under the frost as it scrolls.
+              if (selected.id != 'aichat')
               PositionedDirectional(
                 top: 0,
                 start: 0,

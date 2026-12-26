@@ -188,7 +188,7 @@ class QsPrimaryButton extends StatelessWidget {
     final fill = enabled ? t.primaryFill : t.paperDeep;
     final fg = enabled ? t.onPrimary : t.inkFaint;
     return QsPressable(
-      borderRadius: 16,
+      borderRadius: height / 2,
       onTap: enabled ? onPressed : null,
       ripple: true,
       semanticLabel: label,
@@ -196,11 +196,13 @@ class QsPrimaryButton extends StatelessWidget {
         height: height,
         width: expand ? double.infinity : null,
         padding: EdgeInsets.symmetric(horizontal: expand ? 16 : 20),
+        // One accent, pill, no shadow (Youssef, 2026-12-27). [softShadow]
+        // stays in the signature for the auth sheet, which asks for it by
+        // name; the shape language has no drop shadows, so it draws none.
         decoration: BoxDecoration(
           color: fill,
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(height / 2),
           border: Border.all(color: enabled ? t.brass : t.lineStrong),
-          boxShadow: enabled ? (softShadow ? t.softShadow(lift: 0.4) : t.hardShadow()) : null,
         ),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -303,17 +305,18 @@ class QsGhostButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.qs;
     return QsPressable(
-      borderRadius: 16,
+      borderRadius: height / 2,
       onTap: onPressed,
       semanticLabel: label,
       child: Container(
         height: height,
         width: double.infinity,
+        // Pill, hairline, no shadow: the second button shape in the language
+        // he pointed at (Youssef, 2026-12-27).
         decoration: BoxDecoration(
           color: t.paperRaised,
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(height / 2),
           border: Border.all(color: t.lineStrong),
-          boxShadow: t.hardShadow(dx: 2, dy: 2),
         ),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -439,13 +442,15 @@ class QsIconTile extends StatelessWidget {
     // A bright-brass tone is drawn through the accent role so the glyph
     // keeps its contrast on light paper.
     final color = tone == null || tone == t.brassBright ? t.accent : tone!;
+    // A circle with a line icon in it, the shape language the app's buttons
+    // follow now (Youssef, 2026-12-27): no square tiles, no shadow.
     return Container(
       width: size,
       height: size,
       decoration: BoxDecoration(
-        color: color.withValues(alpha: t.isDark ? .18 : .12),
-        borderRadius: BorderRadius.circular(13),
-        border: Border.all(color: color.withValues(alpha: .25)),
+        color: color.withValues(alpha: t.isDark ? .16 : .10),
+        shape: BoxShape.circle,
+        border: Border.all(color: color.withValues(alpha: .28)),
       ),
       child: Icon(icon, size: size * .48, color: color),
     );

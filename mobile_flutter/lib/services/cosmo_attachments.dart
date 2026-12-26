@@ -75,6 +75,13 @@ abstract final class CosmoAttachments {
     'webp',
   ];
 
+  /// The image extensions, so the composer's «الصور» door opens the same
+  /// picker filtered to pictures. The app has no camera capture of its own:
+  /// there is no image_picker in the build and adding one is a native
+  /// dependency, not a patch - so a camera row would be a row that does
+  /// nothing, and there isn't one (Youssef, 2026-12-27).
+  static const List<String> imageExtensions = ['png', 'jpg', 'jpeg', 'webp'];
+
   static const Map<String, String> _mimeByExtension = {
     'pdf': 'application/pdf',
     'doc': 'application/msword',
@@ -124,12 +131,12 @@ abstract final class CosmoAttachments {
 
   /// Opens the system picker. Returns null when the player backs out, and
   /// throws [CosmoAttachmentException] with a message worth showing otherwise.
-  static Future<CosmoAttachment?> pick() async {
+  static Future<CosmoAttachment?> pick({bool imagesOnly = false}) async {
     FilePickerResult? result;
     try {
       result = await FilePicker.pickFiles(
         type: FileType.custom,
-        allowedExtensions: extensions,
+        allowedExtensions: imagesOnly ? imageExtensions : extensions,
         allowMultiple: false,
         withData: false,
       );

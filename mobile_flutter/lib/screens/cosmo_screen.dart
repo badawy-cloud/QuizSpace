@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:convert';
 
 import 'package:audioplayers/audioplayers.dart';
@@ -9,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../design/qs_fonts.dart';
 import '../design/qs_motion.dart';
 import '../design/qs_markdown.dart';
 import '../design/qs_tokens.dart';
@@ -53,7 +55,11 @@ class CosmoScreen extends StatefulWidget {
       this.initialAttachment,
       this.repository,
       this.answerer,
-      this.onNavigate});
+      this.onNavigate,
+      this.onMenu,
+      this.onSearch,
+      this.planLabel,
+      this.onUpgrade});
 
   /// A file the screen opens with already attached. The system picker cannot be
   /// driven from a test, so the device run hands the picture in here and then
@@ -74,6 +80,17 @@ class CosmoScreen extends StatefulWidget {
   /// Cosmo says «فتحت صفحة كذا» in words; this is what makes the words true.
   /// Null in a harness, where there is no shell to move.
   final bool Function(String page)? onNavigate;
+
+  /// The shell's drawer, and its global search. The screen's own top row
+  /// stands in for the app's header here (the style has no title bar), so the
+  /// two doors it carries are these.
+  final VoidCallback? onMenu;
+  final VoidCallback? onSearch;
+
+  /// The account's plan, for the pill under the greeting («مؤسس · ترقية»),
+  /// and where its upgrade word goes.
+  final String? planLabel;
+  final VoidCallback? onUpgrade;
 
   @override
   State<CosmoScreen> createState() => _CosmoScreenState();
@@ -280,7 +297,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
     setState(() => _note = null);
   }
 
-  Future<void> _attach() async {
+  Future<void> _attach({bool imagesOnly = false}) async {
     if (_sending || _picking) return;
     if (_attachments.length >= CosmoAttachments.maxCount) {
       _say('ملفان في الرسالة الواحدة كفاية. شيل واحد قبل ما تضيف التاني.');
@@ -288,7 +305,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
     }
     setState(() => _picking = true);
     try {
-      final picked = await CosmoAttachments.pick();
+      final picked = await CosmoAttachments.pick(imagesOnly: imagesOnly);
       if (picked == null) return;
       final total =
           _attachments.fold<int>(0, (sum, item) => sum + item.sizeBytes) +
@@ -922,6 +939,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
         note: _note,
         noteIsError: _noteIsError,
         onAttach: _attach,
+        onPickImages: () => _attach(imagesOnly: true),
         onRemoveAttachment: _removeAttachment,
         onMic: _toggleDictation,
         onDismissNote: _clearNote,
@@ -935,6 +953,22 @@ class _CosmoScreenState extends State<CosmoScreen> {
         onQuizStudio: _studioBusy ? null : _openStudioFromToolbar,
         speakingIndex: _speakingIndex,
         onReadAloud: _toggleReadAloud,
+        onMenu: widget.onMenu,
+        onSearch: widget.onSearch,
+        planLabel: widget.planLabel,
+        onUpgrade: widget.onUpgrade,
+        loadMemoryEnabled: widget.repository == null
+            ? null
+            : () async => (await widget.repository!
+                    .loadCosmoMemorySettings())
+                .enabled,
+        saveMemoryEnabled: widget.repository == null
+            ? null
+            : (value) async => (await widget.repository!
+                    .saveCosmoMemorySettings(
+                        (await widget.repository!.loadCosmoMemorySettings())
+                            .copyWith(enabled: value)))
+                .enabled,
       ),
     );
   }
@@ -965,6 +999,7 @@ class CosmoView extends StatefulWidget {
     this.note,
     this.noteIsError = false,
     this.onAttach,
+    this.onPickImages,
     this.onRemoveAttachment,
     this.onMic,
     this.onDismissNote,
@@ -978,6 +1013,12 @@ class CosmoView extends StatefulWidget {
     this.onQuizStudio,
     this.speakingIndex = -1,
     this.onReadAloud,
+    this.onMenu,
+    this.onSearch,
+    this.planLabel,
+    this.onUpgrade,
+    this.loadMemoryEnabled,
+    this.saveMemoryEnabled,
   });
 
   final List<CosmoMessage> messages;
@@ -1004,6 +1045,10 @@ class CosmoView extends StatefulWidget {
   final String? note;
   final bool noteIsError;
   final Future<void> Function()? onAttach;
+
+  /// The same picker, filtered to pictures — the «الصور» row in the plus
+  /// menu. There is no camera path in the app to point a camera row at.
+  final Future<void> Function()? onPickImages;
   final ValueChanged<int>? onRemoveAttachment;
   final Future<void> Function()? onMic;
   final VoidCallback? onDismissNote;
@@ -1027,12 +1072,132 @@ class CosmoView extends StatefulWidget {
   final int speakingIndex;
   final void Function(int index, String text)? onReadAloud;
 
+  /// The shell's drawer and search, and the plan pill's two words.
+  final VoidCallback? onMenu;
+  final VoidCallback? onSearch;
+  final String? planLabel;
+  final VoidCallback? onUpgrade;
+
+  /// Cosmo's memory switch for the More sheet: read and written through the
+  /// account's own settings. Null where there is no repository.
+  final Future<bool> Function()? loadMemoryEnabled;
+  final Future<bool> Function(bool value)? saveMemoryEnabled;
+
   @override
   State<CosmoView> createState() => _CosmoViewState();
 }
 
 class _CosmoViewState extends State<CosmoView> {
   final FocusNode _composerFocus = FocusNode();
+
+  /// The «+» menu, anchored above the composer (Youssef, 2026-12-27).
+  final GlobalKey _plusKey = GlobalKey();
+
+  /// Opens the composer's «+» menu above the button itself. The rows are the
+  /// doors the app really has: pictures and files through the one picker it
+  /// ships, then More for the sheet.
+  Future<void> _openPlusMenu(BuildContext context) async {
+    final t = context.qs;
+    final button = _plusKey.currentContext?.findRenderObject() as RenderBox?;
+    final overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (button == null || overlay == null) return;
+    final topLeft = button.localToGlobal(Offset.zero, ancestor: overlay);
+    final chosen = await showMenu<String>(
+      context: context,
+      // Anchored above the «+»: the box the menu may use ends at the
+      // composer's top edge, so it opens upwards over the conversation the
+      // way the style has it, and its right edge lines up with the button's.
+      position: RelativeRect.fromLTRB(
+        topLeft.dx,
+        math.max(0, topLeft.dy - 218),
+        overlay.size.width - (topLeft.dx + button.size.width),
+        overlay.size.height - topLeft.dy + 8,
+      ),
+      color: t.isDark ? Color.lerp(t.paper, Colors.black, .34) : t.paperRaised,
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(24),
+        side: BorderSide(
+            color: t.line.withValues(alpha: t.isDark ? .6 : 1)),
+      ),
+      items: [
+        _plusRow(context, id: 'photos', icon: Icons.image_outlined, label: 'الصور'),
+        _plusRow(context, id: 'files', icon: Icons.attach_file_rounded, label: 'ملفات'),
+        const PopupMenuDivider(),
+        _plusRow(context, id: 'more', icon: Icons.more_horiz_rounded, label: 'المزيد'),
+      ],
+    );
+    if (!context.mounted || chosen == null) return;
+    switch (chosen) {
+      case 'photos':
+        await widget.onPickImages?.call();
+      case 'files':
+        await widget.onAttach?.call();
+      case 'more':
+        _openMore(context);
+    }
+  }
+
+  PopupMenuItem<String> _plusRow(
+    BuildContext context, {
+    required String id,
+    required IconData icon,
+    required String label,
+  }) {
+    final t = context.qs;
+    return PopupMenuItem<String>(
+      value: id,
+      height: 52,
+      child: Row(
+        children: [
+          Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: t.paperRaised.withValues(alpha: t.isDark ? .10 : .8),
+              border: Border.all(
+                  color: t.line.withValues(alpha: t.isDark ? .55 : 1)),
+            ),
+            child: Icon(icon, size: 18, color: t.ink),
+          ),
+          const SizedBox(width: 12),
+          Text(label, style: QsType.cardTitle(t).copyWith(fontSize: 15)),
+        ],
+      ),
+    );
+  }
+
+  /// The three doors the top row does not carry (the style keeps the row to
+  /// circles), in one small sheet instead of a labelled toolbar strip.
+  void _openMore(BuildContext context) {
+    QsSheet.show<void>(
+      context,
+      builder: (sheetContext) => _CosmoMoreSheet(
+        onConversations: widget.onConversations == null
+            ? null
+            : () {
+                Navigator.of(sheetContext).pop();
+                widget.onConversations!();
+              },
+        onMemory: widget.onMemory == null
+            ? null
+            : () {
+                Navigator.of(sheetContext).pop();
+                widget.onMemory!();
+              },
+        onQuizStudio: widget.onQuizStudio == null
+            ? null
+            : () {
+                Navigator.of(sheetContext).pop();
+                widget.onQuizStudio!();
+              },
+        loadMemoryEnabled: widget.loadMemoryEnabled,
+        saveMemoryEnabled: widget.saveMemoryEnabled,
+      ),
+    );
+  }
   bool _composerFocused = false;
 
   @override
@@ -1073,52 +1238,42 @@ class _CosmoViewState extends State<CosmoView> {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    return QsPaper(
+    // The style he pointed at (Youssef, 2026-12-27), in our palette: a
+    // near-black canvas, one soft-bordered well for the conversation, a
+    // minimal row of circular line-icon buttons above it, and a composer
+    // that floats. The black is the sheet's own dark paper pulled towards
+    // black rather than a foreign colour, and the accent is still ours.
+    final canvas =
+        t.isDark ? Color.lerp(t.paper, Colors.black, .64)! : t.paper;
+    final well =
+        t.isDark ? Color.lerp(t.paper, Colors.black, .40)! : t.paperRaised;
+    final hairline = t.isDark ? t.line.withValues(alpha: .6) : t.lineStrong;
+    return ColoredBox(
+      color: canvas,
       child: Column(
         children: [
-          if (widget.onConversations != null)
-            Container(
-              padding: const EdgeInsetsDirectional.fromSTEB(
-                  QsSpace.page, QsSpace.sm, QsSpace.page, QsSpace.sm),
-              decoration: BoxDecoration(
-                border: Border(bottom: BorderSide(color: t.line)),
-              ),
-              // Four labelled doors are wider than a phone: the strip
-              // scrolls sideways with the studio first, never overflows.
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    _ToolbarButton(
-                      icon: Icons.bolt_rounded,
-                      label: 'استوديو الاختبار',
-                      filled: true,
-                      onTap: widget.onQuizStudio,
-                    ),
-                    const SizedBox(width: QsSpace.sm),
-                    _ToolbarButton(
-                      icon: Icons.forum_outlined,
-                      label: 'المحادثات',
-                      onTap: widget.onConversations,
-                    ),
-                    const SizedBox(width: QsSpace.sm),
-                    _ToolbarButton(
-                      icon: Icons.add_comment_outlined,
-                      label: 'جديدة',
-                      onTap: widget.onNewChat,
-                    ),
-                    const SizedBox(width: QsSpace.sm),
-                    _ToolbarButton(
-                      icon: Icons.psychology_outlined,
-                      label: 'الذاكرة',
-                      onTap: widget.onMemory,
-                    ),
-                  ],
-                ),
-              ),
-            ),
+          _CosmoTopRow(
+            onMenu: widget.onMenu,
+            onSearch: widget.onSearch,
+            onNewChat: widget.onNewChat,
+            onMore: (widget.onConversations == null &&
+                    widget.onMemory == null &&
+                    widget.onQuizStudio == null)
+                ? null
+                : () => _openMore(context),
+          ),
           Expanded(
-            child: widget.messages.isEmpty
+            child: Padding(
+              padding: const EdgeInsetsDirectional.fromSTEB(
+                  QsSpace.md, 0, QsSpace.md, QsSpace.sm),
+              child: Container(
+                clipBehavior: Clip.antiAlias,
+                decoration: BoxDecoration(
+                  color: well,
+                  borderRadius: BorderRadius.circular(28),
+                  border: Border.all(color: hairline),
+                ),
+                child: widget.messages.isEmpty
                 ? LayoutBuilder(
                     builder: (context, constraints) => SingleChildScrollView(
                       controller: widget.scrollController,
@@ -1132,18 +1287,23 @@ class _CosmoViewState extends State<CosmoView> {
                             mainAxisAlignment: MainAxisAlignment.center,
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              const QsRise(
+                              QsRise(
                                 child: Center(
-                                  child: CosmoMascot(
-                                      state: MascotState.welcome, size: 148),
+                                  child: Icon(Icons.auto_awesome_rounded,
+                                      size: 26, color: t.accent),
                                 ),
                               ),
                               const SizedBox(height: QsSpace.md),
                               QsRise(
                                 index: 1,
                                 child: Center(
-                                  child:
-                                      Text('أهلاً بيك', style: QsType.hero(t)),
+                                  child: Text('أهلاً بيك',
+                                      style: TextStyle(
+                                          fontFamily: QsFont.displayFamily,
+                                          fontSize: 30,
+                                          fontWeight: QsFont.display,
+                                          color: t.ink,
+                                          height: 1.35)),
                                 ),
                               ),
                               const SizedBox(height: 6),
@@ -1152,6 +1312,45 @@ class _CosmoViewState extends State<CosmoView> {
                                 style: QsType.small(t),
                                 textAlign: TextAlign.center,
                               ),
+                              if (widget.planLabel != null) ...[
+                                const SizedBox(height: 14),
+                                Center(
+                                  child: QsPressable(
+                                    borderRadius: 999,
+                                    semanticLabel: 'الخطة والترقية',
+                                    onTap: widget.onUpgrade,
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 16, vertical: 9),
+                                      decoration: BoxDecoration(
+                                        color: t.paperDeep.withValues(
+                                            alpha: t.isDark ? .5 : .85),
+                                        borderRadius:
+                                            BorderRadius.circular(999),
+                                        border: Border.all(color: hairline),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(widget.planLabel!,
+                                              style: QsType.micro(t).copyWith(
+                                                  fontSize: 13,
+                                                  color: t.inkSoft)),
+                                          Text(' · ',
+                                              style: QsType.micro(t)
+                                                  .copyWith(color: t.inkFaint)),
+                                          Text('ترقية',
+                                              style: QsType.micro(t).copyWith(
+                                                  fontSize: 13,
+                                                  color: t.accent,
+                                                  fontWeight:
+                                                      FontWeight.w900)),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
                               const SizedBox(height: QsSpace.lg),
                               for (var i = 0; i < _suggestions.length; i++)
                                 QsRise(
@@ -1162,6 +1361,8 @@ class _CosmoViewState extends State<CosmoView> {
                                     child: QsCard(
                                       onTap: () =>
                                           _useSuggestion(_suggestions[i].$3),
+                                      showShadow: false,
+                                      radius: 20,
                                       padding: const EdgeInsets.all(QsSpace.md),
                                       child: Row(
                                         children: [
@@ -1281,13 +1482,13 @@ class _CosmoViewState extends State<CosmoView> {
                               )));
                     },
                   ),
+              ),
+            ),
           ),
           Container(
-            padding: EdgeInsets.fromLTRB(QsSpace.page, QsSpace.sm, QsSpace.page,
-                QsSpace.md + MediaQuery.paddingOf(context).bottom),
-            decoration: BoxDecoration(
-                color: t.paperRaised,
-                border: Border(top: BorderSide(color: t.lineStrong))),
+            padding: EdgeInsets.fromLTRB(QsSpace.md, QsSpace.xs, QsSpace.md,
+                QsSpace.sm + MediaQuery.paddingOf(context).bottom),
+            decoration: const BoxDecoration(),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -1309,8 +1510,10 @@ class _CosmoViewState extends State<CosmoView> {
                   padding: const EdgeInsets.fromLTRB(
                       QsSpace.md, QsSpace.sm, QsSpace.sm, QsSpace.sm),
                   decoration: BoxDecoration(
-                    color: t.isDark ? t.paperDeep : t.paper,
-                    borderRadius: BorderRadius.circular(22),
+                    color: t.isDark
+                        ? Color.lerp(t.paper, Colors.black, .28)
+                        : t.paperRaised,
+                    borderRadius: BorderRadius.circular(26),
                     border: Border.all(
                         color: _composerFocused ? t.accent : t.lineStrong,
                         width: _composerFocused ? 1.6 : 1),
@@ -1364,12 +1567,13 @@ class _CosmoViewState extends State<CosmoView> {
                       Row(
                         children: [
                           _ComposerButton(
-                            icon: Icons.attach_file_rounded,
-                            tooltip: 'إرفاق ملف',
+                            key: _plusKey,
+                            icon: Icons.add_rounded,
+                            tooltip: 'إضافة',
                             busy: widget.pickingAttachment,
-                            onTap: widget.onAttach == null || widget.sending
+                            onTap: widget.sending
                                 ? null
-                                : () => widget.onAttach!(),
+                                : () => _openPlusMenu(context),
                           ),
                           const SizedBox(width: 2),
                           _ComposerButton(
@@ -1430,9 +1634,268 @@ class _CosmoViewState extends State<CosmoView> {
   }
 }
 
+
+/// The screen's own top row, in the style he pointed at (Youssef,
+/// 2026-12-27): small circles with line icons only, no title, nothing that
+/// grows or shrinks with the scroll. Menu and search are the shell's own
+/// doors; the third opens a new conversation, the fourth the three doors the
+/// row has no room for.
+class _CosmoTopRow extends StatelessWidget {
+  const _CosmoTopRow({
+    this.onMenu,
+    this.onSearch,
+    this.onNewChat,
+    this.onMore,
+  });
+
+  final VoidCallback? onMenu;
+  final VoidCallback? onSearch;
+  final VoidCallback? onNewChat;
+  final VoidCallback? onMore;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsetsDirectional.fromSTEB(
+          QsSpace.md, QsSpace.sm, QsSpace.md, QsSpace.sm),
+      child: Row(
+        children: [
+          if (onMenu != null)
+            _CosmoCircleButton(
+                icon: Icons.menu_rounded, label: 'القائمة', onTap: onMenu!),
+          const Spacer(),
+          if (onSearch != null) ...[
+            _CosmoCircleButton(
+                icon: Icons.search_rounded, label: 'بحث', onTap: onSearch!),
+            const SizedBox(width: 8),
+          ],
+          if (onNewChat != null) ...[
+            _CosmoCircleButton(
+                icon: Icons.edit_outlined,
+                label: 'محادثة جديدة',
+                onTap: onNewChat!),
+            const SizedBox(width: 8),
+          ],
+          if (onMore != null)
+            _CosmoCircleButton(
+                icon: Icons.more_horiz_rounded, label: 'المزيد', onTap: onMore!),
+        ],
+      ),
+    );
+  }
+}
+
+/// One circle in the top row: a line icon, one accent on press, no fill and
+/// no shadow — the shape language the buttons follow from here.
+class _CosmoCircleButton extends StatelessWidget {
+  const _CosmoCircleButton({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return QsPressable(
+      borderRadius: 999,
+      onTap: onTap,
+      semanticLabel: label,
+      minHitSize: 44,
+      child: Container(
+        width: 40,
+        height: 40,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: t.paperRaised.withValues(alpha: t.isDark ? .10 : .75),
+          border: Border.all(
+              color: t.line.withValues(alpha: t.isDark ? .6 : 1)),
+        ),
+        child: Icon(icon, size: 20, color: t.ink),
+      ),
+    );
+  }
+}
+
+/// The sheet behind «المزيد»: grabber, a title, a close X, and rows that are
+/// doors or switches. Memory is the one real switch Cosmo has; the rest are
+/// doors into what the app already opens, so nothing here is invented.
+class _CosmoMoreSheet extends StatefulWidget {
+  const _CosmoMoreSheet({
+    this.onConversations,
+    this.onMemory,
+    this.onQuizStudio,
+    this.loadMemoryEnabled,
+    this.saveMemoryEnabled,
+  });
+
+  final VoidCallback? onConversations;
+  final VoidCallback? onMemory;
+  final VoidCallback? onQuizStudio;
+
+  /// Cosmo's memory switch, read and written through the account's own
+  /// settings. Null in a harness with no repository: the row is then absent
+  /// rather than a switch that saves nothing.
+  final Future<bool> Function()? loadMemoryEnabled;
+  final Future<bool> Function(bool value)? saveMemoryEnabled;
+
+  @override
+  State<_CosmoMoreSheet> createState() => _CosmoMoreSheetState();
+}
+
+class _CosmoMoreSheetState extends State<_CosmoMoreSheet> {
+  bool? _memoryEnabled;
+  bool _savingMemory = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final load = widget.loadMemoryEnabled;
+    if (load == null) return;
+    try {
+      final value = await load();
+      if (mounted) setState(() => _memoryEnabled = value);
+    } catch (_) {
+      // No switch rather than a switch showing a guess.
+    }
+  }
+
+  Future<void> _toggleMemory(bool value) async {
+    final save = widget.saveMemoryEnabled;
+    if (save == null || _savingMemory) return;
+    setState(() {
+      _memoryEnabled = value;
+      _savingMemory = true;
+    });
+    try {
+      final saved = await save(value);
+      if (mounted) setState(() => _memoryEnabled = saved);
+    } catch (_) {
+      if (mounted) setState(() => _memoryEnabled = !value);
+    } finally {
+      if (mounted) setState(() => _savingMemory = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final rows = <(IconData, String, VoidCallback?)>[
+      (Icons.forum_outlined, 'المحادثات', widget.onConversations),
+      // The switch above is the setting; this row is the list of what is
+      // actually remembered, which is a different thing and says so.
+      (Icons.psychology_outlined, 'عناصر الذاكرة', widget.onMemory),
+      (Icons.bolt_rounded, 'استوديو الاختبار', widget.onQuizStudio),
+    ];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+          QsSpace.page, QsSpace.xs, QsSpace.page, QsSpace.lg),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text('المزيد',
+                    textAlign: TextAlign.center,
+                    style: QsType.cardTitle(t).copyWith(fontSize: 16)),
+              ),
+              QsPressable(
+                borderRadius: 999,
+                onTap: () => Navigator.of(context).maybePop(),
+                semanticLabel: 'إغلاق',
+                minHitSize: 40,
+                child: Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: t.paperDeep,
+                    border: Border.all(color: t.line),
+                  ),
+                  child: Icon(Icons.close_rounded, size: 18, color: t.ink),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: QsSpace.sm),
+          if (_memoryEnabled != null)
+            Container(
+              margin: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: t.line),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.psychology_alt_outlined,
+                      size: 20, color: t.accent),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('الذاكرة', style: QsType.cardTitle(t)),
+                        Text('كوزمو يفتكر اللي بتقوله بين المحادثات.',
+                            style: QsType.micro(t).copyWith(height: 1.4)),
+                      ],
+                    ),
+                  ),
+                  Switch(
+                    value: _memoryEnabled!,
+                    onChanged: _savingMemory ? null : _toggleMemory,
+                    activeThumbColor: t.onPrimary,
+                    activeTrackColor: t.primaryFill,
+                  ),
+                ],
+              ),
+            ),
+          for (final row in rows)
+            if (row.$3 != null)
+              QsPressable(
+                borderRadius: 18,
+                onTap: row.$3,
+                semanticLabel: row.$2,
+                child: Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 14, vertical: 14),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: t.line),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(row.$1, size: 20, color: t.accent),
+                      const SizedBox(width: 10),
+                      Expanded(
+                          child: Text(row.$2, style: QsType.cardTitle(t))),
+                      Icon(Icons.chevron_left_rounded,
+                          size: 18, color: t.inkFaint),
+                    ],
+                  ),
+                ),
+              ),
+        ],
+      ),
+    );
+  }
+}
+
 class _ComposerButton extends StatelessWidget {
   const _ComposerButton(
-      {required this.icon,
+      {super.key,
+      required this.icon,
       required this.tooltip,
       required this.onTap,
       this.active = false,
@@ -1457,15 +1920,17 @@ class _ComposerButton extends StatelessWidget {
         onTap: onTap,
         child: AnimatedContainer(
           duration: qsReduceMotion(context) ? Duration.zero : QsMotion.press,
-          width: 44,
-          height: 44,
+          width: 42,
+          height: 42,
           decoration: BoxDecoration(
             shape: BoxShape.circle,
-            color: active ? t.brick.withValues(alpha: .14) : Colors.transparent,
+            color: active
+                ? t.brick.withValues(alpha: .14)
+                : t.paperRaised.withValues(alpha: t.isDark ? .10 : .8),
             border: Border.all(
                 color: active
                     ? t.brick.withValues(alpha: .5)
-                    : Colors.transparent),
+                    : t.line.withValues(alpha: t.isDark ? .55 : 1)),
           ),
           child: busy
               ? Center(
@@ -1633,7 +2098,6 @@ class _SendButton extends StatelessWidget {
           shape: BoxShape.circle,
           border:
               Border.all(color: enabled || stopping ? t.brass : t.lineStrong),
-          boxShadow: enabled || stopping ? t.hardShadow(dx: 2, dy: 2) : null,
         ),
         child: Icon(
           sending
@@ -1679,18 +2143,26 @@ class _MessageBubble extends StatelessWidget {
           constraints:
               BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.86),
           margin: const EdgeInsets.only(bottom: QsSpace.sm),
-          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
-          decoration: BoxDecoration(
-            color: fromUser ? t.primaryFill : t.paperRaised,
-            borderRadius: BorderRadiusDirectional.only(
-              topStart: const Radius.circular(18),
-              topEnd: const Radius.circular(18),
-              bottomStart: Radius.circular(fromUser ? 6 : 18),
-              bottomEnd: Radius.circular(fromUser ? 18 : 6),
-            ),
-            border: Border.all(color: fromUser ? t.brass : t.lineStrong),
-            boxShadow: t.hardShadow(dx: 2, dy: 2),
-          ),
+          padding: EdgeInsets.symmetric(
+              horizontal: fromUser ? 15 : 4, vertical: fromUser ? 12 : 4),
+          // The style's bubbles: the member's words sit in one tinted pill,
+          // and Cosmo's answer is plain text on the well - no card around
+          // every reply, no letterpress shadow (Youssef, 2026-12-27).
+          // The member's words sit in one tinted block; Cosmo's answer is
+          // plain text on the well, with no container of its own - the style
+          // he pointed at (Youssef, 2026-12-27).
+          decoration: fromUser
+              ? BoxDecoration(
+                  color: t.primaryFill,
+                  borderRadius: const BorderRadiusDirectional.only(
+                    topStart: Radius.circular(22),
+                    topEnd: Radius.circular(22),
+                    bottomStart: Radius.circular(8),
+                    bottomEnd: Radius.circular(22),
+                  ),
+                  border: Border.all(color: t.brass),
+                )
+              : null,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
@@ -1971,59 +2443,6 @@ class _MessageBubble extends StatelessWidget {
       messenger.showSnackBar(const SnackBar(
           content: Text('تعذر عمل ملف PDF دلوقتي. انسخ الرد بدل كده.')));
     }
-  }
-}
-
-class _ToolbarButton extends StatelessWidget {
-  const _ToolbarButton({
-    required this.icon,
-    required this.label,
-    required this.onTap,
-    this.filled = false,
-  });
-
-  final IconData icon;
-  final String label;
-  final VoidCallback? onTap;
-  final bool filled;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = context.qs;
-    return Semantics(
-      button: true,
-      label: label,
-      child: QsPressable(
-        borderRadius: QsRadius.chip,
-        semanticLabel: label,
-        onTap: onTap,
-        child: Container(
-          constraints: const BoxConstraints(minHeight: 44),
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          decoration: BoxDecoration(
-            color: filled ? t.primaryFill : t.paperRaised,
-            borderRadius: BorderRadius.circular(QsRadius.chip),
-            border: Border.all(color: filled ? t.brass : t.lineStrong),
-            boxShadow: filled ? t.hardShadow(dx: 2, dy: 2) : null,
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 17, color: filled ? t.onPrimary : t.inkSoft),
-              const SizedBox(width: 5),
-              Text(
-                label,
-                style: QsType.micro(t).copyWith(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w800,
-                  color: filled ? t.onPrimary : t.ink,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
   }
 }
 
@@ -2547,15 +2966,23 @@ class _WorkingBubble extends StatelessWidget {
                             ),
                             const SizedBox(width: 5),
                           ],
-                          Text(step.$1,
-                              style: QsType.micro(t).copyWith(
-                                  color: done
-                                      ? t.onPrimary
-                                      : current
-                                          ? t.ink
-                                          : t.inkSoft,
-                                  fontWeight:
-                                      done || current ? FontWeight.w700 : null)),
+                          // Flexible: the well is a touch narrower than the
+                          // page was, and a chip's label has to give way
+                          // rather than overflow it.
+                          Flexible(
+                            child: Text(step.$1,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: QsType.micro(t).copyWith(
+                                    color: done
+                                        ? t.onPrimary
+                                        : current
+                                            ? t.ink
+                                            : t.inkSoft,
+                                    fontWeight: done || current
+                                        ? FontWeight.w700
+                                        : null)),
+                          ),
                         ],
                       ),
                     );
