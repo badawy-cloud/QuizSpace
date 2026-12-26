@@ -16,6 +16,8 @@ import 'package:quizspace_mobile/main.dart' as app;
 import 'package:quizspace_mobile/screens/auth_screen.dart';
 import 'package:quizspace_mobile/screens/native_app_shell.dart';
 
+import 'uat_frames.dart';
+
 const String _signupEmail = String.fromEnvironment('UAT_SIGNUP_EMAIL');
 const String _signupPassword = String.fromEnvironment('UAT_SIGNUP_PASSWORD');
 
