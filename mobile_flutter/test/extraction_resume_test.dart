@@ -116,6 +116,8 @@ void main() {
         reason: 'the questions from the closed run never reached the form');
     expect(find.textContaining(_fileName), findsWidgets,
         reason: 'the member was not told which file came back');
+    expect(find.text('اختبار من الملف'), findsWidgets,
+        reason: 'the title the file produced did not reach the form');
     // The id is spent once its questions are in the form.
     final stored = await const ExtractionJobStore().read(_member);
     expect(stored, isNull, reason: 'a finished job was left stored for next time');

@@ -696,12 +696,6 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
     if (stored == null || !stored.isUsable) return;
     if (!mounted) return;
     final label = stored.fileName.trim().isEmpty ? 'الملف' : '«${stored.fileName.trim()}»';
-    setState(() {
-      _extracting = true;
-      _uploadProgress = 0;
-      _error = null;
-      _extractionNote = 'بنكمّل قراءة $label اللي بدأتها قبل كده...';
-    });
     try {
       final job = await extraction.fetchJob(stored.id);
       if (!mounted) return;
@@ -722,6 +716,15 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
         });
         return;
       }
+      // Still running: only now does the screen show progress, so a job that
+      // finished while the app was closed lands its questions without a fake
+      // progress bar first.
+      setState(() {
+        _extracting = true;
+        _uploadProgress = 0;
+        _error = null;
+        _extractionNote = 'بنكمّل قراءة $label اللي بدأتها قبل كده...';
+      });
       final finished = await extraction.watch(
         job: job,
         onJob: (current) {
@@ -2211,6 +2214,25 @@ class _QuestionsStep extends StatelessWidget {
             ],
           ),
         ),
+        if (form.extractionNote != null) ...[
+          const SizedBox(height: QsSpace.md),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                form.extracting
+                    ? Icons.hourglass_top_rounded
+                    : Icons.fact_check_outlined,
+                size: 17,
+                color: t.accent,
+              ),
+              const SizedBox(width: 7),
+              Expanded(
+                  child: Text(form.extractionNote!,
+                      style: QsType.small(t).copyWith(height: 1.6))),
+            ],
+          ),
+        ],
         if (form.aiNote != null) ...[
           const SizedBox(height: QsSpace.md),
           Container(
