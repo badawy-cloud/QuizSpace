@@ -104,7 +104,7 @@ class SwPalette {
       page: g.paper,
       card: g.paperRaised,
       cardBorder: g.lineStrong,
-      cardShadow: g.hardShadow(dx: 3, dy: 3),
+      cardShadow: const [],
       markFill: g.paperDeep,
       markBorder: g.brass,
       markInk: g.ink,
@@ -238,7 +238,6 @@ class SwIconButton extends StatelessWidget {
             color: g.paperRaised,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(color: g.lineStrong),
-            boxShadow: g.hardShadow(dx: 2, dy: 2),
           ),
           child: SizedBox(
             width: 48,
@@ -480,7 +479,6 @@ class _SwPill extends StatelessWidget {
               color: fill,
               borderRadius: BorderRadius.circular(14),
               border: Border.all(color: primary ? g.brass : g.lineStrong),
-              boxShadow: g.hardShadow(dx: 2, dy: 2),
             ),
             child: ConstrainedBox(
               constraints: const BoxConstraints(minHeight: 48),
@@ -593,7 +591,6 @@ class SwBoardCard extends StatelessWidget {
                 color: g.paper,
                 borderRadius: BorderRadius.circular(SwDesign.boardRadius),
                 border: Border.all(color: p.boardBorder, width: 1.5),
-                boxShadow: g.hardShadow(dx: 0, dy: 3),
               ),
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(SwDesign.boardRadius),
@@ -772,7 +769,6 @@ class _SwHintButton extends StatelessWidget {
               color: g.paper,
               borderRadius: BorderRadius.circular(14),
               border: Border.all(color: g.lineStrong),
-              boxShadow: g.hardShadow(dx: 2, dy: 2),
             ),
             child: ConstrainedBox(
               constraints: const BoxConstraints(minHeight: 48),
@@ -875,7 +871,6 @@ class SwPasswordCard extends StatelessWidget {
                   color: p.keyFill,
                   shape: BoxShape.circle,
                   border: Border.all(color: p.keyBorder, width: 1.5),
-                  boxShadow: g.hardShadow(dx: 2, dy: 2),
                 ),
                 child: SizedBox(
                   width: SwDesign.markSize,
@@ -988,7 +983,6 @@ class _SwSlot extends StatelessWidget {
         color: fill,
         borderRadius: BorderRadius.circular(11),
         border: Border.all(color: edge, width: filled || hintFilled ? 1.5 : 1),
-        boxShadow: filled ? g.hardShadow(dx: 0, dy: 2) : null,
       ),
       child: SizedBox(
         width: 40,
@@ -1126,7 +1120,6 @@ class SwSecretReveal extends StatelessWidget {
                     color: g.brass,
                     shape: BoxShape.circle,
                     border: Border.all(color: g.ink, width: 1.5),
-                    boxShadow: g.hardShadow(dx: 2, dy: 2),
                   ),
                   child: SizedBox(
                     width: 52,
@@ -1277,7 +1270,6 @@ class _SwCube extends StatelessWidget {
         color: fill,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(color: edge, width: filled || hintFilled ? 2 : 1.5),
-        boxShadow: filled ? g.hardShadow(dx: 0, dy: 3) : null,
       ),
       child: SizedBox(
         width: size,

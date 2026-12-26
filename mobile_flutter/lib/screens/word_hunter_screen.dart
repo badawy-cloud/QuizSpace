@@ -397,8 +397,10 @@ class _WordHunterScreenState extends State<WordHunterScreen>
       return QsGameStartScreen(
         logo: const QsWordHunterLogo(size: 84),
         title: 'صياد الكلمات',
+        // Shorter on purpose: the longer line ended with a single word on
+        // its own, and it was saying the same thing twice (main, 2026-12-27).
         howTo:
-            'رتب الحروف المبعثرة وكون الكلمة من فئتها قبل ما الوقت يخلص. عندك ثلاثة قلوب، والعب براحتك في أي وقت.',
+            'رتب الحروف المبعثرة وكون الكلمة من فئتها قبل ما الوقت يخلص. عندك ثلاثة قلوب، والعب براحتك.',
         stats: [
           if (_best > 0)
             QsGameStartStat(
@@ -757,10 +759,16 @@ class _CategoryLine extends StatelessWidget {
                 category,
                 style: style.copyWith(fontWeight: FontWeight.w900),
               ),
+              // Air under the baseline: the squiggle used to sit on the
+              // descenders of «مهن» and cross the letter instead of
+              // underlining it (main, 2026-12-27). The gap scales with the
+              // text, so the smallest scale still clears.
+              const SizedBox(height: 3),
               CustomPaint(
                 size: const Size(double.infinity, 6),
                 painter: _SquigglePainter(g.brass),
               ),
+              const SizedBox(height: 2),
             ],
           ),
         ),

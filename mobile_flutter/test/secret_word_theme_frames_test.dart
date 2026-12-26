@@ -105,12 +105,24 @@ Future<void> _loadFonts() async {
     'assets/fonts/QsApp-Heavy.ttf',
   ]);
   // The icons the cards draw, so the frame is the page and not its squares.
-  final icons = File(
-      '/tmp/sdk/flutter/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf');
-  if (icons.existsSync()) {
+  // FLUTTER_ROOT first: a hard-coded SDK path paints every icon as an empty
+  // square, which reads as an app defect in a frame (main, 2026-12-27).
+  final flutterRoot = Platform.environment['FLUTTER_ROOT'];
+  for (final path in [
+    if (flutterRoot != null)
+      '$flutterRoot/bin/cache/artifacts/material_fonts/'
+          'MaterialIcons-Regular.otf',
+    '/tmp/fsdk/flutter/bin/cache/artifacts/material_fonts/'
+        'MaterialIcons-Regular.otf',
+    '/tmp/sdk/flutter/bin/cache/artifacts/material_fonts/'
+        'MaterialIcons-Regular.otf',
+  ]) {
+    final icons = File(path);
+    if (!icons.existsSync()) continue;
     final loader = FontLoader('MaterialIcons')
       ..addFont(Future.value(ByteData.sublistView(icons.readAsBytesSync())));
     await loader.load();
+    break;
   }
 }
 

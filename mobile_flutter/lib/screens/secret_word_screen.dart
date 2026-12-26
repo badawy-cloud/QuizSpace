@@ -1173,7 +1173,6 @@ class _SwStat extends StatelessWidget {
         color: g.paperRaised,
         borderRadius: BorderRadius.circular(18),
         border: Border.all(color: g.lineStrong),
-        boxShadow: g.hardShadow(dx: 2, dy: 2),
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -1242,7 +1241,6 @@ class _LadderSheet extends StatelessWidget {
                   color: g.paperRaised,
                   borderRadius: BorderRadius.circular(24),
                   border: Border.all(color: g.lineStrong),
-                  boxShadow: g.hardShadow(dx: 4, dy: 4),
                 ),
                 child: Padding(
                   padding: const EdgeInsets.all(QsSpace.md),
@@ -1374,7 +1372,6 @@ class _LadderRow extends StatelessWidget {
                 color: current ? g.brass : g.line,
                 width: current ? 1.5 : 1,
               ),
-              boxShadow: current ? g.hardShadow(dx: 2, dy: 2) : null,
             ),
             child: ConstrainedBox(
               constraints: const BoxConstraints(minHeight: 56),
@@ -1494,7 +1491,6 @@ class _LadderButton extends StatelessWidget {
             color: g.paperRaised,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(color: g.lineStrong),
-            boxShadow: g.hardShadow(dx: 2, dy: 2),
           ),
           child: ConstrainedBox(
             constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
@@ -1861,7 +1857,6 @@ class _PulledLetters extends StatelessWidget {
           color: g.primaryFill,
           borderRadius: BorderRadius.circular(14),
           border: Border.all(color: g.brass),
-          boxShadow: g.hardShadow(dx: 2, dy: 2),
         ),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -1896,7 +1891,6 @@ class _WordChip extends StatelessWidget {
         borderRadius: BorderRadius.circular(999),
         border: Border.all(
             color: chip == null ? g.lineStrong : chip.borderFor(dark)),
-        boxShadow: chip == null ? g.hardShadow(dx: 0, dy: 2) : null,
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -2059,7 +2053,6 @@ class _FinishedOverlay extends StatelessWidget {
                     color: g.paperRaised,
                     borderRadius: BorderRadius.circular(SwDesign.cardRadius),
                     border: Border.all(color: g.lineStrong),
-                    boxShadow: g.hardShadow(dx: 4, dy: 4),
                   ),
                   child: Padding(
                     padding: const EdgeInsets.all(QsSpace.lg),
@@ -2128,7 +2121,6 @@ class _FinishedOverlay extends StatelessWidget {
                                   borderRadius: BorderRadius.circular(11),
                                   border:
                                       Border.all(color: g.brass, width: 1.5),
-                                  boxShadow: g.hardShadow(dx: 0, dy: 2),
                                 ),
                                 child: SizedBox(
                                   width: 40,
