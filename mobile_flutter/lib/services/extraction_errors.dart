@@ -108,7 +108,7 @@ const String extractionJobExpiredMessage =
 
 /// Said where the member picks a file, before they find out by losing one.
 const String extractionRetentionNote =
-    'الملف بيتحفظ عندنا 7 أيام، وتقدر ترجع تكمّل قراءته في أي وقت خلال المدة دي.';
+    'الملف بيتحفظ 7 أيام، وتقدر تكمّل قراءته في أي وقت خلالهم.';
 
 /// What the member reads for any other failure whose own words are ours.
 const String extractionUnknownFailureMessage =

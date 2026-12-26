@@ -323,6 +323,10 @@ void main() {
     await _tap(tester, 'التالي');
     expect(find.text('أسئلة الاختبار'), findsOneWidget);
     expect(find.text('إضافة الأسئلة'), findsOneWidget);
+    // The file card above the list carries a line about how long the file is
+    // kept, so the list header can start just below the fold.
+    await tester.scrollUntilVisible(find.text('قائمة الأسئلة'), 120,
+        scrollable: _stepScrollable());
     expect(find.text('قائمة الأسئلة'), findsOneWidget);
     await tester.scrollUntilVisible(find.text('نوع السؤال'), 200,
         scrollable: _stepScrollable());
