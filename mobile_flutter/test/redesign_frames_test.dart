@@ -128,6 +128,28 @@ void main() {
         ),
       ),
     ));
+    // The header's logo and the avatar's frame are images: without this the
+    // logo's box photographs empty and the bar looks like it carries a blank
+    // placeholder (main caught exactly that in the first set).
+    await tester.runAsync(() async {
+      final context = tester.element(find.byType(MaterialApp));
+      final logo = AssetImage(dark
+          ? 'assets/quizspace-logo-dark.webp'
+          : 'assets/quizspace-logo.webp');
+      await precacheImage(logo, context);
+      // QsLogo asks for a resized decode, which is a different cache key
+      // from the plain asset: without this the header's logo box photographs
+      // empty and reads as a blank placeholder.
+      await precacheImage(
+          ResizeImage(logo, width: (40 * tester.view.devicePixelRatio).ceil()),
+          context);
+      await precacheImage(
+        const AssetImage(
+            'assets/frames/frame-royal-emerald-transparent.webp'),
+        context,
+      );
+    });
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 900));
     await tester.pump(const Duration(milliseconds: 500));
   }

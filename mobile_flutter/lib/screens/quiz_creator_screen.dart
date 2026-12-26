@@ -1464,6 +1464,7 @@ class _QuizCreatorFormState extends State<QuizCreatorForm>
 
   @override
   Widget build(BuildContext context) {
+    final t = context.qs;
     final completeQuestions = widget.questions.where(_questionComplete).length;
     final steps = <Widget>[
       _BasicsStep(form: widget),
@@ -1551,6 +1552,31 @@ class _QuizCreatorFormState extends State<QuizCreatorForm>
                         ),
                       ),
                     ),
+                  // The last 14px of the step's viewport fade into the
+                  // page instead of ending on a hard cut under the pinned
+                  // strip (main, 2026-12-27: a cut of live text under a
+                  // pinned button reads as a layout fault even when the
+                  // scroll maths is right).
+                  PositionedDirectional(
+                    start: 0,
+                    end: 0,
+                    bottom: 0,
+                    child: IgnorePointer(
+                      child: Container(
+                        height: 14,
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [
+                              t.paper.withValues(alpha: 0),
+                              t.paper,
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),

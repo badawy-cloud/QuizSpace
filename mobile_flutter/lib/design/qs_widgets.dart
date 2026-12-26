@@ -2446,27 +2446,45 @@ class _QsBottomBarState extends State<QsBottomBar>
           ),
         ),
     );
-    return SafeArea(
+    // The pill floats, but the strip it floats in does not: an opaque
+    // full-bleed backing runs edge to edge behind it, so the page ends at
+    // the bar's top line across the whole width. Without it the page shows
+    // in the margins beside the pill and in the corner gaps, and a card's
+    // top arc survives above the bar (main, 2026-12-27, on the home frame).
+    final strip = SafeArea(
       top: false,
       child: Padding(
         // The raised centre button breaks the bar's top edge; its
         // overhang is reserved here so the shell's clip never cuts it
         // and page content never slides underneath it.
         padding: EdgeInsets.fromLTRB(14, hasCentre ? 20 : 6, 14, 10),
-        child: IgnorePointer(
-          ignoring: !widget.visible,
-          child: ExcludeSemantics(
-            excluding: !widget.visible,
-            child: AnimatedSlide(
-              offset: widget.visible ? Offset.zero : const Offset(0, 1.5),
-              duration: reduced ? Duration.zero : QsMotion.tabSwitch,
-              curve: QsMotion.easeTravel,
-              child: AnimatedOpacity(
-                opacity: widget.visible ? 1 : 0,
-                duration: reduced ? Duration.zero : QsMotion.tabSwitch,
-                curve: QsMotion.easeTravel,
-                child: bar,
-              ),
+        child: bar,
+      ),
+    );
+    return IgnorePointer(
+      ignoring: !widget.visible,
+      child: ExcludeSemantics(
+        excluding: !widget.visible,
+        child: AnimatedSlide(
+          offset: widget.visible ? Offset.zero : const Offset(0, 1.5),
+          duration: reduced ? Duration.zero : QsMotion.tabSwitch,
+          curve: QsMotion.easeTravel,
+          child: AnimatedOpacity(
+            opacity: widget.visible ? 1 : 0,
+            duration: reduced ? Duration.zero : QsMotion.tabSwitch,
+            curve: QsMotion.easeTravel,
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: t.paper,
+                      border: Border(top: BorderSide(color: t.line)),
+                    ),
+                  ),
+                ),
+                strip,
+              ],
             ),
           ),
         ),
