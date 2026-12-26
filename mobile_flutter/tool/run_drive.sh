@@ -83,35 +83,46 @@ if [ "$name" = "cosmo-save" ]; then
     proof="logs/cosmo-save-proof.txt"
     : > "$proof"
     echo "waiting for the system save dialog" >> "$proof"
-    for _ in $(seq 1 90); do
-      # Two ways to see it: the focused window, and the activity record for
-      # the save document intent. The focused window line is often null for a
-      # frame or two while the dialog animates in, and the first version of
-      # this watcher only ever read that line.
+    # Wait for the picker's own window to be in front. The activity record
+    # shows the intent a second or two before the dialog paints, and an earlier
+    # version of this read that as "the dialog is up", then found no button and
+    # gave up while the dialog was still appearing.
+    seen=0
+    for _ in $(seq 1 60); do
       front=$(adb -s "$serial" shell dumpsys window 2>/dev/null | grep -m1 'mCurrentFocus')
-      acts=$(adb -s "$serial" shell dumpsys activity activities 2>/dev/null | grep -m3 -iE 'documentsui|CREATE_DOCUMENT')
-      if printf '%s %s' "$front" "$acts" | grep -qiE 'documentsui|CREATE_DOCUMENT'; then
+      if printf '%s' "$front" | grep -qi 'documentsui'; then
+        seen=1
         echo "dialog: $front" >> "$proof"
+        break
+      fi
+      sleep 2
+    done
+    if [ "$seen" = "1" ]; then
+      # The picker is a system window, not a Flutter one: its tree comes from
+      # uiautomator, and the button is pressed by the bounds that tree reports.
+      for attempt in $(seq 1 12); do
         adb -s "$serial" shell uiautomator dump /sdcard/qs-ui.xml >/dev/null 2>&1 || true
         adb -s "$serial" shell cat /sdcard/qs-ui.xml > "logs/cosmo-save-ui.xml" 2>/dev/null || true
         bounds=$(tr '>' '\n' < "logs/cosmo-save-ui.xml" 2>/dev/null \
           | grep -iE 'text="(SAVE|Save|حفظ)"' \
           | grep -oE 'bounds="\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]"' \
           | head -1)
-        echo "save button: ${bounds:-not found}" >> "$proof"
         if [ -n "$bounds" ]; then
           xy=$(printf '%s' "$bounds" | tr -d 'bounds="[]' \
             | awk -F, '{printf "%d %d", ($1+$3)/2, ($2+$4)/2}')
+          echo "save button: $bounds -> tap $xy" >> "$proof"
           adb -s "$serial" shell input tap $xy >> "$proof" 2>&1 || true
-          sleep 4
+          sleep 5
+          break
         fi
-        adb -s "$serial" shell ls -l /sdcard/Download >> "$proof" 2>&1 || true
-        adb -s "$serial" shell ls -l /sdcard/Documents >> "$proof" 2>&1 || true
-        exit 0
-      fi
-      sleep 2
-    done
-    echo "no system save dialog came to the front" >> "$proof"
+        echo "no save button yet (attempt $attempt)" >> "$proof"
+        sleep 2
+      done
+      adb -s "$serial" shell ls -l /sdcard/Download >> "$proof" 2>&1 || true
+      adb -s "$serial" shell ls -l /sdcard/Documents >> "$proof" 2>&1 || true
+    else
+      echo "no system save dialog came to the front" >> "$proof"
+    fi
   ) &
   cosmo_save_pid=$!
 fi
@@ -137,7 +148,7 @@ timeout --signal=TERM --kill-after=120s "$timeout_seconds" \
     --dart-define=UAT_ADMIN_DELETE_TITLE="${UAT_ADMIN_DELETE_TITLE:-}" \
     --dart-define=UAT_ADMIN_SAVE_TITLE="${UAT_ADMIN_SAVE_TITLE:-}" \
     --dart-define=UAT_ADMIN_SAVE_NEW_TITLE="${UAT_ADMIN_SAVE_NEW_TITLE:-}" \
-    --dart-define=UAT_SEND_FEEDBACK="${UAT_SEND_FEEDBACK:-0}" \
+    --dart-define=UAT_SEND_FEEDBACK="$([ "${UAT_SEND_FEEDBACK:-0}" = "1" ] && echo true || echo false)" \
   2>&1 | tee "logs/drive-$name.log"
 code=${PIPESTATUS[0]}
 
