@@ -279,6 +279,7 @@ void main() {
         onUploadProgress: (fraction) {},
         onJob: (job) => debugPrint('UAT parity: extraction ${job.status} ${job.progress}% ${job.message ?? ''}'),
       );
+      debugPrint('UAT parity: extraction job id ${job.id}');
       debugPrint('UAT parity: extraction finished, title "${job.title}"');
       debugPrint('UAT parity: ${job.questions.length} questions produced');
       for (var index = 0; index < job.questions.length; index++) {
