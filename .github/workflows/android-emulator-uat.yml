@@ -363,7 +363,7 @@ jobs:
           UAT_ADMIN_KEY_EDIT: ${{ inputs.admin_key_edit || '0' }}
           DRIVE_TARGET: ${{ matrix.target }}
           DRIVE_NAME: ${{ matrix.drive }}
-          UAT_SEND_FEEDBACK: ${{ inputs.send_feedback == true && '1' || '0' }}
+          UAT_SEND_FEEDBACK: ${{ inputs.send_feedback == 'true' && '1' || '0' }}
           # The drive gets 4 minutes less than its job, so the artifact step and
           # the logcat capture always run and the job never dies at its ceiling.
           DRIVE_TIMEOUT_SECONDS: ${{ matrix.drive_seconds }}

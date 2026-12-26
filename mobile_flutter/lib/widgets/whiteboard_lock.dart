@@ -26,7 +26,7 @@ class WhiteboardLockedView extends StatelessWidget {
   const WhiteboardLockedView({
     super.key,
     this.onSubscribe,
-    this.blurSigma = 7,
+    this.blurSigma = 5.5,
     this.lesson,
     this.previewHeight = 300,
   });
@@ -86,7 +86,7 @@ class WhiteboardLockedView extends StatelessWidget {
             borderRadius: BorderRadius.circular(QsRadius.card),
             child: BackdropFilter(
               filter: ui.ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
-              child: ColoredBox(color: t.paper.withValues(alpha: 0.22)),
+              child: ColoredBox(color: t.paper.withValues(alpha: 0.14)),
             ),
           ),
         ),
@@ -190,31 +190,50 @@ WhiteboardLesson sampleLockedLesson() {
         name: name,
       );
 
+  // A lesson a member would want, not a scribble: a titled board, the three
+  // steps of the cycle written out, and the diagram under them. The offer card
+  // sits in the middle, so the title, the step list and the diagram's edges are
+  // what shows through the glass - that is what has to look like a lesson.
   final step = LessonStep(
     id: 'step-1',
     title: 'دورة الماء في الطبيعة',
     lang: 'ar',
     narration: 'الماء يتبخر من البحر، يتكثف في السماء، وينزل مطر، ويرجع للبحر تاني.',
     nodes: <WhiteboardNode>[
-      node('t', 'text', 60, 40,
-          text: 'دورة الماء في الطبيعة', fontSize: 26, color: 'ink'),
-      node('sun', 'ellipse', 640, 90, w: 110, h: 110, color: 'accent'),
-      node('sea', 'rectangle', 60, 330, w: 300, h: 120, color: 'primary'),
-      node('seaLabel', 'text', 120, 380,
-          text: 'البحر', fontSize: 22, color: 'ink'),
-      node('cloud', 'ellipse', 380, 150, w: 240, h: 110, color: 'muted'),
-      node('cloudLabel', 'text', 430, 185,
-          text: 'بخار متكثف', fontSize: 20, color: 'ink'),
-      node('up', 'arrow', 250, 300, x2: 400, y2: 230, color: 'success'),
-      node('upLabel', 'text', 200, 250,
-          text: 'تبخر', fontSize: 20, color: 'success'),
-      node('down', 'arrow', 470, 270, x2: 330, y2: 350, color: 'primary'),
-      node('downLabel', 'text', 520, 320,
-          text: 'مطر', fontSize: 20, color: 'primary'),
-      node('note', 'text', 60, 490,
-          text: 'نفس الماء بيلف في نفس الدورة من غير ما يخلص.',
-          fontSize: 18,
-          color: 'muted'),
+      node('t', 'text', 40, 24,
+          text: 'دورة الماء في الطبيعة', fontSize: 32, color: 'ink'),
+      node('rule', 'line', 40, 72, x2: 760, y2: 72, color: 'accent'),
+      // The three steps, written on the board the way a teacher writes them.
+      node('s1', 'text', 40, 96,
+          text: '١) الشمس تبخّر ماء البحر', fontSize: 22, color: 'ink'),
+      node('s2', 'text', 40, 134,
+          text: '٢) البخار يتكثّف ويبقى سحاب', fontSize: 22, color: 'ink'),
+      node('s3', 'text', 40, 172,
+          text: '٣) المطر ينزل ويرجع للبحر', fontSize: 22, color: 'ink'),
+      // The diagram under the words.
+      node('sun', 'ellipse', 650, 250, w: 110, h: 110, color: 'accent'),
+      node('sunLabel', 'text', 655, 372,
+          text: 'الشمس', fontSize: 20, color: 'accent'),
+      node('sea', 'rectangle', 40, 430, w: 300, h: 110, color: 'primary'),
+      node('seaLabel', 'text', 120, 468,
+          text: 'البحر', fontSize: 24, color: 'ink'),
+      node('cloud', 'ellipse', 330, 250, w: 240, h: 100, color: 'muted'),
+      node('cloudLabel', 'text', 380, 288,
+          text: 'سحاب', fontSize: 20, color: 'ink'),
+      node('up', 'arrow', 150, 420, x2: 300, y2: 330, color: 'success'),
+      node('upLabel', 'text', 90, 372,
+          text: 'تبخّر', fontSize: 21, color: 'success'),
+      node('down', 'arrow', 470, 340, x2: 330, y2: 425, color: 'primary'),
+      node('downLabel', 'text', 500, 386,
+          text: 'مطر', fontSize: 21, color: 'primary'),
+      // A worked line, the sort of note a lesson keeps on the side.
+      node('note', 'rectangle', 560, 430, w: 210, h: 96, color: 'accent'),
+      node('noteText', 'text', 580, 452,
+          text: 'الماء مبيخلصش', fontSize: 20, color: 'ink'),
+      node('noteText2', 'text', 580, 486,
+          text: 'بيلف في نفس الدورة', fontSize: 18, color: 'ink'),
+      node('foot', 'text', 40, 556,
+          text: 'خطوة ١ من ٦', fontSize: 18, color: 'muted'),
     ],
   );
 
@@ -223,7 +242,7 @@ WhiteboardLesson sampleLockedLesson() {
     title: 'دورة الماء في الطبيعة',
     lang: 'ar',
     canvasW: 800,
-    canvasH: 560,
+    canvasH: 600,
     steps: <LessonStep>[step],
   );
 }

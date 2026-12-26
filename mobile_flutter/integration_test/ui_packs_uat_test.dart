@@ -85,14 +85,17 @@ void main() {
       // cover is slowed for this drive only, so the frame shows it mid-flight
       // rather than the page it already finished revealing.
       final restore = ThemeFlipLayer.coverDuration;
-      ThemeFlipLayer.coverDuration = const Duration(milliseconds: 900);
+      ThemeFlipLayer.coverDuration = const Duration(milliseconds: 3000);
       await uatShot(binding, '01-theme-before');
       final flip = pref.set(
           before == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark);
-      await tester.pump(const Duration(milliseconds: 300));
+      // A screenshot takes a few hundred milliseconds of its own, so the
+      // cover is held long enough that the capture lands inside it rather
+      // than after the flip.
+      await tester.pump(const Duration(milliseconds: 1200));
       await uatShot(binding, '02-theme-cover-mid');
       await uatHoldFrame('theme-cover', hold: const Duration(seconds: 2));
-      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump(const Duration(milliseconds: 900));
       await uatShot(binding, '03-theme-cover-full');
       await flip;
       ThemeFlipLayer.coverDuration = restore;

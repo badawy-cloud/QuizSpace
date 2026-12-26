@@ -389,7 +389,7 @@ class _WhiteboardScreenState extends State<WhiteboardScreen> {
               ),
               const SizedBox(height: QsSpace.md),
               SizedBox(
-                height: MediaQuery.sizeOf(context).height * 0.52,
+                height: MediaQuery.sizeOf(context).height * 0.62,
                 child: WhiteboardLockedView(onSubscribe: widget.onSubscribe),
               ),
             ],
