@@ -161,7 +161,7 @@ function createIdempotencyKey(): string {
   return crypto.randomUUID().replace(/-/g, '');
 }
 
-function rememberPendingExtractionJob(job: ExtractionJob): void {
+export function rememberPendingExtractionJob(job: ExtractionJob): void {
   if (typeof window === 'undefined') return;
   if (job.status === 'complete' || job.status === 'cancelled' || job.status === 'error') {
     window.localStorage.removeItem(EXTRACTION_JOB_STORAGE_KEY);

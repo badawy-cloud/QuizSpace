@@ -35,7 +35,7 @@ import { ANSWER_KEY_BAND_FROM, readAnswerKeyBands } from '../lib/pageAnswerKeyBa
 import { OCR_REFUSAL_MESSAGE, outcomeIsRefusal, refusalRecord } from '../lib/ocrRefusal';
 import { renumberExtractedQuestions } from '../lib/renumberExtractedQuestions';
 import { showToast } from '../components/Toast';
-import { askAI, askAIStream, getRememberedExtractionJobId, clearRememberedExtractionJobId, type AiChatAttachment } from '../services/aiWorkerClient';
+import { askAI, askAIStream, getRememberedExtractionJobId, clearRememberedExtractionJobId, listActiveExtractionJobs, rememberPendingExtractionJob, type AiChatAttachment, type ExtractionJob } from '../services/aiWorkerClient';
 import DrivePicker from '../components/DrivePicker';
 import ExtractionTerminalLog from '../components/ExtractionTerminalLog';
 import { LiquidGlassSelect } from '../components/LiquidGlassSelect';
@@ -464,7 +464,7 @@ export default function QuizCreator({
   userPlan = 'Free',
   isAdmin = false
 }: QuizCreatorProps) {
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   // Entering create from the dashboard is a fresh studio, always. A previous extraction is only
   // restored when the entry says so, which is what «كمّل من هنا» does. Before this, the draft was
   // restored on every mount, so a plain #/dashboard/create brought the old quiz back.
@@ -948,6 +948,25 @@ export default function QuizCreator({
       setOcrProgress(null);
     }
   }, [generationProgress, activeMode, postExtractionSolvePending, isProcessingOcr]);
+
+  // Work running on the server right now, whoever started it: this page, another tab, or the app. His
+  // sentence was «لما افتح الاستخراج الاقيه لسه بيستخرج»; the remembered id only covers a job this
+  // browser started, so the page asks the endpoint the banner already asks and shows what it finds.
+  const [activeExtractionJobs, setActiveExtractionJobs] = React.useState<ExtractionJob[]>([]);
+  React.useEffect(() => {
+    if (!userId || quizToEdit) return undefined;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const jobs = await listActiveExtractionJobs();
+        if (cancelled) return;
+        setActiveExtractionJobs(jobs.filter(job => job.status === 'pending' || job.status === 'processing' || job.status === 'paused'));
+      } catch {
+        // A quiet page is the right failure: the banner already reports extraction trouble.
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [userId, quizToEdit]);
 
   React.useEffect(() => {
     const jobId = getRememberedExtractionJobId();
@@ -3307,6 +3326,39 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
                 );
               }}
             />
+          )}
+
+          {wizardStep === 1 && activeExtractionJobs.length > 0 && (
+            <div className="mt-3 rounded-xl border border-[#007472]/25 bg-[#007472]/5 p-3 text-start dark:border-[#2AC3BB]/30 dark:bg-[#2AC3BB]/10">
+              <p className="text-xs font-black text-[#007472] dark:text-[#2AC3BB]">
+                {isAr ? 'فيه استخراج شغّال على السيرفر دلوقتي' : 'An extraction is running on the server'}
+              </p>
+              <ul className="mt-2 space-y-2">
+                {activeExtractionJobs.map(job => (
+                  <li key={job.id} className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700 dark:text-slate-200">
+                    <span className="truncate">
+                      {(job.sourceFileName || (isAr ? 'ملف' : 'File'))} · {job.progressPercentage}%
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        // The route the resume already understands: remember THIS job, then ask the page to
+                        // resume. Nothing new to learn, and it works for a job another device started.
+                        rememberPendingExtractionJob(job);
+                        setSearchParams(prev => {
+                          const next = new URLSearchParams(prev);
+                          next.set('resume', '1');
+                          return next;
+                        });
+                      }}
+                      className="inline-flex min-h-9 items-center rounded-lg border border-[#007472]/25 bg-white px-3 text-[11px] font-black text-[#007472] transition hover:bg-[#007472]/10 dark:border-[#2AC3BB]/30 dark:bg-slate-900 dark:text-[#2AC3BB]"
+                    >
+                      {isAr ? 'تابع من هنا' : 'Continue here'}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
 
           {wizardStep === 1 && hasResumableWork && !resumeRequested && (
