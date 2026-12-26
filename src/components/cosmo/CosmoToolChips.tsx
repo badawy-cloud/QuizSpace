@@ -11,7 +11,7 @@ export type CosmoUiAction =
   | { type: 'quiz'; id: string }
   | { type: 'whiteboard'; topic: string }
   | { type: 'generate_quiz'; topic: string; amount: number; difficulty: string; mode: 'generate' | 'extract' }
-  | { type: 'file'; format: 'txt' | 'md' | 'pdf' | 'csv' | 'docx' | 'xlsx'; title: string; content?: string; link?: CosmoFileLink; building?: boolean; chart?: CosmoChartSpec; textPdf?: boolean };
+  | { type: 'file'; format: 'txt' | 'md' | 'pdf' | 'csv' | 'docx' | 'xlsx'; title: string; content?: string; link?: CosmoFileLink; building?: boolean; chart?: CosmoChartSpec; textPdf?: boolean; contentOmitted?: boolean };
 
 
 export function actionLabel(action: CosmoUiAction, isAr: boolean): string {
@@ -86,11 +86,17 @@ function CosmoFileCard({ file, theme, isAr }: { file: Extract<CosmoUiAction, { t
   // The card exists before the bytes do: the browser draws the PDF and uploads it after the reply lands. While that
   // runs the card says so, and the flag is cleared on success, on the honest-warning path and on the expired path.
   const building = Boolean(file.building) && !link;
-  const expired = Boolean(link) && !isLinkLive(link);
+  const liveLink = Boolean(link && isLinkLive(link));
+  const expired = Boolean(link) && !liveLink;
+  // The text was too large to keep, so this card cannot be redrawn and only a live link can produce it.
+  const omitted = file.contentOmitted === true;
   const spec = { ...file, link };
   // Word/Excel edits are built on the server and have no saved text, so an expired one cannot be rebuilt here.
   const rebuildable = (typeof file.content === 'string' || Boolean(file.chart)) && file.format !== 'docx' && file.format !== 'xlsx';
   const fileSpec = rebuildable ? ({ ...file, content: file.content as string, format: file.format as 'pdf' | 'txt' | 'md' | 'csv' }) : null;
+  // A download button is only drawn when something can actually produce the file: a live link, or text/chart to
+  // redraw. A restored card with neither says why instead of offering a button that cannot work.
+  const canProduce = liveLink || rebuildable;
   const onDownload = async () => {
     setBusy(true);
     setFailed(false);
@@ -111,6 +117,10 @@ function CosmoFileCard({ file, theme, isAr }: { file: Extract<CosmoUiAction, { t
     ? (isAr ? 'تعذر إنشاء الملف، حاول مرة أخرى' : 'Could not create the file, try again')
     : building
       ? (isAr ? 'بجهّز الملف دلوقتي...' : 'Building the file now...')
+      : omitted && !liveLink
+      ? (isAr
+        ? 'الملف ده كبير ومحتفظناش بنصه. اطلب من كوزمو يجدده'
+        : 'This file was too large to keep. Ask Cosmo to remake it')
       : expired
       ? (isAr
         ? (rebuildable
@@ -127,7 +137,7 @@ function CosmoFileCard({ file, theme, isAr }: { file: Extract<CosmoUiAction, { t
         <span className="block truncate text-sm font-bold" dir="auto">{name}</span>
         <span className="block text-xs opacity-70">{status}</span>
       </span>
-      {!building && (!expired || rebuildable) && <button type="button" onClick={onDownload} disabled={busy} className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold text-white shadow-sm transition-transform active:scale-95 disabled:opacity-60" style={{ background: '#f97316' }}>
+      {!building && canProduce && <button type="button" onClick={onDownload} disabled={busy} className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold text-white shadow-sm transition-transform active:scale-95 disabled:opacity-60" style={{ background: '#f97316' }}>
         {busy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Download className="h-4 w-4" aria-hidden="true" />}
         {expired ? (isAr ? 'إنشاء الملف من جديد' : 'Create it again') : (isAr ? 'تنزيل' : 'Download')}
       </button>}

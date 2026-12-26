@@ -53,3 +53,28 @@ describe('Cosmo file card building state', () => {
     expect(screen.getByText('إنشاء الملف من جديد')).toBeTruthy();
   });
 });
+
+describe('Cosmo file card that cannot produce the file', () => {
+  const expiredLink = { url: 'https://example.supabase.co/object/sign/x', path: 'u1/x.pdf', expiresAt: new Date(Date.now() - 60_000).toISOString() };
+
+  it('offers no download for a restored card whose link expired and whose text was not kept', () => {
+    const { container } = renderCard({ type: 'file', format: 'pdf', title: 'ملف كبير', link: expiredLink, contentOmitted: true });
+    expect(screen.getByText('الملف ده كبير ومحتفظناش بنصه. اطلب من كوزمو يجدده')).toBeTruthy();
+    expect(screen.queryByText('تنزيل')).toBeNull();
+    expect(screen.queryByText('إنشاء الملف من جديد')).toBeNull();
+    expect(container.querySelector('[data-expired="true"]')).toBeTruthy();
+  });
+
+  it('offers no download for a restored card with no link and no stored text', () => {
+    renderCard({ type: 'file', format: 'pdf', title: 'ملف كبير', contentOmitted: true });
+    expect(screen.getByText('الملف ده كبير ومحتفظناش بنصه. اطلب من كوزمو يجدده')).toBeTruthy();
+    expect(screen.queryByText('تنزيل')).toBeNull();
+  });
+
+  it('still offers the download while the restored card has a live link', () => {
+    const live = { ...expiredLink, expiresAt: new Date(Date.now() + 3_600_000).toISOString() };
+    renderCard({ type: 'file', format: 'pdf', title: 'ملف كبير', link: live, contentOmitted: true });
+    expect(screen.getByText('تنزيل')).toBeTruthy();
+    expect(screen.queryByText('الملف ده كبير ومحتفظناش بنصه. اطلب من كوزمو يجدده')).toBeNull();
+  });
+});

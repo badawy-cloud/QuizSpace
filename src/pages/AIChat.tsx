@@ -185,7 +185,7 @@ export function recentHistoryForCosmo(messages: Array<{ role: string; text: stri
   return out;
 }
 
-function readCosmoFile(v: unknown): CosmoFileAction | undefined {
+export function readCosmoFile(v: unknown): CosmoFileAction | undefined {
   const f = v as Partial<CosmoFileAction> | null | undefined;
   if (!f || f.type !== 'file' || !['pdf', 'txt', 'md', 'csv', 'docx', 'xlsx'].includes(String(f.format))) return undefined;
   if (typeof f.title !== 'string' || !f.title) return undefined;
@@ -194,14 +194,18 @@ function readCosmoFile(v: unknown): CosmoFileAction | undefined {
     ? { url: l.url, path: l.path, expiresAt: l.expiresAt }
     : undefined;
   const hasText = typeof f.content === 'string' && f.content.length > 0 && f.content.length <= 40_000;
+  // A card whose text was too large to keep says so on restore, and stays in the conversation even when the stored
+  // copy is gone: the member can still see what the file was and ask Cosmo to rebuild it.
+  const omitted = (f as { contentOmitted?: unknown }).contentOmitted === true || (typeof f.content === 'string' && f.content.length > 40_000);
   const chart = (f as { chart?: CosmoFileAction['chart'] }).chart;
   // Word/Excel edits and PDF page work are stored on the server only: they need a link. Text files need their text.
   if (f.format === 'docx' || f.format === 'xlsx') return link ? { type: 'file', format: f.format, title: f.title.slice(0, 120), link } : undefined;
   // A PDF the server built (pages extracted, merged, a form filled) has a link and no text to redraw.
   if (!hasText) {
-    if (link) return { type: 'file', format: f.format as CosmoFileAction['format'], title: f.title.slice(0, 120), link };
+    if (link) return { type: 'file', format: f.format as CosmoFileAction['format'], title: f.title.slice(0, 120), link, ...(omitted ? { contentOmitted: true } : {}) };
     // A chart carries its data, not its text: the browser draws it as vectors.
     if (chart) return { type: 'file', format: f.format as CosmoFileAction['format'], title: f.title.slice(0, 120), content: '', chart };
+    if (omitted) return { type: 'file', format: f.format as CosmoFileAction['format'], title: f.title.slice(0, 120), contentOmitted: true };
     return undefined;
   }
   return { type: 'file', format: f.format as CosmoFileAction['format'], title: f.title.slice(0, 120), content: f.content as string, ...(link ? { link } : {}), ...(chart ? { chart } : {}), ...((f as { textPdf?: unknown }).textPdf === true ? { textPdf: true } : {}), ...((f as { building?: unknown }).building === true ? { building: true } : {}) };
