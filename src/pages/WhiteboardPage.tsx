@@ -1,6 +1,7 @@
 import React from 'react';
 import { LockKeyhole, PenTool, Star } from 'lucide-react';
 import WhiteboardLessonCard from '../components/whiteboard/WhiteboardLessonCard';
+import LockedBoardPreview from '../components/whiteboard/LockedBoardPreview';
 
 export interface WhiteboardPageProps {
   lang: 'ar' | 'en';
@@ -20,27 +21,38 @@ export function WhiteboardPage({ lang, isPremium, planName, hasAccess, onOpenBil
 
   if (!hasAccess) {
     return (
-      <section className="mx-auto flex min-h-[65vh] w-full max-w-xl items-center justify-center px-4 py-12 sm:px-6" dir={dir} data-testid="whiteboard-members-only">
-        <div className="w-full rounded-3xl border border-amber-200/70 bg-white/90 p-8 text-center shadow-xl shadow-amber-500/10 backdrop-blur-xl dark:border-amber-500/20 dark:bg-slate-950/90 sm:p-10">
-          <div className="mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-amber-400 via-[#EE8361] to-[#007472] text-3xl shadow-lg shadow-amber-500/25">
-            <LockKeyhole className="h-8 w-8 text-white" aria-hidden="true" />
+      <section className="mx-auto w-full max-w-4xl px-3 py-4 sm:px-6 sm:py-6" dir={dir} data-testid="whiteboard-members-only">
+        <div className="relative overflow-hidden rounded-3xl border border-amber-200/70 shadow-xl shadow-[#007472]/10 dark:border-white/10">
+          {/* A real board, frozen under the ice: the member sees what the plan buys before paying. */}
+          <LockedBoardPreview />
+          <div className="relative z-10 flex min-h-[60vh] items-center justify-center px-4 py-10 sm:min-h-[66vh]">
+            <div className="w-full max-w-md rounded-3xl border border-white/70 bg-white/80 p-7 text-center shadow-2xl shadow-black/15 backdrop-blur-xl dark:border-white/10 dark:bg-slate-950/75 sm:p-9">
+              <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-amber-400 via-[#EE8361] to-[#007472] shadow-lg shadow-amber-500/25">
+                <LockKeyhole className="h-7 w-7 text-white" aria-hidden="true" />
+              </div>
+              <h1 data-guide="whiteboard-head" className="text-2xl font-black text-slate-900 dark:text-white">
+                {isAr ? 'السبورة الذكية لمشتركي الذهبية والماسية' : 'The AI whiteboard is for Gold and Diamond members'}
+              </h1>
+              <p className="mx-auto mt-4 max-w-sm text-sm leading-7 text-slate-600 dark:text-slate-300">
+                {isAr
+                  ? 'اللي ورا الزجاج ده سبورة حقيقية: كوزمو بيشرح أي موضوع أو ملف بالكتابة والرسم وبصوته.'
+                  : 'Behind this glass is a real board: Cosmo explains any topic or file in handwriting, drawings and his own voice.'}
+              </p>
+              <button
+                type="button"
+                onClick={onOpenBilling}
+                className="mt-7 inline-flex items-center gap-2 rounded-2xl bg-[#EE8361] px-6 py-3 text-sm font-black text-[#14100c] shadow-lg shadow-[#007472]/20 transition hover:-translate-y-0.5 hover:shadow-xl hover:shadow-[#EE8361]/25"
+              >
+                <Star className="h-4 w-4 text-white" aria-hidden="true" />
+                <span>{isAr ? 'عرض الباقات وتفعيل العضوية' : 'View plans and activate membership'}</span>
+              </button>
+              <p className="mx-auto mt-4 max-w-xs text-xs leading-6 text-slate-500 dark:text-slate-400">
+                {isAr
+                  ? 'فعّل باقتك وارجع للسبورة، وهتلاقيها فتحت وشرحتلك.'
+                  : 'Activate a plan and come back: the board opens and explains.'}
+              </p>
+            </div>
           </div>
-          <h1 data-guide="whiteboard-head" className="text-2xl font-black text-slate-900 dark:text-white">
-            {isAr ? 'السبورة الذكية لمشتركي الذهبية والماسية' : 'The AI whiteboard is for Gold and Diamond members'}
-          </h1>
-          <p className="mx-auto mt-4 max-w-md text-sm leading-7 text-slate-600 dark:text-slate-300">
-            {isAr
-              ? 'الشرح على السبورة بالكتابة والرسم والصوت متاح للباقات الذهبية والماسية فقط. فعّل باقتك من صفحة الباقات وارجع للسبورة.'
-              : 'Whiteboard explanations with handwriting, drawing and voice are available on the Gold and Diamond plans only. Activate a plan from the plans page and come back to the whiteboard.'}
-          </p>
-          <button
-            type="button"
-            onClick={onOpenBilling}
-            className="mt-7 inline-flex items-center gap-2 rounded-2xl bg-[#EE8361] px-6 py-3 text-sm font-black text-[#14100c] shadow-lg shadow-[#007472]/20 transition hover:-translate-y-0.5 hover:shadow-xl hover:shadow-[#EE8361]/25"
-          >
-            <Star className="h-4 w-4 text-white" aria-hidden="true" />
-            <span>{isAr ? 'عرض الباقات وتفعيل العضوية' : 'View plans and activate membership'}</span>
-          </button>
         </div>
       </section>
     );

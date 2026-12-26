@@ -36,6 +36,7 @@ import {
   providerText as delegateProviderText,
 } from './routes/aiRoutes';
 import { handleAuthRoutes } from './authRoutes';
+import { handleFeedbackRoutes } from './routes/feedbackRoute';
 import { handleCosmoRoutes } from './cosmoRoutes';
 import { handleExtractionRoutes } from './extractionRoutes';
 import { deleteStaleExtractionUploads } from './extraction/storage';
@@ -311,6 +312,8 @@ async function handler(request: Request, env: Env, _ctx: WorkerExecutionContext)
     const routeContext = { request, env, headers, userId, authHeader, startTime, executionCtx: _ctx };
     const authRouteResponse = await handleAuthRoutes(routeContext);
     if (authRouteResponse) return authRouteResponse;
+    const feedbackRouteResponse = await handleFeedbackRoutes(routeContext);
+    if (feedbackRouteResponse) return feedbackRouteResponse;
     const extractionRouteResponse = await handleExtractionRoutes(routeContext);
     if (extractionRouteResponse) return extractionRouteResponse;
     const classifyRouteResponse = await handleQuizClassifyRoutes(routeContext);

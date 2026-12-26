@@ -75,6 +75,8 @@ import { AdminPaymentNotificationToast } from './components/AdminPaymentNotifica
 import { useSessionPulse } from './hooks/useSessionPulse';
 import AppRoutes from './app/AppRoutes';
 import AppShell from './app/AppShell';
+import AppFeedback from './components/feedback/AppFeedback';
+import ShaderSweep, { type ShaderSweepHandle } from './components/motion/ShaderSweep';
 import { DailyBoxWidget, type DailyBoxOpenPayload } from './components/rewards/DailyBoxWidget';
 import SEO from './components/SEO';
 import { decideTabAccess } from './lib/tabAccess';
@@ -99,7 +101,25 @@ export default function App() {
   const mainContainerRef = React.useRef<HTMLElement>(null);
 
   const authContext = useAuth();
-  const { darkMode, setDarkMode, colorTheme, setColorTheme } = useTheme();
+  // The app's page-level sweep (theme change, whiteboard entry); null until the overlay mounts.
+  const sweepRef = React.useRef<ShaderSweepHandle>(null);
+  const { darkMode, setDarkMode: applyDarkMode, colorTheme, setColorTheme } = useTheme();
+  // The theme flips under the sweep, never before it: the member sees the new colours revealed.
+  // Kept in a ref so a second tap inside the same sweep still computes from the value it just set.
+  const darkModeRef = React.useRef(darkMode);
+  React.useEffect(() => {
+    darkModeRef.current = darkMode;
+  }, [darkMode]);
+  const setDarkMode = React.useCallback(
+    (next: boolean | ((previous: boolean) => boolean)) => {
+      const target = typeof next === 'function' ? next(darkModeRef.current) : next;
+      darkModeRef.current = target;
+      const commit = () => applyDarkMode(target);
+      if (sweepRef.current) sweepRef.current.run(commit, 'theme');
+      else commit();
+    },
+    [applyDarkMode],
+  );
   const { lang, setLang } = useLocale();
   const [platformMaintenanceActive, setPlatformMaintenanceActive] = React.useState(false);
 
@@ -612,8 +632,6 @@ export default function App() {
     // Opening a tab clears its sidebar dot; the server records the open so it stays cleared.
     markNavSeen(tab);
 
-    const validOverrideId = overrideProfileId && overrideProfileId.trim() !== '';
-
     if (tab === 'admin' && adminCheckPending && !isAdminUser) {
       adminNavWaitingRef.current = true;
       return;
@@ -652,6 +670,20 @@ export default function App() {
       return;
     }
 
+    // The whiteboard arrives behind its own sweep, starting from the tap that opened it. Every
+    // other tab navigates straight away: the transition is only worth its frames on that page.
+    if (tab === 'whiteboard' && sweepRef.current) {
+      sweepRef.current.run(() => commitTabNavigation(tab, overrideProfileId), 'whiteboard');
+      return;
+    }
+
+    commitTabNavigation(tab, overrideProfileId);
+  };
+
+  // The navigation itself, split out of handleSetTab so the entry sweep can hold it until the
+  // screen is covered.
+  const commitTabNavigation = (tab: string, overrideProfileId: string | null) => {
+    const validOverrideId = overrideProfileId && overrideProfileId.trim() !== '';
     const currentParams = readLocationParams(window.location);
     const basePath = getAppBasePath();
 
@@ -679,7 +711,7 @@ export default function App() {
       currentParams.delete('profileId');
       window.history.pushState(null, '', withQuery(`${basePath}${canonicalPathForTab(tab)}`, currentParams));
     }
-    };
+  };
 
   // Offers: a slug opens that offer (#/offer/<slug>); an empty slug goes back to the list.
   const handleOpenOffer = (slug: string) => {
@@ -981,6 +1013,14 @@ export default function App() {
             onOpenReveal={setBoxReveal}
           />
         </AppShell>
+
+      {/* Entry to the AI whiteboard only: one liquid sweep from the tap, nothing on ordinary tabs. */}
+      <ShaderSweep ref={sweepRef} />
+
+      {/* The feedback tab: a bug, an idea or a note reaches the owner from inside the app. */}
+      {authContext.isAuthenticated && !isQuizLocked && activeTab !== 'auth' && !activeTab.startsWith('legal-') && (
+        <AppFeedback lang={lang} darkMode={darkMode} />
+      )}
 
       {/* One-time offer popup: once per published offer per device */}
         {popupOffer && (

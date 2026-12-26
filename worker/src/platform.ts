@@ -36,6 +36,8 @@ export interface Env {
    *  in the Worker's vars/secrets, so no account id is committed and every other account is untouched. */
   AI_CAP_BYPASS_USER_IDS?: string;
   RESEND_API_KEY?: string;
+  /** Where member feedback is emailed. Defaults to the support address the site publishes. */
+  FEEDBACK_INBOX?: string;
   /** Shared with the account-security Edge Function; enables the daily
    * scheduled-account-deletion sweep. Same value in both places. */
   ACCOUNT_SECURITY_CRON_SECRET?: string;
