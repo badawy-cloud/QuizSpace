@@ -1,4 +1,5 @@
 import type { Env } from './platform';
+import { apiFailureFrom } from './apiFailure';
 
 const SITE = 'https://www.quiz-space.live';
 const FROM = 'Quiz Space <noreply@quiz-space.live>';
@@ -55,7 +56,7 @@ async function claim(env: Env, userId: string, kind: string, refId: string, meta
     body: JSON.stringify(meta ? { user_id: userId, kind, ref_id: refId, meta } : { user_id: userId, kind, ref_id: refId }),
   });
   if (response.status === 409) return false;
-  if (!response.ok) throw new Error(`Supabase ${response.status}`);
+  if (!response.ok) throw new Error(await apiFailureFrom('notification_email_log write failed', response));
   return true;
 }
 

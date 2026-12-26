@@ -13,6 +13,7 @@
  */
 import type { Env } from './platform';
 import { rest } from './notificationEmails';
+import { apiFailureFrom } from './apiFailure';
 
 export const FEEDBACK_DAILY_CAP = 20;
 
@@ -41,7 +42,7 @@ export async function checkFeedbackDailyCap(
     // read never walks a long history.
     const path = `feedback_reports?select=id&user_id=eq.${encodeURIComponent(userId)}&created_at=gte.${encodeURIComponent(utcDayStart(now))}`;
     const response = await rest(env, path, { headers: { Range: `0-${FEEDBACK_DAILY_CAP - 1}` } });
-    if (!response.ok) throw new Error(`feedback cap read answered ${response.status}`);
+    if (!response.ok) throw new Error(await apiFailureFrom('feedback cap read answered', response));
     const rows = await response.json() as unknown;
     const used = Array.isArray(rows) ? rows.length : 0;
     return { ok: used < FEEDBACK_DAILY_CAP, used };

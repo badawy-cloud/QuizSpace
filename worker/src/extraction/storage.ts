@@ -1,4 +1,5 @@
 import type { CreateExtractionJobInput, ExtractionJobEnv } from './types';
+import { apiFailureFrom } from '../apiFailure';
 
 export const BUCKET = 'quiz-extraction-uploads';
 export const MAX_SOURCE_BYTES = 12 * 1024 * 1024;
@@ -146,7 +147,7 @@ export async function deleteStaleExtractionUploads(env: ExtractionJobEnv): Promi
       headers,
       body: JSON.stringify({ prefix, limit: 1000, sortBy: { column: 'name', order: 'asc' } }),
     });
-    if (!response.ok) throw new Error(`list failed (${response.status})`);
+    if (!response.ok) throw new Error(await apiFailureFrom('list failed', response));
     return await response.json() as Entry[];
   };
   const stale: string[] = [];
@@ -177,7 +178,7 @@ export async function deleteStaleExtractionUploads(env: ExtractionJobEnv): Promi
       headers,
       body: JSON.stringify({ prefixes: stale.slice(i, i + 100) }),
     });
-    if (!response.ok) throw new Error(`delete failed (${response.status})`);
+    if (!response.ok) throw new Error(await apiFailureFrom('delete failed', response));
   }
   return stale.length;
 }

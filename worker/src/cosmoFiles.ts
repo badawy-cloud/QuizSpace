@@ -1,4 +1,5 @@
 import type { Env } from './platform';
+import { apiFailure, apiFailureFrom } from './apiFailure';
 
 /** Private bucket for files Cosmo builds. Only the worker (service key) writes, signs and deletes. */
 export const COSMO_FILES_BUCKET = 'cosmo-generated-files';
@@ -28,7 +29,7 @@ async function ensureBucket(env: Env) {
   const text = await res.text();
   // Older storage versions answer 400 with "already exists".
   if (/already exists|Duplicate/i.test(text)) { bucketReady = true; return; }
-  throw new Error(`bucket create failed (${res.status})`);
+  throw new Error(apiFailure('bucket create failed', res.status, text));
 }
 
 /**
@@ -54,13 +55,13 @@ export async function storeCosmoFile(env: Env, userId: string, format: string, b
     headers: auth(env, { 'Content-Type': MIME[format], 'x-upsert': 'false' }),
     body: bytes,
   });
-  if (!up.ok) throw new Error(`file upload failed (${up.status})`);
+  if (!up.ok) throw new Error(await apiFailureFrom('file upload failed', up));
   const sign = await fetch(`${base(env)}/object/sign/${COSMO_FILES_BUCKET}/${path}`, {
     method: 'POST',
     headers: auth(env, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({ expiresIn: COSMO_FILE_TTL_SECONDS }),
   });
-  if (!sign.ok) throw new Error(`file sign failed (${sign.status})`);
+  if (!sign.ok) throw new Error(await apiFailureFrom('file sign failed', sign));
   const data = await sign.json() as { signedURL?: string };
   if (!data.signedURL) throw new Error('no signed url');
   const rel = data.signedURL.startsWith('/') ? data.signedURL : `/${data.signedURL}`;
@@ -90,7 +91,7 @@ async function list(env: Env, prefix: string): Promise<Entry[]> {
     headers: auth(env, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({ prefix, limit: 1000, offset: 0 }),
   });
-  if (!res.ok) throw new Error(`list failed (${res.status})`);
+  if (!res.ok) throw new Error(await apiFailureFrom('list failed', res));
   return await res.json() as Entry[];
 }
 
@@ -120,7 +121,7 @@ export async function deleteExpiredCosmoFiles(env: Env): Promise<number> {
       headers: auth(env, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ prefixes: stale.slice(i, i + 100) }),
     });
-    if (!res.ok) throw new Error(`delete failed (${res.status})`);
+    if (!res.ok) throw new Error(await apiFailureFrom('delete failed', res));
   }
   return stale.length;
 }

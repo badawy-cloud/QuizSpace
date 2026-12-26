@@ -6,6 +6,7 @@ import {
   sanitizeTags,
   taxonomyInstruction,
 } from './quizTaxonomy';
+import { apiFailureFrom } from './apiFailure';
 
 /**
  * Server-side classification of quizzes.
@@ -227,7 +228,7 @@ async function saveClassification(env: Env, id: string, category: string, tags: 
       classification_error: null,
     }),
   });
-  if (!response.ok) throw new Error(`supabase ${response.status}`);
+  if (!response.ok) throw new Error(await apiFailureFrom('classification save failed', response));
 }
 
 /**

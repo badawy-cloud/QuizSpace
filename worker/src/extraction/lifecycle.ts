@@ -37,6 +37,7 @@ import {
   parseJson,
 } from './aiPipeline';
 import { PDF_TEXT_LAYER_REJECTED, PdfTextLayerRejectedError } from '../documentExtraction';
+import { apiFailureFrom, formatApiFailure, readApiFailureDetail } from '../apiFailure';
 
 export const LEASE_MS = 5 * 60 * 1000;
 
@@ -99,7 +100,7 @@ export async function createOrGetExtractionJob(
   const existingResponse = await fetch(apiUrl(env, `/rest/v1/extraction_jobs?user_id=eq.${encodeURIComponent(userId)}&idempotency_key=eq.${encodeURIComponent(input.idempotencyKey)}&select=*`), {
     headers: databaseHeaders(env, authHeader),
   });
-  if (!existingResponse.ok) throw new Error(`Job lookup failed: ${existingResponse.status}`);
+  if (!existingResponse.ok) throw new Error(await apiFailureFrom('Job lookup failed', existingResponse));
   const existingRows = await existingResponse.json() as ExtractionJobRow[];
   if (existingRows[0]) return existingRows[0];
 
@@ -122,11 +123,17 @@ export async function createOrGetExtractionJob(
     const rows = await createResponse.json() as ExtractionJobRow[];
     if (rows[0]) return rows[0];
   }
-  if (createResponse.status === 409) {
+  // A 409 from PostgREST is the constraint-violation class, not a synonym for "a duplicate job". Only
+  // 23505 on the unique key can mean a row with this idempotency key already exists; 23503 (a foreign
+  // key that refuses the member), a check violation or anything unrecognised is a failure, and
+  // re-fetching for it found nothing and reported "409" as if a row were there.
+  const creation = await readApiFailureDetail(createResponse);
+  if (creation.status === 409 && creation.code === '23505') {
     const raced = await fetchJobByIdempotency(env, authHeader, userId, input.idempotencyKey);
     if (raced) return raced;
+    throw new Error(formatApiFailure('Job creation reported a duplicate but no job with that idempotency key exists', creation));
   }
-  throw new Error(`Job creation failed: ${createResponse.status}`);
+  throw new Error(formatApiFailure('Job creation failed', creation));
 }
 
 export async function fetchJobByIdempotency(env: ExtractionJobEnv, authHeader: string, userId: string, key: string): Promise<ExtractionJobRow | null> {
@@ -153,7 +160,7 @@ export async function claimPendingJob(env: ExtractionJobEnv, authHeader: string,
       error_message: null,
     }),
   });
-  if (!response.ok) throw new Error(`Job claim failed: ${response.status}`);
+  if (!response.ok) throw new Error(await apiFailureFrom('Job claim failed', response));
   const rows = await response.json() as ExtractionJobRow[];
   return rows[0] ? { job: rows[0], token } : null;
 }
@@ -185,7 +192,7 @@ export async function fetchJob(env: ExtractionJobEnv, authHeader: string, jobId:
   const response = await fetch(apiUrl(env, `/rest/v1/extraction_jobs?id=eq.${encodeURIComponent(jobId)}${userScope(userId)}&select=*`), {
     headers: databaseHeaders(env, authHeader),
   });
-  if (!response.ok) throw new Error(`Job read failed: ${response.status}`);
+  if (!response.ok) throw new Error(await apiFailureFrom('Job read failed', response));
   const rows = await response.json() as ExtractionJobRow[];
   return rows[0] || null;
 }
@@ -194,7 +201,7 @@ export async function fetchJobChunks(env: ExtractionJobEnv, authHeader: string, 
   const response = await fetch(apiUrl(env, `/rest/v1/extraction_job_chunks?parent_job_id=eq.${encodeURIComponent(jobId)}&order=chunk_index.asc&select=*`), {
     headers: databaseHeaders(env, authHeader),
   });
-  if (!response.ok) throw new Error(`Chunk read failed: ${response.status}`);
+  if (!response.ok) throw new Error(await apiFailureFrom('Chunk read failed', response));
   return response.json() as Promise<ExtractionJobChunkRow[]>;
 }
 
@@ -215,7 +222,7 @@ export async function updateClaimedJob(
         : new Date(Date.now() + LEASE_MS).toISOString(),
     }),
   });
-  if (!response.ok) throw new Error(`Job update failed: ${response.status}`);
+  if (!response.ok) throw new Error(await apiFailureFrom('Job update failed', response));
   return true;
 }
 
@@ -255,7 +262,7 @@ export async function createVisionChunks(
     }),
     body: JSON.stringify(chunks),
   });
-  if (!response.ok) throw new Error(`Chunk creation failed: ${response.status}`);
+  if (!response.ok) throw new Error(await apiFailureFrom('Chunk creation failed', response));
   const created = await response.json() as ExtractionJobChunkRow[];
   return created.length ? created : fetchJobChunks(env, authHeader, jobId);
 }
@@ -271,7 +278,7 @@ export async function restartExpiredVisionChunks(env: ExtractionJobEnv, authHead
       error_message: null,
     }),
   });
-  if (!response.ok) throw new Error(`Expired chunk recovery failed: ${response.status}`);
+  if (!response.ok) throw new Error(await apiFailureFrom('Expired chunk recovery failed', response));
 }
 
 /**
@@ -341,7 +348,7 @@ export async function claimPendingChunk(
       error_message: null,
     }),
   });
-  if (!response.ok) throw new Error(`Chunk claim failed: ${response.status}`);
+  if (!response.ok) throw new Error(await apiFailureFrom('Chunk claim failed', response));
   const rows = await response.json() as ExtractionJobChunkRow[];
   return rows[0] ? { chunk: rows[0], token } : null;
 }
@@ -364,7 +371,7 @@ export async function updateClaimedChunk(
         : new Date(Date.now() + LEASE_MS).toISOString(),
     }),
   });
-  if (!response.ok) throw new Error(`Chunk update failed: ${response.status}`);
+  if (!response.ok) throw new Error(await apiFailureFrom('Chunk update failed', response));
   return true;
 }
 
@@ -468,7 +475,7 @@ export async function controlExtractionJob(
       headers: databaseHeaders(env, authHeader, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ status: 'pending', processing_token: null, processing_lease_expires_at: null, error_message: null }),
     });
-    if (!resetChunks.ok) throw new Error(`Failed chunks reset failed: ${resetChunks.status}`);
+    if (!resetChunks.ok) throw new Error(await apiFailureFrom('Failed chunks reset failed', resetChunks));
   }
 
   const nextStatus = control === 'pause' ? 'paused' : control === 'cancel' ? 'cancelled' : 'pending';
@@ -490,7 +497,7 @@ export async function controlExtractionJob(
       progress_message: message,
     }),
   });
-  if (!response.ok) throw new Error(`Job control failed: ${response.status}`);
+  if (!response.ok) throw new Error(await apiFailureFrom('Job control failed', response));
   const rows = await response.json() as ExtractionJobRow[];
   return rows[0] || job;
 }
@@ -705,6 +712,6 @@ export async function listActiveExtractionJobs(env: ExtractionJobEnv, authHeader
   const response = await fetch(apiUrl(env, `/rest/v1/extraction_jobs?user_id=eq.${encodeURIComponent(userId)}&${filter}&order=created_at.desc&limit=20&select=*`), {
     headers: databaseHeaders(env, authHeader),
   });
-  if (!response.ok) throw new Error(`Active job read failed: ${response.status}`);
+  if (!response.ok) throw new Error(await apiFailureFrom('Active job read failed', response));
   return response.json() as Promise<ExtractionJobRow[]>;
 }

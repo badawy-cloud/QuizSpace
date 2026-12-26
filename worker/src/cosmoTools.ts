@@ -26,6 +26,7 @@ import {
 } from './cosmoPdf';
 import { ChartSpecError, parseChartSpec, type CosmoChartSpec } from './cosmoChart';
 import { COSMO_LIMIT_FILES_TEXT, checkCosmoQuota, emailFromAuthHeader, logCosmoFileGenerated } from './cosmoQuota';
+import { apiFailureFrom } from './apiFailure';
 
 export const COSMO_MAX_TOOL_ROUNDS = 10;
 
@@ -407,7 +408,7 @@ async function restQuizzes(ctx: CosmoToolContext, filter: string): Promise<Array
   const response = await fetch(`${base}/rest/v1/quizzes?${filter}`, {
     headers: { apikey: ctx.env.SUPABASE_ANON_KEY, Authorization: bearer },
   });
-  if (!response.ok) throw new Error(`quizzes lookup failed (${response.status})`);
+  if (!response.ok) throw new Error(await apiFailureFrom('quizzes lookup failed', response));
   const rows = await response.json();
   return Array.isArray(rows) ? rows : [];
 }
