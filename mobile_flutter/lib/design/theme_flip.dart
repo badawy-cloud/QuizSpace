@@ -32,7 +32,9 @@ class ThemeFlipLayer extends StatefulWidget {
 
   /// How long the sheet takes to cover, and to lift. Short enough to read as a
   /// gesture, long enough that the palette change is never seen half-done.
-  static const Duration coverDuration = Duration(milliseconds: 240);
+  /// Mutable so a drive can slow the flip enough to photograph the cover.
+  /// Production never touches it.
+  static Duration coverDuration = const Duration(milliseconds: 240);
 
   /// If covering has not finished by this point, the animation is treated as
   /// unavailable: the theme commits and the cover opens at once.
@@ -106,6 +108,7 @@ class _ThemeFlipLayerState extends State<ThemeFlipLayer>
     try {
       if (_canAnimate) {
         _coverColor = context.qs.paper;
+        _cover.duration = ThemeFlipLayer.coverDuration;
         await _cover.forward(from: 0).timeout(ThemeFlipLayer.coverCeiling);
         await apply();
         applied = true;

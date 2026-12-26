@@ -26,7 +26,7 @@ class WhiteboardLockedView extends StatelessWidget {
   const WhiteboardLockedView({
     super.key,
     this.onSubscribe,
-    this.blurSigma = 13,
+    this.blurSigma = 7,
     this.lesson,
     this.previewHeight = 300,
   });
@@ -55,17 +55,26 @@ class WhiteboardLockedView extends StatelessWidget {
             borderRadius: BorderRadius.circular(QsRadius.card),
             child: ColoredBox(
               color: t.paperRaised,
-              child: CustomPaint(
-                painter: WhiteboardPainter(
-                  lesson: board,
-                  step: board.steps.first,
-                  carried: const <LessonStep>[],
-                  tInStepMs: 1e9, // fully drawn: the whole step is on the board
-                  durationMs: 1e9,
-                  stickerPictures: const <String, PictureInfo?>{},
-                  stickerVersion: 0,
+              // The board is drawn at its own canvas size and scaled to fill
+              // the preview. Left to expand, the painter's coordinates and the
+              // widget's disagreed and the glass covered an empty panel.
+              child: FittedBox(
+                fit: BoxFit.cover,
+                child: SizedBox(
+                  width: board.canvasW,
+                  height: board.canvasH,
+                  child: CustomPaint(
+                    painter: WhiteboardPainter(
+                      lesson: board,
+                      step: board.steps.first,
+                      carried: const <LessonStep>[],
+                      tInStepMs: 1e9, // fully drawn: the whole step is up
+                      durationMs: 1e9,
+                      stickerPictures: const <String, PictureInfo?>{},
+                      stickerVersion: 0,
+                    ),
+                  ),
                 ),
-                child: const SizedBox.expand(),
               ),
             ),
           ),
@@ -77,7 +86,7 @@ class WhiteboardLockedView extends StatelessWidget {
             borderRadius: BorderRadius.circular(QsRadius.card),
             child: BackdropFilter(
               filter: ui.ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
-              child: ColoredBox(color: t.paper.withValues(alpha: 0.42)),
+              child: ColoredBox(color: t.paper.withValues(alpha: 0.22)),
             ),
           ),
         ),

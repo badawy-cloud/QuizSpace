@@ -16,6 +16,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:quizspace_mobile/data/quizspace_repository.dart';
 import 'package:quizspace_mobile/design/qs_tokens.dart';
+import 'package:quizspace_mobile/design/theme_flip.dart';
 import 'package:quizspace_mobile/design/theme_pref.dart';
 import 'package:quizspace_mobile/main.dart' as app;
 import 'package:quizspace_mobile/screens/support_screen.dart';
@@ -80,22 +81,29 @@ void main() {
     try {
       final pref = ThemeScope.of(tester.element(find.byType(MaterialApp).first));
       final before = pref.mode;
+      // The flip is a quarter second, which a screenshot cannot catch. The
+      // cover is slowed for this drive only, so the frame shows it mid-flight
+      // rather than the page it already finished revealing.
+      final restore = ThemeFlipLayer.coverDuration;
+      ThemeFlipLayer.coverDuration = const Duration(milliseconds: 900);
       await uatShot(binding, '01-theme-before');
       final flip = pref.set(
           before == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark);
-      await tester.pump(const Duration(milliseconds: 110));
+      await tester.pump(const Duration(milliseconds: 300));
       await uatShot(binding, '02-theme-cover-mid');
       await uatHoldFrame('theme-cover', hold: const Duration(seconds: 2));
-      await tester.pump(const Duration(milliseconds: 90));
+      await tester.pump(const Duration(milliseconds: 100));
       await uatShot(binding, '03-theme-cover-full');
       await flip;
+      ThemeFlipLayer.coverDuration = restore;
       await _wait(tester, seconds: 2);
       await tester.pump(const Duration(milliseconds: 500));
       await uatShot(binding, '04-theme-after');
       final after = pref.mode;
-      final brightness = Theme.of(tester.element(find.byType(MaterialApp).first))
-          .brightness;
-      report.add('theme: $before -> $after, brightness now $brightness');
+      // Read the theme from inside the app's own subtree: the context above
+      // MaterialApp still carries the previous theme and reported light.
+      final inside = Theme.of(tester.element(find.byType(Scaffold).first));
+      report.add('theme: $before -> $after, screen brightness ${inside.brightness}');
       expect(after, isNot(before), reason: 'the theme never changed');
       // Back to where it started, so the rest of the drive photographs the
       // same sheet a member has.
@@ -156,6 +164,12 @@ void main() {
     // The account the drives sign in with is not Gold or Diamond, so the
     // screen must come back locked — and the plan it read must be printed, so
     // the field can be checked against the web's own.
+    //
+    // The sheet is torn down first: pumping a second MaterialApp reuses the
+    // Navigator, so the open sheet stayed on top of the next screen and the
+    // whiteboard frame was half a feedback form.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.pumpWidget(MaterialApp(
       debugShowCheckedModeBanner: false,
       theme: QsTheme.light(),
