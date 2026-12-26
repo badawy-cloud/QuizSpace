@@ -200,8 +200,11 @@ class _CosmoScreenState extends State<CosmoScreen> {
         _conversationId = history.conversationId;
         _messages
           ..clear()
-          ..addAll(history.messages.map((message) =>
-              CosmoMessage(fromUser: message.fromUser, text: message.text)));
+          ..addAll(history.messages.map((message) => CosmoMessage(
+                fromUser: message.fromUser,
+                text: message.text,
+                file: _restoredFile(message.metadata),
+              )));
       });
       _scrollToEnd();
     } catch (_) {
@@ -210,6 +213,24 @@ class _CosmoScreenState extends State<CosmoScreen> {
       // the read failed instead.
       _say('مش قادرين نجيب المحادثة القديمة دلوقتي. اقفل الشاشة وافتحها تاني.');
     }
+  }
+
+  /// What travels with a turn so the next reader can draw what was here: for a
+  /// reply that came with a generated file, the card's own spec, in the shape
+  /// the site already stores in `metadata.cosmoFile`.
+  Map<String, dynamic>? _storedMetadata(CosmoMessage message) {
+    final file = message.file;
+    if (file == null) return null;
+    return {'cosmoFile': file.toJson()};
+  }
+
+  /// The card the writing client stored with a turn, if any. Missing or
+  /// malformed metadata draws nothing, exactly as a lost card did before.
+  CosmoFileAction? _restoredFile(Map<String, dynamic>? metadata) {
+    final raw = metadata?['cosmoFile'];
+    if (raw is! Map) return null;
+    final action = parseCosmoAction(Map<String, dynamic>.from(raw));
+    return action is CosmoFileAction ? action : null;
   }
 
   /// Writes what was just said where the site keeps it. A failure is said out
@@ -223,7 +244,9 @@ class _CosmoScreenState extends State<CosmoScreen> {
         conversationId: _conversationId,
         messages: turn
             .map((message) => CosmoStoredMessage(
-                fromUser: message.fromUser, text: message.text))
+                fromUser: message.fromUser,
+                text: message.text,
+                metadata: _storedMetadata(message)))
             .toList(growable: false),
       );
       if (!mounted) return;

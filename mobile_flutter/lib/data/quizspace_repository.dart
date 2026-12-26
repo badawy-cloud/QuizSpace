@@ -3440,7 +3440,14 @@ class QuizSpaceRepository {
         final text = (map['text'] ?? '').toString();
         if (text.trim().isEmpty) continue;
         if (role != 'user' && role != 'cosmo') continue;
-        messages.add(CosmoStoredMessage(fromUser: role == 'user', text: text));
+        final meta = map['metadata'];
+        messages.add(CosmoStoredMessage(
+          fromUser: role == 'user',
+          text: text,
+          metadata: meta is Map && meta.isNotEmpty
+              ? Map<String, dynamic>.from(meta)
+              : null,
+        ));
       }
     }
     return CosmoHistory(
@@ -3462,6 +3469,8 @@ class QuizSpaceRepository {
           .map((message) => {
                 'role': message.fromUser ? 'user' : 'cosmo',
                 'text': message.text,
+                if (message.metadata != null && message.metadata!.isNotEmpty)
+                  'metadata': message.metadata,
               })
           .toList(growable: false),
     });

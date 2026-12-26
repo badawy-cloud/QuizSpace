@@ -1287,6 +1287,7 @@ class CosmoFileAction extends CosmoAction {
     required this.title,
     this.content = '',
     this.linkUrl,
+    this.linkPath,
     this.linkExpiresAt,
     this.chart,
   });
@@ -1296,8 +1297,39 @@ class CosmoFileAction extends CosmoAction {
   final String title;
   final String content;
   final String? linkUrl;
+
+  /// The stored object's path on the server. The site needs it to accept a
+  /// link, so it travels with the card even though the phone only opens the url.
+  final String? linkPath;
   final DateTime? linkExpiresAt;
   final CosmoChartSpec? chart;
+
+  /// The card as the server keeps it, in the same shape the site already writes
+  /// into `metadata.cosmoFile`: enough to draw the card again, and to redraw the
+  /// file from its own text when the link has expired.
+  ///
+  /// The bytes are never stored. A PDF is drawn on the phone from `content`, so
+  /// an old card regenerates the same document instead of restoring the exact
+  /// file, and a document too large to keep says so with `contentOmitted`.
+  Map<String, dynamic> toJson() {
+    const contentLimit = 40000;
+    final hasText = content.trim().isNotEmpty && content.length <= contentLimit;
+    return {
+      'type': 'file',
+      'format': format,
+      'title': title,
+      if (hasText) 'content': content,
+      if (content.trim().isNotEmpty && content.length > contentLimit)
+        'contentOmitted': true,
+      if (linkUrl != null && linkExpiresAt != null)
+        'link': {
+          'url': linkUrl,
+          'expiresAt': linkExpiresAt!.toUtc().toIso8601String(),
+          if (linkPath != null && linkPath!.isNotEmpty) 'path': linkPath,
+        },
+      if (chart != null) 'chart': chart!.toJson(),
+    };
+  }
 
   bool get linkLive =>
       linkUrl != null &&
@@ -1382,6 +1414,16 @@ class CosmoChartSpec {
     return max;
   }
 
+  /// The spec as the server stores it, in the shape [fromJson] reads back.
+  Map<String, dynamic> toJson() => {
+        'kind': kind,
+        'labels': labels,
+        'series': [
+          for (final item in series) {'name': item.name, 'values': item.values},
+        ],
+        if (unit.isNotEmpty) 'unit': unit,
+      };
+
   static CosmoChartSpec? fromJson(dynamic raw) {
     if (raw is! Map) return null;
     final map = Map<String, dynamic>.from(raw);
@@ -1436,6 +1478,7 @@ CosmoAction? parseCosmoAction(dynamic raw) {
       final title = (map['title'] ?? '').toString().trim();
       if (title.isEmpty) return null;
       String? linkUrl;
+      String? linkPath;
       DateTime? linkExpiresAt;
       final link = map['link'];
       if (link is Map) {
@@ -1444,6 +1487,8 @@ CosmoAction? parseCosmoAction(dynamic raw) {
         if (url.startsWith('https://') && expires != null) {
           linkUrl = url;
           linkExpiresAt = expires;
+          final path = (link['path'] ?? '').toString().trim();
+          if (path.isNotEmpty) linkPath = path;
         }
       }
       final content = (map['content'] ?? '').toString();
@@ -1457,6 +1502,7 @@ CosmoAction? parseCosmoAction(dynamic raw) {
           title: title.length > 120 ? title.substring(0, 120) : title,
           content: hasText ? content : '',
           linkUrl: linkUrl,
+          linkPath: linkPath,
           linkExpiresAt: linkExpiresAt,
           chart: chart,
         );
@@ -1467,6 +1513,7 @@ CosmoAction? parseCosmoAction(dynamic raw) {
         title: title.length > 120 ? title.substring(0, 120) : title,
         content: hasText ? content : '',
         linkUrl: linkUrl,
+        linkPath: linkPath,
         linkExpiresAt: linkExpiresAt,
         chart: chart,
       );

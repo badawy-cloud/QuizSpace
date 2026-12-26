@@ -11,6 +11,7 @@ import 'package:quizspace_mobile/models/cosmo_history_models.dart';
 import 'package:quizspace_mobile/screens/cosmo_screen.dart';
 import 'package:quizspace_mobile/services/cosmo_attachments.dart';
 import 'package:quizspace_mobile/services/mobile_ai_service.dart';
+import 'package:quizspace_mobile/widgets/cosmo_depth_widgets.dart';
 
 /// The account's rows, as the server would hold them. Shared by every repository
 /// instance in a test, which is what makes "leave and come back" and "start the
@@ -65,7 +66,8 @@ class _Answerer implements CosmoAnswerer {
               history: history,
               attachments: attachments,
               cancellation: cancellation,
-              options: options));
+              options: options),
+          action: action);
 
   @override
   Future<CosmoReply> askRichStreaming(
@@ -85,9 +87,12 @@ class _Answerer implements CosmoAnswerer {
     return reply;
   }
 
-  _Answerer(this.answer);
+  _Answerer(this.answer, {this.action});
 
   final String answer;
+
+  /// A file/chart card the answer came with, kept so a test can ask for one.
+  final CosmoAction? action;
   int asked = 0;
 
   @override
@@ -154,6 +159,22 @@ Future<void> _ask(WidgetTester tester, String question) async {
   await tester.tap(find.byIcon(Icons.arrow_upward_rounded).last);
   await tester.pump(const Duration(milliseconds: 600));
 }
+
+const _pdfTitle = 'دورة الماء في الطبيعة';
+
+/// A file card as the worker hands it over: a PDF whose text the phone keeps,
+/// behind a one-hour signed link that may already have expired.
+CosmoFileAction _pdfCard({bool expired = false, bool withText = true}) =>
+    CosmoFileAction(
+      format: 'pdf',
+      title: _pdfTitle,
+      content: withText ? '# دورة الماء في الطبيعة\n\nالماء بيتبخر من البحر.' : '',
+      linkUrl: 'https://example.supabase.co/object/sign/water.pdf',
+      linkPath: 'u1/water.pdf',
+      linkExpiresAt: expired
+          ? DateTime.now().subtract(const Duration(minutes: 5))
+          : DateTime.now().add(const Duration(hours: 1)),
+    );
 
 void main() {
   setUpAll(_loadFonts);
@@ -230,4 +251,82 @@ void main() {
     expect(find.text('الرد هنا.'), findsOneWidget);
     expect(find.textContaining('المحادثة مش محفوظة في حسابك'), findsOneWidget);
   });
+  testWidgets('a card the app writes is kept with the message, link and all',
+      (tester) async {
+    // The card the member sees is built from the reply's action. It has to be
+    // stored in the same shape the site already reads out of metadata.cosmoFile,
+    // or the file is gone the moment the screen is left - which is the bug.
+    final server = _Server();
+    await _open(tester,
+        repository: _StoredRepository(server),
+        answerer: _Answerer('الملف جاهز.', action: _pdfCard()));
+    await _ask(tester, 'اعملي ملف عن دورة الماء');
+
+    final metadata = server.messages.last.metadata;
+    expect(metadata, isNotNull, reason: 'the card was never written with the message');
+    final card = metadata!['cosmoFile'] as Map<String, dynamic>;
+    expect(card['type'], 'file');
+    expect(card['format'], 'pdf');
+    expect(card['title'], _pdfTitle);
+    expect((card['content'] as String), contains('دورة الماء'),
+        reason: 'the text is what lets the file be redrawn without the server');
+    final link = card['link'] as Map<String, dynamic>;
+    expect(link['url'], startsWith('https://'));
+    expect(link['path'], 'u1/water.pdf',
+        reason: 'the site needs the path to accept the link');
+    expect(link['expiresAt'], isNotEmpty);
+
+    // Leaving and coming back: the card is drawn again from the server's copy.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 200));
+    await _open(tester,
+        repository: _StoredRepository(server), answerer: _Answerer('إجابة تانية.'));
+    await tester.pump(const Duration(milliseconds: 400));
+
+    final restored = tester.widget<CosmoFileCard>(find.byType(CosmoFileCard));
+    expect(restored.file.title, _pdfTitle, reason: 'the card did not come back');
+    expect(restored.file.linkUrl, startsWith('https://'));
+    expect(restored.file.linkPath, 'u1/water.pdf',
+        reason: 'the path was dropped on the way back');
+  });
+
+  testWidgets('a card whose link expired is redrawn from its own text',
+      (tester) async {
+    final server = _Server()
+      ..messages.add(const CosmoStoredMessage(fromUser: true, text: 'اعملي ملف'))
+      ..messages.add(CosmoStoredMessage(
+          fromUser: false,
+          text: 'الملف جاهز.',
+          metadata: {'cosmoFile': _pdfCard(expired: true).toJson()}));
+    await _open(tester,
+        repository: _StoredRepository(server), answerer: _Answerer('تمام.'));
+    await tester.pump(const Duration(milliseconds: 400));
+
+    final card = tester.widget<CosmoFileCard>(find.byType(CosmoFileCard));
+    expect(card.file.linkLive, isFalse, reason: 'the fixture link is not expired');
+    expect(find.text('تحميل PDF'), findsOneWidget,
+        reason: 'an expired link with the text on the phone still saves a PDF here');
+  });
+
+  testWidgets('a card with nothing but an expired link says the link is gone',
+      (tester) async {
+    final server = _Server()
+      ..messages.add(const CosmoStoredMessage(fromUser: true, text: 'اعملي ملف'))
+      ..messages.add(CosmoStoredMessage(
+          fromUser: false,
+          text: 'الملف جاهز.',
+          metadata: {
+            'cosmoFile': _pdfCard(expired: true, withText: false).toJson()
+          }));
+    await _open(tester,
+        repository: _StoredRepository(server), answerer: _Answerer('تمام.'));
+    await tester.pump(const Duration(milliseconds: 400));
+
+    await tester.ensureVisible(find.text('حفظ الملف'));
+    await tester.tap(find.text('حفظ الملف'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('رابط الملف انتهى'), findsOneWidget,
+        reason: 'a card that cannot be redrawn must say why, not fail silently');
+  });
+
 }
