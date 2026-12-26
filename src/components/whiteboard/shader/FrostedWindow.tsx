@@ -2,7 +2,7 @@
 // Canvas UI adapted it from frozen by takuma-hmng8: https://github.com/takuma-hmng8/frozen
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 
 const canvasDimensionLimits = new WeakMap<WebGLRenderingContext | WebGL2RenderingContext, number>();
 
@@ -113,6 +113,8 @@ export interface FrostOptions {
   meltNoise?: number;
   meltStrength?: number;
   refreeze?: number;
+  /** Time from the last melt to fully refrozen, in ms, measured on the clock rather than in frames. */
+  refreezeMs?: number;
   edgeFade?: number;
   meltEdges?: boolean;
   introDuration?: number;
@@ -164,6 +166,7 @@ const DEFAULTS: Required<FrostOptions> = {
   meltNoise: 0.25,
   meltStrength: 0.75,
   refreeze: 2,
+  refreezeMs: 10000,
   edgeFade: 0.1,
   meltEdges: true,
   introDuration: 2.5,
@@ -828,7 +831,7 @@ function createFrost(elements: FrostElements, options: FrostOptions = {}): Frost
   const MAX_MELTS_PER_FRAME = 4;
   const queuedMelts: Array<[number, number]> = [];
 
-  function renderPointer() {
+  function renderPointer(frameDecay: number) {
     if (!pointer) {
       queuedMelts.length = 0;
       return;
@@ -840,7 +843,7 @@ function createFrost(elements: FrostElements, options: FrostOptions = {}): Frost
     gl!.uniform2f(pointerProgram.uniforms.uBackShift, 0, 0);
     gl!.uniform2f(pointerProgram.uniforms.uScroll, 0, 0);
     gl!.uniform1f(pointerProgram.uniforms.uTextureScale, config.textureScale);
-    gl!.uniform1f(pointerProgram.uniforms.uDecay, config.refreeze * 0.001);
+    gl!.uniform1f(pointerProgram.uniforms.uDecay, frameDecay);
     gl!.uniform1f(pointerProgram.uniforms.uMeltNoise, config.meltNoise);
     gl!.uniform1f(pointerProgram.uniforms.uMeltStrength, config.meltStrength * 0.2);
     gl!.uniform1f(pointerProgram.uniforms.uRadius, config.meltRadius);
@@ -919,6 +922,8 @@ function createFrost(elements: FrostElements, options: FrostOptions = {}): Frost
   let running = false;
   let visible = true;
   let activeUntil = 0;
+  let lastMeltTs = 0;
+  let lastFrameTs = 0;
   let introStart = performance.now();
 
   function introProgress(now: number) {
@@ -928,9 +933,22 @@ function createFrost(elements: FrostElements, options: FrostOptions = {}): Frost
     return t * t * (3 - 2 * t);
   }
 
+  // The pack froze at a fixed rate per frame, which ties the refreeze to the device's frame rate: on a
+  // machine drawing ten frames a second the ice took half a minute and could stop half melted when the
+  // loop went idle. Both halves are wall-clock now - the hold, then the clear - so ten seconds is ten
+  // seconds on a phone and on a slow laptop.
   function refreezeDelayMs() {
     const decay = Math.max(config.refreeze * 0.001, 1e-5);
     return (1 / decay / 60) * 1000 + 500;
+  }
+
+  function refreezeDecayMs() {
+    return Math.max(config.refreezeMs - refreezeDelayMs(), 250);
+  }
+
+  function markMelt(now: number) {
+    lastMeltTs = now;
+    activeUntil = now + refreezeDelayMs() + refreezeDecayMs() + 250;
   }
 
   function frame(now: number) {
@@ -939,6 +957,8 @@ function createFrost(elements: FrostElements, options: FrostOptions = {}): Frost
       running = false;
       return;
     }
+    const dt = lastFrameTs > 0 ? Math.min(now - lastFrameTs, 250) : 16.7;
+    lastFrameTs = now;
     gl!.disable(gl!.BLEND);
     uploadContent();
     if (!contentReady) {
@@ -946,8 +966,9 @@ function createFrost(elements: FrostElements, options: FrostOptions = {}): Frost
       return;
     }
     renderBlur();
-    if (queuedMelts.length > 0) activeUntil = now + refreezeDelayMs();
-    renderPointer();
+    if (queuedMelts.length > 0) markMelt(now);
+    const frameDecay = now >= lastMeltTs + refreezeDelayMs() ? Math.min(dt / refreezeDecayMs(), 1) : 0;
+    renderPointer(frameDecay);
     renderFrost(now);
     renderOutput();
 
@@ -1005,13 +1026,13 @@ function createFrost(elements: FrostElements, options: FrostOptions = {}): Frost
       prevPointerY = pointerY;
     }
     pointerOn = true;
-    activeUntil = performance.now() + refreezeDelayMs();
+    markMelt(performance.now());
     start();
   }
 
   function onPointerLeave() {
     pointerOn = false;
-    activeUntil = performance.now() + refreezeDelayMs();
+    markMelt(performance.now());
     start();
   }
 
@@ -1041,7 +1062,7 @@ function createFrost(elements: FrostElements, options: FrostOptions = {}): Frost
       if (destroyed || reducedMotion) return;
       if (queuedMelts.length >= MAX_PENDING_MELTS) queuedMelts.shift();
       queuedMelts.push([x, y]);
-      activeUntil = performance.now() + refreezeDelayMs();
+      markMelt(performance.now());
       start();
     },
     setOptions(next) {
@@ -1100,13 +1121,19 @@ function createFrost(elements: FrostElements, options: FrostOptions = {}): Frost
   };
 }
 
-const FrostedWindow = ({
+export interface FrostedWindowHandle {
+  /** Clear the frost at a point, in 0..1 coordinates of the window. */
+  melt: (x: number, y: number) => void;
+  refresh: () => void;
+}
+
+const FrostedWindow = forwardRef<FrostedWindowHandle, FrostedWindowProps>(function FrostedWindow({
   image,
   message = '',
   messageColor = '#ffffff',
   className = '',
   ...options
-}: FrostedWindowProps) => {
+}: FrostedWindowProps, ref) {
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const instanceRef = useRef<FrostInstance | null>(null);
@@ -1175,6 +1202,15 @@ const FrostedWindow = ({
     instanceRef.current?.setOptions(options);
   });
 
+  useImperativeHandle(
+    ref,
+    () => ({
+      melt: (x: number, y: number) => instanceRef.current?.melt(x, y),
+      refresh: () => instanceRef.current?.refresh(),
+    }),
+    [],
+  );
+
   return (
     <div ref={hostRef} className={`group relative h-full w-full touch-none overflow-hidden ${className}`.trim()}>
       <canvas
@@ -1183,6 +1219,6 @@ const FrostedWindow = ({
       />
     </div>
   );
-};
+});
 
 export default FrostedWindow;

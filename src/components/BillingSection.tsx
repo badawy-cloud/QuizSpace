@@ -43,6 +43,7 @@ import {
 } from '../lib/db';
 import { supabase } from '../lib/supabaseClient';
 import { ShowMoreButton } from './ShowMoreButton';
+import WipeableFrost from './pricing/WipeableFrost';
 
 interface BillingSectionProps {
   userId: string;
@@ -778,8 +779,10 @@ export function BillingSection({ userId, userEmail, lang, isPremium, userName = 
                 key={p.id}
                 onClick={() => setSelectedPlan(p.id)}
                 data-selected={isSelected}
+                data-plan-card={p.id}
                 className={`uipro-glass-plan gsap-plan-card rounded-3xl p-5 sm:p-6 relative cursor-pointer flex flex-col justify-between ${isSelected ? 'scale-[1.02] z-10' : ''}`}
               >
+                <WipeableFrost hint={isAr ? 'امسح التلج وشوف السعر' : 'Wipe the ice to see the price'}>
                 <div>
                   {/* Badge */}
                   {/* The two chips share one narrow row: a long plan badge ("مدارس ومؤسسات") wrapped
@@ -851,6 +854,7 @@ export function BillingSection({ userId, userEmail, lang, isPremium, userName = 
                     ))}
                   </ul>
                 </div>
+                </WipeableFrost>
 
                 <div className="mt-6 pt-4 border-t border-slate-100 dark:border-slate-800">
                   <button
