@@ -216,3 +216,34 @@ describe('five- and six-option cards', () => {
     expect(applied.fromPrinted).toBe(2);
   });
 });
+
+describe('a badge number printed on two cards identifies neither', () => {
+  const card = (number: number, letter: number, text: string) => ({
+    number,
+    optionsByLetter: new Map([[0, 'أحمر'], [1, 'أزرق'], [2, 'أخضر'], [3, 'أصفر']]),
+    printedLetter: letter,
+    printedText: text,
+    tickedLetter: null,
+  });
+  it('leaves both rows with the writer answer when their number collides', () => {
+    const blocks = [card(1, 2, 'أخضر'), card(1, 0, 'أحمر')] as any;
+    const rows = [
+      { number: 1, options: ['أحمر', 'أزرق', 'أخضر', 'أصفر'], correctIndex: 0 },
+      { number: 1, options: ['أحمر', 'أزرق', 'أخضر', 'أصفر'], correctIndex: 1 },
+    ];
+    const result = applyPrintedLetters(rows, blocks);
+    expect(result.rows[0].correctIndex).toBe(0);
+    expect(result.rows[1].correctIndex).toBe(1);
+    expect(result.filled).toBe(0);
+  });
+  it('still applies the print when the number is unique', () => {
+    const blocks = [card(1, 2, 'أخضر'), card(2, 0, 'أحمر')] as any;
+    const rows = [
+      { number: 1, options: ['أحمر', 'أزرق', 'أخضر', 'أصفر'], correctIndex: 0 },
+      { number: 2, options: ['أحمر', 'أزرق', 'أخضر', 'أصفر'], correctIndex: 1 },
+    ];
+    const result = applyPrintedLetters(rows, blocks);
+    expect(result.rows[0].correctIndex).toBe(2);
+    expect(result.rows[1].correctIndex).toBe(0);
+  });
+});

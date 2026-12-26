@@ -256,7 +256,15 @@ export interface PrintedLetterResult<T> {
  * indices when they disagree), so a later key pass can tell a mark from a key.
  */
 export function applyPrintedLetters<T extends Record<string, any>>(rows: T[], blocks: PageBlock[]): PrintedLetterResult<T> {
-  const byNumber = new Map(blocks.map(block => [block.number, block]));
+  // A number is only an identity when it is unique. His paper prints the same badge on two cards in a
+  // run of 23 (two rows numbered 1, two numbered 8), and a Map keyed by that number hands both rows the
+  // last card's answer - which is how a correct answer ends up on the wrong stem. A number that appears
+  // twice identifies neither card, so those rows keep the answer the reader already gave them.
+  const numberCounts = new Map<number, number>();
+  for (const block of blocks) numberCounts.set(block.number, (numberCounts.get(block.number) ?? 0) + 1);
+  const byNumber = new Map(
+    blocks.filter(block => numberCounts.get(block.number) === 1).map(block => [block.number, block]),
+  );
   let fromPrinted = 0;
   let fromTick = 0;
   let keptWriter = 0;
