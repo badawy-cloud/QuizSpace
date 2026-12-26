@@ -10,9 +10,12 @@
 #
 # Gate 2, the patch: the base is installed fresh on the staging track, the
 # first launch downloads the patch and must still run the old code, and the
-# next cold launch must run the new code. The marker is a line the patch commit
-# prints at startup, so "old code" and "new code" are read from logcat rather
-# than guessed from a screen.
+# next cold launch must run the new code. "New code" is read from logcat, two
+# ways, and either one is enough: a marker line that only a build cut from a
+# marker ref prints, or, for any patch at all, the updater's own record that it
+# verified that patch's signature and loaded that patch's snapshot. The second
+# is the one a normal patch can prove; requiring the marker alone made gate 2
+# fail by construction for every patch not cut for it.
 #
 # Every step writes a screenshot and a UI dump under build/shorebird-gate/, and
 # the run fails at the first gate that does not hold. Nothing here is allowed
@@ -114,6 +117,24 @@ launch() {
 # semantics tree when something asks for it, so an empty dump is a fact about
 # the harness, not about the app, and it has to be visible in the log.
 app_nodes() { grep -c "package=\"$PKG\"" "$OUT/$1.xml" 2>/dev/null || true; }
+
+# The patch the engine says it loaded, in its own words: it verifies the
+# signature, then names the snapshot it is running from. Prints the patch
+# number, or nothing when the log shows no loaded patch. Always exits 0 so the
+# caller can read it as a value instead of tripping set -e.
+active_patch() {
+  local log="$1" path_num checked
+  path_num=$(grep -oE 'active path: .*/patches/[0-9]+/dlc\.vmcode' "$log" 2>/dev/null \
+    | sed -E 's#.*patches/([0-9]+)/.*#\1#' | head -1 || true)
+  [ -n "$path_num" ] || return 0
+  grep -q 'Patch signature is valid' "$log" 2>/dev/null || return 0
+  checked=$(grep -oE 'Patch \{ number: [0-9]+' "$log" 2>/dev/null \
+    | grep -oE '[0-9]+' | head -1 || true)
+  # When the log also carries the number the check handed this release, the two
+  # must be the same patch: a snapshot from another patch proves nothing here.
+  if [ -n "$checked" ] && [ "$checked" != "$path_num" ]; then return 0; fi
+  echo "$path_num"
+}
 
 package_facts() {
   adb shell dumpsys package "$PKG" | grep -E 'versionCode=|versionName=|firstInstallTime=|lastUpdateTime=|signatures=' | sort -u
@@ -486,18 +507,28 @@ sleep 25
 shoot gate2-01-first-launch
 dump gate2-01
 adb logcat -d > "$OUT/logcat-first.txt" || true
-first=$(grep -c "$MARKER" "$OUT/logcat-first.txt" || true)
-echo "marker on the launch that downloaded the patch: $first (must be 0)"
+first_marker=$(grep -c "$MARKER" "$OUT/logcat-first.txt" || true)
+first_patch=$(active_patch "$OUT/logcat-first.txt")
+echo "marker on the launch that downloaded the patch: $first_marker (must be 0)"
+echo "patch loaded on the launch that downloaded the patch: ${first_patch:-none} (must be none)"
 
 launch
 sleep 25
 shoot gate2-02-second-launch
 dump gate2-02
 adb logcat -d > "$OUT/logcat-second.txt" || true
-second=$(grep -c "$MARKER" "$OUT/logcat-second.txt" || true)
-echo "marker on the next cold launch: $second (must be above 0)"
+second_marker=$(grep -c "$MARKER" "$OUT/logcat-second.txt" || true)
+second_patch=$(active_patch "$OUT/logcat-second.txt")
+echo "marker on the next cold launch: $second_marker (above 0 is one accepted proof)"
+echo "patch loaded on the next cold launch: ${second_patch:-none} (a number is the other)"
 
-[ "$first" = "0" ] || fail "the launch that downloaded the patch already ran the patched code, so the patch was not applied on the next launch as promised"
-[ "$second" -gt 0 ] || fail "the next cold launch did not run the patched code: the patch did not apply"
-echo "gate 2 passed: old code while downloading, new code on the next cold launch"
+[ "$first_marker" = "0" ] || fail "the launch that downloaded the patch already ran the patched code, so the patch was not applied on the next launch as promised"
+[ -z "$first_patch" ] || fail "the launch that downloaded patch $first_patch already had it loaded, so it proved nothing about the next launch"
+[ "$second_marker" -gt 0 ] || [ -n "$second_patch" ] \
+  || fail "the next cold launch ran neither the marker nor a signature-verified patch: the patch did not apply"
+if [ "$second_marker" -gt 0 ]; then
+  echo "gate 2 passed: old code while downloading, the marker ran on the next cold launch"
+else
+  echo "gate 2 passed: old code while downloading, patch $second_patch verified and loaded on the next cold launch"
+fi
 echo "both gates passed"
