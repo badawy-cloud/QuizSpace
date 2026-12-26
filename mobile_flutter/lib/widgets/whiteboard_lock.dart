@@ -1,12 +1,13 @@
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+// PictureInfo: the painter's sticker map type.
+import 'package:vector_graphics/vector_graphics.dart';
 
 import '../design/qs_tokens.dart';
 import '../design/qs_widgets.dart';
 import '../whiteboard/whiteboard_models.dart';
 import '../whiteboard/whiteboard_painter.dart';
-import '../whiteboard/whiteboard_stickers.dart';
 
 /// The whiteboard as a member sees it before subscribing: a real lesson drawn
 /// on the board, seen through glass.

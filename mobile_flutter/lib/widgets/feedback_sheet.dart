@@ -4,6 +4,7 @@ import '../design/qs_motion.dart';
 import '../design/qs_tokens.dart';
 import '../design/qs_widgets.dart';
 import '../services/feedback_service.dart';
+import 'account_widgets.dart';
 
 /// The member's own words to the team, on the app's paper sheet.
 ///
