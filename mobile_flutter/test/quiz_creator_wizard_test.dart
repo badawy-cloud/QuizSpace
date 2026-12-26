@@ -143,20 +143,17 @@ Future<void> _tap(WidgetTester tester, String label) async {
 
 Future<void> _completeFirstQuestion(WidgetTester tester) async {
   // The question card sits below the fold on a phone, and the step is a lazy
-  // list: its fields are not built until it is scrolled to, so entering text
-  // into index 0 found nothing to type into (run 51936646126).
-  for (final field in <int, String>{
-    0: 'إيه عاصمة مصر؟',
-    1: 'القاهرة',
-    2: 'أسوان',
-  }.entries) {
-    await tester.scrollUntilVisible(
-      find.byType(TextField).at(field.key),
-      160,
-      scrollable: _stepScrollable(),
-    );
-    await tester.enterText(find.byType(TextField).at(field.key), field.value);
+  // list: its fields are not built until it is scrolled to. scrollUntilVisible
+  // cannot be pointed at find.byType(TextField).at(0) - the finder throws on an
+  // empty match before it scrolls anything - so the step is dragged until the
+  // three fields exist, which is the same thing a person does.
+  for (var i = 0; i < 12 && find.byType(TextField).evaluate().length < 3; i++) {
+    await tester.drag(_stepScrollable(), const Offset(0, -180));
+    await tester.pumpAndSettle();
   }
+  await tester.enterText(find.byType(TextField).at(0), 'إيه عاصمة مصر؟');
+  await tester.enterText(find.byType(TextField).at(1), 'القاهرة');
+  await tester.enterText(find.byType(TextField).at(2), 'أسوان');
   await tester.pumpAndSettle();
 }
 

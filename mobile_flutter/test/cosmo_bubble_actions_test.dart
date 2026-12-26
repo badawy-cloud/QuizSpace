@@ -139,7 +139,7 @@ void main() {
     await _pump(tester, sending: true, stage: CosmoStage.thinking);
     expect(find.text('السؤال عند Cosmo'), findsOneWidget);
     expect(find.text('بيكتب الرد'), findsOneWidget);
-    expect(find.text('Cosmo بيكتب…'), findsOneWidget);
+    expect(find.text('Cosmo بيكتب الرد…'), findsOneWidget);
   });
 
   test('stopping closes the request rather than flipping a flag', () {
