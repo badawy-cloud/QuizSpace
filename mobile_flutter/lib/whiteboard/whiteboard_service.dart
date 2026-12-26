@@ -11,6 +11,16 @@ import '../security/pinned_http.dart';
 import '../services/account_security_api.dart';
 import 'whiteboard_models.dart';
 
+/// The worker refused the lesson because the account's plan does not include
+/// the whiteboard (Gold and Diamond only, server-verified).
+class WhiteboardPlanRequired implements Exception {
+  const WhiteboardPlanRequired();
+
+  @override
+  String toString() =>
+      'دروس السبورة متاحة في باقتي Gold وDiamond فقط.';
+}
+
 class WhiteboardService {
   static const _workerUrl = String.fromEnvironment('AI_WORKER_URL');
 
@@ -47,7 +57,10 @@ class WhiteboardService {
       final response = await request.close().timeout(const Duration(minutes: 4));
       final body = await utf8.decodeStream(response);
       if (response.statusCode == 403) {
-        throw const HttpException('دروس السبورة متاحة في باقتي Gold وDiamond فقط.');
+        // The worker's own refusal (`plan_required`): the screen turns this
+        // into the locked view instead of an error line, so the member is
+        // shown what the board is rather than told off for asking.
+        throw const WhiteboardPlanRequired();
       }
       if (response.statusCode != 200) {
         throw HttpException('تعذر توليد الدرس (${response.statusCode}). حاول مرة أخرى.');

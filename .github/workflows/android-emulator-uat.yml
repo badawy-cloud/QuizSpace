@@ -309,6 +309,14 @@ jobs:
             timeout: 35
             drive_seconds: '1800'
             soft: false
+          # The three pieces from the December UI packs: the feedback sheet,
+          # the theme flip under its cover, and the whiteboard's Gold/Diamond
+          # lock read from the server's own membership answer.
+          - drive: ui-packs
+            target: integration_test/ui_packs_uat_test.dart
+            timeout: 35
+            drive_seconds: '1800'
+            soft: false
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

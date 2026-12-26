@@ -464,7 +464,15 @@ class _NativeAppShellState extends State<NativeAppShell>
       title: 'السبورة',
       icon: Icons.draw_outlined,
       selectedIcon: Icons.draw_rounded,
-      page: const WhiteboardScreen(),
+      // Gold and Diamond only, the same rule the web enforces from the
+      // account row; the screen asks the server and shows the board behind
+      // glass when the answer is no. The plans door is the shell's own.
+      page: Builder(
+        builder: (context) => WhiteboardScreen(
+          repository: widget.repository,
+          onSubscribe: () => _select('billing'),
+        ),
+      ),
     ),
     _ShellTab(
       id: 'notifications',

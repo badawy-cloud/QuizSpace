@@ -152,10 +152,28 @@ class ThemePref extends ChangeNotifier {
     return set(currentlyDark ? ThemeMode.light : ThemeMode.dark);
   }
 
+  /// Runs a commit under the app's cover, when one is mounted.
+  ///
+  /// Set by [ThemeFlipLayer] at the root: the sheet of the old paper, the
+  /// commit while it is up, then the lift. Absent in tests and on the
+  /// configuration screen, where a commit simply happens.
+  Future<void> Function(Future<void> Function() apply)? cover;
+
+  Future<void> _underCover(Future<void> Function() apply) async {
+    final run = cover;
+    if (run == null) {
+      await apply();
+      return;
+    }
+    await run(apply);
+  }
+
   /// Commits [mode] immediately (the drawer footer and the auth moon).
   /// An accent preview, if one is running, is left alone — only the
   /// mode half of the draft is resolved by this door.
-  Future<void> set(ThemeMode mode) async {
+  Future<void> set(ThemeMode mode) => _underCover(() => _setNow(mode));
+
+  Future<void> _setNow(ThemeMode mode) async {
     final hadPreview = _previewMode != null;
     _previewMode = null;
     if (mode == _committedMode) {
@@ -171,7 +189,9 @@ class ThemePref extends ChangeNotifier {
   }
 
   /// Commits [accent] immediately, leaving a mode preview alone.
-  Future<void> setAccent(QsAccent accent) async {
+  Future<void> setAccent(QsAccent accent) => _underCover(() => _setAccentNow(accent));
+
+  Future<void> _setAccentNow(QsAccent accent) async {
     final hadPreview = _previewAccent != null;
     _previewAccent = null;
     if (accent == _committedAccent) {

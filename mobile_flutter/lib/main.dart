@@ -11,6 +11,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'data/quizspace_repository.dart';
 import 'design/qs_overlay.dart';
+import 'design/theme_flip.dart';
 import 'design/theme_pref.dart';
 import 'design/qs_splash.dart';
 import 'design/qs_tokens.dart';
@@ -180,7 +181,14 @@ class QuizSpaceApp extends StatelessWidget {
           // per-page Material + top safe area on top of this floor.
           child: Material(
             color: context.qs.paper,
-            child: OfflineBanner(child: child ?? const SizedBox.shrink()),
+            // The theme change happens under a sheet of the old paper: the
+            // web sweeps a shader, this covers, commits, and lifts. Mounted
+            // here, once, above every route, so the drawer's switch, the
+            // settings save and the auth moon all get the same flip.
+            child: ThemeFlipLayer(
+              pref: pref,
+              child: OfflineBanner(child: child ?? const SizedBox.shrink()),
+            ),
           ),
         ),
       ),

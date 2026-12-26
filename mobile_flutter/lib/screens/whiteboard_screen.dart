@@ -12,8 +12,10 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
+import '../data/quizspace_repository.dart';
 import '../design/qs_tokens.dart';
 import '../design/qs_widgets.dart';
+import '../widgets/whiteboard_lock.dart';
 import '../design/qs_motion.dart';
 import '../whiteboard/whiteboard_models.dart';
 import '../whiteboard/whiteboard_stickers.dart';
@@ -27,7 +29,17 @@ class WhiteboardScreen extends StatefulWidget {
     this.initialLesson,
     this.enableAudio = true,
     this.initialStepMs = 0,
+    this.repository,
+    this.onSubscribe,
   });
+
+  /// Used for one thing only: asking the server which plan this account has.
+  /// The whiteboard is Gold and Diamond on the web, verified from the account
+  /// row, and the app reads the same answer so the two cannot disagree.
+  final QuizSpaceRepository? repository;
+
+  /// Opens the plans. The shell passes its own billing door.
+  final VoidCallback? onSubscribe;
 
   /// Opens straight into the player with this lesson instead of generating
   /// one. Used by the capture harness and tests, where there is no network.
@@ -65,6 +77,9 @@ class _WhiteboardScreenState extends State<WhiteboardScreen> {
   static const _ttsCharBudget = 2000;
   int _ttsToken = 0;
 
+  /// null while the server is being asked; false means the locked view.
+  bool? _planAllowed;
+
   // Sticker art preloaded for the current lesson (name -> picture, null = unavailable).
   final Map<String, PictureInfo?> _stickerPics = {};
   int _stickerVersion = 0;
@@ -81,12 +96,36 @@ class _WhiteboardScreenState extends State<WhiteboardScreen> {
   @override
   void initState() {
     super.initState();
+    _loadPlanAccess();
     if (widget.initialLesson != null) {
       _lesson = widget.initialLesson;
       _tInStep = widget.initialStepMs;
       return;
     }
     _loadHistory();
+  }
+
+  /// The account's plan, from the server's own membership answer — the same
+  /// row the worker reads before it generates a lesson. No local flag, no
+  /// remembered choice: a downgrade or an expiry locks the board on the next
+  /// open, and a member who cannot be asked keeps the board rather than losing
+  /// it to a network failure.
+  Future<void> _loadPlanAccess() async {
+    final repository = widget.repository;
+    if (repository == null) {
+      // No server to ask (the capture harness, tests): the screen behaves as
+      // it always has.
+      if (mounted) setState(() => _planAllowed = true);
+      return;
+    }
+    try {
+      final status = await repository.loadMembershipStatus();
+      if (!mounted) return;
+      setState(() => _planAllowed = status?.hasGoldOrDiamondAccess ?? true);
+    } catch (_) {
+      // The answer did not arrive: do not lock a member out on a failed read.
+      if (mounted) setState(() => _planAllowed = true);
+    }
   }
 
   Future<void> _loadHistory() async {
@@ -233,6 +272,14 @@ class _WhiteboardScreenState extends State<WhiteboardScreen> {
       final saved = await WhiteboardLibrary.saveLocal(lesson);
       if (mounted) setState(() => _saved = saved);
       unawaited(WhiteboardLibraryApi.saveLesson(lesson));
+    } on WhiteboardPlanRequired {
+      // The server refused the plan: show the board behind glass, not an error.
+      if (!mounted) return;
+      setState(() {
+        _planAllowed = false;
+        _generating = false;
+      });
+      return;
     } catch (e) {
       if (!mounted) return;
       setState(() => _error = e.toString().replaceFirst('HttpException: ', ''));
@@ -327,6 +374,29 @@ class _WhiteboardScreenState extends State<WhiteboardScreen> {
   Widget build(BuildContext context) {
     final lesson = _lesson;
     final t = context.qs;
+    if (_planAllowed == false) {
+      return QsPaper(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(QsSpace.page),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('السبورة الذكية', style: QsType.hero(t).copyWith(fontSize: 24)),
+              const SizedBox(height: QsSpace.sm),
+              Text(
+                'دروس السبورة متاحة في باقتي Gold وDiamond. اللي وراك ده درس حقيقي على السبورة.',
+                style: QsType.body(t).copyWith(color: t.inkSoft),
+              ),
+              const SizedBox(height: QsSpace.md),
+              SizedBox(
+                height: MediaQuery.sizeOf(context).height * 0.52,
+                child: WhiteboardLockedView(onSubscribe: widget.onSubscribe),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     return QsPaper(
       child: Directionality(
       textDirection: TextDirection.rtl,

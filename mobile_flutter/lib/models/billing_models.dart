@@ -145,6 +145,28 @@ class MembershipStatus {
     return name;
   }
 
+  /// The web's own rule for a plan that unlocks the whiteboard, mirrored
+  /// field for field from the worker (`isGoldOrDiamondMembership` in
+  /// worker/src/auth.ts) so the two platforms cannot drift apart:
+  /// a membership that is effectively paid (premium, and either lifetime,
+  /// founder, or carrying a renewal date still in the future) *and* a plan
+  /// that is Gold or Diamond by id or by name.
+  ///
+  /// Read from the server's own row ([MembershipStatus] comes from the
+  /// session function's `membership`), never from a client guess.
+  bool get hasGoldOrDiamondAccess {
+    if (!isPremium) return false;
+    if (!isLifetime && !isFounder) {
+      final until = renewalDate;
+      if (until == null || !until.isAfter(DateTime.now())) return false;
+    }
+    final id = (planId ?? '').trim().toLowerCase();
+    final name = (planName ?? '').trim().toLowerCase();
+    return id == 'gold' ||
+        id == 'diamond' ||
+        RegExp(r'gold|diamond|الذهبي|الماسي').hasMatch(name);
+  }
+
   String get statusLabel => switch (status) {
         'active' => isTrial ? 'تجربة شغالة' : 'اشتراك شغال',
         'expired' => 'الاشتراك انتهى',

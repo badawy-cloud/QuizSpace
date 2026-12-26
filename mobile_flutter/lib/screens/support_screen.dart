@@ -15,6 +15,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../design/qs_motion.dart';
+import '../widgets/feedback_sheet.dart';
 import '../design/qs_tokens.dart';
 import '../design/qs_widgets.dart';
 
@@ -206,6 +207,40 @@ class SupportScreen extends StatelessWidget {
                   style: QsType.body(t).copyWith(color: t.inkSoft),
                 ),
               ],
+            ),
+          ),
+          const SizedBox(height: QsSpace.md),
+          rise(
+            QsCard(
+              padding: const EdgeInsets.all(QsSpace.md),
+              onTap: () => showFeedbackSheet(
+                context,
+                pageUrl: 'app:/support',
+                pageTitle: 'مركز الدعم الفني والخدمات',
+              ),
+              borderColor: t.brass,
+              child: Row(
+                children: [
+                  QsIconTile(
+                      icon: Icons.edit_note_rounded, tone: t.accent, size: 46),
+                  const SizedBox(width: QsSpace.sm),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('قول لنا رأيك',
+                            style: QsType.cardTitle(t)
+                                .copyWith(fontSize: 15.5)),
+                        const SizedBox(height: 2),
+                        Text(
+                            'مشكلة، اقتراح، أو ملاحظة — بتتحفظ معاها الشاشة اللي كنت فيها، وتوصل لفريقنا على طول.',
+                            style: QsType.small(t)),
+                      ],
+                    ),
+                  ),
+                  Icon(Icons.chevron_left_rounded, color: t.inkFaint),
+                ],
+              ),
             ),
           ),
           const SizedBox(height: QsSpace.lg),
