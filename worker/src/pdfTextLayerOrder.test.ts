@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildPdfTextLines, glyphNoiseRatio, isReversedArabicLine, looksReadable, reverseVisualLine } from './pdfTextLines';
+import { buildPdfTextLines, glyphNoiseRatio, isReversedArabicLine, isUnreadableTextLayer, looksReadable, reverseVisualLine } from './pdfTextLines';
 
 /**
  * The export writes an Arabic line as one glyph per item, right to left, in reading order. The reader
@@ -71,5 +71,36 @@ describe('looksReadable', () => {
     const noisy = '±ϓ hε̅ʛ.ּ± ʞהǠ ˍ ӷǣȓ εƣӵʛ.הβ ʙˁʅ ӱ/ גϓғӵʛ.ֻ ϒּӵе×ʛ.';
     expect(glyphNoiseRatio(noisy)).toBeGreaterThan(0.12);
     expect(looksReadable(noisy)).toBe(false);
+  });
+});
+
+describe('isUnreadableTextLayer', () => {
+  const arabicPage = 'يتكون الجهاز الدوري من القلب والأوعية الدموية والدم';
+  // The shape that was thrown away whole: a bilingual page whose Arabic is a heading over clean English.
+  const bilingualPage = 'Chapter 1: Basics, Traits and Gene Frequency (1 - 29) المراجعة النهائية لبنك الأسئلة Epistasis Animal Breeding Variation Genetic potential mating system Population';
+
+  it('accepts a readable Arabic page', () => {
+    expect(isUnreadableTextLayer(arabicPage)).toBe(false);
+  });
+
+  it('accepts an English page', () => {
+    expect(isUnreadableTextLayer('Epistasis Animal Breeding Variation Genetic potential mating system Population')).toBe(false);
+  });
+
+  it('accepts a bilingual page whose Arabic is the minority of its letters', () => {
+    expect(isUnreadableTextLayer(bilingualPage)).toBe(false);
+  });
+
+  it('accepts a short Arabic title on a page of numbers', () => {
+    expect(isUnreadableTextLayer('2026 / 1 - 29 المراجعة النهائية')).toBe(false);
+  });
+
+  it('rejects detached single letters', () => {
+    expect(isUnreadableTextLayer('ن ا س ن ا ل ج ه ا ز ا ل د و ر ي')).toBe(true);
+  });
+
+  it('rejects an Arabic page that came back as symbol noise', () => {
+    const noisy = 'يتكون ±ϓ الجهاز ʛ.ּ± الدوري ʞהǠ من ˍ القلب ӷǣȓ والأوعية εƣӵʛ والدم ʙˁʅ';
+    expect(isUnreadableTextLayer(noisy)).toBe(true);
   });
 });
