@@ -457,14 +457,15 @@ export default function UserProfile({
                         setIsEditing(true);
   };
 
+  // The plan label is not a second opinion on a live plan: a lapsed Gold keeps its old plan_name, so
+  // matching on it kept premium chrome on an expired profile. The server now sends the derived flag
+  // (get_public_profile returns the effective membership), and admin, lifetime and founder are the
+  // only other accounts that may see it.
   const isPremium =
     Boolean(profileData?.isPremium) ||
     Boolean(profileData?.isAdmin) ||
     Boolean(profileData?.isLifetime) ||
-    Boolean(profileData?.isFounder) ||
-    ['gold', 'diamond', 'premium', 'founder', 'lifetime', 'vip'].some((p) =>
-      String(profileData?.planName || '').trim().toLowerCase().includes(p)
-    );
+    Boolean(profileData?.isFounder);
 
   // The VIP card and its pointer are for members with a live paid plan. A stored is_premium flag whose renewal date
   // has passed does not count (same rule the server uses), and neither does a plan name on its own.

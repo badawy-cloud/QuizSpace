@@ -405,9 +405,11 @@ export default function App() {
   // 30 s while it is being used, 2 minutes after a minute of quiet and 5 minutes after five.
   useSessionPulse(refreshPlatformSettings);
 
-  // A membership is active when the profile is marked premium or carries a paid plan.
-  // Keep this check centralized so navigation, direct links, and rendering agree.
-  const hasActiveMembership = isUserPremium || ['gold', 'diamond', 'premium'].includes((userPlanName || '').trim().toLowerCase());
+  // A membership is active when the server-derived flag says so. The plan label is not a second
+  // opinion: the expiry sweep leaves plan_name as it was, so a lapsed Gold still reads "Gold" here and
+  // used to keep the paid tabs open. Keep this check centralized so navigation, direct links and
+  // rendering agree, and let the Worker be the authority on what a paid account may actually do.
+  const hasActiveMembership = Boolean(isUserPremium);
 
   // The AI whiteboard is a Gold/Diamond feature. Decide it from the server-verified users row (plan,
   // renewal date, suspension) instead of a cached client flag, so the page cannot be opened by editing

@@ -354,8 +354,20 @@ export function IndependentStore({ userId, isPremium, planName, rewards, onRewar
     { id: 'owned' as const, label: lang === 'ar' ? 'مملوكاتي' : 'My items', count: ownedItems.length },
   ].filter((entry) => entry.id === 'all' || entry.count > 0);
   const show = (id: typeof category) => category === 'all' || category === id;
-  const planRank = (planName || '').toLowerCase().includes('diamond') || (planName || '').includes('الماس') ? 4 : (isPremium ? 2 : 1);
   const rankFor = (plan: string) => plan === 'diamond' ? 4 : plan === 'gold' ? 3 : plan === 'silver' ? 2 : 1;
+  // The same rank the server applies (reward_plan_rank), and only while the plan is live. The old
+  // ladder read a lapsed Gold as rank 2 and a live Gold as 2 as well, so Gold members were shown
+  // Gold-only items as locked while purchase_reward_item would have accepted them.
+  const planKey = (planName || '').trim().toLowerCase();
+  const planRank = !isPremium
+    ? 1
+    : planKey.includes('diamond') || planKey.includes('الماس')
+      ? 4
+      : planKey.includes('gold') || planKey.includes('الذهب')
+        ? 3
+        : planKey.includes('silver') || planKey.includes('الفض')
+          ? 2
+          : 3;
   const renderCard = (item: StoreItem) => {
     const locked = planRank < rankFor(item.min_plan);
     const isOwned = owned(item.id);

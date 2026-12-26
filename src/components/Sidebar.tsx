@@ -152,7 +152,8 @@ export default function Sidebar({
       showBadge: pendingPaymentCount > 0 ? pendingPaymentCount : undefined
     });
   }
-  const hasActiveMembership = isPremium || ['gold', 'diamond', 'premium'].includes(planClean);
+  // Derived on the server, not read off the plan label: a lapsed Gold keeps its old plan name.
+  const hasActiveMembership = Boolean(isPremium);
 
   // 3D Sugary icon mapper: consistent visual language across the primary navigation.
   const getNavIcon = (id: string, isActive: boolean) => {

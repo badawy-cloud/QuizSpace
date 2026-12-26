@@ -63,9 +63,81 @@ export async function checkAiHealthAndAlert(env: Env, now = Date.now()): Promise
   return 'alerted';
 }
 
-/** Runs on the same cron. Turns off is_premium for lapsed, non-lifetime, non-founder subscriptions. */
-export async function expireLapsedSubscriptions(env: Env): Promise<'skipped' | 'ok'> {
+export const MEMBERSHIP_SWEEP_ALERT_TITLE = '⚠️ تحديث الاشتراكات المنتهية متوقف';
+export const MEMBERSHIP_SWEEP_COOLDOWN_HOURS = 3;
+
+/**
+ * Runs on the same cron. Turns off is_premium for lapsed, non-lifetime, non-founder subscriptions.
+ *
+ * Nothing authorizes off this flag any more: every perk is derived from renewal_date at read time
+ * (see membership_entitlements), so a sweep that stops cannot grant anything. That makes this a cache
+ * refresher, and a cache refresher that dies silently is still a bug the owner would never see, so
+ * every run records itself and a failure reaches the admins.
+ */
+export async function expireLapsedSubscriptions(env: Env, now = Date.now()): Promise<'skipped' | 'ok' | 'failed'> {
   if (!env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_URL.includes('placeholder')) return 'skipped';
-  await rest(env, 'rpc/expire_lapsed_subscriptions', { method: 'POST', body: '{}' });
-  return 'ok';
+  const startedAt = new Date(now).toISOString();
+  try {
+    const response = await rest(env, 'rpc/expire_lapsed_subscriptions', { method: 'POST', body: '{}' });
+    const expired = Number(await response.json().catch(() => 0)) || 0;
+    await recordMembershipSweep(env, { startedAt, expired, ok: true });
+    return 'ok';
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    await recordMembershipSweep(env, { startedAt, expired: null, ok: false, detail });
+    await alertAdminsSweepFailed(env, detail, now);
+    return 'failed';
+  }
+}
+
+async function recordMembershipSweep(
+  env: Env,
+  run: { startedAt: string; expired: number | null; ok: boolean; detail?: string },
+): Promise<void> {
+  try {
+    await rest(env, 'membership_sweep_runs', {
+      method: 'POST',
+      headers: { Prefer: 'return=minimal' },
+      body: JSON.stringify({
+        started_at: run.startedAt,
+        finished_at: new Date().toISOString(),
+        expired: run.expired,
+        ok: run.ok,
+        detail: run.detail ? run.detail.slice(0, 300) : null,
+      }),
+    });
+  } catch {
+    // The heartbeat is the thing that failed, not the sweep; the alert below still goes out.
+  }
+}
+
+/** One notification to every admin, at most once per cooldown window. */
+async function alertAdminsSweepFailed(env: Env, detail: string, now: number): Promise<void> {
+  try {
+    const since = new Date(now - MEMBERSHIP_SWEEP_COOLDOWN_HOURS * 3_600_000).toISOString();
+    const recent = await (await rest(
+      env,
+      `notifications?select=id&type=eq.admin_alert&title=eq.${encodeURIComponent(MEMBERSHIP_SWEEP_ALERT_TITLE)}&created_at=gte.${encodeURIComponent(since)}&limit=1`,
+    )).json() as unknown[];
+    if (recent.length) return;
+
+    const admins = await (await rest(env, 'users?select=uid&is_admin=eq.true')).json() as Array<{ uid: string }>;
+    if (!admins.length) return;
+
+    await rest(env, 'notifications', {
+      method: 'POST',
+      headers: { Prefer: 'return=minimal' },
+      body: JSON.stringify(admins.map(admin => ({
+        user_id: admin.uid,
+        type: 'admin_alert',
+        title: MEMBERSHIP_SWEEP_ALERT_TITLE,
+        body: `آخر محاولة لإيقاف الاشتراكات المنتهية فشلت. المزايا المدفوعة ما زالت مقفولة لأن الصلاحيات تُحسب من تاريخ التجديد، لكن المؤشر المخزَّن لم يتحدث. التفاصيل: ${detail.slice(0, 160)}`,
+        sender_name: 'QuizSpace',
+        link: '/#/admin',
+        is_read: false,
+      }))),
+    });
+  } catch {
+    // An alert that cannot be sent must not fail the sweep that already failed.
+  }
 }

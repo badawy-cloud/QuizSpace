@@ -7179,16 +7179,19 @@ async function badgeEligible(
   context: ServiceContext,
   appUid: string,
 ): Promise<{ eligible: boolean; activeBadgeId: string }> {
-  const result = await context.client
-    .from("users")
-    .select("is_premium, is_lifetime, is_founder, is_admin, active_verification_badge_id")
-    .eq("uid", appUid)
-    .limit(1);
+  // The badge is a paid perk, so it is read from the one server answer for what this account may do -
+  // membership_entitlements - and never recomputed here. A founder keeps it, an account whose
+  // subscription has ended loses it, and an admin support grant keeps it, all decided in the database.
+  const [entitlement, result] = await Promise.all([
+    context.client.rpc("my_entitlements_for", { p_actor_uid: appUid }),
+    context.client.from("users").select("is_admin, active_verification_badge_id").eq("uid", appUid).limit(1),
+  ]);
   if (result.error || result.data?.length !== 1) throw new Error("conflict");
+  if (entitlement.error) throw new Error("conflict");
   const row = result.data[0] as Record<string, unknown>;
+  const entitled = (entitlement.data as Record<string, unknown> | null)?.verification_badge === true;
   return {
-    eligible: row.is_premium === true || row.is_lifetime === true
-      || row.is_founder === true || row.is_admin === true,
+    eligible: entitled || row.is_admin === true,
     activeBadgeId: boundedString(row.active_verification_badge_id, 64),
   };
 }
