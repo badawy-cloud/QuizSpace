@@ -59,6 +59,15 @@ export async function handleFeedbackRoutes(context: RouteContext): Promise<Route
   }
 
   const delivered = await deliverFeedback(context.env, context.userId, checked.value);
+  if (!delivered.stored && delivered.mailed) {
+    // Mail landed, archive did not: the member is told it arrived, and this line is how we find out.
+    // (When neither path landed the route answers 502, and the store and mail failures log themselves.)
+    console.error('feedback delivered by mail only', {
+      user_id: context.userId,
+      stored: delivered.stored,
+      mailed: delivered.mailed,
+    });
+  }
   if (!delivered.stored && !delivered.mailed) {
     return json({ error: 'Feedback could not be delivered right now.' }, 502, context.headers);
   }

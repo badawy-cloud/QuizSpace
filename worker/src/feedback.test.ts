@@ -156,4 +156,35 @@ describe('feedback payload', () => {
     expect(html).not.toContain('<script>');
     expect(html).toContain('&lt;script&gt;');
   });
+
+  it('keeps the phone app\'s kinds instead of filing every one as a note', () => {
+    const kindOf = (kind: string) => {
+      const checked = validateFeedback({ message: 'hello there', kind });
+      return checked.ok ? checked.value.kind : 'invalid';
+    };
+    expect(kindOf('problem')).toBe('bug');
+    expect(kindOf('suggestion')).toBe('idea');
+    expect(kindOf('note')).toBe('other');
+    expect(kindOf('bug')).toBe('bug');
+    expect(kindOf('anything-else')).toBe('other');
+  });
+
+  it('keeps the page the phone app sends, and still prefers the web\'s own fields', () => {
+    const fromApp = validateFeedback({
+      message: 'hello there',
+      pageUrl: 'https://www.quiz-space.live/#/cosmo',
+      pageTitle: 'Cosmo',
+    });
+    expect(fromApp.ok && fromApp.value.pageUrl).toBe('https://www.quiz-space.live/#/cosmo');
+    expect(fromApp.ok && fromApp.value.pageTitle).toBe('Cosmo');
+    const fromWeb = validateFeedback({
+      message: 'hello there',
+      url: 'https://www.quiz-space.live/#/store',
+      title: 'Store',
+      pageUrl: 'https://www.quiz-space.live/#/cosmo',
+      pageTitle: 'Cosmo',
+    });
+    expect(fromWeb.ok && fromWeb.value.pageUrl).toBe('https://www.quiz-space.live/#/store');
+    expect(fromWeb.ok && fromWeb.value.pageTitle).toBe('Store');
+  });
 });

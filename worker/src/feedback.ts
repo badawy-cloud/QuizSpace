@@ -9,6 +9,13 @@ import { rest, sendViaResend } from './notificationEmails';
  * is a delivered message, so a missing table or a Resend hiccup never loses what a member wrote.
  */
 export const FEEDBACK_KINDS = ['bug', 'idea', 'other'] as const;
+
+/** The phone's own vocabulary, mapped to the archive's instead of being flattened to 'other'. */
+export const KIND_ALIASES: Record<string, FeedbackKind> = {
+  problem: 'bug',
+  suggestion: 'idea',
+  note: 'other',
+};
 export type FeedbackKind = (typeof FEEDBACK_KINDS)[number];
 
 const KIND_LABEL: Record<FeedbackKind, string> = { bug: 'مشكلة', idea: 'اقتراح', other: 'ملاحظة' };
@@ -65,15 +72,18 @@ export function validateFeedback(input: FeedbackInput): FeedbackValidation {
   const email = clip(input.email, 200);
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { ok: false, reason: 'email' };
   const rawKind = clip(input.kind, 20);
-  const kind = (FEEDBACK_KINDS as readonly string[]).includes(rawKind) ? (rawKind as FeedbackKind) : 'other';
+  const kind = (FEEDBACK_KINDS as readonly string[]).includes(rawKind)
+    ? (rawKind as FeedbackKind)
+    : KIND_ALIASES[rawKind] ?? 'other';
   return {
     ok: true,
     value: {
       kind,
       message,
       email,
-      pageUrl: safeUrl(clip(input.url, 500)),
-      pageTitle: clip(input.title, 200),
+      // The web sends url/title; the app sends pageUrl/pageTitle. Both are kept.
+      pageUrl: safeUrl(clip(input.url ?? input.pageUrl, 500)),
+      pageTitle: clip(input.title ?? input.pageTitle, 200),
       viewport: clip(input.viewport, 40),
       userAgent: clip(input.userAgent, 400),
       sentAt: clip(input.sentAt, 40) || new Date().toISOString(),
@@ -114,7 +124,11 @@ export function renderFeedbackEmail(record: FeedbackRecord, userId: string) {
 export const FEEDBACK_INBOX = 'youssefbadawy5002@gmail.com';
 
 export async function storeFeedback(env: Env, userId: string, record: FeedbackRecord): Promise<boolean> {
-  if (!env.SUPABASE_SERVICE_ROLE_KEY) return false;
+  if (!env.SUPABASE_SERVICE_ROLE_KEY) {
+    // The one store failure that used to leave no trace at all: no key, no insert attempt, no log.
+    console.error('feedback store skipped: SUPABASE_SERVICE_ROLE_KEY is not bound', { user_id: userId });
+    return false;
+  }
   try {
     const response = await rest(env, 'feedback_reports', {
       method: 'POST',
