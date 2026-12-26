@@ -543,10 +543,16 @@ export async function askAIStream(
       text: string;
       cosmo_action?: unknown;
       cosmo_tool?: { name?: string; status?: string; label?: string };
+      /** Every tool the turn ran, in order. `cosmo_tool` stays as the last one for older readers. */
+      cosmo_tools?: Array<{ name?: string; status?: string; label?: string }>;
     }>('/api/ai/chat', { prompt, ...options }, AI_REQUEST_TIMEOUT_MS);
-    if (result.cosmo_tool?.name) {
-      onCosmoEvent?.({ kind: 'tool', name: result.cosmo_tool.name, status: result.cosmo_tool.status === 'running' || result.cosmo_tool.status === 'error' ? result.cosmo_tool.status : 'done', label: result.cosmo_tool.label });
-    }
+    // A turn that ran two tools shows two chips: the member asked for two steps, and one chip for the
+    // last step is the difference between watching the work happen and being told that it did.
+    const tools = result.cosmo_tools?.length ? result.cosmo_tools : (result.cosmo_tool ? [result.cosmo_tool] : []);
+    tools.forEach(tool => {
+      if (!tool?.name) return;
+      onCosmoEvent?.({ kind: 'tool', name: tool.name, status: tool.status === 'running' || tool.status === 'error' ? tool.status : 'done', label: tool.label });
+    });
     if (result.cosmo_action) onCosmoEvent?.({ kind: 'action', action: result.cosmo_action as never });
     if (result.text) onChunk(result.text, result.text);
     return { text: result.text };

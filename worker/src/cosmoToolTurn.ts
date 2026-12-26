@@ -67,6 +67,19 @@ export interface CosmoToolTurnResult {
   events: CosmoToolTurnEvent[];
 }
 
+/**
+ * Whether this turn should be forced into the quiz pipeline.
+ *
+ * A request that asks for a file - or names the file it wants - is a file turn, and the quiz net stands
+ * down even when the sentence carries the word «الأسئلة». On a study site that word appears in most file
+ * requests, and «اعمل من الملف ملف PDF فيه نسخة مختصرة من الأسئلة» was starting a quiz instead of making
+ * the PDF. The distinction is what the member asked for, not which noun appears in the sentence.
+ */
+export function shouldForceQuiz(prompt: string, attachmentName?: string): boolean {
+  if (detectFileIntent(prompt, Boolean(attachmentName))) return false;
+  return detectQuizIntent(prompt) !== null;
+}
+
 export async function runCosmoToolTurn(args: CosmoToolTurnArgs): Promise<CosmoToolTurnResult> {
   const { env, request, userId, isGuest, messages, prompt } = args;
   const events: CosmoToolTurnEvent[] = [];
@@ -140,7 +153,7 @@ export async function runCosmoToolTurn(args: CosmoToolTurnArgs): Promise<CosmoTo
 
   // Safety net: a clear "make me a quiz" request must always start the real generation pipeline, even when
   // the model answers with narration instead of the tool block. Same tool, same arguments, same client path.
-  const forcedQuiz = startedQuiz ? null : detectQuizIntent(prompt);
+  const forcedQuiz = startedQuiz || !shouldForceQuiz(prompt, args.attachmentName) ? null : detectQuizIntent(prompt);
   if (forcedQuiz) {
     emit({ cosmo_tool: { name: 'generate_quiz', status: 'running' } });
     const outcome = await runCosmoTool(

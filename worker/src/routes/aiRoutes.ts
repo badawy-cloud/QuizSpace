@@ -2529,9 +2529,15 @@ ${extraInstruction}`;
           attachments: attachmentInputs,
           reasoning_effort,
         });
-        const lastTool = [...turn.events].reverse().find(event => event.cosmo_tool)?.cosmo_tool;
+        // Every chip the turn produced, in order, plus the last one under the old key: a member who asked for
+        // two steps should see two steps, and anything that reads `cosmo_tool` today keeps working.
+        const tools = turn.events
+          .map(event => event.cosmo_tool)
+          .filter((tool): tool is { name: string; status: 'running' | 'done' | 'error'; label?: string } => Boolean(tool))
+          .filter(tool => tool.status !== 'running');
+        const lastTool = tools[tools.length - 1];
         const lastAction = [...turn.events].reverse().find(event => event.cosmo_action)?.cosmo_action;
-        return json({ text: turn.text, cosmo_action: lastAction, cosmo_tool: lastTool }, 200, headers);
+        return json({ text: turn.text, cosmo_action: lastAction, cosmo_tool: lastTool, cosmo_tools: tools }, 200, headers);
       }
     }
     const isAnswerReview = isAnswerReviewRequest;
