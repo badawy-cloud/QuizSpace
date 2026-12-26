@@ -26,6 +26,9 @@ export interface FeedbackInput {
   email?: unknown;
   url?: unknown;
   title?: unknown;
+  /** The phone app's names for the same two fields; the web sends url/title. */
+  pageUrl?: unknown;
+  pageTitle?: unknown;
   viewport?: unknown;
   userAgent?: unknown;
   sentAt?: unknown;
