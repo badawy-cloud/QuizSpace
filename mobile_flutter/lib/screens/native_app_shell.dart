@@ -1103,26 +1103,28 @@ class _NativeAppShellState extends State<NativeAppShell>
                               fading: index == _fadingIndex,
                               enterDx: _enterDx,
                               switchCount: _switchCount,
-                              // The floating bar overlays the page, so the
-                              // page ends above it: the strip is reserved
-                              // here, once, for every destination. The
-                              // screens used to do this themselves and the
-                              // ones that forgot - categories, the mock
-                              // exam, the store - had their last card
-                              // sliced by the bar. The creator's own
-                              // السابق/التالي bar pins to its page bottom,
-                              // so its page stops one step higher.
-                              child: Padding(
-                                padding: EdgeInsets.only(
-                                  bottom: showBottomBar
-                                      ? QsSpace.bottomBarClearanceFor(context) -
-                                          (_tabs[index].id == 'create'
-                                              ? QsSpace.xl
-                                              : 0)
-                                      : 0,
-                                ),
-                                child: _tabs[index].page,
-                              ),
+                              // The floating bar stands over the page, not in
+                              // a reserved strip: each screen that carries the
+                              // bar reserves the clearance inside its own
+                              // scrollable, so its last card can be scrolled
+                              // clear of the pill while the page itself still
+                              // reaches the bottom edge (Youssef, 2026-12-20:
+                              // he does not want a band of paper under the
+                              // bar). The creator's own السابق/التالي bar
+                              // pins to its page bottom, so its page stops
+                              // one step higher.
+                              child: _tabs[index].id == 'create'
+                                  ? Padding(
+                                      padding: EdgeInsets.only(
+                                        bottom: showBottomBar
+                                            ? QsSpace.bottomBarClearanceFor(
+                                                    context) -
+                                                QsSpace.xl
+                                            : 0,
+                                      ),
+                                      child: _tabs[index].page,
+                                    )
+                                  : _tabs[index].page,
                             ),
                           ),
                       // The bar floats over the page on its main

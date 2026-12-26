@@ -616,9 +616,8 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
       // pressables, cover decode — on the first frame, however far
       // below the fold it sat.
       child: ListView.builder(
-        // The shell reserves the floating bar's strip for every page now.
-        padding: const EdgeInsets.fromLTRB(
-            QsSpace.page, QsSpace.md, QsSpace.page, QsSpace.xl),
+        padding: EdgeInsets.fromLTRB(QsSpace.page, QsSpace.md, QsSpace.page,
+            QsSpace.bottomBarClearanceFor(context)),
         itemCount: header.length + (emptyState != null ? 1 : quizzes.length),
         itemBuilder: (context, index) {
           if (index < header.length) return header[index];
