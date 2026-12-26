@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -283,7 +284,7 @@ Future<String?> saveCosmoStyledPdf({
   // the bytes, no type filter. On Android the picker writes the bytes itself
   // and hands back where they landed; a custom type filter is ignored there
   // and only adds a way for the call to fail.
-  return FilePicker.platform.saveFile(
+  return FilePicker.saveFile(
     dialogTitle: 'احفظ ملف PDF',
     fileName: cosmoPdfFileName(title),
     bytes: bytes,

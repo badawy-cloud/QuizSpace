@@ -1124,7 +1124,7 @@ class _CosmoFileCardState extends State<CosmoFileCard> {
         });
         return;
       }
-      final saved = await FilePicker.platform.saveFile(
+      final saved = await FilePicker.saveFile(
         dialogTitle: 'احفظ الملف',
         fileName: file.fileName,
         bytes: Uint8List.fromList(utf8.encode(text)),
