@@ -35,6 +35,18 @@ on:
         required: false
         default: ''
         type: string
+      allow_diffs:
+        # Shorebird refuses a patch when the tree carries native or asset
+        # changes the release does not have, and says so: "native code and
+        # assets changed since the release, and a patch can't include those
+        # changes". This lets one patch through anyway, on the record, and is
+        # off unless someone asks for it: the flags tell Shorebird to ship Dart
+        # against a base whose native side differs, which is only safe when the
+        # Dart does not depend on those changes.
+        description: 'Publish even though native or asset files differ from the release (true = allow)'
+        required: false
+        default: 'false'
+        type: string
 
 permissions:
   contents: read
@@ -175,6 +187,7 @@ jobs:
           shorebird patch android
           --release-version=${{ inputs.release_version }}
           --track=${{ inputs.track }}
+          ${{ inputs.allow_diffs == 'true' && '--allow-native-diffs --allow-asset-diffs' || '' }}
           --dart-define=SUPABASE_URL=$SUPABASE_URL
           --dart-define=SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY
           --dart-define=AI_WORKER_URL=$AI_WORKER_URL
