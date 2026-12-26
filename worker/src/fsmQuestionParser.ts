@@ -218,28 +218,7 @@ export class FsmQuestionParser {
   }
 }
 
-export interface AnswerKeyLinkReport {
-  /** Rows whose answer came from the printed key grid. */
-  fromGrid: number;
-  /** Rows where the grid's answer replaced an answer the model had written. */
-  supersededModel: number;
-  /** Rows left with the model's own answer because the grid had no entry for them. */
-  modelKept: number;
-}
-
-/**
- * Attach the paper's printed key grid to its questions by printed number.
- *
- * By default a row that already carries an answer keeps it and the grid only fills gaps. Pass
- * `gridIsAuthority` for a file with no images: there the printed grid is the literal evidence, so
- * where the grid has an entry it decides the answer and the model's answer is recorded as superseded.
- */
-export function linkGlobalAnswerKeys(
-  questions: ExtractedQuestion[],
-  entries: AnswerKeyEntry[],
-  report?: AnswerKeyLinkReport,
-  opts?: { gridIsAuthority?: boolean },
-): ExtractedQuestion[] {
+export function linkGlobalAnswerKeys(questions: ExtractedQuestion[], entries: AnswerKeyEntry[]): ExtractedQuestion[] {
   const byScopedKey = new Map<string, AnswerKeyEntry>();
   const byNumber = new Map<string, AnswerKeyEntry>();
   for (const entry of entries) {
@@ -248,32 +227,15 @@ export function linkGlobalAnswerKeys(
     if (!byNumber.has(number)) byNumber.set(number, entry);
   }
   return questions.map(question => {
-    const hadAnswer = Boolean(question.correctAnswer);
+    if (question.correctAnswer) return question;
     const entry = (question.sectionTitle && byScopedKey.get(questionKey(question.sectionTitle, question.rawNumber))) || byNumber.get(question.rawNumber);
-    if (!entry) {
-      if (report && hadAnswer) report.modelKept += 1;
-      return question;
-    }
-    if (hadAnswer && !opts?.gridIsAuthority) {
-      if (report) report.modelKept += 1;
-      return question;
-    }
+    if (!entry) return question;
     const answer = optionKey(entry.answerValue.trim());
-    // A row the grid supersedes must end with exactly one flagged option. The parser flags the option
-    // the model chose, so leaving that flag in place put two on the row - and the caller takes the
-    // first flagged option, which was the model's, so the grid changed nothing while the report said
-    // it had superseded an answer.
-    const supersedes = hadAnswer && Boolean(opts?.gridIsAuthority);
     const options = question.options.map(option => {
       const isCorrect = optionKey(option.letter) === answer || normalizeDisplayText(option.text).toLocaleLowerCase() === entry.answerValue.trim().toLocaleLowerCase();
-      if (isCorrect) return { ...option, isCorrect: true, visualCue: 'answer_key' as const };
-      return supersedes ? { ...option, isCorrect: false } : option;
+      return isCorrect ? { ...option, isCorrect: true, visualCue: 'answer_key' as const } : option;
     });
     const matched = options.find(option => option.isCorrect);
-    if (report) {
-      report.fromGrid += 1;
-      if (hadAnswer) report.supersededModel += 1;
-    }
     return { ...question, options, correctAnswer: matched ? `${matched.letter}- ${matched.text}` : entry.answerValue.trim() };
   });
 }
