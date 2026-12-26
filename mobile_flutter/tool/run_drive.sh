@@ -84,8 +84,13 @@ if [ "$name" = "cosmo-save" ]; then
     : > "$proof"
     echo "waiting for the system save dialog" >> "$proof"
     for _ in $(seq 1 90); do
+      # Two ways to see it: the focused window, and the activity record for
+      # the save document intent. The focused window line is often null for a
+      # frame or two while the dialog animates in, and the first version of
+      # this watcher only ever read that line.
       front=$(adb -s "$serial" shell dumpsys window 2>/dev/null | grep -m1 'mCurrentFocus')
-      if printf '%s' "$front" | grep -qi 'documentsui'; then
+      acts=$(adb -s "$serial" shell dumpsys activity activities 2>/dev/null | grep -m3 -iE 'documentsui|CREATE_DOCUMENT')
+      if printf '%s %s' "$front" "$acts" | grep -qiE 'documentsui|CREATE_DOCUMENT'; then
         echo "dialog: $front" >> "$proof"
         adb -s "$serial" shell uiautomator dump /sdcard/qs-ui.xml >/dev/null 2>&1 || true
         adb -s "$serial" shell cat /sdcard/qs-ui.xml > "logs/cosmo-save-ui.xml" 2>/dev/null || true

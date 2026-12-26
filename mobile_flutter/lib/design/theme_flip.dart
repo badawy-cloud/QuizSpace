@@ -116,14 +116,18 @@ class _ThemeFlipLayerState extends State<ThemeFlipLayer>
       if (_canAnimate) {
         _coverColor = context.qs.paper;
         _cover.duration = ThemeFlipLayer.coverDuration;
-        await _cover.forward(from: 0).timeout(ThemeFlipLayer.coverCeiling);
+        // The ceiling is a guard on a cover that never finishes, not a second
+        // copy of its length: a drive that slows the cover for a screenshot
+        // was hitting this timeout and getting the immediate flip instead.
+        final ceiling = ThemeFlipLayer.coverDuration + ThemeFlipLayer.coverCeiling;
+        await _cover.forward(from: 0).timeout(ceiling);
         await apply();
         applied = true;
         // The rebuild that repaints the app in the new palette lands on the
         // next frame; lifting before it would show the flip.
         await SchedulerBinding.instance.endOfFrame;
         if (!_disposed) {
-          await _cover.reverse().timeout(ThemeFlipLayer.coverCeiling);
+          await _cover.reverse().timeout(ceiling);
         }
       } else {
         await apply();
