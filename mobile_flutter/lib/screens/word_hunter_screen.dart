@@ -427,7 +427,11 @@ class _WordHunterScreenState extends State<WordHunterScreen>
         child: Stack(
           children: [
             Positioned.fill(
-              child: SingleChildScrollView(
+              // Centred, not top-heavy: the board used to end two thirds
+              // down and leave the rest of a timed game as an empty field
+              // (main, 2026-12-27). A long board still scrolls.
+              child: Center(
+                child: SingleChildScrollView(
                 padding: const EdgeInsets.all(QsSpace.page),
                 child: Center(
                   child: ConstrainedBox(
@@ -507,6 +511,7 @@ class _WordHunterScreenState extends State<WordHunterScreen>
                       ],
                     ),
                   ),
+                ),
                 ),
               ),
             ),
@@ -661,7 +666,6 @@ class _StatBox extends StatelessWidget {
         color: g.paperRaised,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: g.line),
-        boxShadow: g.hardShadow(dx: 2, dy: 2),
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
@@ -902,7 +906,6 @@ class _Slot extends StatelessWidget {
               color: filled ? g.paperRaised : g.paperDeep,
               borderRadius: BorderRadius.circular(14),
               border: Border.all(color: edge, width: filled ? 1.5 : 1),
-              boxShadow: filled ? g.hardShadow(dx: 0, dy: 3) : const [],
             ),
             child: Center(
               child: Text(
@@ -1065,7 +1068,6 @@ class _EndOverlay extends StatelessWidget {
                     color: g.paperRaised,
                     borderRadius: BorderRadius.circular(24),
                     border: Border.all(color: g.brass),
-                    boxShadow: g.hardShadow(dx: 5, dy: 5),
                   ),
                   child: Padding(
                     padding: const EdgeInsets.all(24),

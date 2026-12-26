@@ -208,7 +208,6 @@ class QsGameGhostButton extends StatelessWidget {
             color: g.paperRaised,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(color: g.lineStrong),
-            boxShadow: g.hardShadow(dx: 2, dy: 2),
           ),
           child: ConstrainedBox(
             constraints: const BoxConstraints(minHeight: 48),
@@ -277,7 +276,6 @@ class QsGameTile extends StatelessWidget {
             color: selected ? g.brass : g.lineStrong,
             width: selected ? 1.6 : 1,
           ),
-          boxShadow: g.hardShadow(dx: 0, dy: 3),
         ),
         child: ConstrainedBox(
           constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
@@ -929,7 +927,6 @@ class _StartStatChip extends StatelessWidget {
         color: g.paperRaised,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: g.line),
-        boxShadow: g.hardShadow(dx: 2, dy: 2),
       ),
       child: ConstrainedBox(
         constraints: const BoxConstraints(minWidth: 92),

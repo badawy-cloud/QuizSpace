@@ -74,10 +74,19 @@ Future<void> _loadFonts() async {
     'assets/fonts/QsApp-Heavy.ttf',
   ]);
   // The icons the room draws, so the frame is the page and not its squares.
+  // FLUTTER_ROOT first: the SDK in use here is not the one the old
+  // hard-coded paths assumed, and a missing icon font paints every icon as
+  // an empty square in a frame that then looks like an app defect.
+  final flutterRoot = Platform.environment['FLUTTER_ROOT'];
   for (final path in [
+    if (flutterRoot != null)
+      '$flutterRoot/bin/cache/artifacts/material_fonts/'
+          'MaterialIcons-Regular.otf',
     '../../tools/flutter-3.35.3/bin/cache/artifacts/material_fonts/'
         'MaterialIcons-Regular.otf',
     '/tmp/sdk/flutter/bin/cache/artifacts/material_fonts/'
+        'MaterialIcons-Regular.otf',
+    '/tmp/fsdk/flutter/bin/cache/artifacts/material_fonts/'
         'MaterialIcons-Regular.otf',
   ]) {
     final icons = File(path);
