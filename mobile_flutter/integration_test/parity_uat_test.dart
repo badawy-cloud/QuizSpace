@@ -250,8 +250,18 @@ void main() {
       if (verdict == 'right' && _showing(find.text('التالي'))) {
         await tester.tap(find.text('التالي').first);
         await tester.pump(const Duration(seconds: 2));
-        if (quiz.questions.length > 1) {
-          final second = quiz.questions[1];
+        // An essay question has no options and is still a valid question (see
+        // QuizQuestionModel.isEssay), so the second question has to be one that
+        // can actually be answered by tapping an option. This block used to take
+        // questions[1] and read options.first, which threw "Bad state: No
+        // element" on a quiz whose next question was an essay.
+        QuizQuestionModel? second;
+        for (final question in quiz.questions.skip(1)) {
+          if (question.options.isEmpty) continue;
+          second = question;
+          break;
+        }
+        if (second != null) {
           final secondReady = await pumpUntil(tester, find.text(second.options.first), timeout: const Duration(seconds: 45));
           if (secondReady) {
             await tester.tap(find.text(second.options.first).first);
