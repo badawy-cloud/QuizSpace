@@ -18,6 +18,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
+import '../data/photo_cache.dart';
 import '../data/quizspace_repository.dart';
 import '../design/qs_frames.dart';
 import '../design/qs_motion.dart';
@@ -585,8 +586,6 @@ class _ProfileViewState extends State<ProfileView> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    const SizedBox(height: QsSpace.sm),
-                    QsRise(index: 1, child: _IdentityExtras(profile: profile)),
                     if (widget.coverNote != null) ...[
                       const SizedBox(height: QsSpace.md),
                       _CoverNote(note: widget.coverNote!),
@@ -691,53 +690,261 @@ class _ProfileHeader extends StatelessWidget {
   final double uploadFraction;
   final VoidCallback? onCancelUpload;
 
-  static const double coverHeight = 168;
+  /// A band, not a hero. At 168 the cover was the largest surface on the
+  /// screen, and the identity sat half on its edge (main, 2026-12-27).
+  static const double coverHeight = 116;
 
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
     final uploading = uploadKind != null;
     final name = profile.name.isEmpty ? 'عضو Quiz Space' : profile.name;
-    return Stack(
-      clipBehavior: Clip.none,
+    final frame = QsFrames.assetFor(profile.activeFrameId);
+    final drift =
+        qsReduceMotion(context) ? 0.0 : (parallax * .25).clamp(-24.0, 24.0);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        QsCoverHeader(
-          coverUrl: profile.coverUrl,
-          height: coverHeight,
-          parallax: parallax,
-          onCoverTap: uploading ? null : onEditCover,
-          avatar: Stack(
+        Stack(
+          clipBehavior: Clip.none,
+          children: [
+            SizedBox(
+              height: coverHeight,
+              width: double.infinity,
+              child: ClipRect(
+                child: Transform.translate(
+                  offset: Offset(0, drift),
+                  child: QsPressable(
+                    borderRadius: 0,
+                    onTap: uploading ? null : onEditCover,
+                    semanticLabel: 'غيّر الغلاف',
+                    child: _ProfileCover(coverUrl: profile.coverUrl),
+                  ),
+                ),
+              ),
+            ),
+            if (!uploading && onEditCover != null)
+              PositionedDirectional(
+                top: 10,
+                end: QsSpace.page,
+                child: QsPressable(
+                  borderRadius: QsRadius.chip,
+                  onTap: onEditCover,
+                  semanticLabel: 'غيّر الغلاف',
+                  minHitSize: 44,
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: t.paperRaised,
+                      borderRadius: BorderRadius.circular(QsRadius.chip),
+                      border: Border.all(color: t.lineStrong),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.image_outlined, size: 15, color: t.accent),
+                        const SizedBox(width: 5),
+                        Text(
+                          'غيّر الغلاف',
+                          style: QsType.micro(t).copyWith(
+                            color: t.ink,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            if (uploading) ...[
+              PositionedDirectional(
+                top: 10,
+                end: QsSpace.page,
+                child: _UploadChip(
+                  fraction: uploadFraction,
+                  onCancel: onCancelUpload,
+                ),
+              ),
+              PositionedDirectional(
+                start: 0,
+                end: 0,
+                bottom: 0,
+                child: LinearProgressIndicator(
+                  value: uploadFraction.clamp(0.0, 1.0),
+                  minHeight: 3,
+                  backgroundColor: t.paperDeep,
+                  valueColor: AlwaysStoppedAnimation(t.accent),
+                ),
+              ),
+            ],
+          ],
+        ),
+        const SizedBox(height: QsSpace.sm),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: QsSpace.page),
+          child: _IdentityCard(
+            profile: profile,
+            name: name,
+            frameAsset: frame,
+            onEdit: onEdit,
+            onEditAvatar: onEditAvatar,
+            uploading: uploading,
+            uploadKind: uploadKind,
+          ),
+        ),
+        if (profile.bio.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+                QsSpace.page, QsSpace.sm, QsSpace.page, 0),
+            child: Text(
+              profile.bio,
+              maxLines: 4,
+              overflow: TextOverflow.ellipsis,
+              style: QsType.body(t).copyWith(color: t.inkSoft),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// The cover band. His own image when he has one, otherwise a quiet weave:
+/// the drawn default used to be a full-width brass lattice, the loudest
+/// thing on the screen and nothing to do with him (main, 2026-12-27).
+class _ProfileCover extends StatelessWidget {
+  const _ProfileCover({required this.coverUrl});
+
+  final String coverUrl;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final url = coverUrl.trim();
+    if (url.isEmpty) {
+      return RepaintBoundary(child: CustomPaint(painter: _CoverWeave(t)));
+    }
+    return Image(
+      image: ResizeImage(
+        CachedPhoto(url),
+        width: (MediaQuery.sizeOf(context).width *
+                MediaQuery.devicePixelRatioOf(context) *
+                1.15)
+            .ceil(),
+      ),
+      fit: BoxFit.cover,
+      width: double.infinity,
+      height: double.infinity,
+      errorBuilder: (_, __, ___) =>
+          RepaintBoundary(child: CustomPaint(painter: _CoverWeave(t))),
+    );
+  }
+}
+
+/// A woven wash, not a pattern wall: deep paper with fine brass threads at
+/// a whisper, and a hairline where the band ends.
+class _CoverWeave extends CustomPainter {
+  const _CoverWeave(this.t);
+
+  final QsTokens t;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.drawRect(Offset.zero & size, Paint()..color = t.paperDeep);
+    final thread = Paint()
+      ..color = t.brass.withValues(alpha: t.isDark ? .13 : .10)
+      ..strokeWidth = 1;
+    const step = 16.0;
+    for (var x = -size.height; x < size.width + size.height; x += step) {
+      canvas.drawLine(
+          Offset(x, size.height), Offset(x + size.height, 0), thread);
+    }
+    // One soft light from the top, so the band has a direction rather than
+    // reading as a flat rectangle of colour.
+    final sheen = Paint()
+      ..shader = LinearGradient(
+        // Plain alignments: a painter has no text direction to resolve.
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [
+          (t.isDark ? t.ink : t.paper).withValues(alpha: .10),
+          (t.isDark ? t.ink : t.ink).withValues(alpha: .06),
+        ],
+      ).createShader(Offset.zero & size);
+    canvas.drawRect(Offset.zero & size, sheen);
+    canvas.drawLine(
+      Offset(0, size.height - .5),
+      Offset(size.width, size.height - .5),
+      Paint()
+        ..color = t.line
+        ..strokeWidth = 1,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_CoverWeave oldDelegate) => oldDelegate.t != t;
+}
+
+/// Who this is, on one card: the avatar and its frame, the name, the handle,
+/// and the standing pill with the place he is in. Everything sits inside the
+/// card - no element straddles the cover's edge.
+class _IdentityCard extends StatelessWidget {
+  const _IdentityCard({
+    required this.profile,
+    required this.name,
+    required this.frameAsset,
+    this.onEdit,
+    this.onEditAvatar,
+    this.uploading = false,
+    this.uploadKind,
+  });
+
+  final ProfileModel profile;
+  final String name;
+  final String? frameAsset;
+  final VoidCallback? onEdit;
+  final VoidCallback? onEditAvatar;
+  final bool uploading;
+  final ProfileImageKind? uploadKind;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return QsCard(
+      padding: const EdgeInsets.all(QsSpace.md),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Stack(
             clipBehavior: Clip.none,
             children: [
-              // Tapping the photo opens its snow globe; the camera badge
-              // below keeps the edit tap in its own corner.
               QsSnowGlobeAvatarTap(
                 photoUrl: profile.photoUrl,
-                frameAsset: QsFrames.assetFor(profile.activeFrameId),
+                frameAsset: frameAsset,
                 name: name,
                 child: QsAvatar(
                   photoUrl: profile.photoUrl,
-                  // The frame is drawn here — the old identity card loaded
-                  // it and never passed it, so the profile was the one
-                  // place the frame did not show.
-                  frameAsset: QsFrames.assetFor(profile.activeFrameId),
+                  frameAsset: frameAsset,
                   name: name,
-                  radius: 38,
+                  radius: 32,
                   ringColor: t.paper,
                 ),
               ),
               if (onEditAvatar != null)
                 PositionedDirectional(
-                  end: -6,
-                  bottom: -6,
+                  end: -8,
+                  bottom: -8,
                   child: QsPressable(
                     borderRadius: 999,
                     onTap: uploading ? null : onEditAvatar,
                     semanticLabel: 'غيّر صورتك',
-                    minHitSize: 44,
+                    // Out of the avatar's middle: at 44 the badge's hit box
+                    // covered the centre of the smaller avatar and swallowed
+                    // the tap that opens the snow globe.
+                    minHitSize: 36,
                     child: Container(
-                      width: 32,
-                      height: 32,
+                      width: 28,
+                      height: 28,
                       decoration: BoxDecoration(
                         color: t.primaryFill,
                         shape: BoxShape.circle,
@@ -745,96 +952,97 @@ class _ProfileHeader extends StatelessWidget {
                       ),
                       child: uploadKind == ProfileImageKind.avatar
                           ? Padding(
-                              padding: const EdgeInsets.all(7),
+                              padding: const EdgeInsets.all(6),
                               child: CircularProgressIndicator(
                                 strokeWidth: 2,
                                 color: t.onPrimary,
                               ),
                             )
                           : Icon(Icons.photo_camera_rounded,
-                              size: 16, color: t.onPrimary),
+                              size: 14, color: t.onPrimary),
                     ),
                   ),
                 ),
             ],
           ),
-          title: name,
-          subtitle: profile.customId.isEmpty ? null : '@${profile.customId}',
-          trailing: onEdit == null
-              ? null
-              : QsPressable(
-                  borderRadius: 999,
-                  onTap: onEdit,
-                  semanticLabel: 'عدّل بياناتك',
-                  minHitSize: 44,
-                  child: Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: t.paperRaised,
-                      shape: BoxShape.circle,
-                      border: Border.all(color: t.lineStrong),
-                    ),
-                    child: Icon(Icons.edit_rounded, size: 18, color: t.accent),
-                  ),
+          const SizedBox(width: QsSpace.md),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: QsType.title(t),
                 ),
-        ),
-        if (uploading)
-          PositionedDirectional(
-            top: 12,
-            end: QsSpace.page,
-            child: _UploadChip(
-              fraction: uploadFraction,
-              onCancel: onCancelUpload,
-            ),
-          )
-        else if (onEditCover != null)
-          PositionedDirectional(
-            top: 12,
-            end: QsSpace.page,
-            child: QsPressable(
-              borderRadius: QsRadius.chip,
-              onTap: onEditCover,
-              semanticLabel: 'غيّر الغلاف',
-              minHitSize: 44,
-              child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                decoration: BoxDecoration(
-                  color: t.paperRaised,
-                  borderRadius: BorderRadius.circular(QsRadius.chip),
-                  border: Border.all(color: t.lineStrong),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
+                if (profile.customId.isNotEmpty) ...[
+                  const SizedBox(height: 1),
+                  QsBidiText('@${profile.customId}',
+                      style: QsType.small(t)),
+                ],
+                const SizedBox(height: QsSpace.sm),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Icon(Icons.image_outlined, size: 15, color: t.accent),
-                    const SizedBox(width: 5),
-                    Text(
-                      'غيّر الغلاف',
-                      style: QsType.micro(t).copyWith(
-                        color: t.ink,
-                        fontWeight: FontWeight.w800,
-                      ),
+                    QsPill(
+                      label: profile.isFounder
+                          ? 'مؤسس Quiz Space'
+                          : profile.isPremium
+                              ? 'عضو ماسي'
+                              : 'عضو في مساحة التعلّم',
+                      icon: profile.isFounder || profile.isPremium
+                          ? Icons.workspace_premium_rounded
+                          : Icons.school_outlined,
+                      tone: QsPillTone.brass,
+                      filled: profile.isFounder || profile.isPremium,
                     ),
+                    if (profile.displayLocation.isNotEmpty)
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.location_on_outlined,
+                              size: 14, color: t.inkSoft),
+                          const SizedBox(width: 3),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 150),
+                            child: Text(
+                              profile.displayLocation,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: QsType.small(t),
+                            ),
+                          ),
+                        ],
+                      ),
                   ],
                 ),
+              ],
+            ),
+          ),
+          if (onEdit != null) ...[
+            const SizedBox(width: QsSpace.sm),
+            QsPressable(
+              borderRadius: 999,
+              onTap: onEdit,
+              semanticLabel: 'عدّل بياناتك',
+              minHitSize: 44,
+              child: Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: t.paperDeep,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: t.lineStrong),
+                ),
+                child: Icon(Icons.edit_rounded, size: 16, color: t.accent),
               ),
             ),
-          ),
-        if (uploading)
-          PositionedDirectional(
-            start: 0,
-            end: 0,
-            top: coverHeight - 4,
-            child: LinearProgressIndicator(
-              value: uploadFraction.clamp(0.0, 1.0),
-              minHeight: 4,
-              backgroundColor: t.paperDeep,
-              valueColor: AlwaysStoppedAnimation(t.accent),
-            ),
-          ),
-      ],
+          ],
+        ],
+      ),
     );
   }
 }
@@ -886,67 +1094,6 @@ class _UploadChip extends StatelessWidget {
           ],
         ],
       ),
-    );
-  }
-}
-
-class _IdentityExtras extends StatelessWidget {
-  const _IdentityExtras({required this.profile});
-
-  final ProfileModel profile;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = context.qs;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            QsPill(
-              label: profile.isFounder
-                  ? 'مؤسس Quiz Space'
-                  : profile.isPremium
-                      ? 'عضو ماسي'
-                      : 'عضو في مساحة التعلّم',
-              icon: profile.isFounder || profile.isPremium
-                  ? Icons.workspace_premium_rounded
-                  : Icons.school_outlined,
-              tone: QsPillTone.brass,
-              filled: profile.isFounder || profile.isPremium,
-            ),
-            if (profile.displayLocation.isNotEmpty)
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.location_on_outlined, size: 14, color: t.inkSoft),
-                  const SizedBox(width: 3),
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 180),
-                    child: Text(
-                      profile.displayLocation,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: QsType.small(t),
-                    ),
-                  ),
-                ],
-              ),
-          ],
-        ),
-        if (profile.bio.isNotEmpty) ...[
-          const SizedBox(height: QsSpace.sm),
-          Text(
-            profile.bio,
-            maxLines: 4,
-            overflow: TextOverflow.ellipsis,
-            style: QsType.body(t).copyWith(color: t.inkSoft),
-          ),
-        ],
-      ],
     );
   }
 }
@@ -1113,6 +1260,10 @@ class _LevelCard extends StatelessWidget {
   }
 }
 
+/// The account's numbers, on one card: four values in a row, split by
+/// hairlines. The old 2x2 grid drew four identical tiles whatever was in
+/// them, which made a number and a percentage look like two buttons
+/// (main, 2026-12-27).
 class _StatsGrid extends StatelessWidget {
   const _StatsGrid({required this.profile});
 
@@ -1120,123 +1271,85 @@ class _StatsGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: _StatTile(
-                icon: Icons.speed_rounded,
-                label: 'الدقة',
-                value: profile.completions.isEmpty ? null : profile.accuracy,
-                suffix: '%',
-              ),
-            ),
-            const SizedBox(width: QsSpace.sm),
-            Expanded(
-              // Not XP: the level card right above prints it with its
-              // progress to the next level, and the same number twice on one
-              // screen reads as a duplicate rather than a stat (main,
-              // 2026-12-27). Questions answered is the one count the screen
-              // did not already carry.
-              child: _StatTile(
-                icon: Icons.quiz_outlined,
-                label: 'أسئلة محلولة',
-                value: profile.completions
-                    .fold<int>(0, (sum, item) => sum + item.totalQuestions),
-              ),
-            ),
+    final t = context.qs;
+    final answered = profile.completions
+        .fold<int>(0, (sum, item) => sum + item.totalQuestions);
+    final cells = <Widget>[
+      _StatCell(
+        label: 'الدقة',
+        // No completions yet is not 0% accuracy.
+        value: profile.completions.isEmpty ? null : profile.accuracy,
+        suffix: '%',
+      ),
+      _StatCell(label: 'أسئلة محلولة', value: answered),
+      _StatCell(label: 'الحلول', value: profile.quizzesTaken),
+      _StatCell(label: 'اختبارات منشورة', value: profile.createdQuizzes.length),
+    ];
+    return QsCard(
+      padding: const EdgeInsets.symmetric(vertical: QsSpace.md),
+      child: Row(
+        children: [
+          for (var i = 0; i < cells.length; i++) ...[
+            if (i > 0)
+              Container(width: 1, height: 34, color: t.line),
+            Expanded(child: cells[i]),
           ],
-        ),
-        const SizedBox(height: QsSpace.sm),
-        Row(
-          children: [
-            Expanded(
-              child: _StatTile(
-                icon: Icons.menu_book_rounded,
-                label: 'اختبارات منشورة',
-                value: profile.createdQuizzes.length,
-              ),
-            ),
-            const SizedBox(width: QsSpace.sm),
-            Expanded(
-              child: _StatTile(
-                icon: Icons.task_alt_rounded,
-                label: 'الحلول',
-                value: profile.quizzesTaken,
-              ),
-            ),
-          ],
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
 
-class _StatTile extends StatelessWidget {
-  const _StatTile({
-    required this.icon,
+class _StatCell extends StatelessWidget {
+  const _StatCell({
     required this.label,
     required this.value,
     this.suffix = '',
   });
 
-  final IconData icon;
   final String label;
-
-  /// Null reads as «—»: no completions yet is not 0% accuracy.
   final int? value;
   final String suffix;
 
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    return QsCard(
-      padding: const EdgeInsets.all(QsSpace.md),
-      child: Row(
-        children: [
-          QsIconTile(icon: icon),
-          const SizedBox(width: QsSpace.sm),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: AlignmentDirectional.centerStart,
-                  child: value == null
-                      ? Text('—', style: QsType.metric(t))
-                      : Directionality(
-                          textDirection: TextDirection.ltr,
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.baseline,
-                            textBaseline: TextBaseline.alphabetic,
-                            children: [
-                              QsOdometer(
-                                value: value!,
-                                style: QsType.metric(t),
-                                semanticsLabel: '$label $value$suffix',
-                              ),
-                              if (suffix.isNotEmpty)
-                                Text(suffix, style: QsType.metric(t)),
-                            ],
-                          ),
-                        ),
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: value == null
+              ? Text('—', style: QsType.metric(t).copyWith(fontSize: 18))
+              : Directionality(
+                  textDirection: TextDirection.ltr,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.baseline,
+                    textBaseline: TextBaseline.alphabetic,
+                    children: [
+                      QsOdometer(
+                        value: value!,
+                        style: QsType.metric(t).copyWith(fontSize: 18),
+                        semanticsLabel: '$label $value$suffix',
+                      ),
+                      if (suffix.isNotEmpty)
+                        Text(suffix,
+                            style:
+                                QsType.metric(t).copyWith(fontSize: 12)),
+                    ],
+                  ),
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  label,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: QsType.micro(t),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          label,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.center,
+          style: QsType.micro(t).copyWith(height: 1.25),
+        ),
+      ],
     );
   }
 }

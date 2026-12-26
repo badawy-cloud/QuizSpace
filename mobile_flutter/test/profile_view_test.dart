@@ -113,7 +113,10 @@ void main() {
     await tester.pumpWidget(host(view(me())));
     await tester.pump(const Duration(milliseconds: 700));
 
-    expect(find.byType(QsCoverHeader), findsOneWidget);
+    // The header is the profile's own now: a cover band and an identity
+    // card, not the shared QsCoverHeader (main, 2026-12-27).
+    expect(find.byType(QsCoverHeader), findsNothing);
+    expect(find.bySemanticsLabel('غيّر الغلاف'), findsWidgets);
     // The frame asset is in the tree: the missing-frame bug stays fixed.
     final avatar = tester.widget<QsAvatar>(find.byType(QsAvatar).first);
     expect(avatar.frameAsset, isNotNull);

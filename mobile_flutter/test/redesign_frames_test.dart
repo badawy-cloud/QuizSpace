@@ -48,6 +48,65 @@ class _Stub extends QuizSpaceRepository {
       const RewardBalance(stars: 3, coins: 340);
 }
 
+/// The asset behind a provider, unwrapped through the resized decode that
+/// Image.asset(cacheWidth:) and QsAvatar ask for. Null for anything that is
+/// not an asset (a network photo), which no test frame can resolve.
+AssetImage? assetBehind(ImageProvider provider) {
+  var p = provider;
+  if (p is ResizeImage) p = p.imageProvider;
+  return p is AssetImage ? p : null;
+}
+
+/// Decode every asset image the frame can show before the shutter opens.
+///
+/// Walked from the tree, so the provider is the exact one the widget asks
+/// for - including the resized decodes. Hand-guessing those widths left an
+/// instance unresolved twice tonight (the logo, then the equipped frame),
+/// and an unresolved image paints as an empty box that then gets reported as
+/// a defect in the app (main, 2026-12-27).
+Future<void> warmImages(WidgetTester tester) async {
+  await tester.runAsync(() async {
+    final context = tester.element(find.byType(MaterialApp));
+    final providers = <ImageProvider>{};
+    for (final element in find.byType(Image).evaluate()) {
+      final provider = (element.widget as Image).image;
+      if (assetBehind(provider) != null) providers.add(provider);
+    }
+    for (final element in find.byType(CircleAvatar).evaluate()) {
+      final provider = (element.widget as CircleAvatar).backgroundImage;
+      if (provider != null && assetBehind(provider) != null) {
+        providers.add(provider);
+      }
+    }
+    for (final provider in providers) {
+      await precacheImage(provider, context);
+    }
+  });
+  for (var i = 0; i < 40; i++) {
+    if (imageCache.pendingImageCount == 0) break;
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+}
+
+/// A frame that drops an image is not evidence: it is a false report about
+/// the app. Refuse to write one.
+void assertImagesResolved(WidgetTester tester, String name) {
+  final missing = <String>[];
+  for (final element in find.byType(Image).evaluate()) {
+    final provider = (element.widget as Image).image;
+    if (assetBehind(provider) == null) continue;
+    final render = element.renderObject;
+    if (render is RenderImage && render.image == null) {
+      missing.add(provider.toString());
+    }
+  }
+  if (missing.isNotEmpty) {
+    throw StateError(
+        '$name would misreport the app: ${missing.length} image(s) never '
+        'decoded: ${missing.join(', ')}');
+  }
+}
+
 void main() {
   final outputDir =
       Directory(Platform.environment['QS_SHOT_DIR'] ?? '/tmp/qs_redesign');
@@ -90,6 +149,10 @@ void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
   Future<void> capture(WidgetTester tester, String name) async {
+    await warmImages(tester);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    assertImagesResolved(tester, name);
     await tester.runAsync(() async {
       final boundary =
           tester.renderObject(find.byKey(_shotKey)) as RenderRepaintBoundary;
