@@ -736,7 +736,7 @@ abstract final class QsType {
   /// A screen hero: the greeting, the page's one big line.
   static TextStyle hero(QsTokens t) => TextStyle(
         fontFamily: displayFamily,
-        fontSize: 27,
+        fontSize: 23,
         height: 1.3,
         fontWeight: QsFont.display,
         color: t.ink,
@@ -762,7 +762,7 @@ abstract final class QsType {
       decoration: TextDecoration.none);
   static TextStyle section(QsTokens t) => TextStyle(
         fontFamily: displayFamily,
-        fontSize: 20,
+        fontSize: 18,
         height: 1.3,
         fontWeight: QsFont.display,
         color: t.ink,
@@ -793,7 +793,7 @@ abstract final class QsType {
   /// A number that carries weight: XP, coins, a score.
   static TextStyle metric(QsTokens t) => TextStyle(
         fontFamily: displayFamily,
-        fontSize: 25,
+        fontSize: 21,
         height: 1.15,
         fontWeight: QsFont.display,
         color: t.ink,
@@ -859,18 +859,22 @@ abstract final class QsTheme {
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: t.paperRaised,
-        hintStyle: QsType.small(t),
+        hintStyle: QsType.small(t).copyWith(fontSize: 12.5),
+        // A field is a field, not a slab (Youssef, 2026-12-27: "الحاجات
+        // حاجات كبيرة قوي"). Denser padding and a smaller radius, one rule
+        // for every form in the app.
         contentPadding:
-            const EdgeInsets.symmetric(horizontal: 18, vertical: 15),
+            const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+        isDense: true,
         border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(QsRadius.field),
-            borderSide: BorderSide(color: t.lineStrong)),
+            borderRadius: BorderRadius.circular(14),
+            borderSide: BorderSide(color: t.line)),
         enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(QsRadius.field),
-            borderSide: BorderSide(color: t.lineStrong)),
+            borderRadius: BorderRadius.circular(14),
+            borderSide: BorderSide(color: t.line)),
         focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(QsRadius.field),
-            borderSide: BorderSide(color: t.accent, width: 1.6)),
+            borderRadius: BorderRadius.circular(14),
+            borderSide: BorderSide(color: t.accent, width: 1.4)),
       ),
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,

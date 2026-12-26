@@ -1625,27 +1625,31 @@ class _CreatorHeader extends StatelessWidget {
       case 0:
         return editing
             ? 'الأسئلة زي ما سبتها. عدّل اللي تحبه خطوة خطوة، والحفظ في الآخر.'
-            : 'اسم واضح ووصف قصير وغلاف اختياري — دي أول حاجة الطالب بيشوفها.';
+            : 'اسم واضح ووصف قصير وغلاف اختياري.';
       case 1:
-        return 'ولّدها بالذكاء الاصطناعي، أو استخرجها من ملف، أو اكتبها بنفسك — كلها في قائمة واحدة.';
+        return 'ولّدها أو استخرجها من ملف أو اكتبها — كله في قائمة واحدة.';
       case 2:
-        return 'التصنيف والوقت وتصحيح المقالي. الافتراضي مناسب لأغلب الاختبارات.';
+        return 'التصنيف والوقت وتصحيح المقالي.';
       default:
         return editing
             ? 'راجع التعديل كله، وبعدين اضغط «احفظ التعديل» تحت.'
-            : 'راجع كل حاجة مرة واحدة، وبعدين انشر من الزرار تحت.';
+            : 'راجع كل حاجة، وبعدين انشر من تحت.';
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
+    // Compact head (Youssef, 2026-12-27: everything here was too big and
+    // fought the content): one row, the title at section size, one small
+    // line of guidance, a small counter, then the ribbon and the state
+    // chips at micro size.
     return Container(
       padding: const EdgeInsets.fromLTRB(
-          QsSpace.page, QsSpace.md, QsSpace.page, QsSpace.sm),
+          QsSpace.page, QsSpace.sm, QsSpace.page, 6),
       decoration: BoxDecoration(
         color: t.paperRaised,
-        border: Border(bottom: BorderSide(color: t.lineStrong)),
+        border: Border(bottom: BorderSide(color: t.line)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1655,18 +1659,22 @@ class _CreatorHeader extends StatelessWidget {
             children: [
               if (onBack != null) ...[
                 QsPressable(
-                  borderRadius: QsRadius.tile,
+                  borderRadius: 999,
                   onTap: onBack!,
                   semanticLabel: 'رجوع',
                   child: Container(
-                    constraints:
-                        const BoxConstraints(minWidth: 44, minHeight: 44),
+                    width: 34,
+                    height: 34,
                     alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(color: t.line),
+                    ),
                     child: Icon(Icons.arrow_forward_rounded,
-                        size: 20, color: t.inkSoft),
+                        size: 17, color: t.inkSoft),
                   ),
                 ),
-                const SizedBox(width: QsSpace.xs),
+                const SizedBox(width: QsSpace.sm),
               ],
               Expanded(
                 child: Column(
@@ -1674,29 +1682,30 @@ class _CreatorHeader extends StatelessWidget {
                   children: [
                     Text(
                       editing && step == 0 ? 'تعديل الاختبار' : _titles[step],
-                      style: QsType.title(t),
+                      style: QsType.section(t).copyWith(fontSize: 17),
                     ),
-                    const SizedBox(height: 2),
+                    const SizedBox(height: 1),
                     Text(
                       _purpose,
-                      maxLines: 2,
+                      maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: QsType.small(t).copyWith(height: 1.5),
+                      style: QsType.micro(t)
+                          .copyWith(fontSize: 11.5, height: 1.35),
                     ),
                   ],
                 ),
               ),
               const SizedBox(width: QsSpace.sm),
-              Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: QsPill(
-                  label: 'الخطوة ${step + 1} من ${labels.length}',
-                  tone: QsPillTone.brass,
-                ),
+              Text(
+                '${step + 1}/${labels.length}',
+                style: QsType.micro(t).copyWith(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w900,
+                    color: t.accent),
               ),
             ],
           ),
-          const SizedBox(height: QsSpace.md),
+          const SizedBox(height: 8),
           _WizardProgress(
             labels: labels,
             step: step,
@@ -1704,7 +1713,7 @@ class _CreatorHeader extends StatelessWidget {
             valid: valid,
             onTapStep: onTapStep,
           ),
-          const SizedBox(height: QsSpace.sm),
+          const SizedBox(height: 6),
           _SummaryChips(
             named: named,
             completeQuestions: completeQuestions,
@@ -1742,18 +1751,18 @@ class _SummaryChips extends StatelessWidget {
     final chips = <Widget>[
       _SummaryChip(
         icon: Icons.title_rounded,
-        label: named ? 'الاسم جاهز' : 'الاسم لسه ناقص',
+        label: named ? 'الاسم ✓' : 'الاسم ناقص',
         done: named,
       ),
       _SummaryChip(
         icon: Icons.fact_check_outlined,
-        label: 'الأسئلة $completeQuestions من $totalQuestions مكتملة',
+        label: 'الأسئلة $completeQuestions/$totalQuestions',
         done: allComplete,
       ),
       if (timeLimitController != null) _timeChip(),
       _SummaryChip(
         icon: Icons.image_outlined,
-        label: hasCover ? 'الغلاف جاهز' : 'الغلاف: لسه مفيش',
+        label: hasCover ? 'غلاف ✓' : 'غلاف',
         done: hasCover,
       ),
     ];
@@ -1772,10 +1781,10 @@ class _SummaryChips extends StatelessWidget {
     return _SummaryChip(
       icon: Icons.timer_outlined,
       label: !valid
-          ? 'الوقت محتاج مراجعة'
+          ? 'الوقت خطأ'
           : value == 0
-              ? 'الوقت مفتوح'
-              : 'الوقت $value دقيقة',
+              ? 'مفتوح'
+              : '$value دقيقة',
       done: valid,
       warn: !valid,
     );
@@ -1804,22 +1813,22 @@ class _SummaryChip extends StatelessWidget {
             ? t.accent
             : t.inkSoft;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
-        color: fg.withValues(alpha: t.isDark ? .16 : .10),
+        color: fg.withValues(alpha: t.isDark ? .14 : .08),
         borderRadius: BorderRadius.circular(QsRadius.chip),
-        border: Border.all(color: fg.withValues(alpha: t.isDark ? .45 : .35)),
+        border: Border.all(color: fg.withValues(alpha: t.isDark ? .4 : .3)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 14, color: fg),
-          const SizedBox(width: 5),
+          Icon(icon, size: 12, color: fg),
+          const SizedBox(width: 4),
           Text(
             label,
             maxLines: 1,
-            style: QsType.micro(t)
-                .copyWith(color: fg, fontWeight: FontWeight.w800),
+            style: QsType.micro(t).copyWith(
+                fontSize: 10.5, color: fg, fontWeight: FontWeight.w800),
           ),
         ],
       ),
@@ -1845,15 +1854,18 @@ class _CreatorSection extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.qs;
     return QsCard(
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+      radius: 18,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(title, style: QsType.cardTitle(t)),
+          Text(title, style: QsType.cardTitle(t).copyWith(fontSize: 15)),
           if (subtitle != null) ...[
-            const SizedBox(height: 3),
-            Text(subtitle!, style: QsType.small(t).copyWith(height: 1.5)),
+            const SizedBox(height: 2),
+            Text(subtitle!,
+                style: QsType.micro(t).copyWith(fontSize: 11.5, height: 1.4)),
           ],
-          const SizedBox(height: QsSpace.md),
+          const SizedBox(height: 10),
           child,
         ],
       ),
@@ -1899,8 +1911,8 @@ class _WizardProgress extends StatelessWidget {
                 semanticLabel:
                     'الخطوة ${i + 1} من ${labels.length}: ${labels[i]}',
                 child: Container(
-                  constraints: const BoxConstraints(minHeight: 44),
-                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  constraints: const BoxConstraints(minHeight: 30),
+                  padding: const EdgeInsets.symmetric(vertical: 2),
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1908,7 +1920,7 @@ class _WizardProgress extends StatelessWidget {
                       AnimatedContainer(
                         duration: QsMotion.press,
                         curve: QsMotion.easeEnter,
-                        height: i == step ? 6 : 4,
+                        height: i == step ? 3 : 2,
                         decoration: BoxDecoration(
                           color: i == step
                               ? t.primaryFill
@@ -1918,7 +1930,7 @@ class _WizardProgress extends StatelessWidget {
                           borderRadius: BorderRadius.circular(QsRadius.chip),
                         ),
                       ),
-                      const SizedBox(height: 6),
+                      const SizedBox(height: 4),
                       FittedBox(
                         fit: BoxFit.scaleDown,
                         child: Row(
@@ -1985,10 +1997,10 @@ class _WizardNavBar extends StatelessWidget {
     // as chrome pinned under the step, not as one more block in the form.
     return Container(
       padding: const EdgeInsets.fromLTRB(
-          QsSpace.page, QsSpace.md, QsSpace.page, QsSpace.lg),
+          QsSpace.page, QsSpace.sm, QsSpace.page, QsSpace.sm),
       decoration: BoxDecoration(
         color: t.paperRaised,
-        border: Border(top: BorderSide(color: t.lineStrong)),
+        border: Border(top: BorderSide(color: t.line)),
       ),
       child: Row(
         children: [
@@ -1996,6 +2008,7 @@ class _WizardNavBar extends StatelessWidget {
             Expanded(
               child: QsGhostButton(
                 label: 'السابق',
+                height: 46,
                 icon: Icons.arrow_forward_rounded,
                 onPressed: saving && isLast ? null : onBack,
               ),
@@ -2005,6 +2018,7 @@ class _WizardNavBar extends StatelessWidget {
           Expanded(
             flex: step > 0 ? 2 : 1,
             child: QsPrimaryButton(
+              height: 46,
               label: isLast
                   ? (saving
                       ? 'بيتم الحفظ...'
@@ -2070,7 +2084,7 @@ class _BasicsStep extends StatelessWidget {
                 const SizedBox(height: 4),
                 TextFormField(
                   controller: form.descriptionController,
-                  maxLines: 3,
+                  maxLines: 2,
                   maxLength: 4000,
                   decoration: const InputDecoration(
                       labelText: 'الوصف (اختياري)',

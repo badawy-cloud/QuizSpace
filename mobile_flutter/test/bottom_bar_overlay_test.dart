@@ -268,9 +268,10 @@ void main() {
       await pumpShell(tester, app(inset: inset));
       await scrollToEnd(tester);
       final bar = tester.getRect(find.byType(QsBottomBar));
-      // The pill's own top edge: the bar's box starts 20dp higher, which
-      // is the room the raised centre disc takes.
-      final pillTop = bar.top + 20;
+      // The pill's own top edge: the bar's box starts 20dp higher for the
+      // raised centre disc, then 5dp of bar padding, then the 36dp pill
+      // centred in the 46dp row.
+      final pillTop = bar.top + 20 + 5 + (QsBottomBar.rowHeight - 36) / 2;
       final last = tester.getRect(find.byType(QsQuizCard).last);
       expect(last.bottom, lessThanOrEqualTo(pillTop),
           reason: 'the last card comes to rest above the pill, not under it');

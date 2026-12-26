@@ -313,8 +313,12 @@ void main() {
   });
 
   group('bottom bar', () {
-    testWidgets('four labelled destinations, tap selects, pill follows',
+    testWidgets('four destinations, tap selects, the open one names itself',
         (tester) async {
+      // The bar is icons only since the redesign (Youssef, 2026-12-27), so a
+      // destination is found by the name it announces; the open one is the
+      // only one that also shows a word, inside its pill.
+      final semantics = tester.ensureSemantics();
       await pumpShell(tester, app(stub: _Stub()));
       final bar = find.byType(QsBottomBar);
       for (final label in [
@@ -324,15 +328,21 @@ void main() {
         'حسابي'
       ]) {
         expect(
-          find.descendant(of: bar, matching: find.text(label)),
-          findsOneWidget,
-          reason: '$label is labelled, never icon-only',
+          find.descendant(of: bar, matching: find.bySemanticsLabel(label)),
+          findsWidgets,
+          reason: '$label is announced, even with no word on screen',
         );
       }
       expect(tester.widget<QsBottomBar>(bar).selectedIndex, 0);
+      expect(find.descendant(of: bar, matching: find.text('الرئيسية')),
+          findsOneWidget,
+          reason: 'the open destination names itself inside its pill');
+      expect(find.descendant(of: bar, matching: find.text('استكشاف')),
+          findsNothing,
+          reason: 'the others stay quiet');
 
-      await tester
-          .tap(find.descendant(of: bar, matching: find.text('استكشاف')));
+      await tester.tap(find.descendant(
+          of: bar, matching: find.bySemanticsLabel('استكشاف')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 600));
       expect(tester.widget<QsBottomBar>(bar).selectedIndex, 1);
@@ -342,7 +352,9 @@ void main() {
         findsOneWidget,
       );
 
-      await tester.tap(find.descendant(of: bar, matching: find.text('حسابي')));
+      await tester.tap(find.descendant(
+          of: bar, matching: find.bySemanticsLabel('حسابي')));
+      semantics.dispose();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 600));
       expect(tester.widget<QsBottomBar>(bar).selectedIndex, 3);
@@ -493,7 +505,8 @@ void main() {
       );
 
       await tester.tap(find.descendant(
-          of: find.byType(QsBottomBar), matching: find.text('استكشاف')));
+          of: find.byType(QsBottomBar),
+          matching: find.bySemanticsLabel('استكشاف')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 600));
       expect(

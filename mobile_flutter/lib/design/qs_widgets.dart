@@ -11,7 +11,7 @@
 // implementations stay in `qs_game_widgets.dart`, behaviour-identical.
 
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter, PointMode;
+import 'dart:ui' show PointMode;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
@@ -35,11 +35,11 @@ class QsCard extends StatelessWidget {
   const QsCard({
     super.key,
     required this.child,
-    this.padding = const EdgeInsets.all(QsSpace.page),
+    this.padding = const EdgeInsets.all(14),
     this.onTap,
-    this.radius = QsRadius.card,
+    this.radius = 18,
     this.borderColor,
-    this.showShadow = true,
+    this.showShadow = false,
     this.softShadow = false,
     this.semanticLabel,
   });
@@ -479,11 +479,11 @@ class QsStatCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.qs;
     return QsCard(
-      padding: const EdgeInsets.all(QsSpace.md),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
       child: Row(
         children: [
-          QsIconTile(icon: icon, tone: tone),
-          const SizedBox(width: QsSpace.sm),
+          QsIconTile(icon: icon, tone: tone, size: 34),
+          const SizedBox(width: 10),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -494,7 +494,9 @@ class QsStatCard extends StatelessWidget {
                 FittedBox(
                   fit: BoxFit.scaleDown,
                   alignment: AlignmentDirectional.centerStart,
-                  child: Text(value, maxLines: 1, style: QsType.metric(t)),
+                  child: Text(value,
+                      maxLines: 1,
+                      style: QsType.metric(t).copyWith(fontSize: 21)),
                 ),
                 const SizedBox(height: 2),
                 Text(label,
@@ -2265,8 +2267,14 @@ class QsNavItem {
     required this.icon,
     required this.selectedIcon,
     required this.label,
+    this.shortLabel,
     this.badgeDot = false,
   });
+
+  /// The one word the selected destination shows inside its pill. A line
+  /// icon on its own can carry two ideas («المكافآت والألعاب»), so the open
+  /// destination says its name and the rest stay quiet.
+  final String? shortLabel;
 
   final IconData icon;
   final IconData selectedIcon;
@@ -2316,7 +2324,7 @@ class QsBottomBar extends StatefulWidget {
   static const double disc = 40;
 
   /// The bar's own row height, below the raised centre disc.
-  static const double rowHeight = 56;
+  static const double rowHeight = 46;
 
   final List<QsNavItem> items;
 
@@ -2380,38 +2388,27 @@ class _QsBottomBarState extends State<QsBottomBar>
     final split = (widget.items.length / 2).ceil();
     // The frost. Translucent on purpose: what the glass is made of is the
     // page behind it, blurred, not a colour of its own.
-    final frost = t.paperRaised.withValues(alpha: t.isDark ? .55 : .62);
+    // The bar in the style he pointed at (Youssef, 2026-12-27): icons only,
+    // the open destination in a pill, no card edge and no drop shadow. It
+    // keeps its five destinations and the centre «+»; what changed is the
+    // shape language, not the map.
+    // Opaque: content passes under the bar and is clipped by it, but it
+    // must never ghost through it (Youssef, 2026-12-27, on the frame where
+    // a button showed through).
+    final frost = t.paperRaised;
     final bar = ClipRRect(
-      borderRadius: BorderRadius.circular(QsRadius.nav),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-        child: Container(
-          padding: const EdgeInsets.all(5),
+      borderRadius: BorderRadius.circular(999),
+      child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
           decoration: BoxDecoration(
             color: frost,
-            borderRadius: BorderRadius.circular(QsRadius.nav),
-            border: Border.all(color: t.lineStrong.withValues(alpha: .7)),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: t.line.withValues(alpha: .8)),
           ),
           child: LayoutBuilder(
             builder: (context, constraints) {
-              final centreWidth =
-                  hasCentre ? _QsBottomBarCentre.slotWidth : 0.0;
-              final segment =
-                  (constraints.maxWidth - centreWidth) / widget.items.length;
               // The disc's start edge for a fractional position, stepping
               // over the centre slot when it travels across the middle.
-              double startOf(int index) =>
-                  segment * index + (index >= split ? centreWidth : 0);
-              double discStart(double position) {
-                final clamped =
-                    position.clamp(0.0, widget.items.length - 1.0);
-                final whole = clamped.floor();
-                final fraction = clamped - whole;
-                if (whole >= widget.items.length - 1) return startOf(whole);
-                return startOf(whole) +
-                    (startOf(whole + 1) - startOf(whole)) * fraction;
-              }
-
               Widget item(int i) => Expanded(
                     child: _QsBottomBarItem(
                       item: widget.items[i],
@@ -2428,29 +2425,6 @@ class _QsBottomBarState extends State<QsBottomBar>
                   return Stack(
                     clipBehavior: Clip.none,
                     children: [
-                      PositionedDirectional(
-                        start: discStart(_pill.value),
-                        top: (QsBottomBar.rowHeight - QsBottomBar.disc) / 2,
-                        width: segment,
-                        height: QsBottomBar.disc,
-                        child: AnimatedOpacity(
-                          opacity: widget.selectedIndex < 0 ? 0 : 1,
-                          duration:
-                              reduced ? Duration.zero : QsMotion.tabSwitch,
-                          curve: QsMotion.easeTravel,
-                          child: Center(
-                            child: Container(
-                              width: QsBottomBar.disc,
-                              height: QsBottomBar.disc,
-                              decoration: BoxDecoration(
-                                color: t.primaryFill,
-                                shape: BoxShape.circle,
-                                border: Border.all(color: t.brass),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
                       Row(
                         children: [
                           for (var i = 0; i < split; i++) item(i),
@@ -2471,7 +2445,6 @@ class _QsBottomBarState extends State<QsBottomBar>
             },
           ),
         ),
-      ),
     );
     return SafeArea(
       top: false,
@@ -2522,7 +2495,6 @@ class _QsBottomBarItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final color = Color.lerp(t.inkSoft, t.onPrimary, nearness)!;
     return Semantics(
       selected: selected,
       child: QsPressable(
@@ -2531,68 +2503,46 @@ class _QsBottomBarItem extends StatelessWidget {
         semanticLabel: item.label,
         child: SizedBox(
           height: QsBottomBar.rowHeight,
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              SizedBox(
-                width: QsBottomBar.disc,
-                height: QsBottomBar.disc,
-                child: Stack(
-                  clipBehavior: Clip.none,
-                  alignment: Alignment.center,
-                  children: [
-                    Opacity(
-                      opacity: (1 - nearness).clamp(0.0, 1.0),
-                      child: Container(
-                        width: QsBottomBar.disc,
-                        height: QsBottomBar.disc,
-                        decoration: BoxDecoration(
-                          color: t.paperDeep.withValues(alpha: t.isDark ? .4 : .5),
-                          shape: BoxShape.circle,
-                          border: Border.all(color: t.line),
+          child: Center(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: AnimatedContainer(
+              duration: qsReduceMotion(context)
+                  ? Duration.zero
+                  : QsMotion.press,
+              curve: QsMotion.easeEnter,
+              height: 36,
+              padding: EdgeInsets.symmetric(horizontal: selected ? 12 : 0),
+              decoration: BoxDecoration(
+                color: selected ? t.primaryFill : Colors.transparent,
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(selected ? item.selectedIcon : item.icon,
+                      size: 21,
+                      color: selected ? t.onPrimary : t.inkSoft),
+                  if (selected &&
+                      (item.shortLabel ?? item.label).isNotEmpty) ...[
+                    const SizedBox(width: 5),
+                    Flexible(
+                      child: Text(
+                        item.shortLabel ?? item.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: QsType.micro(t).copyWith(
+                          fontSize: 10.5,
+                          color: t.onPrimary,
+                          fontWeight: FontWeight.w900,
                         ),
                       ),
                     ),
-                    Icon(selected ? item.selectedIcon : item.icon,
-                        size: 21, color: color),
-                    if (item.badgeDot)
-                      PositionedDirectional(
-                        top: -1,
-                        end: -1,
-                        child: Container(
-                          width: 8,
-                          height: 8,
-                          decoration: BoxDecoration(
-                            color: t.brick,
-                            shape: BoxShape.circle,
-                            border:
-                                Border.all(color: t.paperRaised, width: 1.5),
-                          ),
-                        ),
-                      ),
                   ],
-                ),
+                ],
               ),
-              const SizedBox(height: 1),
-              Flexible(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 2),
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      item.label,
-                      maxLines: 1,
-                      style: QsType.micro(t).copyWith(
-                        fontSize: 11,
-                        color: color,
-                        fontWeight:
-                            selected ? FontWeight.w900 : FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
+            ),
+            ),
           ),
         ),
       ),
@@ -2618,7 +2568,7 @@ class _QsBottomBarCentre extends StatelessWidget {
   /// Width the action reserves between the destination halves.
   static const slotWidth = 68.0;
 
-  static const _disc = 56.0;
+  static const _disc = 44.0;
 
   @override
   Widget build(BuildContext context) {
@@ -2654,23 +2604,6 @@ class _QsBottomBarCentre extends StatelessWidget {
                   Icons.add_rounded,
                   size: 30,
                   color: t.onPrimary,
-                ),
-              ),
-            ),
-          ),
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 1,
-            child: ExcludeSemantics(
-              child: Text(
-                'إنشاء',
-                maxLines: 1,
-                textAlign: TextAlign.center,
-                style: QsType.micro(t).copyWith(
-                  fontSize: 11,
-                  color: active ? t.ink : t.inkSoft,
-                  fontWeight: active ? FontWeight.w900 : FontWeight.w700,
                 ),
               ),
             ),
@@ -2736,9 +2669,10 @@ class QsHeaderBar extends StatelessWidget {
   /// the page, so the page starts under the glass and not under the row.
   static const double rowHeight = 56;
 
-  /// How far the frosted pane reaches past its row, over the page. This is
-  /// the band where the page is seen moving under the glass.
-  static const double glassOverlap = 42;
+  /// How far the bar used to reach past its row, over the page. The frosted
+  /// band is gone (Youssef, 2026-12-27), so this is zero and no page passes
+  /// under the bar any more.
+  static const double glassOverlap = 0;
 
   final String title;
   final String? photoUrl;
@@ -2773,40 +2707,16 @@ class QsHeaderBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.qs;
     final reduced = qsReduceMotion(context);
-    // Thin enough that what is behind it is still what the glass is made of:
-    // a thicker wash read as a cream strip with the content hidden under it,
-    // which is the strip this replaces.
-    final frost = t.paperRaised.withValues(alpha: t.isDark ? .34 : .4);
-    return ClipRRect(
-      borderRadius: const BorderRadius.vertical(
-        bottom: Radius.circular(QsRadius.cardLarge),
-      ),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-        child: Container(
+    // A plain surface with a hairline. The frosted band is gone - he
+    // rejected it (Youssef, 2026-12-27) - and the style he pointed at has no
+    // bar at all, so this is the quietest thing that still carries the
+    // doors: small circles, a small title, no blur, no shadow.
+    return Container(
           padding: EdgeInsets.fromLTRB(
               QsSpace.page, 6, QsSpace.page, 6 + bottomGlass),
           decoration: BoxDecoration(
-            // The wash thins out towards the bottom edge, so content comes
-            // out from under the glass instead of being cut by a hard line.
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              // A long tail, not a step: the old two-stop wash ended in a
-              // hard line, and card corners crossing it read as bright
-              // smudges instead of depth (Youssef, 2026-12-26).
-              colors: [
-                frost,
-                frost.withValues(alpha: frost.a * .82),
-                frost.withValues(alpha: frost.a * .45),
-                frost.withValues(alpha: frost.a * .12),
-                frost.withValues(alpha: 0),
-              ],
-              stops: const [0, .42, .68, .88, 1],
-            ),
-            border: Border(
-              bottom: BorderSide(color: t.lineStrong.withValues(alpha: .5)),
-            ),
+            color: t.paperRaised,
+            border: Border(bottom: BorderSide(color: t.line)),
           ),
           child: Row(
             children: [
@@ -2948,13 +2858,11 @@ class QsHeaderBar extends StatelessWidget {
                   frameAsset: frameAsset,
                   photoProvider: photoProvider,
                   name: name,
-                  radius: 17,
+                  radius: 16,
                 ),
               ),
             ],
           ),
-        ),
-      ),
     );
   }
 }

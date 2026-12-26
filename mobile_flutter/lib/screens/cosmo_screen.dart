@@ -1268,10 +1268,12 @@ class _CosmoViewState extends State<CosmoView> {
                   QsSpace.md, 0, QsSpace.md, QsSpace.sm),
               child: Container(
                 clipBehavior: Clip.antiAlias,
+                // No outline at all (Youssef, 2026-12-27: «حواف ذهبية …
+                // لا انا مش عايزها»). The well is a tone on the canvas, and
+                // nothing draws a frame around the conversation.
                 decoration: BoxDecoration(
                   color: well,
                   borderRadius: BorderRadius.circular(28),
-                  border: Border.all(color: hairline),
                 ),
                 child: widget.messages.isEmpty
                 ? LayoutBuilder(
@@ -1555,13 +1557,14 @@ class _CosmoViewState extends State<CosmoView> {
                         enableSuggestions: true,
                         decoration: InputDecoration(
                           hintText: 'اكتب سؤالك، أو الصق ملاحظاتك هنا...',
+                          hintStyle: QsType.small(t)
+                              .copyWith(fontSize: 12.5, height: 1.4),
                           filled: false,
                           border: InputBorder.none,
                           enabledBorder: InputBorder.none,
                           focusedBorder: InputBorder.none,
                           contentPadding: const EdgeInsets.symmetric(
                               horizontal: 4, vertical: 6),
-                          hintStyle: QsType.small(t),
                         ),
                       ),
                       Row(
@@ -1707,15 +1710,15 @@ class _CosmoCircleButton extends StatelessWidget {
       semanticLabel: label,
       minHitSize: 44,
       child: Container(
-        width: 40,
-        height: 40,
+        width: 34,
+        height: 34,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
-          color: t.paperRaised.withValues(alpha: t.isDark ? .10 : .75),
+          color: t.paperRaised.withValues(alpha: t.isDark ? .08 : .75),
           border: Border.all(
               color: t.line.withValues(alpha: t.isDark ? .6 : 1)),
         ),
-        child: Icon(icon, size: 20, color: t.ink),
+        child: Icon(icon, size: 18, color: t.ink),
       ),
     );
   }
@@ -1920,8 +1923,8 @@ class _ComposerButton extends StatelessWidget {
         onTap: onTap,
         child: AnimatedContainer(
           duration: qsReduceMotion(context) ? Duration.zero : QsMotion.press,
-          width: 42,
-          height: 42,
+          width: 36,
+          height: 36,
           decoration: BoxDecoration(
             shape: BoxShape.circle,
             color: active
@@ -1942,7 +1945,7 @@ class _ComposerButton extends StatelessWidget {
                   ),
                 )
               : Icon(icon,
-                  size: 21,
+                  size: 18,
                   color: active
                       ? t.brick
                       : (onTap == null
@@ -2091,8 +2094,8 @@ class _SendButton extends StatelessWidget {
       onTap: enabled ? onTap : (stopping ? onStop : null),
       child: AnimatedContainer(
         duration: qsReduceMotion(context) ? Duration.zero : QsMotion.press,
-        width: 48,
-        height: 48,
+        width: 40,
+        height: 40,
         decoration: BoxDecoration(
           color: fill,
           shape: BoxShape.circle,
@@ -2104,7 +2107,7 @@ class _SendButton extends StatelessWidget {
               ? (stopping ? Icons.stop_rounded : Icons.hourglass_top_rounded)
               : Icons.arrow_upward_rounded,
           color: fg,
-          size: 22,
+          size: 19,
         ),
       ),
     );

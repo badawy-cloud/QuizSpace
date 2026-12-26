@@ -1169,6 +1169,17 @@ class _NativeAppShellState extends State<NativeAppShell>
                                     label: id == 'profile'
                                         ? _tabById(id).title
                                         : _tabById(id).label,
+                                    // One word inside the open pill: a line
+                                    // icon alone can carry two ideas
+                                    // («المكافآت والألعاب»), so the open
+                                    // destination names itself.
+                                    shortLabel: switch (id) {
+                                      'landing' => 'الرئيسية',
+                                      'explore' => 'استكشاف',
+                                      'rewards' => 'الألعاب',
+                                      'profile' => 'حسابي',
+                                      _ => _tabById(id).label,
+                                    },
                                   ),
                               ],
                               selectedIndex: bottomSelected,

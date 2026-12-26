@@ -86,15 +86,30 @@ void main() {
             reason: 'a labelled action is a pill, not a rounded rectangle');
       }
 
-      // The card is still the stamped block it was.
-      final card = tester
-          .widgetList<Container>(find.descendant(
-              of: find.byType(QsCard), matching: find.byType(Container)))
+      // A card stamps only when it asks for it: the shape language has no
+      // drop shadows by default, and `showShadow` is how a surface that
+      // really wants the stamp gets it back.
+      await tester.pumpWidget(_app(
+        Column(children: [
+          const QsCard(child: Text('كارت عادي')),
+          const QsCard(showShadow: true, child: Text('كارت مختوم')),
+        ]),
+        dark: dark,
+      ));
+      await tester.pump(const Duration(milliseconds: 300));
+      List<List<BoxShadow>> shadowsIn(Finder card) => tester
+          .widgetList<Container>(
+              find.descendant(of: card, matching: find.byType(Container)))
           .map((c) => c.decoration)
           .whereType<BoxDecoration>()
           .map((d) => d.boxShadow)
-          .whereType<List<BoxShadow>>();
-      expect(card, isNotEmpty, reason: 'a card keeps its shadow');
+          .whereType<List<BoxShadow>>()
+          .toList();
+      final cards = find.byType(QsCard);
+      expect(shadowsIn(cards.at(0)), isEmpty,
+          reason: 'a card is a hairline surface by default now');
+      expect(shadowsIn(cards.at(1)), isNotEmpty,
+          reason: 'a card that asks for the stamp still stamps');
     }
   });
 
