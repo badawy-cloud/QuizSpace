@@ -414,19 +414,27 @@ if open_settings; then
     shoot sec-03-security
     dump sec-03-security
 
-    # 1. Two-step verification: enrolling must answer with a key or an error.
-    if scroll_to_label 'تفعيل التحقق بخطوتين' 4; then
+    # 1. Two-step verification. The card carries the real control, so this is a
+    #    reachability check: the button is below the security header and Flutter
+    #    only puts on-screen nodes in the accessibility tree, which is why a dump
+    #    taken too early shows the card's text and none of its buttons.
+    if scroll_to_label 'تفعيل التحقق بخطوتين' 8; then
       tap_and_record 1 'تفعيل التحقق بخطوتين'
+    elif [ "$(exists sec-03-security 'إيقاف التحقق بخطوتين')" = "FOUND" ]; then
+      echo "security 1: 2FA is already on - «إيقاف التحقق بخطوتين» is on the card, so there is nothing to enrol"
     else
-      echo "security 1: no «تفعيل التحقق بخطوتين» on screen (2FA may already be on); showing: $(screen_text sec-03-security)"
+      echo "security 1: could not reach «تفعيل التحقق بخطوتين» after 8 scrolls; this is a reachability miss, not a missing control; showing: $(screen_text sec-03-security)"
     fi
 
-    # 2. Drive backup. When Drive is not connected the card only offers the
-    #    connect button, which leaves the app for Google consent: record it.
-    if scroll_to_label 'احفظ نسخة الآن' 4; then
+    # 2. Drive backup. Two states, two labels: not connected offers «اربط Google
+    #    Drive», which leaves the app for Google consent and is recorded without
+    #    tapping; connected offers «احفظ نسخة الآن», which is the one to tap.
+    if scroll_to_label 'احفظ نسخة الآن' 6; then
       tap_and_record 2 'احفظ نسخة الآن' 20
+    elif [ "$(exists sec-03-security 'اربط Google Drive')" = "FOUND" ]; then
+      echo "security 2: Drive is not connected - «اربط Google Drive» is on the card and was not tapped (it leaves the app for Google consent)"
     else
-      echo "security 2: no «احفظ نسخة الآن»; «اربط Google Drive» is $(exists sec-03-security 'اربط Google Drive')"
+      echo "security 2: neither «احفظ نسخة الآن» nor «اربط Google Drive» came on screen after 6 scrolls; showing: $(screen_text sec-03-security)"
     fi
 
     # 3. Device sessions: the list itself is proof that sessions() answered.
@@ -442,15 +450,22 @@ if open_settings; then
     # 4. Account deletion: open the form, never schedule.
     if scroll_to_label 'طلب حذف الحساب' 4; then
       tap_and_record 4 'طلب حذف الحساب'
-      if [ "$(exists sec-4-after 'للتأكيد اكتب بريد حسابك')" = "FOUND" ]; then
-        echo "security 4: the confirm form opened"
-        if tap_text sec-4-after 'خلي حسابي'; then
+      # The sheet names its own two buttons: «جدولة حذف حسابي» to schedule and
+      # «تراجع — خلي حسابي» to back out. Asking for a typed email field instead
+      # reported a sheet that had opened as one that never did.
+      if [ "$(exists sec-4-after 'جدولة حذف حسابي')" = "FOUND" ]; then
+        echo "security 4: the confirm sheet opened"
+        if tap_text sec-4-after 'تراجع — خلي حسابي'; then
           sleep 2
           dump sec-5-back
           echo "security 4: backed out without scheduling"
+        else
+          echo "security 4: could not find «تراجع — خلي حسابي»; the sheet was left open and nothing was scheduled"
         fi
+      elif [ "$(exists sec-4-after 'للتأكيد اكتب بريد حسابك')" = "FOUND" ]; then
+        echo "security 4: the typed-confirmation form opened; not filled, so nothing was scheduled"
       else
-        echo "security 4: the confirm form did NOT open"
+        echo "security 4: the confirm sheet did NOT open after tapping «طلب حذف الحساب»; showing: $(screen_text sec-4-after)"
       fi
     else
       echo "security 4: no «طلب حذف الحساب» on screen"
