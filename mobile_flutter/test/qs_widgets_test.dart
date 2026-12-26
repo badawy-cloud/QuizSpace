@@ -50,7 +50,12 @@ void main() {
     expect(taps, 2);
   });
 
-  testWidgets('soft-login shadow is diffused, hard stamp stays default',
+  // The button shape language he asked for on 2026-12-27: a pill, one
+  // accent, and no drop shadow at all. The shadow helpers themselves still
+  // hold (a card keeps its stamp, the auth sheet keeps its diffused lift),
+  // which is what this test used to be about; what changed is that a button
+  // is no longer one of the things that carries a shadow.
+  testWidgets('buttons are pills with no drop shadow; the stamp still stamps',
       (tester) async {
     for (final dark in [false, true]) {
       final tokens = dark ? QsTokens.dark : QsTokens.light;
@@ -63,24 +68,33 @@ void main() {
           const QsCard(softShadow: true, child: Text('كارت ناعم')),
           QsPrimaryButton(
               label: 'دخول ناعم', softShadow: true, onPressed: () {}),
+          QsGhostButton(label: 'زر ثانوي', onPressed: () {}),
         ]),
         dark: dark,
       ));
       await tester.pump(const Duration(milliseconds: 300));
-      final containers = tester
-          .widgetList<Container>(find.byType(Container))
-          .where((c) => c.decoration is BoxDecoration)
-          .toList();
-      final shadowed = containers
-          .map((c) => (c.decoration! as BoxDecoration).boxShadow)
-          .whereType<List<BoxShadow>>()
-          .toList();
-      expect(shadowed.length, greaterThanOrEqualTo(2));
-      expect(
-        shadowed.every(
-            (shadows) => shadows.every((shadow) => shadow.blurRadius > 0)),
-        isTrue,
-      );
+
+      for (final button in [QsPrimaryButton, QsGhostButton]) {
+        final box = tester.widget<Container>(find
+            .descendant(of: find.byType(button), matching: find.byType(Container))
+            .first);
+        final decoration = box.decoration! as BoxDecoration;
+        expect(decoration.boxShadow, isNull,
+            reason: 'the shape language has no drop shadows on buttons');
+        final radius = (decoration.borderRadius! as BorderRadius).topLeft.x;
+        expect(radius, greaterThan(16),
+            reason: 'a labelled action is a pill, not a rounded rectangle');
+      }
+
+      // The card is still the stamped block it was.
+      final card = tester
+          .widgetList<Container>(find.descendant(
+              of: find.byType(QsCard), matching: find.byType(Container)))
+          .map((c) => c.decoration)
+          .whereType<BoxDecoration>()
+          .map((d) => d.boxShadow)
+          .whereType<List<BoxShadow>>();
+      expect(card, isNotEmpty, reason: 'a card keeps its shadow');
     }
   });
 
