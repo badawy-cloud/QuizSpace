@@ -1,6 +1,7 @@
 import { json, isAuthenticated, routePath, type RouteContext, type RouteResult } from '../routes';
 import { checkRateLimit, readBodyWithinLimit } from '../security/rateLimiter';
 import { deliverFeedback, validateFeedback } from '../feedback';
+import { checkFeedbackDailyCap } from '../feedbackDailyCap';
 
 const MAX_BODY_BYTES = 8 * 1024;
 /** Six messages a minute per member and per address: a person writing feedback never hits it. */
@@ -33,6 +34,18 @@ export async function handleFeedbackRoutes(context: RouteContext): Promise<Route
     'unknown';
   if (!checkRateLimit(`feedback:ip:${ip}`, PER_MINUTE) || !checkRateLimit(`feedback:user:${context.userId}`, PER_MINUTE)) {
     return json({ error: 'Too many messages. Try again in a minute.' }, 429, context.headers);
+  }
+
+  // The per-minute limit above lives in this isolate's memory, so it cannot stop a distributed flood -
+  // and every accepted message is a real email. The daily count is read from the archive instead, which
+  // every isolate agrees on. It fails open: an unreadable counter must not silence a member.
+  const daily = await checkFeedbackDailyCap(context.env, context.userId);
+  if (!daily.ok) {
+    return json(
+      { error: 'وصلت للحد اليومي من الرسائل. الحد بيتجدد بعد منتصف الليل بتوقيت UTC.', code: 'feedback_daily_limit' },
+      429,
+      context.headers,
+    );
   }
 
   const checked = validateFeedback(body ?? {});

@@ -16,6 +16,9 @@ function stubFetch(status = 200) {
   const calls: Call[] = [];
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    // The daily ceiling reads today's rows before it decides; it is a count, not a delivery, so it is
+    // answered here and kept out of `calls` - every assertion below is about what was delivered.
+    if (url.includes('feedback_reports?select=id')) return new Response('[]', { status: 200 });
     calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
     return new Response('', { status });
   });
