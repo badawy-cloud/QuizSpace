@@ -384,7 +384,7 @@ class _WhiteboardScreenState extends State<WhiteboardScreen> {
               Text('السبورة الذكية', style: QsType.hero(t).copyWith(fontSize: 24)),
               const SizedBox(height: QsSpace.sm),
               Text(
-                'دروس السبورة متاحة في باقتي Gold وDiamond. اللي وراك ده درس حقيقي على السبورة.',
+                'دروس السبورة متاحة في الباقتين الذهبية والماسية. اللي وراك ده درس حقيقي على السبورة.',
                 style: QsType.body(t).copyWith(color: t.inkSoft),
               ),
               const SizedBox(height: QsSpace.md),

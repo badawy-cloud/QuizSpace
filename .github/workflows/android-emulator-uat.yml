@@ -97,6 +97,14 @@ on:
         required: false
         default: ''
         type: string
+      send_feedback:
+        # The feedback chain's own proof: presses «ابعت» once, from the phone,
+        # so the worker archives a row and mails it. Off by default - a row per
+        # run would fill the inbox with test messages.
+        description: 'Press send on one labelled feedback row (true = send)'
+        required: false
+        default: 'false'
+        type: string
       skip_drives:
         # With this on the run still builds the APK and runs the tamper proof on
         # the published release: the check that answers "do the shipped bytes
@@ -355,6 +363,7 @@ jobs:
           UAT_ADMIN_KEY_EDIT: ${{ inputs.admin_key_edit || '0' }}
           DRIVE_TARGET: ${{ matrix.target }}
           DRIVE_NAME: ${{ matrix.drive }}
+          UAT_SEND_FEEDBACK: ${{ inputs.send_feedback == true && '1' || '0' }}
           # The drive gets 4 minutes less than its job, so the artifact step and
           # the logcat capture always run and the job never dies at its ceiling.
           DRIVE_TIMEOUT_SECONDS: ${{ matrix.drive_seconds }}
