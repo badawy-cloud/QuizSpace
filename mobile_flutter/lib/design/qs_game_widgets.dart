@@ -87,7 +87,6 @@ class QsGameCard extends StatelessWidget {
         color: g.paperRaised,
         borderRadius: BorderRadius.circular(24),
         border: Border.all(color: g.lineStrong),
-        boxShadow: g.hardShadow(dx: 4, dy: 4),
       ),
       child: Padding(padding: padding, child: child),
     );
@@ -142,7 +141,6 @@ class QsGameButton extends StatelessWidget {
             color: g.primaryFill,
             borderRadius: BorderRadius.circular(16),
             border: Border.all(color: g.brass),
-            boxShadow: g.hardShadow(),
           ),
           child: ConstrainedBox(
             constraints: const BoxConstraints(minHeight: 52),

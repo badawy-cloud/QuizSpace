@@ -1188,8 +1188,6 @@ class _SolveBottomBar extends StatelessWidget {
               decoration: BoxDecoration(
                 color: t.primaryFill,
                 borderRadius: BorderRadius.circular(QsRadius.chip),
-                border: Border.all(color: t.brass),
-                boxShadow: t.hardShadow(dx: 2, dy: 2),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
@@ -1664,7 +1662,6 @@ class _DeckButton extends StatelessWidget {
           color: enabled ? t.paperRaised : t.paperDeep,
           borderRadius: BorderRadius.circular(QsRadius.chip),
           border: Border.all(color: t.lineStrong),
-          boxShadow: enabled ? t.hardShadow(dx: 2, dy: 2) : null,
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -1792,8 +1789,7 @@ class _CardFace extends StatelessWidget {
       decoration: BoxDecoration(
         color: t.paperRaised,
         borderRadius: BorderRadius.circular(QsRadius.card),
-        border: Border.all(color: t.brass, width: 1.4),
-        boxShadow: t.hardShadow(),
+        border: Border.all(color: t.line),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2116,7 +2112,7 @@ class _QuizResultViewState extends State<QuizResultView> {
                   QsRise(
                     child: QsCard(
                       padding: const EdgeInsets.symmetric(
-                          horizontal: QsSpace.lg, vertical: QsSpace.xl),
+                          horizontal: QsSpace.md, vertical: QsSpace.lg),
                       child: Column(
                         children: [
                           CosmoMascot(
@@ -2129,7 +2125,7 @@ class _QuizResultViewState extends State<QuizResultView> {
                                         : percent >= 50
                                             ? MascotState.welcome
                                             : MascotState.lose,
-                            size: 148,
+                            size: 112,
                           ),
                           const SizedBox(height: QsSpace.sm),
                           QsStamp(
@@ -2658,7 +2654,6 @@ class _QuestionRatingRowState extends State<_QuestionRatingRow> {
             color: selected ? t.primaryFill : t.paperDeep,
             borderRadius: BorderRadius.circular(QsRadius.tile),
             border: Border.all(color: selected ? t.brass : t.lineStrong),
-            boxShadow: selected ? t.hardShadow(dx: 2, dy: 2) : null,
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,

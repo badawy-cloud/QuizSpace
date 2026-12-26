@@ -742,7 +742,6 @@ class _ProfileHeader extends StatelessWidget {
                         color: t.primaryFill,
                         shape: BoxShape.circle,
                         border: Border.all(color: t.paper, width: 2),
-                        boxShadow: t.hardShadow(dx: 2, dy: 2),
                       ),
                       child: uploadKind == ProfileImageKind.avatar
                           ? Padding(
@@ -775,7 +774,6 @@ class _ProfileHeader extends StatelessWidget {
                       color: t.paperRaised,
                       shape: BoxShape.circle,
                       border: Border.all(color: t.lineStrong),
-                      boxShadow: t.hardShadow(dx: 2, dy: 2),
                     ),
                     child: Icon(Icons.edit_rounded, size: 18, color: t.accent),
                   ),
@@ -806,7 +804,6 @@ class _ProfileHeader extends StatelessWidget {
                   color: t.paperRaised,
                   borderRadius: BorderRadius.circular(QsRadius.chip),
                   border: Border.all(color: t.lineStrong),
-                  boxShadow: t.hardShadow(dx: 2, dy: 2),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -858,7 +855,6 @@ class _UploadChip extends StatelessWidget {
         color: t.paperRaised,
         borderRadius: BorderRadius.circular(QsRadius.chip),
         border: Border.all(color: t.lineStrong),
-        boxShadow: t.hardShadow(dx: 2, dy: 2),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -1069,7 +1065,6 @@ class _LevelCard extends StatelessWidget {
                   color: t.primaryFill,
                   borderRadius: BorderRadius.circular(14),
                   border: Border.all(color: t.brass),
-                  boxShadow: t.hardShadow(dx: 2, dy: 2),
                 ),
                 child: Text(
                   '$level',
@@ -1277,7 +1272,6 @@ class _MenuRow extends StatelessWidget {
           color: stamped ? t.primaryFill : t.paperRaised,
           borderRadius: BorderRadius.circular(QsRadius.tile),
           border: Border.all(color: stamped ? t.brass : t.lineStrong),
-          boxShadow: t.hardShadow(dx: 2, dy: 2),
         ),
         child: Row(
           children: [
@@ -1394,7 +1388,6 @@ class _SignOutConfirm extends StatelessWidget {
               color: t.brick,
               borderRadius: BorderRadius.circular(16),
               border: Border.all(color: t.brick),
-              boxShadow: t.hardShadow(dx: 2, dy: 2),
             ),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.center,
@@ -1831,7 +1824,6 @@ class _FrameCell extends StatelessWidget {
             color: selected ? t.brass : t.lineStrong,
             width: selected ? 1.8 : 1,
           ),
-          boxShadow: selected ? t.hardShadow(dx: 2, dy: 2) : null,
         ),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -2041,7 +2033,6 @@ class _ProfileCropSheetState extends State<ProfileCropSheet> {
                   color: t.paperDeep,
                   borderRadius: BorderRadius.circular(QsRadius.tile),
                   border: Border.all(color: t.brass, width: 1.6),
-                  boxShadow: t.hardShadow(dx: 2, dy: 2),
                 ),
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(QsRadius.tile - 2),

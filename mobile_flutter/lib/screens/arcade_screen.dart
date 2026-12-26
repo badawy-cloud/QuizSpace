@@ -589,7 +589,6 @@ class _BalancePill extends StatelessWidget {
         color: g.paperRaised,
         borderRadius: BorderRadius.circular(999),
         border: Border.all(color: g.lineStrong),
-        boxShadow: g.hardShadow(dx: 2, dy: 2),
       ),
       child: ConstrainedBox(
         constraints: const BoxConstraints(minHeight: 48),

@@ -2473,18 +2473,23 @@ class _QsBottomBarState extends State<QsBottomBar>
             opacity: widget.visible ? 1 : 0,
             duration: reduced ? Duration.zero : QsMotion.tabSwitch,
             curve: QsMotion.easeTravel,
-            child: Stack(
-              children: [
-                Positioned.fill(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: t.paper,
-                      border: Border(top: BorderSide(color: t.line)),
+            // Paper, not a slab: the same sheet and the same grain as the
+            // page behind it, so the strip does not read as a band of its
+            // own tone (main, 2026-12-27). The hairline is the only seam,
+            // and it marks where the page ends.
+            child: QsPaper(
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        border: Border(top: BorderSide(color: t.line)),
+                      ),
                     ),
                   ),
-                ),
-                strip,
-              ],
+                  strip,
+                ],
+              ),
             ),
           ),
         ),
@@ -2616,7 +2621,6 @@ class _QsBottomBarCentre extends StatelessWidget {
                     color: active ? t.brassBright : t.brass,
                     width: active ? 3 : 2,
                   ),
-                  boxShadow: t.hardShadow(dx: 0, dy: 4),
                 ),
                 child: Icon(
                   Icons.add_rounded,

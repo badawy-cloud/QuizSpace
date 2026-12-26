@@ -593,7 +593,6 @@ class _SortChip extends StatelessWidget {
           color: active ? t.primaryFill : t.paperRaised,
           borderRadius: BorderRadius.circular(QsRadius.chip),
           border: Border.all(color: active ? t.brass : t.lineStrong),
-          boxShadow: active ? t.hardShadow(dx: 2, dy: 2) : null,
         ),
         child: Text(
           label,
@@ -636,7 +635,6 @@ class _TimedDoor extends StatelessWidget {
           color: t.paperRaised,
           borderRadius: BorderRadius.circular(QsRadius.panel),
           border: Border.all(color: t.lineStrong),
-          boxShadow: t.hardShadow(dx: 2, dy: 2),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
