@@ -87,6 +87,8 @@ interface FeedbackCopy {
   emailPlaceholder: string;
   attached: string;
   failed: string;
+  /** A signed-out member is not a failed send: the message never left the browser. */
+  signedOut: string;
   send: string;
   sending: string;
   sentTitle: string;
@@ -110,6 +112,7 @@ const COPY: Record<'ar' | 'en', FeedbackCopy> = {
     emailPlaceholder: 'بريدك، لو تحب نرد عليك',
     attached: 'رابط الصفحة هيتبعت مع الرسالة.',
     failed: 'ماوصلتش. جرّب تاني.',
+    signedOut: 'جلستك خلصت. سجّل الدخول وابعت تاني.',
     send: 'إرسال',
     sending: 'بيتبعت',
     sentTitle: 'وصلت، شكرًا.',
@@ -131,6 +134,7 @@ const COPY: Record<'ar' | 'en', FeedbackCopy> = {
     emailPlaceholder: "Email, if you'd like a reply",
     attached: 'Page URL attached.',
     failed: "That didn't send. Try again.",
+    signedOut: 'Your session ended. Sign in and send it again.',
     send: 'Send',
     sending: 'Sending',
     sentTitle: "Thanks, it's on its way.",
@@ -331,7 +335,7 @@ const FeedbackWidget = ({
   const [message, setMessage] = useState('');
   const [email, setEmail] = useState('');
   const [company, setCompany] = useState('');
-  const [status, setStatus] = useState<'idle' | 'sending' | 'sent' | 'error'>('idle');
+  const [status, setStatus] = useState<'idle' | 'sending' | 'sent' | 'error' | 'signedOut'>('idle');
 
   const rootRef = useRef<HTMLDivElement>(null);
   const sliderRef = useRef<HTMLDivElement>(null);
@@ -547,8 +551,11 @@ const FeedbackWidget = ({
       }
       setStatus('sent');
       setMessage('');
-    } catch {
-      setStatus('error');
+    } catch (error) {
+      // 401 is the member's session, not the message: telling them to retry a send that can never
+      // succeed is the worst version of this, so the widget asks them to sign in instead.
+      const code = (error as { code?: number } | null)?.code;
+      setStatus(code === 401 ? 'signedOut' : 'error');
     }
   };
 
@@ -849,13 +856,13 @@ const FeedbackWidget = ({
             <div className="flex flex-none items-center justify-between gap-3 pt-1">
               <span
                 className="flex min-w-0 items-center gap-1.5 text-[12.5px] leading-[1.3] text-[color:var(--fw-muted)] data-[error]:text-[color:var(--fw-error)]"
-                data-error={status === 'error' ? '' : undefined}
+                data-error={status === 'error' || status === 'signedOut' ? '' : undefined}
                 aria-live="polite"
               >
-                {status === 'error' ? null : (
+                {status === 'error' || status === 'signedOut' ? null : (
                   <HugeiconsIcon icon={Link01Icon} size={14} strokeWidth={1.6} className="flex-none" />
                 )}
-                {status === 'error' ? t.failed : t.attached}
+                {status === 'error' ? t.failed : status === 'signedOut' ? t.signedOut : t.attached}
               </span>
               <button
                 type="submit"
