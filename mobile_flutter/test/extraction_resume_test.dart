@@ -20,6 +20,7 @@ ExtractionJob _job({
   required String status,
   List<Map<String, dynamic>> questions = const [],
   String? error,
+  Duration age = Duration.zero,
 }) =>
     ExtractionJob(
       id: 'job-1',
@@ -30,6 +31,7 @@ ExtractionJob _job({
       title: 'اختبار من الملف',
       questions: questions,
       fileName: _fileName,
+      createdAt: DateTime.now().subtract(age),
     );
 
 class _FakeExtraction extends ExtractionService {
@@ -133,6 +135,49 @@ void main() {
     // The id is spent once its questions are in the form.
     final stored = await const ExtractionJobStore().read(_member);
     expect(stored, isNull, reason: 'a finished job was left stored for next time');
+  });
+
+  testWidgets('a job older than the retention window is dropped, not resumed',
+      (tester) async {
+    await _storeJob();
+    final fake = _FakeExtraction(_job(
+      status: 'complete',
+      questions: [
+        {'text': _question, 'options': ['بيتبخر', 'بيتجمد'], 'correctIndex': 0},
+      ],
+      age: const Duration(days: 8),
+    ));
+
+    await _open(tester, fake);
+
+    final form = tester.widget<QuizCreatorForm>(find.byType(QuizCreatorForm));
+    expect(form.questions.where((question) => question.question.text.trim().isNotEmpty),
+        isEmpty, reason: 'a job whose file is gone must not land its questions');
+    expect(find.text(extractionJobExpiredMessage), findsWidgets,
+        reason: 'the member has to be told the file expired and to upload again');
+    final stored = await const ExtractionJobStore().read(_member);
+    expect(stored, isNull, reason: 'an expired job should not be resumed again');
+  });
+
+  testWidgets('a job inside the retention window still resumes', (tester) async {
+    await _storeJob();
+    final fake = _FakeExtraction(_job(
+      status: 'complete',
+      questions: [
+        {'text': _question, 'options': ['بيتبخر', 'بيتجمد'], 'correctIndex': 0},
+      ],
+      age: const Duration(days: 6),
+    ));
+
+    await _open(tester, fake);
+
+    final form = tester.widget<QuizCreatorForm>(find.byType(QuizCreatorForm));
+    expect(
+        form.questions
+            .map((question) => question.question.text.trim())
+            .where((text) => text.isNotEmpty),
+        contains(_question),
+        reason: 'a file from six days ago is still there and must come back');
   });
 
   testWidgets('a job still running says so and keeps its id', (tester) async {

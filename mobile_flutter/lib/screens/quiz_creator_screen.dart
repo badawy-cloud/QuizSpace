@@ -700,6 +700,22 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       final job = await extraction.fetchJob(stored.id);
       if (!mounted) return;
       final name = job.fileName.trim().isEmpty ? stored.fileName : job.fileName;
+      // The worker keeps the uploaded file for a week and no longer, so a job
+      // older than that can never finish. Saying so is better than sitting on
+      // work that will never land.
+      final created = job.createdAt;
+      if (created != null &&
+          DateTime.now().difference(created.toLocal()) > ExtractionService.retention) {
+        await widget.jobStore.clear(memberId);
+        if (!mounted) return;
+        setState(() {
+          _extracting = false;
+          _uploadProgress = 0;
+          _extractionNote = null;
+          _error = extractionJobExpiredMessage;
+        });
+        return;
+      }
       if (job.isComplete) {
         await widget.jobStore.clear(memberId);
         if (!mounted) return;
@@ -2139,6 +2155,14 @@ class _QuestionsStep extends StatelessWidget {
                   style: QsType.small(t).copyWith(height: 1.6),
                 ),
                 const SizedBox(height: QsSpace.md),
+                if (!form.extracting)
+                  Padding(
+                    padding: const EdgeInsets.only(top: QsSpace.sm),
+                    child: Text(
+                      extractionRetentionNote,
+                      style: QsType.micro(t).copyWith(height: 1.5),
+                    ),
+                  ),
                 QsGhostButton(
                   label: form.extracting
                       ? 'بيتم الاستخراج...'

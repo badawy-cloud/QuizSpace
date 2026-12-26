@@ -100,6 +100,16 @@ const String extractionKeepsRunningMessage =
     'الملف لسه بيتقرأ في الخلفية، والمهمة محفوظة. تقدر تقفل التطبيق، '
     'وأول ما ترجع للشاشة هنكمّل من نفس المكان بدل ما نقرا الملف من الأول.';
 
+/// What the member reads when a remembered job is older than the retention
+/// window: the file itself is gone, so nothing can be resumed.
+const String extractionJobExpiredMessage =
+    'الملف اللي رفعته قبل كده اتشال بعد مدة الاحتفاظ بيه (7 أيام)، فمش هنقدر '
+    'نكمّل قراءته. ارفعه تاني ونكمّل من الأول.';
+
+/// Said where the member picks a file, before they find out by losing one.
+const String extractionRetentionNote =
+    'الملف بيتحفظ عندنا 7 أيام، وتقدر ترجع تكمّل قراءته في أي وقت خلال المدة دي.';
+
 /// What the member reads for any other failure whose own words are ours.
 const String extractionUnknownFailureMessage =
     'حصلت مشكلة في قراءة الملف، والتطبيق مش قادر يوضّح السبب. جرّب تاني، '

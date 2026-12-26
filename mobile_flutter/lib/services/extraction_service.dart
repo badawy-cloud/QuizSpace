@@ -39,6 +39,7 @@ class ExtractionJob {
     required this.questions,
     this.fileName = '',
     this.warnings = const <String>[],
+    this.createdAt,
   });
 
   final String id;
@@ -56,6 +57,11 @@ class ExtractionJob {
   /// words. Empty when there was nothing to say.
   final List<String> warnings;
 
+  /// When the job was created, as the worker reports it. The uploaded file is
+  /// kept for [ExtractionService.retention] and no longer, so a job older than
+  /// that can never finish and must not be resumed.
+  final DateTime? createdAt;
+
   bool get isComplete => status == 'complete';
   bool get isFailed => status == 'error' || status == 'cancelled';
 
@@ -71,6 +77,7 @@ class ExtractionJob {
       error: map['errorMessage']?.toString(),
       title: quizMap['title']?.toString(),
       fileName: map['sourceFileName']?.toString() ?? '',
+      createdAt: DateTime.tryParse((map['createdAt'] ?? '').toString()),
       warnings: (map['warnings'] is List)
           ? (map['warnings'] as List).map((item) => item.toString()).where((item) => item.trim().isNotEmpty).toList(growable: false)
           : const <String>[],
@@ -94,6 +101,11 @@ class ExtractionService {
   final QuizSpaceRepository repository;
 
   static const workerUrl = String.fromEnvironment('AI_WORKER_URL');
+
+  /// How long the worker keeps an uploaded file. A job older than this cannot
+  /// finish, because its source is gone - so the app states the window where
+  /// the member picks a file, and refuses to resume past it.
+  static const Duration retention = Duration(days: 7);
   static const maxBytes = 12 * 1024 * 1024;
 
   /// The web's accepted document types, in the order its picker offers them.
