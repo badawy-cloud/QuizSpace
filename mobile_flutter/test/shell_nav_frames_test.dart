@@ -25,6 +25,7 @@ import 'package:quizspace_mobile/screens/categories_screen.dart';
 import 'package:quizspace_mobile/screens/cosmo_screen.dart';
 import 'package:quizspace_mobile/screens/home_screen.dart';
 import 'package:quizspace_mobile/screens/native_app_shell.dart';
+import 'package:quizspace_mobile/screens/notifications_screen.dart';
 import 'package:quizspace_mobile/screens/profile_screen.dart';
 import 'package:quizspace_mobile/widgets/nav_drawer.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -502,15 +503,20 @@ void main() {
         reason: 'other tabs stand on their title alone',
       );
 
-      // The bell really opens «الإشعارات» (the stub has no inbox behind
-      // it, so the screen answers with its honest error state).
+      // The bell really opens the inbox, and it opens it as a panel over
+      // the page the member is on, not as a destination of its own
+      // (Youssef, 2026-12-26). The stub has no inbox behind it, so the
+      // panel answers with the screen's honest error state.
       await tester.tap(find.bySemanticsLabel('الإشعارات'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 600));
+      expect(find.byType(NotificationsScreen), findsOneWidget,
+          reason: 'the bell must open the inbox');
       expect(
         find.descendant(
             of: find.byType(QsHeaderBar), matching: find.text('الإشعارات')),
-        findsOneWidget,
+        findsNothing,
+        reason: 'the inbox is a panel; the header keeps the page title',
       );
     });
 

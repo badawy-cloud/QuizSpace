@@ -13,6 +13,7 @@ import '../services/deep_link_service.dart';
 import '../services/parity_depth3b_stores.dart';
 import '../widgets/global_search_sheet.dart';
 import '../widgets/nav_drawer.dart';
+import '../widgets/notifications_sheet.dart';
 import '../widgets/onboarding_tour.dart';
 import 'achievements_screen.dart';
 import 'billing_screen.dart';
@@ -235,10 +236,9 @@ class _NativeAppShellState extends State<NativeAppShell>
   /// lands (or if the platform cannot say), and the line is hidden then.
   String _versionLabel = '';
 
-  /// Scroll-linked chrome: the header condenses past 24px, the bottom bar
-  /// hides on scroll-down and returns on scroll-up. Under reduced motion
-  /// the bar never hides and the header snaps.
-  bool _condensed = false;
+  /// Scroll-linked chrome: the bottom bar hides on scroll-down and returns
+  /// on scroll-up. Under reduced motion it never hides. The header is glass
+  /// and does not change shape with the scroll (Youssef, 2026-12-26).
   bool _barVisible = true;
   double _lastScrollOffset = 0;
   double _scrollAccum = 0;
@@ -677,6 +677,22 @@ class _NativeAppShellState extends State<NativeAppShell>
     });
   }
 
+  /// The inbox, over the screen the member is on. Same list, same read
+  /// state and same tap-through as the old page; only the shape changed.
+  void _openNotifications() {
+    if (!mounted) return;
+    showNotificationsSheet(
+      context,
+      repository: widget.repository,
+      onOpenTarget: _openTarget,
+      onUnreadChanged: (count) {
+        if (mounted && count != _unreadNotifications) {
+          setState(() => _unreadNotifications = count);
+        }
+      },
+    );
+  }
+
   /// The global search door: quizzes, members and destinations, routed
   /// back through the shell so navigation stays one system.
   void _openGlobalSearch() {
@@ -798,6 +814,13 @@ class _NativeAppShellState extends State<NativeAppShell>
   }
 
   void _select(String id) {
+    // The inbox has no page of its own any more: the bell, the drawer row
+    // and any link that names it open the panel over what the member is
+    // already doing (Youssef, 2026-12-26).
+    if (id == 'notifications') {
+      _openNotifications();
+      return;
+    }
     final index = _tabs.indexWhere((tab) => tab.id == id);
     if (index < 0 || index == _selectedIndex || !mounted) return;
     final previous = _selectedIndex;
@@ -808,7 +831,6 @@ class _NativeAppShellState extends State<NativeAppShell>
     // solving or publishing elsewhere.
     if (id == 'landing' ||
         id == 'bookmarks' ||
-        id == 'notifications' ||
         id == 'daily-tasks' ||
         id == 'offers' ||
         id == 'billing' ||
@@ -825,7 +847,6 @@ class _NativeAppShellState extends State<NativeAppShell>
       _enterDx = index > previous ? 12 : -12;
       _selectedIndex = index;
       _visited.add(index);
-      _condensed = false;
       _barVisible = true;
       _lastScrollOffset = 0;
       _scrollAccum = 0;
@@ -895,7 +916,6 @@ class _NativeAppShellState extends State<NativeAppShell>
     if ((delta > 0) != (_scrollAccum > 0)) _scrollAccum = 0;
     _scrollAccum += delta;
 
-    final condensed = offset > 24;
     var barVisible = _barVisible;
     // Scroll hide/show belongs to the bar's own tabs only; on any other
     // tab there is no bar to move, and its state must not change under
@@ -916,11 +936,8 @@ class _NativeAppShellState extends State<NativeAppShell>
     } else if (_scrollAccum < -24) {
       barVisible = true;
     }
-    if (condensed != _condensed || barVisible != _barVisible) {
-      setState(() {
-        _condensed = condensed;
-        _barVisible = barVisible;
-      });
+    if (barVisible != _barVisible) {
+      setState(() => _barVisible = barVisible);
     }
     return false;
   }
@@ -1012,7 +1029,13 @@ class _NativeAppShellState extends State<NativeAppShell>
             selectedId: selected.id,
             onSelectId: (id) {
               Navigator.of(context).pop();
-              _select(id);
+              // The inbox is a panel over the current page, so the drawer
+              // closes and the panel opens instead of switching tabs.
+              if (id == 'notifications') {
+                _openNotifications();
+              } else {
+                _select(id);
+              }
             },
             profile: QsDrawerProfile(
               name: _name,
@@ -1050,46 +1073,17 @@ class _NativeAppShellState extends State<NativeAppShell>
         // bottom inset ran the last row under it and cut it.
         body: SafeArea(
           bottom: !showBottomBar,
-          child: Column(
+          child: Stack(
             children: [
-              QsHeaderBar(
-                title: selected.title,
-                photoUrl: _photoUrl,
-                frameAsset: _frameAsset,
-                name: _name.isEmpty ? null : _name,
-                showLogo: selected.id == 'landing',
-                condensed: _condensed,
-                // Search is the global door (quizzes, members,
-                // destinations); the bell and «اختباراتي»'s create door
-                // stand beside it.
-                actions: [
-                  QsHeaderAction(
-                    icon: Icons.search_rounded,
-                    label: 'بحث',
-                    onTap: _openGlobalSearch,
-                  ),
-                  if (selected.id != 'notifications')
-                    QsHeaderAction(
-                      icon: _unreadNotifications > 0
-                          ? Icons.notifications_active_rounded
-                          : Icons.notifications_none_rounded,
-                      label: 'الإشعارات',
-                      badgeCount: _unreadNotifications,
-                      onTap: () => _select('notifications'),
-                    ),
-                  if (selected.id == 'my-quizzes')
-                    QsHeaderAction(
-                      icon: Icons.add_rounded,
-                      label: 'إنشاء اختبار',
-                      onTap: () => _select('create'),
-                    ),
-                ],
-                onMenu: () => _scaffoldKey.currentState?.openDrawer(),
-                onProfile: () => _select('profile'),
-              ),
-              Expanded(
-                child: NotificationListener<ScrollNotification>(
-                  onNotification: _onScroll,
+              // The page gets the bar's row reserved above it, and the glass
+              // pane is drawn over both: the row never hides content, and the
+              // pane's extra band is what the page is seen sliding under.
+              Column(
+                children: [
+                  const SizedBox(height: QsHeaderBar.rowHeight),
+                  Expanded(
+                    child: NotificationListener<ScrollNotification>(
+                      onNotification: _onScroll,
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
@@ -1165,8 +1159,52 @@ class _NativeAppShellState extends State<NativeAppShell>
                             ),
                           ),
                         ),
-                    ],
+                        ],
+                      ),
+                    ),
                   ),
+                ],
+              ),
+              // The glass. Its row sits where the reserved slot is and its
+              // extra band reaches over the top of the page, so the page's
+              // content is seen moving under the frost as it scrolls.
+              PositionedDirectional(
+                top: 0,
+                start: 0,
+                end: 0,
+                child: QsHeaderBar(
+                  title: selected.title,
+                  photoUrl: _photoUrl,
+                  frameAsset: _frameAsset,
+                  name: _name.isEmpty ? null : _name,
+                  showLogo: selected.id == 'landing',
+                  bottomGlass: QsHeaderBar.glassOverlap,
+                  // Search is the global door (quizzes, members,
+                  // destinations); the bell and «اختباراتي»'s create door
+                  // stand beside it.
+                  actions: [
+                    QsHeaderAction(
+                      icon: Icons.search_rounded,
+                      label: 'بحث',
+                      onTap: _openGlobalSearch,
+                    ),
+                    QsHeaderAction(
+                      icon: _unreadNotifications > 0
+                          ? Icons.notifications_active_rounded
+                          : Icons.notifications_none_rounded,
+                      label: 'الإشعارات',
+                      badgeCount: _unreadNotifications,
+                      onTap: _openNotifications,
+                    ),
+                    if (selected.id == 'my-quizzes')
+                      QsHeaderAction(
+                        icon: Icons.add_rounded,
+                        label: 'إنشاء اختبار',
+                        onTap: () => _select('create'),
+                      ),
+                  ],
+                  onMenu: () => _scaffoldKey.currentState?.openDrawer(),
+                  onProfile: () => _select('profile'),
                 ),
               ),
             ],

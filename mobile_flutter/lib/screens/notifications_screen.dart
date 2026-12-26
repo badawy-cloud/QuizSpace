@@ -61,9 +61,15 @@ class NotificationsScreen extends StatefulWidget {
     required this.repository,
     this.onOpenTarget,
     this.onUnreadChanged,
+    this.embedded = false,
   });
 
   final QuizSpaceRepository repository;
+
+  /// True when the list stands inside the bell's panel over a screen rather
+  /// than as a page of its own: the panel carries the name and the close
+  /// button, so the list drops its own heading and says only what is unread.
+  final bool embedded;
 
   /// Shell router for a row's target; without it the screen can only mark
   /// rows read, so the shell always passes it.
@@ -263,6 +269,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       hasMore: _hasMore,
       loadingMore: _loadingMore,
       onLoadMore: _loadMore,
+      showHeading: !widget.embedded,
     );
   }
 }
@@ -285,6 +292,7 @@ class NotificationsView extends StatelessWidget {
     this.hasMore = false,
     this.loadingMore = false,
     this.onLoadMore,
+    this.showHeading = true,
   });
 
   final List<AppNotification> items;
@@ -302,6 +310,11 @@ class NotificationsView extends StatelessWidget {
   final bool loadingMore;
   final VoidCallback? onLoadMore;
 
+  /// The list's own «الإشعارات» heading. Off inside the bell's panel, where
+  /// the panel header already says it and repeating it would be two titles
+  /// on one surface.
+  final bool showHeading;
+
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
@@ -314,30 +327,36 @@ class NotificationsView extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(
               QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.xl),
           children: [
-            QsRise(
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text('الإشعارات',
-                        style: QsType.hero(t).copyWith(fontSize: 24)),
-                  ),
-                  if (!loading && !failed && unreadCount > 0)
-                    QsPill(
-                      label: '${qsIsolate('$unreadCount')} غير مقروء',
-                      icon: Icons.notifications_active_rounded,
-                      tone: QsPillTone.brick,
-                    ),
-                ],
+            if (showHeading || (!loading && !failed && unreadCount > 0))
+              QsRise(
+                child: Row(
+                  children: [
+                    if (showHeading)
+                      Expanded(
+                        child: Text('الإشعارات',
+                            style: QsType.hero(t).copyWith(fontSize: 24)),
+                      )
+                    else
+                      const Spacer(),
+                    if (!loading && !failed && unreadCount > 0)
+                      QsPill(
+                        label: '${qsIsolate('$unreadCount')} غير مقروء',
+                        icon: Icons.notifications_active_rounded,
+                        tone: QsPillTone.brick,
+                      ),
+                  ],
+                ),
               ),
-            ),
-            const SizedBox(height: 6),
-            QsRise(
-              index: 1,
-              child: Text(
-                'كل اللي وصلك من Quiz Space في مكان واحد.',
-                style: QsType.small(t),
+            if (showHeading) ...[
+              const SizedBox(height: 6),
+              QsRise(
+                index: 1,
+                child: Text(
+                  'كل اللي وصلك من Quiz Space في مكان واحد.',
+                  style: QsType.small(t),
+                ),
               ),
-            ),
+            ],
             if (!loading && !failed && unreadCount > 0) ...[
               const SizedBox(height: QsSpace.md),
               QsRise(

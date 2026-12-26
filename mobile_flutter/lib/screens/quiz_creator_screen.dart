@@ -759,9 +759,11 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       _applyJob(finished, finished.fileName.trim().isEmpty ? name : finished.fileName);
     } on ExtractionStillRunning {
       if (!mounted) return;
+      // The phone stopped watching; the worker did not stop reading. The
+      // screen keeps the job on show - «بيتقرأ», with the progress it last
+      // reported - and keeps its id, so walking back in picks it up again.
       setState(() {
-        _extracting = false;
-        _uploadProgress = 0;
+        _extracting = true;
         _error = null;
         _extractionNote = extractionKeepsRunningMessage;
       });
@@ -832,11 +834,11 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
     } on ExtractionStillRunning {
       // Not a failure: the worker is still reading. The id stays stored, so the
       // next time this screen opens the work is picked back up instead of paid
-      // for twice.
+      // for twice, and the screen keeps showing it as running rather than
+      // dropping back to a blank start (Youssef, 2026-12-26).
       if (!mounted) return;
       setState(() {
-        _extracting = false;
-        _uploadProgress = 0;
+        _extracting = true;
         _error = null;
         _extractionNote = extractionKeepsRunningMessage;
       });
@@ -1129,6 +1131,9 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
                   _isEditing ? null : (widget.aiGenerator ?? MobileAiService()),
               onAiGenerated: _onAiGenerated,
               onAttach: _extracting ? null : _attachAndExtract,
+              // Asks the worker again about the job the screen is holding,
+              // without another upload.
+              onResumeJob: _extracting ? _resumeStoredJob : null,
               onAddQuestion: _addQuestion,
               onAddEssayQuestion: _addEssayQuestion,
               onRemoveQuestion: _removeQuestion,
@@ -1179,6 +1184,7 @@ class QuizCreatorForm extends StatefulWidget {
     required this.error,
     this.extracting = false,
     this.uploadProgress = 0,
+    this.onResumeJob,
     this.extractionNote,
     this.aiNote,
     this.aiGenerator,
@@ -1218,6 +1224,10 @@ class QuizCreatorForm extends StatefulWidget {
   final bool saving;
   final String? error;
   final bool extracting;
+
+  /// Asks the worker for the running job's state again. Null when nothing is
+  /// running, so the strip never offers a refresh that has nothing to ask.
+  final VoidCallback? onResumeJob;
   final double uploadProgress;
   final String? extractionNote;
 
@@ -1485,6 +1495,15 @@ class _QuizCreatorFormState extends State<QuizCreatorForm>
               timeLimitController: widget.timeLimitController,
               hasCover: widget.coverUrl.isNotEmpty,
             ),
+            // The running job, on whichever step the member walked back in
+            // on: the reading is the server's, so it is still going whatever
+            // the screen was showing when the app closed (Youssef,
+            // 2026-12-26). «بيتقرأ» is the same word the file card uses.
+            if (widget.extracting)
+              _RunningJobStrip(
+                progress: widget.uploadProgress,
+                onRefresh: widget.onResumeJob,
+              ),
             Expanded(
               child: Stack(
                 fit: StackFit.expand,
@@ -2097,6 +2116,80 @@ class _BasicsStep extends StatelessWidget {
           ),
         ],
       ],
+    );
+  }
+}
+
+/// «بيتقرأ» — the job is on the worker right now.
+///
+/// It stands under the wizard's head on every step, so a member who walks back
+/// into the screen after closing the app sees the reading still going instead
+/// of a blank start screen. [onRefresh] asks the worker again about the same
+/// job; it never re-uploads the file.
+class _RunningJobStrip extends StatelessWidget {
+  const _RunningJobStrip({required this.progress, this.onRefresh});
+
+  final double progress;
+  final VoidCallback? onRefresh;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final percent = (progress.clamp(0.0, 1.0) * 100).round();
+    return Padding(
+      padding:
+          const EdgeInsets.fromLTRB(QsSpace.page, QsSpace.sm, QsSpace.page, 0),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(
+            QsSpace.sm, QsSpace.sm, QsSpace.xs, QsSpace.sm),
+        decoration: BoxDecoration(
+          color: t.accent.withValues(alpha: t.isDark ? .14 : .07),
+          borderRadius: BorderRadius.circular(QsRadius.tile),
+          border:
+              Border.all(color: t.accent.withValues(alpha: t.isDark ? .4 : .28)),
+        ),
+        child: Row(
+          children: [
+            Icon(Icons.hourglass_top_rounded, size: 18, color: t.accent),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'بيتقرأ الملف دلوقتي',
+                    style: QsType.small(t)
+                        .copyWith(fontWeight: FontWeight.w900, height: 1.4),
+                  ),
+                  if (percent > 0)
+                    Text(
+                      'خلص $percent٪',
+                      style: QsType.micro(t).copyWith(height: 1.4),
+                    ),
+                ],
+              ),
+            ),
+            if (onRefresh != null)
+              QsPressable(
+                borderRadius: QsRadius.tile,
+                onTap: onRefresh,
+                semanticLabel: 'حدّث حالة القراءة',
+                minHitSize: 40,
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  child: Text(
+                    'حدّث',
+                    style: QsType.micro(t).copyWith(
+                      color: t.accent,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }
