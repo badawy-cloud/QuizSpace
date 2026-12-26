@@ -1110,6 +1110,16 @@ class _NativeAppShellState extends State<NativeAppShell>
                               child: _tabs[index].id == 'create'
                                   ? Padding(
                                       padding: EdgeInsets.only(
+                                        // The creator pins its own head
+                                        // (title, step ribbon) at the top of
+                                        // its page, so that page - and only
+                                        // that page - is pushed clear of the
+                                        // glass band instead of sliding
+                                        // under it: the band was cutting the
+                                        // wizard's title (Youssef,
+                                        // 2026-12-26). Scrolling screens keep
+                                        // passing under the glass.
+                                        top: QsHeaderBar.glassOverlap,
                                         bottom: showBottomBar
                                             ? QsSpace.bottomBarClearanceFor(
                                                     context) -

@@ -31,9 +31,13 @@ const String _member = 'member-abc';
 const String _fileName = 'دورة الماء في الطبيعة.pdf';
 
 class _Stub extends QuizSpaceRepository {
-  _Stub()
+  _Stub({this.empty = false})
       : super(
             supabaseUrl: 'https://offline.invalid', supabaseAnonKey: 'offline');
+
+  /// No published quizzes, so home draws its empty state - the case where
+  /// the floating bar was covering the last line of the card.
+  final bool empty;
 
   @override
   Future<ProfileModel> loadOwnProfile() async => ProfileModel(
@@ -63,7 +67,9 @@ class _Stub extends QuizSpaceRepository {
           String tag = '',
           int limit = 20,
           int offset = 0}) async =>
-      const [
+      empty
+          ? const <QuizModel>[]
+          : const [
         QuizModel(
           id: 's1',
           title: 'مقدمة في الفيزياء',
@@ -208,11 +214,11 @@ void main() {
 
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  Widget app(_Stub stub) => ThemeScope(
+  Widget app(_Stub stub, {bool dark = false}) => ThemeScope(
         notifier: ThemePref.memory(),
         child: MaterialApp(
           debugShowCheckedModeBanner: false,
-          theme: QsTheme.light(),
+          theme: dark ? QsTheme.dark() : QsTheme.light(),
           home: Builder(
             builder: (context) => MediaQuery(
               data: MediaQuery.of(context).copyWith(
@@ -317,41 +323,166 @@ void main() {
     await capture(tester, '4-bottom-bar');
   });
 
-  testWidgets('the create screen while the file is being read',
-      (tester) async {
+  /// The create screen as the shell composes it: the glass bar's row above
+  /// it and the frost band reaching over the top of the page, which is the
+  /// band that was cutting the wizard's own title.
+  Future<void> pumpCreate(WidgetTester tester, {bool dark = false}) async {
     SharedPreferences.setMockInitialValues({});
     await const ExtractionJobStore()
         .save(memberId: _member, jobId: 'job-1', fileName: _fileName);
-    tester.view.physicalSize = const Size(390 * 3, 900 * 3);
-    tester.view.devicePixelRatio = 3;
+    tester.view.physicalSize = const Size(390 * 2, 844 * 2);
+    tester.view.devicePixelRatio = 2;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(RepaintBoundary(
       key: _shotKey,
       child: MaterialApp(
-      theme: QsTheme.light(),
-      home: Builder(
-        builder: (context) => MediaQuery(
-          data: MediaQuery.of(context).copyWith(textScaler: TextScaler.noScaling),
-          child: Directionality(
-            textDirection: TextDirection.rtl,
-            child: Scaffold(
-              body: QuizCreatorScreen(
-                repository: QuizSpaceRepository(
-                  supabaseUrl: 'https://offline.invalid',
-                  supabaseAnonKey: 'offline',
+        debugShowCheckedModeBanner: false,
+        theme: dark ? QsTheme.dark() : QsTheme.light(),
+        home: Builder(
+          builder: (context) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: TextScaler.noScaling),
+            child: Directionality(
+              textDirection: TextDirection.rtl,
+              child: Scaffold(
+                body: Stack(
+                  children: [
+                    Column(
+                      children: [
+                        const SizedBox(height: QsHeaderBar.rowHeight),
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.only(
+                                top: QsHeaderBar.glassOverlap),
+                            child: QuizCreatorScreen(
+                              repository: QuizSpaceRepository(
+                                supabaseUrl: 'https://offline.invalid',
+                                supabaseAnonKey: 'offline',
+                              ),
+                              extractionService: _FakeExtraction(),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    PositionedDirectional(
+                      top: 0,
+                      start: 0,
+                      end: 0,
+                      child: QsHeaderBar(
+                        title: 'إنشاء اختبار',
+                        onMenu: () {},
+                        bottomGlass: QsHeaderBar.glassOverlap,
+                      ),
+                    ),
+                  ],
                 ),
-                extractionService: _FakeExtraction(),
               ),
             ),
           ),
         ),
       ),
-    )));
+    ));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pump(const Duration(seconds: 1));
     expect(find.text('بيتقرأ الملف دلوقتي'), findsOneWidget,
         reason: 'the running job has to be on screen, or the frame lies');
+  }
+
+  testWidgets('the create screen while the file is being read',
+      (tester) async {
+    await pumpCreate(tester);
     await capture(tester, '5-extraction-running');
+  });
+
+  Future<void> scrollToEnd(WidgetTester tester, Finder scrollable) async {
+    final position = tester.state<ScrollableState>(scrollable).position;
+    var previous = -1.0;
+    for (var i = 0; i < 16 && position.maxScrollExtent != previous; i++) {
+      previous = position.maxScrollExtent;
+      position.jumpTo(previous);
+      await tester.pump();
+    }
+    await tester.pump(const Duration(milliseconds: 400));
+  }
+
+  double listBottomInset(WidgetTester tester) {
+    final list = tester.widget<ListView>(find
+        .descendant(
+            of: find.byType(NativeAppShell), matching: find.byType(ListView))
+        .first);
+    return (list.padding! as EdgeInsets).bottom;
+  }
+
+  testWidgets('the end of a long scroll clears the bar (حسابي)',
+      (tester) async {
+    await pumpShell(tester, app(_Stub(), ));
+    await tester.tap(find.descendant(
+      of: find.byType(QsBottomBar),
+      matching: find.text('حسابي'),
+    ));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 700));
+    await scrollToEnd(tester, homeScrollable());
+    expect(listBottomInset(tester),
+        greaterThanOrEqualTo(QsSpace.bottomBarClearance),
+        reason: 'the page has to carry the bar\'s room, or its last row '
+            'comes to rest under the pill');
+    // The bar leaves on a scroll-down, so the frame that proves the last row
+    // clears it has to be taken with the bar back on screen.
+    await tester.drag(homeScrollable(), const Offset(0, 40));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.byType(QsBottomBar), findsOneWidget);
+    await capture(tester, '6-long-scroll-end');
+  });
+
+  testWidgets('the empty state ends above the bar', (tester) async {
+    await pumpShell(tester, app(_Stub(empty: true)));
+    await scrollToEnd(tester, homeScrollable());
+    expect(listBottomInset(tester),
+        greaterThanOrEqualTo(QsSpace.bottomBarClearance),
+        reason: 'the empty state is the last thing on the page');
+    await tester.drag(homeScrollable(), const Offset(0, 40));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await capture(tester, '7-empty-state-end');
+  });
+
+  testWidgets('dark: the same frames', (tester) async {
+    await pumpShell(tester, app(_Stub(), dark: true));
+    await tester.tap(find.descendant(
+      of: find.byType(QsHeaderBar),
+      matching: find.byIcon(Icons.notifications_active_rounded),
+    ));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump(const Duration(milliseconds: 300));
+    await capture(tester, '1d-notifications-panel');
+  });
+
+  testWidgets('dark: top bar at rest and mid-scroll, bottom bar',
+      (tester) async {
+    await pumpShell(tester, app(_Stub(), dark: true));
+    await capture(tester, '2d-top-bar-at-rest');
+    final atRest = titleSize(tester);
+    await tester.drag(homeScrollable(), const Offset(0, -260));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump(const Duration(milliseconds: 300));
+    await capture(tester, '3d-top-bar-mid-scroll');
+    expect(titleSize(tester), atRest);
+    await tester.drag(homeScrollable(), const Offset(0, 120));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump(const Duration(milliseconds: 300));
+    await capture(tester, '4d-bottom-bar');
+  });
+
+  testWidgets('dark: the create screen while the file is being read',
+      (tester) async {
+    await pumpCreate(tester, dark: true);
+    await capture(tester, '5d-extraction-running');
   });
 }

@@ -683,7 +683,13 @@ abstract final class QsSpace {
   /// Bottom scroll clearance on the main destinations, where the
   /// floating bottom bar overlays the page: the last card must be able
   /// to scroll fully clear of the bar (its height plus breathing room).
-  static const bottomBarClearance = 118.0;
+  /// Room under a page's last row for the floating bar: the bar's own height
+  /// (raised centre included) plus a gap, so the last row comes to rest above
+  /// the glass instead of under it. It went from 118 to 140 when the bar
+  /// became a glass pill with discs and the gap had to read as a gap
+  /// (Youssef, 2026-12-26: "a bar that covers text is worse than a bar that
+  /// leaves a gap").
+  static const bottomBarClearance = 140.0;
 
   /// The same clearance for the device in hand. The floating bar stands
   /// on the gesture/navigation inset as well, so a phone whose inset is

@@ -550,8 +550,11 @@ class _ProfileViewState extends State<ProfileView> {
         child: ListView(
           controller: _scroll,
           physics: const AlwaysScrollableScrollPhysics(),
-          // The shell reserves the floating bar's strip for every page now.
-          padding: const EdgeInsets.only(bottom: QsSpace.xl),
+          // The bar floats over the page, so the page carries the room:
+          // without it the last row came to rest under the pill
+          // (Youssef, 2026-12-26, on the frame where the bar covered text).
+          padding: EdgeInsets.only(
+              bottom: QsSpace.bottomBarClearanceFor(context)),
           children: [
             if (widget.loading)
               const _ProfileSkeleton()

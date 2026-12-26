@@ -2787,12 +2787,17 @@ class QsHeaderBar extends StatelessWidget {
             gradient: LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
+              // A long tail, not a step: the old two-stop wash ended in a
+              // hard line, and card corners crossing it read as bright
+              // smudges instead of depth (Youssef, 2026-12-26).
               colors: [
                 frost,
-                frost.withValues(alpha: frost.a * .72),
-                frost.withValues(alpha: frost.a * .06),
+                frost.withValues(alpha: frost.a * .82),
+                frost.withValues(alpha: frost.a * .45),
+                frost.withValues(alpha: frost.a * .12),
+                frost.withValues(alpha: 0),
               ],
-              stops: const [0, .58, 1],
+              stops: const [0, .42, .68, .88, 1],
             ),
             border: Border(
               bottom: BorderSide(color: t.lineStrong.withValues(alpha: .5)),
