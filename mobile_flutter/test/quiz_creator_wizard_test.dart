@@ -213,6 +213,10 @@ void main() {
     expect(find.text('اختبار العواصم'), findsOneWidget);
     expect(find.textContaining('1 مكتمل من 1 سؤال'), findsOneWidget);
     expect(find.text('30 دقيقة'), findsOneWidget);
+    // The review step builds lazily: the summary card is below the fold until
+    // it is scrolled to.
+    await tester.scrollUntilVisible(find.text('كل الأسئلة مكتملة'), 200,
+        scrollable: _stepScrollable());
     expect(find.text('كل الأسئلة مكتملة'), findsOneWidget);
     await _tap(tester, 'حفظ ونشر الاختبار');
     expect(harness.saves, 1);

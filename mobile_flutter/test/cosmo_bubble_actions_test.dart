@@ -139,7 +139,9 @@ void main() {
     await _pump(tester, sending: true, stage: CosmoStage.thinking);
     expect(find.text('السؤال عند Cosmo'), findsOneWidget);
     expect(find.text('بيكتب الرد'), findsOneWidget);
-    expect(find.text('Cosmo بيكتب الرد…'), findsOneWidget);
+    // The drive pumps CosmoStage.thinking, and the screen's own words for that
+    // stage are «Cosmo بيفكّر…»; the writing stage says «بيكتب الرد».
+    expect(find.text('Cosmo بيفكّر…'), findsOneWidget);
   });
 
   test('stopping closes the request rather than flipping a flag', () {
