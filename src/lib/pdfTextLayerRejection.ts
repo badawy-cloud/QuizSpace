@@ -6,9 +6,9 @@
  * the pages in the browser and send them as images. Handing the PDF to the provider instead looks like
  * a fallback and is not one, because the provider reads the same broken layer out of the file.
  *
- * The token is the contract; the two halves live in different bundles and share nothing else.
+ * The code is the contract; the two halves live in different bundles and share nothing else.
  */
-import { isReversedArabicLine } from '../../worker/src/pdfTextLines';
+import { isReversedArabicLine, isUnreadableTextLayer } from '../../worker/src/pdfTextLines';
 
 export const PDF_TEXT_LAYER_REJECTED = 'PDF_TEXT_LAYER_REJECTED';
 
@@ -17,11 +17,42 @@ export interface PdfTextLayerRejection {
   reader: string;
   /** How many characters that reader returned, so the notice can be specific. */
   chars: number;
+  /** The worker's own sentence for the reader, in both languages. */
+  message?: { ar: string; en: string };
 }
 
-/** Reads the worker's rejection out of a job error message, or null for any other failure. */
+/**
+ * Reads the worker's rejection out of a job error message, or null for any other failure.
+ *
+ * Two shapes are understood. The current one is the worker's structured error: a stable code plus the
+ * sentence to show, so this side renders the worker's words rather than inventing its own. The older
+ * one - the bare `PDF_TEXT_LAYER_REJECTED|reader|chars` token - is still read, because a job created by
+ * the previous worker can still be polled.
+ */
 export function parsePdfTextLayerRejection(message: unknown): PdfTextLayerRejection | null {
   const text = String(message ?? '').trim();
+  if (!text) return null;
+  if (text.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(text) as {
+        code?: unknown;
+        reader?: unknown;
+        chars?: unknown;
+        message?: { ar?: unknown; en?: unknown };
+      };
+      if (parsed?.code === PDF_TEXT_LAYER_REJECTED) {
+        const ar = typeof parsed.message?.ar === 'string' ? parsed.message.ar : '';
+        const en = typeof parsed.message?.en === 'string' ? parsed.message.en : '';
+        return {
+          reader: String(parsed.reader ?? ''),
+          chars: Number(parsed.chars) || 0,
+          message: ar || en ? { ar, en } : undefined,
+        };
+      }
+    } catch {
+      // Not the structured shape. The legacy check below is the only other one there is.
+    }
+  }
   if (!text.startsWith(`${PDF_TEXT_LAYER_REJECTED}|`)) return null;
   const [, reader = '', chars = '0'] = text.split('|');
   return { reader, chars: Number(chars) || 0 };
@@ -29,27 +60,11 @@ export function parsePdfTextLayerRejection(message: unknown): PdfTextLayerReject
 
 /** What the reader is told when the pages had to be drawn instead of read. */
 export function pdfTextLayerRejectionNotice(rejection: PdfTextLayerRejection): string {
+  if (rejection.message?.ar) return rejection.message.ar;
   const size = rejection.chars > 0 ? ` (${rejection.chars} حرفًا)` : '';
   return `طبقة النص داخل الملف مش مقروءة${size}، فقرأنا صفحاته كصور بدلًا منها.`;
 }
 
-/** Arabic script, including the presentation forms a broken export leaves behind. */
-const ARABIC_SCRIPT = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
-/** Letters that make a run read as Arabic rather than as symbols that happen to sit in the block. */
-const ARABIC_LETTER = /[\u0621-\u064A\u066E-\u06D3\u06FA-\u06FF]/;
-/** What a real document keeps: letters, digits, spaces and punctuation. Everything else is noise. */
-const VISIBLE_ALLOWED = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFFA-Za-z0-9\s\u2000-\u206F\u00A0-\u00BF\u060C\u061B\u061F\u066A-\u066D\u2010-\u2027\u2030-\u205E\u2190-\u21FF]/;
-
-/**
- * True when a page is written in Arabic and the Arabic its layer holds is not readable.
- *
- * The same rule the worker applies to a whole PDF, applied here one page at a time: this side is the
- * one that can draw a page, so a page whose layer is noise is drawn and read as an image instead of
- * being transcribed from characters that were never the document.
- *
- * Only a page whose own script is Arabic is judged. An English page that carries an Arabic heading has
- * a clean layer, and drawing it would trade a correct read for a slower, lossier one.
- */
 /**
  * True when a page's own layer is real Arabic letters in the wrong order.
  *
@@ -73,19 +88,15 @@ export function readsReversedArabic(text: string): boolean {
   return judged >= 2 && reversed / judged > 0.5;
 }
 
+/**
+ * True when a page is written in Arabic and the Arabic its layer holds is not readable.
+ *
+ * This side is the one that can draw a page, so a page whose layer is noise is drawn and read as an
+ * image instead of being transcribed from characters that were never the document. The rule itself is
+ * the worker's, shared rather than copied: the worker applies it to each page of a PDF's own text layer
+ * when it reads the file, and this side applies it to each page of a scan, so the two cannot drift on
+ * what "unreadable" means.
+ */
 export function isUnreadableArabicLayer(text: string): boolean {
-  const value = String(text ?? '');
-  if (!ARABIC_SCRIPT.test(value)) return false;
-  const visible = value.replace(/\s+/g, '');
-  if (!visible) return false;
-  // Which script the page is written in, counted over letters alone: digits, punctuation and the
-  // Arabic-Indic numerals an Arabic page carries say nothing about the language of the page.
-  const letters = value.match(/[A-Za-z\u0621-\u064A\u066E-\u06D3\u06FA-\u06FF]/g) || [];
-  const arabicLetters = letters.filter(char => ARABIC_LETTER.test(char)).length;
-  if (!letters.length || arabicLetters / letters.length < 0.5) return false;
-  const noise = Array.from(visible).filter(char => !VISIBLE_ALLOWED.test(char)).length;
-  if (noise / visible.length > 0.12) return true;
-  const words = value.split(/\s+/).filter(Boolean);
-  const singleLetters = words.filter(word => word.length === 1 && ARABIC_LETTER.test(word)).length;
-  return words.length >= 5 && singleLetters / words.length >= 0.35;
+  return isUnreadableTextLayer(text);
 }
