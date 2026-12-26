@@ -112,11 +112,23 @@ void main() {
     await _open(tester, fake);
 
     expect(fake.fetches, 1, reason: 'the stored job was never read back');
-    expect(find.textContaining('اتقرأ 2 سؤال'), findsOneWidget,
+    // The wizard is what the member is looking at, so it is what the test reads:
+    // the questions the closed run produced, and the note that says where they
+    // came from. Asserting on the tree alone would depend on which step happens
+    // to be open, and the point here is the data, not the step.
+    final form = tester.widget<QuizCreatorForm>(find.byType(QuizCreatorForm));
+    final questions = form.questions
+        .map((question) => question.question.text.trim())
+        .where((text) => text.isNotEmpty)
+        .toList();
+    expect(questions, contains(_question),
         reason: 'the questions from the closed run never reached the form');
-    expect(find.textContaining(_fileName), findsWidgets,
+    expect(questions.length, 2);
+    expect(form.extractionNote ?? '', contains('اتقرأ 2 سؤال'),
+        reason: 'the member was not told what came back');
+    expect(form.extractionNote ?? '', contains(_fileName),
         reason: 'the member was not told which file came back');
-    expect(find.text('اختبار من الملف'), findsWidgets,
+    expect(form.titleController.text, 'اختبار من الملف',
         reason: 'the title the file produced did not reach the form');
     // The id is spent once its questions are in the form.
     final stored = await const ExtractionJobStore().read(_member);
@@ -130,7 +142,9 @@ void main() {
 
     await _open(tester, fake);
 
-    expect(find.text(extractionKeepsRunningMessage), findsOneWidget);
+    final form = tester.widget<QuizCreatorForm>(find.byType(QuizCreatorForm));
+    expect(form.extractionNote, extractionKeepsRunningMessage,
+        reason: 'the member was not told the file is still being read');
     final stored = await const ExtractionJobStore().read(_member);
     expect(stored?.id, 'job-1',
         reason: 'the id has to survive, or the work is paid for twice');
