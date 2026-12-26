@@ -43,7 +43,6 @@ import 'package:quizspace_mobile/main.dart' as app;
 import 'package:quizspace_mobile/models/quiz_models.dart';
 import 'package:quizspace_mobile/screens/admin_overview_screen.dart';
 import 'package:quizspace_mobile/screens/admin_quiz_editor_screen.dart';
-import 'package:quizspace_mobile/screens/auth_screen.dart';
 import 'package:quizspace_mobile/screens/quiz_solve_screen.dart';
 import 'package:quizspace_mobile/services/extraction_service.dart';
 import 'uat_frames.dart';

@@ -18,7 +18,6 @@ import 'package:quizspace_mobile/design/qs_widgets.dart';
 import 'package:quizspace_mobile/main.dart' as app;
 import 'package:quizspace_mobile/screens/admin_overview_screen.dart';
 import 'package:quizspace_mobile/screens/admin_quiz_editor_screen.dart';
-import 'package:quizspace_mobile/screens/auth_screen.dart';
 import 'package:quizspace_mobile/screens/cosmo_screen.dart';
 import 'package:quizspace_mobile/screens/native_app_shell.dart';
 import 'package:quizspace_mobile/services/cosmo_attachments.dart';

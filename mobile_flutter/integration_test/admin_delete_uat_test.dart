@@ -16,7 +16,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:quizspace_mobile/design/qs_widgets.dart';
 import 'package:quizspace_mobile/main.dart' as app;
-import 'package:quizspace_mobile/screens/auth_screen.dart';
 import 'package:quizspace_mobile/screens/native_app_shell.dart';
 import 'uat_frames.dart';
 

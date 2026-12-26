@@ -132,6 +132,7 @@ timeout --signal=TERM --kill-after=120s "$timeout_seconds" \
     --dart-define=UAT_ADMIN_DELETE_TITLE="${UAT_ADMIN_DELETE_TITLE:-}" \
     --dart-define=UAT_ADMIN_SAVE_TITLE="${UAT_ADMIN_SAVE_TITLE:-}" \
     --dart-define=UAT_ADMIN_SAVE_NEW_TITLE="${UAT_ADMIN_SAVE_NEW_TITLE:-}" \
+    --dart-define=UAT_SEND_FEEDBACK="${UAT_SEND_FEEDBACK:-0}" \
   2>&1 | tee "logs/drive-$name.log"
 code=${PIPESTATUS[0]}
 

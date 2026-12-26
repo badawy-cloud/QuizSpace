@@ -29,7 +29,6 @@ import 'package:integration_test/integration_test.dart';
 import 'package:quizspace_mobile/data/quizspace_repository.dart';
 import 'package:quizspace_mobile/main.dart' as app;
 import 'package:quizspace_mobile/security/pinned_http.dart';
-import 'package:quizspace_mobile/screens/auth_screen.dart';
 import 'package:quizspace_mobile/screens/native_app_shell.dart';
 import 'uat_frames.dart';
 

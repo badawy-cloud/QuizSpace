@@ -36,6 +36,12 @@ class ThemeFlipLayer extends StatefulWidget {
   /// Production never touches it.
   static Duration coverDuration = const Duration(milliseconds: 240);
 
+  /// Set by a drive that has to see the cover. The emulator runs with system
+  /// animations off, which is exactly the case this widget deliberately skips
+  /// (reduce-motion), so without this a run can never photograph the sheet -
+  /// it only ever catches the app after the flip. Production never sets it.
+  static bool? forceCover;
+
   /// If covering has not finished by this point, the animation is treated as
   /// unavailable: the theme commits and the cover opens at once.
   static const Duration coverCeiling = Duration(milliseconds: 900);
@@ -86,6 +92,7 @@ class _ThemeFlipLayerState extends State<ThemeFlipLayer>
   /// in front gets the immediate flip instead.
   bool get _canAnimate {
     if (!mounted || _disposed) return false;
+    if (ThemeFlipLayer.forceCover == true) return true;
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     if (lifecycle != null && lifecycle != AppLifecycleState.resumed) {
       return false;

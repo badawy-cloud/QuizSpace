@@ -85,7 +85,12 @@ void main() {
       // cover is slowed for this drive only, so the frame shows it mid-flight
       // rather than the page it already finished revealing.
       final restore = ThemeFlipLayer.coverDuration;
+      final restoreForce = ThemeFlipLayer.forceCover;
       ThemeFlipLayer.coverDuration = const Duration(milliseconds: 3000);
+      // The emulator runs with system animations off, so the widget's own
+      // reduce-motion rule would skip the cover and the frame would only ever
+      // show the app after the flip.
+      ThemeFlipLayer.forceCover = true;
       await uatShot(binding, '01-theme-before');
       final flip = pref.set(
           before == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark);
@@ -99,6 +104,7 @@ void main() {
       await uatShot(binding, '03-theme-cover-full');
       await flip;
       ThemeFlipLayer.coverDuration = restore;
+      ThemeFlipLayer.forceCover = restoreForce;
       await _wait(tester, seconds: 2);
       await tester.pump(const Duration(milliseconds: 500));
       await uatShot(binding, '04-theme-after');
