@@ -1,9 +1,10 @@
-import 'dart:io';
+import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../data/quizspace_repository.dart';
@@ -1109,8 +1110,9 @@ class _CosmoFileCardState extends State<CosmoFileCard> {
         if (!mounted) return;
         setState(() {
           _busy = false;
-          _note =
-              'اتحفظ «${saved.path.split('/').last}» في ملفات التطبيق، PDF ملوّن جاهز للمذاكرة والطباعة.';
+          _note = saved == null
+              ? 'مفيش ملف اتحفظ. اضغط تاني واختار مكان الحفظ.'
+              : 'اتحفظ «${saved.split('/').last}» في المكان اللي اخترته، PDF ملوّن جاهز للمذاكرة والطباعة.';
         });
         return;
       }
@@ -1122,13 +1124,17 @@ class _CosmoFileCardState extends State<CosmoFileCard> {
         });
         return;
       }
-      final directory = await getApplicationDocumentsDirectory();
-      final saved = File('${directory.path}/${file.fileName}');
-      await saved.writeAsString(text);
+      final saved = await FilePicker.platform.saveFile(
+        dialogTitle: 'احفظ الملف',
+        fileName: file.fileName,
+        bytes: Uint8List.fromList(utf8.encode(text)),
+      );
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _note = 'اتحفظ «${file.fileName}» في ملفات التطبيق.';
+        _note = saved == null
+            ? 'مفيش ملف اتحفظ. اضغط تاني واختار مكان الحفظ.'
+            : 'اتحفظ «${saved.split('/').last}» في المكان اللي اخترته.';
       });
     } catch (_) {
       if (!mounted) return;

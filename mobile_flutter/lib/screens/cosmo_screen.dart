@@ -1929,7 +1929,8 @@ class _MessageBubble extends StatelessWidget {
   }
 
   /// The answer as the styled PDF document (cover, contents, coloured
-  /// sections), saved to the app documents folder. Fail-soft in Arabic.
+  /// sections), saved where the member chooses in the system dialog. Fail-soft
+  /// in Arabic.
   Future<void> _exportPdf(BuildContext context) async {
     final messenger = ScaffoldMessenger.of(context);
     try {
@@ -1939,8 +1940,9 @@ class _MessageBubble extends StatelessWidget {
       );
       if (!context.mounted) return;
       messenger.showSnackBar(SnackBar(
-          content:
-              Text('اتحفظ «${saved.path.split('/').last}» في ملفات التطبيق')));
+          content: Text(saved == null
+              ? 'مفيش ملف اتحفظ. اضغط تاني واختار مكان الحفظ.'
+              : 'اتحفظ «${saved.split('/').last}» في المكان اللي اخترته')));
     } catch (_) {
       if (!context.mounted) return;
       messenger.showSnackBar(const SnackBar(

@@ -1,11 +1,10 @@
-import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/painting.dart';
-import 'package:path_provider/path_provider.dart';
+import 'package:file_picker/file_picker.dart';
 
 import '../design/qs_fonts.dart';
 import '../design/qs_tokens.dart';
@@ -266,17 +265,29 @@ Future<Uint8List> buildCosmoPdf({
   return _assemblePdf(images, cleanTitle);
 }
 
-/// Builds the PDF and saves it in the app documents folder, returning the
-/// file. Throws on failure; callers say so in Arabic, fail-soft.
-Future<File> saveCosmoStyledPdf({
+/// Builds the styled PDF and hands it to the system save dialog, so the member
+/// picks where it lands: Downloads, Drive, anywhere they can open it later.
+///
+/// The app's own documents folder is private on Android. A PDF written there
+/// exists, but no file manager on the phone can show it and nothing in the app
+/// can reopen it, so «اتحفظ» was true and useless at the same time. The save has
+/// to go through the picker for the file to be really his.
+///
+/// Returns the location it was saved to, or null when he cancelled the dialog.
+Future<String?> saveCosmoStyledPdf({
   required String title,
   required String markdown,
 }) async {
   final bytes = await buildCosmoPdf(title: title, markdown: markdown);
-  final directory = await getApplicationDocumentsDirectory();
-  final file = File('${directory.path}/${cosmoPdfFileName(title)}');
-  await file.writeAsBytes(bytes, flush: true);
-  return file;
+  // The same call the backup download in the security cards uses: a name and
+  // the bytes, no type filter. On Android the picker writes the bytes itself
+  // and hands back where they landed; a custom type filter is ignored there
+  // and only adds a way for the call to fail.
+  return FilePicker.platform.saveFile(
+    dialogTitle: 'احفظ ملف PDF',
+    fileName: cosmoPdfFileName(title),
+    bytes: bytes,
+  );
 }
 
 Future<Uint8List> _rasterise(ui.Picture picture) async {

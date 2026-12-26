@@ -72,6 +72,45 @@ focus_pid=$!
 
 bash tool/device_frames.sh start "$name"
 
+# The system save dialog is not in the Flutter tree, so the cosmo-save drive
+# cannot press it and cannot see it. This answers it from the host: it waits for
+# DocumentsUI to come to the front, taps its save button, and then lists what
+# actually landed in Downloads. That listing is the proof the file is the
+# member's, not the app's.
+cosmo_save_pid=""
+if [ "$name" = "cosmo-save" ]; then
+  (
+    proof="logs/cosmo-save-proof.txt"
+    : > "$proof"
+    echo "waiting for the system save dialog" >> "$proof"
+    for _ in $(seq 1 90); do
+      front=$(adb -s "$serial" shell dumpsys window 2>/dev/null | grep -m1 'mCurrentFocus')
+      if printf '%s' "$front" | grep -qi 'documentsui'; then
+        echo "dialog: $front" >> "$proof"
+        adb -s "$serial" shell uiautomator dump /sdcard/qs-ui.xml >/dev/null 2>&1 || true
+        adb -s "$serial" shell cat /sdcard/qs-ui.xml > "logs/cosmo-save-ui.xml" 2>/dev/null || true
+        bounds=$(tr '>' '\n' < "logs/cosmo-save-ui.xml" 2>/dev/null \
+          | grep -iE 'text="(SAVE|Save|حفظ)"' \
+          | grep -oE 'bounds="\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]"' \
+          | head -1)
+        echo "save button: ${bounds:-not found}" >> "$proof"
+        if [ -n "$bounds" ]; then
+          xy=$(printf '%s' "$bounds" | tr -d 'bounds="[]' \
+            | awk -F, '{printf "%d %d", ($1+$3)/2, ($2+$4)/2}')
+          adb -s "$serial" shell input tap $xy >> "$proof" 2>&1 || true
+          sleep 4
+        fi
+        adb -s "$serial" shell ls -l /sdcard/Download >> "$proof" 2>&1 || true
+        adb -s "$serial" shell ls -l /sdcard/Documents >> "$proof" 2>&1 || true
+        exit 0
+      fi
+      sleep 2
+    done
+    echo "no system save dialog came to the front" >> "$proof"
+  ) &
+  cosmo_save_pid=$!
+fi
+
 timeout --signal=TERM --kill-after=120s "$timeout_seconds" \
   flutter drive \
     --driver=integration_test/integration_test_driver.dart \
@@ -97,6 +136,7 @@ timeout --signal=TERM --kill-after=120s "$timeout_seconds" \
 code=${PIPESTATUS[0]}
 
 kill "$focus_pid" 2>/dev/null || true
+[ -n "${cosmo_save_pid:-}" ] && kill "$cosmo_save_pid" 2>/dev/null
 bash tool/device_frames.sh stop "$name"
 focused_window | tee "logs/focus-after-$name.txt"
 

@@ -317,6 +317,14 @@ jobs:
             timeout: 35
             drive_seconds: '1800'
             soft: false
+          # The Cosmo file card's save: the dialog is a system window, so the
+          # drive holds and the host answers it (tool/run_drive.sh), then lists
+          # what landed in Downloads.
+          - drive: cosmo-save
+            target: integration_test/cosmo_save_uat_test.dart
+            timeout: 30
+            drive_seconds: '1500'
+            soft: false
           # The three pieces from the December UI packs: the feedback sheet,
           # the theme flip under its cover, and the whiteboard's Gold/Diamond
           # lock read from the server's own membership answer.
