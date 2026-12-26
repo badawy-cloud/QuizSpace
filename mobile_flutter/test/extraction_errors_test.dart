@@ -25,6 +25,36 @@ void main() {
           reason: 'and what to do instead');
     });
 
+    test('the newer JSON shape is read, sentence and all', () {
+      const raw = '{"code":"PDF_TEXT_LAYER_REJECTED","reader":"pdfjs","chars":13890,'
+          '"message":{"ar":"طبقة النص داخل الملف مش مقروءة (13890 حرفًا)، فقرأنا صفحاته كصور بدلًا منها.",'
+          '"en":"The file\'s own text layer could not be read (13890 characters), so its pages were read as images instead."}}';
+      final rejection = PdfTextLayerRejection.parse(raw);
+      expect(rejection, isNotNull, reason: 'a JSON rejection is still a rejection');
+      expect(rejection!.reader, 'pdfjs');
+      expect(rejection.chars, 13890);
+      expect(rejection.arabicMessage, startsWith('طبقة النص داخل الملف مش مقروءة'));
+
+      final shown = memberFacingExtractionError(raw);
+      expect(shown, rejection.arabicMessage,
+          reason: 'the worker writes that sentence for a member, so it is shown as written');
+      expect(shown.contains('PDF_TEXT_LAYER_REJECTED'), isFalse);
+      expect(shown.contains('{'), isFalse);
+    });
+
+    test('a JSON rejection with no sentence gets the app\'s own line', () {
+      const raw = '{"code":"PDF_TEXT_LAYER_REJECTED","reader":"pdf-text-fallback","chars":0}';
+      expect(PdfTextLayerRejection.parse(raw), isNotNull);
+      expect(memberFacingExtractionError(raw), extractionTextLayerMessage);
+    });
+
+    test('JSON that is not a rejection is not mistaken for one', () {
+      expect(PdfTextLayerRejection.parse('{"code":"not_available"}'), isNull);
+      expect(PdfTextLayerRejection.parse('{"broken":'), isNull);
+      expect(memberFacingExtractionError('{"code":"not_available"}'),
+          extractionUnknownFailureMessage);
+    });
+
     test('the other reader parses the same way', () {
       final rejection =
           PdfTextLayerRejection.parse('PDF_TEXT_LAYER_REJECTED|pdf-text-fallback|25889');

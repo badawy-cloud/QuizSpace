@@ -7,6 +7,8 @@
 /// belong. Everything the app shows about a failed extraction goes through here.
 library;
 
+import 'dart:convert';
+
 /// The worker's way of saying a PDF's own text layer cannot be read.
 const String pdfTextLayerRejectedCode = 'PDF_TEXT_LAYER_REJECTED';
 
@@ -14,20 +16,71 @@ const String pdfTextLayerRejectedCode = 'PDF_TEXT_LAYER_REJECTED';
 /// it there was. The counts are not shown to a member; they are kept so a test
 /// and a log can tell one rejection from another.
 class PdfTextLayerRejection {
-  const PdfTextLayerRejection({required this.reader, required this.chars});
+  const PdfTextLayerRejection({
+    required this.reader,
+    required this.chars,
+    this.arabicMessage = '',
+  });
 
   final String reader;
   final int chars;
 
-  /// Reads `PDF_TEXT_LAYER_REJECTED|<reader>|<chars>` out of a job error, or
-  /// null for anything else.
+  /// The worker's own sentence for a member, when the rejection carried one.
+  /// Newer jobs send it; a job queued before that shape existed does not.
+  final String arabicMessage;
+
+  /// Reads a rejection out of a job error, or null for anything else.
+  ///
+  /// Two shapes exist. A job queued since the worker started writing sentences
+  /// reports JSON: `{"code":"PDF_TEXT_LAYER_REJECTED","reader":"pdfjs",
+  /// "chars":13890,"message":{"ar":"…","en":"…"}}`. Anything older reports the
+  /// pipe form `PDF_TEXT_LAYER_REJECTED|<reader>|<chars>`. Both are read here so
+  /// neither reaches a member as a code.
   static PdfTextLayerRejection? parse(String message) {
     final text = message.trim();
+    if (text.isEmpty) return null;
+    if (text.startsWith('{')) {
+      final fromJson = _fromJson(text);
+      if (fromJson != null) return fromJson;
+    }
     if (!text.startsWith('$pdfTextLayerRejectedCode|')) return null;
     final parts = text.split('|');
     final reader = parts.length > 1 ? parts[1].trim() : '';
     final chars = parts.length > 2 ? int.tryParse(parts[2].trim()) ?? 0 : 0;
     return PdfTextLayerRejection(reader: reader, chars: chars < 0 ? 0 : chars);
+  }
+
+  static PdfTextLayerRejection? _fromJson(String text) {
+    Object? decoded;
+    try {
+      decoded = jsonDecode(text);
+    } catch (_) {
+      return null;
+    }
+    if (decoded is! Map) return null;
+    final map = decoded;
+    final code = (map['code'] ?? map['error'] ?? map['error_code'] ?? '').toString().trim();
+    if (code != pdfTextLayerRejectedCode) return null;
+    final reader = (map['reader'] ?? '').toString().trim();
+    final rawChars = map['chars'];
+    final chars = rawChars is num ? rawChars.round() : int.tryParse('${rawChars ?? ''}') ?? 0;
+    // The sentence is the part a member reads. It is taken only when it is
+    // written in Arabic; an English-only payload leaves the app to say it its
+    // own way.
+    var arabic = '';
+    final message = map['message'];
+    if (message is Map) {
+      final ar = (message['ar'] ?? '').toString().trim();
+      if (ar.isNotEmpty) arabic = ar;
+    } else if (message is String) {
+      arabic = message.trim();
+    }
+    if (arabic.isNotEmpty && !RegExp(r'[\u0600-\u06FF]').hasMatch(arabic)) arabic = '';
+    return PdfTextLayerRejection(
+      reader: reader,
+      chars: chars < 0 ? 0 : chars,
+      arabicMessage: arabic,
+    );
   }
 }
 
@@ -69,8 +122,15 @@ final RegExp _internalCode = RegExp(
 String memberFacingExtractionError(String? raw) {
   final message = (raw ?? '').trim();
   if (message.isEmpty) return extractionUnknownFailureMessage;
-  if (PdfTextLayerRejection.parse(message) != null) {
-    return extractionTextLayerMessage;
+  final rejection = PdfTextLayerRejection.parse(message);
+  if (rejection != null) {
+    // A job that carries the worker's own Arabic sentence gets that sentence:
+    // it is written for a member and it describes what the worker did with the
+    // file. A job old enough to carry only the pipe form falls back to the
+    // app's own line, because the worker of that day did nothing for it.
+    return rejection.arabicMessage.isNotEmpty
+        ? rejection.arabicMessage
+        : extractionTextLayerMessage;
   }
   if (_internalCode.hasMatch(message)) return extractionUnknownFailureMessage;
   if (!_arabic.hasMatch(message)) return extractionUnknownFailureMessage;
