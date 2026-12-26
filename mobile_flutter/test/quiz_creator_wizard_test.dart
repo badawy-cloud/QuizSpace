@@ -142,9 +142,21 @@ Future<void> _tap(WidgetTester tester, String label) async {
 }
 
 Future<void> _completeFirstQuestion(WidgetTester tester) async {
-  await tester.enterText(find.byType(TextField).at(0), 'إيه عاصمة مصر؟');
-  await tester.enterText(find.byType(TextField).at(1), 'القاهرة');
-  await tester.enterText(find.byType(TextField).at(2), 'أسوان');
+  // The question card sits below the fold on a phone, and the step is a lazy
+  // list: its fields are not built until it is scrolled to, so entering text
+  // into index 0 found nothing to type into (run 51936646126).
+  for (final field in <int, String>{
+    0: 'إيه عاصمة مصر؟',
+    1: 'القاهرة',
+    2: 'أسوان',
+  }.entries) {
+    await tester.scrollUntilVisible(
+      find.byType(TextField).at(field.key),
+      160,
+      scrollable: _stepScrollable(),
+    );
+    await tester.enterText(find.byType(TextField).at(field.key), field.value);
+  }
   await tester.pumpAndSettle();
 }
 
@@ -343,6 +355,10 @@ void main() {
     await _tap(tester, 'التالي');
     expect(find.text('المراجعة والنشر'), findsOneWidget);
     expect(find.text('ملخص الاختبار'), findsOneWidget);
+    // The review's last card is below the fold on a phone and the step builds
+    // lazily, so it has to be scrolled to before it exists.
+    await tester.scrollUntilVisible(find.text('قبل النشر'), 200,
+        scrollable: _stepScrollable());
     expect(find.text('قبل النشر'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
