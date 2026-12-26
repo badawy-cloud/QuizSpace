@@ -40,6 +40,7 @@ import { handleFeedbackRoutes } from './routes/feedbackRoute';
 import { handleCosmoRoutes } from './cosmoRoutes';
 import { handleExtractionRoutes } from './extractionRoutes';
 import { deleteStaleExtractionUploads } from './extraction/storage';
+import { sweepStalledExtractionJobs } from './extraction/stalledJobs';
 import { requirePaidAssistant } from './paidGate';
 import { checkAiDailyCap } from './aiDailyCaps';
 import { handleQuizClassifyRoutes } from './routes/quizClassifyRoutes';
@@ -330,20 +331,14 @@ async function handler(request: Request, env: Env, _ctx: WorkerExecutionContext)
       const dbAuthHeader = serviceAuthHeader(env);
       if (!dbAuthHeader) return json({ error: 'Extraction storage is not configured.' }, 503, headers);
       if (path === '/api/ai/extraction-jobs') {
+        // A read reads. Reviving a stalled job belongs to the cron (sweepStalledExtractionJobs): a GET
+        // that can start work is how a slow page load ends up launching an extraction.
         const jobs = await listActiveExtractionJobs(env, dbAuthHeader, userId);
-        const resumable: ExtractionJobRow[] = [];
-        for (const job of jobs) {
-          const current = await restartExpiredJob(env, dbAuthHeader, job);
-          if (current.status === 'pending') await scheduleExtractionJob(env, dbAuthHeader, current.id);
-          resumable.push(current);
-        }
-        return json({ jobs: resumable.map(publicExtractionJob) }, 200, headers);
+        return json({ jobs: jobs.map(publicExtractionJob) }, 200, headers);
       }
       const jobId = path.split('/').pop() || '';
-      let job = await getExtractionJob(env, dbAuthHeader, jobId, userId);
+      const job = await getExtractionJob(env, dbAuthHeader, jobId, userId);
       if (!job) return json({ error: 'Extraction job not found' }, 404, headers);
-      job = await restartExpiredJob(env, dbAuthHeader, job);
-      if (job.status === 'pending') await scheduleExtractionJob(env, dbAuthHeader, job.id);
       return json(publicExtractionJob(job), 200, headers);
     }
 
@@ -559,6 +554,11 @@ export default {
     ctx.waitUntil(sendOfferEmails(env).catch(error => console.error('Offer emails failed', error)));
     ctx.waitUntil(deleteExpiredCosmoFiles(env).catch(error => console.error('Cosmo file cleanup failed', error)));
     ctx.waitUntil(deleteStaleExtractionUploads(env).catch(error => console.error('Extraction upload sweep failed', error)));
+    // A job outlives the client that started it, and now it also outlives the client that would have
+    // revived it: recovery belongs to the cron, not to somebody's next page load.
+    ctx.waitUntil(sweepStalledExtractionJobs(env)
+      .then(result => { if (result.requeued) console.log('Stalled extraction sweep', JSON.stringify(result)); })
+      .catch(error => console.error('Stalled extraction sweep failed', error)));
     ctx.waitUntil(expireLapsedSubscriptions(env).catch(error => console.error('Subscription expiry sweep failed', error)));
     ctx.waitUntil(processDueAccountDeletions(env).catch(error => console.error('Account deletion sweep failed', error)));
     // Every quiz that is still filed as عام gets a real subject here, whichever path created it.
