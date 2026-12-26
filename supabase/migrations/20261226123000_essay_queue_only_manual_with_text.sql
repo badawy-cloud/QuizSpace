@@ -18,7 +18,9 @@
 -- XP, history intact). That was a data change, not schema; this file is the exact pair of functions
 -- that are live as of 26 Dec 2026.
 --
--- Last word before this on these two: 20261210114000 (signed-in v2) and 20261111054631 (guest v2).
+-- Last definition of each before this: 20261210114000 (signed-in v2) and 20261111054631 (guest v2).
+-- The last migration to touch the guest function at all is 20261113_security_privileges.sql, which
+-- only REVOKEs and re-GRANTs it and does not redefine the body.
 
 CREATE OR REPLACE FUNCTION public.submit_quiz_attempt_v2(p_quiz_id text, p_taker_id text, p_taker_name text, p_answers jsonb, p_rating integer DEFAULT NULL::integer, p_feedback text DEFAULT ''::text, p_essay_answers jsonb DEFAULT NULL::jsonb, p_client_attempt_key text DEFAULT NULL::text)
  RETURNS TABLE(id text, quiz_id text, taker_id text, taker_name text, score integer, total_questions integer, rating integer, feedback text, created_at timestamp with time zone, attempt_number integer, is_best boolean, xp_awarded integer, review_status text)
