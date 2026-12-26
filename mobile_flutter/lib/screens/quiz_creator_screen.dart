@@ -10,6 +10,7 @@ import '../design/qs_tokens.dart';
 import '../design/qs_widgets.dart';
 import '../models/profile_models.dart';
 import '../services/creator_draft_store.dart';
+import '../services/extraction_errors.dart';
 import '../services/extraction_service.dart';
 import '../services/mobile_ai_service.dart';
 import '../widgets/ai_depth_widgets.dart';
@@ -692,7 +693,7 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
         _uploadProgress = 0;
         _extractionNote = null;
         _error = error is MobileSessionException
-            ? error.message
+            ? memberFacingExtractionError(error.message)
             : 'تعذر استخراج الأسئلة من الملف. حاول مرة أخرى.';
       });
     }

@@ -10,6 +10,7 @@ import '../data/quizspace_repository.dart';
 import '../security/app_integrity.dart';
 import '../security/pinned_http.dart';
 import 'account_security_api.dart';
+import 'extraction_errors.dart';
 
 /// One extraction job as the worker reports it.
 class ExtractionJob {
@@ -149,9 +150,13 @@ class ExtractionService {
       onJob(job);
     }
     if (job.isFailed) {
-      throw MobileSessionException(
-        (job.error ?? '').trim().isEmpty ? 'تعذر استخراج الأسئلة من الملف. جرّب ملفًا آخر.' : job.error!.trim(),
-      );
+      // The worker's own words, filtered: a code like PDF_TEXT_LAYER_REJECTED
+      // reached the screen as-is before this, and a member should never see our
+      // vocabulary. An empty error keeps the plain extraction line.
+      final reported = (job.error ?? '').trim();
+      throw MobileSessionException(reported.isEmpty
+          ? 'تعذر استخراج الأسئلة من الملف. جرّب ملفًا آخر.'
+          : memberFacingExtractionError(reported));
     }
     if (job.questions.isEmpty) throw const MobileSessionException('مفيش أسئلة اتقرأت من الملف ده.');
     return job;
