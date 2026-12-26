@@ -89,13 +89,34 @@ describe('the printed letter attaches by option text, not position', () => {
     expect(applied.rows.map(row => row.correctAnswer)).toEqual(['1948', '30 مادة', 'الجيل الثاني']);
     expect(applied.rows.map(row => row.correctIndex)).toEqual([3, 3, 2]);
     expect(applied.fromPrinted).toBe(3);
+    expect(applied.filled).toBe(0);
+    expect(applied.keptWriter).toBe(0);
     expect(applied.conflicts).toEqual([]);
   });
 
-  it('records a tick that disagrees with the printed line, and the printed line wins', () => {
+  it('keeps the writer\'s answer when the print only came close to an option', () => {
+    // The card's print says «أزرق», which is not any option word for word: the closest option is
+    // «أزرق داكن». That is what a misread chip looks like, and it must not replace the writer's answer.
     const page = `ما لون السماء في يوم صاف؟
 7
 أ) أحمر ✓
+ب) أزرق
+ج) أخضر
+د) أصفر
+الإجابة الصحيحة: (ب) أزرق`;
+    const rows = [{ text: 'ما لون السماء في يوم صاف؟', options: ['أحمر', 'أزرق داكن', 'أخضر', 'أصفر'], correctIndex: 0 }];
+    const identified = applyBadgeIdentity(rows, page);
+    const applied = applyPrintedLetters(identified.rows, identified.blocks);
+    expect(applied.rows[0].correctIndex).toBe(0);
+    expect(applied.keptWriter).toBe(1);
+    expect(applied.filled).toBe(0);
+    expect(applied.kept).toEqual([{ number: 7, writer: 0, printed: 1 }]);
+  });
+
+  it('still lets a print that names the option word for word overrule a writer guess', () => {
+    const page = `ما لون السماء في يوم صاف؟
+7
+أ) أحمر
 ب) أزرق
 ج) أخضر
 د) أصفر
@@ -105,7 +126,8 @@ describe('the printed letter attaches by option text, not position', () => {
     const applied = applyPrintedLetters(identified.rows, identified.blocks);
     expect(applied.rows[0].correctIndex).toBe(1);
     expect(applied.rows[0].answerSource).toBe('key');
-    expect(applied.conflicts).toEqual([{ number: 7, tick: 0, printed: 1 }]);
+    expect(applied.keptWriter).toBe(0);
+    expect(applied.fromPrinted).toBe(1);
   });
 
   it('applies nothing when the printed option text is not among the row options', () => {

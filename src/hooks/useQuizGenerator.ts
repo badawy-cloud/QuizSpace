@@ -373,6 +373,9 @@ export function useQuizGenerator() {
           // What each page actually returned. The banner's "read" count comes from these rows, not
           // from whether a coverage record happened to arrive with them.
           const pageOutcomes: Array<{ pageNumber: number; rows: number; hasCoverage: boolean }> = [];
+          // What the print gave and what the guard kept, over the whole paper: a run has to be able to
+          // say how many answers came from the card's print and how many the writer's own answer held.
+          const printGuard = { filled: 0, keptWriter: 0, conflicts: 0 };
           // Badge identity across the paper: rows identified by wording, answers taken from each
           // card's printed line or tick.
           const allBlocks: PageBlock[] = [];
@@ -440,6 +443,9 @@ export function useQuizGenerator() {
                 // the writer may return chips in stream order where أ sits last.
                 const identity = applyBadgeIdentity(part.questions as any[], parts[index]);
                 const letters = applyPrintedLetters(identity.rows, identity.blocks);
+                printGuard.filled += letters.filled;
+                printGuard.keptWriter += letters.keptWriter;
+                printGuard.conflicts += letters.conflicts.length;
                 part = { ...part, questions: letters.rows as any };
                 allBlocks.push(...identity.blocks);
                 mergeExtractedRows(merged.questions, part.questions);
@@ -460,6 +466,7 @@ export function useQuizGenerator() {
               if (!unreadPages.includes(pageNumber)) unreadPages.push(pageNumber);
             }
           }
+          console.info('SCAN-ANSWER-GUARD', JSON.stringify(printGuard));
           if (!merged.questions.length) throw new Error(merged.warnings[0] || 'تعذر استخراج أسئلة من صفحات الملف.');
           if (failedPages) merged.warnings.push(`تعذر استخراج أسئلة ${failedPages} من ${parts.length} صفحات.`);
           // The paper's own key, applied across the whole paper. The route reads the table and uses it

@@ -204,25 +204,50 @@ export function applyBadgeIdentity<T extends Record<string, any>>(rows: T[], pag
 
 /** The row option carrying the printed option text, or -1. Text, never position. */
 export function optionIndexForPrintedText(options: unknown, printedText: string): number {
+  return printedOptionMatch(options, printedText).index;
+}
+
+/**
+ * The same lookup, saying whether the option's own text equals the printed text or merely contains it.
+ *
+ * Exact is the print naming the option: the card and the row agree word for word, so the print is the
+ * file speaking. A contained match is the print naming something close, and on a scan that is where a
+ * misread chip lands - close enough to find an option, not close enough to overrule an answer the
+ * writer already gave.
+ */
+export function printedOptionMatch(options: unknown, printedText: string): { index: number; exact: boolean } {
   const list = Array.isArray(options) ? options : [];
   const target = normalizeForMatch(printedText);
-  if (!target) return -1;
+  if (!target) return { index: -1, exact: false };
   const exact = list.findIndex(option => normalizeForMatch(option) === target);
-  if (exact >= 0) return exact;
+  if (exact >= 0) return { index: exact, exact: true };
   const contained = list
     .map((option, index) => ({ index, text: normalizeForMatch(option) }))
     .filter(entry => entry.text && (entry.text.includes(target) || target.includes(entry.text)));
-  return contained.length === 1 ? contained[0].index : -1;
+  return { index: contained.length === 1 ? contained[0].index : -1, exact: false };
 }
 
 export interface PrintedLetterResult<T> {
   rows: T[];
-  /** Rows whose answer came from the card's printed answer line. */
+  /** Rows that had no answer and took one from the card's printed answer line. */
   fromPrinted: number;
-  /** Rows whose answer came from the ticked chip alone. */
+  /** Rows that had no answer and took one from the ticked chip alone. */
   fromTick: number;
-  /** Rows where tick and printed line disagreed; the printed line won and both are recorded. */
+  /** Rows where tick and printed line disagreed and the row had no answer; the printed line won. */
   conflicts: Array<{ number: number; tick: number; printed: number }>;
+  /**
+   * Rows whose own answer was kept because the card's print disagreed with it.
+   *
+   * A misread chip or a reordered band must not replace an answer the writer already gave: the print
+   * is read from a picture of the page, and on a scan it is wrong often enough that overriding with it
+   * cost more answers than it won. Counted so a run says how many answers came from the print and how
+   * many were kept from the writer.
+   */
+  keptWriter: number;
+  /** Rows that took their answer from the card because they had none. */
+  filled: number;
+  /** The rows the guard kept, with both indices, for a run to name them. */
+  kept: Array<{ number: number; writer: number; printed: number }>;
 }
 
 /**
@@ -234,26 +259,50 @@ export function applyPrintedLetters<T extends Record<string, any>>(rows: T[], bl
   const byNumber = new Map(blocks.map(block => [block.number, block]));
   let fromPrinted = 0;
   let fromTick = 0;
+  let keptWriter = 0;
+  let filled = 0;
   const conflicts: PrintedLetterResult<T>['conflicts'] = [];
+  const kept: PrintedLetterResult<T>['kept'] = [];
   const out = (Array.isArray(rows) ? rows : []).map(row => {
     const number = Number(row?.badgeNumber ?? row?.number);
     const block = byNumber.get(number);
     if (!block) return row;
-    const resolve = (letter: number | null): number => {
-      if (letter === null) return -1;
+    const resolve = (letter: number | null): { index: number; exact: boolean } => {
+      if (letter === null) return { index: -1, exact: false };
       const text = block.optionsByLetter.get(letter);
-      return text ? optionIndexForPrintedText(row.options, text) : -1;
+      if (!text) return { index: -1, exact: false };
+      return printedOptionMatch(row.options, text);
     };
-    let printedIndex = resolve(block.printedLetter);
+    // Only the printed answer line can overrule the writer, and only when it named the option word for
+    // word. The tick is a separate signal and never sets that permission.
+    const printed = resolve(block.printedLetter);
+    let printedIndex = printed.index;
+    let printedExact = printed.exact;
     if (printedIndex < 0 && block.printedText) {
-      printedIndex = optionIndexForPrintedText(row.options, block.printedText);
+      const fallback = printedOptionMatch(row.options, block.printedText);
+      printedIndex = fallback.index;
+      printedExact = fallback.exact;
     }
-    const tickIndex = resolve(block.tickedLetter);
+    const tickIndex = resolve(block.tickedLetter).index;
     if (printedIndex < 0 && tickIndex < 0) return row;
     if (printedIndex >= 0 && tickIndex >= 0 && printedIndex !== tickIndex) {
       conflicts.push({ number, tick: tickIndex, printed: printedIndex });
     }
     const chosen = printedIndex >= 0 ? printedIndex : tickIndex;
+    const hadAnswer = typeof row.correctIndex === 'number' && row.correctIndex >= 0;
+    // The print overrules the writer only when it named the option word for word. A print that merely
+    // came close - a misread chip, a band read off a picture of the page - never replaces an answer the
+    // writer already gave; it is recorded on the row and counted, so a run says how often that happened.
+    if (hadAnswer && row.correctIndex !== chosen && !printedExact) {
+      keptWriter += 1;
+      kept.push({ number, writer: row.correctIndex, printed: chosen });
+      return {
+        ...row,
+        ...(printedIndex >= 0 ? { printedKeyIndex: printedIndex } : {}),
+        ...(tickIndex >= 0 ? { printedMarkIndex: tickIndex } : {}),
+      };
+    }
+    if (!hadAnswer) filled += 1;
     if (printedIndex >= 0) fromPrinted += 1; else fromTick += 1;
     const options = Array.isArray(row.options) ? row.options : [];
     return {
@@ -265,5 +314,5 @@ export function applyPrintedLetters<T extends Record<string, any>>(rows: T[], bl
       ...(printedIndex >= 0 ? { printedKeyIndex: printedIndex } : {}),
     };
   });
-  return { rows: out, fromPrinted, fromTick, conflicts };
+  return { rows: out, fromPrinted, fromTick, conflicts, keptWriter, filled, kept };
 }
