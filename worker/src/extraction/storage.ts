@@ -128,12 +128,20 @@ export async function deleteSourceFile(env: ExtractionJobEnv, authHeader: string
 }
 
 /** Sources older than this are swept even if their job never reached the delete above. */
-const STALE_UPLOAD_MS = 48 * 60 * 60 * 1000;
+/**
+ * How long an extraction upload is kept, in the one place the number lives.
+ *
+ * A member's realistic return is a study week, not an evening, so the window is seven days. The sweeper
+ * and the "your file expired" message both read this constant: a retention window that exists as two
+ * literals drifts, and the drift is a member reading a promise the sweeper does not keep.
+ */
+export const EXTRACTION_UPLOAD_RETENTION_DAYS = 7;
+const STALE_UPLOAD_MS = EXTRACTION_UPLOAD_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 
 /**
  * Deletes extraction uploads that outlived their job. deleteSourceFile only runs when a job finishes,
  * and a job that is abandoned mid-flight never finishes, so those files stay forever. This sweep is
- * the backstop: anything in the bucket older than 48 hours goes, whether or not a job owns it.
+ * the backstop: anything in the bucket older than the retention window goes, whether or not a job owns it.
  */
 export async function deleteStaleExtractionUploads(env: ExtractionJobEnv): Promise<number> {
   const key = env.SUPABASE_SERVICE_ROLE_KEY;

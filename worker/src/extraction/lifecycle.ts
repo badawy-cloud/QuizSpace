@@ -19,6 +19,7 @@ import {
   databaseHeaders,
   deleteSourceFile,
   downloadSourceFile,
+  EXTRACTION_UPLOAD_RETENTION_DAYS,
   isSafeStoragePath,
 } from './storage';
 import {
@@ -610,7 +611,7 @@ export async function processExtractionJob(
         status: 'error',
         progress_message: sourceExpired ? 'الملف الأصلي مش متاح خلاص.' : 'توقفت المهمة قبل اكتمال الاستخراج.',
         error_message: sourceExpired
-          ? 'الملف اللي اترفع اتحذف بعد مدة الاحتفاظ بيه (48 ساعة)، فمش ممكن نكمّل قراءته. ارفع الملف تاني لو لسه محتاج الأسئلة.'
+          ? `الملف اللي اترفع اتحذف بعد مدة الاحتفاظ بيه (${EXTRACTION_UPLOAD_RETENTION_DAYS} أيام)، فمش ممكن نكمّل قراءته. ارفع الملف تاني لو لسه محتاج الأسئلة.`
           : cleanMessage(error),
         processing_token: null,
         processing_lease_expires_at: null,
