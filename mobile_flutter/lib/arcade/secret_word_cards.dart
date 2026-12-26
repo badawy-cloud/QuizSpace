@@ -973,10 +973,17 @@ class _SwSlot extends StatelessWidget {
     final g = t.game;
     final p = SwPalette.of(context);
     final filled = letter != null;
-    final fill =
-        hintFilled ? p.hintSlotFill : (filled ? g.marker : g.paperDeep);
-    final edge =
-        hintFilled ? p.hintSlotBorder : (filled ? g.brass : p.slotDashed);
+    // An empty slot has to read as a place in both modes. On paperDeep in
+    // dark it sat within a few values of the page and the row - the shape of
+    // the answer, which is the puzzle - nearly vanished (main, 2026-12-27).
+    final fill = hintFilled
+        ? p.hintSlotFill
+        : (filled ? g.marker : (t.isDark ? g.paperRaised : g.paperDeep));
+    final edge = hintFilled
+        ? p.hintSlotBorder
+        : (filled
+            ? g.brass
+            : (t.isDark ? g.brass.withValues(alpha: .55) : p.slotDashed));
     final text = hintFilled ? p.hintSlotText : g.ink;
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -1026,9 +1033,6 @@ class _SwTile extends StatelessWidget {
               color: p.trayFill,
               borderRadius: BorderRadius.circular(12),
               border: Border.all(color: p.trayEdge),
-              boxShadow: [
-                BoxShadow(color: p.trayShadow, offset: const Offset(0, 3)),
-              ],
             ),
             child: SizedBox(
               width: 48,

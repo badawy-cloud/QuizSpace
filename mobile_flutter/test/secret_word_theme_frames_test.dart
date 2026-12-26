@@ -136,6 +136,10 @@ Future<void> _render(WidgetTester tester, ThemeData theme, String path) async {
   await tester.pumpWidget(RepaintBoundary(
     key: _shotKey,
     child: MaterialApp(
+      // The red corner ribbon in the earlier frames was the framework's own
+      // DEBUG banner from this harness's MaterialApp - the app itself turns
+      // it off in main.dart. A frame has to show the app, not the harness.
+      debugShowCheckedModeBanner: false,
       theme: theme,
       locale: const Locale('ar'),
       builder: (context, child) =>
