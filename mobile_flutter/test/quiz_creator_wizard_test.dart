@@ -157,6 +157,15 @@ Future<void> _completeFirstQuestion(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
+/// The wizard's step counter is a semantics label now; the visible ribbon
+/// names the step instead (main, 2026-12-27). This reads the label with the
+/// semantics tree switched on for the length of the check.
+Future<void> _expectStep(WidgetTester tester, int step) async {
+  final semantics = tester.ensureSemantics();
+  expect(find.bySemanticsLabel(RegExp('الخطوة $step من 4')), findsWidgets);
+  semantics.dispose();
+}
+
 void main() {
   testWidgets('steps guard in words, preserve state, and publish from review',
       (tester) async {
@@ -166,7 +175,7 @@ void main() {
 
     // Step 1 of 4, labelled, and the questions are not on this page.
     expect(find.text('الأساسيات'), findsWidgets);
-    expect(find.textContaining('الخطوة 1 من 4'), findsWidgets);
+    await _expectStep(tester, 1);
     expect(find.text('إضافة سؤال اختيار'), findsNothing);
 
     // No title yet: التالي refuses in words and stays put.
@@ -179,7 +188,7 @@ void main() {
     await tester.enterText(find.byType(TextFormField).at(1), 'عواصم عربية');
     await tester.pumpAndSettle();
     await _tap(tester, 'التالي');
-    expect(find.textContaining('الخطوة 2 من 4'), findsWidgets);
+    await _expectStep(tester, 2);
     expect(find.text('استخراج الأسئلة من ملف'), findsOneWidget);
 
     // No complete question yet: refused here too.
@@ -195,7 +204,7 @@ void main() {
 
     await _completeFirstQuestion(tester);
     await _tap(tester, 'التالي');
-    expect(find.textContaining('الخطوة 3 من 4'), findsWidgets);
+    await _expectStep(tester, 3);
     expect(find.text('التصنيف'), findsOneWidget);
     expect(find.text('تصحيح الأسئلة المقالية'), findsOneWidget);
 
@@ -209,10 +218,11 @@ void main() {
     await _tap(tester, 'التالي');
 
     // Review summarises the whole quiz; publish lives in the nav bar.
-    expect(find.textContaining('الخطوة 4 من 4'), findsWidgets);
+    await _expectStep(tester, 4);
     expect(find.text('اختبار العواصم'), findsOneWidget);
     expect(find.textContaining('1 مكتمل من 1 سؤال'), findsOneWidget);
-    expect(find.text('30 دقيقة'), findsOneWidget);
+    // The review's own line and the summary chip both carry it now.
+    expect(find.text('30 دقيقة'), findsWidgets);
     // The review step builds lazily: the summary card is below the fold until
     // it is scrolled to.
     await tester.scrollUntilVisible(find.text('كل الأسئلة مكتملة'), 200,
@@ -242,7 +252,7 @@ void main() {
 
     await _tap(tester, 'حفظ ونشر الاختبار');
     expect(harness.saves, 0);
-    expect(find.textContaining('الخطوة 2 من 4'), findsWidgets);
+    await _expectStep(tester, 2);
     expect(find.textContaining('لسه فيه أسئلة ناقصة'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
@@ -305,20 +315,22 @@ void main() {
 
     // One header: step title, purpose, step count, compact segments.
     expect(find.text('أساسيات الاختبار'), findsOneWidget);
-    expect(find.textContaining('أول حاجة الطالب بيشوفها'), findsOneWidget);
-    expect(find.text('الخطوة 1 من 4'), findsOneWidget);
+    // The step's one line of guidance, in the copy the compact head uses
+    // now (main, 2026-12-27).
+    expect(find.textContaining('اسم واضح ووصف قصير'), findsOneWidget);
+    await _expectStep(tester, 1);
     expect(find.byType(QsProgressBar), findsNothing);
     // The old in-step hero is gone; sections carry the grouping instead.
     expect(find.text('استوديو صياغة الأسئلة والاختبارات'), findsNothing);
     expect(find.text('بيانات الاختبار'), findsOneWidget);
 
     // Summary chips start honest and update live as fields fill.
-    expect(find.text('الاسم لسه ناقص'), findsOneWidget);
-    expect(find.text('الأسئلة 0 من 1 مكتملة'), findsOneWidget);
-    expect(find.text('الوقت مفتوح'), findsOneWidget);
+    expect(find.text('الاسم ناقص'), findsOneWidget);
+    expect(find.text('الأسئلة 0/1'), findsOneWidget);
+    expect(find.text('مفتوح'), findsOneWidget);
     await tester.enterText(find.byType(TextFormField).at(0), 'اختبار العواصم');
     await tester.pumpAndSettle();
-    expect(find.text('الاسم جاهز'), findsOneWidget);
+    expect(find.text('الاسم ✓'), findsOneWidget);
 
     await _tap(tester, 'التالي');
     expect(find.text('أسئلة الاختبار'), findsOneWidget);
@@ -332,7 +344,7 @@ void main() {
         scrollable: _stepScrollable());
     expect(find.text('ناقص'), findsOneWidget);
     await _completeFirstQuestionAtTop(tester);
-    expect(find.text('الأسئلة 1 من 1 مكتملة'), findsOneWidget);
+    expect(find.text('الأسئلة 1/1'), findsOneWidget);
     expect(find.text('مكتمل'), findsOneWidget);
 
     await _tap(tester, 'التالي');
@@ -383,7 +395,7 @@ void main() {
     await _tap(tester, 'التالي');
     expect(find.text('حفظ ونشر الاختبار'), findsOneWidget);
     await _tap(tester, 'السابق');
-    expect(find.textContaining('الخطوة 3 من 4'), findsWidgets);
+    await _expectStep(tester, 3);
     expect(tester.takeException(), isNull);
   });
 }

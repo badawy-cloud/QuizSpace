@@ -974,17 +974,28 @@ class _SolveBody extends StatelessWidget {
                             ),
           ),
           Expanded(
-            child: SingleChildScrollView(
+            child: LayoutBuilder(builder: (context, viewport) {
+              // The card takes the room it has, not just the room its text
+              // needs: a short question used to end two thirds down and leave
+              // a dead field above the strip, which reads as a page still
+              // loading in the middle of a timed question (main, 2026-12-27).
+              // A long one still scrolls.
+              final slack = viewport.maxHeight - QsSpace.md - QsSpace.lg;
+              return SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(
             QsSpace.page, QsSpace.md, QsSpace.page, QsSpace.lg),
-        child: Hero(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: slack < 0 ? 0 : slack),
+          child: Hero(
           // Solve-side destination for a Discover card flight; the tag is
           // the quiz's own id, unique per route. From other doors (home,
           // library) there is no source hero and this is a safe no-op.
           tag: 'qs-quiz-card-${quiz.id}',
           child: QsCard(
             padding: const EdgeInsets.all(QsSpace.lg),
-            child: Column(
+            child: IntrinsicHeight(
+              child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
@@ -1046,10 +1057,13 @@ class _SolveBody extends StatelessWidget {
                     ),
                   ),
               ],
+              ),
             ),
           ),
         ),
-      ),
+          ),
+              );
+            }),
           ),
         ],
       ),
@@ -2135,7 +2149,14 @@ class _QuizResultViewState extends State<QuizResultView> {
                             brass: true,
                           ),
                           const SizedBox(height: QsSpace.lg),
-                          Text('تهانينا! لقد أكملت الاختبار بنجاح',
+                          Text(
+                              // Congratulating him on a result that does not
+                              // exist yet: the panel under this line says the
+                              // essay answers are still being marked (main,
+                              // 2026-12-27).
+                              _hasPendingEssay
+                                  ? 'سلّمت الاختبار، وإجاباتك محفوظة'
+                                  : 'تهانينا! لقد أكملت الاختبار بنجاح',
                               textAlign: TextAlign.center,
                               style: QsType.title(t)),
                           const SizedBox(height: 6),

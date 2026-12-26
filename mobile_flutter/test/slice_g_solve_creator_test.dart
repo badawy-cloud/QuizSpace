@@ -74,6 +74,15 @@ Future<void> _openSolve(
   await tester.pumpAndSettle();
 }
 
+/// The wizard's step counter is a semantics label now; the visible ribbon
+/// names the step instead (main, 2026-12-27). This reads the label with the
+/// semantics tree switched on for the length of the check.
+Future<void> _expectStep(WidgetTester tester, int step) async {
+  final semantics = tester.ensureSemantics();
+  expect(find.bySemanticsLabel(RegExp('الخطوة $step من 4')), findsWidgets);
+  semantics.dispose();
+}
+
 void main() {
   testWidgets(
       'flashcards flip to the answer, page both ways, and score nothing',
@@ -206,17 +215,17 @@ void main() {
     )));
     await tester.pumpAndSettle();
     // The wizard opens on الأساسيات; التالي refuses without a title.
-    expect(find.textContaining('الخطوة 1 من 4'), findsWidgets);
+    await _expectStep(tester, 1);
     await tester.tap(find.text('التالي'));
     await tester.pumpAndSettle();
     expect(find.textContaining('اكتب اسمًا واضحًا'), findsOneWidget);
-    expect(find.textContaining('الخطوة 1 من 4'), findsWidgets);
+    await _expectStep(tester, 1);
 
     title.text = 'اختبار العواصم';
     await tester.pumpAndSettle();
     await tester.tap(find.text('التالي'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('الخطوة 2 من 4'), findsWidgets);
+    await _expectStep(tester, 2);
 
     question.question.text = 'إيه عاصمة مصر؟';
     question.options[0].text = 'القاهرة';
@@ -224,10 +233,10 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('التالي'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('الخطوة 3 من 4'), findsWidgets);
+    await _expectStep(tester, 3);
     await tester.tap(find.text('التالي'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('الخطوة 4 من 4'), findsWidgets);
+    await _expectStep(tester, 4);
     expect(find.text('حفظ ونشر الاختبار'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });

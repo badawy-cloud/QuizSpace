@@ -418,9 +418,11 @@ void main() {
   testWidgets('the end of a long scroll clears the bar (حسابي)',
       (tester) async {
     await pumpShell(tester, app(_Stub(), ));
+    // The bar names only the destination that is open; the others are
+    // icons, so the tab is reached by its icon (main, 2026-12-27).
     await tester.tap(find.descendant(
       of: find.byType(QsBottomBar),
-      matching: find.text('حسابي'),
+      matching: find.byIcon(Icons.person_outline_rounded),
     ));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 700));

@@ -11,7 +11,9 @@ import '../models/profile_models.dart';
 enum ExploreSort { forYou, newest, topRated, mostSolved, alpha }
 
 const Map<ExploreSort, String> exploreSortLabels = {
-  ExploreSort.forYou: 'لك',
+  // «لك» alone was a word nobody can read as a control; the chip says what
+  // it does (main, 2026-12-27).
+  ExploreSort.forYou: 'مقترح لك',
   ExploreSort.newest: 'الأحدث',
   ExploreSort.topRated: 'الأعلى تقييمًا',
   ExploreSort.mostSolved: 'الأكثر حلًا',

@@ -1134,10 +1134,16 @@ class _StatsGrid extends StatelessWidget {
             ),
             const SizedBox(width: QsSpace.sm),
             Expanded(
+              // Not XP: the level card right above prints it with its
+              // progress to the next level, and the same number twice on one
+              // screen reads as a duplicate rather than a stat (main,
+              // 2026-12-27). Questions answered is the one count the screen
+              // did not already carry.
               child: _StatTile(
-                icon: Icons.auto_awesome_rounded,
-                label: 'الخبرة XP',
-                value: profile.xp,
+                icon: Icons.quiz_outlined,
+                label: 'أسئلة محلولة',
+                value: profile.completions
+                    .fold<int>(0, (sum, item) => sum + item.totalQuestions),
               ),
             ),
           ],

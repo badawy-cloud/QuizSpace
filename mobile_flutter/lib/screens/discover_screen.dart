@@ -341,9 +341,9 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       const SizedBox(height: QsSpace.md),
       QsSearchField(controller: _searchController, onChanged: _onSearchChanged),
       const SizedBox(height: QsSpace.md),
-      // Five orders, wrapped rather than scrolled: an option a
-      // person has to swipe sideways to find is an option most will
-      // not know is there.
+      // Five orders on one line. Wrapped, the row broke into a ragged
+      // second line whose last chip was a lone word, so the sort control
+      // now scrolls sideways instead (main, 2026-12-27).
       Row(
         children: [
           Icon(Icons.swap_vert_rounded, size: 18, color: t.inkSoft),
@@ -352,20 +352,23 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
         ],
       ),
       const SizedBox(height: QsSpace.xs),
-      Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          for (final sort in ExploreSort.values)
-            _SortChip(
-              label: exploreSortLabels[sort]!,
-              active: sort == _sort,
-              onTap: () {
-                setState(() => _sort = sort);
-                _persistFilters();
-              },
-            ),
-        ],
+      SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            for (final sort in ExploreSort.values) ...[
+              if (sort != ExploreSort.values.first) const SizedBox(width: 8),
+              _SortChip(
+                label: exploreSortLabels[sort]!,
+                active: sort == _sort,
+                onTap: () {
+                  setState(() => _sort = sort);
+                  _persistFilters();
+                },
+              ),
+            ],
+          ],
+        ),
       ),
       if (_categories.length > 1) ...[
         const SizedBox(height: QsSpace.md),

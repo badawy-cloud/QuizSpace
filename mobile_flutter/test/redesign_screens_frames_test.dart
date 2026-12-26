@@ -170,10 +170,21 @@ void main() {
           ResizeImage(logoDark,
               width: (40 * tester.view.devicePixelRatio).ceil()),
           context);
-      await precacheImage(
-        const AssetImage('assets/frames/frame-royal-emerald-transparent.webp'),
-        context,
-      );
+      // QsAvatar draws the frame through Image.asset(cacheWidth:), i.e. a
+      // ResizeImage key. Precaching only the plain asset leaves that decode
+      // pending, and the frame then paints as a bare disc in whichever mode
+      // loses the race (the dark profile frame, main 2026-12-27).
+      const frameAsset =
+          'assets/frames/frame-royal-emerald-transparent.webp';
+      await precacheImage(const AssetImage(frameAsset), context);
+      for (final dpr in {1.0, 2.0, 3.0, tester.view.devicePixelRatio}) {
+        for (final side in {97.6, 76.0, 60.0, 48.0}) {
+          await precacheImage(
+              ResizeImage(const AssetImage(frameAsset),
+                  width: (side * dpr).ceil()),
+              context);
+        }
+      }
       // The mascot precaches itself in initState, which never resolves under
       // the test's fake clock: without this the result's score ring and the
       // solve screen's companion photograph as empty discs.
