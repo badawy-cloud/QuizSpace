@@ -11,6 +11,7 @@ import '../design/qs_widgets.dart';
 import '../models/profile_models.dart';
 import '../services/creator_draft_store.dart';
 import '../services/extraction_errors.dart';
+import '../services/extraction_job_store.dart';
 import '../services/extraction_service.dart';
 import '../services/mobile_ai_service.dart';
 import '../widgets/ai_depth_widgets.dart';
@@ -176,9 +177,18 @@ class QuizCreatorScreen extends StatefulWidget {
     this.titleSuggester,
     this.classifier,
     this.draftStore = const CreatorDraftStore(),
+    this.extractionService,
+    this.jobStore = const ExtractionJobStore(),
   });
 
   final QuizSpaceRepository repository;
+
+  /// The extraction door. Null in the app, where it is built from [repository];
+  /// a test hands in one that answers without a network.
+  final ExtractionService? extractionService;
+
+  /// Where the job id lives between openings of this screen.
+  final ExtractionJobStore jobStore;
 
   /// When set, the screen opens as an edit of this quiz: the form arrives filled
   /// from the server's draft and saving patches that quiz instead of creating a
@@ -284,6 +294,13 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       _loadDraft(quizId);
     } else if (generated == null) {
       _offerDraftRestore();
+      // A file the member started reading before the app was closed keeps
+      // reading on the worker; this is where its questions come back.
+      if (document == null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _resumeStoredJob();
+        });
+      }
     }
   }
 
@@ -577,6 +594,162 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
     await _extractBytes(file.name, bytes);
   }
 
+  /// The extraction door: the injected one in a test, the real one in the app.
+  ExtractionService get _extraction =>
+      widget.extractionService ?? ExtractionService(repository: widget.repository);
+
+  /// Puts a finished job's questions into the form. Shared by a fresh extraction
+  /// and by one that finished while the app was closed, so both land the same
+  /// way - which is the whole point of keeping the job.
+  void _applyJob(ExtractionJob job, String fileName) {
+    final drafts = <QuizQuestionDraft>[];
+    var essays = 0;
+    var needsReview = 0;
+    var unusable = 0;
+    for (final raw in job.questions.take(200)) {
+      final text = (raw['text'] ?? raw['question'] ?? '').toString().trim();
+      final rawOptions = raw['options'];
+      final options = rawOptions is List
+          ? rawOptions
+              .map((item) => item.toString().trim())
+              .where((item) => item.isNotEmpty)
+              .toList(growable: false)
+          : const <String>[];
+      if (text.isEmpty) {
+        unusable++;
+        continue;
+      }
+      // An essay has no options by definition. It lands as an editable
+      // essay draft with its model answer, not dropped and not frozen.
+      final type = (raw['type'] ?? '').toString().toLowerCase();
+      if (type == 'essay') {
+        drafts.add(QuizQuestionDraft.fromMap(Map<String, dynamic>.from(raw)));
+        essays++;
+        continue;
+      }
+      if (options.length < 2) {
+        unusable++;
+        continue;
+      }
+      final draft = QuizQuestionDraft.fromMap(Map<String, dynamic>.from(raw));
+      final key = raw['correctIndex'] is num
+          ? (raw['correctIndex'] as num).round()
+          : -1;
+      final resolved =
+          key >= 0 && key < options.length && key < draft.options.length;
+      // Never invent a key: an unresolved one stays at the form's own default
+      // and is counted, so the creator sees what to check before publishing.
+      if (!resolved) {
+        draft.correctIndex = 0;
+        needsReview++;
+      }
+      drafts.add(draft);
+    }
+    if (drafts.isEmpty) {
+      setState(() {
+        _extracting = false;
+        _uploadProgress = 0;
+        _extractionNote = null;
+        _error = 'مفيش أسئلة صالحة اتقرأت من الملف ده. جرّب ملفًا أوضح.';
+      });
+      return;
+    }
+    for (final item in _questions) {
+      item.dispose();
+    }
+    setState(() {
+      if (_titleController.text.trim().isEmpty) {
+        _titleController.text = (job.title ?? '').trim();
+      }
+      _questions
+        ..clear()
+        ..addAll(drafts);
+      _extracting = false;
+      _uploadProgress = 0;
+      _extractionNote = 'اتقرأ ${drafts.length} سؤال من «$fileName»'
+          '${needsReview > 0 ? '، و$needsReview سؤال محتاج مراجعة الإجابة الصح' : ''}'
+          '${essays > 0 ? '، منهم $essays سؤال مقالي تقدر تعدّل إجابته النموذجية' : ''}'
+          '${unusable > 0 ? '، و$unusable سؤال اتقرأ من غير اختيارات فمش هينفع يتحفظ' : ''}. راجعهم قبل النشر.';
+      _error = null;
+    });
+  }
+
+  /// Picks up a job this account started and never finished, including one that
+  /// completed while the app was closed.
+  ///
+  /// The read is what revives an expired job server-side, so resuming costs one
+  /// GET rather than another upload and another read of the same file.
+  Future<void> _resumeStoredJob() async {
+    if (!mounted) return;
+    final extraction = _extraction;
+    final memberId = extraction.memberId;
+    if (memberId.isEmpty) return;
+    final stored = await widget.jobStore.read(memberId);
+    if (stored == null || !stored.isUsable) return;
+    if (!mounted) return;
+    final label = stored.fileName.trim().isEmpty ? 'الملف' : '«${stored.fileName.trim()}»';
+    setState(() {
+      _extracting = true;
+      _uploadProgress = 0;
+      _error = null;
+      _extractionNote = 'بنكمّل قراءة $label اللي بدأتها قبل كده...';
+    });
+    try {
+      final job = await extraction.fetchJob(stored.id);
+      if (!mounted) return;
+      final name = job.fileName.trim().isEmpty ? stored.fileName : job.fileName;
+      if (job.isComplete) {
+        await widget.jobStore.clear(memberId);
+        if (!mounted) return;
+        _applyJob(job, name);
+        return;
+      }
+      if (job.isFailed) {
+        await widget.jobStore.clear(memberId);
+        if (!mounted) return;
+        setState(() {
+          _extracting = false;
+          _extractionNote = null;
+          _error = memberFacingExtractionError(job.error);
+        });
+        return;
+      }
+      final finished = await extraction.watch(
+        job: job,
+        onJob: (current) {
+          if (!mounted) return;
+          setState(() {
+            if (current.progress > 0 && current.progress <= 100) {
+              _uploadProgress = current.progress / 100;
+            }
+            final message = (current.message ?? '').trim();
+            if (message.isNotEmpty) _extractionNote = message;
+          });
+        },
+      );
+      await widget.jobStore.clear(memberId);
+      if (!mounted) return;
+      _applyJob(finished, finished.fileName.trim().isEmpty ? name : finished.fileName);
+    } on ExtractionStillRunning {
+      if (!mounted) return;
+      setState(() {
+        _extracting = false;
+        _uploadProgress = 0;
+        _error = null;
+        _extractionNote = extractionKeepsRunningMessage;
+      });
+    } catch (_) {
+      // An id the worker no longer knows - a job deleted, or another account's.
+      // Dropping it is right, and it is not worth an error on the screen.
+      await widget.jobStore.clear(memberId);
+      if (!mounted) return;
+      setState(() {
+        _extracting = false;
+        _extractionNote = null;
+      });
+    }
+  }
+
   /// The extraction itself, from bytes the screen already has: the picker ends
   /// here, and so does the device run.
   Future<void> _extractBytes(String fileName, Uint8List bytes) async {
@@ -591,7 +764,9 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       _error = null;
     });
     try {
-      final job = await ExtractionService(repository: widget.repository).run(
+      final extraction = _extraction;
+      final memberId = extraction.memberId;
+      final job = await extraction.run(
         fileName: fileName,
         bytes: bytes,
         onUploadProgress: (fraction) {
@@ -613,79 +788,31 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
             if (message.isNotEmpty) _extractionNote = message;
           });
         },
+        // Written down the moment the job exists: from here it runs on the
+        // worker whether the app stays open or not.
+        onCreated: (job) {
+          unawaited(widget.jobStore.save(
+            memberId: memberId,
+            jobId: job.id,
+            fileName: fileName,
+          ));
+        },
       );
       if (!mounted) return;
-      final drafts = <QuizQuestionDraft>[];
-      var essays = 0;
-      var needsReview = 0;
-      var unusable = 0;
-      for (final raw in job.questions.take(200)) {
-        final text = (raw['text'] ?? raw['question'] ?? '').toString().trim();
-        final rawOptions = raw['options'];
-        final options = rawOptions is List
-            ? rawOptions
-                .map((item) => item.toString().trim())
-                .where((item) => item.isNotEmpty)
-                .toList(growable: false)
-            : const <String>[];
-        if (text.isEmpty) {
-          unusable++;
-          continue;
-        }
-        // An essay has no options by definition. It lands as an editable
-        // essay draft with its model answer, not dropped and not frozen.
-        final type = (raw['type'] ?? '').toString().toLowerCase();
-        if (type == 'essay') {
-          drafts.add(QuizQuestionDraft.fromMap(Map<String, dynamic>.from(raw)));
-          essays++;
-          continue;
-        }
-        if (options.length < 2) {
-          unusable++;
-          continue;
-        }
-        final draft = QuizQuestionDraft.fromMap(Map<String, dynamic>.from(raw));
-        final key = raw['correctIndex'] is num
-            ? (raw['correctIndex'] as num).round()
-            : -1;
-        final resolved =
-            key >= 0 && key < options.length && key < draft.options.length;
-        // Never invent a key: an unresolved one stays at the form's own default
-        // and is counted, so the creator sees what to check before publishing.
-        if (!resolved) {
-          draft.correctIndex = 0;
-          needsReview++;
-        }
-        drafts.add(draft);
-      }
-      if (drafts.isEmpty) {
-        setState(() {
-          _extracting = false;
-          _uploadProgress = 0;
-          _extractionNote = null;
-          _error = 'مفيش أسئلة صالحة اتقرأت من الملف ده. جرّب ملفًا أوضح.';
-        });
-        return;
-      }
-      for (final item in _questions) {
-        item.dispose();
-      }
+      await widget.jobStore.clear(memberId);
+      if (!mounted) return;
+      _applyJob(job, fileName);
+    } on ExtractionStillRunning {
+      // Not a failure: the worker is still reading. The id stays stored, so the
+      // next time this screen opens the work is picked back up instead of paid
+      // for twice.
+      if (!mounted) return;
       setState(() {
-        if (_titleController.text.trim().isEmpty) {
-          _titleController.text = (job.title ?? '').trim();
-        }
-        _questions
-          ..clear()
-          ..addAll(drafts);
         _extracting = false;
         _uploadProgress = 0;
-        _extractionNote = 'اتقرأ ${drafts.length} سؤال من «$fileName»'
-            '${needsReview > 0 ? '، و$needsReview سؤال محتاج مراجعة الإجابة الصح' : ''}'
-            '${essays > 0 ? '، منهم $essays سؤال مقالي تقدر تعدّل إجابته النموذجية' : ''}'
-            '${unusable > 0 ? '، و$unusable سؤال اتقرأ من غير اختيارات فمش هينفع يتحفظ' : ''}. راجعهم قبل النشر.';
         _error = null;
+        _extractionNote = extractionKeepsRunningMessage;
       });
-      _scheduleAutosave();
     } catch (error) {
       if (!mounted) return;
       setState(() {

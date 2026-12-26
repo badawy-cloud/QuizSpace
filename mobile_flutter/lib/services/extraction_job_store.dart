@@ -1,0 +1,68 @@
+import 'dart:convert';
+
+import 'package:shared_preferences/shared_preferences.dart';
+
+/// The extraction job the member last started, kept on the device.
+///
+/// The job runs on the worker whether or not the app is open, but the app used
+/// to hold its id in a local variable inside one function: closing the app lost
+/// the id, and the questions the member had already paid for were never read.
+/// The id is written the moment the job is created and cleared only when the
+/// questions are in the form or the job has failed for good.
+class StoredExtractionJob {
+  const StoredExtractionJob({required this.id, this.fileName = ''});
+
+  final String id;
+  final String fileName;
+
+  bool get isUsable => id.trim().isNotEmpty;
+}
+
+class ExtractionJobStore {
+  const ExtractionJobStore();
+
+  /// Versioned so a later shape can be read side by side with this one instead
+  /// of guessing what an old string meant.
+  static const String keyPrefix = 'extraction.job.v1.';
+
+  String keyFor(String memberId) =>
+      '$keyPrefix${memberId.trim().isEmpty ? 'local' : memberId.trim()}';
+
+  Future<void> save({
+    required String memberId,
+    required String jobId,
+    String fileName = '',
+  }) async {
+    if (jobId.trim().isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      keyFor(memberId),
+      jsonEncode({'id': jobId.trim(), 'name': fileName}),
+    );
+  }
+
+  /// The stored job, or null when there is none or what is stored cannot be
+  /// read. A broken value is not worth an error on the member's screen.
+  Future<StoredExtractionJob?> read(String memberId) async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(keyFor(memberId));
+    if (raw == null || raw.trim().isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      final id = (decoded['id'] ?? '').toString().trim();
+      if (id.isEmpty) return null;
+      return StoredExtractionJob(
+        id: id,
+        fileName: (decoded['name'] ?? '').toString(),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> clear(String memberId) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(keyFor(memberId));
+  }
+}

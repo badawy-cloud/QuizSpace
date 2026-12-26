@@ -94,6 +94,12 @@ const String extractionTextLayerMessage =
     'طبقة النص في الملف ده مش مقروءة، فالتطبيق مش قادر يقرأ الأسئلة منها. '
     'صوّر صفحات الملف أو اعملهم سكان وارفعهم صور، أو جرّب نسخة تانية من الملف.';
 
+/// What the member reads when the phone stopped watching a job that is still
+/// running on the worker. The work is not lost, so the line says so.
+const String extractionKeepsRunningMessage =
+    'الملف لسه بيتقرأ في الخلفية، والمهمة محفوظة. تقدر تقفل التطبيق، '
+    'وأول ما ترجع للشاشة هنكمّل من نفس المكان بدل ما نقرا الملف من الأول.';
+
 /// What the member reads for any other failure whose own words are ours.
 const String extractionUnknownFailureMessage =
     'حصلت مشكلة في قراءة الملف، والتطبيق مش قادر يوضّح السبب. جرّب تاني، '

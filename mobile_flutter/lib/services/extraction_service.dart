@@ -12,6 +12,21 @@ import '../security/pinned_http.dart';
 import 'account_security_api.dart';
 import 'extraction_errors.dart';
 
+/// The job is still running and the phone stopped watching it.
+///
+/// This is not a failure. The worker keeps reading whether or not the app is
+/// open, so the screen keeps the job's id and picks the work back up when the
+/// member returns instead of paying to read the same file twice.
+class ExtractionStillRunning implements Exception {
+  const ExtractionStillRunning({required this.jobId, this.fileName = ''});
+
+  final String jobId;
+  final String fileName;
+
+  @override
+  String toString() => 'ExtractionStillRunning($jobId)';
+}
+
 /// One extraction job as the worker reports it.
 class ExtractionJob {
   const ExtractionJob({
@@ -22,6 +37,8 @@ class ExtractionJob {
     required this.error,
     required this.title,
     required this.questions,
+    this.fileName = '',
+    this.warnings = const <String>[],
   });
 
   final String id;
@@ -31,6 +48,13 @@ class ExtractionJob {
   final String? error;
   final String? title;
   final List<Map<String, dynamic>> questions;
+
+  /// The name of the file this job is reading, as it was uploaded.
+  final String fileName;
+
+  /// What the member should know about how the file was read, in their own
+  /// words. Empty when there was nothing to say.
+  final List<String> warnings;
 
   bool get isComplete => status == 'complete';
   bool get isFailed => status == 'error' || status == 'cancelled';
@@ -46,6 +70,10 @@ class ExtractionJob {
       message: map['progressMessage']?.toString(),
       error: map['errorMessage']?.toString(),
       title: quizMap['title']?.toString(),
+      fileName: map['sourceFileName']?.toString() ?? '',
+      warnings: (map['warnings'] is List)
+          ? (map['warnings'] as List).map((item) => item.toString()).where((item) => item.trim().isNotEmpty).toList(growable: false)
+          : const <String>[],
       questions: rawQuestions is List
           ? rawQuestions.whereType<Map>().map((item) => Map<String, dynamic>.from(item)).toList(growable: false)
           : const <Map<String, dynamic>>[],
@@ -92,6 +120,7 @@ class ExtractionService {
     required Uint8List bytes,
     required void Function(double fraction) onUploadProgress,
     required void Function(ExtractionJob job) onJob,
+    void Function(ExtractionJob job)? onCreated,
     String extractionMode = 'literal',
   }) async {
     AppIntegrityGuard.ensureGenuine();
@@ -101,10 +130,7 @@ class ExtractionService {
     if (mimeType == null) throw const MobileSessionException('الملفات المدعومة: PDF أو Word أو نص.');
     if (workerUrl.trim().isEmpty) throw const MobileSessionException('خدمة الاستخراج غير مضبوطة في نسخة التطبيق الحالية.');
 
-    final user = firebase.FirebaseAuth.instance.currentUser;
-    if (user == null) throw const MobileSessionException('سجّل الدخول أولًا لاستخراج الأسئلة من ملف.');
-    final token = await user.getIdToken(true);
-    if (token == null || token.isEmpty) throw const MobileSessionException('تعذر تأمين جلسة الاستخراج. سجّل الدخول مرة أخرى.');
+    final token = await sessionToken();
 
     final upload = await repository.requestExtractionUpload(
       fileName: fileName,
@@ -132,34 +158,88 @@ class ExtractionService {
       },
     );
     final jobMap = created['job'];
-    var job = ExtractionJob.fromMap(jobMap is Map ? Map<String, dynamic>.from(jobMap) : const <String, dynamic>{});
+    final job = ExtractionJob.fromMap(jobMap is Map ? Map<String, dynamic>.from(jobMap) : const <String, dynamic>{});
     if (job.id.isEmpty) throw const MobileSessionException('تعذر بدء الاستخراج. حاول مرة أخرى.');
+    // The id is handed back before anything else can go wrong, so the screen can
+    // write it down: from here the job exists on the worker and outlives the app.
+    onCreated?.call(job);
     onJob(job);
+    return watch(job: job, onJob: onJob);
+  }
 
-    // The worker reads the document on the server; a long PDF takes a while, so
-    // the phone polls until the job ends rather than holding one request open.
-    final deadline = DateTime.now().add(const Duration(minutes: 6));
-    while (!job.isComplete && !job.isFailed) {
+  /// Follows a job that already exists until it ends, then answers what it read.
+  ///
+  /// Shared by a fresh extraction and a resumed one, so a job picked back up
+  /// after the app was closed takes exactly the path a watched one takes. When
+  /// the watch budget runs out the job is not thrown away: [ExtractionStillRunning]
+  /// carries its id, and the screen keeps it for next time.
+  Future<ExtractionJob> watch({
+    required ExtractionJob job,
+    required void Function(ExtractionJob job) onJob,
+    Duration budget = const Duration(minutes: 6),
+  }) async {
+    final token = await sessionToken();
+    var current = job;
+    final deadline = DateTime.now().add(budget);
+    while (!current.isComplete && !current.isFailed) {
       if (DateTime.now().isAfter(deadline)) {
-        throw const MobileSessionException('الاستخراج اتأخر. جرّب ملفًا أصغر أو أعد المحاولة.');
+        throw ExtractionStillRunning(jobId: current.id, fileName: current.fileName);
       }
       await Future<void>.delayed(const Duration(seconds: 3));
-      final polled = await _request(token: token, method: 'GET', path: '/api/ai/extraction-jobs/${Uri.encodeComponent(job.id)}');
-      final next = polled['job'] is Map ? Map<String, dynamic>.from(polled['job'] as Map) : polled;
-      job = ExtractionJob.fromMap(next);
-      onJob(job);
+      current = await fetchJob(current.id, token: token);
+      onJob(current);
     }
-    if (job.isFailed) {
+    if (current.isFailed) {
       // The worker's own words, filtered: a code like PDF_TEXT_LAYER_REJECTED
       // reached the screen as-is before this, and a member should never see our
       // vocabulary. An empty error keeps the plain extraction line.
-      final reported = (job.error ?? '').trim();
+      final reported = (current.error ?? '').trim();
       throw MobileSessionException(reported.isEmpty
           ? 'تعذر استخراج الأسئلة من الملف. جرّب ملفًا آخر.'
           : memberFacingExtractionError(reported));
     }
-    if (job.questions.isEmpty) throw const MobileSessionException('مفيش أسئلة اتقرأت من الملف ده.');
-    return job;
+    if (current.questions.isEmpty) throw const MobileSessionException('مفيش أسئلة اتقرأت من الملف ده.');
+    return current;
+  }
+
+  /// One job as the worker holds it now. The read also revives an expired job
+  /// and reschedules a pending one server-side, which is why resuming is a GET
+  /// and not a re-upload.
+  Future<ExtractionJob> fetchJob(String jobId, {String? token}) async {
+    final auth = token ?? await sessionToken();
+    final polled = await _request(
+      token: auth,
+      method: 'GET',
+      path: '/api/ai/extraction-jobs/${Uri.encodeComponent(jobId)}',
+    );
+    final map = polled['job'] is Map ? Map<String, dynamic>.from(polled['job'] as Map) : polled;
+    return ExtractionJob.fromMap(map);
+  }
+
+  /// The member's unfinished jobs, newest first, as the worker reports them.
+  Future<List<ExtractionJob>> listJobs() async {
+    final token = await sessionToken();
+    final payload = await _request(token: token, method: 'GET', path: '/api/ai/extraction-jobs');
+    final raw = payload['jobs'];
+    if (raw is! List) return const <ExtractionJob>[];
+    return raw
+        .whereType<Map>()
+        .map((item) => ExtractionJob.fromMap(Map<String, dynamic>.from(item)))
+        .where((job) => job.id.isNotEmpty)
+        .toList(growable: false);
+  }
+
+  /// The signed-in member's id, so the stored job is kept per account and one
+  /// member never resumes another's file.
+  String get memberId => firebase.FirebaseAuth.instance.currentUser?.uid ?? '';
+
+  /// The worker authenticates the member with their Firebase id token.
+  Future<String> sessionToken() async {
+    final user = firebase.FirebaseAuth.instance.currentUser;
+    if (user == null) throw const MobileSessionException('سجّل الدخول أولًا لاستخراج الأسئلة من ملف.');
+    final token = await user.getIdToken(true);
+    if (token == null || token.isEmpty) throw const MobileSessionException('تعذر تأمين جلسة الاستخراج. سجّل الدخول مرة أخرى.');
+    return token;
   }
 
   /// Uploads the bytes in chunks so the screen can show real progress instead
