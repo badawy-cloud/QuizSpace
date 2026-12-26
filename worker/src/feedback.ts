@@ -132,8 +132,14 @@ export async function storeFeedback(env: Env, userId: string, record: FeedbackRe
         sent_at: Number.isFinite(Date.parse(record.sentAt)) ? record.sentAt : new Date().toISOString(),
       }),
     });
+    if (!response.ok) {
+      // A member's message must never vanish without a trace: the status and the table's answer are
+      // the only way to tell a missing table from a permissions problem after the fact.
+      console.error('feedback store failed', { user_id: userId, status: response.status, body: (await response.text()).slice(0, 300) });
+    }
     return response.ok;
-  } catch {
+  } catch (error) {
+    console.error('feedback store threw', { user_id: userId, error: error instanceof Error ? error.message : String(error) });
     return false;
   }
 }
@@ -154,8 +160,14 @@ export async function mailFeedback(env: Env, userId: string, record: FeedbackRec
         text,
       }),
     });
+    if (!response.ok) {
+      // Resend says exactly why it refused - an unverified domain, a bad key, a blocked recipient - and
+      // that answer is the difference between a diagnosis and a guess.
+      console.error('feedback mail failed', { user_id: userId, status: response.status, body: (await response.text()).slice(0, 300) });
+    }
     return response.ok;
-  } catch {
+  } catch (error) {
+    console.error('feedback mail threw', { user_id: userId, error: error instanceof Error ? error.message : String(error) });
     return false;
   }
 }

@@ -1017,8 +1017,12 @@ export default function App() {
       {/* Entry to the AI whiteboard only: one liquid sweep from the tap, nothing on ordinary tabs. */}
       <ShaderSweep ref={sweepRef} />
 
-      {/* The feedback tab: a bug, an idea or a note reaches the owner from inside the app. */}
-      {authContext.isAuthenticated && !isQuizLocked && activeTab !== 'auth' && !activeTab.startsWith('legal-') && (
+      {/* The feedback tab: a bug, an idea or a note reaches the owner from inside the app.
+          Gated on the member the app actually has, not on authContext.isAuthenticated: that value is
+          `!!user && !mfaRequired`, and `user` is null on a restored session even though the member is
+          signed in (userId set, name in the header), so the tab never mounted for a real member. The
+          same value also hides the daily box; that one is not mine to change here. */}
+      {userId && !userId.startsWith('user-guest') && !isQuizLocked && activeTab !== 'auth' && !activeTab.startsWith('legal-') && (
         <AppFeedback lang={lang} darkMode={darkMode} />
       )}
 
