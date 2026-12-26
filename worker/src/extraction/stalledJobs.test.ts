@@ -22,32 +22,31 @@ function jsonResponse(body: unknown, ok = true) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('the stalled extraction sweep', () => {
-  it('touches only a stale pending job and a job whose lease has expired', async () => {
+  it('asks for the two classes separately, and takes a processing job with no lease at all', async () => {
     const send = vi.fn(async () => undefined);
     const calls: string[] = [];
     const fetchMock = vi.fn(async (url: string) => {
       calls.push(String(url));
-      if (calls.length === 1) {
-        return jsonResponse([
-          { id: 'job-pending', status: 'pending', user_id: 'u1' },
-          { id: 'job-dead', status: 'processing', user_id: 'u1' },
-        ]);
-      }
-      return jsonResponse([{ id: calls.length === 2 ? 'job-pending' : 'job-dead' }]);
+      if (calls.length === 1) return jsonResponse([{ id: 'job-pending', status: 'pending', user_id: 'u1' }]);
+      if (calls.length === 2) return jsonResponse([{ id: 'job-dead', status: 'processing', user_id: 'u1' }]);
+      return jsonResponse([{ id: 'revived' }]);
     });
     vi.stubGlobal('fetch', fetchMock);
 
     const result = await sweepStalledExtractionJobs(env(send));
 
     expect(result).toEqual({ candidates: 2, requeued: 2 });
-    expect(calls[0]).toContain('status.eq.pending,updated_at.lt.');
-    expect(calls[0]).toContain('processing_lease_expires_at.is.null');
+    expect(calls[0]).toContain('status=eq.pending&updated_at=lt.');
     expect(calls[0]).toContain(`limit=${STALLED_JOB_SWEEP_LIMIT}`);
-    // A pending job is only taken while it is still older than the grace window; a processing job only
-    // while its lease is still expired. A live worker renews the lease, so it never matches again.
-    expect(calls[1]).toContain('status=eq.pending&updated_at=lt.');
-    expect(calls[2]).toContain('status=eq.processing&updated_at=lt.');
-    expect(calls[2]).toContain('processing_lease_expires_at.is.null');
+    // A processing job is taken on an expired lease OR on no lease at all: `lt` never matches NULL, and
+    // two of the member's own jobs were stuck in exactly that state.
+    expect(calls[1]).toContain('status=eq.processing&updated_at=lt.');
+    expect(calls[1]).toContain('processing_lease_expires_at.lt.');
+    expect(calls[1]).toContain('processing_lease_expires_at.is.null');
+    // Each revival repeats its own class's condition, so a job a live worker renewed no longer matches.
+    expect(calls[2]).toContain('status=eq.pending&updated_at=lt.');
+    expect(calls[3]).toContain('status=eq.processing&updated_at=lt.');
+    expect(calls[3]).toContain('processing_lease_expires_at.is.null');
     expect(send).toHaveBeenCalledTimes(2);
   });
 

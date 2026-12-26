@@ -50,27 +50,31 @@ export async function sweepStalledExtractionJobs(env: Env): Promise<StalledJobSw
   }
   const now = new Date().toISOString();
   const staleBefore = new Date(Date.now() - STALLED_JOB_PENDING_GRACE_MS).toISOString();
-  // A processing job can also be left with NO lease at all - a worker that died between clearing it and
-  // writing the next state - and `lt` never matches NULL. Two of the member's own jobs have been sitting
-  // that way since yesterday, so the sweep has to name that case explicitly.
-  const expiredLease = `or=(processing_lease_expires_at.lt.${now},processing_lease_expires_at.is.null)`;
-  const filter = `or=(and(status.eq.pending,updated_at.lt.${staleBefore}),and(status.eq.processing,updated_at.lt.${staleBefore},${expiredLease}))`;
-  const response = await fetch(
-    apiUrl(env, `/rest/v1/extraction_jobs?${filter}&select=id,status,user_id&order=updated_at.asc&limit=${STALLED_JOB_SWEEP_LIMIT}`),
-    { headers: databaseHeaders(env, authHeader) },
-  );
-  if (!response.ok) throw new Error(await apiFailureFrom('Stalled extraction job read failed', response));
-  const candidates = await response.json() as Array<{ id: string; status: string; user_id: string }>;
+  // Two plain queries rather than one nested filter: PostgREST's grammar inside a logical group is easy
+  // to get wrong, and a filter it rejects fails the whole sweep silently. A processing job is taken when
+  // its lease has expired OR it has none at all - `lt` never matches NULL, and a worker that died between
+  // clearing the lease and writing the next state leaves exactly that, `processing` and untouched for ever.
+  const classes = [
+    `status=eq.pending&updated_at=lt.${encodeURIComponent(staleBefore)}`,
+    `status=eq.processing&updated_at=lt.${encodeURIComponent(staleBefore)}&or=(processing_lease_expires_at.lt.${encodeURIComponent(now)},processing_lease_expires_at.is.null)`,
+  ];
+  const candidates: Array<{ id: string; status: string; user_id: string; condition: string }> = [];
+  for (const filter of classes) {
+    const response = await fetch(
+      apiUrl(env, `/rest/v1/extraction_jobs?${filter}&select=id,status,user_id&order=updated_at.asc&limit=${STALLED_JOB_SWEEP_LIMIT}`),
+      { headers: databaseHeaders(env, authHeader) },
+    );
+    if (!response.ok) throw new Error(await apiFailureFrom('Stalled extraction job read failed', response));
+    const rows = await response.json() as Array<{ id: string; status: string; user_id: string }>;
+    for (const row of rows) candidates.push({ ...row, condition: filter });
+  }
   if (!candidates.length) return { candidates: 0, requeued: 0 };
 
   let requeued = 0;
   for (const job of candidates) {
     // The same condition the query used, now as the thing that decides who wins: a job whose lease was
     // renewed, or whose enqueue landed a moment ago, no longer matches and is left alone.
-    const condition = job.status === 'processing'
-      ? `status=eq.processing&updated_at=lt.${encodeURIComponent(staleBefore)}&or=(processing_lease_expires_at.lt.${encodeURIComponent(now)},processing_lease_expires_at.is.null)`
-      : `status=eq.pending&updated_at=lt.${encodeURIComponent(staleBefore)}`;
-    const revive = await fetch(apiUrl(env, `/rest/v1/extraction_jobs?id=eq.${encodeURIComponent(job.id)}&${condition}`), {
+    const revive = await fetch(apiUrl(env, `/rest/v1/extraction_jobs?id=eq.${encodeURIComponent(job.id)}&${job.condition}`), {
       method: 'PATCH',
       headers: databaseHeaders(env, authHeader, { 'Content-Type': 'application/json', Prefer: 'return=representation' }),
       body: JSON.stringify({
@@ -92,7 +96,7 @@ export async function sweepStalledExtractionJobs(env: Env): Promise<StalledJobSw
       await enqueueExtractionJob(env, authHeader, job.id);
       requeued += 1;
     } catch (error) {
-      // The row is pending again, so the next sweep finds it. Nothing is lost but a quarter of an hour.
+      // The row is pending again, so the next sweep finds it. Nothing is lost but five minutes.
       console.error('Stalled extraction job could not be queued.', { jobId: job.id, error });
     }
   }
