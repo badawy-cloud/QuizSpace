@@ -231,7 +231,15 @@ class ExtractionService {
 
   /// The signed-in member's id, so the stored job is kept per account and one
   /// member never resumes another's file.
-  String get memberId => firebase.FirebaseAuth.instance.currentUser?.uid ?? '';
+  String get memberId {
+    try {
+      return firebase.FirebaseAuth.instance.currentUser?.uid ?? '';
+    } catch (_) {
+      // Firebase is not initialised in a test, and a screen that opens without
+      // one has no jobs to resume rather than an error to show.
+      return '';
+    }
+  }
 
   /// The worker authenticates the member with their Firebase id token.
   Future<String> sessionToken() async {

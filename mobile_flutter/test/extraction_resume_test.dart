@@ -86,12 +86,14 @@ Future<void> _open(WidgetTester tester, ExtractionService extraction) async {
       textDirection: TextDirection.rtl,
       child: child ?? const SizedBox.shrink(),
     ),
-    home: QuizCreatorScreen(
-      repository: QuizSpaceRepository(
-        supabaseUrl: 'https://offline.invalid',
-        supabaseAnonKey: 'offline',
+    home: Scaffold(
+      body: QuizCreatorScreen(
+        repository: QuizSpaceRepository(
+          supabaseUrl: 'https://offline.invalid',
+          supabaseAnonKey: 'offline',
+        ),
+        extractionService: extraction,
       ),
-      extractionService: extraction,
     ),
   ));
   await tester.pump(const Duration(milliseconds: 300));

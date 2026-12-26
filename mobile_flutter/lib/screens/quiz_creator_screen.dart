@@ -682,9 +682,17 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
   Future<void> _resumeStoredJob() async {
     if (!mounted) return;
     final extraction = _extraction;
-    final memberId = extraction.memberId;
-    if (memberId.isEmpty) return;
-    final stored = await widget.jobStore.read(memberId);
+    final String memberId;
+    final StoredExtractionJob? stored;
+    try {
+      memberId = extraction.memberId;
+      if (memberId.isEmpty) return;
+      stored = await widget.jobStore.read(memberId);
+    } catch (_) {
+      // No session, or no storage on this device: there is nothing to resume,
+      // and a screen that opened normally must not fail over it.
+      return;
+    }
     if (stored == null || !stored.isUsable) return;
     if (!mounted) return;
     final label = stored.fileName.trim().isEmpty ? 'الملف' : '«${stored.fileName.trim()}»';
