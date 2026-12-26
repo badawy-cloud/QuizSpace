@@ -7386,6 +7386,18 @@ async function deleteCosmoConversation(
   return { ok: true, id };
 }
 
+/// A message's metadata is kept only when it is a plain object that fits the database's 48 KB cap.
+/// Anything else is dropped: a card that cannot be stored must never stop the message being saved.
+function keepMessageMetadata(value: unknown): Record<string, unknown> | undefined {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+  try {
+    if (JSON.stringify(value).length > 48000) return undefined;
+  } catch {
+    return undefined;
+  }
+  return value as Record<string, unknown>;
+}
+
 /// One named conversation's messages. The unnamed read keeps the old
 /// cosmo_history_for behaviour (newest conversation); a named one must be
 /// the caller's own, and its messages come back in the order they were
@@ -7405,7 +7417,7 @@ async function loadCosmoConversationHistory(
     : 200;
   const result = await context.client
     .from("cosmo_messages")
-    .select("role, text, had_image, created_at")
+    .select("role, text, had_image, created_at, metadata")
     .eq("user_id", appUid)
     .eq("conversation_id", id)
     .neq("status", "deleted")
@@ -9201,14 +9213,19 @@ Deno.serve(async (request: Request) => {
       const conversationId = boundedString(body.conversation_id, 120);
       const raw = Array.isArray(body.messages) ? body.messages : [];
       if (raw.length === 0 || raw.length > 10) return genericFailure(400);
-      const messages: Array<{ role: string; text: string; had_image: boolean }> = [];
+      const messages: Array<{ role: string; text: string; had_image: boolean; metadata?: Record<string, unknown> }> = [];
       for (const item of raw) {
         const entry = (item ?? {}) as Record<string, unknown>;
         const role = String(entry.role ?? "");
         const text = typeof entry.text === "string" ? entry.text : "";
         if (role !== "user" && role !== "cosmo") return genericFailure(400);
         if (text.length === 0 || text.length > 100000) return genericFailure(400);
-        messages.push({ role, text, had_image: entry.had_image === true });
+        // A message's metadata (a Cosmo file card, and whatever else the web stores beside a
+        // message) travels with it, so the card is still there when the conversation is read
+        // back. It is kept only as a plain object under the same 48 KB cap the database
+        // enforces, and a bad one is dropped rather than failing the save.
+        const metadata = keepMessageMetadata(entry.metadata);
+        messages.push({ role, text, had_image: entry.had_image === true, ...(metadata ? { metadata } : {}) });
       }
       const result = await context.client.rpc("cosmo_append_for", {
         p_actor_uid: identity.uid,
