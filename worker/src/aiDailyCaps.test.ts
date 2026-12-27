@@ -108,7 +108,7 @@ const PLAN_ROWS = {
 
 describe('per-plan ceilings', () => {
   it('gives every plan its own generation ceiling, and refuses exactly at it', async () => {
-    const expected = { free: 10, silver: 50, gold: 150, diamond: 300 } as const;
+    const expected = { free: 10, silver: 50, gold: 600, diamond: 1200 } as const;
     for (const [tier, cap] of Object.entries(expected) as Array<[keyof typeof expected, number]>) {
       resetPlanCacheForTests();
       stubCounts({ ai_performance_logs: cap - 1, extraction_jobs: 0 }, PLAN_ROWS[tier]);
@@ -152,11 +152,11 @@ describe('per-plan ceilings', () => {
   });
 
   it('names the ceiling, the unit and what is left today in the refusal', async () => {
-    stubCounts({ ai_performance_logs: 150, extraction_jobs: 0 }, PLAN_ROWS.gold);
+    stubCounts({ ai_performance_logs: 600, extraction_jobs: 0 }, PLAN_ROWS.gold);
     const verdict = await checkAiDailyCap(env, 'user-gold', 'generation', { failClosed: true });
     expect(verdict.ok).toBe(false);
-    expect(verdict.message).toContain('150');
-    expect(verdict.message).toContain('استخدمت 150');
+    expect(verdict.message).toContain('600');
+    expect(verdict.message).toContain('استخدمت 600');
     expect(verdict.message).toContain('وفاضلك 0');
     expect(verdict.message).toContain('طلب');
     expect(verdict.message).not.toContain('40');

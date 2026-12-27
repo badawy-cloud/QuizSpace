@@ -99,8 +99,10 @@ export type AiPlanTier = 'free' | 'silver' | 'gold' | 'diamond';
  * Gold is anchored at each kind's previous flat number, so no paying member's ceiling drops.
  */
 const PLAN_SCALED_CAPS: Partial<Record<AiCapKind, Record<AiPlanTier, number>>> = {
-  // His numbers: 10 / 50 / 150 / 300 a day.
-  generation: { free: 10, silver: 50, gold: 150, diamond: 300 },
+  // His numbers: 10 / 50 / 600 / 1200 a day for generation (raised on 27 Dec 2026 from 10 / 50 / 150 /
+  // 300 so that the Gold page's «توليد غير محدود» is true in practice: 600 is about 23 full 25-page
+  // scans, which no member reaches). Explain still carries the old numbers - it was not part of that ask.
+  generation: { free: 10, silver: 50, gold: 600, diamond: 1200 },
   explain: { free: 10, silver: 50, gold: 150, diamond: 300 },
   essay_grade: { free: 4, silver: 20, gold: 60, diamond: 120 },
   answer_review: { free: 10, silver: 65, gold: 200, diamond: 400 },
