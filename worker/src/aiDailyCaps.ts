@@ -171,7 +171,8 @@ async function fetchPlanTier(env: Env, userId: string): Promise<AiPlanTier | nul
   }
 }
 
-async function readPlanTier(env: Env, userId: string): Promise<AiPlanTier | null> {
+/** The member's package, read server-side from their own row; null when unreadable. */
+export async function readMemberPlanTier(env: Env, userId: string): Promise<AiPlanTier | null> {
   const cached = planCache.get(userId);
   if (cached && Date.now() - cached.at < PLAN_CACHE_TTL_MS) return cached.tier;
   const pending = planInFlight.get(userId);
@@ -317,7 +318,7 @@ export async function checkAiDailyCap(
   const scalesWithPlan = Boolean(PLAN_SCALED_CAPS[kind]);
   const [used, tier] = await Promise.all([
     countToday(env, userId, kind),
-    scalesWithPlan ? readPlanTier(env, userId) : Promise.resolve(null),
+    scalesWithPlan ? readMemberPlanTier(env, userId) : Promise.resolve(null),
   ]);
   const cap = dailyCapFor(kind, tier);
   if (used === null) {
