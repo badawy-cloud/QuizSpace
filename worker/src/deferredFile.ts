@@ -62,8 +62,22 @@ export async function verifyFileToken(
 }
 
 /** A random, unguessable name. The user id is in the path so a sweep can tell whose file it was. */
-export function newDeferredFileKey(userId: string): string {
-  return `${DEFERRED_FILE_PREFIX}${userId}/${crypto.randomUUID().replace(/-/g, '')}`;
+export function newDeferredFileKey(userId: string, extension = ''): string {
+  const suffix = extension ? `.${extension.replace(/[^a-z0-9]/gi, '').toLowerCase()}` : '';
+  return `${DEFERRED_FILE_PREFIX}${userId}/${crypto.randomUUID().replace(/-/g, '')}${suffix}`;
+}
+
+/** The type a stored file should be served as, from its own name when the store kept a generic one. */
+const TYPE_BY_EXTENSION: Record<string, string> = {
+  mp3: 'audio/mpeg', m4a: 'audio/mp4', ogg: 'audio/ogg', wav: 'audio/wav', webm: 'audio/webm',
+  pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', txt: 'text/plain',
+};
+
+export function contentTypeForKey(key: string, storedType?: string | null): string {
+  const clean = String(storedType || '').split(';')[0].trim().toLowerCase();
+  if (clean && clean !== 'application/octet-stream' && clean !== 'binary/octet-stream') return clean;
+  const extension = String(key).split('.').pop()?.toLowerCase() || '';
+  return TYPE_BY_EXTENSION[extension] || clean || 'application/octet-stream';
 }
 
 export function deferredFilePath(env: Env, key: string, expiresAt: number, signature: string): string {
@@ -76,16 +90,20 @@ export async function storeDeferredFile(
   userId: string,
   bytes: ArrayBuffer,
   contentType: string,
+  storageType = contentType,
 ): Promise<string | null> {
   const key = serviceKey(env);
   if (!key || !bytes.byteLength) return null;
-  const path = newDeferredFileKey(userId);
+  // The extension rides on the name: the bucket accepts documents, so an audio file is stored as a
+  // generic object and the door serves it back with the type its own name says.
+  const extension = String(contentType).split('/').pop() || '';
+  const path = newDeferredFileKey(userId, extension);
   const response = await fetch(`${baseUrl(env)}/storage/v1/object/${BUCKET}/${path}`, {
     method: 'POST',
     headers: {
       apikey: key,
       Authorization: `Bearer ${key}`,
-      'Content-Type': contentType || 'application/octet-stream',
+      'Content-Type': storageType || 'application/octet-stream',
       'x-upsert': 'false',
     },
     body: bytes,
@@ -106,7 +124,7 @@ export async function readDeferredFile(
   }).catch(() => null);
   if (!response || !response.ok) return null;
   const bytes = await response.arrayBuffer();
-  return { bytes, contentType: response.headers.get('content-type') || 'application/octet-stream' };
+  return { bytes, contentType: contentTypeForKey(key, response.headers.get('content-type')) };
 }
 
 /**

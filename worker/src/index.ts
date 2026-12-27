@@ -239,7 +239,8 @@ async function handler(request: Request, env: Env, _ctx: WorkerExecutionContext)
     const bytes = await request.arrayBuffer();
     if (!bytes.byteLength) return json({ error: 'empty' }, 400, headers);
     if (bytes.byteLength > 10 * 1024 * 1024) return json({ error: 'too_large', limit: 10 * 1024 * 1024 }, 413, headers);
-    const stored = await storeDeferredFile(env, 'assistant', bytes, type);
+    // The bucket takes documents; audio is stored as a generic object and served back by its name.
+    const stored = await storeDeferredFile(env, 'assistant', bytes, type, type.startsWith('audio/') ? 'application/octet-stream' : type);
     if (!stored) return json({ error: 'store_failed' }, 500, headers);
     const expiresAt = Date.now() + DEFERRED_FILE_LIFETIME_MS;
     const signature = await signFileToken(env, stored, expiresAt);
