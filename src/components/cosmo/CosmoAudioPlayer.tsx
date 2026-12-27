@@ -49,8 +49,10 @@ export function CosmoAudioPlayer({ src, theme, onUnplayable }: { src: string; th
 
   return (
     <span
-      className="my-2 -me-7 flex w-full items-center gap-3 rounded-2xl border px-3 py-2.5 sm:max-w-md"
-      style={{ background: theme.CARD, borderColor: theme.BORDER_SOFT, color: theme.FG }}
+      className="my-2 flex w-full items-center gap-3 rounded-2xl border px-3 py-2.5 sm:max-w-md"
+      // The reply column reserves 1.75rem at its end for the message actions; without giving that back the
+      // player stops short of the column and leaves a strip of dead space beside it on a phone.
+      style={{ background: theme.CARD, borderColor: theme.BORDER_SOFT, color: theme.FG, marginInlineEnd: '-1.75rem' }}
       dir="rtl"
     >
       <audio
