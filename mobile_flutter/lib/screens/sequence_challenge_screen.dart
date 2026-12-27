@@ -1058,11 +1058,18 @@ class _PadBoard extends StatelessWidget {
     final columns = pads <= 4 ? 2 : 3;
     return LayoutBuilder(
       builder: (context, constraints) {
+        // Square pads and equal gutters both ways, so the four read as one
+        // block. The pads were shorter than they were wide, which made the
+        // same 14dp gutter look wider between rows than between columns
+        // (main, 2026-12-27).
         const spacing = 14.0;
-        final size = math.min(
-          148.0,
-          (constraints.maxWidth - spacing * (columns - 1)) / columns,
-        );
+        final rows = (pads / columns).ceil();
+        final byWidth =
+            (constraints.maxWidth - spacing * (columns - 1)) / columns;
+        final byHeight = constraints.hasBoundedHeight
+            ? (constraints.maxHeight - spacing * (rows - 1)) / rows
+            : byWidth;
+        final size = math.min(148.0, math.min(byWidth, byHeight));
         return Wrap(
           alignment: WrapAlignment.center,
           spacing: spacing,
@@ -1139,7 +1146,7 @@ class _PadState extends State<_Pad> {
           : const Duration(milliseconds: 160),
       curve: QsMotion.easeEnter,
       width: widget.size,
-      height: widget.size * 0.92,
+      height: widget.size,
       transform: Matrix4.diagonal3Values(
         _pressed && widget.enabled && !reduced
             ? 1.04
@@ -1157,12 +1164,16 @@ class _PadState extends State<_Pad> {
       decoration: BoxDecoration(
         color: fill,
         borderRadius: BorderRadius.circular(26),
+        // One border for all four. Each pad keeps its tone for the flood it
+        // shows when it lights, but a different border on each pad read as a
+        // category or a rule the player was supposed to work out (main,
+        // 2026-12-27).
         border: Border.all(
           color: _focused && widget.enabled
               ? g.brassBright
               : flooded
                   ? g.ink
-                  : tone,
+                  : g.lineStrong,
           width: _focused && widget.enabled
               ? 3
               : flooded
