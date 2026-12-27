@@ -28,6 +28,7 @@ import type { CosmoGatewayHistoryItem } from './cosmoGateway';
 export const DEFERRED_POLL_CRON = '* * * * *';
 export const DEFERRED_MAX_AGE_MS = 30 * 60 * 1000;
 export const DEFERRED_FILE_LIFETIME_MS = 60 * 60 * 1000;
+export const DEFERRED_DELAY_NOTICE_MS = 60 * 1000;
 const DEFERRED_POLL_BATCH = 20;
 const DEFAULT_GATEWAY_URL = 'https://cosmo-gateway.yo01009950871.workers.dev';
 
@@ -42,6 +43,7 @@ export interface DeferredState {
   createdAt: string;
   filePath?: string;
   fileExpiresAt?: string;
+  delayNoticeAt?: string;
 }
 
 /** What the member sees the second they hit send. Fixed text, no model call, honest per kind. */
@@ -49,6 +51,16 @@ export function deferredInstantText(kind: DeferredKind): string {
   return kind === 'voice'
     ? 'استلمت الرسالة الصوتية، بسمعها وبشتغل عليها. الشرح هيوصلك هنا في رسالة لوحده كمان شوية.'
     : 'استلمت الملف، بقرأه وبشتغل عليه. الشرح هيوصلك هنا في رسالة لوحده كمان شوية.';
+}
+
+/** One honest update while a heavy explanation is still running, instead of silence. */
+export function deferredDelayText(): string {
+  return 'الشرح بياخد وقت أطول من المعتاد، لسه شغال عليه وهيوصلك هنا في رسالة لوحده.';
+}
+
+/** The member-facing daily ceiling for gateway explanations. */
+export function deferredDailyLimitText(limit = 50): string {
+  return `وصلت للحد اليومي لطلبات الشرح (${limit} طلب في اليوم). الحد بيتجدد بعد منتصف الليل، وكل طلب شرح جديد بياخد من الحد.`;
 }
 
 /** The sentence a member gets when the explanation never came. */
@@ -121,6 +133,7 @@ export function readDeferredState(row: Pick<DeferredMessageRow, 'metadata'>): De
     createdAt: String(state.createdAt),
     filePath: state.filePath ? String(state.filePath) : undefined,
     fileExpiresAt: state.fileExpiresAt ? String(state.fileExpiresAt) : undefined,
+    delayNoticeAt: state.delayNoticeAt ? String(state.delayNoticeAt) : undefined,
   };
 }
 
@@ -136,7 +149,7 @@ export function deferredIsTooLate(createdAt: string, now: number): boolean {
  * the state. Returns null when the turn cannot be deferred, and the caller keeps today's path.
  */
 export type DeferredStart =
-  | { ok: true; text: string; state: DeferredState }
+  | { ok: true; text: string; state: DeferredState | null }
   | { ok: false; reason: string };
 
 export async function createDeferredReply(
@@ -166,7 +179,7 @@ export async function createDeferredReply(
     const call = gatewayFetch(env, fetchFn);
     const created = await call('/v1/messages', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...(env.COSMO_CLIENT_TOKEN ? { authorization: `Bearer ${env.COSMO_CLIENT_TOKEN}` } : {}) },
       body: JSON.stringify({
         conversation_id: gatewayConversation,
         user_ref: userRef,
@@ -175,6 +188,10 @@ export async function createDeferredReply(
     });
     if (!created.ok) {
       const detail = await created.text().catch(() => '');
+      if (created.status === 429 && detail.includes('daily_limit_reached')) {
+        const limit = Number(detail.match(/"daily_limit"\s*:\s*(\d+)/)?.[1]) || 50;
+        return { ok: true, text: deferredDailyLimitText(limit), state: null };
+      }
       return { ok: false, reason: `gateway-${created.status}@${gatewayBase(env)}:${detail.slice(0, 80)}` };
     }
     const body: unknown = await created.json().catch(() => null);
@@ -255,6 +272,7 @@ async function writeFollowUp(
   row: DeferredMessageRow,
   text: string,
   origin = '',
+  idSuffix = '',
 ): Promise<boolean> {
   const headers = serviceHeaders(env);
   if (!headers) return false;
@@ -278,7 +296,7 @@ async function writeFollowUp(
       text: body,
       had_image: false,
       conversation_id: row.conversation_id,
-      client_message_id: `deferred-${row.id}`,
+      client_message_id: `deferred-${idSuffix}${row.id}`,
       status: 'sent',
       mode: 'instant',
       metadata: { deferred_follow_up: true, answers_message_id: row.id },
@@ -318,6 +336,16 @@ export async function pollDeferredReplies(
     if (!status || !status.ok) continue;
     const body = (await status.json().catch(() => null)) as { status?: string; reply?: string; fallback?: boolean } | null;
     if (!body) continue;
+    const waitingMs = now() - Date.parse(state.createdAt);
+    if (body.status !== 'done' && !body.fallback && body.status !== 'expired' && !state.delayNoticeAt && waitingMs >= DEFERRED_DELAY_NOTICE_MS) {
+      const notice = typeof (body as { delay_message?: unknown }).delay_message === 'string' && String((body as { delay_message: string }).delay_message).trim()
+        ? String((body as { delay_message: string }).delay_message).trim()
+        : deferredDelayText();
+      if (await writeFollowUp(env, fetchFn, row, notice, '', 'delay-')) {
+        await markRow(env, fetchFn, row, { ...state, delayNoticeAt: new Date(now()).toISOString() });
+      }
+      continue;
+    }
     if (body.status === 'done' && typeof body.reply === 'string' && body.reply.trim()) {
       if (await writeFollowUp(env, fetchFn, row, body.reply.trim(), workerOrigin(env))) {
         await markRow(env, fetchFn, row, { ...state, status: 'done' });
