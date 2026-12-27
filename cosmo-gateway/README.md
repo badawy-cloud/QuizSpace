@@ -27,10 +27,14 @@ node test/e2e.mjs        # end-to-end with fake assistant logic — all passing
 wrangler dev             # then: ASSISTANT_TOKEN=... node fake-assistant.mjs
 ```
 
-## Deploy (when Youssef approves)
-1. `wrangler kv namespace create COSMO_KV`, paste id into `wrangler.toml`, uncomment.
-2. `wrangler secret put ASSISTANT_TOKEN` (generate a long random token; never commit it).
-3. `wrangler deploy` → get `https://cosmo-gateway.<account>.workers.dev`.
+## Deploy
+Deployed via GitHub Actions (`.github/workflows/cosmo-gateway.yml` in
+badawy-cloud/QuizSpace, folder `cosmo-gateway/`) using the repo's existing
+Cloudflare secrets. Queue storage is a Durable Object (`CosmoQueue`) — the
+account's API token has no KV permission, so KV is not used.
+`ASSISTANT_TOKEN` is set as a Worker secret from the GitHub secret
+`COSMO_ASSISTANT_TOKEN`; the token value itself is stored only in a
+restricted local file (`.assistant-token`, chmod 600, never committed).
 
 ## What to give Instinct (docs + key, privately)
 > عندي بوابة كوزمو، إنت اللي هتتصل بيها:
