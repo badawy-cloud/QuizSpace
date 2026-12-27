@@ -169,9 +169,16 @@ export async function extractPdfVision(
   }
   const transcription = transcriptions.join('\n\n').trim();
   if (!transcription) throw new Error('The document did not contain any valid questions.');
-  const extracted = await extractQuestionsFromText(transcription, env, job.custom_instruction || undefined, async progress => {
-    await onProgress(progress.processed, progress.total, progress.questionsExtracted);
-  });
+  // Which text path the transcription goes through follows the job's own mode, exactly as a .txt or a .docx
+  // would. A literal run copies what the paper says and reads its key; a composing run has to WRITE
+  // questions and their answers, and only the composing prompt asks for an answer key and checks it. Sent
+  // through the literal path, a composing run came back with every correctIndex -1 and no answer text at
+  // all - three questions a member cannot mark, which is the one failure worth more than a dead end.
+  const extracted = job.extraction_mode === 'generate'
+    ? await generateQuestionsFromText(transcription, job, env, onProgress)
+    : await extractQuestionsFromText(transcription, env, job.custom_instruction || undefined, async progress => {
+        await onProgress(progress.processed, progress.total, progress.questionsExtracted);
+      });
   const finalQuestions = applyRequestedQuestionCount(extracted.questions, job.extraction_mode, job.requested_question_count);
   if (!finalQuestions.length) throw new Error('The document did not contain any valid questions.');
   return {

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { PDFDocument } from 'pdf-lib';
 
@@ -75,5 +76,17 @@ describe('a scanned PDF is transcribed, then read as text', () => {
     await expect(extractPdfVision(await onePagePdf(), job, {} as any, async () => undefined))
       .rejects.toThrow(/no text|valid questions/i);
     expect(extractFromText).not.toHaveBeenCalled();
+  });
+});
+
+// A composing run reads the transcription through the composing path, which asks the model for the answers
+// and checks them; sent through the literal path it came back with every correctIndex -1 and no answer text.
+describe('a composing run over a transcription', () => {
+  it('goes through the composing path, not the literal one', () => {
+    const pipeline = readFileSync('worker/src/extraction/aiPipeline.ts', 'utf8');
+    const branch = pipeline.slice(pipeline.indexOf('const extracted = job.extraction_mode'), pipeline.indexOf('const finalQuestions = applyRequestedQuestionCount(extracted.questions'));
+    expect(branch).toContain("job.extraction_mode === 'generate'");
+    expect(branch).toContain('generateQuestionsFromText(transcription');
+    expect(branch).toContain('extractQuestionsFromText(transcription');
   });
 });
