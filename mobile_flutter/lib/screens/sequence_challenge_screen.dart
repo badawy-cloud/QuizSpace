@@ -419,6 +419,12 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
   }
 
   Widget _buildStart(BuildContext context) {
+    // A short phone must not have to scroll to reach the ladder: the start
+    // button sits above it, so on a 667-tall screen the level grid and
+    // «العودة للردهة» were both below the fold (measured 99dp over at 667,
+    // 279 at 568). Below 720 the mark and the chips come down a size, which
+    // is enough for the whole room to stand still on the phones in use.
+    final compact = MediaQuery.sizeOf(context).height < 720;
     final stats = <QsGameStartStat>[
       if (_cleared > 0)
         QsGameStartStat(
@@ -432,7 +438,7 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
         ),
     ];
     return QsGameStartScreen(
-      logo: const QsSequenceLogo(size: 88),
+      logo: QsSequenceLogo(size: compact ? 58 : 88),
       title: 'تحدي التسلسل',
       howTo: 'شاهد الأزرار وهي تضيء بالترتيب، ثم كرر نفس الترتيب بالضغط عليها.',
       stats: stats,
@@ -441,6 +447,8 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
       extra: Column(
         children: [
           _LevelGrid(
+            chipHeight: compact ? 40 : 52,
+            spacing: compact ? 6 : 8,
             cleared: _cleared,
             unlockedUpTo: _unlockedUpTo,
             selected: _selectedLevel,
@@ -475,6 +483,10 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
       _ => _wrongPad != null ? Icons.close_rounded : Icons.check_rounded,
     };
     final dotsFilled = watching ? _flashed : _inputIndex;
+    // Below 620 the gaps around the board tighten and the pads take their
+    // ceiling from the height too, so the four-pad board still fits a 568
+    // screen without the page moving under the player's finger.
+    final tight = MediaQuery.sizeOf(context).height < 620;
 
     return SizedBox.expand(
       child: QsPaper(
@@ -626,7 +638,7 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
                               ),
                             ),
                           ),
-                          const SizedBox(height: 22),
+                          SizedBox(height: tight ? 12 : 22),
                           AnimatedBuilder(
                             animation: _shake,
                             builder: (context, child) {
@@ -642,6 +654,7 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
                               );
                             },
                             child: _PadBoard(
+                              maxPad: tight ? 120 : 148,
                               pads: _spec.pads,
                               litPad: _litPad,
                               wrongPad: _wrongPad,
@@ -840,7 +853,14 @@ class _LevelGrid extends StatelessWidget {
     required this.unlockedUpTo,
     required this.selected,
     required this.onPick,
+    this.chipHeight = 52,
+    this.spacing = 8,
   });
+
+  /// The chip's own height and the gutter. A short room passes smaller
+  /// values so the ladder still stands without scrolling.
+  final double chipHeight;
+  final double spacing;
 
   final int cleared;
   final int unlockedUpTo;
@@ -851,7 +871,6 @@ class _LevelGrid extends StatelessWidget {
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        const spacing = 8.0;
         final chipWidth = (constraints.maxWidth - spacing * 4) / 5;
         return Wrap(
           spacing: spacing,
@@ -860,7 +879,7 @@ class _LevelGrid extends StatelessWidget {
             for (var level = 1; level <= sequenceChallengeLevels; level++)
               SizedBox(
                 width: chipWidth,
-                height: 52,
+                height: chipHeight,
                 child: _LevelChip(
                   level: level,
                   cleared: level <= cleared,
@@ -1041,6 +1060,7 @@ class _RoundIconButton extends StatelessWidget {
 class _PadBoard extends StatelessWidget {
   const _PadBoard({
     required this.pads,
+    this.maxPad = 148,
     required this.litPad,
     required this.wrongPad,
     required this.enabled,
@@ -1048,6 +1068,9 @@ class _PadBoard extends StatelessWidget {
   });
 
   final int pads;
+
+  /// The pad's ceiling. A short room passes a smaller one.
+  final double maxPad;
   final int? litPad;
   final int? wrongPad;
   final bool enabled;
@@ -1069,7 +1092,7 @@ class _PadBoard extends StatelessWidget {
         final byHeight = constraints.hasBoundedHeight
             ? (constraints.maxHeight - spacing * (rows - 1)) / rows
             : byWidth;
-        final size = math.min(148.0, math.min(byWidth, byHeight));
+        final size = math.min(maxPad, math.min(byWidth, byHeight));
         return Wrap(
           alignment: WrapAlignment.center,
           spacing: spacing,

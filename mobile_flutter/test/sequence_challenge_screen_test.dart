@@ -119,6 +119,33 @@ Future<void> _repeatSequence(WidgetTester tester, List<int> sequence) async {
 }
 
 void main() {
+  testWidgets('the play room stands still on a short phone', (tester) async {
+    // The board, the banner and the two rows above it must fit the phone in
+    // hand: a room that scrolls under the player's finger while they are
+    // repeating a sequence is a lost level (measured 13dp over at 320x568
+    // before the height pass, 0 after).
+    for (final size in const [Size(320, 568), Size(360, 640), Size(390, 667)]) {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(_harness(_Stub()));
+      await tester.pump(const Duration(milliseconds: 120));
+      await tester.pump(const Duration(milliseconds: 950));
+      await tester.tap(find.textContaining('ابدأ المستوى'));
+      await tester.pump(const Duration(milliseconds: 600));
+      final scrollable =
+          tester.state<ScrollableState>(find.byType(Scrollable).first);
+      expect(scrollable.position.maxScrollExtent, 0,
+          reason: 'the play room scrolls at $size');
+      expect(tester.takeException(), isNull);
+      // Let the watch clock finish and drop the room, so the next size
+      // starts from the start screen rather than reusing this state.
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
   testWidgets('start screen: honest stats, level grid, no daily copy',
