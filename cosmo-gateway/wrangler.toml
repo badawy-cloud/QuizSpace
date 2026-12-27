@@ -3,6 +3,10 @@ main = "src/worker.mjs"
 compatibility_date = "2026-12-01"
 workers_dev = true
 
-[[kv_namespaces]]
-binding = "COSMO_KV"
-id = "REPLACE_ME"
+[[durable_objects.bindings]]
+name = "COSMO_QUEUE"
+class_name = "CosmoQueue"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["CosmoQueue"]
