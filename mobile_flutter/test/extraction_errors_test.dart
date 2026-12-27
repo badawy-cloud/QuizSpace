@@ -9,6 +9,16 @@ void main() {
   // A refusal has to reach the member as something they can act on. The
   // worker says it in more than one shape, so each shape is pinned here: a
   // plan refusal is an offer, never "something went wrong, try again".
+  test('the paid line is what the create screen shows a free account', () {
+    // The service throws the refusal as a MobileSessionException and the
+    // create screen puts that message through memberFacingExtractionError
+    // before it draws it. If that filter rewrote the paid line, a free
+    // account would read the generic failure again and the routing would
+    // have bought nothing (main, 2026-12-27 07:16).
+    expect(memberFacingExtractionError(extractionPaidMessage),
+        extractionPaidMessage);
+  });
+
   group('extraction refusals', () {
     test('a plan_required code is the paid message', () {
       expect(
@@ -71,29 +81,33 @@ void main() {
       expect(shown.contains('13890'), isFalse);
       expect(shown.contains('طبقة النص'), isTrue,
           reason: 'it has to say what is wrong with the file');
-      expect(shown.contains('سكان'), isTrue,
-          reason: 'and what to do instead');
+      expect(shown.contains('سكان'), isTrue, reason: 'and what to do instead');
     });
 
     test('the newer JSON shape is read, sentence and all', () {
-      const raw = '{"code":"PDF_TEXT_LAYER_REJECTED","reader":"pdfjs","chars":13890,'
+      const raw =
+          '{"code":"PDF_TEXT_LAYER_REJECTED","reader":"pdfjs","chars":13890,'
           '"message":{"ar":"طبقة النص داخل الملف مش مقروءة (13890 حرفًا)، فقرأنا صفحاته كصور بدلًا منها.",'
           '"en":"The file\'s own text layer could not be read (13890 characters), so its pages were read as images instead."}}';
       final rejection = PdfTextLayerRejection.parse(raw);
-      expect(rejection, isNotNull, reason: 'a JSON rejection is still a rejection');
+      expect(rejection, isNotNull,
+          reason: 'a JSON rejection is still a rejection');
       expect(rejection!.reader, 'pdfjs');
       expect(rejection.chars, 13890);
-      expect(rejection.arabicMessage, startsWith('طبقة النص داخل الملف مش مقروءة'));
+      expect(rejection.arabicMessage,
+          startsWith('طبقة النص داخل الملف مش مقروءة'));
 
       final shown = memberFacingExtractionError(raw);
       expect(shown, rejection.arabicMessage,
-          reason: 'the worker writes that sentence for a member, so it is shown as written');
+          reason:
+              'the worker writes that sentence for a member, so it is shown as written');
       expect(shown.contains('PDF_TEXT_LAYER_REJECTED'), isFalse);
       expect(shown.contains('{'), isFalse);
     });
 
     test('a JSON rejection with no sentence gets the app\'s own line', () {
-      const raw = '{"code":"PDF_TEXT_LAYER_REJECTED","reader":"pdf-text-fallback","chars":0}';
+      const raw =
+          '{"code":"PDF_TEXT_LAYER_REJECTED","reader":"pdf-text-fallback","chars":0}';
       expect(PdfTextLayerRejection.parse(raw), isNotNull);
       expect(memberFacingExtractionError(raw), extractionTextLayerMessage);
     });
@@ -106,8 +120,8 @@ void main() {
     });
 
     test('the other reader parses the same way', () {
-      final rejection =
-          PdfTextLayerRejection.parse('PDF_TEXT_LAYER_REJECTED|pdf-text-fallback|25889');
+      final rejection = PdfTextLayerRejection.parse(
+          'PDF_TEXT_LAYER_REJECTED|pdf-text-fallback|25889');
       expect(rejection!.reader, 'pdf-text-fallback');
       expect(rejection.chars, 25889);
     });
@@ -134,7 +148,8 @@ void main() {
 
     test('an empty error still says something a member can act on', () {
       expect(memberFacingExtractionError(''), extractionUnknownFailureMessage);
-      expect(memberFacingExtractionError(null), extractionUnknownFailureMessage);
+      expect(
+          memberFacingExtractionError(null), extractionUnknownFailureMessage);
     });
   });
 

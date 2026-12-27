@@ -120,8 +120,9 @@ class _Harness {
   }
 }
 
-Future<void> _pump(WidgetTester tester, Widget app) async {
-  tester.view.physicalSize = const Size(390 * 2, 844 * 2);
+Future<void> _pump(WidgetTester tester, Widget app,
+    {Size size = const Size(390, 844)}) async {
+  tester.view.physicalSize = Size(size.width * 2, size.height * 2);
   tester.view.devicePixelRatio = 2;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
@@ -378,6 +379,44 @@ void main() {
         scrollable: _stepScrollable());
     expect(find.text('قبل النشر'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'every step keeps its last control clear of the bar on a short phone',
+      (tester) async {
+    // 667 is the shortest phone this app is expected on in numbers. The
+    // floating bar stands over the page, so each step's list has to reserve
+    // the bar's clearance at its foot or the last control comes to rest
+    // under the glass (main, 2026-12-27 07:16).
+    final harness = _Harness();
+    harness.title.text = 'اختبار قصير';
+    harness.questions.first
+      ..question.text = 'سؤال؟'
+      ..options[0].text = 'أ'
+      ..options[1].text = 'ب';
+    addTearDown(harness.dispose);
+    await _pump(tester, harness.app(withExtras: true),
+        size: const Size(390, 667));
+
+    const steps = [
+      'أساسيات الاختبار',
+      'أسئلة الاختبار',
+      'تصحيح الأسئلة المقالية',
+      'المراجعة والنشر',
+    ];
+    for (var i = 0; i < steps.length; i++) {
+      expect(find.text(steps[i]), findsOneWidget);
+      final list = tester.widget<ListView>(
+        find
+            .ancestor(of: _stepScrollable(), matching: find.byType(ListView))
+            .first,
+      );
+      final padding = list.padding as EdgeInsets?;
+      expect(padding?.bottom ?? 0, greaterThanOrEqualTo(140),
+          reason: 'step ${i + 1} does not reserve the bar clearance');
+      expect(tester.takeException(), isNull);
+      if (i < steps.length - 1) await _tap(tester, 'التالي');
+    }
   });
 
   testWidgets('reduced motion still navigates every step', (tester) async {
