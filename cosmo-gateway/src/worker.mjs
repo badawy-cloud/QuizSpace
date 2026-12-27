@@ -26,7 +26,12 @@ const MAX_REPLY = 12000;
 const MAX_BODY_BYTES = 32768;
 const MAX_PENDING_GLOBAL = 200;
 const MAX_PENDING_PER_USER = 3;
-const DAILY_LIMIT_PER_USER = 50; // pilot ceiling; env override DAILY_LIMIT
+const DAILY_LIMIT_PER_USER = 50; // no-plan fallback; env override DAILY_LIMIT
+// Per-package ceilings, aligned with QuizSpace's explain caps (worker/src/aiDailyCaps.ts):
+// the gateway is the explain path, so one member gets the same daily number either way in.
+// A plan is honoured only from an authenticated client (CLIENT_TOKEN): the plan is read
+// server-side from the member's row by the QuizSpace worker, never sent by the member.
+const PLAN_DAILY_LIMITS = { free: 10, silver: 50, gold: 150, diamond: 300 };
 const DELAY_NOTICE_AFTER_MS = 60 * 1000;
 
 const memory = new Map();
@@ -171,7 +176,8 @@ export async function handle(req, env = {}) {
     if (req.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
     // Auth first (when configured), then rate limit — unauthenticated floods
     // never reach the queue.
-    if (env.CLIENT_TOKEN && !(await tokenOk(bearer(req), env.CLIENT_TOKEN))) {
+    const clientAuthenticated = Boolean(env.CLIENT_TOKEN) && await tokenOk(bearer(req), env.CLIENT_TOKEN);
+    if (env.CLIENT_TOKEN && !clientAuthenticated) {
       if (await rateLimited(env, `authfail:${ip}`, 20)) return json({ error: 'rate_limited' }, 429);
       return json({ error: 'unauthorized' }, 401);
     }
@@ -187,6 +193,8 @@ export async function handle(req, env = {}) {
     const conversationId = typeof body.conversation_id === 'string'
       ? body.conversation_id.slice(0, 64) : null;
     if (conversationId && !/^[A-Za-z0-9:_-]+$/.test(conversationId)) return json({ error: 'bad_conversation_id' }, 400);
+    const plan = typeof body.plan === 'string' && Object.hasOwn(PLAN_DAILY_LIMITS, body.plan) ? body.plan : null;
+    if (body.plan !== undefined && !plan) return json({ error: 'bad_plan' }, 400);
 
     // Idempotency: same key returns the same message, no duplicate queueing.
     const idemKey = req.headers.get('idempotency-key');
@@ -208,11 +216,13 @@ export async function handle(req, env = {}) {
     // Per-user daily cap (Cairo day), counted in DO storage.
     if (userRef) {
       const day = new Date(now() + 2 * 3600000).toISOString().slice(0, 10);
-      const dailyLimit = Number(env.DAILY_LIMIT) || DAILY_LIMIT_PER_USER;
+      const dailyLimit = plan && clientAuthenticated
+        ? (Number(env[`DAILY_LIMIT_${plan.toUpperCase()}`]) || PLAN_DAILY_LIMITS[plan])
+        : (Number(env.DAILY_LIMIT) || DAILY_LIMIT_PER_USER);
       const dk = `daily:${userRef}:${day}`;
       const used = (await storeGet(env, dk)) ?? 0;
       if (used >= dailyLimit) {
-        return json({ error: 'daily_limit_reached', daily_limit: dailyLimit, fallback: true }, 429);
+        return json({ error: 'daily_limit_reached', daily_limit: dailyLimit, plan: plan && clientAuthenticated ? plan : null, fallback: true }, 429);
       }
       await storePut(env, dk, used + 1);
     }
