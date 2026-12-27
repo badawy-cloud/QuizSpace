@@ -330,13 +330,20 @@ export function normalizeQuestions(value: unknown, allowedTypes: AllowedQuestion
       ? rawOptions.map((option: unknown) => String(typeof option === 'object' && option !== null ? ((option as any).text ?? (option as any).label ?? '') : option ?? '').trim()).filter(Boolean)
       : [];
     const options = type === 'tf' ? normalizeTrueFalseOptions(text, parsedOptions) : parsedOptions;
+    const correctIndex = type === 'essay' ? -1 : resolveCorrectIndex(raw, options, type);
+    const suppliedAnswer = (raw as any).correctAnswer ?? (raw as any).correct_answer ?? (raw as any).answer ?? (raw as any).correctOption ?? '';
+    // A model that answers with the index alone left the row with a key and a blank answer, and the
+    // strict validator then dropped the whole question as one whose answer text does not match its
+    // option - a lost question, not a blank one. The option at the resolved index is the answer, so the
+    // record carries it here and nothing downstream has to derive it.
+    const resolvedAnswer = correctIndex >= 0 && correctIndex < options.length ? options[correctIndex] : suppliedAnswer;
     questions.push({
       number: Number.isInteger(Number((raw as any).number)) && Number((raw as any).number) > 0 ? Number((raw as any).number) : questions.length + 1,
       text,
       type,
       options: type === 'essay' ? [] : options,
-      correctIndex: type === 'essay' ? -1 : resolveCorrectIndex(raw, options, type),
-      correctAnswer: (raw as any).correctAnswer ?? (raw as any).correct_answer ?? (raw as any).answer ?? (raw as any).correctOption ?? '',
+      correctIndex,
+      correctAnswer: resolvedAnswer,
       explanation: (raw as any).explanation == null ? '' : String((raw as any).explanation),
       // Where the key came from and whether a person still has to look at it. The editor needs both
       // to tell "72 with every answer marked" from "72, three of them unchecked".

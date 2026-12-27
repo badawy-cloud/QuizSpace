@@ -481,3 +481,26 @@ describe('a title may not be one of the paper\u2019s own questions', () => {
     expect(titleIsALineOfThePaper('Animal Physiology Midterm', paper)).toBe(false);
   });
 });
+
+describe('a row answered with the index alone', () => {
+  it('carries the option text and survives the strict validator', () => {
+    const rows = normalizeQuestions([{
+      text: 'Insulin is made by the:',
+      type: 'mcq',
+      options: ['Liver', 'Pancreas', 'Kidney', 'Spleen'],
+      correctIndex: 1,
+    }]);
+    expect(rows[0].correctAnswer).toBe('Pancreas');
+    // Before, the answer text was blank here and validateGeneratedQuestions dropped the question.
+    expect(validateGeneratedQuestions(rows)).toHaveLength(1);
+  });
+
+  it('leaves a row with no usable index exactly as it arrived', () => {
+    const rows = normalizeQuestions([{
+      text: 'Name the organ that makes insulin.',
+      type: 'essay',
+    }]);
+    expect(rows[0].correctIndex).toBe(-1);
+    expect(rows[0].correctAnswer).toBe('');
+  });
+});
