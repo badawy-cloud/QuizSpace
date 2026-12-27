@@ -22,5 +22,10 @@ jobs:
         run: npm install -g wrangler@4 >/dev/null 2>&1 && wrangler --version
       - name: Deploy worker (Durable Object queue)
         run: cd cosmo-gateway && wrangler deploy --config wrangler.toml
+      - name: Set client token on both workers (plan is trusted only from this client)
+        run: |
+          TOKEN="$(openssl rand -hex 32)"
+          printf '%s' "$TOKEN" | wrangler secret put COSMO_CLIENT_TOKEN --name quiz-space-ai
+          printf '%s' "$TOKEN" | wrangler secret put CLIENT_TOKEN --config cosmo-gateway/wrangler.toml
       - name: Set assistant token secret
         run: cd cosmo-gateway && printf '%s' "$COSMO_ASSISTANT_TOKEN" | wrangler secret put ASSISTANT_TOKEN --config wrangler.toml
