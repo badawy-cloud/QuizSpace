@@ -125,3 +125,36 @@ describe('reconcileAnswerKeys', () => {
     expect(result.questions).toBe(rows);
   });
 });
+
+/**
+ * His paper prints its grid letter first, in five columns, and the transcription comes out as the
+ * stream «أ 41 | أ 31 | أ 21 | د 11 | أ 1 | د 42 | د 32 | د 22 | ج 12 | د 2 …». Read number-first,
+ * every letter pairs with the next number in the stream and the table shifts by one cell: question 1
+ * takes the letter meant for 11 and question 5 the letter meant for 15, which re-answered 39 rows of
+ * 47 in the editor while every other pass reported healthy. The cells below are that stream, cut to
+ * the first five so the table is dense enough to be trusted.
+ *
+ * The reader also refuses a grid that reads equally well in both orders. That rule is deliberate and
+ * is not covered by a test on purpose: a tie leaves each reading with about half the cells, so half a
+ * grid never clears the density test above and the refusal is already reached without it. Do not
+ * delete it as dead code - it is the guard for a sheet whose grid is dense both ways.
+ */
+const LETTER_FIRST_TABLE = `مفتاح الإجابات السريع (للمراجعة النهائية)
+الإجابة | م | الإجابة | م | الإجابة | م | الإجابة | م | الإجابة | م
+أ 1 | د 2 | ج 3 | ب 4 | أ 5`;
+
+describe('a grid printed letter first', () => {
+  it('pairs each letter with the number it is printed beside, not the next one', () => {
+    const table = parseAnswerKeyTable(LETTER_FIRST_TABLE);
+    expect(table?.entries.get(1)).toBe(0);
+    expect(table?.entries.get(2)).toBe(3);
+    expect(table?.entries.get(3)).toBe(2);
+    expect(table?.entries.get(4)).toBe(1);
+    expect(table?.entries.get(5)).toBe(0);
+  });
+  it('still reads a number-first sheet number first', () => {
+    const table = parseAnswerKeyTable(TABLE);
+    expect(table?.entries.get(1)).toBe(2);
+    expect(table?.entries.get(15)).toBe(1);
+  });
+});
