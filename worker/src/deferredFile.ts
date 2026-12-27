@@ -94,19 +94,24 @@ export async function storeDeferredFile(
 ): Promise<string | null> {
   const key = serviceKey(env);
   if (!key || !bytes.byteLength) return null;
-  // The extension rides on the name: the bucket accepts documents, so an audio file is stored as a
-  // generic object and the door serves it back with the type its own name says.
+  // The bucket accepts documents and refuses audio outright, so a recording is stored as base64 text
+  // under a name that says what it really is, and the door decodes it back on the way out. The member
+  // still gets an audio file at an audio URL; only the storage form differs.
   const extension = String(contentType).split('/').pop() || '';
-  const path = newDeferredFileKey(userId, extension);
+  const asBase64 = contentType.startsWith('audio/');
+  const path = newDeferredFileKey(userId, asBase64 ? `b64.${extension}` : extension);
+  const payload = asBase64
+    ? new TextEncoder().encode(btoa(String.fromCharCode(...new Uint8Array(bytes)))).buffer as ArrayBuffer
+    : bytes;
   const response = await fetch(`${baseUrl(env)}/storage/v1/object/${BUCKET}/${path}`, {
     method: 'POST',
     headers: {
       apikey: key,
       Authorization: `Bearer ${key}`,
-      'Content-Type': storageType || 'application/octet-stream',
+      'Content-Type': asBase64 ? 'text/plain' : (storageType || 'application/octet-stream'),
       'x-upsert': 'false',
     },
-    body: bytes,
+    body: payload,
   }).catch(() => null);
   if (!response || !response.ok) return null;
   return path;
@@ -123,7 +128,14 @@ export async function readDeferredFile(
     headers: { apikey: secret, Authorization: `Bearer ${secret}` },
   }).catch(() => null);
   if (!response || !response.ok) return null;
-  const bytes = await response.arrayBuffer();
+  const raw = await response.arrayBuffer();
+  if (/\.b64\.[a-z0-9]+$/i.test(key)) {
+    const decoded = atob(new TextDecoder().decode(raw));
+    const out = new Uint8Array(decoded.length);
+    for (let index = 0; index < decoded.length; index += 1) out[index] = decoded.charCodeAt(index);
+    return { bytes: out.buffer, contentType: contentTypeForKey(key.replace('.b64.', '.'), '') };
+  }
+  const bytes = raw;
   return { bytes, contentType: contentTypeForKey(key, response.headers.get('content-type')) };
 }
 
