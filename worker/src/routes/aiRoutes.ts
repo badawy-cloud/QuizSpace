@@ -2539,8 +2539,28 @@ ${extraInstruction}`;
           console.warn('Deferred file could not be prepared', error);
         }
       }
+      // A voice note is words the assistant cannot hear: the gateway carries text, so the recording is
+      // transcribed here and the words travel with the message. Without this the reply is "I cannot hear
+      // recordings", which is true and useless.
+      let voiceText = '';
+      if (kind === 'voice' && source && typeof source.data === 'string' && source.data) {
+        try {
+          const binary = atob(source.data);
+          const bytes = new Uint8Array(binary.length);
+          for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+          const stt = await transcribeWhisper(env as unknown as Env, {
+            bytes: bytes.buffer.slice(0) as ArrayBuffer,
+            filename: String(source.name || 'voice.mp3'),
+            type: String(source.mimeType || 'audio/mpeg'),
+          });
+          voiceText = String((stt as { text?: string })?.text || '').trim().slice(0, 4000);
+        } catch (error) {
+          console.warn('Voice note could not be transcribed', error);
+        }
+      }
       const question = [
         body.prompt,
+        voiceText ? `نص الرسالة الصوتية:\n${voiceText}` : '',
         '',
         `الملف: ${typeof body.attachment?.name === 'string' ? body.attachment.name : 'ملف مرفق'}`,
         filePages ? `عدد الصفحات: ${filePages}` : '',
