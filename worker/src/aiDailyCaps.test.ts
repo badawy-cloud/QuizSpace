@@ -32,7 +32,8 @@ afterEach(() => {
 
 describe('checkAiDailyCap', () => {
   it('counts extraction jobs from creation, added to generation log rows, without double counting', async () => {
-    const urls = stubCounts({ ai_performance_logs: 39, extraction_jobs: 1 });
+    // At the boundary: the cap minus one log row, plus one extraction job, is exactly the cap.
+    const urls = stubCounts({ ai_performance_logs: AI_DAILY_CAPS.generation - 1, extraction_jobs: 1 });
 
     const verdict = await checkAiDailyCap(env, 'user-1', 'generation', { failClosed: true });
 

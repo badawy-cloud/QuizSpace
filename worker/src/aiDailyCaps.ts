@@ -57,7 +57,7 @@ const OPERATIONS_BY_KIND: Record<AiCapKind, string[]> = {
 };
 
 export const AI_DAILY_CAPS: Record<AiCapKind, number> = {
-  generation: 40,
+  generation: 100,
   explain: 150,
   essay_grade: 60,
   // Answer review runs in batches of at most 8 answers, so one large extracted quiz is a dozen
@@ -77,7 +77,7 @@ export const AI_DAILY_CAPS: Record<AiCapKind, number> = {
 
 export const AI_CAP_MESSAGES: Record<AiCapKind, string> = {
   generation:
-    'وصلت للحد اليومي لإنشاء الاختبارات واستخراج الأسئلة بالذكاء الاصطناعي (40 طلب في اليوم). الحد بيتجدد بعد منتصف الليل بتوقيت UTC.',
+    `وصلت للحد اليومي لإنشاء الاختبارات واستخراج الأسئلة بالذكاء الاصطناعي (${AI_DAILY_CAPS.generation} طلب في اليوم). الحد بيتجدد بعد منتصف الليل بتوقيت UTC.`,
   explain:
     'وصلت للحد اليومي لشرح الأسئلة بالذكاء الاصطناعي (150 طلب في اليوم). الحد بيتجدد بعد منتصف الليل بتوقيت UTC.',
   essay_grade:

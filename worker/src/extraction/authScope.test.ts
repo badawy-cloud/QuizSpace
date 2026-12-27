@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AI_DAILY_CAPS } from '../aiDailyCaps';
 import { handleExtractionRoutes } from '../extractionRoutes';
 import type { RouteContext } from '../routes';
 
@@ -207,7 +208,7 @@ describe('extraction job database access', () => {
   it('refuses a new extraction job over the daily generation cap, before creating it', async () => {
     const calls = stubFetch((call) => {
       if (call.url.includes('/rest/v1/ai_performance_logs') || call.url.includes('created_at=gte')) {
-        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json', 'Content-Range': '0-0/40' } });
+        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json', 'Content-Range': `0-0/${AI_DAILY_CAPS.generation}` } });
       }
       return null;
     });
@@ -232,7 +233,7 @@ describe('extraction job database access', () => {
         return new Response(JSON.stringify([jobRow({ status: 'complete' })]), { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
       if (call.url.includes('/rest/v1/ai_performance_logs') || call.url.includes('created_at=gte')) {
-        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json', 'Content-Range': '0-0/40' } });
+        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json', 'Content-Range': `0-0/${AI_DAILY_CAPS.generation}` } });
       }
       return null;
     });
