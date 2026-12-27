@@ -49,7 +49,7 @@ export function CosmoAudioPlayer({ src, theme, onUnplayable }: { src: string; th
 
   return (
     <span
-      className="my-2 flex w-full items-center gap-3 rounded-2xl border px-3 py-2.5 sm:max-w-md"
+      className="my-2 -me-7 flex w-full items-center gap-3 rounded-2xl border px-3 py-2.5 sm:max-w-md"
       style={{ background: theme.CARD, borderColor: theme.BORDER_SOFT, color: theme.FG }}
       dir="rtl"
     >
