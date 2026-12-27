@@ -1,4 +1,5 @@
 import type { Env } from './platform';
+import { readMemberPlanTier } from './aiDailyCaps';
 
 export interface CosmoGatewayHistoryItem { role: string; content: string }
 export interface CosmoGatewayResult { text: string; provider: 'cosmo-gateway'; model: 'instinct' }
@@ -71,7 +72,7 @@ export async function tryCosmoGateway(
     const created = await fetchFn(`${base}/v1/messages`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...(env.COSMO_CLIENT_TOKEN ? { authorization: `Bearer ${env.COSMO_CLIENT_TOKEN}` } : {}) },
-      body: JSON.stringify({ conversation_id: conversationRef, user_ref: userRef, message: composeGatewayMessage(input.prompt, input.history) }),
+      body: JSON.stringify({ conversation_id: conversationRef, user_ref: userRef, plan: await readMemberPlanTier(env, input.userId) ?? undefined, message: composeGatewayMessage(input.prompt, input.history) }),
     });
     if (!created.ok) return null;
     const createdBody: any = await created.json().catch(() => null);
