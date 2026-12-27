@@ -71,6 +71,8 @@ import { COSMO_LIMIT_UPLOAD_TEXT, checkCosmoQuota, emailFromAuthHeader, uploadTo
 import { canReadQuizForEssayGrade } from '../essayGradeAccess';
 import { checkAiDailyCap } from '../aiDailyCaps';
 import { latestCosmoFile } from '../cosmoFiles';
+import { createDeferredReply } from '../cosmoDeferred';
+import { signSourceFile, uploadSourceFile } from '../cosmoQuizHandoff';
 import { COSMO_CONVERT_INSTRUCTION, COSMO_EDIT_INSTRUCTION, COSMO_MAX_TOOL_ROUNDS, COSMO_PDF_INSTRUCTION, COSMO_TOOL_INSTRUCTION, detectEditIntent, detectConvertIntent, detectPdfIntent, runCosmoEditLoop, runCosmoConvertLoop, runCosmoPdfLoop, COSMO_FILE_DONE_TEXT, fileDeliveryText, deliverFileViaTool, detectFileIntent, detectQuizIntent, enforceFileTruth, parseToolCall, recoverUnkeptPromise, runCosmoTool } from '../cosmoTools';
 import { json, routePath, type RouteContext, type RouteResult, isAuthenticated } from '../routes';
 import { IMAGE_PROMPT_MAX, readImageJob, submitImageJob } from '../providerImages';
@@ -2480,6 +2482,32 @@ ${extraInstruction}`;
       } else {
         const quota = await checkCosmoQuota(env, userId, 'request', emailFromAuthHeader(authHeader));
         if (!quota.ok) return json({ error: quota.message, code: quota.code }, quota.status, headers);
+      }
+    }
+    // Answer now, explain later. A file or voice turn that is not a quiz and not a file request is
+    // answered in this response with one honest sentence, and the explanation is handed to the gateway
+    // and written into the same conversation as its own Cosmo message when it is ready. The member
+    // stops waiting two silent minutes; nothing is lost if they close the tab.
+    if (hasAttachment && !isAnswerReviewRequest && !detectFileIntent(body.prompt, false) && !detectQuizIntent(body.prompt)
+        && !String(attachmentInputs[0]?.mimeType || '').startsWith('image/')
+        && userId !== 'guest' && userId !== 'placeholder-user') {
+      const source = attachmentInputs[0];
+      const uploaded = source ? await uploadSourceFile(env, String(userId), source as any) : null;
+      const signed = uploaded ? await signSourceFile(env, uploaded) : '';
+      const kind = String(source?.mimeType || '').startsWith('audio/') ? 'voice' as const : 'file' as const;
+      const deferred = await createDeferredReply(env, {
+        userId: String(userId),
+        conversationId: typeof body.conversationId === 'string' ? body.conversationId : '',
+        clientMessageId: typeof body.clientMessageId === 'string' ? body.clientMessageId : '',
+        kind,
+        prompt: signed ? `${body.prompt}\n\nملف العضو: ${signed}` : body.prompt,
+        history,
+        filePath: uploaded || undefined,
+      });
+      if (deferred) {
+        meta.setAiOperation('cosmo_deferred'); meta.setAiProvider('cosmo-gateway'); meta.setAiModel('instinct');
+        await logAiPerformance(env, authHeader, { user_id: userId, operation: 'cosmo_deferred', provider: 'cosmo-gateway', model: 'instinct', status: 'success', latency_ms: Date.now() - startTime });
+        return json({ text: stripEmoji(deferred.text), deferred: true }, 200, headers);
       }
     }
     messages.push({ role: 'user', content: await prepareCosmoUserContent(body, env, userId) });

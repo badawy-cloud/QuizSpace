@@ -84,7 +84,7 @@ function serviceKey(env: Env): string | null {
  * Put the attachment in the private bucket the extraction jobs read from, at the same path shape the
  * client uses (`<uid>/<uuid>/<name>`). Returns the storage path, or null when the bytes did not land.
  */
-async function uploadSourceFile(env: Env, userId: string, attachment: CosmoQuizAttachment): Promise<string | null> {
+export async function uploadSourceFile(env: Env, userId: string, attachment: CosmoQuizAttachment): Promise<string | null> {
   const key = serviceKey(env);
   if (!key) return null;
   let bytes: Uint8Array;
@@ -188,5 +188,33 @@ export async function createCosmoQuizJob(
     console.warn('Cosmo quiz handoff could not create its job', error);
     await deleteSourceFile(env, authHeader, storagePath).catch(() => {});
     return null;
+  }
+}
+
+/**
+ * A one-hour link to the uploaded file, for the gateway to read it while the turn is in flight. The
+ * deferred sweep deletes the object when the link dies.
+ */
+export async function signSourceFile(env: Env, path: string, expiresInSeconds = 3600): Promise<string> {
+  const key = serviceKey(env);
+  if (!key || !path) return '';
+  try {
+    const response = await fetch(
+      `${env.SUPABASE_URL.replace(/\/$/, '')}/storage/v1/object/sign/${BUCKET}/${encodeStoragePath(path)}`,
+      {
+        method: 'POST',
+        headers: { apikey: key, Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ expiresIn: expiresInSeconds }),
+      },
+    );
+    if (!response.ok) return '';
+    const body = (await response.json().catch(() => null)) as { signedURL?: string; signedUrl?: string } | null;
+    const signed = String(body?.signedURL || body?.signedUrl || '');
+    if (!signed) return '';
+    return signed.startsWith('http')
+      ? signed
+      : `${env.SUPABASE_URL.replace(/\/$/, '')}/storage/v1${signed.startsWith('/') ? '' : '/'}${signed}`;
+  } catch {
+    return '';
   }
 }

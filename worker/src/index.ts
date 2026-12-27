@@ -41,6 +41,7 @@ import { handleCosmoRoutes } from './cosmoRoutes';
 import { handleExtractionRoutes } from './extractionRoutes';
 import { deleteStaleExtractionUploads } from './extraction/storage';
 import { EXTRACTION_SWEEP_CRON, sweepStalledExtractionJobs } from './extraction/stalledJobs';
+import { DEFERRED_POLL_CRON, deleteExpiredDeferredFiles, pollDeferredReplies } from './cosmoDeferred';
 import { requirePaidAssistant } from './paidGate';
 import { checkAiDailyCap } from './aiDailyCaps';
 import { handleQuizClassifyRoutes } from './routes/quizClassifyRoutes';
@@ -537,6 +538,17 @@ export default {
   async scheduled(event: { cron?: string } | unknown, env: Env, ctx: { waitUntil: (p: Promise<unknown>) => void }): Promise<void> {
     // The five-minute tick does one thing. Everything below stays on the quarter hour: it sweeps mail,
     // subscriptions and deletions, and running that three times as often would be a different system.
+    // The minute tick answers the deferred turns: it asks the gateway once about every pending
+    // explanation and writes the ones that are ready. Nothing else runs on this cadence.
+    if (String((event as { cron?: string } | null)?.cron || '') === DEFERRED_POLL_CRON) {
+      ctx.waitUntil(pollDeferredReplies(env)
+        .then(result => { if (result.delivered || result.closed) console.log('Deferred replies', JSON.stringify(result)); })
+        .catch(error => console.error('Deferred reply poll failed', error)));
+      ctx.waitUntil(deleteExpiredDeferredFiles(env)
+        .then(result => { if (result.deleted) console.log('Deferred files deleted', JSON.stringify(result)); })
+        .catch(error => console.error('Deferred file sweep failed', error)));
+      return;
+    }
     if (String((event as { cron?: string } | null)?.cron || '') === EXTRACTION_SWEEP_CRON) {
       ctx.waitUntil(sweepStalledExtractionJobs(env)
         .then(result => { if (result.requeued) console.log('Stalled extraction sweep', JSON.stringify(result)); })
