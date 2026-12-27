@@ -50,7 +50,6 @@ import { pdfItemsToText, isUnreadableTextLayer } from '../lib/pdfTextLines';
 import { useSearchParams } from '../hooks/useSearchParams';
 import { applySourceAnswerKey, applyVerifiedAnswerReviews, normalizeSingleQuestionReviewResponse } from '../lib/extractedAnswerReview';
 import { mergeExtractedRows } from '../lib/mergeExtractedQuestions';
-import { traceRows } from '../lib/rowTrace';
 import { PageRequestPacer } from '../lib/pageRequestPacer';
 import { countVerifiedQuizQuestions, getInvalidQuizQuestions } from '../lib/quizSaveValidation';
 import { cleanQuizText, sanitizeQuestionsForSave } from '../lib/sanitizeQuestionsForSave';
@@ -1222,7 +1221,6 @@ export default function QuizCreator({
   };
 
   const solveExtractedQuiz = async (draftQuestions: Question[], sourceText = ''): Promise<Question[]> => {
-    traceRows('solve-entry', draftQuestions, { sourceTextLength: String(sourceText || '').length, branch: 'solve' });
     const attachment = extractedAttachmentRef.current;
     if (!attachment) {
       throw new Error('لا يمكن تشغيل مرحلة حل الاختبار بعد الاستخراج بدون الملف الأصلي. أعد رفع الملف للمراجعة الآمنة.');
@@ -1255,7 +1253,6 @@ export default function QuizCreator({
         percentage: 100,
         message: 'اكتملت الإجابات الموجودة في الاستخراج، دون استدعاء مزود خارجي إضافي.',
       } : prev);
-      traceRows('solve-exit', solvedQuestions, { branch: 'solve-exit' });
       return solvedQuestions;
     }
     const normalizedSourceText = sourceText.replace(/\s+/g, ' ').trim();
@@ -1325,15 +1322,14 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
         const sourceKeyResult = applySourceAnswerKey(batch.questions, sourceText);
         // The pass that re-answered 39 rows of 47 in silence. It is the loudest thing a scan can do, so
         // it says what it did - and why it refused - on every run.
-        // Always, including the case that was silent tonight: a key section found, nothing matched,
-        // nothing refused. A counter that says nothing when it does nothing is the worst kind.
-        console.info('SCAN-ANSWER-KEY', JSON.stringify({
-          matched: sourceKeyResult.matched,
-          overridden: sourceKeyResult.overridden,
-          unnumbered: sourceKeyResult.unnumbered,
-          keyEntries: sourceKeyResult.keyEntries,
-          refused: sourceKeyResult.refusedReason || (sourceKeyResult.matched ? null : 'no-match'),
-        }));
+        if (sourceKeyResult.matched || sourceKeyResult.refusedReason) {
+          console.info('SCAN-ANSWER-KEY', JSON.stringify({
+            matched: sourceKeyResult.matched,
+            overridden: sourceKeyResult.overridden,
+            unnumbered: sourceKeyResult.unnumbered,
+            refused: sourceKeyResult.refusedReason || null,
+          }));
+        }
         if (sourceKeyResult.matched === batch.questions.filter(question => question.type !== 'essay').length) {
           const sourceKeyQuestions = sourceKeyResult.questions.map(question => (
             question.type === 'essay' || question.explanation?.trim()
@@ -1494,7 +1490,6 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
       percentage: 100,
       message: 'اكتملت مرحلة حل الاختبار بعد الاستخراج والتحقق من الإجابات. الاختبار جاهز للمراجعة والحفظ.',
     });
-    traceRows('solve-exit-final', solvedQuestions, { branch: 'solve-exit-final' });
     return solvedQuestions;
   };
 
@@ -1648,7 +1643,6 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
       previewOpenedRef.current = false;
       if (!saved && !openedPreview) throw new Error('تعذر حفظ الاختبار بعد اكتمال التحقق من الإجابات.');
       if (saved) clearExtractedQuizDraft(draftOwnerId);
-      traceRows('before-editor-list', solvedQuestions, { branch: 'solve-result' });
       setQuestions(solvedQuestions);
       setVerifiedQuestionsCount(solvedQuestions.length);
       setManualSolveOnlyNotice(null);
@@ -2324,7 +2318,6 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
                 pageCount: 1,
                 customInstruction: `${fallbackInstruction || 'Generate questions only from the source document, preserve its language, and do not invent information.'}\nغطِّ المحتوى كاملًا من هذه الصفحة، من دون تكرار أو معلومات خارج المصدر.`,
               }), `الصفحة ${scanIndex + 1}`);
-              if (Array.isArray(part.questions)) traceRows('raw-response', part.questions, { page: scanIndex + 1, branch: 'raw-fallback' });
               if (part.coverage) fallbackCoverages.push(part.coverage);
               if (!mergedScan.title && part.title) mergedScan.title = part.title;
               if (!mergedScan.description && part.description) mergedScan.description = part.description;
@@ -2338,7 +2331,6 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
                 const letters = applyPrintedLetters(identity.rows, identity.blocks);
                 fallbackBlocks.push(...identity.blocks);
                 mergeExtractedRows(mergedScan.questions, letters.rows);
-                traceRows('scan-fallback-page', letters.rows, { page: scanIndex + 1, branch: 'scan-fallback' });
               }
             } catch (pageError) {
               mergedScan.warnings.push(`تعذر استخراج أسئلة الصفحة ${scanIndex + 1}: ${pageError instanceof Error ? pageError.message : String(pageError)}`);
@@ -2398,12 +2390,9 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
                 customInstruction: `${fallbackInstruction || 'Generate questions only from the source document, preserve its language, and do not invent information.'}\nغطِّ المحتوى كاملًا من هذه الصفحة، من دون تكرار أو معلومات خارج المصدر.`,
               });
               if (composed.coverage) fallbackCoverages.push(composed.coverage);
-              // The boundary: the rows exactly as the worker returned them, before any client code.
-              if (Array.isArray(composed.questions)) traceRows('raw-response', composed.questions, { page: index + 1, branch: 'raw-primary' });
               const part = { title: composed.title, description: composed.description, quiz: composed };
               if (!merged) merged = part;
               else if (Array.isArray(part.quiz.questions)) mergeExtractedRows(merged.quiz.questions, part.quiz.questions);
-              if (Array.isArray(part.quiz.questions)) traceRows('scan-primary-page', part.quiz.questions, { page: index + 1, branch: 'scan-primary' });
             }
             fallbackResult = merged;
             return Boolean(merged);

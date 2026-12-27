@@ -119,8 +119,6 @@ export interface SourceKeyResult {
   overridden: number;
   /** Rows left alone because the row carried no number of its own. */
   unnumbered: number;
-  /** How many numbers the parsed key covered, whether or not any row used them. */
-  keyEntries: number;
   /** Set when the key was refused outright, and why. */
   refusedReason?: 'ambiguous-order' | 'duplicate-number' | 'sparse-key';
 }
@@ -155,10 +153,10 @@ export function applySourceAnswerKey(questions: Question[], sourceText: string):
   // A grid that reads equally well both ways has not told us which way it reads. Refusing is the
   // correct answer: the worker's answers are already right more often than a guess is.
   if (!answerMap.size && !letterFirstCount && !numberFirstCount) {
-    return { questions: questions.map(question => ({ ...question })), matched: 0, overridden: 0, unnumbered: 0, keyEntries: answerMap.size, refusedReason: 'ambiguous-order' };
+    return { questions: questions.map(question => ({ ...question })), matched: 0, overridden: 0, unnumbered: 0, refusedReason: 'ambiguous-order' };
   }
   if (!answerMap.size && letterFirstCount === numberFirstCount) {
-    return { questions: questions.map(question => ({ ...question })), matched: 0, overridden: 0, unnumbered: 0, keyEntries: answerMap.size, refusedReason: 'ambiguous-order' };
+    return { questions: questions.map(question => ({ ...question })), matched: 0, overridden: 0, unnumbered: 0, refusedReason: 'ambiguous-order' };
   }
   const order = letterFirstCount > numberFirstCount
     ? { pattern: letterFirst, numberGroup: 2, letterGroup: 1 }
@@ -174,11 +172,11 @@ export function applySourceAnswerKey(questions: Question[], sourceText: string):
     if (prior === undefined) answerMap.set(questionNumber - 1, optionIndex);
   }
   if (duplicateNumber) {
-    return { questions: questions.map(question => ({ ...question })), matched: 0, overridden: 0, unnumbered: 0, keyEntries: answerMap.size, refusedReason: 'duplicate-number' };
+    return { questions: questions.map(question => ({ ...question })), matched: 0, overridden: 0, unnumbered: 0, refusedReason: 'duplicate-number' };
   }
   const highest = Math.max(0, ...Array.from(answerMap.keys()).map(key => key + 1));
   if (!answerMap.size || answerMap.size < Math.ceil(highest * 0.8)) {
-    return { questions: questions.map(question => ({ ...question })), matched: 0, overridden: 0, unnumbered: 0, keyEntries: answerMap.size, refusedReason: 'sparse-key' };
+    return { questions: questions.map(question => ({ ...question })), matched: 0, overridden: 0, unnumbered: 0, refusedReason: 'sparse-key' };
   }
 
 
@@ -189,7 +187,7 @@ export function applySourceAnswerKey(questions: Question[], sourceText: string):
   // key applied to those numbers took it to 44.
   const rowNumbers = questions.map(question => Number((question as any)?.number)).filter(value => Number.isInteger(value) && value > 0);
   if (new Set(rowNumbers).size !== rowNumbers.length) {
-    return { questions: questions.map(question => ({ ...question })), matched: 0, overridden: 0, unnumbered: 0, keyEntries: answerMap.size, refusedReason: 'duplicate-number' };
+    return { questions: questions.map(question => ({ ...question })), matched: 0, overridden: 0, unnumbered: 0, refusedReason: 'duplicate-number' };
   }
   // The key is indexed by the paper's own question numbers, so a row is answered by the number it
   // carries - never by where it sits in the batch. A row with no number of its own gets nothing: a
@@ -211,7 +209,7 @@ export function applySourceAnswerKey(questions: Question[], sourceText: string):
       correctAnswer: question.options[correctIndex],
     };
   });
-  return { questions: next, matched, overridden, unnumbered, keyEntries: answerMap.size };
+  return { questions: next, matched, overridden, unnumbered };
 }
 
 export function normalizeSingleQuestionReviewResponse(responseText: string, absoluteQuestionIndex: number, sourceQuestionNumber?: number): string {
