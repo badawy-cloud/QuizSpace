@@ -2510,12 +2510,12 @@ ${extraInstruction}`;
         history,
         filePath: uploaded || undefined,
       });
-      if (deferred) {
+      if (deferred.ok) {
         meta.setAiOperation('cosmo_deferred'); meta.setAiProvider('cosmo-gateway'); meta.setAiModel('instinct');
         await logAiPerformance(env, authHeader, { user_id: userId, operation: 'cosmo_deferred', provider: 'cosmo-gateway', model: 'instinct', status: 'success', latency_ms: Date.now() - startTime });
         return json({ text: stripEmoji(deferred.text), deferred: true }, 200, headers);
       }
-      deferReason = 'deferred-null';
+      deferReason = `start:${deferred.reason}`;
     }
     // TEMPORARY probe: which condition kept this turn out of the deferred path. Removed once the
     // branch is proven on a real request.

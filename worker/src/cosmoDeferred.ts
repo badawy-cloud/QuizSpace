@@ -114,6 +114,10 @@ export function deferredIsTooLate(createdAt: string, now: number): boolean {
  * Starts a deferred turn: asks the gateway for a message, then writes the instant reply that carries
  * the state. Returns null when the turn cannot be deferred, and the caller keeps today's path.
  */
+export type DeferredStart =
+  | { ok: true; text: string; state: DeferredState }
+  | { ok: false; reason: string };
+
 export async function createDeferredReply(
   env: Env,
   input: {
@@ -127,9 +131,9 @@ export async function createDeferredReply(
     fetchFn?: typeof fetch;
     now?: number;
   },
-): Promise<{ text: string; state: DeferredState } | null> {
+): Promise<DeferredStart> {
   const headers = serviceHeaders(env);
-  if (!headers) return null;
+  if (!headers) return { ok: false, reason: 'no-service-key' };
   const now = input.now ?? Date.now();
   const fetchFn = input.fetchFn ?? fetch;
   const secret = String(env.COSMO_USERREF_SECRET || '').trim();
@@ -147,13 +151,13 @@ export async function createDeferredReply(
         message: composeGatewayMessage(input.prompt, input.history ?? []),
       }),
     });
-    if (!created.ok) return null;
+    if (!created.ok) return { ok: false, reason: `gateway-${created.status}` };
     const body: unknown = await created.json().catch(() => null);
     gatewayId = typeof (body as { id?: unknown })?.id === 'string' ? String((body as { id: string }).id) : '';
-    if (!gatewayId) return null;
+    if (!gatewayId) return { ok: false, reason: 'gateway-no-id' };
   } catch (error) {
     console.warn('Deferred turn could not reach the gateway', error);
-    return null;
+    return { ok: false, reason: 'gateway-threw' };
   }
 
   const state: DeferredState = {
@@ -182,8 +186,12 @@ export async function createDeferredReply(
     headers: { ...headers, Prefer: 'return=representation' },
     body: JSON.stringify(row),
   }).catch(() => null);
-  if (!inserted || !inserted.ok) return null;
-  return { text, state };
+  if (!inserted) return { ok: false, reason: 'insert-threw' };
+  if (!inserted.ok) {
+    const detail = await inserted.text().catch(() => '');
+    return { ok: false, reason: `insert-${inserted.status}:${detail.slice(0, 120)}` };
+  }
+  return { ok: true, text, state };
 }
 
 async function readPending(env: Env, fetchFn: typeof fetch): Promise<DeferredMessageRow[]> {
