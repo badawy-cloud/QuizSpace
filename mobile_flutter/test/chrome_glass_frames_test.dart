@@ -70,27 +70,27 @@ class _Stub extends QuizSpaceRepository {
       empty
           ? const <QuizModel>[]
           : const [
-        QuizModel(
-          id: 's1',
-          title: 'مقدمة في الفيزياء',
-          description: 'عشر أسئلة قصيرة عن الفيزياء.',
-          category: 'علوم',
-          totalPlays: 12,
-          averageRating: 4.4,
-          questionsCount: 10,
-          timeLimit: 5,
-        ),
-        QuizModel(
-          id: 's2',
-          title: 'قوانين نيوتن',
-          description: 'عشر أسئلة قصيرة عن الحركة.',
-          category: 'علوم',
-          totalPlays: 9,
-          averageRating: 4.2,
-          questionsCount: 10,
-          timeLimit: 5,
-        ),
-      ];
+              QuizModel(
+                id: 's1',
+                title: 'مقدمة في الفيزياء',
+                description: 'عشر أسئلة قصيرة عن الفيزياء.',
+                category: 'علوم',
+                totalPlays: 12,
+                averageRating: 4.4,
+                questionsCount: 10,
+                timeLimit: 5,
+              ),
+              QuizModel(
+                id: 's2',
+                title: 'قوانين نيوتن',
+                description: 'عشر أسئلة قصيرة عن الحركة.',
+                category: 'علوم',
+                totalPlays: 9,
+                averageRating: 4.2,
+                questionsCount: 10,
+                timeLimit: 5,
+              ),
+            ];
 
   @override
   Future<int> loadUnreadNotificationCount() async => 2;
@@ -276,13 +276,17 @@ void main() {
           of: find.byType(NativeAppShell), matching: find.byType(Scrollable))
       .first;
 
-  double titleSize(WidgetTester tester) {
-    final text = tester.widget<Text>(find.descendant(
+  /// The row's surface. Absent at the top of the scroll — the bare row draws
+  /// nothing behind the icons (Youssef, 2026-12-27) — and present as soon as
+  /// the page is under it.
+  Finder headerGlass() => find.descendant(
+      of: find.byType(QsHeaderBar), matching: find.byType(BackdropFilter));
+
+  /// The search door's box. The icons must not move when the material
+  /// arrives.
+  Rect bellRect(WidgetTester tester) => tester.getRect(find.descendant(
       of: find.byType(QsHeaderBar),
-      matching: find.text('الرئيسية'),
-    ));
-    return text.style!.fontSize!;
-  }
+      matching: find.byIcon(Icons.search_rounded)));
 
   testWidgets('the inbox is a panel over the page', (tester) async {
     await pumpShell(tester, app(_Stub()));
@@ -303,14 +307,18 @@ void main() {
       (tester) async {
     await pumpShell(tester, app(_Stub()));
     await capture(tester, '2-top-bar-at-rest');
-    final atRest = titleSize(tester);
+    final atRest = bellRect(tester);
+    expect(headerGlass(), findsNothing,
+        reason: 'nothing is drawn behind the icons at the top of the scroll');
     await tester.drag(homeScrollable(), const Offset(0, -260));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     await tester.pump(const Duration(milliseconds: 300));
     await capture(tester, '3-top-bar-mid-scroll');
-    expect(titleSize(tester), atRest,
-        reason: 'the title must not grow or shrink with the scroll');
+    expect(headerGlass(), findsOneWidget,
+        reason: 'the row is glass once the page is under it');
+    expect(bellRect(tester), atRest,
+        reason: 'the icons do not move when the material arrives');
   });
 
   testWidgets('the bottom bar over the page', (tester) async {
@@ -390,8 +398,7 @@ void main() {
         reason: 'the running job has to be on screen, or the frame lies');
   }
 
-  testWidgets('the create screen while the file is being read',
-      (tester) async {
+  testWidgets('the create screen while the file is being read', (tester) async {
     await pumpCreate(tester);
     await capture(tester, '5-extraction-running');
   });
@@ -417,7 +424,11 @@ void main() {
 
   testWidgets('the end of a long scroll clears the bar (حسابي)',
       (tester) async {
-    await pumpShell(tester, app(_Stub(), ));
+    await pumpShell(
+        tester,
+        app(
+          _Stub(),
+        ));
     // The bar names only the destination that is open; the others are
     // icons, so the tab is reached by its icon (main, 2026-12-27).
     await tester.tap(find.descendant(
@@ -468,13 +479,15 @@ void main() {
       (tester) async {
     await pumpShell(tester, app(_Stub(), dark: true));
     await capture(tester, '2d-top-bar-at-rest');
-    final atRest = titleSize(tester);
+    final atRest = bellRect(tester);
+    expect(headerGlass(), findsNothing);
     await tester.drag(homeScrollable(), const Offset(0, -260));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     await tester.pump(const Duration(milliseconds: 300));
     await capture(tester, '3d-top-bar-mid-scroll');
-    expect(titleSize(tester), atRest);
+    expect(headerGlass(), findsOneWidget);
+    expect(bellRect(tester), atRest);
     await tester.drag(homeScrollable(), const Offset(0, 120));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));

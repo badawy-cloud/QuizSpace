@@ -67,7 +67,8 @@ class QsCard extends StatelessWidget {
         color: t.paperRaised,
         borderRadius: BorderRadius.circular(radius),
         border: Border.all(color: borderColor ?? t.lineStrong),
-        boxShadow: !showShadow ? null : (softShadow ? t.softShadow() : t.hardShadow()),
+        boxShadow:
+            !showShadow ? null : (softShadow ? t.softShadow() : t.hardShadow()),
       ),
       child: child,
     );
@@ -2381,7 +2382,6 @@ class _QsBottomBarState extends State<QsBottomBar>
 
   @override
   Widget build(BuildContext context) {
-    final t = context.qs;
     final reduced = qsReduceMotion(context);
     final hasCentre = widget.onCentreTap != null;
     // Destinations before the centre slot; the rest sit after it.
@@ -2396,66 +2396,47 @@ class _QsBottomBarState extends State<QsBottomBar>
     // Light is 35%, not 55%: over the white cards the heavier tint read as
     // the solid white bar he already had, so the blur bought nothing in the
     // mode he uses most (main, 2026-12-27 07:16).
-    final glassTint = t.isDark
-        ? const Color(0x1FFFFFFF)
-        : const Color(0x59FFFFFF);
-    // The edge the material needs to still read as a surface: a light rim
-    // inside the outline, so the pill's boundary is visible over a card of
-    // the same tone behind it.
-    final glassEdge = t.isDark
-        ? const Color(0x40FFFFFF)
-        : const Color(0xCCFFFFFF);
-    final bar = ClipRRect(
+    final bar = QsGlass.pane(
+      context: context,
       borderRadius: BorderRadius.circular(999),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
-          decoration: BoxDecoration(
-            color: glassTint,
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: glassEdge),
-          ),
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              // The disc's start edge for a fractional position, stepping
-              // over the centre slot when it travels across the middle.
-              Widget item(int i) => Expanded(
-                    child: _QsBottomBarItem(
-                      item: widget.items[i],
-                      selected: i == widget.selectedIndex,
-                      nearness: widget.selectedIndex < 0
-                          ? 0
-                          : (1 - (_pill.value - i).abs()).clamp(0.0, 1.0),
-                      onTap: () => widget.onSelect(i),
-                    ),
-                  );
-              return AnimatedBuilder(
-                animation: _pill,
-                builder: (context, _) {
-                  return Stack(
-                    clipBehavior: Clip.none,
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          // The disc's start edge for a fractional position, stepping
+          // over the centre slot when it travels across the middle.
+          Widget item(int i) => Expanded(
+                child: _QsBottomBarItem(
+                  item: widget.items[i],
+                  selected: i == widget.selectedIndex,
+                  nearness: widget.selectedIndex < 0
+                      ? 0
+                      : (1 - (_pill.value - i).abs()).clamp(0.0, 1.0),
+                  onTap: () => widget.onSelect(i),
+                ),
+              );
+          return AnimatedBuilder(
+            animation: _pill,
+            builder: (context, _) {
+              return Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Row(
                     children: [
-                      Row(
-                        children: [
-                          for (var i = 0; i < split; i++) item(i),
-                          if (hasCentre)
-                            _QsBottomBarCentre(
-                              label: widget.centreLabel,
-                              active: widget.centreActive,
-                              onTap: widget.onCentreTap!,
-                            ),
-                          for (var i = split; i < widget.items.length; i++)
-                            item(i),
-                        ],
-                      ),
+                      for (var i = 0; i < split; i++) item(i),
+                      if (hasCentre)
+                        _QsBottomBarCentre(
+                          label: widget.centreLabel,
+                          active: widget.centreActive,
+                          onTap: widget.onCentreTap!,
+                        ),
+                      for (var i = split; i < widget.items.length; i++) item(i),
                     ],
-                  );
-                },
+                  ),
+                ],
               );
             },
-          ),
-        ),
+          );
+        },
       ),
     );
     // Nothing behind the pill. There used to be a full-bleed paper strip
@@ -2522,41 +2503,39 @@ class _QsBottomBarItem extends StatelessWidget {
             child: FittedBox(
               fit: BoxFit.scaleDown,
               child: AnimatedContainer(
-              duration: qsReduceMotion(context)
-                  ? Duration.zero
-                  : QsMotion.press,
-              curve: QsMotion.easeEnter,
-              height: 36,
-              padding: EdgeInsets.symmetric(horizontal: selected ? 12 : 0),
-              decoration: BoxDecoration(
-                color: selected ? t.primaryFill : Colors.transparent,
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(selected ? item.selectedIcon : item.icon,
-                      size: 21,
-                      color: selected ? t.onPrimary : t.inkSoft),
-                  if (selected &&
-                      (item.shortLabel ?? item.label).isNotEmpty) ...[
-                    const SizedBox(width: 5),
-                    Flexible(
-                      child: Text(
-                        item.shortLabel ?? item.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: QsType.micro(t).copyWith(
-                          fontSize: 10.5,
-                          color: t.onPrimary,
-                          fontWeight: FontWeight.w900,
+                duration:
+                    qsReduceMotion(context) ? Duration.zero : QsMotion.press,
+                curve: QsMotion.easeEnter,
+                height: 36,
+                padding: EdgeInsets.symmetric(horizontal: selected ? 12 : 0),
+                decoration: BoxDecoration(
+                  color: selected ? t.primaryFill : Colors.transparent,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(selected ? item.selectedIcon : item.icon,
+                        size: 21, color: selected ? t.onPrimary : t.inkSoft),
+                    if (selected &&
+                        (item.shortLabel ?? item.label).isNotEmpty) ...[
+                      const SizedBox(width: 5),
+                      Flexible(
+                        child: Text(
+                          item.shortLabel ?? item.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: QsType.micro(t).copyWith(
+                            fontSize: 10.5,
+                            color: t.onPrimary,
+                            fontWeight: FontWeight.w900,
+                          ),
                         ),
                       ),
-                    ),
+                    ],
                   ],
-                ],
+                ),
               ),
-            ),
             ),
           ),
         ),
@@ -2650,50 +2629,119 @@ class QsHeaderAction {
   final int badgeCount;
 }
 
-/// The top bar (Phase 3, Slice B): menu button, the open tab's title in
-/// the display face, working actions, and the account avatar.
+/// The one glass recipe the chrome is made of (Youssef, 2026-12-27): the
+/// bottom bar always, the top row as soon as the page moves under it. Both
+/// read their tint, rim and blur from here, so the two bars cannot drift
+/// apart — one material, one place to change it.
+abstract final class QsGlass {
+  /// How far the page behind a pane is blurred.
+  static const double blur = 20;
+
+  /// The surface. White in both modes — a coloured tint would turn the page
+  /// behind it into a colour of its own — and heavier in light mode, where
+  /// dark ink on white glass needs the surface to stay light while the
+  /// content under it moves. Light is 35%, not 55%: over the white cards the
+  /// heavier tint read as the solid white bar he already had, so the blur
+  /// bought nothing in the mode he uses most (main, 2026-12-27 07:16).
+  static Color tint(BuildContext context) =>
+      context.qs.isDark ? const Color(0x1FFFFFFF) : const Color(0x59FFFFFF);
+
+  /// The rim that still makes the material read as a surface over a card of
+  /// the same tone behind it.
+  static Color edge(BuildContext context) =>
+      context.qs.isDark ? const Color(0x40FFFFFF) : const Color(0xCCFFFFFF);
+
+  /// A pane of it: the page behind, blurred live, under the tint and its
+  /// rim. [borderRadius] is the shape's own — the bottom bar is a pill, the
+  /// top row spans the screen — but everything the material is made of comes
+  /// from the values above.
+  static Widget pane({
+    required BuildContext context,
+    required Widget child,
+    BorderRadius borderRadius = BorderRadius.zero,
+    EdgeInsets padding = EdgeInsets.zero,
+  }) {
+    return ClipRRect(
+      borderRadius: borderRadius,
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: blur, sigmaY: blur),
+        child: Container(
+          padding: padding,
+          decoration: BoxDecoration(
+            color: tint(context),
+            borderRadius: borderRadius,
+          ),
+          // The rim is painted over the pane, not laid out inside it: a
+          // border in the box decoration would inset everything the pane
+          // holds by a pixel, and the top row's icons would shift the
+          // moment the material arrived.
+          foregroundDecoration: BoxDecoration(
+            borderRadius: borderRadius,
+            border: Border.all(color: edge(context)),
+          ),
+          child: child,
+        ),
+      ),
+    );
+  }
+}
+
+/// The top row (Phase 3, Slice B; bare since Youssef approved the top-bar
+/// proposal, 2026-12-27): the drawer's door, the working actions and the
+/// account avatar, drawn on the page itself.
 ///
-/// Liquid glass (Youssef, 2026-12-26): the bar is a frosted pane, not a
-/// painted strip. The page runs under it — [bottomGlass] is the band of the
-/// pane that reaches past the bar's own row, and the content is seen moving
-/// under the frost there — and the title is one size at the top of a page
-/// and a thousand pixels down it. The grow/shrink on scroll is gone; the bar
-/// itself never changes shape while the page scrolls.
+/// At the top of the scroll there is no bar at all — no surface, no scrim,
+/// no hairline, no gradient — and the page keeps back only [reserve], 48dp
+/// less than the row used to take. Once the page moves under the icons the
+/// row becomes the bottom bar's glass ([QsGlass], same tint, same rim, same
+/// blur), and it is the scroll offset that decides: no timer, no threshold
+/// the content has not crossed.
 ///
-/// There is no «Quiz Space» eyebrow micro-label. The notifications bell is
-/// a plain [QsHeaderAction] the shell passes now that a real inbox stands
-/// behind it, badged with the unread count. The logo mark appears only on
-/// home ([showLogo]). The title mask-rises on change, whole words only, so
-/// Arabic joins never break.
+/// The centred title is gone: a screen's name lives in its content or in
+/// the open destination of the bottom bar, and a smaller label in the old
+/// title's place would be the eyebrow label the design rules forbid. The
+/// name is still the row's semantic label, so a screen reader still hears
+/// which screen this is.
+///
+/// The logo mark is gone with it: it was the brand mark on home, never a
+/// door (checked against every header action before removing it), so no
+/// route was lost. Icons are bare, and the avatar is unframed — the
+/// medallion frame belongs on حسابي, not in a 56dp row.
 class QsHeaderBar extends StatelessWidget {
   const QsHeaderBar({
     super.key,
     required this.title,
     this.photoUrl,
-    this.frameAsset,
     this.photoProvider,
     this.name,
-    this.showLogo = false,
+    this.frameAsset,
+    this.scrolled = false,
     this.bottomGlass = 0,
     this.onProfile,
     this.onMenu,
     this.actions = const [],
   });
 
-  /// The bar's own row height. The shell reserves exactly this much above
-  /// the page, so the page starts under the glass and not under the row.
+  /// The row's own height — the bottom bar's thickness (46 of row inside
+  /// 5 + 5 of padding), so the two bars match when the top one is glass.
   static const double rowHeight = 56;
 
-  /// How far the bar used to reach past its row, over the page. The frosted
-  /// band is gone (Youssef, 2026-12-27), so this is zero and no page passes
-  /// under the bar any more.
+  /// What the page keeps above its own content under the bare row: the
+  /// icons' own 40dp and 2dp either side, and not a pixel more. It was 56
+  /// while the row carried a surface, so the bare row hands 12 of that back
+  /// to the content. It cannot hand back the 48 the proposal asked for: the
+  /// icons have to stand somewhere, and a reserve under their own height put
+  /// home's first card behind them (2026-12-27).
+  static const double reserve = 44;
+
+  /// The frosted band the bar once reached over the page. There is none:
+  /// the row is bare until the page scrolls, and the glass then stops at the
+  /// row's own edge.
   static const double glassOverlap = 0;
 
+  /// The screen's name — its semantic label, not a drawn title.
   final String title;
   final String? photoUrl;
-
-  /// The account's web profile frame, drawn around the header photo.
-  final String? frameAsset;
 
   /// Local image for the header photo, used instead of [photoUrl] when set.
   final ImageProvider? photoProvider;
@@ -2701,12 +2749,16 @@ class QsHeaderBar extends StatelessWidget {
   /// For the avatar's initials fallback when there is no photo.
   final String? name;
 
-  /// The logo mark, home only — every other tab's title stands alone.
-  final bool showLogo;
+  /// The account's medallion frame. Accepted so callers can pass it, and
+  /// deliberately not drawn: the frame belongs on حسابي, not in a 56dp row
+  /// (Youssef, 2026-12-27).
+  final String? frameAsset;
 
-  /// Extra frosted height under the bar's row, over the page. The shell
-  /// passes [glassOverlap] so content passes under the glass; a bare bar in
-  /// a test or a gallery passes nothing and stays exactly its own height.
+  /// The page has moved under the row, so the row is glass. Set from the
+  /// scroll offset, never from a timer.
+  final bool scrolled;
+
+  /// Extra height under the row, for a gallery that wants the old band.
   final double bottomGlass;
 
   final VoidCallback? onProfile;
@@ -2721,163 +2773,106 @@ class QsHeaderBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final reduced = qsReduceMotion(context);
-    // A plain surface with a hairline. The frosted band is gone - he
-    // rejected it (Youssef, 2026-12-27) - and the style he pointed at has no
-    // bar at all, so this is the quietest thing that still carries the
-    // doors: small circles, a small title, no blur, no shadow.
-    return Container(
-          padding: EdgeInsets.fromLTRB(
-              QsSpace.page, 6, QsSpace.page, 6 + bottomGlass),
-          decoration: BoxDecoration(
-            color: t.paperRaised,
-            border: Border(bottom: BorderSide(color: t.line)),
-          ),
-          child: Row(
+
+    /// A bare door: the icon on the page, a 44dp touch target around it, no
+    /// tile and no outline. The badge is a real unread count and keeps its
+    /// pill — it is information, not chrome.
+    Widget bareIcon({
+      required IconData data,
+      required String label,
+      VoidCallback? onTap,
+      int badgeCount = 0,
+    }) {
+      return QsPressable(
+        borderRadius: 12,
+        onTap: onTap,
+        semanticLabel: badgeCount > 0 ? '$label، $badgeCount غير مقروء' : label,
+        minHitSize: 44,
+        child: SizedBox(
+          width: 40,
+          height: 40,
+          child: Stack(
+            clipBehavior: Clip.none,
+            alignment: Alignment.center,
             children: [
-              if (onMenu != null) ...[
-                QsPressable(
-                  borderRadius: 12,
-                  onTap: onMenu,
-                  semanticLabel: 'القائمة',
-                  minHitSize: 44,
+              Icon(data, color: t.accent, size: 23),
+              if (badgeCount > 0)
+                PositionedDirectional(
+                  top: 0,
+                  end: 0,
                   child: Container(
-                    width: 40,
-                    height: 40,
+                    constraints:
+                        const BoxConstraints(minWidth: 18, minHeight: 18),
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    alignment: Alignment.center,
                     decoration: BoxDecoration(
-                      color: t.paperDeep.withValues(alpha: .7),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: t.line),
+                      color: t.brick,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: t.paper, width: 1.5),
                     ),
-                    child: Icon(Icons.menu_rounded, color: t.ink, size: 22),
-                  ),
-                ),
-                const SizedBox(width: 10),
-              ],
-              if (showLogo) ...[
-                Container(
-                  width: 38,
-                  height: 38,
-                  padding: const EdgeInsets.all(5),
-                  decoration: BoxDecoration(
-                    color: t.paperRaised.withValues(alpha: .75),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: t.lineStrong),
-                  ),
-                  child: const QsLogo(),
-                ),
-                const SizedBox(width: 10),
-              ],
-              Expanded(
-                child: ClipRect(
-                  child: AnimatedSwitcher(
-                    duration: reduced
-                        ? QsMotion.reducedFade
-                        : const Duration(milliseconds: 260),
-                    switchInCurve: QsMotion.easeEnter,
-                    switchOutCurve: QsMotion.easeExit,
-                    layoutBuilder: (current, previous) => Stack(
-                      alignment: AlignmentDirectional.centerStart,
-                      children: [...previous, if (current != null) current],
-                    ),
-                    transitionBuilder: (child, animation) {
-                      if (reduced) {
-                        return FadeTransition(opacity: animation, child: child);
-                      }
-                      return FadeTransition(
-                        opacity: animation,
-                        child: SlideTransition(
-                          position: Tween<Offset>(
-                            begin: const Offset(0, 0.45),
-                            end: Offset.zero,
-                          ).animate(animation),
-                          child: child,
-                        ),
-                      );
-                    },
-                    // One size, always. Nothing here reads the scroll
-                    // position: the bar is glass, and glass does not grow.
                     child: Text(
-                      title,
-                      key: ValueKey(title),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: QsType.title(t).copyWith(height: 1.25),
+                      badgeCount > 99 ? '99+' : '$badgeCount',
+                      style: QsType.micro(t).copyWith(
+                        color: t.isDark ? t.paper : t.paperRaised,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w900,
+                        height: 1.1,
+                      ),
                     ),
                   ),
                 ),
-              ),
-              for (final action in actions) ...[
-                const SizedBox(width: 6),
-                QsPressable(
-                  borderRadius: 12,
-                  onTap: action.onTap,
-                  semanticLabel: action.badgeCount > 0
-                      ? '${action.label}، ${action.badgeCount} غير مقروء'
-                      : action.label,
-                  minHitSize: 44,
-                  child: Stack(
-                    clipBehavior: Clip.none,
-                    children: [
-                      Container(
-                        width: 40,
-                        height: 40,
-                        decoration: BoxDecoration(
-                          color: t.paperDeep.withValues(alpha: .7),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: t.line),
-                        ),
-                        child: Icon(action.icon, color: t.accent, size: 21),
-                      ),
-                      if (action.badgeCount > 0)
-                        PositionedDirectional(
-                          top: -5,
-                          end: -5,
-                          child: Container(
-                            constraints: const BoxConstraints(
-                                minWidth: 19, minHeight: 19),
-                            padding:
-                                const EdgeInsets.symmetric(horizontal: 5),
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              color: t.brick,
-                              borderRadius: BorderRadius.circular(999),
-                              border:
-                                  Border.all(color: t.paperRaised, width: 1.5),
-                            ),
-                            child: Text(
-                              action.badgeCount > 99
-                                  ? '99+'
-                                  : '${action.badgeCount}',
-                              style: QsType.micro(t).copyWith(
-                                color: t.isDark ? t.paper : t.paperRaised,
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w900,
-                                height: 1.1,
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ],
-              const SizedBox(width: 6),
-              QsPressable(
-                borderRadius: 999,
-                onTap: onProfile,
-                semanticLabel: 'حسابي',
-                minHitSize: 44,
-                child: QsAvatar(
-                  photoUrl: photoUrl,
-                  frameAsset: frameAsset,
-                  photoProvider: photoProvider,
-                  name: name,
-                  radius: 16,
-                ),
-              ),
             ],
           ),
+        ),
+      );
+    }
+
+    // The icons do not move between the two states: the bare row is the
+    // icons' own 40dp and 2dp either side, and the glass row is that plus
+    // the 12dp that makes it the bottom bar's thickness.
+    final row = Padding(
+      padding: EdgeInsets.fromLTRB(
+          QsSpace.page, 2, QsSpace.page, scrolled ? 12 : 2 + bottomGlass),
+      child: SizedBox(
+        height: 40,
+        child: Row(
+          children: [
+            if (onMenu != null)
+              bareIcon(
+                data: Icons.menu_rounded,
+                label: 'القائمة',
+                onTap: onMenu,
+              ),
+            const Spacer(),
+            for (final action in actions)
+              bareIcon(
+                data: action.icon,
+                label: action.label,
+                onTap: action.onTap,
+                badgeCount: action.badgeCount,
+              ),
+            const SizedBox(width: 8),
+            QsPressable(
+              borderRadius: 999,
+              onTap: onProfile,
+              semanticLabel: 'حسابي',
+              minHitSize: 44,
+              child: QsAvatar(
+                photoUrl: photoUrl,
+                photoProvider: photoProvider,
+                name: name,
+                radius: 16,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    return Semantics(
+      header: true,
+      label: title,
+      child: scrolled ? QsGlass.pane(context: context, child: row) : row,
     );
   }
 }

@@ -72,7 +72,11 @@ class _Stub extends QuizSpaceRepository {
 
   @override
   Future<List<QuizModel>> loadPublicQuizzes(
-          {String search = '', String category = '', String tag = '', int limit = 20, int offset = 0}) async =>
+          {String search = '',
+          String category = '',
+          String tag = '',
+          int limit = 20,
+          int offset = 0}) async =>
       const [
         QuizModel(
           id: 's1',
@@ -107,6 +111,12 @@ class _Stub extends QuizSpaceRepository {
   @override
   Future<void> signOut() async => signedOut = true;
 }
+
+/// The top row's screen name. It is a semantic label now, not a drawn
+/// title (Youssef, 2026-12-27): the name lives in the content or in the
+/// open bottom destination, so the contract is what the row announces.
+String headerName(WidgetTester tester) =>
+    tester.widget<QsHeaderBar>(find.byType(QsHeaderBar)).title;
 
 void main() {
   final outputDir =
@@ -145,7 +155,6 @@ void main() {
       }
     }
     if (!outputDir.existsSync()) outputDir.createSync(recursive: true);
-
   });
 
   /// Badge medallion art, so a capture can warm it at its resized key.
@@ -228,8 +237,7 @@ void main() {
       }
       for (final asset in badgeAssets) {
         for (var w = 80; w <= 88; w++) {
-          await precacheImage(
-              ResizeImage(AssetImage(asset), width: w), ctx);
+          await precacheImage(ResizeImage(AssetImage(asset), width: w), ctx);
         }
       }
       for (final logo in [
@@ -275,31 +283,25 @@ void main() {
       expect(ids.toSet().length, 28, reason: 'no destination twice');
       expect(
           ids,
-          containsAll(
-              [
-                'bookmarks',
-                'classrooms',
-                'community',
-                'messages',
-                'notifications',
-                'daily-tasks',
-                'offers',
-                'billing',
-                'mock-exam',
-                'knowledge-duel'
-              ]));
+          containsAll([
+            'bookmarks',
+            'classrooms',
+            'community',
+            'messages',
+            'notifications',
+            'daily-tasks',
+            'offers',
+            'billing',
+            'mock-exam',
+            'knowledge-duel'
+          ]));
       expect(
         [for (final g in drawer.groups) g.label],
         ['تعلّم', 'تواصل', 'تقدّمي', 'أدوات', 'حساب', 'الإدارة'],
       );
       final account = drawer.groups.firstWhere((g) => g.label == 'حساب');
-      expect([for (final d in account.destinations) d.id], [
-        'notifications',
-        'profile',
-        'customization',
-        'settings',
-        'support'
-      ]);
+      expect([for (final d in account.destinations) d.id],
+          ['notifications', 'profile', 'customization', 'settings', 'support']);
       expect(
         account.destinations[1].label,
         'حسابي',
@@ -337,12 +339,8 @@ void main() {
       ));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 600));
-      // Header title follows the same selected state.
-      expect(
-        find.descendant(
-            of: find.byType(QsHeaderBar), matching: find.text('التصنيفات')),
-        findsOneWidget,
-      );
+      // The row follows the same selected state, as its announced name.
+      expect(headerName(tester), 'التصنيفات');
       // التصنيفات is not a main destination: the bar leaves entirely,
       // with no reserved strip under the page.
       expect(find.byType(QsBottomBar), findsNothing);
@@ -379,27 +377,22 @@ void main() {
           findsNothing,
           reason: 'the others stay quiet');
 
-      await tester.tap(find.descendant(
-          of: bar, matching: find.bySemanticsLabel('استكشاف')));
+      await tester.tap(
+          find.descendant(of: bar, matching: find.bySemanticsLabel('استكشاف')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 600));
       expect(tester.widget<QsBottomBar>(bar).selectedIndex, 1);
-      expect(
-        find.descendant(
-            of: find.byType(QsHeaderBar), matching: find.text('استكشاف')),
-        findsOneWidget,
-      );
+      expect(headerName(tester), 'استكشاف');
 
-      await tester.tap(find.descendant(
-          of: bar, matching: find.bySemanticsLabel('حسابي')));
+      await tester.tap(
+          find.descendant(of: bar, matching: find.bySemanticsLabel('حسابي')));
       semantics.dispose();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 600));
       expect(tester.widget<QsBottomBar>(bar).selectedIndex, 3);
     });
 
-    testWidgets('centre «+» goes straight to creating a quiz',
-        (tester) async {
+    testWidgets('centre «+» goes straight to creating a quiz', (tester) async {
       await pumpShell(tester, app(stub: _Stub()));
       final bar = find.byType(QsBottomBar);
       final centre = find.descendant(
@@ -420,11 +413,7 @@ void main() {
       await tester.tap(centre);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 600));
-      expect(
-        find.descendant(
-            of: find.byType(QsHeaderBar), matching: find.text('إنشاء اختبار')),
-        findsOneWidget,
-      );
+      expect(headerName(tester), 'إنشاء اختبار');
       final updated = tester.widget<QsBottomBar>(bar);
       expect(updated.centreActive, isTrue);
       // Create is not a bar destination: no pill stays lit.
@@ -529,30 +518,27 @@ void main() {
   });
 
   group('header', () {
-    testWidgets('bell opens the inbox, no eyebrow, logo only on home',
+    testWidgets('bell opens the inbox, no eyebrow, no mark in the row',
         (tester) async {
       await pumpShell(tester, app(stub: _Stub()));
       // The bell stands now that a real inbox stands behind it.
       expect(find.byIcon(Icons.notifications_none_rounded), findsOneWidget);
       expect(find.text('Quiz Space'), findsNothing);
+      // The brand mark left the row with the title (2026-12-27): it was
+      // never a door, only the mark on home.
       expect(
         find.descendant(
             of: find.byType(QsHeaderBar), matching: find.byType(QsLogo)),
-        findsOneWidget,
-        reason: 'home carries the mark',
+        findsNothing,
       );
+      expect(headerName(tester), 'الرئيسية');
 
       await tester.tap(find.descendant(
           of: find.byType(QsBottomBar),
           matching: find.bySemanticsLabel('استكشاف')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 600));
-      expect(
-        find.descendant(
-            of: find.byType(QsHeaderBar), matching: find.byType(QsLogo)),
-        findsNothing,
-        reason: 'other tabs stand on their title alone',
-      );
+      expect(headerName(tester), 'استكشاف');
 
       // The bell really opens the inbox, and it opens it as a panel over
       // the page the member is on, not as a destination of its own
@@ -582,11 +568,7 @@ void main() {
       await tester.tap(action);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 600));
-      expect(
-        find.descendant(
-            of: find.byType(QsHeaderBar), matching: find.text('إنشاء اختبار')),
-        findsOneWidget,
-      );
+      expect(headerName(tester), 'إنشاء اختبار');
     });
   });
 
@@ -707,8 +689,20 @@ void main() {
     testWidgets('shell home scrolled 390 light', (tester) async {
       await shot(tester, 'shell-home-scrolled-390-light', pageScroll: true);
     });
+    testWidgets('shell home scrolled 390 dark', (tester) async {
+      await shot(tester, 'shell-home-scrolled-390-dark',
+          dark: true, pageScroll: true);
+    });
     testWidgets('shell profile 390 light', (tester) async {
       await shot(tester, 'shell-profile-390-light', initialTab: 'profile');
+    });
+    testWidgets('shell profile scrolled 390 light', (tester) async {
+      await shot(tester, 'shell-profile-scrolled-390-light',
+          initialTab: 'profile', pageScroll: true);
+    });
+    testWidgets('shell profile scrolled 390 dark', (tester) async {
+      await shot(tester, 'shell-profile-scrolled-390-dark',
+          initialTab: 'profile', dark: true, pageScroll: true);
     });
     testWidgets('shell profile 390 dark', (tester) async {
       await shot(tester, 'shell-profile-390-dark',
