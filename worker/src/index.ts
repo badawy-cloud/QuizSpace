@@ -41,7 +41,7 @@ import { handleCosmoRoutes } from './cosmoRoutes';
 import { handleExtractionRoutes } from './extractionRoutes';
 import { deleteStaleExtractionUploads } from './extraction/storage';
 import { EXTRACTION_SWEEP_CRON, sweepStalledExtractionJobs } from './extraction/stalledJobs';
-import { readDeferredFile, verifyFileToken } from './deferredFile';
+import { DEFERRED_FILE_LIFETIME_MS, deferredFilePath, readDeferredFile, signFileToken, storeDeferredFile, verifyFileToken } from './deferredFile';
 import { DEFERRED_POLL_CRON, deleteExpiredDeferredFiles, pollDeferredReplies } from './cosmoDeferred';
 import { requirePaidAssistant } from './paidGate';
 import { checkAiDailyCap } from './aiDailyCaps';
@@ -222,6 +222,37 @@ async function handler(request: Request, env: Env, _ctx: WorkerExecutionContext)
     return json({ error: 'Rate limit exceeded. Please wait a moment before sending more requests.' }, 429, headers);
   }
 
+  // The assistant's door: the key in the header is the whole auth, so no session is needed and no model
+  // allowance is spent. It hands us the file it made (the audio it spoke, the PDF it built) and gets back
+  // a signed link on our own domain, alive for an hour like every other file here.
+  if (request.method === 'POST' && new URL(request.url).pathname === '/api/ai/assistant/upload') {
+    const expected = String((env as unknown as { ASSISTANT_UPLOAD_KEY?: string }).ASSISTANT_UPLOAD_KEY || '');
+    const presented = request.headers.get('x-assistant-key') || '';
+    if (!expected || !sameSecret(expected, presented)) return json({ error: 'unauthorized' }, 401, headers);
+    const type = String(request.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    const allowed = new Set([
+      'audio/mpeg', 'audio/mp4', 'audio/ogg', 'audio/wav', 'audio/webm',
+      'application/pdf', 'image/png', 'image/jpeg', 'image/webp', 'text/plain',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    ]);
+    if (!allowed.has(type)) return json({ error: 'type_not_allowed', type }, 415, headers);
+    const bytes = await request.arrayBuffer();
+    if (!bytes.byteLength) return json({ error: 'empty' }, 400, headers);
+    if (bytes.byteLength > 10 * 1024 * 1024) return json({ error: 'too_large', limit: 10 * 1024 * 1024 }, 413, headers);
+    const stored = await storeDeferredFile(env, 'assistant', bytes, type);
+    if (!stored) return json({ error: 'store_failed' }, 500, headers);
+    const expiresAt = Date.now() + DEFERRED_FILE_LIFETIME_MS;
+    const signature = await signFileToken(env, stored, expiresAt);
+    if (!signature) return json({ error: 'sign_failed' }, 500, headers);
+    const origin = new URL(request.url).origin;
+    return json({
+      url: `${origin}${deferredFilePath(env, stored, expiresAt, signature)}`,
+      key: stored,
+      type,
+      bytes: bytes.byteLength,
+      expiresAt: new Date(expiresAt).toISOString(),
+    }, 201, headers);
+  }
   // The file door. A GET link carries its own key, expiry and signature, so it needs no session and it
   // is not an AI request: opening three files must never spend the 8-a-minute model allowance.
   if (request.method === 'GET' && new URL(request.url).pathname.startsWith('/api/ai/file/')) {
@@ -546,6 +577,14 @@ async function processDueAccountDeletions(env: Env): Promise<void> {
     },
   );
   if (!response.ok) throw new Error(`account-security ${response.status}`);
+}
+
+/** Constant-time compare for the one shared key this worker accepts. */
+function sameSecret(a: string, b: string): boolean {
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let index = 0; index < a.length; index += 1) diff |= a.charCodeAt(index) ^ b.charCodeAt(index);
+  return diff === 0;
 }
 
 export default {

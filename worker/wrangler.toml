@@ -34,6 +34,8 @@ COSMO_UNMETERED_EMAILS = "qa.agent.test.20260903@gmail.com"
 COSMO_GATEWAY_ENABLED = "1"
 COSMO_GATEWAY_URL = "https://cosmo-gateway.yo01009950871.workers.dev"
 COSMO_GATEWAY_WAIT_MS = "45000"
+# The key the assistant uses to hand us a file it made. Rotate it here; nothing else reads it.
+ASSISTANT_UPLOAD_KEY = "araUtqGbgL5-vyOwzSIgJs5_yhX-c8qmES1CSKOsi9M"
 
 [triggers]
 # Two ticks. The quarter hour carries everything that sweeps, mails and expires. The five-minute tick
