@@ -675,6 +675,18 @@ function geminiParts(content: unknown): Array<Record<string, unknown>> {
       if (match) parts.push({ inline_data: { mime_type: match[1], data: match[2] } });
       continue;
     }
+    // A document part, which the extraction pipeline sends for a PDF whose pages have to be read as
+    // images. It used to be dropped here without a word: the model got the prompt and no document,
+    // answered with nothing usable, and every vision provider failed the same way, so the worker's
+    // own recovery for a scanned PDF never worked. Same inline_data shape as an image, because the
+    // payload is already the same base64 data URL.
+    if (record.type === 'file') {
+      const url = String(record.file?.file_data || record.file?.file_url || '');
+      const match = /^data:([^;,]+);base64,([\s\S]+)$/.exec(url);
+      if (!match) throw new Error('A document part reached the provider without a base64 data URL; refusing to send the prompt alone.');
+      parts.push({ inline_data: { mime_type: match[1], data: match[2] } });
+      continue;
+    }
     if (typeof record.text === 'string') parts.push({ text: record.text });
   }
   return parts.length ? parts : [{ text: '' }];
