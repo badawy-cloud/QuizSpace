@@ -19,6 +19,7 @@ import {
   renameAIChatConversation,
   deleteAIChatConversation,
   searchAIChatContent,
+  getQuizById,
   AIChatConversation,
   CosmoSearchResult,
 } from '../lib/db';
@@ -434,6 +435,10 @@ export default function AIChat({
   const [quizGenStage, setQuizGenStage] = useState<string>('');
   const [quizGenPercent, setQuizGenPercent] = useState<number>(0);
   const runQuizGenerationRef = useRef<((cfg: PendingQuizConfig, instruction: string, attachment: ChatAttachment | null, mode?: 'generate' | 'extract') => Promise<void>) | null>(null);
+  // The job the server created for this turn, when there is one: the retry follows it instead of
+  // starting a second job, and the attachment rides along for the "working" state.
+  const serverQuizJobRef = useRef<{ jobId: string; cfg: PendingQuizConfig; quizConvId: string | null } | null>(null);
+  const attachmentForServerQuizRef = useRef<ChatAttachment | null>(null);
   const { generateAndSaveQuiz, generationProgress } = useQuizGenerator();
   useEffect(() => {
     if (!isGeneratingQuiz || !generationProgress) return;
@@ -971,7 +976,15 @@ export default function AIChat({
       // Start the quiz only after the "started" reply is saved, so its result (or failure notice) is saved after it and keeps the right order.
       if (quizAction) {
         window.setTimeout(() => {
-          void runQuizGenerationRef.current?.({ topic: quizAction.topic, amount: quizAction.amount, difficulty: quizAction.difficulty, questionTypes: 'mixed', focusMode: 'comprehensive' }, quizAction.topic, quizAttachment, quizAction.mode);
+          const cfg = { topic: quizAction.topic, amount: quizAction.amount, difficulty: quizAction.difficulty, questionTypes: 'mixed' as const, focusMode: 'comprehensive' as const };
+          attachmentForServerQuizRef.current = quizAttachment;
+          // The server already created the job for this turn: follow it instead of starting a second one.
+          const serverJobId = (quizAction as { jobId?: string }).jobId;
+          if (serverJobId) {
+            void followServerQuizJob(serverJobId, cfg, currentConvId);
+            return;
+          }
+          void runQuizGenerationRef.current?.(cfg, quizAction.topic, quizAttachment, quizAction.mode);
         }, 0);
       }
     } catch (err) {
@@ -1161,7 +1174,104 @@ export default function AIChat({
       setIsGeneratingQuiz(false);
     }
   };
+  // A quiz the server started: the job lives in the worker, not in this tab, so the member can close the
+  // page or switch to the phone and the quiz still lands. This follows that job and puts the finished quiz
+  // in the chat by itself. If it never arrives, the member is told and given the way to open it anyway.
+  const followServerQuizJob = async (jobId: string, cfg: PendingQuizConfig, quizConvId: string | null) => {
+    if (isGeneratingQuiz) return;
+    serverQuizJobRef.current = { jobId, cfg, quizConvId };
+    setPendingQuiz(cfg);
+    setPendingQuizInstruction(cfg.topic);
+    setIsGeneratingQuiz(true);
+    setLastError(null);
+    setIsQuizGenerationError(false);
+    setQuizGenPercent(10);
+    setQuizGenStage(isAr ? 'السيرفر بيولّد الاختبار...' : 'The server is building the quiz...');
+    setActivityState(attachmentForServerQuizRef.current ? 'working' : 'solving');
+    const startedAt = Date.now();
+    const deadline = startedAt + 6 * 60 * 1000;
+    let finished: { id: string; title: string; description?: string; questions?: unknown[] } | null = null;
+    let lastErrorText = '';
+    while (Date.now() < deadline) {
+      await new Promise(resolve => window.setTimeout(resolve, 3000));
+      let job: { status?: string; progress_percentage?: number; progress_message?: string; error_message?: string } | null = null;
+      try {
+        job = await getExtractionJob(jobId);
+      } catch (pollError) {
+        lastErrorText = pollError instanceof Error ? pollError.message : String(pollError);
+        continue;
+      }
+      const percent = typeof job?.progress_percentage === 'number' ? job.progress_percentage : null;
+      if (percent !== null) setQuizGenPercent(Math.max(10, Math.min(95, percent)));
+      if (job?.progress_message) setQuizGenStage(job.progress_message);
+      if (job?.status === 'failed') {
+        lastErrorText = job.error_message || 'job failed';
+        break;
+      }
+      if (job?.status === 'complete') {
+        // The server saves the quiz under quiz-<jobId> when the job finishes, so the row can trail the
+        // status by a moment: ask again a few times before calling it missing.
+        for (let attempt = 0; attempt < 4 && !finished; attempt += 1) {
+          const saved = await getQuizById(`quiz-${jobId}`).catch(() => null);
+          if (saved) finished = saved as unknown as typeof finished;
+          else await new Promise(resolve => window.setTimeout(resolve, 1500));
+        }
+        break;
+      }
+    }
+    if (finished) {
+      const saved = finished;
+      const questions = (saved.questions || []) as Array<{ text: string; options?: string[]; correctIndex: number; explanation?: string }>;
+      setQuizGenPercent(100);
+      setQuizGenStage(isAr ? 'اكتمل الاختبار!' : 'Quiz completed!');
+      const quizShowcase: CreatedQuizMeta = {
+        id: saved.id,
+        title: saved.title,
+        description: saved.description || (isAr ? 'اختبار تفاعلي أنشأه كوزمو' : 'Interactive quiz generated by Cosmo'),
+        questionCount: questions.length,
+        difficulty: cfg.difficulty,
+        questions: questions.map(q => ({ text: q.text, options: q.options || [], correctIndex: q.correctIndex, explanation: q.explanation || '' })),
+      };
+      const createdMsgId = `${Date.now()}-created`;
+      const createdText = isAr
+        ? `تم إنشاء الاختبار **${saved.title}** (${arQuestionCount(questions.length)}). تقدر تبدأه الآن أو تعاين الأسئلة بالأسفل.`
+        : `The quiz **${saved.title}** is ready (${questions.length} questions). Start it now or preview the questions below.`;
+      setMessages(prev => [...prev, {
+        id: createdMsgId,
+        role: 'assistant',
+        text: createdText,
+        timestamp: new Date().toLocaleTimeString(undefined, { numberingSystem: 'latn', hour: '2-digit', minute: '2-digit' }),
+        createdQuiz: quizShowcase,
+      }]);
+      void persistQuizOutcome(quizConvId, createdMsgId, createdText, { createdQuiz: quizShowcase });
+      serverQuizJobRef.current = null;
+      setPendingQuiz(null);
+      setPendingQuizInstruction('');
+      setPendingQuizAttachment(null);
+      pendingQuizAttachmentRef.current = null;
+    } else {
+      // Never leave the member watching "started": say what happened, and the same card path stays open by
+      // retrying the follow (not a second job) so nothing is charged twice.
+      console.error('Cosmo server quiz job did not deliver', jobId, lastErrorText);
+      const failText = isAr
+        ? 'الاختبار اتأخر في الوصول. محاولاتك ما اتخصمش تاني. اضغط إعادة المحاولة، ولو لسه بيأخر افتح المحادثة تاني وهتلاقيه محفوظ.'
+        : 'The quiz is taking longer than expected. Nothing was charged again. Tap retry, and if it still lags, reopen the conversation and it will be there.';
+      const failId = `${Date.now()}-quizfail`;
+      setLastError(failText);
+      setIsQuizGenerationError(true);
+      setMessages(prev => [...prev, { id: failId, role: 'assistant', text: failText, timestamp: new Date().toLocaleTimeString(undefined, { numberingSystem: 'latn', hour: '2-digit', minute: '2-digit' }) }]);
+      void persistQuizOutcome(quizConvId, failId, failText, { quizFailed: true });
+    }
+    setActivityState('breathing');
+    setIsGeneratingQuiz(false);
+  };
   const confirmQuizGeneration = async () => {
+    // A retry after a server-owned job follows that same job: a second job would be a second charge.
+    const following = serverQuizJobRef.current;
+    if (following) {
+      await followServerQuizJob(following.jobId, following.cfg, following.quizConvId);
+      return;
+    }
     if (!pendingQuiz) return;
     await runQuizGeneration(pendingQuiz, pendingQuizInstruction, pendingQuizAttachment || pendingQuizAttachmentRef.current || activeFileAttachment || activeFileAttachmentRef.current);
   };
