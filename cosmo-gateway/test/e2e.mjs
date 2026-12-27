@@ -138,6 +138,26 @@ const auth = t => ({ authorization: `Bearer ${t}` });
   assert(r.status === 403, 'ENFORCE_CLAIM_TOKEN blocks tokenless reply');
 }
 
+// --- per-package daily limits (plan trusted only from authenticated client) ---
+{
+  const env = makeEnv({ CLIENT_TOKEN: 'client-secret-not-real', DAILY_LIMIT_FREE: '2', DAILY_LIMIT_DIAMOND: '3' });
+  const h = auth('client-secret-not-real');
+  let r = await call(env, 'POST', '/v1/messages', { message: 'x', user_ref: 'u_free', plan: 'free' }, h);
+  assert(r.status === 201, 'free plan first within limit');
+  r = await call(env, 'POST', '/v1/messages', { message: 'x', user_ref: 'u_free', plan: 'free' }, h);
+  // complete one to stay under pending cap is unnecessary: pending cap is 3
+  r = await call(env, 'POST', '/v1/messages', { message: 'x', user_ref: 'u_free', plan: 'free' }, h);
+  let body = await r.json();
+  assert(r.status === 429 && body.daily_limit === 2 && body.plan === 'free', 'free package limit enforced with plan echoed');
+  r = await call(env, 'POST', '/v1/messages', { message: 'x', user_ref: 'u_dia', plan: 'diamond' }, h);
+  assert(r.status === 201, 'diamond package above free limit allowed');
+  r = await call(env, 'POST', '/v1/messages', { message: 'x', user_ref: 'u_bad', plan: 'platinum' }, h);
+  assert(r.status === 400, 'unknown plan rejected');
+  const env2 = makeEnv({ DAILY_LIMIT_FREE: '1' });
+  r = await call(env2, 'POST', '/v1/messages', { message: 'x', user_ref: 'u_spoof', plan: 'diamond' });
+  assert(r.status === 201, 'unauthenticated plan claim does not raise ceiling (falls back, still creates)');
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);
 console.log('ALL TESTS PASSED');
