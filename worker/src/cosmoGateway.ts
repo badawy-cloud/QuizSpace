@@ -13,6 +13,19 @@ export function cosmoGatewayEnabled(env: Env): boolean {
   return env.COSMO_GATEWAY_ENABLED === '1' || env.COSMO_GATEWAY_ENABLED === 'true';
 }
 
+/**
+ * The member's own reference at the gateway: stable for one member, different for another, and not
+ * reversible back to the account. A plain UUID would hand the gateway the identity we keep private, and
+ * the per-conversation hash it used before could not carry a daily limit across a member's conversations.
+ * Keyed with a worker secret so nobody outside the worker can recompute it.
+ */
+export async function memberRef(secret: string, userId: string): Promise<string> {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const signature = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(userId));
+  const hex = [...new Uint8Array(signature)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+  return `m-${hex.slice(0, 32)}`;
+}
+
 export async function anonymousConversationRef(userId: string, conversationId: unknown): Promise<string> {
   const conversation = typeof conversationId === 'string' && conversationId.trim() ? conversationId.trim().slice(0, 200) : crypto.randomUUID();
   const bytes = new TextEncoder().encode(`${userId}:${conversation}`);
@@ -47,11 +60,15 @@ export async function tryCosmoGateway(
   const configuredWait = Number(env.COSMO_GATEWAY_WAIT_MS);
   const waitMs = Number.isFinite(configuredWait) && configuredWait >= 0 ? Math.min(configuredWait, DEFAULT_WAIT_MS) : DEFAULT_WAIT_MS;
   try {
-    const userRef = await anonymousConversationRef(input.userId, input.conversationId);
+    const conversationRef = await anonymousConversationRef(input.userId, input.conversationId);
+    const secret = String(env.COSMO_USERREF_SECRET || '').trim();
+    // Without the secret there is no safe way to name a member, so the turn stays anonymous rather than
+    // sending the account id: the daily limit is coarser that way, the identity never leaves the worker.
+    const userRef = secret ? await memberRef(secret, input.userId) : conversationRef;
     const created = await fetchFn(`${base}/v1/messages`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ conversation_id: userRef, user_ref: userRef, message: composeGatewayMessage(input.prompt, input.history) }),
+      body: JSON.stringify({ conversation_id: conversationRef, user_ref: userRef, message: composeGatewayMessage(input.prompt, input.history) }),
     });
     if (!created.ok) return null;
     const createdBody: any = await created.json().catch(() => null);
