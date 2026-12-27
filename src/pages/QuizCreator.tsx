@@ -1325,14 +1325,15 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
         const sourceKeyResult = applySourceAnswerKey(batch.questions, sourceText);
         // The pass that re-answered 39 rows of 47 in silence. It is the loudest thing a scan can do, so
         // it says what it did - and why it refused - on every run.
-        if (sourceKeyResult.matched || sourceKeyResult.refusedReason) {
-          console.info('SCAN-ANSWER-KEY', JSON.stringify({
-            matched: sourceKeyResult.matched,
-            overridden: sourceKeyResult.overridden,
-            unnumbered: sourceKeyResult.unnumbered,
-            refused: sourceKeyResult.refusedReason || null,
-          }));
-        }
+        // Always, including the case that was silent tonight: a key section found, nothing matched,
+        // nothing refused. A counter that says nothing when it does nothing is the worst kind.
+        console.info('SCAN-ANSWER-KEY', JSON.stringify({
+          matched: sourceKeyResult.matched,
+          overridden: sourceKeyResult.overridden,
+          unnumbered: sourceKeyResult.unnumbered,
+          keyEntries: sourceKeyResult.keyEntries,
+          refused: sourceKeyResult.refusedReason || (sourceKeyResult.matched ? null : 'no-match'),
+        }));
         if (sourceKeyResult.matched === batch.questions.filter(question => question.type !== 'essay').length) {
           const sourceKeyQuestions = sourceKeyResult.questions.map(question => (
             question.type === 'essay' || question.explanation?.trim()
@@ -2323,6 +2324,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
                 pageCount: 1,
                 customInstruction: `${fallbackInstruction || 'Generate questions only from the source document, preserve its language, and do not invent information.'}\nغطِّ المحتوى كاملًا من هذه الصفحة، من دون تكرار أو معلومات خارج المصدر.`,
               }), `الصفحة ${scanIndex + 1}`);
+              if (Array.isArray(part.questions)) traceRows('raw-response', part.questions, { page: scanIndex + 1, branch: 'raw-fallback' });
               if (part.coverage) fallbackCoverages.push(part.coverage);
               if (!mergedScan.title && part.title) mergedScan.title = part.title;
               if (!mergedScan.description && part.description) mergedScan.description = part.description;
@@ -2396,6 +2398,8 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
                 customInstruction: `${fallbackInstruction || 'Generate questions only from the source document, preserve its language, and do not invent information.'}\nغطِّ المحتوى كاملًا من هذه الصفحة، من دون تكرار أو معلومات خارج المصدر.`,
               });
               if (composed.coverage) fallbackCoverages.push(composed.coverage);
+              // The boundary: the rows exactly as the worker returned them, before any client code.
+              if (Array.isArray(composed.questions)) traceRows('raw-response', composed.questions, { page: index + 1, branch: 'raw-primary' });
               const part = { title: composed.title, description: composed.description, quiz: composed };
               if (!merged) merged = part;
               else if (Array.isArray(part.quiz.questions)) mergeExtractedRows(merged.quiz.questions, part.quiz.questions);
