@@ -2488,9 +2488,15 @@ ${extraInstruction}`;
     // answered in this response with one honest sentence, and the explanation is handed to the gateway
     // and written into the same conversation as its own Cosmo message when it is ready. The member
     // stops waiting two silent minutes; nothing is lost if they close the tab.
-    if (hasAttachment && !isAnswerReviewRequest && !detectFileIntent(body.prompt, false) && !detectQuizIntent(body.prompt)
-        && !String(attachmentInputs[0]?.mimeType || '').startsWith('image/')
-        && userId !== 'guest' && userId !== 'placeholder-user') {
+    let deferReason = 'not-attachment';
+    if (!hasAttachment) deferReason = 'no-attachment';
+    else if (isAnswerReviewRequest) deferReason = 'answer-review';
+    else if (detectFileIntent(body.prompt, false)) deferReason = 'file-intent';
+    else if (detectQuizIntent(body.prompt)) deferReason = 'quiz-intent';
+    else if (String(attachmentInputs[0]?.mimeType || '').startsWith('image/')) deferReason = 'image';
+    else if (userId === 'guest' || userId === 'placeholder-user') deferReason = 'guest';
+    else deferReason = 'eligible';
+    if (deferReason === 'eligible') {
       const source = attachmentInputs[0];
       const uploaded = source ? await uploadSourceFile(env, String(userId), source as any) : null;
       const signed = uploaded ? await signSourceFile(env, uploaded) : '';
@@ -2509,6 +2515,19 @@ ${extraInstruction}`;
         await logAiPerformance(env, authHeader, { user_id: userId, operation: 'cosmo_deferred', provider: 'cosmo-gateway', model: 'instinct', status: 'success', latency_ms: Date.now() - startTime });
         return json({ text: stripEmoji(deferred.text), deferred: true }, 200, headers);
       }
+      deferReason = 'deferred-null';
+    }
+    // TEMPORARY probe: which condition kept this turn out of the deferred path. Removed once the
+    // branch is proven on a real request.
+    if (hasAttachment && userId !== 'guest' && userId !== 'placeholder-user') {
+      await logAiPerformance(env, authHeader, {
+        user_id: userId,
+        operation: 'cosmo_defer_probe',
+        provider: 'probe',
+        status: 'error',
+        latency_ms: 0,
+        error_message: deferReason,
+      });
     }
     messages.push({ role: 'user', content: await prepareCosmoUserContent(body, env, userId) });
 
