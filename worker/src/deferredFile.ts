@@ -84,6 +84,17 @@ export function deferredFilePath(env: Env, key: string, expiresAt: number, signa
   return `/api/ai/file/${key.split('/').map(encodeURIComponent).join('/')}?t=${expiresAt}&s=${signature}`;
 }
 
+/** Base64 in chunks: spreading a whole recording into one call overflows the stack. */
+function toBase64(bytes: ArrayBuffer): string {
+  const view = new Uint8Array(bytes);
+  let binary = '';
+  const chunk = 0x8000;
+  for (let index = 0; index < view.length; index += chunk) {
+    binary += String.fromCharCode(...view.subarray(index, index + chunk));
+  }
+  return btoa(binary);
+}
+
 /** Stores the bytes in the private bucket. Returns the key, or null when they did not land. */
 export async function storeDeferredFile(
   env: Env,
@@ -101,7 +112,7 @@ export async function storeDeferredFile(
   const asBase64 = contentType.startsWith('audio/');
   const path = newDeferredFileKey(userId, asBase64 ? `b64.${extension}` : extension);
   const payload = asBase64
-    ? new TextEncoder().encode(btoa(String.fromCharCode(...new Uint8Array(bytes)))).buffer as ArrayBuffer
+    ? new TextEncoder().encode(toBase64(bytes)).buffer as ArrayBuffer
     : bytes;
   const response = await fetch(`${baseUrl(env)}/storage/v1/object/${BUCKET}/${path}`, {
     method: 'POST',
