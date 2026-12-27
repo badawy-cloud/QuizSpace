@@ -2642,14 +2642,40 @@ ${extraInstruction}`;
     if (!isAnswerReview && !madeFile) {
       const intent = detectQuizIntent(typeof body.prompt === 'string' ? body.prompt : '');
       if (intent) {
+        // The same handoff context the tool turn gets. Without it this branch could only hand the client an
+        // action: the server knew the turn was a quiz over an attached file and still left the job to the
+        // browser, so closing the tab lost the quiz even though the decision had already been made here.
         const outcome = await runCosmoTool(
           { name: 'generate_quiz', args: { ...intent } },
-          { env, request, userId: String(userId), isGuest: userId === 'guest' || userId === 'placeholder-user' },
+          {
+            env,
+            request,
+            userId: String(userId),
+            isGuest: userId === 'guest' || userId === 'placeholder-user',
+            attachment: attachmentInputs[0] ?? null,
+            quizJobHandoff: body.quizJobHandoff === true,
+            conversationId: typeof body.conversationId === 'string' ? body.conversationId : '',
+            clientMessageId: typeof body.clientMessageId === 'string' ? body.clientMessageId : '',
+            authHeader,
+            executionCtx: context.executionCtx,
+          },
         );
         cosmoTool = { name: 'generate_quiz', status: outcome.ok ? 'done' : 'error', label: outcome.label };
         if (outcome.action) {
           cosmoAction = outcome.action;
           startedQuiz = true;
+          // How often the server, not the model, started the quiz: the ratio is the only way to know whether
+          // this branch fires at all.
+          if ((outcome.action as { jobId?: string }).jobId && userId !== 'guest') {
+            await logAiPerformance(env, authHeader, {
+              user_id: userId,
+              operation: 'cosmo_quiz_handoff',
+              provider: 'deterministic',
+              model: 'server-decision',
+              status: 'success',
+              latency_ms: Date.now() - startTime,
+            });
+          }
           const fileName = typeof body.attachment?.name === 'string' ? body.attachment.name.trim().slice(0, 60) : '';
           const label = fileName ? `من ملف «${fileName}»` : `عن «${intent.topic.slice(0, 80)}»`;
           text = `تمام! بدأت توليد الاختبار ${label}، وهيظهر هنا أول ما يخلص.`;
