@@ -11,7 +11,7 @@
 // implementations stay in `qs_game_widgets.dart`, behaviour-identical.
 
 import 'dart:math' as math;
-import 'dart:ui' show PointMode;
+import 'dart:ui' show ImageFilter, PointMode;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
@@ -2302,12 +2302,12 @@ class QsNavItem {
 /// scroll-down and brings it back on scroll-up); under reduced motion the
 /// shell keeps it static and this widget snaps instead of sliding.
 ///
-/// When [onCentreTap] is given (Youssef, 2026-12-14) a raised circular
-/// «+» action breaks the bar's top edge in the middle, the destinations
-/// split evenly around it, and the strip reserves the raised part's
-/// height so nothing above is covered or clipped. It is an action, not
-/// a destination: it never takes the travelling disc, and
-/// [centreActive] only stamps its ring while its page is open.
+/// When [onCentreTap] is given (Youssef, 2026-12-14) a circular «+»
+/// action sits in the middle of the bar, level with the four destinations
+/// and split evenly between them; it stays inside the bar rather than
+/// breaking its top edge (Youssef, 2026-12-27 07:08). It is an action, not
+/// a destination: it never takes the travelling disc, and [centreActive]
+/// only stamps its ring while its page is open.
 class QsBottomBar extends StatefulWidget {
   const QsBottomBar({
     super.key,
@@ -2386,24 +2386,32 @@ class _QsBottomBarState extends State<QsBottomBar>
     final hasCentre = widget.onCentreTap != null;
     // Destinations before the centre slot; the rest sit after it.
     final split = (widget.items.length / 2).ceil();
-    // The frost. Translucent on purpose: what the glass is made of is the
-    // page behind it, blurred, not a colour of its own.
-    // The bar in the style he pointed at (Youssef, 2026-12-27): icons only,
-    // the open destination in a pill, no card edge and no drop shadow. It
-    // keeps its five destinations and the centre «+»; what changed is the
-    // shape language, not the map.
-    // Opaque: content passes under the bar and is clipped by it, but it
-    // must never ghost through it (Youssef, 2026-12-27, on the frame where
-    // a button showed through).
-    final frost = t.paperRaised;
+    // Real glass, not a tinted fill (Youssef, 2026-12-27 07:08: «خلي البار
+    // ده زجاجي»): what the pill is made of is the page behind it, blurred
+    // live by a BackdropFilter, under a translucent surface. The tint is
+    // white in both modes — a coloured tint would turn the page behind it
+    // into a colour of its own — and it is heavier in light mode because
+    // dark ink on white glass needs the surface to stay light while the
+    // content under it moves.
+    final glassTint = t.isDark
+        ? const Color(0x1FFFFFFF)
+        : const Color(0x8CFFFFFF);
+    // The edge the material needs to still read as a surface: a light rim
+    // inside the outline, so the pill's boundary is visible over a card of
+    // the same tone behind it.
+    final glassEdge = t.isDark
+        ? const Color(0x40FFFFFF)
+        : const Color(0xCCFFFFFF);
     final bar = ClipRRect(
       borderRadius: BorderRadius.circular(999),
-      child: Container(
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+        child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
           decoration: BoxDecoration(
-            color: frost,
+            color: glassTint,
             borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: t.line.withValues(alpha: .8)),
+            border: Border.all(color: glassEdge),
           ),
           child: LayoutBuilder(
             builder: (context, constraints) {
@@ -2445,19 +2453,17 @@ class _QsBottomBarState extends State<QsBottomBar>
             },
           ),
         ),
+      ),
     );
-    // The pill floats, but the strip it floats in does not: an opaque
-    // full-bleed backing runs edge to edge behind it, so the page ends at
-    // the bar's top line across the whole width. Without it the page shows
-    // in the margins beside the pill and in the corner gaps, and a card's
-    // top arc survives above the bar (main, 2026-12-27, on the home frame).
+    // Nothing behind the pill. There used to be a full-bleed paper strip
+    // with a hairline across the whole width, so the page ended at the
+    // bar's top line; he pointed at it twice (2026-12-27 06:42 and again
+    // 07:08: «فيه مستطيل خلفه شيله»). The page now runs edge to edge under
+    // the floating pill, and the glass is what separates them.
     final strip = SafeArea(
       top: false,
       child: Padding(
-        // The raised centre button breaks the bar's top edge; its
-        // overhang is reserved here so the shell's clip never cuts it
-        // and page content never slides underneath it.
-        padding: EdgeInsets.fromLTRB(14, hasCentre ? 20 : 6, 14, 10),
+        padding: const EdgeInsets.fromLTRB(14, 6, 14, 10),
         child: bar,
       ),
     );
@@ -2473,24 +2479,7 @@ class _QsBottomBarState extends State<QsBottomBar>
             opacity: widget.visible ? 1 : 0,
             duration: reduced ? Duration.zero : QsMotion.tabSwitch,
             curve: QsMotion.easeTravel,
-            // Paper, not a slab: the same sheet and the same grain as the
-            // page behind it, so the strip does not read as a band of its
-            // own tone (main, 2026-12-27). The hairline is the only seam,
-            // and it marks where the page ends.
-            child: QsPaper(
-              child: Stack(
-                children: [
-                  Positioned.fill(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        border: Border(top: BorderSide(color: t.line)),
-                      ),
-                    ),
-                  ),
-                  strip,
-                ],
-              ),
-            ),
+            child: strip,
           ),
         ),
       ),
@@ -2591,7 +2580,7 @@ class _QsBottomBarCentre extends StatelessWidget {
   /// Width the action reserves between the destination halves.
   static const slotWidth = 68.0;
 
-  static const _disc = 44.0;
+  static const _disc = 40.0;
 
   @override
   Widget build(BuildContext context) {
@@ -2603,9 +2592,10 @@ class _QsBottomBarCentre extends StatelessWidget {
         clipBehavior: Clip.none,
         children: [
           Positioned(
-            // Centred in the slot, raised so the disc's middle sits on
-            // the bar's top edge (5px bar padding above this row).
-            top: -(_disc / 2) + 5,
+            // Inside the bar, level with the other four destinations
+            // (Youssef, 2026-12-27 07:08: «نزل ال+ دي ف النص»). It used to
+            // break out over the bar's top edge.
+            top: (QsBottomBar.rowHeight - _disc) / 2,
             left: (slotWidth - _disc) / 2,
             child: QsPressable(
               borderRadius: _disc / 2,

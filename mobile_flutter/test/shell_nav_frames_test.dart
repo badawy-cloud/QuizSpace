@@ -145,6 +145,7 @@ void main() {
       }
     }
     if (!outputDir.existsSync()) outputDir.createSync(recursive: true);
+
   });
 
   // Home reads the device's copy of the profile before the server, so
@@ -198,6 +199,11 @@ void main() {
         context,
       );
     });
+    // Let the resized decodes the widgets asked for actually land: inside
+    // runAsync the real event loop runs, so an Image's own decode finishes
+    // and the next pump paints it instead of an empty tile.
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 400)));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 900));
     await tester.pump(const Duration(milliseconds: 400));
@@ -668,6 +674,13 @@ void main() {
     });
     testWidgets('shell home scrolled 390 light', (tester) async {
       await shot(tester, 'shell-home-scrolled-390-light', pageScroll: true);
+    });
+    testWidgets('shell profile 390 light', (tester) async {
+      await shot(tester, 'shell-profile-390-light', initialTab: 'profile');
+    });
+    testWidgets('shell profile 390 dark', (tester) async {
+      await shot(tester, 'shell-profile-390-dark',
+          initialTab: 'profile', dark: true);
     });
     testWidgets('shell no bottom selection 390 dark', (tester) async {
       await shot(tester, 'shell-categories-390-dark',
