@@ -36,7 +36,7 @@ function fakeFetch(handlers: {
     calls.push({ url, method, body });
     const json = (value: unknown, status = 200) =>
       new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
-    if (url.includes('metadata->>deferred_status=eq.pending')) return json(handlers.pending);
+    if (url.includes('metadata->deferred->>status=eq.pending')) return json(handlers.pending);
     if (url.includes('/v1/messages/')) return json(handlers.gateway ? handlers.gateway(url) : { status: 'pending' });
     if (url.includes('/rest/v1/cosmo_messages') && method === 'POST') {
       handlers.onInsert?.(body);

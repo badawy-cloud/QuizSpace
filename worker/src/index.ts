@@ -41,6 +41,7 @@ import { handleCosmoRoutes } from './cosmoRoutes';
 import { handleExtractionRoutes } from './extractionRoutes';
 import { deleteStaleExtractionUploads } from './extraction/storage';
 import { EXTRACTION_SWEEP_CRON, sweepStalledExtractionJobs } from './extraction/stalledJobs';
+import { readDeferredFile, verifyFileToken } from './deferredFile';
 import { DEFERRED_POLL_CRON, deleteExpiredDeferredFiles, pollDeferredReplies } from './cosmoDeferred';
 import { requirePaidAssistant } from './paidGate';
 import { checkAiDailyCap } from './aiDailyCaps';
@@ -221,6 +222,28 @@ async function handler(request: Request, env: Env, _ctx: WorkerExecutionContext)
     return json({ error: 'Rate limit exceeded. Please wait a moment before sending more requests.' }, 429, headers);
   }
 
+  // The file door. A GET link carries its own key, expiry and signature, so it needs no session and it
+  // is not an AI request: opening three files must never spend the 8-a-minute model allowance.
+  if (request.method === 'GET' && new URL(request.url).pathname.startsWith('/api/ai/file/')) {
+    const url = new URL(request.url);
+    const key = decodeURIComponent(url.pathname.slice('/api/ai/file/'.length));
+    const expiresAt = Number(url.searchParams.get('t'));
+    const signature = url.searchParams.get('s') || '';
+    if (!(await verifyFileToken(env, key, expiresAt, signature))) {
+      return new Response('Not found', { status: 404, headers });
+    }
+    const file = await readDeferredFile(env, key);
+    if (!file) return new Response('Not found', { status: 404, headers });
+    return new Response(file.bytes, {
+      status: 200,
+      headers: {
+        ...headers,
+        'content-type': file.contentType,
+        'cache-control': 'private, max-age=300',
+        'x-content-type-options': 'nosniff',
+      },
+    });
+  }
   const isAiPostRequest = request.method === 'POST' && path.startsWith('/api/ai/');
   if (isAiPostRequest) {
     // Content-Length is a claim, and a chunked request omits it entirely: read the stream and stop

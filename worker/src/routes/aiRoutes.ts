@@ -72,6 +72,7 @@ import { canReadQuizForEssayGrade } from '../essayGradeAccess';
 import { checkAiDailyCap } from '../aiDailyCaps';
 import { latestCosmoFile } from '../cosmoFiles';
 import { createDeferredReply } from '../cosmoDeferred';
+import { DEFERRED_FILE_LIFETIME_MS, deferredFilePath, signFileToken, storeDeferredFile } from '../deferredFile';
 import { signSourceFile, uploadSourceFile } from '../cosmoQuizHandoff';
 import { COSMO_CONVERT_INSTRUCTION, COSMO_EDIT_INSTRUCTION, COSMO_MAX_TOOL_ROUNDS, COSMO_PDF_INSTRUCTION, COSMO_TOOL_INSTRUCTION, detectEditIntent, detectConvertIntent, detectPdfIntent, runCosmoEditLoop, runCosmoConvertLoop, runCosmoPdfLoop, COSMO_FILE_DONE_TEXT, fileDeliveryText, deliverFileViaTool, detectFileIntent, detectQuizIntent, enforceFileTruth, parseToolCall, recoverUnkeptPromise, runCosmoTool } from '../cosmoTools';
 import { json, routePath, type RouteContext, type RouteResult, isAuthenticated } from '../routes';
@@ -2498,17 +2499,58 @@ ${extraInstruction}`;
     else deferReason = 'eligible';
     if (deferReason === 'eligible') {
       const source = attachmentInputs[0];
-      const uploaded = source ? await uploadSourceFile(env, String(userId), source as any) : null;
-      const signed = uploaded ? await signSourceFile(env, uploaded) : '';
       const kind = String(source?.mimeType || '').startsWith('audio/') ? 'voice' as const : 'file' as const;
+      // The file gets an address on our own domain, and its words go into the message as well: the
+      // assistant on the other side will not open a link that is not ours, and a link alone tells it
+      // nothing about what is inside.
+      let fileLink = '';
+      let fileText = '';
+      let filePages = 0;
+      let storedPath: string | undefined;
+      if (source && typeof source.data === 'string' && source.data) {
+        try {
+          const binary = atob(source.data);
+          const bytes = new Uint8Array(binary.length);
+          for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+          const contentType = String(source.mimeType || 'application/octet-stream');
+          storedPath = (await storeDeferredFile(env, String(userId), bytes.buffer.slice(0) as ArrayBuffer, contentType)) || undefined;
+          if (storedPath) {
+            const expiresAt = Date.now() + DEFERRED_FILE_LIFETIME_MS;
+            const signature = await signFileToken(env, storedPath, expiresAt);
+            const origin = new URL(request.url).origin;
+            fileLink = signature ? `${origin}${deferredFilePath(env, storedPath, expiresAt, signature)}` : '';
+          }
+          if (contentType === 'application/pdf') {
+            try {
+              const text = await extractPdfTextContent(bytes);
+              fileText = String(text || '').slice(0, 2000);
+              filePages = (String(text || '').match(/\f/g) || []).length + 1;
+            } catch {
+              fileText = '';
+            }
+          } else if (contentType.startsWith('text/')) {
+            fileText = new TextDecoder().decode(bytes).slice(0, 2000);
+          }
+        } catch (error) {
+          console.warn('Deferred file could not be prepared', error);
+        }
+      }
+      const question = [
+        body.prompt,
+        '',
+        `الملف: ${typeof body.attachment?.name === 'string' ? body.attachment.name : 'ملف مرفق'}`,
+        filePages ? `عدد الصفحات: ${filePages}` : '',
+        fileLink ? `لينك الملف (دوميننا): ${fileLink}` : '',
+        fileText ? `أول جزء من نص الملف:\n${fileText}` : '',
+      ].filter(Boolean).join('\n');
       const deferred = await createDeferredReply(env, {
         userId: String(userId),
         conversationId: typeof body.conversationId === 'string' ? body.conversationId : '',
         clientMessageId: typeof body.clientMessageId === 'string' ? body.clientMessageId : '',
         kind,
-        prompt: signed ? `${body.prompt}\n\nملف العضو: ${signed}` : body.prompt,
+        prompt: question,
         history,
-        filePath: uploaded || undefined,
+        filePath: storedPath,
       });
       if (deferred.ok) {
         meta.setAiOperation('cosmo_deferred'); meta.setAiProvider('cosmo-gateway'); meta.setAiModel('instinct');
