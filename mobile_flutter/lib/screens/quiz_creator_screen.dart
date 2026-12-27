@@ -2075,8 +2075,8 @@ class _BasicsStep extends StatelessWidget {
     final t = context.qs;
     return ListView(
       key: const PageStorageKey('creator-step-basics'),
-      padding: const EdgeInsets.fromLTRB(
-          QsSpace.page, QsSpace.md, QsSpace.page, QsSpace.xl),
+      padding: EdgeInsets.fromLTRB(QsSpace.page, QsSpace.md, QsSpace.page,
+          QsSpace.bottomBarClearanceFor(context)),
       children: [
         if (form.restorableDraft != null) ...[
           QsRise(
@@ -2247,8 +2247,8 @@ class _QuestionsStep extends StatelessWidget {
     final t = context.qs;
     return ListView(
       key: const PageStorageKey('creator-step-questions'),
-      padding: const EdgeInsets.fromLTRB(
-          QsSpace.page, QsSpace.md, QsSpace.page, QsSpace.xl),
+      padding: EdgeInsets.fromLTRB(QsSpace.page, QsSpace.md, QsSpace.page,
+          QsSpace.bottomBarClearanceFor(context)),
       children: [
         const QsRise(
           child: QsSectionHeader(
@@ -2464,8 +2464,8 @@ class _SettingsStep extends StatelessWidget {
   Widget build(BuildContext context) {
     return ListView(
       key: const PageStorageKey('creator-step-settings'),
-      padding: const EdgeInsets.fromLTRB(
-          QsSpace.page, QsSpace.md, QsSpace.page, QsSpace.xl),
+      padding: EdgeInsets.fromLTRB(QsSpace.page, QsSpace.md, QsSpace.page,
+          QsSpace.bottomBarClearanceFor(context)),
       children: [
         QsRise(
           child: _CreatorSection(
@@ -2562,8 +2562,8 @@ class _ReviewStep extends StatelessWidget {
         form.questions.isNotEmpty && completeQuestions == form.questions.length;
     return ListView(
       key: const PageStorageKey('creator-step-review'),
-      padding: const EdgeInsets.fromLTRB(
-          QsSpace.page, QsSpace.md, QsSpace.page, QsSpace.xl),
+      padding: EdgeInsets.fromLTRB(QsSpace.page, QsSpace.md, QsSpace.page,
+          QsSpace.bottomBarClearanceFor(context)),
       children: [
         QsRise(
           child: _CreatorSection(

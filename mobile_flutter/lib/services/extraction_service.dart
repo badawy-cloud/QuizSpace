@@ -328,10 +328,12 @@ class ExtractionService {
       final decoded = raw.trim().isEmpty ? null : jsonDecode(raw);
       final map = decoded is Map ? Map<String, dynamic>.from(decoded) : <String, dynamic>{};
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        final message = (map['error'] ?? '').toString().trim();
         if (response.statusCode == 401) throw const MobileSessionException('انتهت الجلسة. سجّل الدخول مرة أخرى.');
         if (response.statusCode == 413) throw const MobileSessionException('حجم الملف لازم يكون أقل من 12 ميجابايت.');
-        throw MobileSessionException(message.isEmpty ? 'خدمة الاستخراج غير متاحة الآن. حاول مرة أخرى.' : message);
+        // Reads `code` as well as `error`, so a plan refusal reads as the
+        // upsell the other AI routes show instead of a generic failure.
+        throw MobileSessionException(
+            extractionRefusalMessage(status: response.statusCode, body: map));
       }
       return map;
     } on MobileSessionException {

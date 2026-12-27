@@ -6,6 +6,56 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:quizspace_mobile/services/extraction_errors.dart';
 
 void main() {
+  // A refusal has to reach the member as something they can act on. The
+  // worker says it in more than one shape, so each shape is pinned here: a
+  // plan refusal is an offer, never "something went wrong, try again".
+  group('extraction refusals', () {
+    test('a plan_required code is the paid message', () {
+      expect(
+        extractionRefusalMessage(
+            status: 403, body: const {'code': 'plan_required'}),
+        extractionPaidMessage,
+      );
+    });
+
+    test('a plan_required error string is the paid message too', () {
+      expect(
+        extractionRefusalMessage(
+            status: 403, body: const {'error': 'plan_required'}),
+        extractionPaidMessage,
+      );
+    });
+
+    test('a 403 with no code and no Arabic is the paid message', () {
+      expect(
+        extractionRefusalMessage(status: 403, body: const {}),
+        extractionPaidMessage,
+      );
+    });
+
+    test('the worker\'s own Arabic refusal passes through', () {
+      const sentence = 'الاستخراج متاح في خطتك الحالية من أول الشهر الجاي.';
+      expect(
+        extractionRefusalMessage(status: 403, body: const {'error': sentence}),
+        sentence,
+      );
+    });
+
+    test('a server failure stays a plain failure', () {
+      expect(
+        extractionRefusalMessage(status: 500, body: const {}),
+        extractionFailureMessage,
+      );
+    });
+
+    test('a busy worker says so', () {
+      expect(
+        extractionRefusalMessage(status: 429, body: const {}),
+        contains('مشغولة'),
+      );
+    });
+  });
+
   group('a text layer the worker could not read', () {
     test('is recognised and explained, never shown as a code', () {
       const raw = 'PDF_TEXT_LAYER_REJECTED|pdfjs|13890';

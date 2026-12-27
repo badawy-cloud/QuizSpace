@@ -8,6 +8,7 @@
 library;
 
 import 'dart:convert';
+import 'mobile_ai_service.dart' show workerErrorMessage;
 
 /// The worker's way of saying a PDF's own text layer cannot be read.
 const String pdfTextLayerRejectedCode = 'PDF_TEXT_LAYER_REJECTED';
@@ -114,6 +115,34 @@ const String extractionRetentionNote =
 const String extractionUnknownFailureMessage =
     'حصلت مشكلة في قراءة الملف، والتطبيق مش قادر يوضّح السبب. جرّب تاني، '
     'ولو اتكررت جرّب ملف تاني أو ابعتلنا من مركز التواصل.';
+
+/// What a free account reads when the worker refuses the extraction because
+/// the plan does not include it. Written as an offer, not as a failure: the
+/// work is available, the account is not on a plan that pays for it.
+const String extractionPaidMessage =
+    'استخراج الأسئلة من الملفات متاح لأعضاء الباقات المدفوعة فقط.';
+
+/// Turns a refused extraction request into a line the member can act on.
+///
+/// The worker's refusal reaches the app in more than one shape — an Arabic
+/// `error` sentence, a `code` such as `plan_required`, or a bare status — so
+/// this reads both fields through the same mapping the AI routes use instead
+/// of letting a plan refusal fall through to a generic failure that invites a
+/// retry which can never work (main, 2026-12-27).
+String extractionRefusalMessage({
+  required int status,
+  required Map<String, dynamic> body,
+}) =>
+    workerErrorMessage(
+      status: status,
+      body: body,
+      paidMessage: extractionPaidMessage,
+      failureMessage: extractionFailureMessage,
+    );
+
+/// Said when the worker refused a request and said nothing usable about why.
+const String extractionFailureMessage =
+    'خدمة الاستخراج غير متاحة الآن. حاول مرة أخرى.';
 
 /// Arabic letters, so "is this written for a member?" is a fact and not a guess.
 final RegExp _arabic = RegExp(r'[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]');

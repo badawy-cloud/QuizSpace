@@ -2393,9 +2393,12 @@ class _QsBottomBarState extends State<QsBottomBar>
     // into a colour of its own — and it is heavier in light mode because
     // dark ink on white glass needs the surface to stay light while the
     // content under it moves.
+    // Light is 35%, not 55%: over the white cards the heavier tint read as
+    // the solid white bar he already had, so the blur bought nothing in the
+    // mode he uses most (main, 2026-12-27 07:16).
     final glassTint = t.isDark
         ? const Color(0x1FFFFFFF)
-        : const Color(0x8CFFFFFF);
+        : const Color(0x59FFFFFF);
     // The edge the material needs to still read as a surface: a light rim
     // inside the outline, so the pill's boundary is visible over a card of
     // the same tone behind it.
