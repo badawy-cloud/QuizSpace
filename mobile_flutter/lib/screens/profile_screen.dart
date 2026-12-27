@@ -554,8 +554,8 @@ class _ProfileViewState extends State<ProfileView> {
           // The bar floats over the page, so the page carries the room:
           // without it the last row came to rest under the pill
           // (Youssef, 2026-12-26, on the frame where the bar covered text).
-          padding:
-              EdgeInsets.only(bottom: QsSpace.bottomBarClearanceFor(context)),
+          padding: EdgeInsets.only(
+              bottom: QsSpace.bottomBarClearanceFor(context)),
           children: [
             if (widget.loading)
               const _ProfileSkeleton()
@@ -623,12 +623,6 @@ class _ProfileViewState extends State<ProfileView> {
                             ),
                             const SizedBox(height: QsSpace.sm),
                           ],
-                          if (widget.onEditCover != null)
-                            _MenuRow(
-                              icon: Icons.image_outlined,
-                              label: 'غيّر الغلاف',
-                              onTap: widget.onEditCover,
-                            ),
                           _MenuRow(
                             icon: Icons.tune_rounded,
                             label: 'تخصيص الملف',
@@ -706,49 +700,89 @@ class _ProfileHeader extends StatelessWidget {
     final uploading = uploadKind != null;
     final name = profile.name.isEmpty ? 'عضو Quiz Space' : profile.name;
     final frame = QsFrames.assetFor(profile.activeFrameId);
+    final drift =
+        qsReduceMotion(context) ? 0.0 : (parallax * .25).clamp(-24.0, 24.0);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // No cover band. It was a full-width strip of woven paper under the
-        // top bar - the loudest thing on the page and nothing to do with
-        // him (Youssef, 2026-12-27 06:39: «شيل الشريط إللي تحت ده»). When he
-        // has a cover of his own it shows as a rounded banner; with no
-        // cover the page starts with who he is.
-        if (profile.coverUrl.trim().isNotEmpty ||
-            uploadKind == ProfileImageKind.cover)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-                QsSpace.page, QsSpace.sm, QsSpace.page, 0),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(QsRadius.card),
-              child: SizedBox(
-                height: 120,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    QsPressable(
-                      borderRadius: QsRadius.card,
-                      onTap: uploading ? null : onEditCover,
-                      semanticLabel: 'غيّر الغلاف',
-                      child: _ProfileCover(coverUrl: profile.coverUrl),
-                    ),
-                    if (uploading)
-                      PositionedDirectional(
-                        start: QsSpace.sm,
-                        bottom: QsSpace.sm,
-                        child: _UploadChip(
-                          fraction: uploadFraction,
-                          onCancel: onCancelUpload,
-                        ),
-                      ),
-                  ],
+        Stack(
+          clipBehavior: Clip.none,
+          children: [
+            SizedBox(
+              height: coverHeight,
+              width: double.infinity,
+              child: ClipRect(
+                child: Transform.translate(
+                  offset: Offset(0, drift),
+                  child: QsPressable(
+                    borderRadius: 0,
+                    onTap: uploading ? null : onEditCover,
+                    semanticLabel: 'غيّر الغلاف',
+                    child: _ProfileCover(coverUrl: profile.coverUrl),
+                  ),
                 ),
               ),
             ),
-          ),
+            if (!uploading && onEditCover != null)
+              PositionedDirectional(
+                top: 10,
+                end: QsSpace.page,
+                child: QsPressable(
+                  borderRadius: QsRadius.chip,
+                  onTap: onEditCover,
+                  semanticLabel: 'غيّر الغلاف',
+                  minHitSize: 44,
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: t.paperRaised,
+                      borderRadius: BorderRadius.circular(QsRadius.chip),
+                      border: Border.all(color: t.lineStrong),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.image_outlined, size: 15, color: t.accent),
+                        const SizedBox(width: 5),
+                        Text(
+                          'غيّر الغلاف',
+                          style: QsType.micro(t).copyWith(
+                            color: t.ink,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            if (uploading) ...[
+              PositionedDirectional(
+                top: 10,
+                end: QsSpace.page,
+                child: _UploadChip(
+                  fraction: uploadFraction,
+                  onCancel: onCancelUpload,
+                ),
+              ),
+              PositionedDirectional(
+                start: 0,
+                end: 0,
+                bottom: 0,
+                child: LinearProgressIndicator(
+                  value: uploadFraction.clamp(0.0, 1.0),
+                  minHeight: 3,
+                  backgroundColor: t.paperDeep,
+                  valueColor: AlwaysStoppedAnimation(t.accent),
+                ),
+              ),
+            ],
+          ],
+        ),
+        const SizedBox(height: QsSpace.sm),
         Padding(
-          padding: const EdgeInsets.fromLTRB(
-              QsSpace.page, QsSpace.md, QsSpace.page, 0),
+          padding: const EdgeInsets.symmetric(horizontal: QsSpace.page),
           child: _IdentityCard(
             profile: profile,
             name: name,
@@ -876,14 +910,8 @@ class _IdentityCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    // On the sheet, not on a card: the page is one surface now, and the
-    // identity is its first block with a hairline under it (Youssef,
-    // 2026-12-27 06:39).
-    return Container(
-      padding: const EdgeInsets.only(bottom: QsSpace.md),
-      decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: t.line)),
-      ),
+    return QsCard(
+      padding: const EdgeInsets.all(QsSpace.md),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -950,7 +978,8 @@ class _IdentityCard extends StatelessWidget {
                 ),
                 if (profile.customId.isNotEmpty) ...[
                   const SizedBox(height: 1),
-                  QsBidiText('@${profile.customId}', style: QsType.small(t)),
+                  QsBidiText('@${profile.customId}',
+                      style: QsType.small(t)),
                 ],
                 const SizedBox(height: QsSpace.sm),
                 Wrap(
@@ -1000,20 +1029,15 @@ class _IdentityCard extends StatelessWidget {
               onTap: onEdit,
               semanticLabel: 'عدّل بياناتك',
               minHitSize: 44,
-              // A solid button, not a circle with a pencil: the one thing
-              // to do on this block is edit it, and his buttons are solid
-              // orange with ink on them (owner, 2026-12-04).
               child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                width: 36,
+                height: 36,
                 decoration: BoxDecoration(
-                  color: t.primaryFill,
-                  borderRadius: BorderRadius.circular(999),
+                  color: t.paperDeep,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: t.lineStrong),
                 ),
-                // Solid orange with ink on it, the pair he set for every
-                // primary button (owner, 2026-12-04 18:11).
-                child:
-                    Text('تعديل', style: QsType.button(t, color: t.onPrimary)),
+                child: Icon(Icons.edit_rounded, size: 16, color: t.accent),
               ),
             ),
           ],
@@ -1111,54 +1135,46 @@ class _FrameRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.qs;
     final hasFrame = QsFrames.assetFor(profile.activeFrameId) != null;
-    // A row on the sheet, like the account rows: the frame is one of the
-    // things this page is for, not a card inside the page.
-    return QsPressable(
-      borderRadius: QsRadius.tile,
+    return QsCard(
+      padding: const EdgeInsets.all(QsSpace.md),
       onTap: onEditFrame,
       semanticLabel: 'إطار الصورة، اضغط للتغيير',
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: QsSpace.md),
-        decoration: BoxDecoration(
-          border: Border(bottom: BorderSide(color: t.line)),
-        ),
-        child: Row(
-          children: [
-            QsAvatar(
-              photoUrl: profile.photoUrl,
-              frameAsset: QsFrames.assetFor(profile.activeFrameId),
-              name: profile.name,
-              radius: 20,
+      child: Row(
+        children: [
+          QsAvatar(
+            photoUrl: profile.photoUrl,
+            frameAsset: QsFrames.assetFor(profile.activeFrameId),
+            name: profile.name,
+            radius: 20,
+          ),
+          const SizedBox(width: QsSpace.md),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('إطار الصورة',
+                    style: QsType.small(t)
+                        .copyWith(color: t.ink, fontWeight: FontWeight.w800)),
+                const SizedBox(height: 2),
+                Text(
+                  hasFrame
+                      ? 'فيه إطار مجهّز على صورتك'
+                      : profile.activeFrameId.isEmpty
+                          ? 'من غير إطار دلوقتي'
+                          : 'إطارك الحالي مش موجود في النسخة دي',
+                  style: QsType.micro(t),
+                ),
+              ],
             ),
-            const SizedBox(width: QsSpace.md),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('إطار الصورة',
-                      style: QsType.small(t)
-                          .copyWith(color: t.ink, fontWeight: FontWeight.w800)),
-                  const SizedBox(height: 2),
-                  Text(
-                    hasFrame
-                        ? 'فيه إطار مجهّز على صورتك'
-                        : profile.activeFrameId.isEmpty
-                            ? 'من غير إطار دلوقتي'
-                            : 'إطارك الحالي مش موجود في النسخة دي',
-                    style: QsType.micro(t),
-                  ),
-                ],
-              ),
-            ),
-            Text(
-              'غيّر الإطار',
-              style: QsType.small(t)
-                  .copyWith(color: t.accent, fontWeight: FontWeight.w800),
-            ),
-            const SizedBox(width: 2),
-            Icon(Icons.chevron_left_rounded, size: 18, color: t.inkFaint),
-          ],
-        ),
+          ),
+          Text(
+            'غيّر الإطار',
+            style: QsType.small(t)
+                .copyWith(color: t.accent, fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(width: 2),
+          Icon(Icons.chevron_left_rounded, size: 18, color: t.inkFaint),
+        ],
       ),
     );
   }
@@ -1181,11 +1197,8 @@ class _LevelCard extends StatelessWidget {
     final into = standing.intoLevel;
     final levelStep = standing.levelSpan;
     final remaining = standing.remaining;
-    return Container(
-      padding: const EdgeInsets.symmetric(vertical: QsSpace.md),
-      decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: t.line)),
-      ),
+    return QsCard(
+      padding: const EdgeInsets.all(QsSpace.md),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -1272,18 +1285,13 @@ class _StatsGrid extends StatelessWidget {
       _StatCell(label: 'الحلول', value: profile.quizzesTaken),
       _StatCell(label: 'اختبارات منشورة', value: profile.createdQuizzes.length),
     ];
-    return Container(
+    return QsCard(
       padding: const EdgeInsets.symmetric(vertical: QsSpace.md),
-      decoration: BoxDecoration(
-        border: Border(
-          top: BorderSide(color: t.line),
-          bottom: BorderSide(color: t.line),
-        ),
-      ),
       child: Row(
         children: [
           for (var i = 0; i < cells.length; i++) ...[
-            if (i > 0) Container(width: 1, height: 34, color: t.line),
+            if (i > 0)
+              Container(width: 1, height: 34, color: t.line),
             Expanded(child: cells[i]),
           ],
         ],
@@ -1327,7 +1335,8 @@ class _StatCell extends StatelessWidget {
                       ),
                       if (suffix.isNotEmpty)
                         Text(suffix,
-                            style: QsType.metric(t).copyWith(fontSize: 12)),
+                            style:
+                                QsType.metric(t).copyWith(fontSize: 12)),
                     ],
                   ),
                 ),
@@ -1374,24 +1383,23 @@ class _MenuRow extends StatelessWidget {
       borderRadius: QsRadius.tile,
       onTap: onTap,
       semanticLabel: label,
-      // A row on the sheet with a hairline under it, not a slab per door:
-      // six bordered tiles stacked read as six cards on one screen
-      // (Youssef, 2026-12-27 06:39).
       child: Container(
         constraints: const BoxConstraints(minHeight: 56),
-        padding:
-            const EdgeInsets.symmetric(horizontal: 2, vertical: QsSpace.sm),
+        padding: const EdgeInsets.symmetric(
+            horizontal: QsSpace.md, vertical: QsSpace.sm),
         decoration: BoxDecoration(
-          border: Border(bottom: BorderSide(color: t.line)),
+          color: stamped ? t.primaryFill : t.paperRaised,
+          borderRadius: BorderRadius.circular(QsRadius.tile),
+          border: Border.all(color: stamped ? t.brass : t.lineStrong),
         ),
         child: Row(
           children: [
             Icon(icon,
                 size: 20,
-                color: danger
-                    ? t.brick
-                    : stamped
-                        ? t.brass
+                color: stamped
+                    ? t.onPrimary
+                    : fg == t.brick
+                        ? t.brick
                         : t.accent),
             const SizedBox(width: QsSpace.md),
             Expanded(
@@ -1402,7 +1410,8 @@ class _MenuRow extends StatelessWidget {
                 style: QsType.button(t, color: fg),
               ),
             ),
-            Icon(Icons.chevron_left_rounded, size: 18, color: t.inkFaint),
+            Icon(Icons.chevron_left_rounded,
+                size: 18, color: stamped ? t.onPrimary : t.inkFaint),
           ],
         ),
       ),

@@ -113,12 +113,9 @@ void main() {
     await tester.pumpWidget(host(view(me())));
     await tester.pump(const Duration(milliseconds: 700));
 
-    // The header is the profile's own now, and the cover band is gone: with
-    // no cover the page starts with who he is (Youssef, 2026-12-27 06:39).
-    // The door to change a cover lives in the account rows.
+    // The header is the profile's own now: a cover band and an identity
+    // card, not the shared QsCoverHeader (main, 2026-12-27).
     expect(find.byType(QsCoverHeader), findsNothing);
-    // The only «غيّر الغلاف» on the page is the account row: no band, no
-    // chip floating over one (Youssef, 2026-12-27 06:39).
     expect(find.bySemanticsLabel('غيّر الغلاف'), findsWidgets);
     // The frame asset is in the tree: the missing-frame bug stays fixed.
     final avatar = tester.widget<QsAvatar>(find.byType(QsAvatar).first);
@@ -186,17 +183,12 @@ void main() {
     expect(find.text('إطارك الحالي مش موجود في النسخة دي'), findsOneWidget);
   });
 
-  testWidgets('no cover draws no band, and the door is still there',
+  testWidgets('no cover draws the default and still offers the chip',
       (tester) async {
     await tester.pumpWidget(host(view(me(coverUrl: ''))));
     await tester.pump(const Duration(milliseconds: 700));
-    // No strip of woven paper at the top of the page, and no floating chip
-    // over it; changing the cover is one of the account rows now.
-    expect(find.byType(CustomPaint), findsWidgets);
-    expect(tester.takeException(), isNull);
-    await tester.scrollUntilVisible(find.text('غيّر الغلاف'), 200,
-        scrollable: find.byType(Scrollable).first);
     expect(find.text('غيّر الغلاف'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('upload progress and cancel sit on the header', (tester) async {
@@ -214,6 +206,7 @@ void main() {
     )));
     await tester.pump(const Duration(milliseconds: 700));
     expect(find.textContaining('بيترفع… 40%'), findsOneWidget);
+    expect(find.text('غيّر الغلاف'), findsNothing);
     await tester.tap(find.text('إلغاء'));
     await tester.pump();
     expect(cancelled, isTrue);

@@ -1097,102 +1097,102 @@ class _NativeAppShellState extends State<NativeAppShell>
                   Expanded(
                     child: NotificationListener<ScrollNotification>(
                       onNotification: _onScroll,
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          for (var index = 0; index < _tabs.length; index++)
-                            if (_visited.contains(index))
-                              Positioned.fill(
-                                child: _TabPage(
-                                  key: ValueKey(
-                                      '${_tabs[index].id}-${_visitCounts[_tabs[index].id] ?? 0}'),
-                                  selected: index == _selectedIndex,
-                                  fading: index == _fadingIndex,
-                                  enterDx: _enterDx,
-                                  switchCount: _switchCount,
-                                  // The floating bar stands over the page, not in
-                                  // a reserved strip: each screen that carries the
-                                  // bar reserves the clearance inside its own
-                                  // scrollable, so its last card can be scrolled
-                                  // clear of the pill while the page itself still
-                                  // reaches the bottom edge (Youssef, 2026-12-20:
-                                  // he does not want a band of paper under the
-                                  // bar). The creator's own السابق/التالي bar
-                                  // pins to its page bottom, so its page stops
-                                  // one step higher.
-                                  child: _tabs[index].id == 'create'
-                                      ? Padding(
-                                          padding: EdgeInsets.only(
-                                            // The creator pins its own head
-                                            // (title, step ribbon) at the top of
-                                            // its page, so that page - and only
-                                            // that page - is pushed clear of the
-                                            // glass band instead of sliding
-                                            // under it: the band was cutting the
-                                            // wizard's title (Youssef,
-                                            // 2026-12-26). Scrolling screens keep
-                                            // passing under the glass.
-                                            top: QsHeaderBar.glassOverlap,
-                                            bottom: showBottomBar
-                                                ? QsSpace.bottomBarClearanceFor(
-                                                        context) -
-                                                    QsSpace.xl
-                                                : 0,
-                                          ),
-                                          child: _tabs[index].page,
-                                        )
-                                      : _tabs[index].page,
-                                ),
-                              ),
-                          // The bar floats over the page on its main
-                          // destinations (plus the centre «+»'s create page)
-                          // and only while the drawer is closed. It reserves
-                          // no strip: the old reserved space stayed behind
-                          // as an empty beige band whenever the bar hid on
-                          // scroll — first under the creator (2026-12-19),
-                          // then on the profile (2026-12-20). Now hiding
-                          // the bar simply reveals the page underneath, and
-                          // the main screens carry bottom scroll clearance
-                          // so their last card can clear the floating bar.
-                          if (showBottomBar)
-                            PositionedDirectional(
-                              start: 0,
-                              end: 0,
-                              bottom: 0,
-                              child: ClipRect(
-                                child: QsBottomBar(
-                                  items: [
-                                    for (final id in _bottomTabIds)
-                                      QsNavItem(
-                                        icon: _tabById(id).icon,
-                                        selectedIcon: _tabById(id).selectedIcon,
-                                        label: id == 'profile'
-                                            ? _tabById(id).title
-                                            : _tabById(id).label,
-                                        // One word inside the open pill: a line
-                                        // icon alone can carry two ideas
-                                        // («المكافآت والألعاب»), so the open
-                                        // destination names itself.
-                                        shortLabel: switch (id) {
-                                          'landing' => 'الرئيسية',
-                                          'explore' => 'استكشاف',
-                                          'rewards' => 'الألعاب',
-                                          'profile' => 'حسابي',
-                                          _ => _tabById(id).label,
-                                        },
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      for (var index = 0; index < _tabs.length; index++)
+                        if (_visited.contains(index))
+                          Positioned.fill(
+                            child: _TabPage(
+                              key: ValueKey(
+                                  '${_tabs[index].id}-${_visitCounts[_tabs[index].id] ?? 0}'),
+                              selected: index == _selectedIndex,
+                              fading: index == _fadingIndex,
+                              enterDx: _enterDx,
+                              switchCount: _switchCount,
+                              // The floating bar stands over the page, not in
+                              // a reserved strip: each screen that carries the
+                              // bar reserves the clearance inside its own
+                              // scrollable, so its last card can be scrolled
+                              // clear of the pill while the page itself still
+                              // reaches the bottom edge (Youssef, 2026-12-20:
+                              // he does not want a band of paper under the
+                              // bar). The creator's own السابق/التالي bar
+                              // pins to its page bottom, so its page stops
+                              // one step higher.
+                              child: _tabs[index].id == 'create'
+                                  ? Padding(
+                                      padding: EdgeInsets.only(
+                                        // The creator pins its own head
+                                        // (title, step ribbon) at the top of
+                                        // its page, so that page - and only
+                                        // that page - is pushed clear of the
+                                        // glass band instead of sliding
+                                        // under it: the band was cutting the
+                                        // wizard's title (Youssef,
+                                        // 2026-12-26). Scrolling screens keep
+                                        // passing under the glass.
+                                        top: QsHeaderBar.glassOverlap,
+                                        bottom: showBottomBar
+                                            ? QsSpace.bottomBarClearanceFor(
+                                                    context) -
+                                                QsSpace.xl
+                                            : 0,
                                       ),
-                                  ],
-                                  selectedIndex: bottomSelected,
-                                  visible: _barVisible,
-                                  onSelect: (index) =>
-                                      _select(_bottomTabIds[index]),
-                                  // Youssef (2026-12-14): a «+» in the middle
-                                  // of the bar, straight into creating a quiz.
-                                  onCentreTap: () => _select('create'),
-                                  centreActive: selected.id == 'create',
-                                ),
-                              ),
+                                      child: _tabs[index].page,
+                                    )
+                                  : _tabs[index].page,
                             ),
+                          ),
+                      // The bar floats over the page on its main
+                      // destinations (plus the centre «+»'s create page)
+                      // and only while the drawer is closed. It reserves
+                      // no strip: the old reserved space stayed behind
+                      // as an empty beige band whenever the bar hid on
+                      // scroll — first under the creator (2026-12-19),
+                      // then on the profile (2026-12-20). Now hiding
+                      // the bar simply reveals the page underneath, and
+                      // the main screens carry bottom scroll clearance
+                      // so their last card can clear the floating bar.
+                      if (showBottomBar)
+                        PositionedDirectional(
+                          start: 0,
+                          end: 0,
+                          bottom: 0,
+                          child: ClipRect(
+                            child: QsBottomBar(
+                              items: [
+                                for (final id in _bottomTabIds)
+                                  QsNavItem(
+                                    icon: _tabById(id).icon,
+                                    selectedIcon: _tabById(id).selectedIcon,
+                                    label: id == 'profile'
+                                        ? _tabById(id).title
+                                        : _tabById(id).label,
+                                    // One word inside the open pill: a line
+                                    // icon alone can carry two ideas
+                                    // («المكافآت والألعاب»), so the open
+                                    // destination names itself.
+                                    shortLabel: switch (id) {
+                                      'landing' => 'الرئيسية',
+                                      'explore' => 'استكشاف',
+                                      'rewards' => 'الألعاب',
+                                      'profile' => 'حسابي',
+                                      _ => _tabById(id).label,
+                                    },
+                                  ),
+                              ],
+                              selectedIndex: bottomSelected,
+                              visible: _barVisible,
+                              onSelect: (index) =>
+                                  _select(_bottomTabIds[index]),
+                              // Youssef (2026-12-14): a «+» in the middle
+                              // of the bar, straight into creating a quiz.
+                              onCentreTap: () => _select('create'),
+                              centreActive: selected.id == 'create',
+                            ),
+                          ),
+                        ),
                         ],
                       ),
                     ),
@@ -1203,58 +1203,45 @@ class _NativeAppShellState extends State<NativeAppShell>
               // extra band reaches over the top of the page, so the page's
               // content is seen moving under the frost as it scrolls.
               if (selected.id != 'aichat')
-                PositionedDirectional(
-                  top: 0,
-                  start: 0,
-                  end: 0,
-                  child: QsHeaderBar(
-                    title: selected.title,
-                    // The avatar is the first thing to go on a narrow phone:
-                    // with it the title had 90dp and read «الر...» at 320
-                    // (measured, 2026-12-27). The profile is one tap away on
-                    // the bar and in the drawer.
-                    photoUrl: MediaQuery.sizeOf(context).width < 360
-                        ? null
-                        : _photoUrl,
-                    frameAsset: MediaQuery.sizeOf(context).width < 360
-                        ? null
-                        : _frameAsset,
-                    // Same rule as the photo: no face, no circle, on a narrow
-                    // phone.
-                    name: (MediaQuery.sizeOf(context).width < 360 ||
-                            _name.isEmpty)
-                        ? null
-                        : _name,
-                    showLogo: selected.id == 'landing',
-                    bottomGlass: QsHeaderBar.glassOverlap,
-                    // Search is the global door (quizzes, members,
-                    // destinations); the bell and «اختباراتي»'s create door
-                    // stand beside it.
-                    actions: [
+              PositionedDirectional(
+                top: 0,
+                start: 0,
+                end: 0,
+                child: QsHeaderBar(
+                  title: selected.title,
+                  photoUrl: _photoUrl,
+                  frameAsset: _frameAsset,
+                  name: _name.isEmpty ? null : _name,
+                  showLogo: selected.id == 'landing',
+                  bottomGlass: QsHeaderBar.glassOverlap,
+                  // Search is the global door (quizzes, members,
+                  // destinations); the bell and «اختباراتي»'s create door
+                  // stand beside it.
+                  actions: [
+                    QsHeaderAction(
+                      icon: Icons.search_rounded,
+                      label: 'بحث',
+                      onTap: _openGlobalSearch,
+                    ),
+                    QsHeaderAction(
+                      icon: _unreadNotifications > 0
+                          ? Icons.notifications_active_rounded
+                          : Icons.notifications_none_rounded,
+                      label: 'الإشعارات',
+                      badgeCount: _unreadNotifications,
+                      onTap: _openNotifications,
+                    ),
+                    if (selected.id == 'my-quizzes')
                       QsHeaderAction(
-                        icon: Icons.search_rounded,
-                        label: 'بحث',
-                        onTap: _openGlobalSearch,
+                        icon: Icons.add_rounded,
+                        label: 'إنشاء اختبار',
+                        onTap: () => _select('create'),
                       ),
-                      QsHeaderAction(
-                        icon: _unreadNotifications > 0
-                            ? Icons.notifications_active_rounded
-                            : Icons.notifications_none_rounded,
-                        label: 'الإشعارات',
-                        badgeCount: _unreadNotifications,
-                        onTap: _openNotifications,
-                      ),
-                      if (selected.id == 'my-quizzes')
-                        QsHeaderAction(
-                          icon: Icons.add_rounded,
-                          label: 'إنشاء اختبار',
-                          onTap: () => _select('create'),
-                        ),
-                    ],
-                    onMenu: () => _scaffoldKey.currentState?.openDrawer(),
-                    onProfile: () => _select('profile'),
-                  ),
+                  ],
+                  onMenu: () => _scaffoldKey.currentState?.openDrawer(),
+                  onProfile: () => _select('profile'),
                 ),
+              ),
             ],
           ),
         ),

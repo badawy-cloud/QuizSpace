@@ -40,16 +40,9 @@ class ProfileBadgeRail extends StatelessWidget {
           ],
         ),
         const SizedBox(height: QsSpace.sm),
-        // On the sheet, not in a card: the rail is a row of medallions on
-        // the page, with hairlines above and below.
-        Container(
-          padding: const EdgeInsets.symmetric(vertical: QsSpace.md),
-          decoration: BoxDecoration(
-            border: Border(
-              top: BorderSide(color: t.line),
-              bottom: BorderSide(color: t.line),
-            ),
-          ),
+        QsCard(
+          padding: const EdgeInsets.symmetric(
+              horizontal: QsSpace.sm, vertical: QsSpace.md),
           child: SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(
