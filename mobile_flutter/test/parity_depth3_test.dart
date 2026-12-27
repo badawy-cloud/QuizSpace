@@ -157,6 +157,19 @@ void main() {
       }) as CosmoQuizAction;
       expect(quiz.amount, 100);
       expect(quiz.mode, 'extract');
+      // No job from the server: the screen opens the studio as it always did.
+      expect(quiz.jobId, isEmpty);
+      final serverQuiz = parseCosmoAction({
+        'type': 'generate_quiz',
+        'topic': 'الفسيولوجي',
+        'amount': 3,
+        'difficulty': 'سهل',
+        'mode': 'generate',
+        'jobId': 'd05e9106-3643-46fe-95e4-2047ee9685aa',
+      }) as CosmoQuizAction;
+      // The job the worker already made: the screen follows it instead of
+      // starting a second one.
+      expect(serverQuiz.jobId, 'd05e9106-3643-46fe-95e4-2047ee9685aa');
       final nav = parseCosmoAction({'type': 'navigate', 'page': 'explore'})
           as CosmoNavigateAction;
       expect(nav.kind, 'navigate');

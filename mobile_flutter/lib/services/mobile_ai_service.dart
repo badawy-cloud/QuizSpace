@@ -1369,9 +1369,16 @@ class CosmoQuizAction extends CosmoAction {
     required this.amount,
     required this.difficulty,
     required this.mode,
+    this.jobId = '',
   });
 
   final String topic;
+
+  /// The job the worker already created for this turn. When it is set the
+  /// quiz exists on the server, not in this phone: the screen follows that
+  /// job instead of starting one of its own, so closing the app or moving to
+  /// the web still gets the quiz.
+  final String jobId;
 
   /// 0 is the web's «تلقائي» sentinel.
   final int amount;
@@ -1528,6 +1535,7 @@ CosmoAction? parseCosmoAction(dynamic raw) {
         mode: (map['mode'] ?? '').toString() == 'extract'
             ? 'extract'
             : 'generate',
+        jobId: (map['jobId'] ?? '').toString().trim(),
       );
     case 'navigate':
       final page = (map['page'] ?? '').toString().trim();
@@ -1707,6 +1715,10 @@ Map<String, Object?> cosmoRequestBody({
           .map((attachment) => attachment.toRequestJson())
           .toList(growable: false),
       'attachment': attachments.first.toRequestJson(),
+      // The server decides a file turn that asks for a quiz, creates the job
+      // and saves the quiz itself; the chat follows that job. The web chat
+      // sends the same flag.
+      'quizJobHandoff': true,
     },
   };
 }

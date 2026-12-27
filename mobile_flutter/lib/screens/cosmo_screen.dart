@@ -19,6 +19,7 @@ import '../data/quizspace_repository.dart';
 import '../models/cosmo_history_models.dart';
 import '../services/cosmo_attachments.dart';
 import '../services/cosmo_pdf.dart';
+import '../services/extraction_service.dart';
 import '../services/mobile_ai_service.dart';
 import '../widgets/ai_depth_widgets.dart';
 import '../widgets/cosmo_depth_widgets.dart';
@@ -26,15 +27,35 @@ import '../widgets/mascot/cosmo_mascot.dart';
 import 'quiz_creator_screen.dart';
 import 'quiz_solve_screen.dart';
 
+/// A quiz the server built for a turn, drawn under the words as its own
+/// card so the member can open it without going looking for it.
+class CosmoQuizCardData {
+  const CosmoQuizCardData({
+    required this.id,
+    required this.title,
+    required this.questionCount,
+    required this.difficulty,
+  });
+
+  final String id;
+  final String title;
+  final int questionCount;
+  final String difficulty;
+}
+
 class CosmoMessage {
   const CosmoMessage(
       {required this.text,
       required this.fromUser,
       this.attachmentName,
-      this.file});
+      this.file,
+      this.quiz});
 
   final String text;
   final bool fromUser;
+
+  /// The quiz that came out of this turn, when the server built it.
+  final CosmoQuizCardData? quiz;
 
   /// A file/chart Cosmo generated with this answer, drawn as its card
   /// under the words.
@@ -545,8 +566,14 @@ class _CosmoScreenState extends State<CosmoScreen> {
       // The worker detected a quiz request: the studio opens with its
       // settings, the web chat's generate_quiz door.
       if (reply.action is CosmoQuizAction && mounted) {
-        await _openQuizStudio(reply.action as CosmoQuizAction,
-            attachment: sending.isEmpty ? null : sending.first);
+        final quizAction = reply.action as CosmoQuizAction;
+        if (quizAction.jobId.isNotEmpty) {
+          // The server already made this job: follow it, do not start another.
+          await _followServerQuizJob(quizAction);
+        } else {
+          await _openQuizStudio(quizAction,
+              attachment: sending.isEmpty ? null : sending.first);
+        }
       }
       // The worker attaches the quiz or page it opened. Only the words used to
       // be kept, so «تم فتح اختبار ...» arrived with nothing opening on screen:
@@ -771,6 +798,94 @@ class _CosmoScreenState extends State<CosmoScreen> {
   /// Quiz studio from chat: settings sheet, then generation through the
   /// creator's own worker door (or extraction when a document is attached
   /// and the request is literal), landing in the editable creator.
+  /// Follows a quiz job the server created for this turn and puts the
+  /// finished quiz in the chat by itself. The job lives on the worker, so
+  /// closing the app or switching to the web still gets the quiz; if it runs
+  /// long or fails, the member is told and the retry follows the same job.
+  Future<void> _followServerQuizJob(CosmoQuizAction request) async {
+    if (_studioBusy) return;
+    final jobId = request.jobId;
+    final repository = widget.repository;
+    if (jobId.isEmpty || repository == null) return;
+    _studioBusy = true;
+    setState(() {
+      _note = 'السيرفر بيولّد الاختبار...';
+      _noteIsError = false;
+    });
+    final service = ExtractionService(repository: repository);
+    final deadline = DateTime.now().add(const Duration(minutes: 6));
+    ExtractionJob? finished;
+    var failed = false;
+    while (DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(seconds: 3));
+      if (!mounted) return;
+      try {
+        final job = await service.fetchJob(jobId);
+        final message = (job.message ?? '').trim();
+        if (message.isNotEmpty && mounted) {
+          setState(() {
+            _note = message;
+            _noteIsError = false;
+          });
+        }
+        if (job.status == 'complete') {
+          finished = job;
+          break;
+        }
+        if (job.status == 'failed') {
+          failed = true;
+          break;
+        }
+      } catch (_) {
+        // A dropped poll is not a failed job: the worker keeps going.
+      }
+    }
+    if (!mounted) return;
+    if (finished != null) {
+      final title = (finished.title ?? '').trim();
+      final card = CosmoQuizCardData(
+        id: 'quiz-$jobId',
+        title: title.isEmpty ? request.topic : title,
+        questionCount: finished.questions.length,
+        difficulty: request.difficulty,
+      );
+      final message = CosmoMessage(
+        fromUser: false,
+        text:
+            'تم إنشاء الاختبار **${card.title}** (${card.questionCount} سؤال). تقدر تبدأه من الكارت.',
+        quiz: card,
+      );
+      setState(() {
+        _messages.add(message);
+        _note = '';
+        _noteIsError = false;
+      });
+      await _persist([message]);
+    } else {
+      final message = CosmoMessage(
+        fromUser: false,
+        text: failed
+            ? 'الاختبار مش اتولّد هذه المرة. محاولاتك ما اتخصمش تاني، جرّب تطلب الاختبار مرة أخرى.'
+            : 'الاختبار اتأخر في الوصول. الاختبار محفوظ في اختباراتك، وهتلاقيه هناك لو ما ظهرش هنا.',
+      );
+      setState(() {
+        _messages.add(message);
+        _note = '';
+        _noteIsError = failed;
+      });
+      await _persist([message]);
+    }
+    _studioBusy = false;
+  }
+
+  void _openQuizById(String quizId) {
+    final repository = widget.repository;
+    if (repository == null) return;
+    Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => QuizSolveScreen(repository: repository, quizId: quizId),
+    ));
+  }
+
   Future<void> _openQuizStudio(CosmoQuizAction request,
       {CosmoAttachment? attachment}) async {
     if (_studioBusy) return;
@@ -922,6 +1037,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
     return SafeArea(
       child: CosmoView(
         messages: _messages,
+        onOpenQuiz: _openQuizById,
         sending: _sending,
         stage: _stage,
         streamingText: _revealedLength >= _streamingText.length
@@ -985,6 +1101,7 @@ class CosmoView extends StatefulWidget {
     super.key,
     required this.messages,
     required this.sending,
+    this.onOpenQuiz,
     this.stage = CosmoStage.idle,
     this.streamingText = '',
     this.onRetry,
@@ -1032,6 +1149,9 @@ class CosmoView extends StatefulWidget {
   /// Resends the failed turn. Stands only while a failure is waiting.
   final Future<void> Function()? onRetry;
   final VoidCallback? onStop;
+
+  /// Opens a quiz the server built for a turn.
+  final void Function(String quizId)? onOpenQuiz;
   final TextEditingController inputController;
   final Future<void> Function() onSend;
   final ScrollController? scrollController;
@@ -1475,6 +1595,7 @@ class _CosmoViewState extends State<CosmoView> {
                               key: ValueKey('cosmo-message-$index'),
                               child: _MessageBubble(
                                 message: widget.messages[index],
+                                onOpenQuiz: widget.onOpenQuiz,
                                 speaking: widget.speakingIndex == index,
                                 onReadAloud: widget.onReadAloud == null ||
                                         widget.messages[index].fromUser
@@ -2120,6 +2241,7 @@ class _MessageBubble extends StatelessWidget {
     this.speaking = false,
     this.onReadAloud,
     this.streaming = false,
+    this.onOpenQuiz,
   });
 
   final CosmoMessage message;
@@ -2129,6 +2251,10 @@ class _MessageBubble extends StatelessWidget {
   /// Still being written: no long-press actions on half an answer, and the
   /// cursor stands where the next words will land.
   final bool streaming;
+
+  /// Opens the quiz the server built for this turn. Null when there is no
+  /// repository to open it with, and then the card shows no button.
+  final void Function(String quizId)? onOpenQuiz;
 
   @override
   Widget build(BuildContext context) {
@@ -2306,6 +2432,13 @@ class _MessageBubble extends StatelessWidget {
                 ),
               if (streaming) const _StreamingCursor(),
               if (message.file != null) CosmoFileCard(file: message.file!),
+              if (message.quiz != null)
+                _CosmoQuizCard(
+                  quiz: message.quiz!,
+                  onOpen: onOpenQuiz == null
+                      ? null
+                      : () => onOpenQuiz!(message.quiz!.id),
+                ),
               if (onReadAloud != null) ...[
                 const SizedBox(height: 4),
                 Align(
@@ -3035,5 +3168,52 @@ class _WorkingBubble extends StatelessWidget {
     final now = order.indexOf(stage);
     final target = order.indexOf(step);
     return now >= 0 && target >= 0 && now >= target;
+  }
+}
+
+/// The quiz the server built, under the words: title, size, difficulty, and
+/// the one thing the member wants from it, opening the quiz.
+class _CosmoQuizCard extends StatelessWidget {
+  const _CosmoQuizCard({required this.quiz, this.onOpen});
+
+  final CosmoQuizCardData quiz;
+  final VoidCallback? onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: theme.colorScheme.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            quiz.title,
+            style: theme.textTheme.titleSmall
+                ?.copyWith(fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '${quiz.questionCount} سؤال · ${quiz.difficulty}',
+            style: theme.textTheme.bodySmall,
+          ),
+          if (onOpen != null) ...[
+            const SizedBox(height: 10),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: FilledButton.tonal(
+                onPressed: onOpen,
+                child: const Text('ابدأ الاختبار'),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
   }
 }
