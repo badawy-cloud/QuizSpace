@@ -74,9 +74,16 @@ Future<void> _loadFonts() async {
     'assets/fonts/QsApp-Heavy.ttf',
   ]);
   // The icons the medallions stamp, so the frame is the page and not
-  // squares. The SDK on this machine keeps them under the tools tree;
-  // other checkouts use /tmp/sdk.
+  // squares. FLUTTER_ROOT first: the hard-coded SDK path was one machine's,
+  // and a frame full of empty squares reads as an app defect (main,
+  // 2026-12-27).
+  final flutterRoot = Platform.environment['FLUTTER_ROOT'];
   for (final path in [
+    if (flutterRoot != null)
+      '$flutterRoot/bin/cache/artifacts/material_fonts/'
+          'MaterialIcons-Regular.otf',
+    '/tmp/fsdk/flutter/bin/cache/artifacts/material_fonts/'
+        'MaterialIcons-Regular.otf',
     '/home/hatch/workspace/quiz-space-work/tools/flutter-3.35.3/bin/cache/'
         'artifacts/material_fonts/MaterialIcons-Regular.otf',
     '/tmp/sdk/flutter/bin/cache/artifacts/material_fonts/'
@@ -122,6 +129,10 @@ Future<void> _pumpScreen(
   await tester.pumpWidget(RepaintBoundary(
     key: _shotKey,
     child: MaterialApp(
+      // The red corner ribbon was the framework's DEBUG banner from this
+      // harness, not an app mark: the app turns it off in main.dart, so a
+      // frame has to as well.
+      debugShowCheckedModeBanner: false,
       theme: dark ? QsTheme.dark() : QsTheme.light(),
       locale: const Locale('ar'),
       builder: (context, child) =>
