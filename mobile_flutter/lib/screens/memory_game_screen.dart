@@ -1270,14 +1270,17 @@ class _CardFront extends StatelessWidget {
       ),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final medallion =
-              (math.min(constraints.maxWidth, constraints.maxHeight) * 0.46)
-                  .clamp(30.0, 52.0);
-          final labelSize = constraints.maxWidth >= 100
-              ? 13.0
-              : constraints.maxWidth >= 84
-                  ? 12.0
-                  : 10.5;
+          // The label is part of the card, so it is sized from the card and
+          // given a fixed two-line box: the medallion takes what is left.
+          // It used to get a Flexible box that the medallion's height had
+          // already eaten, so on a 320 phone «كأس البطولة» drew one line and
+          // the second was gone - a clip, not an ellipsis (main, 2026-12-27).
+          final labelSize = (constraints.maxWidth * 0.155).clamp(9.0, 13.0);
+          final labelBox = labelSize * 1.25 * 2;
+          final forMedallion = constraints.maxHeight - 8 - 4 - labelBox;
+          final medallion = math
+              .min(math.min(constraints.maxWidth * 0.46, forMedallion), 52.0)
+              .clamp(18.0, 52.0);
           return Stack(
             children: [
               Center(
@@ -1304,7 +1307,8 @@ class _CardFront extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(height: 4),
-                      Flexible(
+                      SizedBox(
+                        height: labelBox,
                         child: Text(
                           card.label,
                           maxLines: 2,

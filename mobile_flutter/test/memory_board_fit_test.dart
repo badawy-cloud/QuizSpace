@@ -7,8 +7,10 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:quizspace_mobile/arcade/arcade_engine.dart';
 import 'package:quizspace_mobile/data/quizspace_repository.dart';
 import 'package:quizspace_mobile/design/qs_tokens.dart';
 import 'package:quizspace_mobile/models/reward_models.dart';
@@ -125,6 +127,23 @@ void main() {
         expect(rect.bottom, lessThanOrEqualTo(size.height),
             reason: 'card $i is under the fold: $where');
       }
+
+      // Every card, turned over: the label has to be whole on the card. A
+      // label cut to its first word is the first thing a player sees on a
+      // small phone (main, 2026-12-27).
+      for (var i = 0; i < 24; i++) {
+        await tester.tap(find.byKey(Key('memory-card-$i')));
+        await tester.pump(const Duration(milliseconds: 300));
+        final paragraph = tester.renderObject<RenderParagraph>(find
+            .descendant(
+                of: find.byKey(Key('memory-card-$i')),
+                matching: find.byType(RichText))
+            .first);
+        expect(paragraph.didExceedMaxLines, isFalse,
+            reason: 'card $i label is cut: $where');
+        expect(paragraph.size.height, greaterThan(0), reason: where);
+      }
+      expect(tester.takeException(), isNull, reason: where);
     });
   }
 }
