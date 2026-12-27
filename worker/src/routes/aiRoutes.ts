@@ -2491,7 +2491,6 @@ ${extraInstruction}`;
     if (hasAttachment && !isAnswerReviewRequest && !detectFileIntent(body.prompt, false) && !detectQuizIntent(body.prompt)
         && !String(attachmentInputs[0]?.mimeType || '').startsWith('image/')
         && userId !== 'guest' && userId !== 'placeholder-user') {
-      headers.set('x-deferred', 'entered');
       const source = attachmentInputs[0];
       const uploaded = source ? await uploadSourceFile(env, String(userId), source as any) : null;
       const signed = uploaded ? await signSourceFile(env, uploaded) : '';
@@ -2510,7 +2509,6 @@ ${extraInstruction}`;
         await logAiPerformance(env, authHeader, { user_id: userId, operation: 'cosmo_deferred', provider: 'cosmo-gateway', model: 'instinct', status: 'success', latency_ms: Date.now() - startTime });
         return json({ text: stripEmoji(deferred.text), deferred: true }, 200, headers);
       }
-      headers.set('x-deferred', 'skipped:null');
     }
     messages.push({ role: 'user', content: await prepareCosmoUserContent(body, env, userId) });
 
