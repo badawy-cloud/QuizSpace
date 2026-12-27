@@ -200,6 +200,20 @@ void main() {
       await _shoot(tester, 'memory-gameplay-$theme-390');
     });
 
+    testWidgets('twelve-pair board frame $theme 320', (tester) async {
+      await _pumpScreen(
+        tester,
+        dark: dark,
+        size: const Size(320, 568),
+        stub: _Stub(),
+        initialLevel: 9,
+      );
+      await _playALittle(tester, 12);
+      expect(find.byKey(const Key('memory-card-23')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await _shoot(tester, 'memory-board12-$theme-320');
+    });
+
     testWidgets('twelve-pair board frame $theme 360', (tester) async {
       await _pumpScreen(
         tester,

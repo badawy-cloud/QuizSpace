@@ -429,142 +429,167 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
     final g = t.game;
     final spec = _spec;
     return QsPaper(
-      child: ListView(
+      // A fitted page, not a list: the board takes the height that is left
+      // instead of stopping two thirds down a tall phone and leaving the
+      // rest as empty paper (main, 2026-12-27). Twenty-four cards at
+      // 320x568 is the worst case, and it fits without a scroll.
+      child: Padding(
         padding: const EdgeInsets.fromLTRB(
-            QsSpace.page, QsSpace.md, QsSpace.page, QsSpace.xl),
-        children: [
-          Row(
-            children: [
-              _RoundIconButton(
-                icon: Icons.arrow_back_rounded,
-                label: 'العودة للردهة',
-                onTap: _leave,
-              ),
-              const SizedBox(width: QsSpace.sm),
-              const QsMemoryLogo(size: 40),
-              const SizedBox(width: QsSpace.sm),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('الذاكرة الفضائية',
-                        style: GameType.heading(t, size: 20, color: g.ink)),
-                    Text(
-                      'المستوى $_level · طابقت $_matchedPairs من ${spec.pairs}',
-                      style: GameType.label(t, size: 12, color: g.inkSoft),
-                    ),
-                  ],
+            QsSpace.page, QsSpace.md, QsSpace.page, QsSpace.md),
+        child: Column(
+          children: [
+            Row(
+              children: [
+                _RoundIconButton(
+                  icon: Icons.arrow_back_rounded,
+                  label: 'العودة للردهة',
+                  onTap: _leave,
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: QsSpace.md),
-          Row(
-            children: [
-              Expanded(
-                child: _HudStat(
-                  label: 'الوقت',
-                  icon: Icons.timer_outlined,
-                  child: QsOdometer(
-                    value: _secondsLeft,
-                    semanticsLabel: 'الوقت $_secondsLeft',
-                    style: GameType.number(t,
-                        size: 22, color: _secondsLeft <= 10 ? g.brick : g.ink),
+                const SizedBox(width: QsSpace.sm),
+                const QsMemoryLogo(size: 40),
+                const SizedBox(width: QsSpace.sm),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('الذاكرة الفضائية',
+                          style: GameType.heading(t, size: 20, color: g.ink)),
+                      Text(
+                        'المستوى $_level · طابقت $_matchedPairs من ${spec.pairs}',
+                        style: GameType.label(t, size: 12, color: g.inkSoft),
+                      ),
+                    ],
                   ),
                 ),
-              ),
-              const SizedBox(width: QsSpace.sm),
-              Expanded(
-                child: _HudStat(
-                  label: arabicPoints(_score),
-                  icon: Icons.bolt_rounded,
-                  child: QsOdometer(
-                    value: _score,
-                    semanticsLabel: 'النقاط $_score',
-                    style: GameType.number(t, size: 22, color: g.ink),
-                  ),
-                ),
-              ),
-              const SizedBox(width: QsSpace.sm),
-              Expanded(
-                child: _HudStat(
-                  label: 'الكومبو',
-                  icon: Icons.local_fire_department_rounded,
-                  child: Directionality(
-                    textDirection: TextDirection.ltr,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text('×',
-                            style:
-                                GameType.number(t, size: 18, color: g.brass)),
-                        QsOdometer(
-                          value: _combo,
-                          semanticsLabel: 'الكومبو $_combo',
-                          style: GameType.number(t, size: 22, color: g.ink),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: QsSpace.sm),
-          _TimeBar(
-            fraction: spec.seconds == 0 ? 0 : _secondsLeft / spec.seconds,
-            urgent: _secondsLeft <= 10,
-          ),
-          SizedBox(
-            height: 30,
-            child: Center(
-              child: _feedback == null
-                  ? const SizedBox.shrink()
-                  : Text(
-                      _feedback!,
-                      key: ValueKey(_feedback),
-                      textAlign: TextAlign.center,
-                      style: GameType.label(t,
-                              size: 13,
-                              color: _feedbackGood ? g.success : g.brick)
-                          .copyWith(fontWeight: FontWeight.w800),
-                    ),
+              ],
             ),
-          ),
-          LayoutBuilder(
-            builder: (context, constraints) {
-              const gap = QsSpace.sm;
-              final columns = spec.columns;
-              final width =
-                  (constraints.maxWidth - gap * (columns - 1)) / columns;
-              final height = width *
-                  (spec.pairs <= 6
-                      ? 1.12
-                      : spec.pairs <= 8
-                          ? 1.05
-                          : 1.02);
-              return Wrap(
-                spacing: gap,
-                runSpacing: gap,
-                children: [
-                  for (var i = 0; i < _deck.length; i++)
-                    SizedBox(
-                      width: width,
-                      height: height,
-                      child: QsRise(
-                        index: math.min(i, 8),
-                        child: _MedallionCard(
-                          key: Key('memory-card-$i'),
-                          card: _deck[i],
-                          onTap: () => _tap(i),
-                        ),
+            const SizedBox(height: QsSpace.md),
+            Row(
+              children: [
+                Expanded(
+                  child: _HudStat(
+                    label: 'الوقت',
+                    icon: Icons.timer_outlined,
+                    child: QsOdometer(
+                      value: _secondsLeft,
+                      semanticsLabel: 'الوقت $_secondsLeft',
+                      style: GameType.number(t,
+                          size: 22,
+                          color: _secondsLeft <= 10 ? g.brick : g.ink),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: QsSpace.sm),
+                Expanded(
+                  child: _HudStat(
+                    label: arabicPoints(_score),
+                    icon: Icons.bolt_rounded,
+                    child: QsOdometer(
+                      value: _score,
+                      semanticsLabel: 'النقاط $_score',
+                      style: GameType.number(t, size: 22, color: g.ink),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: QsSpace.sm),
+                Expanded(
+                  child: _HudStat(
+                    label: 'الكومبو',
+                    icon: Icons.local_fire_department_rounded,
+                    child: Directionality(
+                      textDirection: TextDirection.ltr,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text('×',
+                              style:
+                                  GameType.number(t, size: 18, color: g.brass)),
+                          QsOdometer(
+                            value: _combo,
+                            semanticsLabel: 'الكومبو $_combo',
+                            style: GameType.number(t, size: 22, color: g.ink),
+                          ),
+                        ],
                       ),
                     ),
-                ],
-              );
-            },
-          ),
-        ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: QsSpace.sm),
+            _TimeBar(
+              fraction: spec.seconds == 0 ? 0 : _secondsLeft / spec.seconds,
+              urgent: _secondsLeft <= 10,
+            ),
+            SizedBox(
+              height: 30,
+              child: Center(
+                child: _feedback == null
+                    ? const SizedBox.shrink()
+                    : Text(
+                        _feedback!,
+                        key: ValueKey(_feedback),
+                        textAlign: TextAlign.center,
+                        style: GameType.label(t,
+                                size: 13,
+                                color: _feedbackGood ? g.success : g.brick)
+                            .copyWith(fontWeight: FontWeight.w800),
+                      ),
+              ),
+            ),
+            Expanded(
+              child: Center(
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    const gap = QsSpace.sm;
+                    final columns = spec.columns;
+                    final rows = (_deck.length / columns).ceil();
+                    final ratio = spec.pairs <= 6
+                        ? 1.12
+                        : spec.pairs <= 8
+                            ? 1.05
+                            : 1.02;
+                    // Both axes: the width decides on a narrow phone, the
+                    // height decides once the board is the thing filling the
+                    // page. Capped, because a medallion the size of a hand is
+                    // not a better card than a medallion the size of a card.
+                    final byWidth =
+                        (constraints.maxWidth - gap * (columns - 1)) / columns;
+                    final byHeight =
+                        (constraints.maxHeight - gap * (rows - 1)) / rows;
+                    final width =
+                        math.min(byWidth, math.min(byHeight / ratio, 132.0));
+                    final height = width * ratio;
+                    return Wrap(
+                      spacing: gap,
+                      runSpacing: gap,
+                      alignment: WrapAlignment.center,
+                      runAlignment: WrapAlignment.center,
+                      children: [
+                        for (var i = 0; i < _deck.length; i++)
+                          SizedBox(
+                            width: width,
+                            height: height,
+                            child: QsRise(
+                              index: math.min(i, 8),
+                              // The whole card is the target, as it was: the
+                              // box is the size of the card, not of the
+                              // medallion inside it.
+                              child: _MedallionCard(
+                                key: Key('memory-card-$i'),
+                                card: _deck[i],
+                                onTap: () => _tap(i),
+                              ),
+                            ),
+                          ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -790,7 +815,6 @@ class _LevelButton extends StatelessWidget {
                   color: selected ? g.brass : g.lineStrong,
                   width: selected ? 2 : 1,
                 ),
-                boxShadow: g.hardShadow(dx: 2, dy: 2),
               ),
               child: SizedBox(
                 width: 52,
@@ -841,12 +865,13 @@ class _HudStat extends StatelessWidget {
     return DecoratedBox(
       decoration: BoxDecoration(
         color: g.paperRaised,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(14),
         border: Border.all(color: g.line),
-        boxShadow: g.hardShadow(dx: 2, dy: 2),
       ),
+      // The card shrinks around the number, not the number with it: the
+      // value is the only thing on the card that matters (main, 2026-12-27).
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
         child: Column(
           children: [
             Row(
@@ -865,7 +890,7 @@ class _HudStat extends StatelessWidget {
                 ),
               ],
             ),
-            const SizedBox(height: 2),
+            const SizedBox(height: 1),
             child,
           ],
         ),
@@ -924,7 +949,6 @@ class _EndChip extends StatelessWidget {
         color: g.paperRaised,
         borderRadius: BorderRadius.circular(999),
         border: Border.all(color: g.line),
-        boxShadow: g.hardShadow(dx: 2, dy: 2),
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
@@ -1059,7 +1083,6 @@ class _RoundIconButton extends StatelessWidget {
               color: g.paperRaised,
               shape: BoxShape.circle,
               border: Border.all(color: g.lineStrong),
-              boxShadow: g.hardShadow(dx: 2, dy: 2),
             ),
             child: SizedBox(
               width: 48,
@@ -1167,7 +1190,6 @@ class _CardBack extends StatelessWidget {
         color: g.paperDeep,
         borderRadius: BorderRadius.circular(QsRadius.tile),
         border: Border.all(color: g.brass, width: 1.5),
-        boxShadow: g.hardShadow(dx: 2, dy: 2),
       ),
       child: LayoutBuilder(
         builder: (context, constraints) {
@@ -1245,7 +1267,6 @@ class _CardFront extends StatelessWidget {
           color: card.matched ? g.success : g.brass,
           width: card.matched ? 2 : 1.5,
         ),
-        boxShadow: g.hardShadow(dx: 2, dy: 2),
       ),
       child: LayoutBuilder(
         builder: (context, constraints) {
