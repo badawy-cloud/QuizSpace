@@ -25,6 +25,13 @@ const KEY_HEADING = /(?:answer\s*key|key\s*to\s*answers|answers?\s*key|مفتا�
  * Both sides are bounded so a number inside a sentence is not read as a table row.
  */
 const KEY_PAIR = /(?<![\p{L}\p{N}])(?:q\s*)?(\d{1,4})\s*[-.):–]?\s*([a-f]|[اأبجدهو])(?![\p{L}\p{N}])/giu;
+/**
+ * The same cell with the letter printed first: «أ 1», «د 11». His paper's grid is printed that way -
+ * «أ 41 | أ 31 | أ 21 | د 11 | أ 1 | د 42 …» - and read with KEY_PAIR alone every letter pairs with the
+ * next number in the stream, shifting the whole table by one cell: question 1 took the letter meant
+ * for 11 and question 5 the letter meant for 15, which re-answered the paper in the editor.
+ */
+const KEY_PAIR_LETTER_FIRST = /(?<![\p{L}\p{N}])([a-f]|[اأبجدهو])\s*[-.):–]?\s*(\d{1,4})(?![\p{L}\p{N}])/giu;
 
 export interface AnswerKeyTable {
   /** Document question number to the zero-based option index the table names. */
@@ -37,9 +44,19 @@ export interface AnswerKeyTable {
 
 function readPairs(text: string): Map<number, number> {
   const entries = new Map<number, number>();
-  for (const match of text.matchAll(KEY_PAIR)) {
-    const number = Number(match[1]);
-    const index = OPTION_LETTERS[String(match[2]).toLocaleLowerCase()];
+  // Which order the sheet prints decides every pairing in it, so it is counted rather than guessed:
+  // a sheet that reads equally well both ways has not told us which one it uses, and an answer table
+  // we are not sure of must not overwrite an answer the reader was sure of.
+  const numberFirstCount = Array.from(text.matchAll(KEY_PAIR)).length;
+  const letterFirstCount = Array.from(text.matchAll(KEY_PAIR_LETTER_FIRST)).length;
+  const letterFirst = letterFirstCount > numberFirstCount;
+  if (!letterFirst && letterFirstCount === numberFirstCount) return entries;
+  // A plain ASCII tag so a served worker bundle can be searched for this reading without unicode
+  // escaping in the way: KEYORDER=letter-first or KEYORDER=number-first, with the counts that chose it.
+  console.info(`KEYORDER=${letterFirst ? 'letter-first' : 'number-first'} cells=${letterFirst ? letterFirstCount : numberFirstCount} other=${letterFirst ? numberFirstCount : letterFirstCount}`);
+  for (const match of text.matchAll(letterFirst ? KEY_PAIR_LETTER_FIRST : KEY_PAIR)) {
+    const number = Number(letterFirst ? match[2] : match[1]);
+    const index = OPTION_LETTERS[String(letterFirst ? match[1] : match[2]).toLocaleLowerCase()];
     if (!Number.isInteger(number) || number < 1 || index === undefined) continue;
     if (entries.has(number)) continue;
     entries.set(number, index);
