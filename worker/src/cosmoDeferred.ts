@@ -74,6 +74,21 @@ function gatewayBase(env: Env): string {
   return String(env.COSMO_GATEWAY_URL || DEFAULT_GATEWAY_URL).replace(/\/$/, '');
 }
 
+/**
+ * One way in to the gateway. The service binding is the only one that works from a worker: a plain fetch
+ * to the gateway's own workers.dev host is refused by the platform with error 1042, which is what stopped
+ * the deferred path from starting at all. The url form stays for local runs and tests.
+ */
+function gatewayFetch(env: Env, fetchFn: typeof fetch) {
+  return (path: string, init?: RequestInit): Promise<Response> => {
+    const binding = env.COSMO_GATEWAY;
+    if (binding && typeof binding.fetch === 'function') {
+      return binding.fetch(`${gatewayBase(env)}${path}`, init);
+    }
+    return fetchFn(`${gatewayBase(env)}${path}`, init);
+  };
+}
+
 export interface DeferredMessageRow {
   id: string;
   user_id: string;
@@ -142,7 +157,8 @@ export async function createDeferredReply(
   try {
     gatewayConversation = await anonymousConversationRef(input.userId, input.conversationId);
     const userRef = secret ? await memberRef(secret, input.userId) : gatewayConversation;
-    const created = await fetchFn(`${gatewayBase(env)}/v1/messages`, {
+    const call = gatewayFetch(env, fetchFn);
+    const created = await call('/v1/messages', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -278,8 +294,8 @@ export async function pollDeferredReplies(
       }
       continue;
     }
-    const status = await fetchFn(
-      `${gatewayBase(env)}/v1/messages/${encodeURIComponent(state.gatewayId)}`,
+    const status = await gatewayFetch(env, fetchFn)(
+      `/v1/messages/${encodeURIComponent(state.gatewayId)}`,
     ).catch(() => null);
     if (!status || !status.ok) continue;
     const body = (await status.json().catch(() => null)) as { status?: string; reply?: string; fallback?: boolean } | null;

@@ -97,3 +97,10 @@ simple = { limit = 3, period = 60 }
 name = "RL_EXPENSIVE_AUTH"
 namespace_id = "1005"
 simple = { limit = 8, period = 60 }
+
+# The gateway is another worker in this account. A plain fetch to its workers.dev host is refused by the
+# platform (error 1042), so the deferred path reaches it through a service binding instead - the same
+# routes, the same worker, no code change on the gateway side.
+[[services]]
+binding = "COSMO_GATEWAY"
+service = "cosmo-gateway"
