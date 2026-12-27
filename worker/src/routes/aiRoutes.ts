@@ -880,9 +880,6 @@ export async function handleAiRoutes(
     // from the rows that were dropped.
     let flaggedNotInSource = 0;
     const notInSourceFlagSamples: Array<{ index: number; stem: string; share?: number }> = [];
-    // TEMP DIAGNOSTIC: the rows the stem guard dropped, so a run can say whether the model's stem or
-    // the part's transcription is the reason they did not line up.
-    const notInSourceDropSamples: Array<{ index: number; stem: string; share?: number }> = [];
     let numberedInSource = 0;
     // A part that returns fewer rows than its transcription numbers has a gap we can name. One
     // follow-up call asks for exactly those numbers; whatever survives is reported, never rounded.
@@ -1340,9 +1337,6 @@ export async function handleAiRoutes(
       const inSource = filterStemsNotInSource(questions as any[], transcription, { flagBelowThreshold: true, floorShare: 0.4 });
       questions = inSource.rows as typeof questions;
       droppedNotInSource = inSource.dropped.length;
-      for (const sample of inSource.dropped) {
-        if (notInSourceDropSamples.length < 5) notInSourceDropSamples.push(sample);
-      }
       flaggedNotInSource = inSource.flagged.length;
       for (const sample of inSource.flagged) {
         if (notInSourceFlagSamples.length < 20) notInSourceFlagSamples.push(sample);
@@ -1476,7 +1470,6 @@ export async function handleAiRoutes(
         notInSourceFlagged: flaggedNotInSource,
         sourceNumbered: numberedInSource,
         coverageGap: { retried: coverageGapRetried, filled: coverageGapFilled, missing: coverageGapMissing.slice(0, 20) },
-        notInSourceDropSamples: notInSourceDropSamples.slice(0, 3),
         essayHeadings: essayHeadingsAdded,
       },
     };
