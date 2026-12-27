@@ -70,7 +70,7 @@ export async function tryCosmoGateway(
     const userRef = secret ? await memberRef(secret, input.userId) : conversationRef;
     const created = await fetchFn(`${base}/v1/messages`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...(env.COSMO_CLIENT_TOKEN ? { authorization: `Bearer ${env.COSMO_CLIENT_TOKEN}` } : {}) },
       body: JSON.stringify({ conversation_id: conversationRef, user_ref: userRef, message: composeGatewayMessage(input.prompt, input.history) }),
     });
     if (!created.ok) return null;
@@ -79,7 +79,8 @@ export async function tryCosmoGateway(
     if (!id) return null;
     const deadline = nowFn() + waitMs;
     while (true) {
-      const status = await fetchFn(`${base}/v1/messages/${encodeURIComponent(id)}`);
+      const readToken = typeof createdBody?.read_token === 'string' ? createdBody.read_token : '';
+      const status = await fetchFn(`${base}/v1/messages/${encodeURIComponent(id)}`, readToken ? { headers: { 'x-read-token': readToken } } : undefined);
       if (status.ok) {
         const body: any = await status.json().catch(() => null);
         if (body?.status === 'done' && typeof body.reply === 'string' && body.reply.trim()) {
