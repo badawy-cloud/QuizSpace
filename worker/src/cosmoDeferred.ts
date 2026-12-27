@@ -22,6 +22,7 @@
  */
 import type { Env } from './platform';
 import { anonymousConversationRef, composeGatewayMessage, memberRef } from './cosmoGateway';
+import { readMemberPlanTier } from './aiDailyCaps';
 import { rehostLinks } from './deferredLinks';
 import type { CosmoGatewayHistoryItem } from './cosmoGateway';
 
@@ -183,6 +184,7 @@ export async function createDeferredReply(
       body: JSON.stringify({
         conversation_id: gatewayConversation,
         user_ref: userRef,
+        plan: await readMemberPlanTier(env, input.userId) ?? undefined,
         message: composeGatewayMessage(input.prompt, input.history ?? []),
       }),
     });
