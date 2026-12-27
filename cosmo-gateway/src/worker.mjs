@@ -24,14 +24,20 @@ function now() { return Date.now(); }
 function id() { return crypto.randomUUID(); }
 
 async function storeGet(env, key) {
+  if (env?.STORE) return (await env.STORE.get(key)) ?? null; // Durable Object storage
   if (env?.COSMO_KV) { const v = await env.COSMO_KV.get(key); return v ? JSON.parse(v) : null; }
   return memory.get(key) ?? null;
 }
 async function storePut(env, key, val) {
+  if (env?.STORE) return env.STORE.put(key, val);
   if (env?.COSMO_KV) return env.COSMO_KV.put(key, JSON.stringify(val), { expirationTtl: 3600 });
   memory.set(key, val);
 }
 async function storeList(env) {
+  if (env?.STORE) {
+    const map = await env.STORE.list({ prefix: 'msg:' });
+    return [...map.values()];
+  }
   if (env?.COSMO_KV) {
     const { keys } = await env.COSMO_KV.list({ prefix: 'msg:' });
     const out = [];
@@ -142,4 +148,18 @@ export async function handle(req, env = {}) {
   return json({ error: 'not_found' }, 404);
 }
 
-export default { fetch: (req, env) => handle(req, env) };
+// Single Durable Object holds the queue (strongly consistent, no KV needed).
+export class CosmoQueue {
+  constructor(state, env) { this.state = state; this.env = env; }
+  fetch(req) { return handle(req, { ...this.env, STORE: this.state.storage }); }
+}
+
+export default {
+  fetch(req, env) {
+    if (env?.COSMO_QUEUE) {
+      const stub = env.COSMO_QUEUE.get(env.COSMO_QUEUE.idFromName('main'));
+      return stub.fetch(req);
+    }
+    return handle(req, env);
+  },
+};
