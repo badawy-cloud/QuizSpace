@@ -3,6 +3,7 @@ import {
   DEFERRED_MAX_AGE_MS,
   deferredInstantText,
   deferredIsTooLate,
+  deferredDelayText,
   deferredLateText,
   pollDeferredReplies,
   readDeferredState,
@@ -117,6 +118,23 @@ describe('deferred turns', () => {
       client_message_id: 'deferred-row-1',
     });
     expect(patched.metadata.deferred.status).toBe('done');
+  });
+
+  it('sends one delay update while the explanation is still running', async () => {
+    const created = new Date(Date.now() - 90_000).toISOString();
+    let inserted: any = null;
+    let patched: any = null;
+    const { fetchFn } = fakeFetch({
+      pending: [pendingRow(created)],
+      gateway: () => ({ status: 'pending', delay_message: deferredDelayText() }),
+      onInsert: body => { inserted = body; },
+      onPatch: body => { patched = body; },
+    });
+    const result = await pollDeferredReplies(env, { fetchFn, now: () => Date.now() });
+    expect(result).toEqual({ checked: 1, delivered: 0, closed: 0 });
+    expect(inserted).toMatchObject({ text: deferredDelayText(), client_message_id: 'deferred-delay-row-1' });
+    expect(patched.metadata.deferred.delayNoticeAt).toBeTruthy();
+    expect(patched.metadata.deferred.status).toBe('pending');
   });
 
   it('tells the member instead of staying silent past the window', async () => {
