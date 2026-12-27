@@ -137,7 +137,12 @@ export async function extractPdfVision(
     chunks.push(base64FromBytes(new Uint8Array(await chunkDocument.save())));
   }
 
-  const questions: any[] = [];
+  // The pages are transcribed, not asked for questions. The prompt says "Return text only" and tells the
+  // reader to keep the tick marks that show the correct answer, and the analyser downstream needs exactly
+  // that; asking the same call for quiz JSON made the two halves of this function contradict each other,
+  // so every provider answered with text the JSON check refused and the whole vision path could not
+  // succeed. The transcription is then read by the same text path a .txt or a .docx goes through.
+  const transcriptions: string[] = [];
   const providers = new Set<string>();
   const concurrency = plan.concurrency;
   let processed = 0;
@@ -151,27 +156,31 @@ export async function extractPdfVision(
           { type: 'file', file: { filename: `pages-${start + offset + 1}.pdf`, file_data: `data:application/pdf;base64,${fileBase64}` } },
         ],
       }], AI_VISION_FALLBACKS, { validateResponse: text => {
-        const quiz = parseJson(text);
-        if (!normalizeQuestions(quiz, parseAllowedQuestionTypes(job.custom_instruction)).length) {
-          throw new Error('The document did not contain any valid questions.');
-        }
+        if (!String(text || '').trim()) throw new Error('The vision reader returned no text for these pages.');
       } });
-      return { model: request.model, quiz: parseJson(request.text) };
+      return { model: request.model, text: String(request.text || '') };
     }));
     for (const result of results) {
       providers.add(result.model);
-      questions.push(...normalizeQuestions(result.quiz, parseAllowedQuestionTypes(job.custom_instruction)).map(question => ({
-        ...question,
-        coverageId: question.coverageId || `source-page-group-${start + 1}`,
-      })));
+      transcriptions.push(result.text);
       processed += 1;
-      await onProgress(processed, chunks.length, questions.length);
+      await onProgress(processed, chunks.length, 0);
     }
   }
-  if (!questions.length) throw new Error('The document did not contain any valid questions.');
-  const normalizedQuestions = normalizeQuestions(questions, parseAllowedQuestionTypes(job.custom_instruction));
-  const finalQuestions = applyRequestedQuestionCount(normalizedQuestions, job.extraction_mode, job.requested_question_count);
-  return { title: finalizeQuizTitle('', job.source_file_name, chunks.join('\n')), description: `أسئلة مستخرجة من محتوى ${sourceFileBaseName(job.source_file_name) || 'الملف'}.`, questions: finalQuestions, provider: [...providers].join(', '), chunks: chunks.length };
+  const transcription = transcriptions.join('\n\n').trim();
+  if (!transcription) throw new Error('The document did not contain any valid questions.');
+  const extracted = await extractQuestionsFromText(transcription, env, job.custom_instruction || undefined, async progress => {
+    await onProgress(progress.processed, progress.total, progress.questionsExtracted);
+  });
+  const finalQuestions = applyRequestedQuestionCount(extracted.questions, job.extraction_mode, job.requested_question_count);
+  if (!finalQuestions.length) throw new Error('The document did not contain any valid questions.');
+  return {
+    title: chooseQuizTitle(extracted.title, job.source_file_name, transcription),
+    description: extracted.description?.trim() || `أسئلة مستخرجة من محتوى ${sourceFileBaseName(job.source_file_name) || 'الملف'}.`,
+    questions: finalQuestions,
+    provider: [...providers, extracted.provider].filter(Boolean).join(', '),
+    chunks: chunks.length,
+  };
 }
 
 // About one question for every 350 characters of real text, so a long file is covered section by section.
