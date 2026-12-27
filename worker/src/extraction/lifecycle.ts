@@ -602,7 +602,33 @@ export async function processExtractionJob(
     }
     provider = result.provider;
     chunks = result.chunks;
-    if (!result.questions.length) throw new Error('The document did not contain any valid questions.');
+    // Same rule as the chunked path: a readable file with no questions in it is an answer, not a fault.
+    if (!result.questions.length) {
+      await updateClaimedJob(env, authHeader, job.id, token, {
+        status: 'complete',
+        progress_percentage: 100,
+        processed_chunks: result.chunks,
+        total_chunks: result.chunks,
+        progress_message: 'الملف مفيهوش أسئلة.',
+        questions_json: [],
+        warnings: ['الملف مفيهوش أسئلة واضحة، فمفيش حاجة اتحولت لاختبار.'],
+        completed_at: new Date().toISOString(),
+        processing_token: null,
+        processing_lease_expires_at: null,
+      });
+      await logExtractionPerformance(env, authHeader, job, result.provider, 'success', Date.now() - startedAt, result.chunks);
+      return;
+    }
+    const singlePassVerdict = inspectExtraction(
+      result.questions as Array<{ text?: unknown; correctAnswer?: unknown; correctIndex?: unknown }>,
+      '',
+    );
+    const singlePassWarnings = [
+      ...(result.warnings ?? []),
+      ...(singlePassVerdict.suspicious
+        ? [`مراجعة مطلوبة: ${singlePassVerdict.reasons.join('، ')} (${singlePassVerdict.extracted} سؤال).`]
+        : []),
+    ];
     await updateClaimedJob(env, authHeader, job.id, token, {
       status: 'complete',
       progress_percentage: 100,
@@ -612,7 +638,7 @@ export async function processExtractionJob(
         ? `اكتمل تحليل المصدر وبناء ${result.questions.length} سؤالاً مرتبة بالإجابة والشرح.${extractionCountSuffix(result)}`
         : `اكتمل استخراج ${result.questions.length} سؤالاً جاهزاً للمراجعة.${extractionCountSuffix(result)}`,
       questions_json: result.questions,
-      warnings: result.warnings ?? null,
+      warnings: singlePassWarnings.length ? singlePassWarnings : null,
       quiz_title: result.title,
       quiz_description: result.description,
       provider: result.provider,
