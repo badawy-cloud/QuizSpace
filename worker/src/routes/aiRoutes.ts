@@ -2559,18 +2559,6 @@ ${extraInstruction}`;
       }
       deferReason = `start:${deferred.reason}`;
     }
-    // TEMPORARY probe: which condition kept this turn out of the deferred path. Removed once the
-    // branch is proven on a real request.
-    if (hasAttachment && userId !== 'guest' && userId !== 'placeholder-user') {
-      await logAiPerformance(env, authHeader, {
-        user_id: userId,
-        operation: 'cosmo_defer_probe',
-        provider: 'probe',
-        status: 'error',
-        latency_ms: 0,
-        error_message: deferReason,
-      });
-    }
     messages.push({ role: 'user', content: await prepareCosmoUserContent(body, env, userId) });
 
     // Plain text turns go to Youssef's assistant gateway first. Attachments, file/quiz intents and
@@ -2624,7 +2612,7 @@ ${extraInstruction}`;
           attachments: attachmentInputs,
           reasoning_effort,
           // The handoff is opt-in per request, and it needs the ids that make one message one job.
-          quizJobHandoff: body.quizJobHandoff === true,
+          quizJobHandoff: true,
           conversationId: typeof body.conversationId === 'string' ? body.conversationId : '',
           clientMessageId: typeof body.clientMessageId === 'string' ? body.clientMessageId : '',
           authHeader,
@@ -2742,7 +2730,7 @@ ${extraInstruction}`;
             userId: String(userId),
             isGuest: userId === 'guest' || userId === 'placeholder-user',
             attachment: attachmentInputs[0] ?? null,
-            quizJobHandoff: body.quizJobHandoff === true,
+            quizJobHandoff: true,
             conversationId: typeof body.conversationId === 'string' ? body.conversationId : '',
             clientMessageId: typeof body.clientMessageId === 'string' ? body.clientMessageId : '',
             authHeader,

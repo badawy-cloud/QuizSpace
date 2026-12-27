@@ -545,13 +545,7 @@ export async function askAIStream(
       cosmo_tool?: { name?: string; status?: string; label?: string };
       /** Every tool the turn ran, in order. `cosmo_tool` stays as the last one for older readers. */
       cosmo_tools?: Array<{ name?: string; status?: string; label?: string }>;
-    }>(
-      '/api/ai/chat',
-      // The server owns the quiz job for a turn that carries a file: it decides, creates the job, and the
-      // chat follows that job. Older bundles never send this and keep the old action exactly as it was.
-      { prompt, ...options, quizJobHandoff: true },
-      AI_REQUEST_TIMEOUT_MS,
-    );
+    }>('/api/ai/chat', { prompt, ...options }, AI_REQUEST_TIMEOUT_MS);
     // A turn that ran two tools shows two chips: the member asked for two steps, and one chip for the
     // last step is the difference between watching the work happen and being told that it did.
     const tools = result.cosmo_tools?.length ? result.cosmo_tools : (result.cosmo_tool ? [result.cosmo_tool] : []);
