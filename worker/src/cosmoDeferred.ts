@@ -151,7 +151,10 @@ export async function createDeferredReply(
         message: composeGatewayMessage(input.prompt, input.history ?? []),
       }),
     });
-    if (!created.ok) return { ok: false, reason: `gateway-${created.status}` };
+    if (!created.ok) {
+      const detail = await created.text().catch(() => '');
+      return { ok: false, reason: `gateway-${created.status}@${gatewayBase(env)}:${detail.slice(0, 80)}` };
+    }
     const body: unknown = await created.json().catch(() => null);
     gatewayId = typeof (body as { id?: unknown })?.id === 'string' ? String((body as { id: string }).id) : '';
     if (!gatewayId) return { ok: false, reason: 'gateway-no-id' };
