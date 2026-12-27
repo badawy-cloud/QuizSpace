@@ -1114,98 +1114,221 @@ class SwSecretReveal extends StatelessWidget {
           QsSpace.page, QsSpace.md, QsSpace.page, QsSpace.lg),
       child: Column(
         children: [
-          // Even air above and below: the reveal used to keep two fifths of
-          // the slack above the clue and three fifths under the letters,
-          // which left a dead field between the letters and the actions
-          // (main, 2026-12-27).
-          const Spacer(),
-          QsRise(
-            index: 0,
-            child: Column(
-              children: [
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: g.brass,
-                    shape: BoxShape.circle,
-                    border: Border.all(color: g.ink, width: 1.5),
+          // The clue, the cubes and the letters take the middle of the page
+          // with even air above and below, and the actions keep the bottom.
+          // The page still never scrolls - the player asked to reach the
+          // words without a scroll, and the actions must never hide below a
+          // fold - so the middle is measured against the height it is given
+          // and steps down (mark, gaps, clue, then the pieces themselves)
+          // until it fits. A short phone is 320x568 (main, 2026-12-27).
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, box) {
+                const gap = 6.0;
+                final scaler = MediaQuery.textScalerOf(context);
+                final letterRow =
+                    tray.isEmpty ? 1 : (tray.length > 5 ? 5 : tray.length);
+                final letterRows = tray.isEmpty
+                    ? 1
+                    : ((tray.length + letterRow - 1) ~/ letterRow);
+                final perCube =
+                    slots.isEmpty ? 1 : (slots.length > 1 ? slots.length : 1);
+
+                double clueHeight(double size) {
+                  final painter = TextPainter(
+                    text: TextSpan(
+                        text: clue,
+                        style: GameType.heading(t, size: size, color: g.ink)
+                            .copyWith(height: 1.35)),
+                    textDirection: TextDirection.rtl,
+                    textScaler: scaler,
+                  )..layout(maxWidth: box.maxWidth);
+                  final height = painter.height;
+                  painter.dispose();
+                  return height;
+                }
+
+                double pieceWidth(
+                        double room, int count, double lo, double hi) =>
+                    ((room - gap * (count - 1)) / count).clamp(lo, hi);
+
+                // Everything the middle needs at one set of sizes.
+                double needed({
+                  required double mark,
+                  required double air,
+                  required double clueSize,
+                  required bool hintLine,
+                  required double scale,
+                }) {
+                  final cube =
+                      pieceWidth(box.maxWidth, perCube, 34, 56) * scale;
+                  final tile =
+                      pieceWidth(box.maxWidth, letterRow, 44, 72) * scale;
+                  return mark +
+                      QsSpace.md +
+                      18 + // the الفزورة label
+                      2 +
+                      clueHeight(clueSize) +
+                      4 +
+                      (hintLine ? 18 : 0) +
+                      air +
+                      (cube + 8) +
+                      air +
+                      (letterRows * tile + (letterRows - 1) * gap) +
+                      (flash != null ? QsSpace.md + 18 : 0);
+                }
+
+                // Steps down in a fixed order and takes the first set of
+                // sizes that fits: the mark and the air first, because they
+                // are decoration, then the pieces, because they are the
+                // puzzle. The margin covers what the estimate does not
+                // measure - the label's line box, the wrap's run spacing,
+                // the rise's own offsets. Stage eight on a 320x568 phone is
+                // what settled it (main, 2026-12-27).
+                const plans = [
+                  (
+                    mark: 52.0,
+                    air: QsSpace.xl,
+                    clue: 20.0,
+                    hint: true,
+                    scale: 1.0
                   ),
-                  child: SizedBox(
-                    width: 52,
-                    height: 52,
-                    child: Icon(Icons.key_rounded, size: 22, color: g.onBrass),
+                  (
+                    mark: 40.0,
+                    air: QsSpace.md,
+                    clue: 17.5,
+                    hint: false,
+                    scale: 1.0
                   ),
-                ),
-                const SizedBox(height: QsSpace.md),
-                Text('الفزورة',
-                    style: GameType.label(t, size: 12.5, color: g.inkSoft)
-                        .copyWith(fontWeight: FontWeight.w700)),
-                const SizedBox(height: 2),
-                Text(
-                  clue,
-                  textAlign: TextAlign.center,
-                  style: GameType.heading(t, size: 20, color: g.ink)
-                      .copyWith(height: 1.35),
-                ),
-                const SizedBox(height: 4),
-                Text('دي الحروف اللي فضلت — رتّبها في المكعبات',
-                    textAlign: TextAlign.center,
-                    style: GameType.label(t, size: 12.5, color: g.inkSoft)),
-              ],
+                  (mark: 34.0, air: 10.0, clue: 16.0, hint: false, scale: .85),
+                  (mark: 30.0, air: 8.0, clue: 15.0, hint: false, scale: .72),
+                ];
+                final room = box.maxHeight - 30;
+                var plan = plans.last;
+                for (final candidate in plans) {
+                  plan = candidate;
+                  if (needed(
+                        mark: candidate.mark,
+                        air: candidate.air,
+                        clueSize: candidate.clue,
+                        hintLine: candidate.hint,
+                        scale: candidate.scale,
+                      ) <=
+                      room) {
+                    break;
+                  }
+                }
+                final mark = plan.mark;
+                final air = plan.air;
+                final clueSize = plan.clue;
+                final hintLine = plan.hint;
+                final scale = plan.scale;
+                final cubeSide =
+                    pieceWidth(box.maxWidth, perCube, 34, 56) * scale;
+                final tileSide =
+                    pieceWidth(box.maxWidth, letterRow, 44, 72) * scale;
+                return Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    QsRise(
+                      index: 0,
+                      child: Column(
+                        children: [
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: g.brass,
+                              shape: BoxShape.circle,
+                              border: Border.all(color: g.ink, width: 1.5),
+                            ),
+                            child: SizedBox(
+                              width: mark,
+                              height: mark,
+                              child: Icon(Icons.key_rounded,
+                                  size: mark * .42, color: g.onBrass),
+                            ),
+                          ),
+                          const SizedBox(height: QsSpace.md),
+                          Text('الفزورة',
+                              style: GameType.label(t,
+                                      size: 12.5, color: g.inkSoft)
+                                  .copyWith(fontWeight: FontWeight.w700)),
+                          const SizedBox(height: 2),
+                          Text(
+                            clue,
+                            textAlign: TextAlign.center,
+                            style: GameType.heading(t,
+                                    size: clueSize, color: g.ink)
+                                .copyWith(height: 1.35),
+                          ),
+                          if (hintLine) ...[
+                            const SizedBox(height: 4),
+                            Text('دي الحروف اللي فضلت — رتّبها في المكعبات',
+                                textAlign: TextAlign.center,
+                                style: GameType.label(t,
+                                    size: 12.5, color: g.inkSoft)),
+                          ],
+                        ],
+                      ),
+                    ),
+                    SizedBox(height: air),
+                    // The cubes, above the letters they are filled from.
+                    Wrap(
+                      spacing: gap,
+                      runSpacing: gap,
+                      alignment: WrapAlignment.center,
+                      children: [
+                        for (var i = 0; i < slots.length; i++)
+                          QsRise(
+                            key: ValueKey('reveal-cube-$i'),
+                            index: i + 1,
+                            offset: 18,
+                            child: _SwCube(
+                              letter: slots[i],
+                              hintFilled: i < hintSlots,
+                              accent: accent,
+                              size: cubeSide,
+                            ),
+                          ),
+                      ],
+                    ),
+                    SizedBox(height: air),
+                    // Only the remaining letters, nothing else on the sheet.
+                    Wrap(
+                      spacing: gap,
+                      runSpacing: gap,
+                      alignment: WrapAlignment.center,
+                      children: [
+                        for (var i = 0; i < tray.length; i++)
+                          QsRise(
+                            key: ValueKey('reveal-letter-$i'),
+                            index: i + 3,
+                            offset: 22,
+                            child: _SwRevealTile(
+                              // The same key every layout's pool uses, so a
+                              // drive can pick a letter without knowing which
+                              // page it is on.
+                              key: ValueKey('bank-$i'),
+                              letter: tray[i].letter,
+                              spent: tray[i].spent,
+                              size: tileSide,
+                              onTap: tray[i].spent || finished
+                                  ? null
+                                  : () => onPick(i),
+                            ),
+                          ),
+                      ],
+                    ),
+                    if (flash != null) ...[
+                      const SizedBox(height: QsSpace.md),
+                      Text(flash!,
+                          textAlign: TextAlign.center,
+                          style: GameType.label(t, size: 13, color: g.brick)),
+                    ],
+                  ],
+                );
+              },
             ),
           ),
-          const SizedBox(height: QsSpace.xl),
-          // The cubes, above the letters they are filled from.
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            alignment: WrapAlignment.center,
-            children: [
-              for (var i = 0; i < slots.length; i++)
-                QsRise(
-                  key: ValueKey('reveal-cube-$i'),
-                  index: i + 1,
-                  offset: 18,
-                  child: _SwCube(
-                    letter: slots[i],
-                    hintFilled: i < hintSlots,
-                    accent: accent,
-                    // Six or seven cubes share the row instead of wrapping
-                    // one orphan cube onto a second line.
-                    size: slots.length > 5 ? 48 : 58,
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: QsSpace.xl),
-          // Only the remaining letters, nothing else on the sheet.
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            alignment: WrapAlignment.center,
-            children: [
-              for (var i = 0; i < tray.length; i++)
-                QsRise(
-                  key: ValueKey('reveal-letter-$i'),
-                  index: i + 3,
-                  offset: 22,
-                  child: _SwRevealTile(
-                    // The same key every layout's pool uses, so a drive can
-                    // pick a letter without knowing which page it is on.
-                    key: ValueKey('bank-$i'),
-                    letter: tray[i].letter,
-                    spent: tray[i].spent,
-                    onTap: tray[i].spent || finished ? null : () => onPick(i),
-                  ),
-                ),
-            ],
-          ),
-          if (flash != null) ...[
-            const SizedBox(height: QsSpace.md),
-            Text(flash!,
-                textAlign: TextAlign.center,
-                style: GameType.label(t, size: 13, color: g.brick)),
-          ],
-          const Spacer(),
           if (canRevealLetter && !finished) ...[
             SizedBox(
               width: double.infinity,
@@ -1268,10 +1391,19 @@ class _SwCube extends StatelessWidget {
     final g = t.game;
     final p = SwPalette.of(context);
     final filled = letter != null;
-    final fill =
-        hintFilled ? p.hintSlotFill : (filled ? g.marker : g.paperDeep);
-    final edge =
-        hintFilled ? p.hintSlotBorder : (filled ? g.brass : p.slotDashed);
+    // The same rule as the card's slot: an empty cube has to read as a place
+    // in both modes. On paperDeep in dark it sat within a few values of the
+    // page and the cubes - the shape of the answer - nearly vanished. This
+    // page draws its own cube, so the fix has to live here too (main,
+    // 2026-12-27: the dark frame still showed the old fill).
+    final fill = hintFilled
+        ? p.hintSlotFill
+        : (filled ? g.marker : (t.isDark ? g.paperRaised : g.paperDeep));
+    final edge = hintFilled
+        ? p.hintSlotBorder
+        : (filled
+            ? g.brass
+            : (t.isDark ? g.brass.withValues(alpha: .55) : p.slotDashed));
     final text = hintFilled ? p.hintSlotText : g.ink;
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -1285,7 +1417,7 @@ class _SwCube extends StatelessWidget {
         child: Center(
           child: Text(letter ?? '',
               style: GameType.letter(t,
-                  size: 26, color: text, weight: FontWeight.w700)),
+                  size: size * .5, color: text, weight: FontWeight.w700)),
         ),
       ),
     );
@@ -1296,10 +1428,15 @@ class _SwCube extends StatelessWidget {
 /// once it sits in a cube.
 class _SwRevealTile extends StatelessWidget {
   const _SwRevealTile(
-      {super.key, required this.letter, required this.spent, this.onTap});
+      {super.key,
+      required this.letter,
+      required this.spent,
+      this.size = 62,
+      this.onTap});
 
   final String letter;
   final bool spent;
+  final double size;
   final VoidCallback? onTap;
 
   @override
@@ -1329,12 +1466,14 @@ class _SwRevealTile extends StatelessWidget {
               ],
             ),
             child: SizedBox(
-              width: 62,
-              height: 62,
+              width: size,
+              height: size,
               child: Center(
                 child: Text(letter,
                     style: GameType.letter(t,
-                        size: 24, color: g.ink, weight: FontWeight.w700)),
+                        size: size * .39,
+                        color: g.ink,
+                        weight: FontWeight.w700)),
               ),
             ),
           ),

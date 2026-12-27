@@ -126,8 +126,9 @@ Future<void> _loadFonts() async {
   }
 }
 
-Future<void> _render(WidgetTester tester, ThemeData theme, String path) async {
-  tester.view.physicalSize = const Size(390 * 2, 980 * 2);
+Future<void> _render(WidgetTester tester, ThemeData theme, String path,
+    {Size size = const Size(390, 980)}) async {
+  tester.view.physicalSize = size * 2;
   tester.view.devicePixelRatio = 2;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
@@ -183,5 +184,17 @@ void main() {
   testWidgets('dark', (tester) async {
     await _render(tester, QsTheme.dark(),
         '${Directory.systemTemp.path}/secret-word-dark-390.png');
+  });
+  // The smallest phone the app supports: the pieces have to stay big enough
+  // to hit and six cubes have to stay on one row (main, 2026-12-27).
+  testWidgets('light 320', (tester) async {
+    await _render(tester, QsTheme.light(),
+        '${Directory.systemTemp.path}/secret-word-light-320.png',
+        size: const Size(320, 568));
+  });
+  testWidgets('dark 320', (tester) async {
+    await _render(tester, QsTheme.dark(),
+        '${Directory.systemTemp.path}/secret-word-dark-320.png',
+        size: const Size(320, 568));
   });
 }
