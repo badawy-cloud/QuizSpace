@@ -507,6 +507,39 @@ export default function AIChat({
   }, [convSearchQuery, userId]);
 
   useEffect(() => {
+    // The explanation for a file turn arrives later, written by the server as its own message. While a
+    // conversation is open this asks for the newest rows so the answer appears in the thread by itself,
+    // instead of waiting for the member to reopen it. Only server rows that are not on screen yet are
+    // added, so nothing the member already sees is duplicated.
+    let stopped = false;
+    const pollForServerMessages = async () => {
+      if (stopped || !userId || !activeConversationId || isIncognito) return;
+      try {
+        const rows = await getAIChatHistory(userId, activeConversationId, 40);
+        if (stopped) return;
+        const arrivals = rows
+          .filter(row => row.role === 'cosmo')
+          .map(row => ({
+            id: row.clientMessageId || row.id,
+            role: 'assistant' as const,
+            text: row.text,
+            timestamp: new Date(row.createdAt).toLocaleTimeString(undefined, { numberingSystem: 'latn', hour: '2-digit', minute: '2-digit' }),
+          }));
+        if (!arrivals.length) return;
+        setMessages(prev => {
+          const seen = new Set(prev.map(message => message.id));
+          const fresh = arrivals.filter(arrival => !seen.has(arrival.id));
+          return fresh.length ? [...prev, ...fresh] : prev;
+        });
+      } catch (error) {
+        console.warn('Cosmo server message poll failed', error);
+      }
+    };
+    const pollTimer = window.setInterval(pollForServerMessages, 20000);
+    return () => { stopped = true; window.clearInterval(pollTimer); };
+  }, [userId, activeConversationId, isIncognito]);
+
+  useEffect(() => {
     if (!activeConversationId) {
       setMessages([]);
       setActiveFileAttachment(null);
