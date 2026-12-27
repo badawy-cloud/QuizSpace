@@ -922,7 +922,6 @@ class _LevelChip extends StatelessWidget {
                 color: selected ? g.brass : g.lineStrong,
                 width: selected ? 2 : 1,
               ),
-              boxShadow: g.hardShadow(dx: 2, dy: 2),
             ),
             child: Center(
               child: Row(
@@ -973,7 +972,6 @@ class _ScoreChip extends StatelessWidget {
         color: g.paperRaised,
         borderRadius: BorderRadius.circular(999),
         border: Border.all(color: g.line),
-        boxShadow: g.hardShadow(dx: 2, dy: 2),
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
@@ -1025,7 +1023,6 @@ class _RoundIconButton extends StatelessWidget {
               color: g.paperRaised,
               shape: BoxShape.circle,
               border: Border.all(color: g.lineStrong),
-              boxShadow: g.hardShadow(dx: 2, dy: 2),
             ),
             child: SizedBox(
               width: 48,
@@ -1172,7 +1169,6 @@ class _PadState extends State<_Pad> {
                   ? 2.5
                   : 1.6,
         ),
-        boxShadow: g.hardShadow(dx: 3, dy: flooded ? 5 : 3),
       ),
       // Icon and label colours tween with the fill: snapping them while
       // the flood fades would leave ink on ink for a beat.

@@ -75,6 +75,11 @@ Future<void> _loadFonts() async {
     'assets/fonts/QsApp-Heavy.ttf',
   ]);
   for (final path in [
+    if (Platform.environment['FLUTTER_ROOT'] != null)
+      '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/'
+          'material_fonts/MaterialIcons-Regular.otf',
+    '/tmp/fsdk/flutter/bin/cache/artifacts/material_fonts/'
+        'MaterialIcons-Regular.otf',
     '../../tools/flutter-3.35.3/bin/cache/artifacts/material_fonts/'
         'MaterialIcons-Regular.otf',
     '/tmp/sdk/flutter/bin/cache/artifacts/material_fonts/'
