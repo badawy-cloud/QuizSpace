@@ -177,4 +177,49 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
     });
   }
+
+  // The short phone the height pass is about: 667 is an iPhone SE 3 and the
+  // smallest screen the app is expected on in numbers. The room must show
+  // its start button and as much of the ladder as it can without the player
+  // hunting for it.
+  testWidgets('sequence start on a 667-tall phone', (tester) async {
+    await _loadFonts();
+    tester.view.physicalSize = const Size(390, 667);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      RepaintBoundary(
+        key: _shotKey,
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: QsTheme.light(),
+          home: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Scaffold(
+              body: SequenceChallengeScreen(repository: _Stub(), seed: _seed),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump(const Duration(milliseconds: 950));
+    // The mascot rides the start screen; without its art warmed the capture
+    // shows an empty ring (harness, not the app).
+    await tester.runAsync(() async {
+      final ctx = tester.element(find.byType(MaterialApp));
+      for (final asset in [
+        'assets/mascot/idle.webp',
+        'assets/mascot/welcome.webp'
+      ]) {
+        try {
+          await precacheImage(AssetImage(asset), ctx);
+        } catch (_) {}
+      }
+    });
+    await tester.pump();
+    await _shoot(tester, 'sequence-start-390x667-light');
+    expect(tester.takeException(), isNull);
+  });
 }

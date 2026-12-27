@@ -942,32 +942,39 @@ class _LevelChip extends StatelessWidget {
                 width: selected ? 2 : 1,
               ),
             ),
+            // The chip's own floor is 48 wide, and a short room asks for
+            // narrower chips than that: the row scales down rather than
+            // overflowing by half a pixel (measured 0.578 at 390 wide on the
+            // compact grid).
             child: Center(
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (locked)
-                    Icon(Icons.lock_rounded, size: 14, color: g.inkFaint)
-                  else if (cleared)
-                    Icon(
-                      Icons.check_rounded,
-                      size: 15,
-                      color: selected ? g.onPrimary : g.success,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (locked)
+                      Icon(Icons.lock_rounded, size: 14, color: g.inkFaint)
+                    else if (cleared)
+                      Icon(
+                        Icons.check_rounded,
+                        size: 15,
+                        color: selected ? g.onPrimary : g.success,
+                      ),
+                    if (locked || cleared) const SizedBox(width: 3),
+                    Text(
+                      '$level',
+                      style: GameType.number(
+                        t,
+                        size: 16,
+                        color: selected
+                            ? g.onPrimary
+                            : locked
+                                ? g.inkFaint
+                                : g.ink,
+                      ),
                     ),
-                  if (locked || cleared) const SizedBox(width: 3),
-                  Text(
-                    '$level',
-                    style: GameType.number(
-                      t,
-                      size: 16,
-                      color: selected
-                          ? g.onPrimary
-                          : locked
-                              ? g.inkFaint
-                              : g.ink,
-                    ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
