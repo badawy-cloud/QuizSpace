@@ -63,6 +63,8 @@ export interface Env {
   /** '1' routes plain Cosmo text turns through Youssef's assistant gateway, with model fallback. */
   COSMO_GATEWAY_ENABLED?: string;
   COSMO_GATEWAY_URL?: string;
+  /** This worker's own origin, where the file door lives. */
+  WORKER_ORIGIN?: string;
   /** Service binding to the gateway worker: a plain fetch to its workers.dev host is refused (1042). */
   COSMO_GATEWAY?: { fetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> };
   COSMO_GATEWAY_WAIT_MS?: string;

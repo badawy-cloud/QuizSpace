@@ -22,6 +22,7 @@
  */
 import type { Env } from './platform';
 import { anonymousConversationRef, composeGatewayMessage, memberRef } from './cosmoGateway';
+import { rehostLinks } from './deferredLinks';
 import type { CosmoGatewayHistoryItem } from './cosmoGateway';
 
 export const DEFERRED_POLL_CRON = '* * * * *';
@@ -68,6 +69,11 @@ function serviceHeaders(env: Env): Record<string, string> | null {
   const key = env.SUPABASE_SERVICE_ROLE_KEY;
   if (!key || !env.SUPABASE_URL || env.SUPABASE_URL.includes('placeholder')) return null;
   return { apikey: key, Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' };
+}
+
+/** The worker's own address, which is where the file door lives. */
+function workerOrigin(env: Env): string {
+  return String(env.WORKER_ORIGIN || 'https://quiz-space-ai.yo01009950871.workers.dev').replace(/\/$/, '');
 }
 
 function gatewayBase(env: Env): string {
@@ -248,16 +254,28 @@ async function writeFollowUp(
   fetchFn: typeof fetch,
   row: DeferredMessageRow,
   text: string,
+  origin = '',
 ): Promise<boolean> {
   const headers = serviceHeaders(env);
   if (!headers) return false;
+  // A link the assistant sent usually lives somewhere the member cannot open, and the gateway will not
+  // open it either. It is re-hosted on our own door before the message is written.
+  let body = text;
+  if (origin) {
+    try {
+      const rehosted = await rehostLinks(env, row.user_id, text, origin, { fetchFn });
+      body = rehosted.text;
+    } catch {
+      body = text;
+    }
+  }
   const response = await fetchFn(`${baseUrl(env)}/rest/v1/cosmo_messages`, {
     method: 'POST',
     headers: { ...headers, Prefer: 'return=minimal,resolution=ignore-duplicates' },
     body: JSON.stringify({
       user_id: row.user_id,
       role: 'cosmo',
-      text,
+      text: body,
       had_image: false,
       conversation_id: row.conversation_id,
       client_message_id: `deferred-${row.id}`,
@@ -301,7 +319,7 @@ export async function pollDeferredReplies(
     const body = (await status.json().catch(() => null)) as { status?: string; reply?: string; fallback?: boolean } | null;
     if (!body) continue;
     if (body.status === 'done' && typeof body.reply === 'string' && body.reply.trim()) {
-      if (await writeFollowUp(env, fetchFn, row, body.reply.trim())) {
+      if (await writeFollowUp(env, fetchFn, row, body.reply.trim(), workerOrigin(env))) {
         await markRow(env, fetchFn, row, { ...state, status: 'done' });
         delivered += 1;
       }
