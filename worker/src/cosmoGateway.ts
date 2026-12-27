@@ -49,10 +49,13 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 export async function tryCosmoGateway(
   env: Env,
-  input: { prompt: string; history?: CosmoGatewayHistoryItem[]; conversationId?: unknown; userId: string },
+  input: { prompt: string; history?: CosmoGatewayHistoryItem[]; conversationId?: unknown; userId: string; explain?: boolean },
   deps: { fetchFn?: FetchFn; sleepFn?: (ms: number) => Promise<unknown>; nowFn?: () => number } = {},
 ): Promise<CosmoGatewayResult | null> {
-  if (!cosmoGatewayEnabled(env) || !input.prompt.trim()) return null;
+  // The gateway belongs to the explain path and to nothing else. Turned on for the whole worker, it took
+  // every plain text turn in Cosmo, so one member's ordinary messages spent a shared daily budget that the
+  // whole product then had to wait on. A caller has to ask for it by name.
+  if (!cosmoGatewayEnabled(env) || input.explain !== true || !input.prompt.trim()) return null;
   const fetchFn = deps.fetchFn ?? fetch;
   const sleepFn = deps.sleepFn ?? sleep;
   const nowFn = deps.nowFn ?? Date.now;

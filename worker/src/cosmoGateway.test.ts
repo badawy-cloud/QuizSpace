@@ -33,7 +33,7 @@ describe('Cosmo gateway', () => {
       return Response.json({ status: 'done', reply: 'تمام' });
     });
     const noSecret = { ...env, COSMO_USERREF_SECRET: '' };
-    const result = await tryCosmoGateway(noSecret, { prompt: 'x', userId: 'user-a', conversationId: 'c1' }, { fetchFn: fetchFn as any, sleepFn: async () => undefined });
+    const result = await tryCosmoGateway(noSecret, { prompt: 'x', userId: 'user-a', conversationId: 'c1', explain: true }, { fetchFn: fetchFn as any, sleepFn: async () => undefined });
     expect(result?.text).toBe('تمام');
   });
 
@@ -52,12 +52,21 @@ describe('Cosmo gateway', () => {
       polls++;
       return Response.json(polls < 2 ? { status: 'pending', reply: null } : { status: 'done', reply: 'الخلية وحدة الحياة.' });
     });
-    const result = await tryCosmoGateway(env, { prompt: 'اشرح الخلية', userId: 'u1', conversationId: 'c1' }, { fetchFn: fetchFn as any, sleepFn: async () => undefined });
+    const result = await tryCosmoGateway(env, { prompt: 'اشرح الخلية', userId: 'u1', conversationId: 'c1', explain: true }, { fetchFn: fetchFn as any, sleepFn: async () => undefined });
     expect(result?.text).toContain('الخلية'); expect(polls).toBe(2);
   });
   it('returns null for fallback when the flag is off or gateway fails', async () => {
-    expect(await tryCosmoGateway({ ...env, COSMO_GATEWAY_ENABLED: '0' }, { prompt: 'x', userId: 'u' })).toBeNull();
+    expect(await tryCosmoGateway({ ...env, COSMO_GATEWAY_ENABLED: '0' }, { prompt: 'x', userId: 'u', explain: true })).toBeNull();
     const fetchFn = vi.fn(async () => new Response('no', { status: 503 }));
-    expect(await tryCosmoGateway(env, { prompt: 'x', userId: 'u' }, { fetchFn: fetchFn as any })).toBeNull();
+    expect(await tryCosmoGateway(env, { prompt: 'x', userId: 'u', explain: true }, { fetchFn: fetchFn as any })).toBeNull();
+  });
+});
+
+describe('the gateway is not the default path', () => {
+  it('does not take a plain turn that did not ask for it', async () => {
+    const fetchFn = vi.fn(async () => Response.json({ id: 'x' }, { status: 201 }));
+    // Every ordinary Cosmo message looks like this: no explain flag. It must stay on the server path.
+    expect(await tryCosmoGateway(env, { prompt: 'ازيك', userId: 'u1', conversationId: 'c1' }, { fetchFn: fetchFn as any })).toBeNull();
+    expect(fetchFn).not.toHaveBeenCalled();
   });
 });

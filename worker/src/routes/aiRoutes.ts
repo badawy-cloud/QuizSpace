@@ -2487,7 +2487,7 @@ ${extraInstruction}`;
     // Plain text turns go to Youssef's assistant gateway first. Attachments, file/quiz intents and
     // answer review keep their existing tool/provider paths, so PDF/file behaviour is unchanged.
     if (!isAnswerReviewRequest && !hasAttachment && !detectFileIntent(body.prompt, false) && !detectQuizIntent(body.prompt)) {
-      const gateway = await tryCosmoGateway(env, { prompt: body.prompt, history, conversationId: body.conversationId, userId: String(userId) });
+      const gateway = await tryCosmoGateway(env, { prompt: body.prompt, history, conversationId: body.conversationId, userId: String(userId), explain: body.cosmoExplain === true });
       if (gateway) {
         meta.setAiOperation('cosmo_chat'); meta.setAiProvider(gateway.provider); meta.setAiModel(gateway.model);
         if (userId !== 'guest') await logAiPerformance(env, authHeader, { user_id: userId, operation: 'cosmo_chat', provider: gateway.provider, model: gateway.model, status: 'success', latency_ms: Date.now() - startTime });
@@ -2728,7 +2728,7 @@ ${extraInstruction}`;
         }, COSMO_STREAM_KEEPALIVE_MS);
         try {
           if (!hasCosmoAttachment(body) && !detectFileIntent(body.prompt, false) && !detectQuizIntent(body.prompt)) {
-            const gateway = await tryCosmoGateway(env, { prompt: body.prompt, history, conversationId: body.conversationId, userId: String(userId) });
+            const gateway = await tryCosmoGateway(env, { prompt: body.prompt, history, conversationId: body.conversationId, userId: String(userId), explain: body.cosmoExplain === true });
             if (gateway) {
               meta.setAiProvider(gateway.provider); meta.setAiModel(gateway.model);
               if (userId !== 'guest') await logAiPerformance(env, authHeader, { user_id: userId, operation: 'cosmo_chat', provider: gateway.provider, model: gateway.model, status: 'success', latency_ms: Date.now() - startTime });
