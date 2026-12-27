@@ -10,7 +10,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:quizspace_mobile/arcade/arcade_engine.dart';
 import 'package:quizspace_mobile/data/quizspace_repository.dart';
 import 'package:quizspace_mobile/design/qs_tokens.dart';
 import 'package:quizspace_mobile/models/reward_models.dart';
@@ -88,62 +87,77 @@ void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
   for (final size in const [Size(320, 568), Size(360, 800), Size(390, 844)]) {
-    testWidgets('the twelve-pair board fits ${size.width.toInt()}',
-        (tester) async {
-      tester.view.physicalSize = size * 2;
-      tester.view.devicePixelRatio = 2;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-      await tester.pumpWidget(MaterialApp(
-        theme: QsTheme.light(),
-        locale: const Locale('ar'),
-        builder: (context, child) =>
-            Directionality(textDirection: TextDirection.rtl, child: child!),
-        home: Scaffold(
-          body: SafeArea(
-            child: MemoryGameScreen(
-                repository: _Stub(), seed: 11, initialLevel: 9),
+    for (final level in const [3, 9]) {
+      final cards = level == 3 ? 16 : 24;
+      testWidgets('the ${cards ~/ 2}-pair board fits ${size.width.toInt()}',
+          (tester) async {
+        tester.view.physicalSize = size * 2;
+        tester.view.devicePixelRatio = 2;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        await tester.pumpWidget(MaterialApp(
+          theme: QsTheme.light(),
+          locale: const Locale('ar'),
+          builder: (context, child) =>
+              Directionality(textDirection: TextDirection.rtl, child: child!),
+          home: Scaffold(
+            body: SafeArea(
+              child: MemoryGameScreen(
+                  repository: _Stub(), seed: 11, initialLevel: level),
+            ),
           ),
-        ),
-      ));
-      await tester.pump(const Duration(milliseconds: 900));
-      await tester.tap(find.text('ابدأ اللعب'));
-      await tester.pump(const Duration(milliseconds: 750));
-      await tester.pump(const Duration(milliseconds: 400));
+        ));
+        await tester.pump(const Duration(milliseconds: 900));
+        await tester.tap(find.text('ابدأ اللعب'));
+        await tester.pump(const Duration(milliseconds: 750));
+        await tester.pump(const Duration(milliseconds: 400));
 
-      final where = '${size.width.toInt()}x${size.height.toInt()}';
-      expect(find.byKey(const Key('memory-card-23')), findsOneWidget,
-          reason: 'the twelve-pair board did not deal: $where');
-      expect(tester.takeException(), isNull, reason: where);
-      expect(find.byType(Scrollable), findsNothing,
-          reason: 'the board scrolls: $where');
+        final where = '${size.width.toInt()}x${size.height.toInt()}';
+        expect(find.byKey(Key('memory-card-${cards - 1}')), findsOneWidget,
+            reason: 'the board did not deal: $where');
+        expect(tester.takeException(), isNull, reason: where);
+        expect(find.byType(Scrollable), findsNothing,
+            reason: 'the board scrolls: $where');
 
-      for (var i = 0; i < 24; i++) {
-        final rect = tester.getRect(find.byKey(Key('memory-card-$i')));
-        expect(rect.width, greaterThanOrEqualTo(44),
-            reason: 'card $i is too small to hit: $where');
-        expect(rect.height, greaterThanOrEqualTo(44),
-            reason: 'card $i is too short to hit: $where');
-        expect(rect.bottom, lessThanOrEqualTo(size.height),
-            reason: 'card $i is under the fold: $where');
-      }
+        // A pair is two identical things, so every cell on the board is the
+        // same box: the card sizes to its column, never to its content
+        // (main, 2026-12-27).
+        final first = tester.getRect(find.byKey(const Key('memory-card-0')));
+        for (var i = 1; i < cards; i++) {
+          final rect = tester.getRect(find.byKey(Key('memory-card-$i')));
+          expect(rect.width, moreOrLessEquals(first.width, epsilon: .01),
+              reason: 'card $i is a different width from card 0: $where');
+          expect(rect.height, moreOrLessEquals(first.height, epsilon: .01),
+              reason: 'card $i is a different height from card 0: $where');
+        }
 
-      // Every card, turned over: the label has to be whole on the card. A
-      // label cut to its first word is the first thing a player sees on a
-      // small phone (main, 2026-12-27).
-      for (var i = 0; i < 24; i++) {
-        await tester.tap(find.byKey(Key('memory-card-$i')));
-        await tester.pump(const Duration(milliseconds: 300));
-        final paragraph = tester.renderObject<RenderParagraph>(find
-            .descendant(
-                of: find.byKey(Key('memory-card-$i')),
-                matching: find.byType(RichText))
-            .first);
-        expect(paragraph.didExceedMaxLines, isFalse,
-            reason: 'card $i label is cut: $where');
-        expect(paragraph.size.height, greaterThan(0), reason: where);
-      }
-      expect(tester.takeException(), isNull, reason: where);
-    });
+        for (var i = 0; i < cards; i++) {
+          final rect = tester.getRect(find.byKey(Key('memory-card-$i')));
+          expect(rect.width, greaterThanOrEqualTo(44),
+              reason: 'card $i is too small to hit: $where');
+          expect(rect.height, greaterThanOrEqualTo(44),
+              reason: 'card $i is too short to hit: $where');
+          expect(rect.bottom, lessThanOrEqualTo(size.height),
+              reason: 'card $i is under the fold: $where');
+        }
+
+        // Every card, turned over: the label has to be whole on the card. A
+        // label cut to its first word is the first thing a player sees on a
+        // small phone (main, 2026-12-27).
+        for (var i = 0; i < cards; i++) {
+          await tester.tap(find.byKey(Key('memory-card-$i')));
+          await tester.pump(const Duration(milliseconds: 300));
+          final paragraph = tester.renderObject<RenderParagraph>(find
+              .descendant(
+                  of: find.byKey(Key('memory-card-$i')),
+                  matching: find.byType(RichText))
+              .first);
+          expect(paragraph.didExceedMaxLines, isFalse,
+              reason: 'card $i label is cut: $where');
+          expect(paragraph.size.height, greaterThan(0), reason: where);
+        }
+        expect(tester.takeException(), isNull, reason: where);
+      });
+    }
   }
 }

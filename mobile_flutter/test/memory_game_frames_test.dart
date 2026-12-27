@@ -165,7 +165,10 @@ Future<void> _playALittle(WidgetTester tester, int pairCount) async {
     await tester.tap(find.byKey(Key('memory-card-$index')));
     await tester.pump(const Duration(milliseconds: 450));
   }
-  await tester.pump(const Duration(milliseconds: 200));
+  // The last card is still turning when a capture happens otherwise, and a
+  // card caught mid-rotate reads as a card of a different size (main,
+  // 2026-12-27).
+  await tester.pump(const Duration(milliseconds: 900));
 }
 
 void main() {
