@@ -14,6 +14,8 @@
  *   - there is no listing, so the only way to a file is the key
  */
 
+import { SAMPLE_MP3_BASE64 } from './sample.mjs';
+
 const MAX_BYTES = 10 * 1024 * 1024;
 const LIFETIME_SECONDS = 60 * 60;
 
@@ -46,6 +48,18 @@ function sameSecret(a, b) {
   let diff = 0;
   for (let index = 0; index < left.length; index += 1) diff |= left.charCodeAt(index) ^ right.charCodeAt(index);
   return diff === 0;
+}
+
+/** The sample clip the old worker served, decoded once per isolate. */
+let sampleBytes = null;
+function sample() {
+  if (!sampleBytes) {
+    const binary = atob(SAMPLE_MP3_BASE64);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+    sampleBytes = bytes;
+  }
+  return sampleBytes;
 }
 
 async function upload(request, env) {
@@ -122,6 +136,18 @@ export default {
       const key = url.pathname.slice(3);
       if (!/^[a-z0-9]{16,64}$/i.test(key)) return new Response('Not found', { status: 404 });
       return serve(key, env);
+    }
+    if (request.method === 'GET' && url.pathname === '/cell-sample.mp3') {
+      const bytes = sample();
+      return new Response(bytes, {
+        status: 200,
+        headers: {
+          'content-type': 'audio/mpeg',
+          'content-length': String(bytes.byteLength),
+          'accept-ranges': 'bytes',
+          'cache-control': 'public, max-age=3600',
+        },
+      });
     }
     if (request.method === 'GET' && url.pathname === '/healthz') return json({ ok: true });
     return json({ error: 'not_found' }, 404);
