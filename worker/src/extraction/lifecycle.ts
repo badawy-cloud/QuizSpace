@@ -623,14 +623,9 @@ export async function processExtractionJob(
     // file has been swept. That is a different thing from a failure and it has a different next step, so
     // it says so instead of borrowing "the task stopped before finishing", which told the member nothing.
     const sourceExpired = /Source upload is no longer available/i.test(String(error instanceof Error ? error.message : error));
-    // TEMPORARY DIAGNOSTIC (qs-diag-pdfvision): a failing scanned-PDF job records no provider and no
-    // readable log, so the stage the vision path reached is written to the job's own warnings column,
-    // which the lane can read back. Remove with the tag in extraction/aiPipeline.ts.
-    const pdfVisionDiagnostic = (error as any)?.pdfVisionDiagnostic;
     try {
       await updateClaimedJob(env, authHeader, job.id, token, {
         status: 'error',
-        ...(pdfVisionDiagnostic ? { warnings: [`qs-diag-pdfvision ${JSON.stringify(pdfVisionDiagnostic)}`] } : {}),
         progress_message: sourceExpired ? 'الملف الأصلي مش متاح خلاص.' : 'توقفت المهمة قبل اكتمال الاستخراج.',
         error_message: sourceExpired
           ? `الملف اللي اترفع اتحذف بعد مدة الاحتفاظ بيه (${EXTRACTION_UPLOAD_RETENTION_DAYS} أيام)، فمش ممكن نكمّل قراءته. ارفع الملف تاني لو لسه محتاج الأسئلة.`

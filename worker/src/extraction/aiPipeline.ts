@@ -125,18 +125,6 @@ export async function extractPdfVision(
   env: ExtractionJobEnv,
   onProgress: (processed: number, total: number, questionCount: number) => Promise<void>,
 ): Promise<{ title: string; description: string; questions: any[]; provider: string; chunks: number }> {
-  // TEMPORARY DIAGNOSTIC (qs-diag-pdfvision): the scanned-PDF path fails with no provider recorded and
-  // no readable log, so the stage and the last provider error ride out on the thrown error and are written
-  // to the job row by the caller. Remove together with the tag in extraction/lifecycle.ts.
-  const diag: Record<string, unknown> = { tag: 'qs-diag-pdfvision', jobId: job.id, bytes: source.byteLength };
-  const fail = (stage: string, error: unknown): never => {
-    diag.stage = stage;
-    diag.errorName = error instanceof Error ? error.name : typeof error;
-    diag.error = String(error instanceof Error ? error.message : error).slice(0, 400);
-    const carried: any = error instanceof Error ? error : new Error(String(error));
-    carried.pdfVisionDiagnostic = diag;
-    throw carried;
-  };
   const pdf = await PDFDocument.load(source);
   const plan = selectVisionChunkPlan(pdf.getPageCount(), source.byteLength, hasProviderKeys(env, 'xkiro'));
   const chunkSize = plan.pageCountPerChunk;
@@ -149,14 +137,6 @@ export async function extractPdfVision(
     chunks.push(base64FromBytes(new Uint8Array(await chunkDocument.save())));
   }
 
-  diag.stage = 'chunks-built';
-  diag.pages = pdf.getPageCount();
-  diag.chunks = chunks.length;
-  diag.chunkSize = chunkSize;
-  diag.concurrency = plan.concurrency;
-  diag.reason = plan.reason;
-  diag.partKeys = ['type', 'file'];
-  diag.partMime = 'application/pdf';
   const questions: any[] = [];
   const providers = new Set<string>();
   const concurrency = plan.concurrency;
@@ -176,11 +156,8 @@ export async function extractPdfVision(
           throw new Error('The document did not contain any valid questions.');
         }
       } });
-      diag.stage = 'answered';
-      diag.lastModel = request.model;
-      diag.lastChars = String(request.text || '').length;
       return { model: request.model, quiz: parseJson(request.text) };
-    }).map(promise => promise.catch(error => fail('provider-attempt', error))));
+    }));
     for (const result of results) {
       providers.add(result.model);
       questions.push(...normalizeQuestions(result.quiz, parseAllowedQuestionTypes(job.custom_instruction)).map(question => ({
