@@ -1,81 +1,159 @@
-// Cosmo Assistant Gateway — prototype
-// Youssef owns this API. An external assistant (e.g. Instinct) connects TO it:
-//   Cosmo/user -> POST /v1/messages -> queue
-//   Assistant  -> GET  /v1/assistant/pending   (Bearer ASSISTANT_TOKEN)
-//   Assistant  -> POST /v1/assistant/claim     (Bearer)
-//   Assistant  -> POST /v1/assistant/reply     (Bearer)
-//   Cosmo/user -> GET  /v1/messages/:id        (poll for reply; expired => fallback)
+// Cosmo Assistant Gateway — hardened v2
+// Youssef owns this API. External assistant connects TO it.
+//   Client    -> POST /v1/messages           (Bearer CLIENT_TOKEN when configured)
+//   Assistant -> GET  /v1/assistant/pending  (Bearer ASSISTANT_TOKEN)
+//   Assistant -> POST /v1/assistant/claim    (Bearer; returns claim_token)
+//   Assistant -> POST /v1/assistant/reply    (Bearer + claim_token when claimed)
+//   Client    -> GET  /v1/messages/:id       (read_token header when issued+enforced)
 //
-// Storage: Cloudflare KV binding COSMO_KV if present, else in-memory (local/tests).
-// No private data: only the message text + an opaque user_ref the caller chooses.
+// Security notes:
+// - Fail closed: assistant endpoints require ASSISTANT_TOKEN; if CLIENT_TOKEN
+//   is configured, message creation requires it too (roll out client first,
+//   then set the secret — no downtime, no unauthenticated queue injection).
+// - Privacy: expired messages are deleted; done replies are deleted after
+//   DONE_RETENTION_MS. Nothing is kept forever.
+// - Reply/message links: only https, no credentials-in-URL, no private /
+//   loopback / link-local hosts (SSRF / phishing guard for rendered cards).
+// - Rate limits + queue caps + per-user daily cap are stored in the Durable
+//   Object (survive isolate restarts), not process memory.
+// - Idempotency-Key on create prevents duplicate queue entries on retries.
 
-const TTL_MS = 10 * 60 * 1000;          // message expires after 10 minutes
-const CLAIM_LEASE_MS = 2 * 60 * 1000;   // claimed message returns to queue after 2 min without reply
+const TTL_MS = 10 * 60 * 1000;
+const CLAIM_LEASE_MS = 2 * 60 * 1000;
+const DONE_RETENTION_MS = 30 * 60 * 1000;
 const MAX_MESSAGE = 4000;
 const MAX_REPLY = 12000;
+const MAX_BODY_BYTES = 32768;
+const MAX_PENDING_GLOBAL = 200;
+const MAX_PENDING_PER_USER = 3;
+const DAILY_LIMIT_PER_USER = 50; // pilot ceiling; env override DAILY_LIMIT
+const DELAY_NOTICE_AFTER_MS = 60 * 1000;
 
 const memory = new Map();
-const rate = new Map();
 
-function json(obj, status = 200) {
-  return new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json' } });
+function json(obj, status = 200, extra = {}) {
+  return new Response(JSON.stringify(obj), {
+    status,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+      'referrer-policy': 'no-referrer',
+      ...extra,
+    },
+  });
 }
-function now() { return Date.now(); }
-function id() { return crypto.randomUUID(); }
+const now = () => Date.now();
 
 async function storeGet(env, key) {
-  if (env?.STORE) return (await env.STORE.get(key)) ?? null; // Durable Object storage
-  if (env?.COSMO_KV) { const v = await env.COSMO_KV.get(key); return v ? JSON.parse(v) : null; }
+  if (env?.STORE) return (await env.STORE.get(key)) ?? null;
   return memory.get(key) ?? null;
 }
 async function storePut(env, key, val) {
   if (env?.STORE) return env.STORE.put(key, val);
-  if (env?.COSMO_KV) return env.COSMO_KV.put(key, JSON.stringify(val), { expirationTtl: 3600 });
   memory.set(key, val);
 }
-async function storeList(env) {
+async function storeDelete(env, key) {
+  if (env?.STORE) return env.STORE.delete(key);
+  memory.delete(key);
+}
+async function storeList(env, prefix) {
   if (env?.STORE) {
-    const map = await env.STORE.list({ prefix: 'msg:' });
-    return [...map.values()];
+    const map = await env.STORE.list({ prefix });
+    return [...map.entries()].map(([k, v]) => [k, v]);
   }
-  if (env?.COSMO_KV) {
-    const { keys } = await env.COSMO_KV.list({ prefix: 'msg:' });
-    const out = [];
-    for (const k of keys) { const v = await storeGet(env, k.name); if (v) out.push(v); }
-    return out;
-  }
-  return [...memory.entries()].filter(([k]) => k.startsWith('msg:')).map(([, v]) => v);
+  return [...memory.entries()].filter(([k]) => k.startsWith(prefix));
 }
 
-function rateLimited(key, limit) {
-  const t = now(), bucket = Math.floor(t / 60000);
-  const k = `${key}:${bucket}`;
-  const n = (rate.get(k) ?? 0) + 1;
-  rate.set(k, n);
-  if (rate.size > 5000) rate.clear();
+// Persistent fixed-window rate limit in DO storage.
+async function rateLimited(env, key, limit, windowMs = 60000) {
+  const bucket = Math.floor(now() / windowMs);
+  const k = `rate:${key}:${bucket}`;
+  const n = ((await storeGet(env, k)) ?? 0) + 1;
+  await storePut(env, k, n);
   return n > limit;
 }
 
-function tokenOk(req, env) {
-  const expected = env?.ASSISTANT_TOKEN;
-  if (!expected) return false;
-  const got = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
-  if (got.length !== expected.length) return false;
+async function sha256Hex(s) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+// Constant-time compare over digests (no length leak).
+async function tokenOk(got, expected) {
+  if (!expected || !got) return false;
+  const [a, b] = await Promise.all([sha256Hex(got), sha256Hex(expected)]);
   let diff = 0;
-  for (let i = 0; i < got.length; i++) diff |= got.charCodeAt(i) ^ expected.charCodeAt(i);
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return diff === 0;
+}
+const bearer = req => (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '').trim();
+
+const PRIVATE_HOST = /^(localhost|.*\.local|.*\.internal)$/i;
+function isPrivateIp(host) {
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
+    const [a, b] = host.split('.').map(Number);
+    return a === 10 || a === 127 || a === 0 || (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) || (a === 169 && b === 254) || a >= 224;
+  }
+  const h = host.toLowerCase();
+  return h === '::1' || h.startsWith('fe80:') || h.startsWith('fc') || h.startsWith('fd');
+}
+// Every URL in text must be https, credential-free, public host.
+function linksSafe(text) {
+  const urls = text.match(/https?:\/\/[^\s<>"')\]]+/gi) || [];
+  for (const raw of urls) {
+    let u;
+    try { u = new URL(raw.replace(/[.,;:]$/, '')); } catch { return false; }
+    if (u.protocol !== 'https:') return false;
+    if (u.username || u.password) return false;
+    if (PRIVATE_HOST.test(u.hostname) || isPrivateIp(u.hostname)) return false;
+  }
+  if (/(javascript|data|file|vbscript):/i.test(text)) return false;
+  return true;
+}
+
+async function readJson(req) {
+  const ct = req.headers.get('content-type') || '';
+  if (!ct.includes('application/json')) return { error: 'content_type_must_be_json' };
+  const len = Number(req.headers.get('content-length') || 0);
+  if (len > MAX_BODY_BYTES) return { error: 'body_too_large', status: 413 };
+  const text = await req.text();
+  if (text.length > MAX_BODY_BYTES) return { error: 'body_too_large', status: 413 };
+  try { return { body: JSON.parse(text) }; } catch { return { error: 'bad_json' }; }
 }
 
 function publicView(m) {
   const expired = m.status !== 'done' && now() > m.expires_at;
+  const waitingMs = now() - m.created_at;
   return {
     id: m.id,
     status: expired ? 'expired' : m.status,
     reply: m.status === 'done' ? m.reply : null,
-    fallback: expired, // Cosmo should answer with its current models instead of waiting
+    fallback: expired,
+    // Delay notice: client shows this instead of silent waiting.
+    delay_message: !expired && m.status !== 'done' && waitingMs > DELAY_NOTICE_AFTER_MS
+      ? 'الشرح بياخد وقت أطول من المعتاد، لسه شغالين عليه وهيوصلك هنا.'
+      : null,
     created_at: m.created_at,
     expires_at: m.expires_at,
   };
+}
+
+// Privacy sweep: delete expired + old done messages and stale rate keys.
+async function sweep(env) {
+  const t = now();
+  for (const [k, m] of await storeList(env, 'msg:')) {
+    if (m.status === 'done' && t > (m.replied_at || m.created_at) + DONE_RETENTION_MS) await storeDelete(env, k);
+    else if (m.status !== 'done' && t > m.expires_at + 60000) await storeDelete(env, k);
+  }
+  const curBucket = Math.floor(t / 60000);
+  for (const [k] of await storeList(env, 'rate:')) {
+    const bucket = Number(k.split(':').pop());
+    if (Number.isFinite(bucket) && bucket < curBucket - 2) await storeDelete(env, k);
+  }
+  for (const [k, v] of await storeList(env, 'idem:')) {
+    if (t > v.expires_at) await storeDelete(env, k);
+  }
 }
 
 export async function handle(req, env = {}) {
@@ -83,72 +161,160 @@ export async function handle(req, env = {}) {
   const path = url.pathname;
   const ip = req.headers.get('cf-connecting-ip') || 'local';
 
-  if (path === '/health') return json({ ok: true, service: 'cosmo-gateway', version: '0.1.0-prototype' });
+  if (path === '/health') {
+    if (req.method !== 'GET') return json({ error: 'method_not_allowed' }, 405);
+    return json({ ok: true, service: 'cosmo-gateway', version: '2.0.0-hardened' });
+  }
 
-  // 1) Cosmo/user creates a message
-  if (req.method === 'POST' && path === '/v1/messages') {
-    if (rateLimited(`create:${ip}`, 30)) return json({ error: 'rate_limited' }, 429);
-    let body; try { body = await req.json(); } catch { return json({ error: 'bad_json' }, 400); }
-    const message = String(body?.message ?? '').trim();
+  // 1) Client creates a message
+  if (path === '/v1/messages') {
+    if (req.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
+    // Auth first (when configured), then rate limit — unauthenticated floods
+    // never reach the queue.
+    if (env.CLIENT_TOKEN && !(await tokenOk(bearer(req), env.CLIENT_TOKEN))) {
+      if (await rateLimited(env, `authfail:${ip}`, 20)) return json({ error: 'rate_limited' }, 429);
+      return json({ error: 'unauthorized' }, 401);
+    }
+    if (await rateLimited(env, `create:${ip}`, 30)) return json({ error: 'rate_limited' }, 429);
+    const { body, error, status } = await readJson(req);
+    if (error) return json({ error }, status || 400);
+    if (typeof body?.message !== 'string') return json({ error: 'message_required' }, 400);
+    const message = body.message.trim();
     if (!message || message.length > MAX_MESSAGE) return json({ error: 'message_required_max_4000' }, 400);
+    if (!linksSafe(message)) return json({ error: 'unsafe_link_in_message' }, 400);
+    const userRef = typeof body.user_ref === 'string' ? body.user_ref.slice(0, 64) : null;
+    if (userRef && !/^[A-Za-z0-9:_-]+$/.test(userRef)) return json({ error: 'bad_user_ref' }, 400);
+    const conversationId = typeof body.conversation_id === 'string'
+      ? body.conversation_id.slice(0, 64) : null;
+    if (conversationId && !/^[A-Za-z0-9:_-]+$/.test(conversationId)) return json({ error: 'bad_conversation_id' }, 400);
+
+    // Idempotency: same key returns the same message, no duplicate queueing.
+    const idemKey = req.headers.get('idempotency-key');
+    if (idemKey) {
+      if (!/^[A-Za-z0-9:_-]{8,128}$/.test(idemKey)) return json({ error: 'bad_idempotency_key' }, 400);
+      const prev = await storeGet(env, `idem:${idemKey}`);
+      if (prev) {
+        const m = await storeGet(env, `msg:${prev.id}`);
+        if (m) return json({ ...publicView(m), read_token: prev.read_token, deduplicated: true }, 200);
+      }
+    }
+    await sweep(env);
+    const all = (await storeList(env, 'msg:')).map(([, v]) => v);
+    const pending = all.filter(m => m.status !== 'done' && now() <= m.expires_at);
+    if (pending.length >= MAX_PENDING_GLOBAL) return json({ error: 'queue_full', fallback: true }, 503);
+    if (userRef && pending.filter(m => m.user_ref === userRef).length >= MAX_PENDING_PER_USER) {
+      return json({ error: 'too_many_pending_for_user', fallback: true }, 429);
+    }
+    // Per-user daily cap (Cairo day), counted in DO storage.
+    if (userRef) {
+      const day = new Date(now() + 2 * 3600000).toISOString().slice(0, 10);
+      const dailyLimit = Number(env.DAILY_LIMIT) || DAILY_LIMIT_PER_USER;
+      const dk = `daily:${userRef}:${day}`;
+      const used = (await storeGet(env, dk)) ?? 0;
+      if (used >= dailyLimit) {
+        return json({ error: 'daily_limit_reached', daily_limit: dailyLimit, fallback: true }, 429);
+      }
+      await storePut(env, dk, used + 1);
+    }
+    const readToken = crypto.randomUUID() + crypto.randomUUID();
     const m = {
-      id: id(), message,
-      user_ref: String(body?.user_ref ?? '').slice(0, 64) || null, // opaque, never email/name
-      status: 'pending', reply: null, claimed_until: null,
+      id: crypto.randomUUID(), message,
+      user_ref: userRef, conversation_id: conversationId,
+      status: 'pending', reply: null, claimed_until: null, claim_token_hash: null,
+      read_token_hash: await sha256Hex(readToken),
       created_at: now(), expires_at: now() + TTL_MS,
     };
     await storePut(env, `msg:${m.id}`, m);
-    return json(publicView(m), 201);
+    if (idemKey) await storePut(env, `idem:${idemKey}`, { id: m.id, read_token: readToken, expires_at: m.expires_at });
+    return json({ ...publicView(m), read_token: readToken }, 201);
   }
 
-  // 2) Cosmo/user polls status/reply
-  const statusMatch = path.match(/^\/v1\/messages\/([0-9a-f-]{36})$/);
-  if (req.method === 'GET' && statusMatch) {
+  // 2) Client polls status/reply
+  const statusMatch = path.match(/^\/v1\/messages\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/);
+  if (statusMatch) {
+    if (req.method !== 'GET') return json({ error: 'method_not_allowed' }, 405);
+    if (await rateLimited(env, `poll:${ip}`, 300)) return json({ error: 'rate_limited' }, 429);
     const m = await storeGet(env, `msg:${statusMatch[1]}`);
     if (!m) return json({ error: 'not_found' }, 404);
+    // When the client presents a read token it must match; enforcement is
+    // switched on with ENFORCE_READ_TOKEN=1 once the client sends it.
+    const presented = req.headers.get('x-read-token');
+    if (m.read_token_hash && (presented || env.ENFORCE_READ_TOKEN === '1')) {
+      if (!presented || (await sha256Hex(presented)) !== m.read_token_hash) {
+        return json({ error: 'unauthorized' }, 401);
+      }
+    }
+    if (m.status !== 'done' && now() > m.expires_at + 60000) await storeDelete(env, `msg:${m.id}`);
     return json(publicView(m));
   }
 
-  // Assistant-only endpoints below
+  // Assistant-only endpoints
   if (path.startsWith('/v1/assistant/')) {
-    if (!tokenOk(req, env)) return json({ error: 'unauthorized' }, 401);
-    if (rateLimited(`assistant:${ip}`, 240)) return json({ error: 'rate_limited' }, 429);
+    if (!(await tokenOk(bearer(req), env.ASSISTANT_TOKEN))) {
+      if (await rateLimited(env, `authfail:${ip}`, 20)) return json({ error: 'rate_limited' }, 429);
+      return json({ error: 'unauthorized' }, 401);
+    }
+    if (await rateLimited(env, `assistant:${ip}`, 240)) return json({ error: 'rate_limited' }, 429);
 
-    if (req.method === 'GET' && path === '/v1/assistant/pending') {
-      const limit = Math.min(20, Math.max(1, Number(url.searchParams.get('limit') || 5)));
-      const all = (await storeList(env))
+    if (path === '/v1/assistant/pending') {
+      if (req.method !== 'GET') return json({ error: 'method_not_allowed' }, 405);
+      await sweep(env);
+      let limit = Number(url.searchParams.get('limit') || 5);
+      if (!Number.isFinite(limit)) limit = 5;
+      limit = Math.min(20, Math.max(1, Math.floor(limit)));
+      const messages = (await storeList(env, 'msg:')).map(([, v]) => v)
         .filter(m => m.status === 'pending' && now() <= m.expires_at)
         .sort((a, b) => a.created_at - b.created_at)
         .slice(0, limit)
-        .map(m => ({ id: m.id, message: m.message, user_ref: m.user_ref, created_at: m.created_at, expires_at: m.expires_at }));
-      return json({ messages: all });
+        .map(m => ({
+          id: m.id, message: m.message, user_ref: m.user_ref,
+          conversation_id: m.conversation_id ?? null,
+          created_at: m.created_at, expires_at: m.expires_at,
+        }));
+      return json({ messages });
     }
 
-    if (req.method === 'POST' && (path === '/v1/assistant/claim' || path === '/v1/assistant/reply')) {
-      let body; try { body = await req.json(); } catch { return json({ error: 'bad_json' }, 400); }
-      const m = await storeGet(env, `msg:${body?.id}`);
+    if (path === '/v1/assistant/claim' || path === '/v1/assistant/reply') {
+      if (req.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
+      const { body, error, status } = await readJson(req);
+      if (error) return json({ error }, status || 400);
+      if (typeof body?.id !== 'string' || !/^[0-9a-f-]{36}$/.test(body.id)) return json({ error: 'bad_id' }, 400);
+      const m = await storeGet(env, `msg:${body.id}`);
       if (!m) return json({ error: 'not_found' }, 404);
       if (m.status === 'done') return json({ error: 'already_done' }, 409);
       if (now() > m.expires_at) return json({ error: 'expired', fallback: true }, 410);
 
       if (path.endsWith('/claim')) {
         if (m.status === 'claimed' && m.claimed_until > now()) return json({ error: 'already_claimed' }, 409);
-        m.status = 'claimed'; m.claimed_until = now() + CLAIM_LEASE_MS;
+        const claimToken = crypto.randomUUID() + crypto.randomUUID();
+        m.status = 'claimed';
+        m.claimed_until = now() + CLAIM_LEASE_MS;
+        m.claim_token_hash = await sha256Hex(claimToken);
         await storePut(env, `msg:${m.id}`, m);
-        return json({ id: m.id, status: 'claimed', claimed_until: m.claimed_until });
+        return json({ id: m.id, status: 'claimed', claimed_until: m.claimed_until, claim_token: claimToken });
       }
-      const reply = String(body?.reply ?? '').trim();
+      // Reply: if a claim token was issued, the replier must present it
+      // (when presented it must match; ENFORCE_CLAIM_TOKEN=1 makes it required).
+      const presentedClaim = typeof body.claim_token === 'string' ? body.claim_token : null;
+      if (m.claim_token_hash && (presentedClaim || env.ENFORCE_CLAIM_TOKEN === '1')) {
+        if (!presentedClaim || (await sha256Hex(presentedClaim)) !== m.claim_token_hash) {
+          return json({ error: 'bad_claim_token' }, 403);
+        }
+      }
+      if (typeof body.reply !== 'string') return json({ error: 'reply_required' }, 400);
+      const reply = body.reply.trim();
       if (!reply || reply.length > MAX_REPLY) return json({ error: 'reply_required_max_12000' }, 400);
+      if (!linksSafe(reply)) return json({ error: 'unsafe_link_in_reply' }, 400);
       m.status = 'done'; m.reply = reply; m.replied_at = now();
       await storePut(env, `msg:${m.id}`, m);
       return json({ id: m.id, status: 'done' });
     }
+    return json({ error: 'not_found' }, 404);
   }
 
   return json({ error: 'not_found' }, 404);
 }
 
-// Single Durable Object holds the queue (strongly consistent, no KV needed).
 export class CosmoQueue {
   constructor(state, env) { this.state = state; this.env = env; }
   fetch(req) { return handle(req, { ...this.env, STORE: this.state.storage }); }
