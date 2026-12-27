@@ -7,7 +7,9 @@ import type {
   ExtractionJobRow,
 } from './types';
 import { extractionPrompt, parseAllowedQuestionTypes } from './prompts';
+import { persistCosmoQuizForJob } from '../cosmoQuizPersist';
 import { hasProviderKeys } from '../providerKeys';
+import type { Env } from '../platform';
 import {
   deriveQuizTitle,
   normalizeQuestions,
@@ -451,6 +453,12 @@ export async function reconcileVisionParentJob(
     processing_lease_expires_at: null,
   });
   await logExtractionPerformance(env, authHeader, parent, providers, 'success', Date.now() - startedAt, total);
+  await persistCosmoQuizForJob(env as unknown as Env, {
+    ...parent,
+    questions_json: questions,
+    quiz_title: deriveQuizTitle(parent.source_file_name),
+    quiz_description: `أسئلة مستخرجة من محتوى ${sourceFileBaseName(parent.source_file_name) || 'الملف الممسوح ضوئيًا'}.`,
+  });
   if (isSafeStoragePath(parent.file_storage_path, parent.user_id)) {
     await deleteSourceFile(env, authHeader, parent.file_storage_path);
   }
@@ -597,6 +605,15 @@ export async function processExtractionJob(
       processing_lease_expires_at: null,
     });
     await logExtractionPerformance(env, authHeader, job, result.provider, 'success', Date.now() - startedAt, result.chunks);
+    // A job the Cosmo handoff created owns its quiz: save it here, so a closed tab cannot leave the
+    // questions inside a job row that nobody turns into a quiz. Every other job is left alone, and a
+    // failure here leaves the questions on the row for the browser to save the old way.
+    await persistCosmoQuizForJob(env as unknown as Env, {
+      ...job,
+      questions_json: result.questions,
+      quiz_title: result.title,
+      quiz_description: result.description,
+    });
     if (isSafeStoragePath(job.file_storage_path, job.user_id)) {
       await deleteSourceFile(env, authHeader, job.file_storage_path);
     }
