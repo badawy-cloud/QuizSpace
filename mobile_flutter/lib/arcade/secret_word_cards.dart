@@ -1114,7 +1114,11 @@ class SwSecretReveal extends StatelessWidget {
           QsSpace.page, QsSpace.md, QsSpace.page, QsSpace.lg),
       child: Column(
         children: [
-          const Spacer(flex: 2),
+          // Even air above and below: the reveal used to keep two fifths of
+          // the slack above the clue and three fifths under the letters,
+          // which left a dead field between the letters and the actions
+          // (main, 2026-12-27).
+          const Spacer(),
           QsRise(
             index: 0,
             child: Column(
@@ -1201,7 +1205,7 @@ class SwSecretReveal extends StatelessWidget {
                 textAlign: TextAlign.center,
                 style: GameType.label(t, size: 13, color: g.brick)),
           ],
-          const Spacer(flex: 3),
+          const Spacer(),
           if (canRevealLetter && !finished) ...[
             SizedBox(
               width: double.infinity,

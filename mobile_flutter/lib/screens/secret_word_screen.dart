@@ -793,12 +793,24 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
               onRestart: _newBoard,
             ),
           );
+          // The board is capped by width, so on a tall phone the leftover
+          // height all landed below the words. The board takes the middle of
+          // that space instead, and the words stay at the bottom where the
+          // thumb already is (main, 2026-12-27). Spacers, not Expanded: the
+          // card keeps its natural height, because stretching it overflowed
+          // by 87px on the shorter viewports the drag suite uses.
           if (fits) {
-            return Column(children: [header, boardCard, bank]);
+            return Column(children: [
+              header,
+              const Spacer(),
+              boardCard,
+              bank,
+            ]);
           }
           return Column(
             children: [
               header,
+              const Spacer(),
               boardCard,
               Expanded(child: SingleChildScrollView(child: bank)),
             ],
