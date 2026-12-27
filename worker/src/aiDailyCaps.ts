@@ -17,6 +17,7 @@
  * pass failClosed instead: there the cost of one uncounted request is a whole document or image
  * job, so an unreadable counter refuses with a retryable 503 rather than spending blind.
  */
+import { isEffectivePaidMembership } from './auth';
 import type { Env } from './platform';
 
 export type AiCapKind =
@@ -75,26 +76,150 @@ export const AI_DAILY_CAPS: Record<AiCapKind, number> = {
   whiteboard: 60,
 };
 
-export const AI_CAP_MESSAGES: Record<AiCapKind, string> = {
-  generation:
-    `وصلت للحد اليومي لإنشاء الاختبارات واستخراج الأسئلة بالذكاء الاصطناعي (${AI_DAILY_CAPS.generation} طلب في اليوم). الحد بيتجدد بعد منتصف الليل بتوقيت UTC.`,
-  explain:
-    'وصلت للحد اليومي لشرح الأسئلة بالذكاء الاصطناعي (150 طلب في اليوم). الحد بيتجدد بعد منتصف الليل بتوقيت UTC.',
-  essay_grade:
-    'وصلت للحد اليومي لتصحيح الأسئلة المقالية بالذكاء الاصطناعي (60 طلب في اليوم). الحد بيتجدد بعد منتصف الليل بتوقيت UTC.',
-  answer_review:
-    'وصلت للحد اليومي لمراجعة إجابات الاختبارات بالذكاء الاصطناعي (200 طلب في اليوم). الحد بيتجدد بعد منتصف الليل بتوقيت UTC.',
-  image_generate:
-    'وصلت للحد اليومي لإنشاء الصور بالذكاء الاصطناعي (20 صورة في اليوم). الحد بيتجدد بعد منتصف الليل بتوقيت UTC.',
-  quiz_title:
-    'وصلت للحد اليومي لاقتراح عناوين الاختبارات بالذكاء الاصطناعي (100 طلب في اليوم). الحد بيتجدد بعد منتصف الليل بتوقيت UTC.',
-  quiz_classify:
-    'وصلت للحد اليومي لتصنيف الاختبارات بالذكاء الاصطناعي (100 طلب في اليوم). الحد بيتجدد بعد منتصف الليل بتوقيت UTC.',
-  web_search:
-    'وصلت للحد اليومي للبحث على الويب (100 بحث في اليوم). الحد بيتجدد بعد منتصف الليل بتوقيت UTC.',
-  whiteboard:
-    'وصلت للحد اليومي لأدوات السبورة البيضاء بالذكاء الاصطناعي (60 طلب في اليوم). الحد بيتجدد بعد منتصف الليل بتوقيت UTC.',
+/**
+ * Per-plan ceilings.
+ *
+ * A cap is about the bill, and the bill follows the plan: a Diamond member running whole papers every
+ * day spends far more than a Free member checking one quiz, and one flat number either starves the
+ * first or overpays for the second. So the kinds that spend a member's own work scale with the plan,
+ * and the three that do not are named below with the reason.
+ *
+ * The plan is read from the member's own users row with the worker's service-role key. Nothing the
+ * client sends can raise a ceiling.
+ */
+export type AiPlanTier = 'free' | 'silver' | 'gold' | 'diamond';
+
+/**
+ * Only these kinds scale. Anything absent keeps AI_DAILY_CAPS[kind] on every plan:
+ * - image_generate is free for everyone by design (providerImages.ts). Its cap is a backstop against
+ *   one account looping the shared provider keys, and a plan must not buy more of a free resource.
+ * - quiz_title and quiz_classify are calls the app makes on the member's behalf, not work they chose
+ *   to spend; a plan tier on them would gate housekeeping rather than their own work.
+ *
+ * Gold is anchored at each kind's previous flat number, so no paying member's ceiling drops.
+ */
+const PLAN_SCALED_CAPS: Partial<Record<AiCapKind, Record<AiPlanTier, number>>> = {
+  // His numbers: 10 / 50 / 150 / 300 a day.
+  generation: { free: 10, silver: 50, gold: 150, diamond: 300 },
+  explain: { free: 10, silver: 50, gold: 150, diamond: 300 },
+  essay_grade: { free: 4, silver: 20, gold: 60, diamond: 120 },
+  answer_review: { free: 10, silver: 65, gold: 200, diamond: 400 },
+  whiteboard: { free: 4, silver: 20, gold: 60, diamond: 120 },
+  web_search: { free: 7, silver: 35, gold: 100, diamond: 200 },
 };
+
+/**
+ * The ceiling when the plan cannot be read: never Free's number, and never below what the kind
+ * allowed before plans existed. A lookup failure must not demote a paying member.
+ */
+const UNREADABLE_PLAN_FLOOR = 100;
+
+/** The ceiling for one kind and one plan; a null tier means the plan could not be read. */
+export function dailyCapFor(kind: AiCapKind, tier: AiPlanTier | null): number {
+  const scaled = PLAN_SCALED_CAPS[kind];
+  if (!scaled) return AI_DAILY_CAPS[kind];
+  if (!tier) return Math.max(UNREADABLE_PLAN_FLOOR, AI_DAILY_CAPS[kind]);
+  return scaled[tier];
+}
+
+/**
+ * The plan a profile row names. Free is not a stored value: it is the absence of an effective paid
+ * membership, which is what isEffectivePaidMembership already decides. A live trial is capped like
+ * Gold, the same precedent the reasoning budget uses (auth.ts).
+ */
+export function planTierFromProfile(profile: Record<string, unknown> | null, now = Date.now()): AiPlanTier {
+  if (!isEffectivePaidMembership(profile, now)) return 'free';
+  const planId = String(profile?.plan_id || '').trim().toLowerCase();
+  const planName = String(profile?.plan_name || '').trim().toLowerCase();
+  if (planId === 'diamond' || /diamond|الماسي|الماسية/.test(planName)) return 'diamond';
+  if (planId === 'gold' || /gold|الذهبي|الذهبية/.test(planName)) return 'gold';
+  if (planId === 'silver' || /silver|الفضي|الفضية/.test(planName)) return 'silver';
+  if (planId.startsWith('trial') || /تجريب|trial/.test(planName)) return 'gold';
+  return 'free';
+}
+
+/**
+ * Resolved once per user per worker instance, because this check already runs count queries on the
+ * hot path and his Supabase is a small instance. One extra row read per user per two minutes rather
+ * than one per AI call; a plan change is invisible for at most that window, which does not matter.
+ * Only a successful read is cached, so a failed one is retried on the next call.
+ */
+const PLAN_CACHE_TTL_MS = 120_000;
+const planCache = new Map<string, { tier: AiPlanTier; at: number }>();
+const planInFlight = new Map<string, Promise<AiPlanTier | null>>();
+
+/** Tests only: the cache is per instance and would otherwise carry a plan between cases. */
+export function resetPlanCacheForTests(): void {
+  planCache.clear();
+  planInFlight.clear();
+}
+
+async function fetchPlanTier(env: Env, userId: string): Promise<AiPlanTier | null> {
+  const key = env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!key || !env.SUPABASE_URL || env.SUPABASE_URL.includes('placeholder')) return null;
+  const url = `${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/users?uid=eq.${encodeURIComponent(userId)}&select=is_premium,is_lifetime,is_founder,renewal_date,plan_id,plan_name&limit=1`;
+  try {
+    const response = await fetch(url, { headers: { apikey: key, Authorization: `Bearer ${key}` } });
+    if (!response.ok) return null;
+    const rows = await response.json() as Array<Record<string, unknown>>;
+    return planTierFromProfile(rows[0] ?? null);
+  } catch (error) {
+    console.error('ai daily cap plan read threw', { error });
+    return null;
+  }
+}
+
+async function readPlanTier(env: Env, userId: string): Promise<AiPlanTier | null> {
+  const cached = planCache.get(userId);
+  if (cached && Date.now() - cached.at < PLAN_CACHE_TTL_MS) return cached.tier;
+  const pending = planInFlight.get(userId);
+  if (pending) return pending;
+  const read = fetchPlanTier(env, userId)
+    .then(tier => {
+      if (tier) planCache.set(userId, { tier, at: Date.now() });
+      return tier;
+    })
+    .finally(() => planInFlight.delete(userId));
+  planInFlight.set(userId, read);
+  return read;
+}
+
+/** The unit each cap counts in, so the number and the sentence always speak of the same thing. */
+const CAP_UNITS: Record<AiCapKind, string> = {
+  generation: 'طلب',
+  explain: 'طلب',
+  essay_grade: 'طلب',
+  answer_review: 'طلب',
+  image_generate: 'صورة',
+  quiz_title: 'طلب',
+  quiz_classify: 'طلب',
+  web_search: 'بحث',
+  whiteboard: 'طلب',
+};
+
+/** The opening sentence per kind. The numbers in the message are computed, never typed in here. */
+const CAP_LEADS: Record<AiCapKind, string> = {
+  generation: 'وصلت للحد اليومي لإنشاء الاختبارات واستخراج الأسئلة بالذكاء الاصطناعي.',
+  explain: 'وصلت للحد اليومي لشرح الأسئلة بالذكاء الاصطناعي.',
+  essay_grade: 'وصلت للحد اليومي لتصحيح الأسئلة المقالية بالذكاء الاصطناعي.',
+  answer_review: 'وصلت للحد اليومي لمراجعة إجابات الاختبارات بالذكاء الاصطناعي.',
+  image_generate: 'وصلت للحد اليومي لإنشاء الصور بالذكاء الاصطناعي.',
+  quiz_title: 'وصلت للحد اليومي لاقتراح عناوين الاختبارات بالذكاء الاصطناعي.',
+  quiz_classify: 'وصلت للحد اليومي لتصنيف الاختبارات بالذكاء الاصطناعي.',
+  web_search: 'وصلت للحد اليومي للبحث على الويب.',
+  whiteboard: 'وصلت للحد اليومي لأدوات السبورة البيضاء بالذكاء الاصطناعي.',
+};
+
+const CAP_RENEWAL = 'الحد بيتجدد بعد منتصف الليل بتوقيت UTC.';
+
+/**
+ * The refusal a member sees: their own ceiling, in the unit the cap counts, and how much of it is
+ * left today.
+ */
+export function buildCapMessage(kind: AiCapKind, cap: number, used: number): string {
+  const remaining = Math.max(0, cap - used);
+  return `${CAP_LEADS[kind]} (${cap} ${CAP_UNITS[kind]} في اليوم). استخدمت ${used} وفاضلك ${remaining} النهاردة. ${CAP_RENEWAL}`;
+}
 
 /** Shown when a fail-closed cap cannot read its counter: a retry, never a charge or a ban. */
 export const AI_CAP_UNAVAILABLE_MESSAGE =
@@ -113,6 +238,9 @@ export interface AiCapVerdict {
   status?: number;
   code?: string;
   message?: string;
+  /** The ceiling this request was judged against, and the plan it came from (null: unreadable). */
+  cap?: number;
+  plan?: AiPlanTier | null;
 }
 
 function startOfUtcDay(now = new Date()): string {
@@ -183,7 +311,13 @@ export async function checkAiDailyCap(
   options: { failClosed?: boolean } = {},
 ): Promise<AiCapVerdict> {
   if (isCapBypassed(env, userId)) return { ok: true, used: null };
-  const used = await countToday(env, userId, kind);
+  // The plan is only read for the kinds that scale with it; a flat kind ignores it entirely.
+  const scalesWithPlan = Boolean(PLAN_SCALED_CAPS[kind]);
+  const [used, tier] = await Promise.all([
+    countToday(env, userId, kind),
+    scalesWithPlan ? readPlanTier(env, userId) : Promise.resolve(null),
+  ]);
+  const cap = dailyCapFor(kind, tier);
   if (used === null) {
     if (options.failClosed) {
       console.error('ai daily cap unavailable, refusing the expensive request (fail-closed)', { user_id: userId, kind });
@@ -192,8 +326,8 @@ export async function checkAiDailyCap(
     console.error('ai daily cap unavailable, allowing the request (fail-open)', { user_id: userId, kind });
     return { ok: true, used: null };
   }
-  if (used >= AI_DAILY_CAPS[kind]) {
-    return { ok: false, status: 429, code: `${kind}_daily_limit`, message: AI_CAP_MESSAGES[kind] };
+  if (used >= cap) {
+    return { ok: false, status: 429, code: `${kind}_daily_limit`, message: buildCapMessage(kind, cap, used), cap, plan: tier };
   }
-  return { ok: true, used };
+  return { ok: true, used, cap, plan: tier };
 }
