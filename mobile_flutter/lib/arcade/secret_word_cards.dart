@@ -1461,9 +1461,12 @@ class _SwRevealTile extends StatelessWidget {
               color: p.trayFill,
               borderRadius: BorderRadius.circular(14),
               border: Border.all(color: p.trayEdge, width: 1.5),
-              boxShadow: [
-                BoxShadow(color: p.trayShadow, offset: const Offset(0, 3)),
-              ],
+              // Flat, like every other card in the app. This was the one
+              // site of the old letterpress offsets that survived the sweep:
+              // the card's own tile lost its shadow and the reveal page's
+              // tile kept a hard 3dp band in the same shadow colour, which
+              // read as a soft drop only because the frame is 1.6x (main,
+              // 2026-12-27).
             ),
             child: SizedBox(
               width: size,
