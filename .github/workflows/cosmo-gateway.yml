@@ -1,0 +1,41 @@
+name: Deploy Cosmo Gateway
+
+on:
+  push:
+    branches: [main]
+    paths: ["cosmo-gateway/**", ".github/workflows/cosmo-gateway.yml"]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cosmo-gateway
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      COSMO_ASSISTANT_TOKEN: ${{ secrets.COSMO_ASSISTANT_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Ensure KV namespace and inject id
+        run: |
+          npm install -g wrangler@4 >/dev/null 2>&1
+          ID=$(wrangler kv namespace list 2>/dev/null | python3 -c "import sys,json; d=json.load(sys.stdin); print(next((n['id'] for n in d if n.get('title') in ('COSMO_KV','cosmo-gateway-COSMO_KV')), ''))" || true)
+          if [ -z "$ID" ]; then
+            OUT=$(wrangler kv namespace create COSMO_KV 2>&1); echo "$OUT"
+            ID=$(echo "$OUT" | grep -oE 'id = "[a-f0-9]+"' | head -1 | cut -d'"' -f2)
+          fi
+          echo "KV id: $ID"
+          test -n "$ID"
+          sed -i "s/REPLACE_ME/$ID/" wrangler.toml
+          cat wrangler.toml
+      - name: Deploy worker
+        run: wrangler deploy
+      - name: Set assistant token secret
+        run: printf '%s' "$COSMO_ASSISTANT_TOKEN" | wrangler secret put ASSISTANT_TOKEN
+      - name: Show worker URL
+        run: wrangler deployments list || true
