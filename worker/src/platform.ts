@@ -60,6 +60,10 @@ export interface Env {
   EXTRACTION_ANSWER_AUDIT?: string;
   /** '1' mounts the temporary provider-evaluation admin route. Off by default. */
   ENABLE_PROVIDER_EVAL?: string;
+  /** '1' routes plain Cosmo text turns through Youssef's assistant gateway, with model fallback. */
+  COSMO_GATEWAY_ENABLED?: string;
+  COSMO_GATEWAY_URL?: string;
+  COSMO_GATEWAY_WAIT_MS?: string;
   /** Cap of offer emails per cron run (daily Resend quota guard). Default 80. */
   OFFER_EMAIL_MAX_PER_RUN?: string;
   ALLOWED_ORIGIN: string;

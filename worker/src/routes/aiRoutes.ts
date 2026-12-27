@@ -28,6 +28,7 @@ import { detectOutputLanguage, findLanguageMismatches, languageExamples, literal
 import { findStatementRows } from '../transcriptionQuestionShape';
 import { generateSectionText, isProviderBusy, mercury3Retired, providerMeetsTier, providerRetryAfterMs } from '../providerChain';
 import { runCosmoToolTurn } from '../cosmoToolTurn';
+import { tryCosmoGateway } from '../cosmoGateway';
 import { startFlowJob, finishFlowJob, reportFlowJobProgress } from '../extractionFlowJob';
 import type { FlowJobInput } from '../extractionFlowJob';
 import { capRowsToPaperNumbering, dropFailedOptionRows } from '../extraction/scanRowLimits';
@@ -2483,6 +2484,17 @@ ${extraInstruction}`;
     }
     messages.push({ role: 'user', content: await prepareCosmoUserContent(body, env, userId) });
 
+    // Plain text turns go to Youssef's assistant gateway first. Attachments, file/quiz intents and
+    // answer review keep their existing tool/provider paths, so PDF/file behaviour is unchanged.
+    if (!isAnswerReviewRequest && !hasAttachment && !detectFileIntent(body.prompt, false) && !detectQuizIntent(body.prompt)) {
+      const gateway = await tryCosmoGateway(env, { prompt: body.prompt, history, conversationId: body.conversationId, userId: String(userId) });
+      if (gateway) {
+        meta.setAiOperation('cosmo_chat'); meta.setAiProvider(gateway.provider); meta.setAiModel(gateway.model);
+        if (userId !== 'guest') await logAiPerformance(env, authHeader, { user_id: userId, operation: 'cosmo_chat', provider: gateway.provider, model: gateway.model, status: 'success', latency_ms: Date.now() - startTime });
+        return json({ text: stripEmoji(gateway.text) }, 200, headers);
+      }
+    }
+
     {
       let att = attachmentInputs[0] ?? null;
       // "edit the Word file you just made", with nothing attached: load the caller's own latest generated file.
@@ -2715,6 +2727,16 @@ ${extraInstruction}`;
           }
         }, COSMO_STREAM_KEEPALIVE_MS);
         try {
+          if (!hasCosmoAttachment(body) && !detectFileIntent(body.prompt, false) && !detectQuizIntent(body.prompt)) {
+            const gateway = await tryCosmoGateway(env, { prompt: body.prompt, history, conversationId: body.conversationId, userId: String(userId) });
+            if (gateway) {
+              meta.setAiProvider(gateway.provider); meta.setAiModel(gateway.model);
+              if (userId !== 'guest') await logAiPerformance(env, authHeader, { user_id: userId, operation: 'cosmo_chat', provider: gateway.provider, model: gateway.model, status: 'success', latency_ms: Date.now() - startTime });
+              send({ choices: [{ delta: { content: stripEmoji(gateway.text) } }] });
+              try { controller.enqueue(encoder.encode('data: [DONE]\n\n')); } catch { /* client gone */ }
+              return;
+            }
+          }
           // One implementation of the turn, shared with the regular chat route: same tool set, same guards,
           // same safety nets. The events it emits are exactly the frames this stream used to send itself.
           const turn = await runCosmoToolTurn({

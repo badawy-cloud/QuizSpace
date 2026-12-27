@@ -30,6 +30,10 @@ EXTRACTION_ANSWER_AUDIT = "1"
 # with a member's 120 requests or 30 files. Comma separated, case-insensitive, read from the
 # caller's verified JWT. Clear the value to meter every account again.
 COSMO_UNMETERED_EMAILS = "qa.agent.test.20260903@gmail.com"
+# Plain Cosmo text turns go to Youssef's assistant gateway first; current models remain the fallback.
+COSMO_GATEWAY_ENABLED = "1"
+COSMO_GATEWAY_URL = "https://cosmo-gateway.yo01009950871.workers.dev"
+COSMO_GATEWAY_WAIT_MS = "45000"
 
 [triggers]
 # Two ticks. The quarter hour carries everything that sweeps, mails and expires. The five-minute tick
