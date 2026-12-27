@@ -4,6 +4,7 @@
  * result back. Nothing here writes data. generate_quiz only validates its arguments and returns a UI action: the
  * browser then starts the same extraction-job / batch pipeline the generate button uses, under the user's own session.
  */
+import { createCosmoQuizJob } from './cosmoQuizHandoff';
 import type { Env } from './platform';
 import { hasGoldOrDiamondAccess } from './auth';
 import { isWebSearchEnabled, searchWebWithTavily } from './services/webSearchService';
@@ -43,7 +44,7 @@ export type CosmoAction =
   | { type: 'navigate'; page: CosmoPage }
   | { type: 'quiz'; id: string }
   | { type: 'whiteboard'; topic: string }
-  | { type: 'generate_quiz'; topic: string; amount: number; difficulty: string; mode: 'generate' | 'extract' }
+  | { type: 'generate_quiz'; topic: string; amount: number; difficulty: string; mode: 'generate' | 'extract'; jobId?: string }
   | (CosmoFileActionBase & { format: 'txt' | 'md' | 'pdf' | 'csv'; content: string; textPdf?: boolean })
   | (CosmoFileActionBase & { format: 'pdf' | 'docx' | 'xlsx' | 'pptx'; link: { url: string; path: string; expiresAt: string } })
   | (CosmoFileActionBase & { format: 'pdf'; chart: CosmoChartSpec });
@@ -380,6 +381,16 @@ export interface CosmoToolContext {
   state?: { read: boolean };
   /** What the request itself says: the person's own words, the attachment text, and the recent turns. */
   requestText?: string;
+  /**
+   * The client asked the server to own the quiz job rather than hand it an action to run itself.
+   * Only a request that carries a file can be handed off: a job needs a source in storage.
+   */
+  quizJobHandoff?: boolean;
+  conversationId?: string;
+  clientMessageId?: string;
+  /** The caller's Authorization header, for the database work the handoff does. */
+  authHeader?: string;
+  executionCtx?: { waitUntil(promise: Promise<unknown>): void };
 }
 
 const b64ToBytes = (b64: string) => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
@@ -484,11 +495,28 @@ export async function runCosmoTool(call: CosmoToolCall, ctx: CosmoToolContext): 
       const amount = rawAmount > 0 ? Math.min(500, Math.max(3, rawAmount)) : 0;
       const difficulty = ['سهل', 'متوسط', 'صعب'].includes(String(args.difficulty)) ? String(args.difficulty) : 'متوسط';
       const mode = args.mode === 'extract' ? 'extract' : 'generate';
+      const action: { type: 'generate_quiz'; topic: string; amount: number; difficulty: string; mode: 'generate' | 'extract'; jobId?: string } = { type: 'generate_quiz', topic, amount, difficulty, mode };
+      // The handoff: the server creates the job so the quiz is made even if the tab closes, and the
+      // action carries its id. Every failure returns nothing and the old action goes out unchanged.
+      if (ctx.quizJobHandoff && ctx.attachment) {
+        const job = await createCosmoQuizJob(
+          { env: ctx.env, userId: ctx.userId, authHeader: ctx.authHeader || '', executionCtx: ctx.executionCtx },
+          {
+            conversationId: ctx.conversationId || '',
+            clientMessageId: ctx.clientMessageId || '',
+            attachment: ctx.attachment,
+            args: { topic, amount, difficulty, mode },
+          },
+        );
+        if (job) action.jobId = job.jobId;
+      }
       return {
         ok: true,
         label: 'بدأت توليد الاختبار',
-        result: 'بدأ توليد الاختبار الآن بنفس مسار زر التوليد، وسيظهر في المحادثة عند اكتماله.',
-        action: { type: 'generate_quiz', topic, amount, difficulty, mode },
+        result: action.jobId
+          ? 'بدأ توليد الاختبار على السيرفر، وسيظهر في المحادثة عند اكتماله حتى لو قفلت الصفحة.'
+          : 'بدأ توليد الاختبار الآن بنفس مسار زر التوليد، وسيظهر في المحادثة عند اكتماله.',
+        action,
       };
     }
     if (name === 'create_file') {

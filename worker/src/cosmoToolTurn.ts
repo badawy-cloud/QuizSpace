@@ -51,6 +51,13 @@ export interface CosmoToolTurnArgs {
   attachment?: CosmoAttachment;
   attachments?: CosmoAttachment[];
   reasoning_effort?: 'low' | 'medium' | 'high';
+  /** The client asked the server to own the quiz job (quizJobHandoff), with the ids that key it. */
+  quizJobHandoff?: boolean;
+  conversationId?: string;
+  clientMessageId?: string;
+  /** Needed by the handoff's database work, and by the inline start when the queue refuses. */
+  authHeader?: string;
+  executionCtx?: { waitUntil(promise: Promise<unknown>): void };
   /** Streaming routes pass their send; a plain route passes nothing and gets the events back. */
   onEvent?: (event: CosmoToolTurnEvent) => void;
 }
@@ -89,7 +96,16 @@ export async function runCosmoToolTurn(args: CosmoToolTurnArgs): Promise<CosmoTo
   };
   const work = [...messages] as any[];
   const requestOptions = { timeoutMs: 60_000, reasoning_effort: args.reasoning_effort, preferInception: true };
-  const ctx = { env, request, userId, isGuest, attachment: args.attachment, attachments: args.attachments } as any;
+  const ctx = {
+    env, request, userId, isGuest,
+    attachment: args.attachment,
+    attachments: args.attachments,
+    quizJobHandoff: args.quizJobHandoff,
+    conversationId: args.conversationId,
+    clientMessageId: args.clientMessageId,
+    authHeader: args.authHeader,
+    executionCtx: args.executionCtx,
+  } as any;
   // One state for the whole turn: read_file sets it and the edit tools read it, whichever round they run in.
   const state = { read: false };
 

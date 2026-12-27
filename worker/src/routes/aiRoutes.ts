@@ -2521,6 +2521,12 @@ ${extraInstruction}`;
           attachment: att,
           attachments: attachmentInputs,
           reasoning_effort,
+          // The handoff is opt-in per request, and it needs the ids that make one message one job.
+          quizJobHandoff: body.quizJobHandoff === true,
+          conversationId: typeof body.conversationId === 'string' ? body.conversationId : '',
+          clientMessageId: typeof body.clientMessageId === 'string' ? body.clientMessageId : '',
+          authHeader,
+          executionCtx: context.executionCtx,
         });
         // Every chip the turn produced, in order, plus the last one under the old key: a member who asked for
         // two steps should see two steps, and anything that reads `cosmo_tool` today keeps working.
