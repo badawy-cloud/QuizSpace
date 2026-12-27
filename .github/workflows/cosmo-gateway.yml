@@ -24,7 +24,9 @@ jobs:
       - name: Ensure KV namespace and inject id
         run: |
           npm install -g wrangler@4 >/dev/null 2>&1
-          ID=$(wrangler kv namespace list 2>/dev/null | python3 -c "import sys,json; d=json.load(sys.stdin); print(next((n['id'] for n in d if n.get('title') in ('COSMO_KV','cosmo-gateway-COSMO_KV')), ''))" || true)
+          wrangler --version; wrangler whoami || true
+          wrangler kv namespace list > /tmp/kv.json 2>/tmp/kv.err; echo "kv list exit $?"; cat /tmp/kv.err; head -c 2000 /tmp/kv.json; echo
+          ID=$(python3 -c "import json; d=json.load(open('/tmp/kv.json')); print(next((n['id'] for n in d if n.get('title') in ('COSMO_KV','cosmo-gateway-COSMO_KV')), ''))" 2>/dev/null || true)
           if [ -z "$ID" ]; then
             OUT=$(wrangler kv namespace create COSMO_KV 2>&1); echo "$OUT"
             ID=$(echo "$OUT" | grep -oE 'id = "[a-f0-9]+"' | head -1 | cut -d'"' -f2)
