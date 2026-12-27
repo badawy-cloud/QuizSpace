@@ -98,7 +98,8 @@ export function CosmoAudioPlayer({ src, theme, onUnplayable }: { src: string; th
         />
       </span>
 
-      <span className="shrink-0 text-[11px] tabular-nums" style={{ color: theme.SUBTLE_TEXT }}>
+      {/* The times read left to right even in a right-to-left row: bidi would otherwise print 0:21 / 0:00. */}
+      <span className="shrink-0 text-[11px] tabular-nums" style={{ color: theme.SUBTLE_TEXT }} dir="ltr">
         {formatAudioTime(current)} / {formatAudioTime(duration)}
       </span>
     </span>
