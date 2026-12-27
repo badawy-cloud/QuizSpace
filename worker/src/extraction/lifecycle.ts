@@ -7,6 +7,7 @@ import type {
   ExtractionJobRow,
 } from './types';
 import { extractionPrompt, parseAllowedQuestionTypes } from './prompts';
+import { inspectExtraction } from './suspicion';
 import { persistCosmoQuizForJob } from '../cosmoQuizPersist';
 import { hasProviderKeys } from '../providerKeys';
 import type { Env } from '../platform';
@@ -423,21 +424,33 @@ export async function reconcileVisionParentJob(
 
   const allowedTypes = parseAllowedQuestionTypes(parent.custom_instruction);
   const questions = normalizeQuestions(completed.flatMap(chunk => normalizeQuestions(chunk.questions_json, allowedTypes)), allowedTypes);
+  // A paper with no questions in it is a real answer, not a failure: a member who uploads a sheet of
+  // notes should be told the file holds no questions, not shown a broken-service message. The job
+  // completes with nothing in it and says so.
   if (!questions.length) {
     await updateClaimedJob(env, authHeader, parent.id, parentToken, {
-      status: 'error',
+      status: 'complete',
       processed_chunks: total,
       total_chunks: total,
-      progress_message: 'لم تُستخرج أسئلة صالحة من الملف الممسوح.',
-      error_message: 'لم يتم العثور على أسئلة واضحة في الملف المرفوع.',
+      progress_percentage: 100,
+      progress_message: 'الملف مفيهوش أسئلة.',
+      error_message: null,
+      warnings: ['الملف مفيهوش أسئلة واضحة، فمفيش حاجة اتحولت لاختبار.'],
+      completed_at: new Date().toISOString(),
       processing_token: null,
       processing_lease_expires_at: null,
     });
-    await logExtractionPerformance(env, authHeader, parent, 'xkiro', 'error', Date.now() - startedAt, total, 'لم يتم العثور على أسئلة واضحة من الأجزاء المعالجة.');
+    await logExtractionPerformance(env, authHeader, parent, 'xkiro', 'success', Date.now() - startedAt, total);
     return;
   }
 
   const providers = [...new Set(completed.map(chunk => chunk.provider).filter(Boolean))].join(', ') || 'xkiro';
+  // The verdict rides on the job so a suspicious extraction is countable, and so the page-level pass
+  // has one place to hang off when it lands.
+  const verdict = inspectExtraction(
+    questions as Array<{ text?: unknown; correctAnswer?: unknown; correctIndex?: unknown }>,
+    completed.map(chunk => String((chunk as { source_text?: unknown }).source_text || '')).join('\n'),
+  );
   await updateClaimedJob(env, authHeader, parent.id, parentToken, {
     status: 'complete',
     progress_percentage: 100,
@@ -448,6 +461,9 @@ export async function reconcileVisionParentJob(
     quiz_title: deriveQuizTitle(parent.source_file_name),
     quiz_description: `أسئلة مستخرجة من محتوى ${sourceFileBaseName(parent.source_file_name) || 'الملف الممسوح ضوئيًا'}.`,
     provider: providers,
+    warnings: verdict.suspicious
+      ? [`مراجعة مطلوبة: ${verdict.reasons.join('، ')} (${verdict.extracted} سؤال، ${verdict.markers} علامة في الورقة).`]
+      : null,
     completed_at: new Date().toISOString(),
     processing_token: null,
     processing_lease_expires_at: null,
