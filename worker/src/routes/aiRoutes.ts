@@ -2489,8 +2489,12 @@ ${extraInstruction}`;
     // answered in this response with one honest sentence, and the explanation is handed to the gateway
     // and written into the same conversation as its own Cosmo message when it is ready. The member
     // stops waiting two silent minutes; nothing is lost if they close the tab.
+    // A voice note is a file turn too, but the vision check that defines `hasAttachment` only counts
+    // images and PDFs, so audio is looked for on its own.
+    const audioInput = attachmentInputs.find(item => String(item?.mimeType || '').startsWith('audio/'));
+    const hasFileTurn = hasAttachment || Boolean(audioInput);
     let deferReason = 'not-attachment';
-    if (!hasAttachment) deferReason = 'no-attachment';
+    if (!hasFileTurn) deferReason = 'no-attachment';
     else if (isAnswerReviewRequest) deferReason = 'answer-review';
     else if (detectFileIntent(body.prompt, false)) deferReason = 'file-intent';
     else if (detectQuizIntent(body.prompt)) deferReason = 'quiz-intent';
@@ -2498,7 +2502,7 @@ ${extraInstruction}`;
     else if (userId === 'guest' || userId === 'placeholder-user') deferReason = 'guest';
     else deferReason = 'eligible';
     if (deferReason === 'eligible') {
-      const source = attachmentInputs[0];
+      const source = audioInput || attachmentInputs[0];
       const kind = String(source?.mimeType || '').startsWith('audio/') ? 'voice' as const : 'file' as const;
       // The file gets an address on our own domain, and its words go into the message as well: the
       // assistant on the other side will not open a link that is not ours, and a link alone tells it
