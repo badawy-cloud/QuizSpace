@@ -263,6 +263,32 @@ describe('model chunk marker counting', () => {
     expect(result.provider).toContain('mock/mock-model');
   });
 
+  it('fills the answer text when the model answers with the index alone', async () => {
+    // Inception answered the text-file probe with correctIndex and no correctAnswer text, and every
+    // stored row carried correctIndex 1 with correctAnswer "". The record must be complete without
+    // anything downstream deriving it.
+    const indexOnly = modelQuestion(1);
+    delete (indexOnly as any).correctAnswer;
+    generate.mockResolvedValue(modelReply([indexOnly]));
+
+    const result = await extractQuestionsFromText(source, {} as any, mcqOnly);
+
+    expect(result.questions).toHaveLength(1);
+    expect(result.questions[0].correctIndex).toBe(0);
+    expect(result.questions[0].correctAnswer).toBe('First numbered option');
+  });
+
+  it('treats an index past the last option as no key and flags the row for review', async () => {
+    const outOfRange = { ...modelQuestion(1), correctIndex: 9, correctAnswer: '' };
+    generate.mockResolvedValue(modelReply([outOfRange]));
+
+    const result = await extractQuestionsFromText(source, {} as any, mcqOnly);
+
+    expect(result.questions[0].correctIndex).toBe(-1);
+    expect(result.questions[0].correctAnswer).toBe('');
+    expect(result.questions[0].reviewRequired).toBe(true);
+  });
+
   it('retries the chunk halves when the model returns zero questions', async () => {
     generate
       .mockResolvedValueOnce(modelReply([]))

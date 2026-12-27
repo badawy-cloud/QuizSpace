@@ -189,11 +189,20 @@ function normalizeQuestions(raw: any, allowedTypes: AllowedQuestionType[] = ['mc
       ? rawIndex
       : typeof rawIndex === 'string' && /^\s*\d+\s*$/.test(rawIndex) ? Number(rawIndex.trim()) : NaN;
     let correctIndex = Number.isInteger(parsedIndex) && parsedIndex >= 0 ? parsedIndex : -1;
+    // An index that points past the last option is not a key at all. Left as it was, the row stored a
+    // number no option answers and still read as answered, so it was never flagged for review.
+    if (correctIndex >= options.length) correctIndex = -1;
     if (correctIndex < 0 && correctAnswer && options.length > 0) {
       const answerKey = normalize(correctAnswer);
       const matchedIndex = options.findIndex(option => normalize(option) === answerKey);
       if (matchedIndex >= 0) correctIndex = matchedIndex;
     }
+    // A model that answers with the index alone left the record holding a key and a blank answer, even
+    // though the option it points at was right there: every row of the stored quiz carried correctIndex
+    // and correctAnswer "". The record has to be complete on its own - the text at the resolved index is
+    // the answer - so nothing downstream has to derive it. A row with no resolvable index keeps whatever
+    // answer text it arrived with, and reviewRequired already covers it.
+    const resolvedAnswer = correctIndex >= 0 && correctIndex < options.length ? options[correctIndex] : correctAnswer;
 
     const parsedNumber = Number(item.number);
     questions.push({
@@ -202,7 +211,7 @@ function normalizeQuestions(raw: any, allowedTypes: AllowedQuestionType[] = ['mc
       type,
       options: type === 'essay' ? [] : options,
       correctIndex,
-      correctAnswer,
+      correctAnswer: resolvedAnswer,
       explanation: item.explanation == null ? '' : repairArabicGlyphRuns(String(item.explanation).trim()),
       extractionMethod: item.extractionMethod === 'direct' ? 'direct' : undefined,
       sourceText: typeof item.sourceText === 'string' ? item.sourceText : undefined,
