@@ -148,6 +148,12 @@ void main() {
 
   });
 
+  /// Badge medallion art, so a capture can warm it at its resized key.
+  final badgeAssets = <String>[
+    for (final f in Directory('assets/badges').listSync().whereType<File>())
+      f.path,
+  ];
+
   // Home reads the device's copy of the profile before the server, so
   // the plugin has to answer here or the skeleton never lifts.
   setUp(() => SharedPreferences.setMockInitialValues({}));
@@ -199,17 +205,43 @@ void main() {
         context,
       );
     });
-    // Let the resized decodes the widgets asked for actually land: inside
-    // runAsync the real event loop runs, so an Image's own decode finishes
-    // and the next pump paints it instead of an empty tile.
-    await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 400)));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 900));
     await tester.pump(const Duration(milliseconds: 400));
   }
 
   Future<void> capture(WidgetTester tester, String name) async {
+    // Widgets ask for their art at a resized key (cacheWidth), which the
+    // plain precache in pumpShell does not cover. Without this the avatar
+    // frame, the badge medallions and the logo are still decoding when the
+    // frame is taken and come out blank (2026-12-27).
+    await tester.runAsync(() async {
+      final ctx = tester.element(find.byType(MaterialApp));
+      for (var w = 100; w <= 240; w++) {
+        await precacheImage(
+          ResizeImage(
+              const AssetImage(
+                  'assets/frames/frame-royal-emerald-transparent.webp'),
+              width: w),
+          ctx,
+        );
+      }
+      for (final asset in badgeAssets) {
+        for (var w = 80; w <= 88; w++) {
+          await precacheImage(
+              ResizeImage(AssetImage(asset), width: w), ctx);
+        }
+      }
+      for (final logo in [
+        'assets/quizspace-logo.webp',
+        'assets/quizspace-logo-dark.webp',
+      ]) {
+        for (var w = 56; w <= 64; w++) {
+          await precacheImage(ResizeImage(AssetImage(logo), width: w), ctx);
+        }
+      }
+    });
+    await tester.pump();
     await tester.runAsync(() async {
       final boundary = tester.renderObject(find.byType(RepaintBoundary).first)
           as RenderRepaintBoundary;
