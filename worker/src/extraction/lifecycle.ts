@@ -8,6 +8,7 @@ import type {
 } from './types';
 import { extractionPrompt, parseAllowedQuestionTypes } from './prompts';
 import { inspectExtraction } from './suspicion';
+import { providerCompleter, runPagePass, splitPages, unreadablePaperMessage } from './pagePass';
 import { persistCosmoQuizForJob } from '../cosmoQuizPersist';
 import { hasProviderKeys } from '../providerKeys';
 import type { Env } from '../platform';
@@ -40,7 +41,7 @@ import {
   extractJobQuiz,
   parseJson,
 } from './aiPipeline';
-import { PDF_TEXT_LAYER_REJECTED, PdfTextLayerRejectedError } from '../documentExtraction';
+import { PDF_TEXT_LAYER_REJECTED, PdfTextLayerRejectedError, extractPdfTextContent } from '../documentExtraction';
 import { apiFailureFrom, formatApiFailure, readApiFailureDetail } from '../apiFailure';
 
 export const LEASE_MS = 5 * 60 * 1000;
@@ -619,10 +620,69 @@ export async function processExtractionJob(
       await logExtractionPerformance(env, authHeader, job, result.provider, 'success', Date.now() - startedAt, result.chunks);
       return;
     }
-    const singlePassVerdict = inspectExtraction(
+    // The suspicion verdict is the trigger for the page pass: a paper that came out wrong is read again
+    // page by page, and the questions are taken from where the map found them. A paper that still does
+    // not hold up is not saved as a quiz at all.
+    let sourceText = '';
+    try {
+      sourceText = job.file_mime_type === 'application/pdf' ? await extractPdfTextContent(source) : '';
+    } catch {
+      sourceText = '';
+    }
+    let singlePassVerdict = inspectExtraction(
       result.questions as Array<{ text?: unknown; correctAnswer?: unknown; correctIndex?: unknown }>,
-      '',
+      sourceText,
     );
+    let pagePassRan = false;
+    if (singlePassVerdict.suspicious) {
+      const pages = splitPages(sourceText);
+      if (pages.length) {
+        pagePassRan = true;
+        await updateClaimedJob(env, authHeader, job.id, token, {
+          progress_percentage: 70,
+          progress_message: 'النتيجة مش مطابقة للورقة؛ جارٍ إعادة القراءة صفحة صفحة.',
+        });
+        const pass = await runPagePass(pages, providerCompleter(env as unknown as Env), async (done, total) => {
+          await updateClaimedJob(env, authHeader, job.id, token, {
+            progress_percentage: Math.min(95, 70 + Math.round((done / Math.max(total, 1)) * 25)),
+            progress_message: `إعادة قراءة الصفحة ${done}/${total} لتحديد مكان السؤال والإجابة.`,
+          });
+        });
+        if (pass.questions.length) {
+          result.questions = pass.questions.map(question => ({
+            number: question.number,
+            text: question.text,
+            type: 'essay',
+            options: [],
+            correctAnswer: question.answer || '',
+            correctIndex: -1,
+            explanation: '',
+          })) as typeof result.questions;
+          singlePassVerdict = inspectExtraction(
+            result.questions as Array<{ text?: unknown; correctAnswer?: unknown; correctIndex?: unknown }>,
+            sourceText,
+          );
+        }
+      }
+    }
+    // Still not believable after a second, page-level read: save nothing rather than a quiz the member
+    // would have to solve and could not be graded. The job says so in the member's own words.
+    if (pagePassRan && singlePassVerdict.suspicious) {
+      await updateClaimedJob(env, authHeader, job.id, token, {
+        status: 'complete',
+        progress_percentage: 100,
+        processed_chunks: result.chunks,
+        total_chunks: result.chunks,
+        progress_message: 'الورقة مقدرتش تتقرا صح.',
+        questions_json: [],
+        warnings: [unreadablePaperMessage()],
+        completed_at: new Date().toISOString(),
+        processing_token: null,
+        processing_lease_expires_at: null,
+      });
+      await logExtractionPerformance(env, authHeader, job, result.provider, 'success', Date.now() - startedAt, result.chunks);
+      return;
+    }
     const singlePassWarnings = [
       ...(result.warnings ?? []),
       ...(singlePassVerdict.suspicious
