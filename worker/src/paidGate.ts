@@ -36,6 +36,29 @@ export const PAID_AI_PATHS: ReadonlySet<string> = new Set([
   '/api/ai/lesson-stt',
 ]);
 
+/**
+ * Creation is paid; the rest of the extraction surface is not.
+ *
+ * This is the one place where adding a path to PAID_AI_PATHS would be the wrong fix. That path also
+ * serves GET list/read and the control POSTs (pause, resume, cancel, retry-failed), so gating it by
+ * path would lock a lapsed member out of the job they already have and out of cancelling it - the
+ * same rule the whiteboard comment above protects: a lapsed plan keeps the work, it only stops new
+ * work. Only a POST that creates a new job spends model work, so only that is gated here.
+ *
+ * Ordering matters and is not an accident: this runs in index.ts before the routes are dispatched, so
+ * a refused create is refused before the daily cap is counted and before any job row or model call
+ * exists. A refused create costs nothing.
+ */
+const PAID_AI_CREATE_PATHS: ReadonlySet<string> = new Set([
+  '/api/ai/extraction-jobs',
+]);
+
+/** A path is paid if it is on the list, or if it is a create on a path that only pays for creates. */
+function isPaidRequest(request: Request, path: string): boolean {
+  if (PAID_AI_PATHS.has(path)) return true;
+  return request.method === 'POST' && PAID_AI_CREATE_PATHS.has(path);
+}
+
 /** Not a member: say what the feature costs, not that something went wrong. */
 export const PLAN_REQUIRED_TEXT =
   'مساعد كوزمو والمميزات المدفوعة متاحة لأصحاب الباقات فقط. جدّد باقتك أو اشترك من صفحة الاشتراك، وكل حاجة مجانية في الموقع هتفضل شغالة زي ما هي.';
@@ -56,7 +79,7 @@ export async function requirePaidAssistant(
   userId: string,
 ): Promise<Response | null> {
   const path = routePath(request);
-  if (!PAID_AI_PATHS.has(path)) return null;
+  if (!isPaidRequest(request, path)) return null;
   const verdict = await getPaidMembershipVerdict(request, env, userId);
   if (verdict === 'paid') return null;
   const unverified = verdict === 'unverified';
