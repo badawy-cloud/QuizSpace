@@ -72,7 +72,11 @@ class _Stub extends QuizSpaceRepository {
 
   @override
   Future<List<QuizModel>> loadPublicQuizzes(
-          {String search = '', String category = '', String tag = '', int limit = 20, int offset = 0}) async =>
+          {String search = '',
+          String category = '',
+          String tag = '',
+          int limit = 20,
+          int offset = 0}) async =>
       const [
         QuizModel(
           id: 's1',
@@ -237,31 +241,25 @@ void main() {
       expect(ids.toSet().length, 28, reason: 'no destination twice');
       expect(
           ids,
-          containsAll(
-              [
-                'bookmarks',
-                'classrooms',
-                'community',
-                'messages',
-                'notifications',
-                'daily-tasks',
-                'offers',
-                'billing',
-                'mock-exam',
-                'knowledge-duel'
-              ]));
+          containsAll([
+            'bookmarks',
+            'classrooms',
+            'community',
+            'messages',
+            'notifications',
+            'daily-tasks',
+            'offers',
+            'billing',
+            'mock-exam',
+            'knowledge-duel'
+          ]));
       expect(
         [for (final g in drawer.groups) g.label],
         ['تعلّم', 'تواصل', 'تقدّمي', 'أدوات', 'حساب', 'الإدارة'],
       );
       final account = drawer.groups.firstWhere((g) => g.label == 'حساب');
-      expect([for (final d in account.destinations) d.id], [
-        'notifications',
-        'profile',
-        'customization',
-        'settings',
-        'support'
-      ]);
+      expect([for (final d in account.destinations) d.id],
+          ['notifications', 'profile', 'customization', 'settings', 'support']);
       expect(
         account.destinations[1].label,
         'حسابي',
@@ -341,8 +339,8 @@ void main() {
           findsNothing,
           reason: 'the others stay quiet');
 
-      await tester.tap(find.descendant(
-          of: bar, matching: find.bySemanticsLabel('استكشاف')));
+      await tester.tap(
+          find.descendant(of: bar, matching: find.bySemanticsLabel('استكشاف')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 600));
       expect(tester.widget<QsBottomBar>(bar).selectedIndex, 1);
@@ -352,16 +350,15 @@ void main() {
         findsOneWidget,
       );
 
-      await tester.tap(find.descendant(
-          of: bar, matching: find.bySemanticsLabel('حسابي')));
+      await tester.tap(
+          find.descendant(of: bar, matching: find.bySemanticsLabel('حسابي')));
       semantics.dispose();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 600));
       expect(tester.widget<QsBottomBar>(bar).selectedIndex, 3);
     });
 
-    testWidgets('centre «+» goes straight to creating a quiz',
-        (tester) async {
+    testWidgets('centre «+» goes straight to creating a quiz', (tester) async {
       await pumpShell(tester, app(stub: _Stub()));
       final bar = find.byType(QsBottomBar);
       final centre = find.descendant(
@@ -672,6 +669,22 @@ void main() {
     testWidgets('shell no bottom selection 390 dark', (tester) async {
       await shot(tester, 'shell-categories-390-dark',
           dark: true, initialTab: 'categories');
+    });
+    // The two bars, redesigned together (Youssef, 2026-12-27 06:39-06:42):
+    // home and حسابي, both modes, plus the smallest phone.
+    testWidgets('shell home 320 light', (tester) async {
+      await shot(tester, 'shell-home-320-light', width: 320);
+    });
+    testWidgets('shell profile 390 light', (tester) async {
+      await shot(tester, 'shell-profile-390-light', initialTab: 'profile');
+    });
+    testWidgets('shell profile 390 dark', (tester) async {
+      await shot(tester, 'shell-profile-390-dark',
+          dark: true, initialTab: 'profile');
+    });
+    testWidgets('shell profile 320 light', (tester) async {
+      await shot(tester, 'shell-profile-320-light',
+          initialTab: 'profile', width: 320);
     });
   });
 }

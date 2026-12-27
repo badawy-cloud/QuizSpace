@@ -12,7 +12,6 @@ import '../models/billing_models.dart';
 import '../models/profile_models.dart';
 import '../services/permissions_service.dart';
 import '../widgets/billing_widgets.dart';
-import '../widgets/mascot/cosmo_mascot.dart';
 import 'billing_screen.dart';
 import 'offers_screen.dart';
 
@@ -461,81 +460,65 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
         QsRise(index: 1, child: widget.couponStrip!),
       ],
       const SizedBox(height: QsSpace.lg),
-      Row(
-        children: [
-          Expanded(
-            child: QsRise(
-              index: 1,
-              child: _OdometerStat(
-                  value: profile.createdQuizzes.length,
-                  label: 'اختبارات منشورة',
-                  icon: Icons.menu_book_rounded),
-            ),
+      // Four numbers on one rule, not four bordered cards: the numbers are
+      // a sentence about the account, and a card each made them look like
+      // four buttons (Youssef, 2026-12-27 06:39).
+      Container(
+        padding: const EdgeInsets.symmetric(vertical: QsSpace.md),
+        decoration: BoxDecoration(
+          border: Border(
+            top: BorderSide(color: t.line),
+            bottom: BorderSide(color: t.line),
           ),
-          const SizedBox(width: QsSpace.sm),
-          Expanded(
-            child: QsRise(
-              index: 2,
-              child: _OdometerStat(
-                  value: totalQuestions,
-                  label: 'سؤال محفوظ',
-                  icon: Icons.help_outline_rounded),
-            ),
-          ),
-        ],
-      ),
-      const SizedBox(height: QsSpace.sm),
-      Row(
-        children: [
-          Expanded(
-            child: QsRise(
-              index: 3,
-              child: _OdometerStat(
-                  value: totalPlays,
-                  label: 'مرات الحل',
-                  icon: Icons.groups_rounded),
-            ),
-          ),
-          const SizedBox(width: QsSpace.sm),
-          Expanded(
-            child: QsRise(
-              index: 4,
-              child: _OdometerStat(
-                value: null,
-                decimalValue: averageRating > 0 ? averageRating : null,
-                label: 'متوسط التقييم',
-                icon: Icons.star_rounded,
+        ),
+        child: Row(
+          children: [
+            for (final (index, cell) in <(int, Widget)>[
+              (
+                1,
+                _OdometerStat(
+                    value: profile.createdQuizzes.length,
+                    label: 'اختبارات منشورة',
+                    icon: Icons.menu_book_rounded,
+                    flat: true)
               ),
-            ),
-          ),
-        ],
+              (
+                2,
+                _OdometerStat(
+                    value: totalQuestions,
+                    label: 'سؤال محفوظ',
+                    icon: Icons.help_outline_rounded,
+                    flat: true)
+              ),
+              (
+                3,
+                _OdometerStat(
+                    value: totalPlays,
+                    label: 'مرات الحل',
+                    icon: Icons.groups_rounded,
+                    flat: true)
+              ),
+              (
+                4,
+                _OdometerStat(
+                    value: null,
+                    decimalValue: averageRating > 0 ? averageRating : null,
+                    label: 'متوسط التقييم',
+                    icon: Icons.star_rounded,
+                    flat: true)
+              ),
+            ].indexed) ...[
+              if (index > 0) Container(width: 1, height: 34, color: t.line),
+              Expanded(child: QsRise(index: cell.$1, child: cell.$2)),
+            ],
+          ],
+        ),
       ),
-      if (!active && profile.createdQuizzes.isNotEmpty) ...[
-        const SizedBox(height: QsSpace.xl),
-        QsRise(
-          index: 5,
-          child: QsSectionHeader(
-            title: 'كمّل من حيث وقفت',
-            subtitle: 'اختباراتك الأكثر حلًا، جاهزة على طول.',
-          ),
-        ),
-        const SizedBox(height: QsSpace.md),
-        QsRise(
-          index: 6,
-          child: _ContinueRail(
-            quizzes: _continueCache,
-            onOpenQuiz: widget.onOpenQuiz,
-          ),
-        ),
-      ],
-      const SizedBox(height: QsSpace.xl),
+      // The goal, directly under the numbers: «إنشاء اختبار» was below the
+      // greeting, the four cards and the continue rail, which is a scroll
+      // before the first useful tap (Youssef, 2026-12-27 06:39).
       QsRise(
         index: 5,
-        child: QsSectionHeader(title: 'استكشف اختباراتك وابدأ من هنا'),
-      ),
-      const SizedBox(height: QsSpace.md),
-      QsRise(
-        index: 6,
         child: Row(
           children: [
             Expanded(
@@ -557,6 +540,25 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
           ],
         ),
       ),
+      if (!active && profile.createdQuizzes.isNotEmpty) ...[
+        const SizedBox(height: QsSpace.xl),
+        QsRise(
+          index: 5,
+          child: QsSectionHeader(
+            title: 'كمّل من حيث وقفت',
+            subtitle: 'اختباراتك الأكثر حلًا، جاهزة على طول.',
+          ),
+        ),
+        const SizedBox(height: QsSpace.md),
+        QsRise(
+          index: 6,
+          child: _ContinueRail(
+            quizzes: _continueCache,
+            onOpenQuiz: widget.onOpenQuiz,
+          ),
+        ),
+      ],
+      const SizedBox(height: QsSpace.xl),
       AnimatedSize(
         duration: qsReduceMotion(context) ? Duration.zero : QsMotion.route,
         curve: QsMotion.easeEnter,
@@ -616,8 +618,7 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
       // pressables, cover decode — on the first frame, however far
       // below the fold it sat.
       child: ListView.builder(
-        padding: EdgeInsets.fromLTRB(QsSpace.page, QsSpace.md, QsSpace.page,
-            QsSpace.bottomBarClearanceFor(context)),
+        padding: EdgeInsets.fromLTRB(QsSpace.page, QsSpace.md, QsSpace.page, 0),
         itemCount: header.length + (emptyState != null ? 1 : quizzes.length),
         itemBuilder: (context, index) {
           if (index < header.length) return header[index];
@@ -658,89 +659,75 @@ class _GreetingCard extends StatelessWidget {
     final t = context.qs;
     final greeting =
         profile.name.isEmpty ? 'أهلًا بك' : 'أهلًا ${profile.name}';
-    return QsCard(
-      borderColor: t.brass,
-      padding: const EdgeInsets.all(QsSpace.lg),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              QsAvatar(
-                photoUrl: profile.photoUrl,
-                frameAsset: QsFrames.assetFor(profile.activeFrameId),
-                name: profile.name,
-                radius: 24,
-              ),
-              const SizedBox(width: QsSpace.sm),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _MaskRiseWords(
-                      text: greeting,
-                      style: QsType.hero(t).copyWith(fontSize: 24),
-                    ),
-                    const SizedBox(height: 2),
-                    Text('جاهز تكمل رحلتك؟',
-                        style: QsType.small(t).copyWith(color: t.inkSoft)),
-                  ],
-                ),
-              ),
-              Column(
+    // No card. The page is one sheet, the greeting is its first line, and
+    // the thing he opens the app to do sits directly under it - a greeting
+    // card was pushing «إنشاء اختبار» below the fold (Youssef,
+    // 2026-12-27 06:39: the first screen reaches the goal directly).
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            QsAvatar(
+              photoUrl: profile.photoUrl,
+              frameAsset: QsFrames.assetFor(profile.activeFrameId),
+              name: profile.name,
+              radius: 22,
+            ),
+            const SizedBox(width: QsSpace.sm),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // كوزمو بيستقبل العضو في دايرته، زي ما بيظهر في
-                  // الاختبار والألعاب — نفس الشخصية في كل مكان.
-                  const CosmoMascot(state: MascotState.welcome, size: 80),
-                  const SizedBox(height: 6),
-                  _RefreshButton(onRefresh: onRefresh),
+                  _MaskRiseWords(
+                    text: greeting,
+                    style: QsType.hero(t).copyWith(fontSize: 22),
+                  ),
+                  const SizedBox(height: 2),
+                  Text('جاهز تكمل رحلتك؟',
+                      style: QsType.small(t).copyWith(color: t.inkSoft)),
                 ],
               ),
-            ],
-          ),
-          const SizedBox(height: QsSpace.md),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              QsPill(
-                label: profile.isFounder
-                    ? 'حساب مؤسس'
-                    : profile.isPremium
-                        ? 'خطة الماسية'
-                        : 'الخطة المجانية',
-                icon: profile.isPremium || profile.isFounder
-                    ? Icons.workspace_premium_rounded
-                    : Icons.school_outlined,
-                tone: QsPillTone.brass,
-                filled: true,
-              ),
-              // Mixed Arabic/Latin/digit runs are bidi-isolated, or the
-              // percent sign lands on the wrong side («%0 دقة»). The
-              // numbers count up on entry, like the stat odometers.
-              _CountUpPill(
-                value: profile.xp,
-                format: (v) => qsIsolate('$v XP'),
-                icon: Icons.bolt_rounded,
-              ),
-              // No completions yet is «no accuracy», not 0%: the profile
-              // and achievements screens already draw the dash there.
-              if (profile.completions.isEmpty)
-                const QsPill(
-                    label: 'الدقة —',
-                    icon: Icons.speed_rounded,
-                    tone: QsPillTone.neutral)
-              else
-                _CountUpPill(
-                  value: profile.accuracy,
-                  format: (v) => 'الدقة ${qsIsolate('$v%')}',
+            ),
+            _RefreshButton(onRefresh: onRefresh),
+          ],
+        ),
+        const SizedBox(height: QsSpace.md),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            QsPill(
+              label: profile.isFounder
+                  ? 'حساب مؤسس'
+                  : profile.isPremium
+                      ? 'خطة الماسية'
+                      : 'الخطة المجانية',
+              icon: profile.isPremium || profile.isFounder
+                  ? Icons.workspace_premium_rounded
+                  : Icons.school_outlined,
+              tone: QsPillTone.brass,
+              filled: true,
+            ),
+            _CountUpPill(
+              value: profile.xp,
+              format: (v) => qsIsolate('$v XP'),
+              icon: Icons.bolt_rounded,
+            ),
+            if (profile.completions.isEmpty)
+              const QsPill(
+                  label: 'الدقة —',
                   icon: Icons.speed_rounded,
-                ),
-            ],
-          ),
-        ],
-      ),
+                  tone: QsPillTone.neutral)
+            else
+              _CountUpPill(
+                value: profile.accuracy,
+                format: (v) => 'الدقة ${qsIsolate('$v%')}',
+                icon: Icons.speed_rounded,
+              ),
+          ],
+        ),
+      ],
     );
   }
 }
@@ -831,12 +818,16 @@ class _OdometerStat extends StatelessWidget {
     this.decimalValue,
     required this.label,
     required this.icon,
+    this.flat = false,
   });
 
   final int? value;
   final double? decimalValue;
   final String label;
   final IconData icon;
+
+  /// On a rule with its siblings, without a card of its own.
+  final bool flat;
 
   @override
   Widget build(BuildContext context) {
@@ -846,20 +837,25 @@ class _OdometerStat extends StatelessWidget {
       ripple: true,
       squashX: 1.008,
       squashY: 0.985,
-      child: QsCard(
-        padding: const EdgeInsets.all(QsSpace.md),
+      child: Container(
+        padding: flat
+            ? const EdgeInsets.symmetric(horizontal: 4)
+            : const EdgeInsets.all(QsSpace.md),
         child: Row(
           children: [
-            QsIconTile(icon: icon),
-            const SizedBox(width: QsSpace.sm),
+            if (!flat) QsIconTile(icon: icon),
+            if (!flat) const SizedBox(width: QsSpace.sm),
             Expanded(
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment:
+                    flat ? CrossAxisAlignment.center : CrossAxisAlignment.start,
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   FittedBox(
                     fit: BoxFit.scaleDown,
-                    alignment: AlignmentDirectional.centerStart,
+                    alignment: flat
+                        ? Alignment.center
+                        : AlignmentDirectional.centerStart,
                     child: value != null
                         ? QsOdometer(
                             value: value!,
@@ -869,16 +865,15 @@ class _OdometerStat extends StatelessWidget {
                         : decimalValue != null
                             ? _CountUpText(
                                 value: decimalValue!,
-                                format: (v) =>
-                                    qsIsolate(v.toStringAsFixed(1)),
+                                format: (v) => qsIsolate(v.toStringAsFixed(1)),
                                 style: QsType.metric(t),
                               )
-                            : Text('—',
-                                maxLines: 1, style: QsType.metric(t)),
+                            : Text('—', maxLines: 1, style: QsType.metric(t)),
                   ),
                   const SizedBox(height: 2),
                   Text(label,
                       maxLines: 2,
+                      textAlign: flat ? TextAlign.center : TextAlign.start,
                       overflow: TextOverflow.ellipsis,
                       style: QsType.micro(t)),
                 ],
@@ -935,8 +930,7 @@ class _CountUpPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (qsReduceMotion(context)) {
-      return QsPill(
-          label: format(value), icon: icon, tone: QsPillTone.neutral);
+      return QsPill(label: format(value), icon: icon, tone: QsPillTone.neutral);
     }
     return TweenAnimationBuilder<double>(
       tween: Tween<double>(begin: 0, end: value.toDouble()),
@@ -1030,44 +1024,44 @@ class _ContinueRail extends StatelessWidget {
             child: SizedBox(
               width: 208,
               child: QsCard(
-              padding: const EdgeInsets.all(QsSpace.md),
-              onTap: onOpenQuiz == null ? null : () => onOpenQuiz!(quiz.id),
-              semanticLabel: 'تابع ${quiz.title}',
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Icon(Icons.play_circle_outline_rounded,
-                          size: 18, color: t.accent),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          quiz.category.isEmpty ? 'اختبار' : quiz.category,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: QsType.micro(t).copyWith(
-                              color: t.accent, fontWeight: FontWeight.w800),
+                padding: const EdgeInsets.all(QsSpace.md),
+                onTap: onOpenQuiz == null ? null : () => onOpenQuiz!(quiz.id),
+                semanticLabel: 'تابع ${quiz.title}',
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.play_circle_outline_rounded,
+                            size: 18, color: t.accent),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            quiz.category.isEmpty ? 'اختبار' : quiz.category,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: QsType.micro(t).copyWith(
+                                color: t.accent, fontWeight: FontWeight.w800),
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Expanded(
-                    child: Text(quiz.title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: QsType.cardTitle(t).copyWith(fontSize: 15)),
-                  ),
-                  Text(
-                    '${qsIsolate('${quiz.totalPlays}')} مرة حل · '
-                    '${qsIsolate('${quiz.questionsCount}')} سؤال',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: QsType.micro(t),
-                  ),
-                ],
-              ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Expanded(
+                      child: Text(quiz.title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: QsType.cardTitle(t).copyWith(fontSize: 15)),
+                    ),
+                    Text(
+                      '${qsIsolate('${quiz.totalPlays}')} مرة حل · '
+                      '${qsIsolate('${quiz.questionsCount}')} سؤال',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: QsType.micro(t),
+                    ),
+                  ],
+                ),
               ),
             ),
           );

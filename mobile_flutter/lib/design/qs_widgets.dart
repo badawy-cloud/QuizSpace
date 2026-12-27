@@ -67,7 +67,8 @@ class QsCard extends StatelessWidget {
         color: t.paperRaised,
         borderRadius: BorderRadius.circular(radius),
         border: Border.all(color: borderColor ?? t.lineStrong),
-        boxShadow: !showShadow ? null : (softShadow ? t.softShadow() : t.hardShadow()),
+        boxShadow:
+            !showShadow ? null : (softShadow ? t.softShadow() : t.hardShadow()),
       ),
       child: child,
     );
@@ -2395,56 +2396,61 @@ class _QsBottomBarState extends State<QsBottomBar>
     // Opaque: content passes under the bar and is clipped by it, but it
     // must never ghost through it (Youssef, 2026-12-27, on the frame where
     // a button showed through).
-    final frost = t.paperRaised;
+    // A bar of ink, not of paper: every surface on these screens is a
+    // sheet, so the one thing that floats over them is made of the ink the
+    // sheets are printed with. In dark it turns over to raised paper so it
+    // stays the lightest object on the page (Youssef, 2026-12-27 06:39,
+    // after rejecting this bar twice).
+    final frost = t.isDark ? t.paperRaised : t.ink;
     final bar = ClipRRect(
-      borderRadius: BorderRadius.circular(999),
+      borderRadius: BorderRadius.circular(QsRadius.card),
       child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
-          decoration: BoxDecoration(
-            color: frost,
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: t.line.withValues(alpha: .8)),
-          ),
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              // The disc's start edge for a fractional position, stepping
-              // over the centre slot when it travels across the middle.
-              Widget item(int i) => Expanded(
-                    child: _QsBottomBarItem(
-                      item: widget.items[i],
-                      selected: i == widget.selectedIndex,
-                      nearness: widget.selectedIndex < 0
-                          ? 0
-                          : (1 - (_pill.value - i).abs()).clamp(0.0, 1.0),
-                      onTap: () => widget.onSelect(i),
-                    ),
-                  );
-              return AnimatedBuilder(
-                animation: _pill,
-                builder: (context, _) {
-                  return Stack(
-                    clipBehavior: Clip.none,
-                    children: [
-                      Row(
-                        children: [
-                          for (var i = 0; i < split; i++) item(i),
-                          if (hasCentre)
-                            _QsBottomBarCentre(
-                              label: widget.centreLabel,
-                              active: widget.centreActive,
-                              onTap: widget.onCentreTap!,
-                            ),
-                          for (var i = split; i < widget.items.length; i++)
-                            item(i),
-                        ],
-                      ),
-                    ],
-                  );
-                },
-              );
-            },
-          ),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+        decoration: BoxDecoration(
+          color: frost,
+          borderRadius: BorderRadius.circular(QsRadius.card),
+          border: Border.all(color: t.brass.withValues(alpha: .45)),
         ),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            // The disc's start edge for a fractional position, stepping
+            // over the centre slot when it travels across the middle.
+            Widget item(int i) => Expanded(
+                  child: _QsBottomBarItem(
+                    item: widget.items[i],
+                    selected: i == widget.selectedIndex,
+                    nearness: widget.selectedIndex < 0
+                        ? 0
+                        : (1 - (_pill.value - i).abs()).clamp(0.0, 1.0),
+                    onTap: () => widget.onSelect(i),
+                  ),
+                );
+            return AnimatedBuilder(
+              animation: _pill,
+              builder: (context, _) {
+                return Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    Row(
+                      children: [
+                        for (var i = 0; i < split; i++) item(i),
+                        if (hasCentre)
+                          _QsBottomBarCentre(
+                            label: widget.centreLabel,
+                            active: widget.centreActive,
+                            onTap: widget.onCentreTap!,
+                          ),
+                        for (var i = split; i < widget.items.length; i++)
+                          item(i),
+                      ],
+                    ),
+                  ],
+                );
+              },
+            );
+          },
+        ),
+      ),
     );
     // The pill floats, but the strip it floats in does not: an opaque
     // full-bleed backing runs edge to edge behind it, so the page ends at
@@ -2473,24 +2479,13 @@ class _QsBottomBarState extends State<QsBottomBar>
             opacity: widget.visible ? 1 : 0,
             duration: reduced ? Duration.zero : QsMotion.tabSwitch,
             curve: QsMotion.easeTravel,
-            // Paper, not a slab: the same sheet and the same grain as the
-            // page behind it, so the strip does not read as a band of its
-            // own tone (main, 2026-12-27). The hairline is the only seam,
-            // and it marks where the page ends.
-            child: QsPaper(
-              child: Stack(
-                children: [
-                  Positioned.fill(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        border: Border(top: BorderSide(color: t.line)),
-                      ),
-                    ),
-                  ),
-                  strip,
-                ],
-              ),
-            ),
+            // No backing, no hairline: the pill floats over the page and
+            // the page runs to the bottom edge behind it (Youssef,
+            // 2026-12-27 06:39: «شيل الشريط إللي تحت ده»). The paper band
+            // and its seam were put there this morning to stop content
+            // showing beside the pill; he does not want the band, and
+            // showing behind the menu is his standing rule from 2026-12-20.
+            child: strip,
           ),
         ),
       ),
@@ -2530,41 +2525,69 @@ class _QsBottomBarItem extends StatelessWidget {
             child: FittedBox(
               fit: BoxFit.scaleDown,
               child: AnimatedContainer(
-              duration: qsReduceMotion(context)
-                  ? Duration.zero
-                  : QsMotion.press,
-              curve: QsMotion.easeEnter,
-              height: 36,
-              padding: EdgeInsets.symmetric(horizontal: selected ? 12 : 0),
-              decoration: BoxDecoration(
-                color: selected ? t.primaryFill : Colors.transparent,
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(selected ? item.selectedIcon : item.icon,
-                      size: 21,
-                      color: selected ? t.onPrimary : t.inkSoft),
-                  if (selected &&
-                      (item.shortLabel ?? item.label).isNotEmpty) ...[
-                    const SizedBox(width: 5),
-                    Flexible(
-                      child: Text(
-                        item.shortLabel ?? item.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: QsType.micro(t).copyWith(
-                          fontSize: 10.5,
-                          color: t.onPrimary,
-                          fontWeight: FontWeight.w900,
-                        ),
+                duration:
+                    qsReduceMotion(context) ? Duration.zero : QsMotion.press,
+                curve: QsMotion.easeEnter,
+                height: 36,
+                padding: EdgeInsets.symmetric(horizontal: selected ? 10 : 0),
+                decoration: BoxDecoration(
+                  color: selected
+                      ? (t.isDark
+                          ? t.paperDeep
+                          : t.paper.withValues(alpha: .10))
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(QsRadius.nav - 6),
+                ),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(selected ? item.selectedIcon : item.icon,
+                            size: 21,
+                            color: selected
+                                ? (t.isDark ? t.ink : t.paper)
+                                : (t.isDark
+                                    ? t.inkFaint
+                                    : t.paper.withValues(alpha: .55))),
+                        if (selected &&
+                            (item.shortLabel ?? item.label).isNotEmpty) ...[
+                          const SizedBox(width: 5),
+                          Flexible(
+                            child: Text(
+                              item.shortLabel ?? item.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: QsType.micro(t).copyWith(
+                                fontSize: 10.5,
+                                color: t.isDark ? t.ink : t.paper,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    // The open destination is marked by a brass rule under
+                    // it, not by a filled pill: the bar is the material, the
+                    // rule is the mark.
+                    AnimatedContainer(
+                      duration: qsReduceMotion(context)
+                          ? Duration.zero
+                          : QsMotion.press,
+                      margin: const EdgeInsets.only(top: 3),
+                      height: 2.5,
+                      width: selected ? 22 : 0,
+                      decoration: BoxDecoration(
+                        color: t.brassBright,
+                        borderRadius: BorderRadius.circular(2),
                       ),
                     ),
                   ],
-                ],
+                ),
               ),
-            ),
             ),
           ),
         ),
@@ -2615,17 +2638,17 @@ class _QsBottomBarCentre extends StatelessWidget {
                 width: _disc,
                 height: _disc,
                 decoration: BoxDecoration(
-                  color: t.primaryFill,
+                  color: active ? t.brassBright : t.brass,
                   shape: BoxShape.circle,
                   border: Border.all(
-                    color: active ? t.brassBright : t.brass,
-                    width: active ? 3 : 2,
+                    color: t.isDark ? t.paperRaised : t.ink,
+                    width: 2.5,
                   ),
                 ),
                 child: Icon(
                   Icons.add_rounded,
-                  size: 30,
-                  color: t.onPrimary,
+                  size: 28,
+                  color: t.ink,
                 ),
               ),
             ),
@@ -2689,7 +2712,7 @@ class QsHeaderBar extends StatelessWidget {
 
   /// The bar's own row height. The shell reserves exactly this much above
   /// the page, so the page starts under the glass and not under the row.
-  static const double rowHeight = 56;
+  static const double rowHeight = 48;
 
   /// How far the bar used to reach past its row, over the page. The frosted
   /// band is gone (Youssef, 2026-12-27), so this is zero and no page passes
@@ -2733,158 +2756,156 @@ class QsHeaderBar extends StatelessWidget {
     // rejected it (Youssef, 2026-12-27) - and the style he pointed at has no
     // bar at all, so this is the quietest thing that still carries the
     // doors: small circles, a small title, no blur, no shadow.
+    // No fill and no band: the page's own paper runs up to the hairline and
+    // the doors sit on it (Youssef, 2026-12-27 06:42: «و كذالك البار إللي
+    // فوق خالص ده»). The row is 48, not 56, because a tall header is
+    // exactly what pushes the goal down the first screen.
     return Container(
-          padding: EdgeInsets.fromLTRB(
-              QsSpace.page, 6, QsSpace.page, 6 + bottomGlass),
-          decoration: BoxDecoration(
-            color: t.paperRaised,
-            border: Border(bottom: BorderSide(color: t.line)),
+      padding:
+          EdgeInsets.fromLTRB(QsSpace.page, 2, QsSpace.page, 2 + bottomGlass),
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: t.line)),
+      ),
+      child: Row(
+        children: [
+          if (onMenu != null) ...[
+            QsPressable(
+              borderRadius: 12,
+              onTap: onMenu,
+              semanticLabel: 'القائمة',
+              minHitSize: 44,
+              child: SizedBox(
+                width: 40,
+                height: 40,
+                child: Icon(Icons.menu_rounded, color: t.ink, size: 22),
+              ),
+            ),
+            const SizedBox(width: 10),
+          ],
+          if (showLogo) ...[
+            Container(
+              width: 38,
+              height: 38,
+              padding: const EdgeInsets.all(5),
+              decoration: BoxDecoration(
+                color: t.paperRaised.withValues(alpha: .75),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: t.lineStrong),
+              ),
+              child: const QsLogo(),
+            ),
+            const SizedBox(width: 10),
+          ],
+          Expanded(
+            child: ClipRect(
+              child: AnimatedSwitcher(
+                duration: reduced
+                    ? QsMotion.reducedFade
+                    : const Duration(milliseconds: 260),
+                switchInCurve: QsMotion.easeEnter,
+                switchOutCurve: QsMotion.easeExit,
+                layoutBuilder: (current, previous) => Stack(
+                  alignment: AlignmentDirectional.centerStart,
+                  children: [...previous, if (current != null) current],
+                ),
+                transitionBuilder: (child, animation) {
+                  if (reduced) {
+                    return FadeTransition(opacity: animation, child: child);
+                  }
+                  return FadeTransition(
+                    opacity: animation,
+                    child: SlideTransition(
+                      position: Tween<Offset>(
+                        begin: const Offset(0, 0.45),
+                        end: Offset.zero,
+                      ).animate(animation),
+                      child: child,
+                    ),
+                  );
+                },
+                // One size, always. Nothing here reads the scroll
+                // position: the bar is glass, and glass does not grow.
+                child: Text(
+                  title,
+                  key: ValueKey(title),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: QsType.title(t).copyWith(height: 1.25),
+                ),
+              ),
+            ),
           ),
-          child: Row(
-            children: [
-              if (onMenu != null) ...[
-                QsPressable(
-                  borderRadius: 12,
-                  onTap: onMenu,
-                  semanticLabel: 'القائمة',
-                  minHitSize: 44,
-                  child: Container(
+          for (final action in actions) ...[
+            const SizedBox(width: 6),
+            QsPressable(
+              borderRadius: 12,
+              onTap: action.onTap,
+              semanticLabel: action.badgeCount > 0
+                  ? '${action.label}، ${action.badgeCount} غير مقروء'
+                  : action.label,
+              minHitSize: 44,
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  SizedBox(
                     width: 40,
                     height: 40,
-                    decoration: BoxDecoration(
-                      color: t.paperDeep.withValues(alpha: .7),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: t.line),
-                    ),
-                    child: Icon(Icons.menu_rounded, color: t.ink, size: 22),
+                    child: Icon(action.icon, color: t.ink, size: 21),
                   ),
-                ),
-                const SizedBox(width: 10),
-              ],
-              if (showLogo) ...[
-                Container(
-                  width: 38,
-                  height: 38,
-                  padding: const EdgeInsets.all(5),
-                  decoration: BoxDecoration(
-                    color: t.paperRaised.withValues(alpha: .75),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: t.lineStrong),
-                  ),
-                  child: const QsLogo(),
-                ),
-                const SizedBox(width: 10),
-              ],
-              Expanded(
-                child: ClipRect(
-                  child: AnimatedSwitcher(
-                    duration: reduced
-                        ? QsMotion.reducedFade
-                        : const Duration(milliseconds: 260),
-                    switchInCurve: QsMotion.easeEnter,
-                    switchOutCurve: QsMotion.easeExit,
-                    layoutBuilder: (current, previous) => Stack(
-                      alignment: AlignmentDirectional.centerStart,
-                      children: [...previous, if (current != null) current],
-                    ),
-                    transitionBuilder: (child, animation) {
-                      if (reduced) {
-                        return FadeTransition(opacity: animation, child: child);
-                      }
-                      return FadeTransition(
-                        opacity: animation,
-                        child: SlideTransition(
-                          position: Tween<Offset>(
-                            begin: const Offset(0, 0.45),
-                            end: Offset.zero,
-                          ).animate(animation),
-                          child: child,
-                        ),
-                      );
-                    },
-                    // One size, always. Nothing here reads the scroll
-                    // position: the bar is glass, and glass does not grow.
-                    child: Text(
-                      title,
-                      key: ValueKey(title),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: QsType.title(t).copyWith(height: 1.25),
-                    ),
-                  ),
-                ),
-              ),
-              for (final action in actions) ...[
-                const SizedBox(width: 6),
-                QsPressable(
-                  borderRadius: 12,
-                  onTap: action.onTap,
-                  semanticLabel: action.badgeCount > 0
-                      ? '${action.label}، ${action.badgeCount} غير مقروء'
-                      : action.label,
-                  minHitSize: 44,
-                  child: Stack(
-                    clipBehavior: Clip.none,
-                    children: [
-                      Container(
-                        width: 40,
-                        height: 40,
+                  if (action.badgeCount > 0)
+                    PositionedDirectional(
+                      top: -5,
+                      end: -5,
+                      child: Container(
+                        constraints:
+                            const BoxConstraints(minWidth: 19, minHeight: 19),
+                        padding: const EdgeInsets.symmetric(horizontal: 5),
+                        alignment: Alignment.center,
                         decoration: BoxDecoration(
-                          color: t.paperDeep.withValues(alpha: .7),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: t.line),
+                          color: t.brick,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: t.paperRaised, width: 1.5),
                         ),
-                        child: Icon(action.icon, color: t.accent, size: 21),
-                      ),
-                      if (action.badgeCount > 0)
-                        PositionedDirectional(
-                          top: -5,
-                          end: -5,
-                          child: Container(
-                            constraints: const BoxConstraints(
-                                minWidth: 19, minHeight: 19),
-                            padding:
-                                const EdgeInsets.symmetric(horizontal: 5),
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              color: t.brick,
-                              borderRadius: BorderRadius.circular(999),
-                              border:
-                                  Border.all(color: t.paperRaised, width: 1.5),
-                            ),
-                            child: Text(
-                              action.badgeCount > 99
-                                  ? '99+'
-                                  : '${action.badgeCount}',
-                              style: QsType.micro(t).copyWith(
-                                color: t.isDark ? t.paper : t.paperRaised,
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w900,
-                                height: 1.1,
-                              ),
-                            ),
+                        child: Text(
+                          action.badgeCount > 99
+                              ? '99+'
+                              : '${action.badgeCount}',
+                          style: QsType.micro(t).copyWith(
+                            color: t.isDark ? t.paper : t.paperRaised,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w900,
+                            height: 1.1,
                           ),
                         ),
-                    ],
-                  ),
-                ),
-              ],
-              const SizedBox(width: 6),
-              QsPressable(
-                borderRadius: 999,
-                onTap: onProfile,
-                semanticLabel: 'حسابي',
-                minHitSize: 44,
-                child: QsAvatar(
-                  photoUrl: photoUrl,
-                  frameAsset: frameAsset,
-                  photoProvider: photoProvider,
-                  name: name,
-                  radius: 16,
-                ),
+                      ),
+                    ),
+                ],
               ),
-            ],
-          ),
+            ),
+          ],
+          // The avatar stands only when it has a face to show: an initials
+          // circle at the end of the row costs 44dp of a 320 phone and buys
+          // nothing (measured, 2026-12-27 - the title was down to «الر...»).
+          if (photoUrl != null ||
+              photoProvider != null ||
+              (name ?? '').trim().isNotEmpty) ...[
+            const SizedBox(width: 6),
+            QsPressable(
+              borderRadius: 999,
+              onTap: onProfile,
+              semanticLabel: 'حسابي',
+              minHitSize: 44,
+              child: QsAvatar(
+                photoUrl: photoUrl,
+                frameAsset: frameAsset,
+                photoProvider: photoProvider,
+                name: name,
+                radius: 16,
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }
