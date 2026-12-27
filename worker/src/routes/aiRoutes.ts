@@ -3,6 +3,7 @@ import { stripEmoji } from '../cosmoText';
 import { handleStreamingExtraction } from '../streaming';
 import { LessonStepScanner } from '../lessonStream';
 import { extractPdfTextContent, extractQuestionsFromText } from '../documentExtraction';
+import { transcribeAudio, transcribeWithGemini } from '../audioTranscribe';
 import { extractExcelText } from '../extractionJobs';
 import { parseAllowedQuestionTypes } from '../extraction/prompts';
 import { findUnclearRows } from '../extraction/textSanity';
@@ -2548,12 +2549,45 @@ ${extraInstruction}`;
           const binary = atob(source.data);
           const bytes = new Uint8Array(binary.length);
           for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
-          const stt = await transcribeWhisper(env as unknown as Env, {
-            bytes: bytes.buffer.slice(0) as ArrayBuffer,
-            filename: String(source.name || 'voice.mp3'),
-            type: String(source.mimeType || 'audio/mpeg'),
-          });
-          voiceText = String((stt as { text?: string })?.text || '').trim().slice(0, 4000);
+          const audioBytes = bytes.buffer.slice(0) as ArrayBuffer;
+          const audioType = String(source.mimeType || 'audio/mpeg');
+          const audioName = String(source.name || 'voice.mp3');
+          const stt = await transcribeAudio(
+            { bytes: audioBytes, type: audioType, filename: audioName },
+            {
+              // Gemini first: it already has a key here and reads the recording inline, in whatever
+              // language it was spoken.
+              gemini: () => transcribeWithGemini(env as unknown as Env, { bytes: audioBytes, type: audioType, filename: audioName }, (content: unknown[]) =>
+                generateWithProviderChain(
+                  env as unknown as Env,
+                  [{ role: 'user', content } as unknown as { role: 'user'; content: string }],
+                  { preferFree: true },
+                ).then(answer => String((answer as { text?: string })?.text || ''))),
+              // Workers AI next, then the paid provider that is out of credits: a reader that cannot run
+              // must not be the only reader.
+              workersAi: async () => {
+                const ai = (env as unknown as { AI?: { run: (model: string, input: unknown) => Promise<unknown> } }).AI;
+                if (!ai) return '';
+                const result = (await ai.run('@cf/openai/whisper', { audio: [...new Uint8Array(audioBytes)] })) as { text?: string };
+                return String(result?.text || '');
+              },
+              whisper: async () => {
+                const stt = await transcribeWhisper(env as unknown as Env, { bytes: audioBytes, filename: audioName, type: audioType });
+                return String((stt as { text?: string })?.text || '');
+              },
+            },
+          );
+          voiceText = String(stt.text || '').slice(0, 4000);
+          if (voiceText) {
+            await logAiPerformance(env, authHeader, {
+              user_id: userId,
+              operation: 'cosmo_voice_transcribe',
+              provider: stt.provider,
+              model: 'stt',
+              status: 'success',
+              latency_ms: stt.ms,
+            });
+          }
         } catch (error) {
           console.warn('Voice note could not be transcribed', error);
         }
