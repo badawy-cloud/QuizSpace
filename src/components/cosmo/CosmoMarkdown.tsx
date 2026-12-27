@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { CosmoPalette } from './CosmoPalette';
+import { CosmoAudioPlayer } from './CosmoAudioPlayer';
+import { isAudioUrl } from '../../lib/cosmoAudio';
 
 const ACCENT = '#007472';
 
@@ -30,6 +32,28 @@ export function safeCosmoHref(href: string): string | null {
 
 /** A ** with no partner is a stray marker, not text: drop it instead of showing it. */
 const stripStrayBoldMarkers = (text: string) => text.replace(/\*\*/g, '');
+
+function CosmoLink({ href, label, theme }: { href: string; label: string; theme: CosmoPalette }) {
+  const isInternal = href.startsWith('/') || href.startsWith('#');
+  return (
+    <a
+      href={href}
+      target={isInternal ? undefined : '_blank'}
+      rel={isInternal ? undefined : 'noreferrer noopener'}
+      className="select-text font-semibold underline decoration-2 underline-offset-4 [overflow-wrap:anywhere] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2AC3BB] focus-visible:ring-offset-2"
+      style={{ color: theme.IS_DARK ? '#2AC3BB' : '#007472' }}
+    >
+      <bdi dir="auto">{label}</bdi>
+    </a>
+  );
+}
+
+/** A player for a sound file, and the plain link when the file will not play. */
+function CosmoAudioLink({ href, label, theme }: { href: string; label: string; theme: CosmoPalette }) {
+  const [unplayable, setUnplayable] = React.useState(false);
+  if (unplayable) return <CosmoLink href={href} label={label} theme={theme} />;
+  return <CosmoAudioPlayer src={href} theme={theme} onUnplayable={() => setUnplayable(true)} />;
+}
 
 export function renderInlineMd(line: string, keyPrefix: string, theme: CosmoPalette): React.ReactNode[] {
   const parts: React.ReactNode[] = [];
@@ -68,20 +92,12 @@ export function renderInlineMd(line: string, keyPrefix: string, theme: CosmoPale
       const href = safeCosmoHref(linkMatch ? linkMatch[2] : (bare as string));
       if (!href) {
         pushText(label);
+      } else if (isAudioUrl(href)) {
+        // A sound file plays where it was mentioned. The link is not printed: a member asked for a
+        // recording, not for a URL to copy, and a dead one puts the plain link back instead of an empty box.
+        parts.push(<CosmoAudioLink key={`${keyPrefix}-audio-${index}`} href={href} label={label} theme={theme} />);
       } else {
-        const isInternal = href.startsWith('/') || href.startsWith('#');
-        parts.push(
-          <a
-            key={`${keyPrefix}-link-${index}`}
-            href={href}
-            target={isInternal ? undefined : '_blank'}
-            rel={isInternal ? undefined : 'noreferrer noopener'}
-            className="select-text font-semibold underline decoration-2 underline-offset-4 [overflow-wrap:anywhere] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2AC3BB] focus-visible:ring-offset-2"
-            style={{ color: theme.IS_DARK ? '#2AC3BB' : '#007472' }}
-          >
-            <bdi dir="auto">{label}</bdi>
-          </a>
-        );
+        parts.push(<CosmoLink key={`${keyPrefix}-link-${index}`} href={href} label={label} theme={theme} />);
       }
       if (bare && bare.length < piece.length) pushText(piece.slice(bare.length));
     } else if (piece.startsWith('~~')) {

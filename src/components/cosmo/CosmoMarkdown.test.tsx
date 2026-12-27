@@ -152,3 +152,36 @@ describe('Cosmo markdown links stay copyable and safe', () => {
     expect(container.textContent).not.toContain('---');
   });
 });
+
+describe('an audio link in a reply', () => {
+  const audioUrl = 'https://quiz-space-audio.yo01009950871.workers.dev/cell-sample.mp3';
+
+  it('renders a player and keeps the URL out of the text', () => {
+    const { container } = render(<FormattedText text={`اسمع ده:\n${audioUrl}\nوبعدين قولي رأيك.`} fg={THEME.FG} theme={THEME} />);
+    expect(container.querySelector('audio')).not.toBeNull();
+    expect(container.querySelector('input[type="range"]')).not.toBeNull();
+    expect(container.textContent || '').not.toContain('cell-sample.mp3');
+    // The words around it stay.
+    expect(container.textContent || '').toContain('اسمع ده');
+    expect(container.textContent || '').toContain('وبعدين قولي رأيك');
+  });
+
+  it('takes trailing sentence punctuation out of the link', () => {
+    const { container } = render(<FormattedText text={`الملف: ${audioUrl}.`} fg={THEME.FG} theme={THEME} />);
+    const audio = container.querySelector('audio');
+    expect(audio?.getAttribute('src')).toBe(audioUrl);
+  });
+
+  it('gives every sound file its own player, in order', () => {
+    const second = 'https://quiz-space-audio.yo01009950871.workers.dev/second.ogg';
+    const { container } = render(<FormattedText text={`${audioUrl}\n${second}`} fg={THEME.FG} theme={THEME} />);
+    const sources = Array.from(container.querySelectorAll('audio')).map(a => a.getAttribute('src'));
+    expect(sources).toEqual([audioUrl, second]);
+  });
+
+  it('leaves a normal link as a link', () => {
+    const { container } = render(<FormattedText text="شوف https://www.quiz-space.live/help" fg={THEME.FG} theme={THEME} />);
+    expect(container.querySelector('audio')).toBeNull();
+    expect(container.querySelector('a')?.getAttribute('href')).toContain('quiz-space.live/help');
+  });
+});
