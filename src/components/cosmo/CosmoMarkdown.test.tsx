@@ -185,3 +185,38 @@ describe('an audio link in a reply', () => {
     expect(container.querySelector('a')?.getAttribute('href')).toContain('quiz-space.live/help');
   });
 });
+
+describe('a PDF link and the daily limit in a reply', () => {
+  it('renders a PDF card with open/download and hides the raw link', () => {
+    const url = 'https://quiz-space.live/files/cell-summary.pdf?sig=secret';
+    const { container } = render(<FormattedText text={`الملخص جاهز:\n${url}`} fg={THEME.FG} theme={THEME} />);
+    const card = container.querySelector('[data-testid="cosmo-pdf-card"]');
+    expect(card).not.toBeNull();
+    expect(card?.textContent).toContain('cell summary');
+    expect(container.textContent || '').not.toContain('sig=secret');
+    expect(container.textContent || '').not.toContain(url);
+    const links = Array.from(card?.querySelectorAll('a') || []);
+    expect(links.map(a => a.textContent?.trim())).toEqual(['فتح', 'تنزيل']);
+    expect(links[0].getAttribute('href')).toBe(url);
+  });
+
+  it('uses the markdown label as the PDF title', () => {
+    const { container } = render(<FormattedText text={'[ملخص الخلية](https://quiz-space.live/f/x.pdf)'} fg={THEME.FG} theme={THEME} />);
+    expect(container.querySelector('[data-testid="cosmo-pdf-card"]')?.textContent).toContain('ملخص الخلية');
+  });
+
+  it('renders the daily-limit state with renewal hours from the message', () => {
+    const { container } = render(<FormattedText text={'وصلت للحد اليومي لطلبات كوزمو (120 طلب في اليوم). بيتجدد بعد 5 ساعات.'} fg={THEME.FG} theme={THEME} />);
+    const card = container.querySelector('[data-testid="cosmo-daily-limit"]');
+    expect(card?.textContent).toContain('120 طلب في اليوم');
+    expect(card?.textContent).toContain('بيتجدد بعد 5 ساعات');
+  });
+
+  it('computes renewal hours to midnight when the message omits them', async () => {
+    const { hoursUntilMidnight, parseDailyLimit } = await import('./CosmoReplyCards');
+    expect(parseDailyLimit('وصلت للحد اليومي (١٢٠ طلب في اليوم)')).toEqual({ limit: 120, renewalHours: undefined });
+    expect(hoursUntilMidnight(new Date(2026, 11, 27, 20, 30))).toBe(4);
+    const { container } = render(<FormattedText text={'وصلت للحد اليومي لطلبات كوزمو (120 طلب في اليوم).'} fg={THEME.FG} theme={THEME} />);
+    expect(container.querySelector('[data-testid="cosmo-daily-limit"]')?.textContent).toMatch(/بيتجدد بعد/);
+  });
+});

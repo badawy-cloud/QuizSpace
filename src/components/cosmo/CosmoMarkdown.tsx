@@ -3,6 +3,7 @@ import { Check, Copy } from 'lucide-react';
 import { CosmoPalette } from './CosmoPalette';
 import { CosmoAudioPlayer } from './CosmoAudioPlayer';
 import { isAudioUrl } from '../../lib/cosmoAudio';
+import { CosmoDailyLimitState, CosmoPdfCard, isPdfUrl, parseDailyLimit } from './CosmoReplyCards';
 
 const ACCENT = '#007472';
 
@@ -92,6 +93,9 @@ export function renderInlineMd(line: string, keyPrefix: string, theme: CosmoPale
       const href = safeCosmoHref(linkMatch ? linkMatch[2] : (bare as string));
       if (!href) {
         pushText(label);
+      } else if (isPdfUrl(href)) {
+        // Same rule as audio: the member gets a card with open/download, not the raw signed link.
+        parts.push(<CosmoPdfCard key={`${keyPrefix}-pdf-${index}`} href={href} label={label} theme={theme} />);
       } else if (isAudioUrl(href)) {
         // A sound file plays where it was mentioned. The link is not printed: a member asked for a
         // recording, not for a URL to copy, and a dead one puts the plain link back instead of an empty box.
@@ -178,6 +182,16 @@ export function CodeBlock({ content, lang, theme }: { content: string; lang?: st
 }
 
 export function FormattedText({ text, fg, theme }: { text: string; fg: string; theme: CosmoPalette }) {
+  const dailyLimit = parseDailyLimit(text);
+  if (dailyLimit) {
+    const rest = text.split('\n').filter(line => !parseDailyLimit(line)).join('\n').trim();
+    return (
+      <div dir="auto" className="w-full min-w-0">
+        <CosmoDailyLimitState info={dailyLimit} theme={theme} />
+        {rest ? <FormattedText text={rest} fg={fg} theme={theme} /> : null}
+      </div>
+    );
+  }
   const blocks: { type: 'code' | 'text'; content: string; lang?: string }[] = [];
   const codeBlockRegex = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
   let lastEnd = 0;
@@ -190,7 +204,7 @@ export function FormattedText({ text, fg, theme }: { text: string; fg: string; t
   if (lastEnd < text.length) blocks.push({ type: 'text', content: text.slice(lastEnd) });
 
   return (
-    <div className="select-text space-y-2 leading-7 text-[15px] pe-7" style={{ color: fg }}>
+    <div dir="auto" className="w-full min-w-0 select-text space-y-2 leading-7 text-[15px] pe-7 [overflow-wrap:anywhere]" style={{ color: fg }}>
       {blocks.map((block, blockIdx) => {
         if (block.type === 'code') {
           return <CodeBlock key={`code-${blockIdx}`} content={block.content} lang={block.lang} theme={theme} />;

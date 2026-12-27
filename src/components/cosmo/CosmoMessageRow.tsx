@@ -108,7 +108,7 @@ function MessageRowImpl({
   return (
     <div ref={rowRef} data-index={index} className="w-full">
       {msg.role === 'user' ? (
-        <div className="group flex items-end justify-end gap-2 max-w-2xl ml-auto sm:gap-3">
+        <div dir="auto" className="group flex w-full min-w-0 items-end justify-end gap-2 max-w-2xl ml-auto sm:gap-3">
           <div
             className="px-4 py-2.5 rounded-[22px] rounded-br-md text-[15px] leading-7 border max-w-[94%] sm:max-w-full"
             style={{
@@ -172,7 +172,7 @@ function MessageRowImpl({
           />
         </div>
       ) : (
-        <div className="flex items-start gap-2 sm:gap-3.5 max-w-3xl">
+        <div dir="auto" className="flex w-full min-w-0 items-start gap-2 sm:gap-3.5 max-w-3xl">
           <AssistantAvatar />
           <div className="flex-1 min-w-0">
             <div className="mb-1.5 flex items-center gap-2 sm:mb-2">
