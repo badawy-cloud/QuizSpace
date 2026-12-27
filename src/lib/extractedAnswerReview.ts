@@ -111,7 +111,19 @@ export function normalizeReviewAnswer(value: unknown): string {
     .toLocaleLowerCase();
 }
 
-export function applySourceAnswerKey(questions: Question[], sourceText: string, questionOffset = 0): { questions: Question[]; matched: number } {
+export interface SourceKeyResult {
+  questions: Question[];
+  /** Rows the key answered. */
+  matched: number;
+  /** Rows whose existing answer the key replaced. */
+  overridden: number;
+  /** Rows left alone because the row carried no number of its own. */
+  unnumbered: number;
+  /** Set when the key was refused outright, and why. */
+  refusedReason?: 'ambiguous-order' | 'duplicate-number' | 'sparse-key';
+}
+
+export function applySourceAnswerKey(questions: Question[], sourceText: string): SourceKeyResult {
   const marker = sourceText.search(/(?:answer\s*key|مفتاح\s*(?:الإجابة|الإجابات)|نموذج\s+الإجابة)/i);
   // Some exam PDFs place the answer immediately after each question instead
   // of adding a separate answer-key section, for example: "Answer: Option B
@@ -120,18 +132,14 @@ export function applySourceAnswerKey(questions: Question[], sourceText: string, 
   const answerKey = (marker >= 0 ? sourceText.slice(marker) : sourceText).replace(/[()[\]{}]/g, ' ');
   const letterToIndex: Record<string, number> = { a: 0, b: 1, c: 2, d: 3, أ: 0, ب: 1, ج: 2, د: 3 };
   const answerMap = new Map<number, number>();
-  const answerPatterns = [
-    /(?:^|[\s,;|])(?:q(?:uestion)?\s*)?(\d{1,3})\s*(?:[:.)-]|\s+)\s*(?:answer\s*)?([a-dأ-د1-4])(?=\s|$|[,;|])/gi,
-  ];
-  for (const answerPattern of answerPatterns) {
-    for (const match of answerKey.matchAll(answerPattern)) {
-      const questionNumber = Number(match[1]);
-      const rawOption = match[2].toLocaleLowerCase();
-      const optionIndex = /^[1-4]$/.test(rawOption) ? Number(rawOption) - 1 : letterToIndex[rawOption];
-      if (Number.isInteger(questionNumber) && Number.isInteger(optionIndex)) answerMap.set(questionNumber - 1, optionIndex);
-    }
-  }
-
+  // A grid prints its cells in one of two orders, and which one it is decides every pairing in it:
+  // «1 أ» pairs the number before its letter, «أ 1» pairs it after. Reading the wrong order shifts the
+  // whole table by one cell - his paper's grid reads «أ 41 | أ 31 | … | أ 1 | د 42 …», and read
+  // number-first it gave question 1 the letter meant for 11, which re-answered 39 rows of 47 in the
+  // editor. So both orders are counted and the one the page actually prints wins.
+  const numberFirst = /(?:^|[\s,;|])(?:q(?:uestion)?\s*)?(\d{1,3})\s*(?:[:.)-]|\s+)\s*(?:answer\s*)?([a-dأ-د1-4])(?=\s|$|[,;|])/gi;
+  const letterFirst = /(?:^|[\s,;|])([a-dأ-د])\s*[).:-]?\s*(\d{1,3})(?=\s|$|[,;|])/gi;
+  // An answer printed beside its own question needs no grid and no order decision.
   const inlineAnswerPattern = /answer\s*:\s*(?:option\s*)?([a-dأ-د1-4])\s*(?:for\s+(?:question\s*)?)?(\d{1,4})/gi;
   for (const match of answerKey.matchAll(inlineAnswerPattern)) {
     const questionNumber = Number(match[2]);
@@ -139,11 +147,61 @@ export function applySourceAnswerKey(questions: Question[], sourceText: string, 
     const optionIndex = /^[1-4]$/.test(rawOption) ? Number(rawOption) - 1 : letterToIndex[rawOption];
     if (Number.isInteger(questionNumber) && Number.isInteger(optionIndex)) answerMap.set(questionNumber - 1, optionIndex);
   }
+  const countOf = (pattern: RegExp) => Array.from(answerKey.matchAll(pattern)).length;
+  const letterFirstCount = countOf(letterFirst);
+  const numberFirstCount = countOf(numberFirst);
+  // A grid that reads equally well both ways has not told us which way it reads. Refusing is the
+  // correct answer: the worker's answers are already right more often than a guess is.
+  if (!answerMap.size && !letterFirstCount && !numberFirstCount) {
+    return { questions: questions.map(question => ({ ...question })), matched: 0, overridden: 0, unnumbered: 0, refusedReason: 'ambiguous-order' };
+  }
+  if (!answerMap.size && letterFirstCount === numberFirstCount) {
+    return { questions: questions.map(question => ({ ...question })), matched: 0, overridden: 0, unnumbered: 0, refusedReason: 'ambiguous-order' };
+  }
+  const order = letterFirstCount > numberFirstCount
+    ? { pattern: letterFirst, numberGroup: 2, letterGroup: 1 }
+    : { pattern: numberFirst, numberGroup: 1, letterGroup: 2 };
+  let duplicateNumber = false;
+  for (const match of answerKey.matchAll(order.pattern)) {
+    const questionNumber = Number(match[order.numberGroup]);
+    const rawOption = String(match[order.letterGroup]).toLocaleLowerCase();
+    const optionIndex = /^[1-4]$/.test(rawOption) ? Number(rawOption) - 1 : letterToIndex[rawOption];
+    if (!Number.isInteger(questionNumber) || !Number.isInteger(optionIndex)) continue;
+    const prior = answerMap.get(questionNumber - 1);
+    if (prior !== undefined && prior !== optionIndex) duplicateNumber = true;
+    if (prior === undefined) answerMap.set(questionNumber - 1, optionIndex);
+  }
+  if (duplicateNumber) {
+    return { questions: questions.map(question => ({ ...question })), matched: 0, overridden: 0, unnumbered: 0, refusedReason: 'duplicate-number' };
+  }
+  const highest = Math.max(0, ...Array.from(answerMap.keys()).map(key => key + 1));
+  if (!answerMap.size || answerMap.size < Math.ceil(highest * 0.8)) {
+    return { questions: questions.map(question => ({ ...question })), matched: 0, overridden: 0, unnumbered: 0, refusedReason: 'sparse-key' };
+  }
 
+
+  // The key is indexed by the paper's own numbers, so it can only speak to rows that carry them. A row
+  // set with a repeated number (his paper came back 1, 1, 3 … 8 … 8) cannot be keyed at all: the paper's
+  // answer for "8" belongs to one of two rows and there is no way to tell which. Refusing leaves the
+  // worker's answers alone, which is the right outcome - tonight the worker was 48 of 50 right and a
+  // key applied to those numbers took it to 44.
+  const rowNumbers = questions.map(question => Number((question as any)?.number)).filter(value => Number.isInteger(value) && value > 0);
+  if (new Set(rowNumbers).size !== rowNumbers.length) {
+    return { questions: questions.map(question => ({ ...question })), matched: 0, overridden: 0, unnumbered: 0, refusedReason: 'duplicate-number' };
+  }
+  // The key is indexed by the paper's own question numbers, so a row is answered by the number it
+  // carries - never by where it sits in the batch. A row with no number of its own gets nothing: a
+  // position is not an identity, and tonight a whole paper was re-answered because a position was
+  // treated as one.
   let matched = 0;
-  const next = questions.map((question, index) => {
-    const correctIndex = answerMap.get(index + questionOffset);
+  let overridden = 0;
+  let unnumbered = 0;
+  const next = questions.map((question: any) => {
+    const own = Number(question?.number);
+    if (!Number.isInteger(own) || own <= 0) { unnumbered += 1; return { ...question }; }
+    const correctIndex = answerMap.get(own - 1);
     if (question.type === 'essay' || correctIndex === undefined || correctIndex >= question.options.length) return { ...question };
+    if (Number.isInteger(question.correctIndex) && question.correctIndex >= 0 && question.correctIndex !== correctIndex) overridden += 1;
     matched += 1;
     return {
       ...question,
@@ -151,7 +209,7 @@ export function applySourceAnswerKey(questions: Question[], sourceText: string, 
       correctAnswer: question.options[correctIndex],
     };
   });
-  return { questions: next, matched };
+  return { questions: next, matched, overridden, unnumbered };
 }
 
 export function normalizeSingleQuestionReviewResponse(responseText: string, absoluteQuestionIndex: number, sourceQuestionNumber?: number): string {

@@ -1319,7 +1319,17 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
           : 'You are a strict academic answer verifier. Return only compact JSON with questionIndex, correctIndex, and a brief evidence-based explanation for every objective question. Never default to the first option, invent an explanation, or add text outside JSON.',
       };
       if (sourceText) {
-        const sourceKeyResult = applySourceAnswerKey(batch.questions, sourceText, batch.offset);
+        const sourceKeyResult = applySourceAnswerKey(batch.questions, sourceText);
+        // The pass that re-answered 39 rows of 47 in silence. It is the loudest thing a scan can do, so
+        // it says what it did - and why it refused - on every run.
+        if (sourceKeyResult.matched || sourceKeyResult.refusedReason) {
+          console.info('SCAN-ANSWER-KEY', JSON.stringify({
+            matched: sourceKeyResult.matched,
+            overridden: sourceKeyResult.overridden,
+            unnumbered: sourceKeyResult.unnumbered,
+            refused: sourceKeyResult.refusedReason || null,
+          }));
+        }
         if (sourceKeyResult.matched === batch.questions.filter(question => question.type !== 'essay').length) {
           const sourceKeyQuestions = sourceKeyResult.questions.map(question => (
             question.type === 'essay' || question.explanation?.trim()

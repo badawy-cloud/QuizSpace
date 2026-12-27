@@ -181,3 +181,36 @@ describe('extracted answer review', () => {
     expect(parseAnswerReviews(response)).toHaveLength(1);
   });
 });
+
+describe('the printed key grid is read in the order the paper prints it', () => {
+  const q = (number: number, options: string[]) => ({ ...questions[0], id: `k${number}`, number, options, correctIndex: 0, correctAnswer: options[0] });
+  it('pairs a letter printed before its number, not after it', () => {
+    // Tonight's paper prints its grid letter first: «أ 1 | د 2 | ج 3 | ب 4». Read number-first this
+    // pairs every letter with the next number and shifts the whole table by one cell.
+    const rows = [q(1, ['a1','b1','c1','d1']), q(2, ['a2','b2','c2','d2']), q(3, ['a3','b3','c3','d3']), q(4, ['a4','b4','c4','d4'])];
+    const grid = 'مفتاح الإجابات السريع\nالإجابة | م | الإجابة | م\nأ 1 | د 2 | ج 3 | ب 4';
+    const result = applySourceAnswerKey(rows as any, grid);
+    expect(result.matched).toBe(4);
+    expect(result.questions.map(row => row.correctIndex)).toEqual([0, 3, 2, 1]);
+  });
+  it('refuses a row set whose numbers repeat, and leaves every answer alone', () => {
+    const rows = [q(1, ['a1','b1','c1','d1']), q(1, ['a2','b2','c2','d2']), q(3, ['a3','b3','c3','d3'])];
+    const grid = 'مفتاح الإجابات\nأ 1 | د 2 | ج 3';
+    const result = applySourceAnswerKey(rows as any, grid);
+    expect(result.matched).toBe(0);
+    expect(result.refusedReason).toBe('duplicate-number');
+    expect(result.questions.map(row => row.correctIndex)).toEqual([0, 0, 0]);
+  });
+  it('refuses a grid that reads equally well in both orders', () => {
+    const rows = [q(1, ['a1','b1','c1','d1'])];
+    // One cell reads letter-first, one number-first: the grid has not told us which order it uses.
+    const result = applySourceAnswerKey(rows as any, 'مفتاح الإجابة\nأ 1 | 2 ب');
+    expect(result.refusedReason).toBe('ambiguous-order');
+    expect(result.questions[0].correctIndex).toBe(0);
+  });
+  it('refuses a grid that covers too few numbers to trust', () => {
+    const rows = [q(1, ['a1','b1','c1','d1']), q(2, ['a2','b2','c2','d2']), q(9, ['a9','b9','c9','d9'])];
+    const result = applySourceAnswerKey(rows as any, 'مفتاح الإجابة\nأ 1 | ب 2 | ج 9 | د 20 | أ 30 | ب 40');
+    expect(result.refusedReason).toBe('sparse-key');
+  });
+});
