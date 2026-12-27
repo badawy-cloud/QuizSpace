@@ -1,0 +1,18 @@
+# The files our own domain hands out: a member's upload, Cosmo's audio, and the file a deferred
+# explanation is about. Separate from the AI worker so a public GET can never touch an account.
+name = "quiz-space-audio"
+main = "src/worker.mjs"
+compatibility_date = "2026-12-01"
+
+# Files live in KV under a random key with their own expiry. The namespace id is filled in by
+# `scripts/create-audio-kv.sh` the first time, and committed after that.
+[[kv_namespaces]]
+binding = "FILES"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"
+
+# The hourly sweep: keys expire on their own; this catches anything left behind.
+[triggers]
+crons = ["0 * * * *"]
+
+[observability]
+enabled = true
