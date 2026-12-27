@@ -216,7 +216,7 @@ export async function createDeferredReply(
 async function readPending(env: Env, fetchFn: typeof fetch): Promise<DeferredMessageRow[]> {
   const headers = serviceHeaders(env);
   if (!headers) return [];
-  const query = `${baseUrl(env)}/rest/v1/cosmo_messages?metadata->>deferred_status=eq.pending&select=id,user_id,conversation_id,client_message_id,text,metadata,created_at&order=created_at.asc&limit=${DEFERRED_POLL_BATCH}`;
+  const query = `${baseUrl(env)}/rest/v1/cosmo_messages?metadata->deferred->>status=eq.pending&select=id,user_id,conversation_id,client_message_id,text,metadata,created_at&order=created_at.asc&limit=${DEFERRED_POLL_BATCH}`;
   const response = await fetchFn(query, { headers }).catch(() => null);
   if (!response || !response.ok) return [];
   const rows = (await response.json().catch(() => [])) as DeferredMessageRow[];
@@ -326,7 +326,7 @@ export async function deleteExpiredDeferredFiles(
   const now = deps.now ?? Date.now;
   const headers = serviceHeaders(env);
   if (!headers) return { deleted: 0 };
-  const query = `${baseUrl(env)}/rest/v1/cosmo_messages?metadata->>deferred_file_expires_at=not.is.null&select=id,metadata&limit=50`;
+  const query = `${baseUrl(env)}/rest/v1/cosmo_messages?metadata->deferred->>fileExpiresAt=not.is.null&select=id,metadata&limit=50`;
   const response = await fetchFn(query, { headers }).catch(() => null);
   if (!response || !response.ok) return { deleted: 0 };
   const rows = (await response.json().catch(() => [])) as DeferredMessageRow[];
