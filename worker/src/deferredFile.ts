@@ -63,18 +63,21 @@ export async function verifyFileToken(
 
 /** A random, unguessable name. The user id is in the path so a sweep can tell whose file it was. */
 export function newDeferredFileKey(userId: string, extension = ''): string {
-  const suffix = extension ? `.${extension.replace(/[^a-z0-9]/gi, '').toLowerCase()}` : '';
+  const cleanExtension = extension.replace(/[^a-z0-9.]/gi, '').replace(/^\.+|\.+$/g, '').toLowerCase();
+  const suffix = cleanExtension ? `.${cleanExtension}` : '';
   return `${DEFERRED_FILE_PREFIX}${userId}/${crypto.randomUUID().replace(/-/g, '')}${suffix}`;
 }
 
 /** The type a stored file should be served as, from its own name when the store kept a generic one. */
 const TYPE_BY_EXTENSION: Record<string, string> = {
-  mp3: 'audio/mpeg', m4a: 'audio/mp4', ogg: 'audio/ogg', wav: 'audio/wav', webm: 'audio/webm',
+  mp3: 'audio/mpeg', mpeg: 'audio/mpeg', mp4: 'audio/mp4', m4a: 'audio/mp4', ogg: 'audio/ogg', wav: 'audio/wav', webm: 'audio/webm',
   pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', txt: 'text/plain',
 };
 
 export function contentTypeForKey(key: string, storedType?: string | null): string {
   const clean = String(storedType || '').split(';')[0].trim().toLowerCase();
+  const byExtension = TYPE_BY_EXTENSION[String(key).split('.').pop()?.toLowerCase() || ''];
+  if (clean === 'text/plain' && byExtension && byExtension !== 'text/plain') return byExtension;
   if (clean && clean !== 'application/octet-stream' && clean !== 'binary/octet-stream') return clean;
   const extension = String(key).split('.').pop()?.toLowerCase() || '';
   return TYPE_BY_EXTENSION[extension] || clean || 'application/octet-stream';
@@ -140,11 +143,11 @@ export async function readDeferredFile(
   }).catch(() => null);
   if (!response || !response.ok) return null;
   const raw = await response.arrayBuffer();
-  if (/\.b64\.[a-z0-9]+$/i.test(key)) {
+  if (/\.b64\.?[a-z0-9]+$/i.test(key)) {
     const decoded = atob(new TextDecoder().decode(raw));
     const out = new Uint8Array(decoded.length);
     for (let index = 0; index < decoded.length; index += 1) out[index] = decoded.charCodeAt(index);
-    return { bytes: out.buffer, contentType: contentTypeForKey(key.replace('.b64.', '.'), '') };
+    return { bytes: out.buffer, contentType: contentTypeForKey(key.replace(/\.b64\.?/, '.'), '') };
   }
   const bytes = raw;
   return { bytes, contentType: contentTypeForKey(key, response.headers.get('content-type')) };
