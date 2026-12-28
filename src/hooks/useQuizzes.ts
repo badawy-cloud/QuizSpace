@@ -156,38 +156,35 @@ export async function generateQuizWithFallback(
   automatic = false,
 ): Promise<GeneratedQuiz> {
   const enforceArabic = requiresArabicGeneration(topic);
-  const providers = [
-    { key: 'inception', run: () => generateWithOpenRouter(topic, amount, alreadyGeneratedQuestions, automatic) },
-  ];
-
-  const errors: string[] = [];
-  for (const provider of providers) {
-    // A wrong-language or punctuation-only reply is a provider miss, not a
-    // quiz: retry it (with the language demand restated) instead of
-    // sanitising it into empty questions in the editor.
-    for (let attempt = 1; attempt <= 3; attempt += 1) {
-      try {
-        console.log(`Attempting Quiz generation with ${provider.key}...`);
-        const result = await withTimeout(provider.run(), PROVIDER_TIMEOUT_MS, provider.key);
-        const cleaned = validateAndCleanQuiz(result);
-        if (enforceArabic && lacksArabicContent(cleaned)) {
-          throw new Error('Generated quiz is not in Arabic although the topic is Arabic');
-        }
-        const languageSafe = enforceArabic ? normalizeArabicGeneratedQuiz(cleaned) : cleaned;
-        if (enforceArabic && hasUnexpectedForeignLanguage(languageSafe)) {
-          throw new Error('Generated quiz contains unexpected foreign-language text');
-        }
-        console.log(`${provider.key} Quiz Generation succeeded and passed schema validation!`);
-        return languageSafe;
-      } catch (err: any) {
-        const errMsg = err.message || err;
-        console.warn(`${provider.key} Generation failed:`, errMsg);
-        errors.push(`${provider.key}: ${errMsg}`);
-      }
+  // One call only: the Worker chain already falls through to the next
+  // provider on a wrong-language reply, so retrying here just re-asks the
+  // same chain and triples the wait.
+  try {
+    const result = await withTimeout(
+      generateWithOpenRouter(topic, amount, alreadyGeneratedQuestions, automatic),
+      PROVIDER_TIMEOUT_MS,
+      'ai',
+    );
+    const cleaned = validateAndCleanQuiz(result);
+    if (enforceArabic && lacksArabicContent(cleaned)) {
+      throw new Error('wrong-language');
     }
+    const languageSafe = enforceArabic ? normalizeArabicGeneratedQuiz(cleaned) : cleaned;
+    if (enforceArabic && hasUnexpectedForeignLanguage(languageSafe)) {
+      throw new Error('wrong-language');
+    }
+    if (amount > 0 && languageSafe.questions.length < amount) {
+      throw new Error('shortfall');
+    }
+    return languageSafe;
+  } catch (err: any) {
+    console.warn('Quiz generation failed:', err?.message || err);
+    throw new Error(
+      enforceArabic
+        ? 'ما قدرناش نولّد الاختبار بالعربي دلوقتي. جرّب تاني بعد شوية، ولو المشكلة فضلت موجودة قلّل عدد الأسئلة.'
+        : 'We could not generate the quiz right now. Please try again in a little while.',
+    );
   }
-
-  throw new Error(`Failed to generate quiz with any AI service. Detail logs:\n${errors.join('\n')}`);
 }
 
 export const generateInstantQuiz = generateQuizWithFallback;

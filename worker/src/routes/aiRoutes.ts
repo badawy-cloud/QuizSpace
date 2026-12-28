@@ -131,10 +131,17 @@ export function quizPrompt(topic: string, amount: number, previous: string[]): s
     allowedTypes.length === 1
       ? `Allowed question type: ${allowedTypes[0]} only. Never return tf or essay questions.`
       : `Allowed question types only: ${allowedTypes.join(', ')}. Do not use any other type.`;
+  const explicitLanguageEarly = topic.match(/\[COSMO_OUTPUT_LANGUAGE:\s*(ar|en)\]/i)?.[1]?.toLowerCase();
+  const arabicTopic = explicitLanguageEarly === 'ar' || (!explicitLanguageEarly && /[\u0600-\u06FF]/.test(topic));
   const typeExamples = allowedTypes
     .map((type) => {
-      const example =
-        type === 'mcq'
+      const example = arabicTopic
+        ? type === 'mcq'
+          ? '{"text":"نص السؤال بالعربية","type":"mcq","options":["الخيار الأول","الخيار الثاني","الخيار الثالث","الخيار الرابع"],"correctIndex":0,"correctAnswer":"الخيار الأول","explanation":"شرح الإجابة بالعربية"}'
+          : type === 'tf'
+            ? '{"text":"عبارة بالعربية","type":"tf","options":["صح","خطأ"],"correctIndex":0,"correctAnswer":"صح","explanation":"شرح الإجابة بالعربية"}'
+            : '{"text":"نص السؤال بالعربية","type":"essay","options":[],"correctIndex":0,"correctAnswer":"الإجابة النموذجية بالعربية","explanation":"شرح بالعربية"}'
+        : type === 'mcq'
           ? '{"text":"Question","type":"mcq","options":["Option A","Option B","Option C","Option D"],"correctIndex":0,"correctAnswer":"Option A","explanation":"Explanation"}'
           : type === 'tf'
             ? '{"text":"Statement","type":"tf","options":["True","False"],"correctIndex":0,"correctAnswer":"True","explanation":"Explanation"}'
@@ -154,7 +161,7 @@ export function quizPrompt(topic: string, amount: number, previous: string[]): s
     explicitLanguage === 'en' ||
     (!explicitLanguage && !requiresArabic && latinCount >= 8 && latinCount >= arabicCount * 0.2);
   const languageConstraint = requiresArabic
-    ? '\nتقييد اللغة: اكتب العنوان والوصف ونصوص الأسئلة والخيارات والإجابات والشروح بالعربية الفصحى فقط. لا تستخدم كلمات أو حروفاً من لغات أخرى. الاستثناء الوحيد هو الاختصارات العلمية اللاتينية الضرورية، وتكون بحروف كبيرة فقط مثل NASA أو DNA.'
+    ? '\nتقييد اللغة الإلزامي: الموضوع بالعربية، فاكتب العنوان والوصف ونصوص الأسئلة والخيارات والإجابات والشروح بالعربية الفصحى فقط، وأي رد بلغة أخرى مرفوض بالكامل. لا تستخدم كلمات أو حروفاً من لغات أخرى. الاستثناء الوحيد هو الاختصارات العلمية اللاتينية الضرورية، وتكون بحروف كبيرة فقط مثل NASA أو DNA.'
     : requiresEnglish
       ? '\nLanguage constraint: write the title, description, questions, options, answers, and explanations in English.'
       : '\nLanguage constraint: detect the dominant language of the attached source and write the entire quiz in that same language. Do not translate it into another language.';
@@ -568,11 +575,23 @@ export async function lessonModelText(env: Env, prompt: string): Promise<{ text:
   return { text: result.text, model: `${result.provider}/${result.model}` };
 }
 
+/** Wrong-language generation is a provider miss: throwing inside validateResponse moves the chain to the NEXT provider. */
+export function validateGeneratedQuizLanguage(topic: string, text: string): void {
+  const parsed = extractJson(text) as any;
+  if (!/[\u0600-\u06FF]/.test(topic)) return;
+  const fields: string[] = [parsed?.description, ...(Array.isArray(parsed?.questions) ? parsed.questions.flatMap((q: any) => [q?.text, q?.correctAnswer, ...(Array.isArray(q?.options) ? q.options : [])]) : [])]
+    .filter((v: any): v is string => typeof v === 'string' && v.trim().length > 0);
+  const arabic = fields.filter((v) => /[\u0600-\u06FF]/.test(v)).length;
+  if (!fields.length || arabic < Math.ceil(fields.length / 2)) {
+    throw new Error('Generated quiz is not in Arabic although the topic is Arabic');
+  }
+}
+
 export async function providerText(
   _provider: Provider,
   prompt: string,
   env: Env,
-  options: { timeoutMs?: number; reasoning_effort?: 'low' | 'medium' | 'high' } = {},
+  options: { timeoutMs?: number; reasoning_effort?: 'low' | 'medium' | 'high'; validateResponse?: (text: string) => void } = {},
 ): Promise<string> {
   return await callAiWithFallback(
     env,
@@ -584,6 +603,7 @@ export async function providerText(
       temperature: 0.35,
       timeoutMs: options.timeoutMs,
       reasoning_effort: options.reasoning_effort || 'low',
+      validateResponse: options.validateResponse,
     },
   );
 }
@@ -1625,7 +1645,7 @@ export async function handleAiRoutes(
       provider,
       quizPrompt(body.topic, initialBatchSize, baseQuestions),
       env,
-      { reasoning_effort },
+      { reasoning_effort, validateResponse: (t) => validateGeneratedQuizLanguage(body.topic, t) },
     );
     let result = extractJson(text) as any;
     let missing =
@@ -1646,7 +1666,7 @@ export async function handleAiRoutes(
             [...baseQuestions, ...(result?.questions || []).map((q: any) => String(q.text || ''))].slice(-200),
           ),
           env,
-          { reasoning_effort },
+          { reasoning_effort, validateResponse: (t) => validateGeneratedQuizLanguage(body.topic, t) },
         );
         const extra = extractJson(remainder) as any;
         if (Array.isArray(extra?.questions) && extra.questions.length > 0) {
@@ -1663,7 +1683,7 @@ export async function handleAiRoutes(
     }
 
     if (!Array.isArray(result?.questions) || result.questions.length < body.amount) {
-      throw new Error('Generation did not return the requested number of questions.');
+      throw new Error('ما قدرناش نولّد العدد المطلوب من الأسئلة دلوقتي. جرّب تاني بعد شوية.');
     }
     result.questions = result.questions.slice(0, body.amount);
 
