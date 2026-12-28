@@ -56,8 +56,8 @@ export function CosmoWelcomeHero({
     : 'Ask naturally. Upload a file, request an explanation, summarize text, or search your quizzes.';
 
   return (
-    <div className="flex min-h-full px-3 py-4 sm:px-8 sm:py-10" dir={isAr ? 'rtl' : 'ltr'}>
-      <div className="m-auto w-full max-w-[56rem]">
+    <div className="flex px-3 py-3 sm:px-8 sm:py-8" dir={isAr ? 'rtl' : 'ltr'}>
+      <div className="mx-auto w-full max-w-[56rem]">
         <div className="mx-auto max-w-2xl text-center">
           {/* الدايرة المعتمدة: الشخصية كاملة من غير قصّ، بحالة ترحيب */}
           <div className="relative mx-auto mb-2.5 w-fit sm:mb-4">

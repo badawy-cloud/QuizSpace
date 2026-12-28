@@ -132,7 +132,9 @@ export function QuizShowcaseCard({
       {/* Action Buttons */}
       <div className="flex flex-wrap items-center gap-2.5">
         <button
-          onClick={() => onStartQuiz?.(quiz.id)}
+          type="button"
+          onPointerDown={e => e.stopPropagation()}
+          onClick={e => { e.stopPropagation(); onStartQuiz?.(quiz.id); }}
           className="flex-1 flex items-center justify-center gap-2 px-5 py-3 rounded-xl font-bold text-xs text-white transition-colors hover:bg-[#00605e] active:scale-95 cursor-pointer"
           style={{ background: '#007472' }}
         >
@@ -142,8 +144,11 @@ export function QuizShowcaseCard({
 
         {quiz.questions && quiz.questions.length > 0 && (
           <button
-            onClick={() => setShowPreview(prev => !prev)}
-            className="flex items-center gap-1.5 px-4 py-3 rounded-xl font-bold text-xs border transition-all hover:bg-[#007472]/10 cursor-pointer"
+            type="button"
+            aria-expanded={showPreview}
+            onPointerDown={e => e.stopPropagation()}
+            onClick={e => { e.preventDefault(); e.stopPropagation(); setShowPreview(prev => !prev); }}
+            className="flex min-h-11 touch-manipulation items-center gap-1.5 px-4 py-3 rounded-xl font-bold text-xs border transition-all hover:bg-[#007472]/10 cursor-pointer"
             style={{ background: theme.INPUT_BG, borderColor: theme.BORDER, color: theme.FG }}
           >
             <Eye className="w-4 h-4 text-[#007472] dark:text-[#2AC3BB]" />

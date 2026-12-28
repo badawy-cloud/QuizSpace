@@ -1572,8 +1572,10 @@ export default function AIChat({
             </div>
 
             <button
-              onClick={() => setIsIncognito(v => !v)}
-              className="flex items-center gap-1.5 px-2 py-1.5 sm:px-3 rounded-xl text-xs font-bold border transition cursor-pointer shadow-xs motion-safe:hover:scale-105 motion-safe:active:scale-95"
+              type="button"
+              onPointerDown={e => e.stopPropagation()}
+              onClick={e => { e.preventDefault(); e.stopPropagation(); setIsIncognito(v => !v); }}
+              className="relative z-30 flex min-h-11 min-w-11 touch-manipulation items-center justify-center gap-1.5 px-2 py-1.5 sm:px-3 rounded-xl text-xs font-bold border transition cursor-pointer shadow-xs motion-safe:hover:scale-105 motion-safe:active:scale-95"
               style={{
                 background: isIncognito ? 'rgba(245,158,11,0.2)' : theme.HOVER_SOFT,
                 borderColor: isIncognito ? '#f59e0b' : 'transparent',
@@ -1638,12 +1640,8 @@ export default function AIChat({
           style={{ paddingBottom: composerHeight + 16 }}
           dir={isAr ? 'rtl' : 'ltr'}
         >
-          {/* Scrim: dissolves messages into the header edge without touching the top bar. */}
-          <div
-            aria-hidden="true"
-            className="pointer-events-none sticky top-0 z-20 -mb-[140px] h-[140px] w-full"
-            style={{ backgroundImage: `linear-gradient(to bottom, ${theme.BG} 0%, ${theme.BG} 60px, transparent 140px)` }}
-          />
+          {/* No top scrim/glow: it was a giant glowing blank region over
+              the empty state and clipped the mascot (owner 2026-12-28). */}
           {/* React Bits Reactive Waves Thinking Background */}
           <div
             className={`pointer-events-none absolute inset-0 z-0 overflow-hidden transition-opacity duration-700 ease-out ${

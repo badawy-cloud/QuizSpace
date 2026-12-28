@@ -612,7 +612,9 @@ export default function PromptBar({
         onPointerDown={e => {
           if (e.target === e.currentTarget || e.target === inputRef.current) closeMenus();
         }}
-        onClick={focusInput}
+        onClick={e => {
+          if (e.target === e.currentTarget || e.target === inputRef.current) focusInput();
+        }}
       >
         <canvas ref={sparkRef} className="prompt-bar__sparks" aria-hidden="true" />
         {attachments.length > 0 ? (
@@ -666,17 +668,16 @@ export default function PromptBar({
             aria-expanded={plusOpen}
             data-on={plusOpen ? '' : undefined}
             onMouseDown={e => e.preventDefault()}
+            onPointerDown={e => e.stopPropagation()}
             onClick={e => {
+              // A toolbar tap opens its menu only: never bubble to the
+              // field's focus handler (that opened the keyboard on mobile).
+              e.preventDefault();
+              e.stopPropagation();
               setModelOpen(false);
               setEffortOpen(false);
               setActive(0);
               setPlusOpen(v => !v);
-              // On touch screens, focusing the textarea opens the keyboard over the menu. Keep it closed there.
-              if (typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches) {
-                e.stopPropagation();
-                return;
-              }
-              focusInput();
             }}
           >
             <Plus size={16} strokeWidth={2} aria-hidden="true" />
@@ -689,12 +690,14 @@ export default function PromptBar({
               aria-expanded={modelOpen}
               data-on={modelOpen ? '' : undefined}
               onMouseDown={e => e.preventDefault()}
-              onClick={() => {
+              onPointerDown={e => e.stopPropagation()}
+              onClick={e => {
+                e.preventDefault();
+                e.stopPropagation();
                 setPlusOpen(false);
                 setEffortOpen(false);
                 setActive(Math.max(0, models.indexOf(model)));
                 setModelOpen(v => !v);
-                focusInput();
               }}
             >
               <span>{model.name}</span>
@@ -710,11 +713,14 @@ export default function PromptBar({
               data-on={effortOpen ? '' : undefined}
               data-max={maxed ? '' : undefined}
               onMouseDown={e => e.preventDefault()}
-              onClick={() => {
+              onPointerDown={e => e.stopPropagation()}
+              onClick={e => {
+                // «متوسط» tap = open effort menu immediately, no keyboard.
+                e.preventDefault();
+                e.stopPropagation();
                 setPlusOpen(false);
                 setModelOpen(false);
                 setEffortOpen(v => !v);
-                focusInput();
               }}
             >
               <Sparkles size={13} strokeWidth={2} aria-hidden="true" />
