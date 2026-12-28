@@ -841,7 +841,7 @@ export default function App() {
   // isAuthenticated is `!!user && !mfaRequired`, and `user` is null on a restored session even though
   // the member is signed in - so the box never appeared for a signed-in member.
   const showDailyBoxWidget = Boolean(
-    userId && !userId.startsWith('user-guest') && !activeQuizId && !isAuthModalOpen && activeTab !== 'aichat',
+    userId && !userId.startsWith('user-guest') && !activeQuizId && !isAuthModalOpen && activeTab !== 'aichat' && activeTab !== 'create',
   );
 
   // The box's reveal is owned here, above the shell switch below: the claim refreshes the profile,

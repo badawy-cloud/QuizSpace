@@ -20,6 +20,7 @@ import FileProcessPageHeader, { type FileProcessResult } from '../components/Fil
 import { fileProcessErrorMessage, fileProgressTitle, fileStartLabel, type FileProcessMode } from '../lib/fileProcessCopy';
 import { isQuestionRow } from '../lib/questionRowShape';
 import { answerProvenance, answerIsConfirmed, answerCorrectedByAudit, questionReviewFlags, REVIEW_FLAG_LABELS } from '../lib/questionReviewState';
+import { aiSolveTargets, buildAiSolvePrompt, parseAiSolveProposals, type AiSolveProposal } from '../lib/aiSolveProposals';
 import { useQuizGenerator } from '../hooks/useQuizGenerator';
 import { ocrAttachment } from '../lib/cosmoOcr';
 import { generateQuizFromTranscription, requestQuizTitle } from '../services/aiWorkerClient';
@@ -2885,6 +2886,54 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
     persistExtractedDraftIfActive(next);
   };
 
+  // AI solve for unsolved/doubtful rows only. Results are proposals the
+  // member accepts or rejects; a confirmed answer is never overwritten
+  // silently. Requests go through askAI -> gateway agent pool (IDs +
+  // isolation + plan limits server-side); refusal charges nothing.
+  const [aiSolveProposals, setAiSolveProposals] = React.useState<Map<number, AiSolveProposal>>(new Map());
+  const [aiSolveBusy, setAiSolveBusy] = React.useState(false);
+  const [aiSolveProgress, setAiSolveProgress] = React.useState('');
+  const aiSolveTargetIndexes = aiSolveTargets(questions as any);
+  const handleAiSolve = async () => {
+    const targets = aiSolveTargets(questions as any);
+    if (!targets.length || aiSolveBusy) return;
+    setAiSolveBusy(true);
+    const found = new Map<number, AiSolveProposal>();
+    try {
+      for (let start = 0; start < targets.length; start += 5) {
+        const batch = targets.slice(start, start + 5).map(index => ({ index, question: questions[index] as any }));
+        setAiSolveProgress(`بيحل ${Math.min(start + 5, targets.length)} من ${targets.length} سؤال…`);
+        const { text } = await askAI(buildAiSolvePrompt(batch), {
+          currentPage: 'quiz-creator-ai-solve',
+          expectedAnswerCount: batch.length,
+          systemInstruction: 'Strict answer solver. Return only the requested JSON. Omit any question you cannot determine; never guess.',
+        });
+        parseAiSolveProposals(text, batch).forEach((v, k) => found.set(k, v));
+      }
+      setAiSolveProposals(found);
+      setAiSolveProgress(found.size
+        ? `الذكاء الاصطناعي اقترح حل ${found.size} من ${targets.length} سؤال. راجع كل اقتراح واقبله أو ارفضه.`
+        : 'الذكاء الاصطناعي ما قدرش يحل الأسئلة دي بثقة، فما اتغيّرش أي إجابة.');
+    } catch {
+      setAiSolveProgress('تعذّر الحل بالذكاء الاصطناعي دلوقتي، وما اتغيّرش أي إجابة. جرّب تاني.');
+    } finally { setAiSolveBusy(false); }
+  };
+  const acceptAiSolve = (indexes: number[]) => {
+    const next = [...questions];
+    indexes.forEach(i => {
+      const proposal = aiSolveProposals.get(i);
+      if (!proposal || !next[i]) return;
+      next[i] = { ...next[i], correctIndex: proposal.correctIndex, correctAnswer: proposal.correctAnswer,
+        explanation: proposal.explanation || next[i].explanation,
+        answerSource: 'reviewed', reviewRequired: true } as Question;
+    });
+    setQuestions(next);
+    persistExtractedDraftIfActive(next);
+    setAiSolveProposals(prev => { const m = new Map(prev); indexes.forEach(i => m.delete(i)); return m; });
+  };
+  const rejectAiSolve = (indexes: number[]) =>
+    setAiSolveProposals(prev => { const m = new Map(prev); indexes.forEach(i => m.delete(i)); return m; });
+
   // Publish or Update Quiz in database
   const handlePublishQuiz = async (
     questionsOverride?: Question[],
@@ -5115,6 +5164,22 @@ A computer is a digital electronic machine...
                 <div className="flex flex-wrap items-center gap-3 justify-center sm:justify-end">
                   <button
                     type="button"
+                    onClick={handleAiSolve}
+                    disabled={aiSolveBusy || aiSolveTargetIndexes.length === 0}
+                    className="flex items-center gap-2 text-xs text-white bg-[#007472] hover:bg-[#005f5d] disabled:opacity-40 py-3 px-5 rounded-[18px] font-bold transition-all cursor-pointer shadow-sm"
+                    title="حل الأسئلة غير المحلولة أو المشكوك فيها بالذكاء الاصطناعي"
+                  >
+                    <Wand2 className="w-4 h-4" />
+                    <span>{aiSolveBusy ? 'جارٍ الحل…' : `حل الأسئلة بالذكاء الاصطناعي (${aiSolveTargetIndexes.length})`}</span>
+                  </button>
+                  {aiSolveProposals.size > 0 && (
+                    <button type="button" onClick={() => acceptAiSolve([...aiSolveProposals.keys()])}
+                      className="flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/10 py-3 px-5 rounded-[18px] border border-emerald-200 font-bold cursor-pointer">
+                      <Check className="w-4 h-4" /><span>قبول كل الاقتراحات ({aiSolveProposals.size})</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
                     onClick={handleAutoDeduplicate}
                     className="flex items-center gap-2 text-xs text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 hover:bg-amber-100 dark:hover:bg-amber-500/20 py-3 px-5 rounded-[18px] border border-amber-200/50 dark:border-amber-500/20 font-bold transition-all cursor-pointer hover:scale-105 active:scale-95 shadow-sm"
                     title="تصفية الأسئلة المكررة تلقائياً"
@@ -5150,6 +5215,9 @@ A computer is a digital electronic machine...
               )}
 
               <QuestionReviewSummary questions={questions} />
+              {aiSolveProgress && (
+                <div role="status" className="rounded-2xl border border-teal-200 bg-teal-50 px-4 py-3 text-right text-sm font-bold leading-7 text-teal-900 dark:border-teal-800 dark:bg-teal-950/30 dark:text-teal-100" dir="rtl">{aiSolveProgress}</div>
+              )}
 
               {questions.map((question, qIdx) => {
                 const hasText = question.text.trim().length > 0;
@@ -5159,7 +5227,7 @@ A computer is a digital electronic machine...
                   <div
 
                     id={`quiz-question-${qIdx}`}
-                    className="group glass-card border border-slate-200/50 dark:border-slate-700/50 p-6 sm:p-8 rounded-[28px] shadow-sm hover:shadow-lg hover:border-primary/30 transition-all duration-300 relative overflow-hidden flex flex-col gap-6 text-right" key={question.id || qIdx}
+                    className="group glass-card border border-slate-200/50 dark:border-slate-700/50 p-4 sm:p-8 rounded-[28px] min-w-0 shadow-sm hover:shadow-lg hover:border-primary/30 transition-all duration-300 relative overflow-hidden flex flex-col gap-6 text-right" key={question.id || qIdx}
                   >
                     {/* Visual side accent border */}
                     <div
@@ -5171,12 +5239,12 @@ A computer is a digital electronic machine...
                     />
 
                     {/* Floating Number and Delete Control */}
-                    <div className="flex items-center justify-between pb-4 border-b border-slate-200/40 dark:border-slate-800/60">
-                      <div className="flex items-center gap-3">
-                        <span className="flex items-center justify-center font-display font-black text-sm bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 w-10 h-10 rounded-full border border-slate-200/60 dark:border-slate-700 shadow-sm shadow-black/5">
+                    <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-slate-200/40 dark:border-slate-800/60">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                        <span className="flex shrink-0 items-center justify-center font-display font-black text-sm bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 w-10 h-10 rounded-full border border-slate-200/60 dark:border-slate-700 shadow-sm shadow-black/5">
                           {qIdx + 1}
                         </span>
-                        <span className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-extrabold rounded-xl font-sans tracking-wide ${
+                        <span className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-extrabold rounded-xl font-sans whitespace-normal text-center leading-5 ${
                           question.type === 'mcq' ? 'bg-[#007472]/5 dark:bg-[#2AC3BB]/10 text-[#007472] dark:text-[#2AC3BB] border border-[#007472]/15 dark:border-[#2AC3BB]/20' :
                           question.type === 'tf' ? 'bg-pink-50 dark:bg-pink-500/10 text-pink-600 dark:text-pink-400 border border-pink-100 dark:border-pink-500/20' :
                           'bg-amber-50 dark:bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-100 dark:border-amber-500/20'
@@ -5186,7 +5254,7 @@ A computer is a digital electronic machine...
                           {question.type === 'essay' && <span> سؤال مقالي (Essay)</span>}
                         </span>
 
-                        <span className={`inline-flex items-center text-xs font-mono font-bold px-3.5 py-1.5 rounded-xl border ${
+                        <span className={`inline-flex items-center text-xs font-bold px-3 py-1.5 rounded-xl border whitespace-normal text-center leading-5 ${
                           isComplete ? 'bg-emerald-50/50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-200/50' : 'bg-rose-50/50 dark:bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-200/50'
                         }`}>
                           {isComplete ? ' جاهز ومكتمل' : hasText ? ' يحتاج إجابة مؤكدة' : ' مسودة فارغة'}
@@ -5196,7 +5264,7 @@ A computer is a digital electronic machine...
                           <span
                             key={flag}
                             data-review-flag={flag}
-                            className={`inline-flex items-center text-[11px] font-bold px-2.5 py-1 rounded-lg border ${
+                            className={`inline-flex items-center text-[11px] font-bold px-2.5 py-1 rounded-lg border whitespace-normal text-center leading-5 ${
                               flag === 'needs-review' || flag === 'no-key'
                                 ? 'bg-amber-50/70 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-200/60 dark:border-amber-500/20'
                                 : 'bg-slate-50/70 dark:bg-slate-800/40 text-slate-500 dark:text-slate-400 border-slate-200/60 dark:border-slate-700/60'
@@ -5218,25 +5286,37 @@ A computer is a digital electronic machine...
                       </button>
                     </div>
 
+                    {aiSolveProposals.has(qIdx) && (
+                      <div className="rounded-2xl border border-teal-300 bg-teal-50 px-4 py-3 text-right dark:border-teal-700 dark:bg-teal-950/40" dir="rtl">
+                        <p className="text-sm font-black text-teal-900 dark:text-teal-100">اقتراح الذكاء الاصطناعي: {aiSolveProposals.get(qIdx)!.correctAnswer}</p>
+                        {aiSolveProposals.get(qIdx)!.explanation && <p className="mt-1 text-xs font-bold leading-6 text-teal-800/80 dark:text-teal-200/80">{aiSolveProposals.get(qIdx)!.explanation}</p>}
+                        <p className="mt-1 text-[11px] font-bold text-teal-700/70 dark:text-teal-300/70">ده اقتراح للمراجعة، مش إجابة مؤكدة من الملف.</p>
+                        <div className="mt-3 flex flex-wrap gap-2">
+                          <button type="button" onClick={() => acceptAiSolve([qIdx])} className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-black text-white cursor-pointer">قبول الاقتراح</button>
+                          <button type="button" onClick={() => rejectAiSolve([qIdx])} className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-black text-slate-600 dark:border-slate-600 dark:text-slate-300 cursor-pointer">رفض</button>
+                        </div>
+                      </div>
+                    )}
+
                     {/* Question Fields Form */}
                     <div className="space-y-5 pt-1">
-                      <div className="flex flex-col sm:flex-row sm:items-center gap-5">
+                      <div className="flex flex-col lg:flex-row lg:items-start gap-4">
 
                         <div className="flex-1 space-y-2">
                           <label className="text-xs font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wide px-1">نص السؤال المباشر:</label>
-                          <input
-                            type="text"
+                          <textarea
                             required
+                            rows={3}
                             placeholder="مثال: أي من المحيطات التالية هو الأكبر مساحة على كوكب الأرض؟"
                             value={question.text ?? ''}
                             onChange={(e) => handleQuestionChange(qIdx, { text: e.target.value })}
                             dir="auto"
                             style={{ unicodeBidi: 'plaintext' }}
-                            className="w-full bg-slate-50/80 dark:bg-slate-900/50 border border-slate-200/80 dark:border-slate-800/80 px-5 py-4 rounded-[20px] outline-none text-sm text-slate-800 dark:text-slate-100 focus:border-[#007472] dark:border-[#2AC3BB] focus:ring-4 focus:ring-[#007472]/10 focus:bg-white dark:focus:bg-slate-900 transition-all font-bold text-right shadow-inner backdrop-blur-sm"
+                            className="w-full min-w-0 bg-slate-50/80 dark:bg-slate-900/50 border border-slate-200/80 dark:border-slate-800/80 px-4 py-3.5 rounded-[20px] outline-none text-sm leading-7 text-slate-800 dark:text-slate-100 focus:border-[#007472] focus:ring-4 focus:ring-[#007472]/10 focus:bg-white dark:focus:bg-slate-900 transition-all font-bold shadow-inner [field-sizing:content] max-h-48 overflow-y-auto resize-y"
                           />
                         </div>
 
-                        <div className="space-y-2 font-sans min-w-[210px]">
+                        <div className="space-y-2 font-sans w-full lg:w-[220px] shrink-0">
                           <label className="text-xs font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wide px-1">نوع السؤال:</label>
                           <LiquidGlassSelect
                             size="sm"
@@ -5279,9 +5359,9 @@ A computer is a digital electronic machine...
                               return (
                                 <div
 
-                                  className={`flex items-center gap-3 px-5 py-4 rounded-[20px] border transition-all duration-300 shadow-sm ${
+                                  className={`flex items-center gap-2.5 px-3.5 py-3.5 rounded-[20px] border transition-all duration-300 shadow-sm min-w-0 ${
                                     isCorrect
-                                      ? 'bg-emerald-50 dark:bg-emerald-500/10 border-emerald-400 dark:border-emerald-500/50 shadow-emerald-500/10 ring-1 ring-emerald-500/20 z-10 scale-[1.01]'
+                                      ? 'bg-emerald-50 dark:bg-emerald-500/10 border-emerald-400 dark:border-emerald-500/50 shadow-emerald-500/10 ring-1 ring-emerald-500/20'
                                       : 'bg-slate-50/80 dark:bg-slate-900/50 border-slate-200/80 dark:border-slate-800/80 hover:border-slate-300 dark:hover:border-slate-700 backdrop-blur-sm'
                                   }`}
                                 >
@@ -5306,12 +5386,12 @@ A computer is a digital electronic machine...
                                     onChange={(e) => handleOptionChange(qIdx, optIdx, e.target.value)}
                                     dir="auto"
                                     style={{ unicodeBidi: 'plaintext' }}
-                                    className={`flex-1 bg-transparent outline-none text-sm font-semibold transition-all ${
+                                    className={`flex-1 min-w-0 bg-transparent outline-none text-sm font-semibold transition-all ${
                                       isCorrect ? 'text-emerald-900 dark:text-emerald-100 placeholder-emerald-700/40 dark:placeholder-emerald-300/40' : 'text-slate-800 dark:text-slate-200 placeholder-slate-400 dark:placeholder-slate-500'
                                     }`}
                                   />
-                                  <span className={`text-xs font-bold select-none tracking-tight shrink-0 ${
-                                    isCorrect ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'
+                                  <span className={`text-[11px] font-bold select-none shrink-0 whitespace-nowrap rounded-full px-2 py-1 ${
+                                    isCorrect ? 'bg-emerald-500 text-white' : 'text-slate-400'
                                   }`}>
                                     {isCorrect ? 'الجواب الصحيح' : `الخيار ${String.fromCharCode(65 + optIdx)}`}
                                   </span>
