@@ -150,6 +150,9 @@ describe('Cosmo turns go to the isolated agent pool', () => {
     expect(cosmoPoolEligible('ابحث على النت عن الخلية')).toBe(false);
     expect(cosmoPoolEligible('اعمل ملف PDF عن الخلية')).toBe(false);
     expect(cosmoPoolEligible('اعمل اختبار عن الخلية')).toBe(false);
+    // Regression: image / designed-pages turns must never reach the pool model that refused them live.
+    expect(cosmoPoolEligible('اعملي صورة تعليمية بسيطة لكرش البقرة')).toBe(false);
+    expect(cosmoPoolEligible('اعمل الأسئلة في صور مصممة واجمعهم في PDF')).toBe(false);
     const fetchFn = vi.fn(async () => Response.json({ id: 'x' }, { status: 201 }));
     expect(await tryCosmoGateway(poolEnv, { prompt: 'ابحث على النت عن الخلية', userId: 'u1', conversationId: 'c1' }, { fetchFn: fetchFn as any })).toBeNull();
     expect(fetchFn).not.toHaveBeenCalled();

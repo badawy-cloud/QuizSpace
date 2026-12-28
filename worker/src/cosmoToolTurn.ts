@@ -18,9 +18,11 @@
  */
 import {
   COSMO_MAX_TOOL_ROUNDS,
+  decideCosmoDeterministicRoute,
   detectFileIntent,
   detectImageIntent,
   detectQuizIntent,
+  parseQuestionsFromText,
   deliverFileViaTool,
   enforceFileTruth,
   fileDeliveryText,
@@ -109,6 +111,66 @@ export async function runCosmoToolTurn(args: CosmoToolTurnArgs): Promise<CosmoTo
   } as any;
   // One state for the whole turn: read_file sets it and the edit tools read it, whichever round they run in.
   const state = { read: false };
+  const requestTextForEarly = () => work.filter((message: any) => message.role === 'user').slice(-6)
+    .map((message: any) => (typeof message.content === 'string' ? message.content : ''))
+    .join('\n');
+
+  // Deterministic routing BEFORE any model reply: a clear Arabic image or
+  // designed-question-pages request invokes its tool directly. The live
+  // failure was the model (pool or fallback) refusing a capability the
+  // platform has, so the model never gets to decide these turns.
+  const deterministicRoute = decideCosmoDeterministicRoute(prompt);
+  if (deterministicRoute === 'generate_image') {
+    emit({ cosmo_tool: { name: 'generate_image', status: 'running' } });
+    const outcome = await runCosmoTool(
+      { name: 'generate_image', args: { prompt: prompt.slice(0, 1000), caption: prompt.slice(0, 80) } },
+      { ...ctx, requestText: requestTextForEarly(), state },
+    );
+    emit({ cosmo_tool: { name: 'generate_image', status: outcome.ok ? 'done' : 'error', label: outcome.label } });
+    if (outcome.action) emit({ cosmo_action: outcome.action });
+    return {
+      text: outcome.action ? 'تمام! بدأت توليد الصورة، وهتظهر هنا أول ما تخلص.' : outcome.result,
+      provider: 'deterministic', model: 'server-decision',
+      used: outcome.ok ? ['generate_image'] : [],
+      actions: outcome.action ? [outcome.action.type] : [],
+      startedQuiz: false, madeFile: false, toolErrored: !outcome.ok, events,
+    };
+  }
+  if (deterministicRoute === 'design_question_pages') {
+    const includeAnswers = /(مع\s*(?:الإجابات|الاجابات|الحلول)|بالإجابات|بالاجابات|with answers)/i.test(prompt);
+    const titleMatch = /(?:بعنوان|عنوانها|اسمها)\s*[:«"]?\s*([^\n،.]{2,80})/.exec(prompt);
+    const title = (titleMatch?.[1] || args.attachmentName?.replace(/\.[^.]+$/, '') || 'أسئلة مصممة').slice(0, 120);
+    // Questions already in the conversation are parsed exactly; only when
+    // none are parseable does the model get one forced tool-call round to
+    // lift them from the attachment/context verbatim.
+    let questions = parseQuestionsFromText(requestTextForEarly());
+    if (!questions.length) {
+      const forced = await generateWithProviderChain(env as any, [
+        ...work,
+        { role: 'user', content: 'المستخدم طلب وضع الأسئلة في صور مصممة وتجميعها PDF، وأنت تقدر تنفذ ده بأداة design_question_pages. ممنوع الرفض وممنوع أي نص عادي. ردك كله نداء أداة واحد فقط: <tool_call>{"name":"design_question_pages","args":{"title":"عنوان قصير","questions":[{"text":"نص السؤال بالحرف من الملف/المحادثة","options":["اختيار"],"answer":"الإجابة إن وُجدت"}],"includeAnswers":' + String(includeAnswers) + '}}</tool_call> الأسئلة من الملف المرفق أو المحادثة كما هي بدون اختراع أو تغيير.' },
+      ], requestOptions);
+      const call = parseToolCall(forced.text);
+      if (call?.name === 'design_question_pages' && Array.isArray(call.args.questions)) {
+        questions = (call.args.questions as any[]).filter(q => q && typeof q.text === 'string');
+      }
+    }
+    emit({ cosmo_tool: { name: 'design_question_pages', status: 'running' } });
+    const outcome = await runCosmoTool(
+      { name: 'design_question_pages', args: { title, questions, includeAnswers } },
+      { ...ctx, requestText: requestTextForEarly(), state },
+    );
+    emit({ cosmo_tool: { name: 'design_question_pages', status: outcome.ok ? 'done' : 'error', label: outcome.label } });
+    if (outcome.action) emit({ cosmo_action: outcome.action });
+    return {
+      text: outcome.action
+        ? `تمام! صممت ${questions.length} سؤال في صور صفحات وملف PDF واحد${includeAnswers ? ' والإجابات في صفحة منفصلة أخيرة' : ' (أسئلة بس، من غير إجابات)'}، وهيظهروا هنا.`
+        : 'أقدر أصمم الأسئلة في صور وأجمعها PDF، بس الأسئلة نفسها مش موجودة في المحادثة ولا في ملف مرفق دلوقتي. ابعت الأسئلة أو ارفع الملف اللي فيه الأسئلة وأنا أصممها على طول.',
+      provider: 'deterministic', model: 'server-decision',
+      used: outcome.ok ? ['design_question_pages'] : [],
+      actions: outcome.action ? [outcome.action.type] : [],
+      startedQuiz: false, madeFile: Boolean(outcome.action), toolErrored: !outcome.ok, events,
+    };
+  }
 
   let result = await generateWithProviderChain(env as any, work, requestOptions);
   let rounds = 0;

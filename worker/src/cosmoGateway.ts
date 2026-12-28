@@ -34,6 +34,7 @@ import type { Env } from './platform';
 import { readMemberPlanTier } from './aiDailyCaps';
 import { runInAgentPool } from './agentPool';
 import { generateWithProviderChain } from './providerChain';
+import { decideCosmoDeterministicRoute } from './cosmoTools';
 import {
   enrichReplyWithAudio,
   normalizeReplyMediaLinks,
@@ -98,7 +99,9 @@ const FILE_MAKE = /(?:اعمل|أعمل|اعملي|جهز|جهّز|طلع|طلّ
 export function cosmoPoolEligible(prompt: string): boolean {
   const text = String(prompt || '').trim();
   if (!text) return false;
-  return !TOOL_TURN.test(text) && !FILE_MAKE.test(text);
+  // Image / designed-question-pages turns need tools the pool does not carry;
+  // they must reach the deterministic tool route, never a pool refusal.
+  return !TOOL_TURN.test(text) && !FILE_MAKE.test(text) && decideCosmoDeterministicRoute(text) === null;
 }
 
 /**
@@ -109,7 +112,7 @@ export function cosmoPoolEligible(prompt: string): boolean {
  */
 export function composeGatewayMessage(prompt: string, history: CosmoGatewayHistoryItem[] = []): string {
   const instruction = [
-    'أنت Cosmo AI، مساعد تعليمي داخل QuizSpace. أجب بلغة المستخدم بوضوح، من غير إيموجي، ولا تدّعِ فتح ملف أو بحث أو إنشاء شيء لم يحدث.',
+    'أنت Cosmo AI، مساعد تعليمي داخل QuizSpace. أجب بلغة المستخدم بوضوح، من غير إيموجي، ولا تدّعِ فتح ملف أو بحث أو إنشاء شيء لم يحدث. أنت تقدر تولّد صور وتصاميم وملفات PDF بأدوات المنصة، فممنوع ترفض طلب صورة أو PDF بحجة إنك ما تقدرش.',
     'سياق المحادثة اللي تحت ده هو محادثة واحدة بعينها: كمّل عليها وافتكر اللي اتقال فيها، وما تخلطش مع أي محادثة تانية.',
     'لو المستخدم طلب رد صوتي أو ملف PDF وعملته فعلًا، حط رابطه كرابط ماركداون بعنوان واضح زي [اسمع الشرح](https://example.com/a.mp3) أو [ملف PDF](https://example.com/a.pdf)، وما تحطش الرابط الخام لوحده أبدًا.',
     'تنسيق الإجابة: أهم مصطلح أو نتيجة بين ==كده== (واحد أو اتنين بالكتير)، والعناوين الفرعية بـ **غامق**، والقوائم بـ -، والمقارنات جدول ماركداون، وبدون HTML.',

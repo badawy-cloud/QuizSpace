@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { detectImageIntent, detectQuizIntent, imagePromptBlocked, parseToolCall, runCosmoTool } from './cosmoTools';
+import { decideCosmoDeterministicRoute, detectImageIntent, detectQuestionPagesIntent, detectQuizIntent, imagePromptBlocked, parseQuestionsFromText, parseToolCall, runCosmoTool } from './cosmoTools';
 import { COSMO_FILE_DONE_TEXT, COSMO_FILE_PREPARING_TEXT, fileDeliveryText, COSMO_TOOL_INSTRUCTION, COSMO_FILE_NUDGE } from './cosmoTools';
 
 describe('cosmo tool calls', () => {
@@ -161,6 +161,23 @@ describe('Cosmo image generation tool (owner 2026-12-28)', () => {
     expect(imagePromptBlocked('nude woman')).toBe(true);
     expect(imagePromptBlocked('صورة جنسية')).toBe(true);
     expect(imagePromptBlocked('educational diagram of a cow stomach')).toBe(false);
+  });
+  it('regression: exact live Arabic phrases route deterministically before any model refusal', () => {
+    expect(decideCosmoDeterministicRoute('اعملي صورة تعليمية بسيطة لكرش البقرة')).toBe('generate_image');
+    expect(decideCosmoDeterministicRoute('ارسم كرش البقرة')).toBe('generate_image');
+    expect(decideCosmoDeterministicRoute('صمم صورة عن الجهاز الهضمي')).toBe('generate_image');
+    expect(decideCosmoDeterministicRoute('اعمل الأسئلة في صور مصممة مع شوية رسومات واجمع كل الأسئلة وحطهم في PDF')).toBe('design_question_pages');
+    expect(decideCosmoDeterministicRoute('حط الأسئلة في صور واجمعهم في PDF')).toBe('design_question_pages');
+    expect(detectQuestionPagesIntent('اشرحلي الأسئلة دي')).toBe(false);
+    expect(COSMO_TOOL_INSTRUCTION).toContain('ممنوع تمامًا ترفض طلب صورة');
+    expect(COSMO_TOOL_INSTRUCTION).toContain('generate_image');
+    expect(COSMO_TOOL_INSTRUCTION).toContain('design_question_pages');
+  });
+  it('parses questions already in the conversation for designed pages', () => {
+    const parsed = parseQuestionsFromText('1. ما وظيفة الكرش؟\nأ. التخمر\nب. التنفس\nالإجابة: أ. التخمر\n2. أين تقع المنفحة؟');
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0].options).toEqual(['التخمر', 'التنفس']);
+    expect(parsed[0].answer).toContain('التخمر');
   });
   it('parseToolCall accepts generate_image', () => {
     const call = parseToolCall('<tool_call>{"name":"generate_image","args":{"prompt":"a cow","caption":"بقرة"}}</tool_call>');

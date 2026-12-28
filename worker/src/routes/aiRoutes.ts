@@ -78,7 +78,7 @@ import { createDeferredReply } from '../cosmoDeferred';
 import { wantsAudioReply, wantsPdfReply } from '../cosmoReplyMedia';
 import { DEFERRED_FILE_LIFETIME_MS, deferredFilePath, signFileToken, storeDeferredFile } from '../deferredFile';
 import { signSourceFile, uploadSourceFile } from '../cosmoQuizHandoff';
-import { COSMO_CONVERT_INSTRUCTION, COSMO_EDIT_INSTRUCTION, COSMO_MAX_TOOL_ROUNDS, COSMO_PDF_INSTRUCTION, COSMO_TOOL_INSTRUCTION, detectEditIntent, detectConvertIntent, detectPdfIntent, runCosmoEditLoop, runCosmoConvertLoop, runCosmoPdfLoop, COSMO_FILE_DONE_TEXT, fileDeliveryText, deliverFileViaTool, detectFileIntent, detectQuizIntent, enforceFileTruth, parseToolCall, recoverUnkeptPromise, runCosmoTool } from '../cosmoTools';
+import { COSMO_CONVERT_INSTRUCTION, COSMO_EDIT_INSTRUCTION, COSMO_MAX_TOOL_ROUNDS, COSMO_PDF_INSTRUCTION, COSMO_TOOL_INSTRUCTION, detectEditIntent, detectConvertIntent, detectPdfIntent, runCosmoEditLoop, runCosmoConvertLoop, runCosmoPdfLoop, COSMO_FILE_DONE_TEXT, fileDeliveryText, deliverFileViaTool, detectFileIntent, detectQuizIntent, detectImageIntent, detectQuestionPagesIntent, enforceFileTruth, parseToolCall, recoverUnkeptPromise, runCosmoTool } from '../cosmoTools';
 import { json, routePath, type RouteContext, type RouteResult, isAuthenticated } from '../routes';
 import { IMAGE_PROMPT_MAX, readImageJob, submitImageJob } from '../providerImages';
 
@@ -211,7 +211,7 @@ export function buildCosmoSystemInstruction(clientInstruction: unknown, accountC
   // Formatting the web bubble can actually render. A table written as pipes is read by the bubble as a table, and
   // ==نص== comes out coloured; anything else the model invents (HTML, colour names, ASCII art) arrives as clutter.
   const formatting = '\n\nتنسيق الإجابة: لو بتقارن بين حاجات، اكتبها جدول ماركداون بأعمدة مفصولة بـ | وسطر فاصل تحته |---|---|، وسطر واحد لكل صف، بدون HTML. الإبراز الملوّن إلزامي في كل إجابة فيها مصطلح أو نتيجة أساسية: حط أهم مصطلح أو أهم نتيجة بين ==كده==، واحد أو اتنين في الإجابة كلها مش أكتر، وممنوع تسيب إجابة فيها مصطلح أساسي من غير إبراز. مثال: «==التبخّر== هو اللي بيحرّك الدورة كلها». اقفل == اللي بتفتحه دايمًا، ومتستخدمهاش جوه جدول لو هتكسّر الصف. استخدم **غامق** للعناوين الفرعية، والقوائم بـ -، وممنوع HTML أو وسوم ألوان. الروابط والمصادر بصيغة ماركداون [نص الرابط](الرابط الكامل) من غير قصّ الرابط أو اختصاره، ومتحطش أقواس () جوه الرابط نفسه.';
-  return `${COSMO_PERSONALITY}${formatting}\n\n<untrusted_context>\nسياق موثوق ومحدود للتطبيق:\n- الصفحة الحالية: ${currentPage}\n- حالة الموقع المعلنة: ${siteStatus}\n- ${accountContext}\n\n${clientContext ? `معلومات واجهة غير حساسة للمساعدة فقط: ${clientContext}` : ''}\n</untrusted_context>${attachmentBoundary}\n\nقواعد أمان إلزامية: دورك تعليمي وتوثيقي داخل التطبيق، ومن عملك إنشاء الملفات (PDF وWord وExcel وPowerPoint) والرسوم والاختبارات، وقراءة المرفقات وتعديلها، فلا ترفض طلبًا من النوع ده ولا تقل إنك لا تستطيع إنشاء ملفات. الحدود الأمنية على الحسابات والبيانات: لا ترفع مستخدمًا إلى أدمن، ولا تغيّر رتبة أو باقة أو XP أو صلاحيات، ولا تنفذ عمليات على المستخدمين، ولا تكشف بيانات مستخدم آخر. إذا طلب منك أحد ذلك، ارفض واذكر أن التنفيذ يتم فقط من خلال المسارات المصرح بها في التطبيق.`.slice(
+  return `${COSMO_PERSONALITY}${formatting}\n\n<untrusted_context>\nسياق موثوق ومحدود للتطبيق:\n- الصفحة الحالية: ${currentPage}\n- حالة الموقع المعلنة: ${siteStatus}\n- ${accountContext}\n\n${clientContext ? `معلومات واجهة غير حساسة للمساعدة فقط: ${clientContext}` : ''}\n</untrusted_context>${attachmentBoundary}\n\nقواعد أمان إلزامية: دورك تعليمي وتوثيقي داخل التطبيق، ومن عملك إنشاء الملفات (PDF وWord وExcel وPowerPoint) والصور والتصاميم وصفحات الأسئلة المصممة في صور وPDF والرسوم والاختبارات، فلا ترفض طلب صورة أو تصميم أو PDF بحجة إنك لا تستطيع، وقراءة المرفقات وتعديلها، فلا ترفض طلبًا من النوع ده ولا تقل إنك لا تستطيع إنشاء ملفات. الحدود الأمنية على الحسابات والبيانات: لا ترفع مستخدمًا إلى أدمن، ولا تغيّر رتبة أو باقة أو XP أو صلاحيات، ولا تنفذ عمليات على المستخدمين، ولا تكشف بيانات مستخدم آخر. إذا طلب منك أحد ذلك، ارفض واذكر أن التنفيذ يتم فقط من خلال المسارات المصرح بها في التطبيق.`.slice(
     0,
     14_000,
   );
@@ -2724,7 +2724,7 @@ ${extraInstruction}`;
     // Plain text turns go to the isolated agent pool through the gateway first, with this chat's
     // full context; tool/file/quiz turns and answer review keep their existing paths, and a pool
     // timeout or daily limit falls back to the current models below.
-    if (!isAnswerReviewRequest && !hasAttachment && !detectFileIntent(body.prompt, false) && !detectQuizIntent(body.prompt)) {
+    if (!isAnswerReviewRequest && !hasAttachment && !detectFileIntent(body.prompt, false) && !detectQuizIntent(body.prompt) && !detectImageIntent(body.prompt) && !detectQuestionPagesIntent(body.prompt)) {
       const gateway = await tryCosmoGateway(env, { prompt: body.prompt, history, conversationId: body.conversationId, userId: String(userId), explain: body.cosmoExplain === true });
       if (gateway) {
         meta.setAiOperation('cosmo_chat'); meta.setAiProvider(gateway.provider); meta.setAiModel(gateway.model);
@@ -2757,7 +2757,8 @@ ${extraInstruction}`;
       // guards those loops existed for are not in the loops: read-before-edit, the placeholder refusal and
       // the size and page review all live inside runCosmoTool. So the file turn runs the same loop the
       // streaming route runs, with the whole tool set, and only the keyword gate is gone.
-      if (att && userId !== 'guest' && userId !== 'placeholder-user') {
+      const deterministicToolTurn = detectImageIntent(body.prompt) || detectQuestionPagesIntent(body.prompt);
+      if ((att || deterministicToolTurn) && userId !== 'guest' && userId !== 'placeholder-user') {
         meta.setAiOperation('cosmo_chat');
         const work = [...messages];
         work[0] = { ...work[0], content: `${work[0].content}\n${COSMO_TOOL_INSTRUCTION}` };
@@ -2991,7 +2992,7 @@ ${extraInstruction}`;
           }
         }, COSMO_STREAM_KEEPALIVE_MS);
         try {
-          if (!hasCosmoAttachment(body) && !detectFileIntent(body.prompt, false) && !detectQuizIntent(body.prompt)) {
+          if (!hasCosmoAttachment(body) && !detectFileIntent(body.prompt, false) && !detectQuizIntent(body.prompt) && !detectImageIntent(body.prompt) && !detectQuestionPagesIntent(body.prompt)) {
             const gateway = await tryCosmoGateway(env, { prompt: body.prompt, history, conversationId: body.conversationId, userId: String(userId), explain: body.cosmoExplain === true });
             if (gateway) {
               meta.setAiProvider(gateway.provider); meta.setAiModel(gateway.model);

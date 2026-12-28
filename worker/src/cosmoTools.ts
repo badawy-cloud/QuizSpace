@@ -69,6 +69,7 @@ const PAGE_AR: Record<string, string> = { explore: 'استكشف', 'my-quizzes':
 const TOOL_NAMES = ['search_my_quizzes', 'search_public_quizzes', 'web_search', 'summarize_text', 'open_page', 'open_quiz', 'explain_on_whiteboard', 'generate_quiz', 'create_file', 'create_chart', 'read_file', 'edit_docx', 'edit_xlsx', 'edit_pptx', 'office_to_pdf', 'pdf_pages', 'pdf_fill_form', 'generate_image', 'design_question_pages'] as const;
 
 export const COSMO_TOOL_INSTRUCTION = `
+أنت تقدر فعلًا تولّد صور وتصاميم وملفات PDF عن طريق الأدوات اللي تحت (generate_image وdesign_question_pages وcreate_file). ممنوع تمامًا ترفض طلب صورة أو تصميم أو PDF بحجة إنك ما تقدرش أو إنك نموذج نصي؛ نفّذ بالأداة المناسبة. الرفض مسموح بس للمحتوى المحظور أو لما البيانات اللازمة مش موجودة فعلًا، وساعتها قول الناقص بالظبط.
 أدوات متاحة لك (استخدمها فقط عندما تلزم فعلًا، والمحادثة العادية تُجاب مباشرة بدون أدوات):
 - search_my_quizzes {"query": "كلمة بحث"}: يبحث في اختبارات المستخدم نفسه.
 - search_public_quizzes {"query": "كلمة بحث"}: يبحث في الاختبارات المنشورة للجميع.
@@ -288,8 +289,65 @@ export function imagePromptBlocked(prompt: string): boolean { return IMAGE_BLOCK
 export function detectImageIntent(prompt: string): boolean {
   const text = String(prompt || '').trim();
   if (!text || text.length > 2000) return false;
-  return /(?:اعمل|اعملي|ارسم|ارسملي|ولّد|ولد|صمّم|صمم|أنشئ|انشئ|generate|draw|create|design|make)[^.!؟?]{0,40}(?:صورة|صوره|رسمة|رسمه|تصميم|بوستر|image|picture|drawing|poster|illustration)/i.test(text)
-    || /(?:صورة|صوره|رسمة|تصميم|بوستر|image|picture|poster)\s+(?:ل|عن|فيها|of|about|showing)/i.test(text);
+  if (detectQuestionPagesIntent(text)) return false;
+  if (/^(?:ارسم|ارسملي|draw)(?:\s|$)/i.test(text)) return true;
+  return /(?:اعمل|اعملي|أعمل|أعملي|ارسم|ارسملي|ولّد|ولد|صمّم|صمم|صممي|أنشئ|انشئ|عايز|عاوز|محتاج|generate|draw|create|design|make)[^.!؟?]{0,60}(?:صورة|صوره|صور|رسمة|رسمه|تصميم|بوستر|image|picture|drawing|poster|illustration)/i.test(text)
+    || /(?:صورة|صوره|رسمة|تصميم|بوستر|image|picture|poster)\s+(?:ل|عن|فيها|تعليمية|of|about|showing)/i.test(text);
+}
+
+/**
+ * Designed question pages: the questions themselves laid out as designed
+ * images and gathered into one PDF. This is NOT generic image generation
+ * (a picture model would garble the question text) and NOT a quiz: the
+ * deterministic template renders exact text. Routed before any model
+ * reply, because the pool/model kept refusing a capability it has.
+ */
+export function detectQuestionPagesIntent(prompt: string): boolean {
+  const text = String(prompt || '').trim();
+  if (!text || text.length > 4000) return false;
+  const questions = /(الأسئلة|الاسئلة|أسئلة|اسئلة|questions?)/i.test(text);
+  if (!questions) return false;
+  const designed = /(صور|صورة|صوره|مصممة|مصممه|تصميم|رسومات|images?|designed|design)/i.test(text);
+  const pdf = /(\bpdf\b|بي\s?دي\s?اف)/i.test(text);
+  const verb = /(اعمل|اعملي|حط|حطي|اجمع|جمع|جمّع|صمّم|صمم|حوّل|حول|طلع|طلّع|جهز|جهّز|put|design|make|create|gather|collect)/i.test(text);
+  return (designed && (pdf || verb)) || (pdf && verb && /(في|into|in)/i.test(text));
+}
+
+export type CosmoDeterministicRoute = 'generate_image' | 'design_question_pages' | null;
+
+/** The tool a clear Arabic image / designed-pages request must invoke, decided before any model can refuse. */
+export function decideCosmoDeterministicRoute(prompt: string): CosmoDeterministicRoute {
+  if (detectQuestionPagesIntent(prompt)) return 'design_question_pages';
+  if (detectImageIntent(prompt)) return 'generate_image';
+  return null;
+}
+
+export interface ParsedQuestionPage { text: string; options?: string[]; answer?: string }
+
+/**
+ * Questions already present in the conversation/prompt, parsed
+ * deterministically (numbered stems, lettered options, answer lines) so
+ * design_question_pages can run without asking a model to retype them.
+ */
+export function parseQuestionsFromText(source: string): ParsedQuestionPage[] {
+  const lines = String(source || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const questions: ParsedQuestionPage[] = [];
+  let current: ParsedQuestionPage | null = null;
+  const stem = /^(?:س(?:ؤال)?\s*)?\d{1,3}\s*[.)\-:：]\s*(.+)$/;
+  const option = /^(?:[A-Da-dأبجد])\s*[.)\-:：]\s*(.+)$/;
+  const answer = /^(?:الإجابة|الاجابة|الجواب|answer)\s*(?:الصحيحة|الصح)?\s*[:：\-]\s*(.+)$/i;
+  for (const line of lines) {
+    const a = answer.exec(line);
+    if (a && current) { current.answer = a[1].trim(); continue; }
+    const o = option.exec(line);
+    if (o && current && !stem.test(line)) { (current.options ||= []).push(o[1].trim()); continue; }
+    const s = stem.exec(line);
+    if (s) { current = { text: s[1].trim() }; questions.push(current); continue; }
+    if (current && !current.options?.length && line.length > 3 && !/^(اعمل|حط|اجمع|صمم)/.test(line)) {
+      current.text = `${current.text} ${line}`.slice(0, 1000);
+    }
+  }
+  return questions.filter(q => q.text.length >= 3).slice(0, 100);
 }
 
 /**
