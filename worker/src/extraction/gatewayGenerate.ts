@@ -94,7 +94,7 @@ export function validateGeneratedRows(raw: any, input: {
     let correctIndex = Number.isInteger(item?.correctIndex) ? item.correctIndex : -1;
     if (correctIndex < 0 || correctIndex >= options.length
       || signatureOf(options[correctIndex]) !== signatureOf(correctAnswer)) {
-      correctIndex = options.findIndex(o => signatureOf(o) === signatureOf(correctAnswer));
+      correctIndex = options.findIndex((o: string) => signatureOf(o) === signatureOf(correctAnswer));
     }
     const shapeOk = Boolean(text) && allowed.has(type) && (
       type === 'essay'
