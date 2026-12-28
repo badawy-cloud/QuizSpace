@@ -108,6 +108,8 @@ const PLAN_SCALED_CAPS: Partial<Record<AiCapKind, Record<AiPlanTier, number>>> =
   answer_review: { free: 10, silver: 65, gold: 200, diamond: 400 },
   whiteboard: { free: 4, silver: 20, gold: 60, diamond: 120 },
   web_search: { free: 7, silver: 35, gold: 100, diamond: 200 },
+  // Cosmo image generation (owner 2026-12-28): separate counter by plan.
+  image_generate: { free: 5, silver: 10, gold: 20, diamond: 40 },
 };
 
 /**

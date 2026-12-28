@@ -19,6 +19,7 @@
 import {
   COSMO_MAX_TOOL_ROUNDS,
   detectFileIntent,
+  detectImageIntent,
   detectQuizIntent,
   deliverFileViaTool,
   enforceFileTruth,
@@ -184,6 +185,24 @@ export async function runCosmoToolTurn(args: CosmoToolTurnArgs): Promise<CosmoTo
       const fileName = (args.attachmentName || '').trim().slice(0, 60);
       const label = fileName ? `من ملف «${fileName}»` : `عن «${forcedQuiz.topic.slice(0, 80)}»`;
       result = { ...result, text: `تمام! بدأت توليد الاختبار ${label}، وهيظهر هنا أول ما يخلص.` };
+    }
+  }
+
+  // Safety net: a clear "make me an image" request must start real image generation even if the
+  // model only narrated. Same tool, same quota/safety checks.
+  if (!actionsRun.includes('image') && detectImageIntent(prompt)) {
+    emit({ cosmo_tool: { name: 'generate_image', status: 'running' } });
+    const outcome = await runCosmoTool(
+      { name: 'generate_image', args: { prompt: prompt.slice(0, 1000), caption: prompt.slice(0, 80) } },
+      { ...ctx, requestText: requestTextFor(), state },
+    );
+    emit({ cosmo_tool: { name: 'generate_image', status: outcome.ok ? 'done' : 'error', label: outcome.label } });
+    if (outcome.action) {
+      emit({ cosmo_action: outcome.action });
+      actionsRun.push(outcome.action.type);
+      result = { ...result, text: 'تمام! بدأت توليد الصورة، وهتظهر هنا أول ما تخلص.' };
+    } else if (!outcome.ok) {
+      result = { ...result, text: outcome.result };
     }
   }
 

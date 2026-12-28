@@ -160,6 +160,8 @@ type LocalChatMessage = {
   createdQuizId?: string;
   createdQuiz?: CreatedQuizMeta;
   cosmoFile?: CosmoFileAction;
+  cosmoImage?: Extract<CosmoUiAction, { type: 'image' }>;
+  cosmoQuestionPages?: Extract<CosmoUiAction, { type: 'question_pages' }>;
 };
 
 type CosmoFileAction = Extract<CosmoUiAction, { type: 'file' }>;
@@ -210,6 +212,19 @@ export function readCosmoFile(v: unknown): CosmoFileAction | undefined {
     return undefined;
   }
   return { type: 'file', format: f.format as CosmoFileAction['format'], title: f.title.slice(0, 120), content: f.content as string, ...(link ? { link } : {}), ...(chart ? { chart } : {}), ...((f as { textPdf?: unknown }).textPdf === true ? { textPdf: true } : {}), ...((f as { building?: unknown }).building === true ? { building: true } : {}) };
+}
+
+export function readCosmoImage(v: unknown): Extract<CosmoUiAction, { type: 'image' }> | undefined {
+  const f = v as Partial<Extract<CosmoUiAction, { type: 'image' }>> | null | undefined;
+  if (!f || f.type !== 'image' || typeof f.jobId !== 'string' || !f.jobId || !Number.isInteger(f.keyIndex)) return undefined;
+  return { type: 'image', jobId: f.jobId.slice(0, 120), keyIndex: f.keyIndex as number, prompt: String(f.prompt || '').slice(0, 1000), caption: String(f.caption || '').slice(0, 120) };
+}
+
+export function readCosmoQuestionPages(v: unknown): Extract<CosmoUiAction, { type: 'question_pages' }> | undefined {
+  const f = v as Partial<Extract<CosmoUiAction, { type: 'question_pages' }>> | null | undefined;
+  if (!f || f.type !== 'question_pages' || !Array.isArray(f.questions) || !f.questions.length) return undefined;
+  const questions = f.questions.slice(0, 100).filter(q => q && typeof q.text === 'string').map(q => ({ text: q.text.slice(0, 1000), options: Array.isArray(q.options) ? q.options.slice(0, 6).map(String) : undefined, answer: q.answer ? String(q.answer).slice(0, 300) : undefined }));
+  return questions.length ? { type: 'question_pages', title: String(f.title || 'أسئلة').slice(0, 120), questions, includeAnswers: f.includeAnswers === true } : undefined;
 }
 
 const localChatKey = (userId?: string | null) => `spacequiz-cosmo-${userId || 'guest'}`;
@@ -569,6 +584,8 @@ export default function AIChat({
         createdAt: message.createdAt,
         createdQuiz: (message.metadata?.createdQuiz as CreatedQuizMeta | undefined) || undefined,
         cosmoFile: readCosmoFile(message.metadata?.cosmoFile),
+        cosmoImage: readCosmoImage(message.metadata?.cosmoImage),
+        cosmoQuestionPages: readCosmoQuestionPages(message.metadata?.cosmoQuestionPages),
       }));
       const history = [...mergedById.values()].sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
       setMessages(history.map(m => ({
@@ -578,7 +595,7 @@ export default function AIChat({
         attachmentName: m.attachmentName,
         timestamp: new Date(m.createdAt).toLocaleTimeString(undefined, { numberingSystem: 'latn', hour: '2-digit', minute: '2-digit' }),
         createdQuiz: m.createdQuiz,
-        actions: readCosmoFile(m.cosmoFile) ? [readCosmoFile(m.cosmoFile) as CosmoFileAction] : undefined,
+        actions: [readCosmoFile(m.cosmoFile), readCosmoImage(m.cosmoImage), readCosmoQuestionPages(m.cosmoQuestionPages)].filter(Boolean) as CosmoUiAction[] | undefined,
       })));
 
       try {
@@ -982,9 +999,11 @@ export default function AIChat({
 
       setStreamingText('');
 
+      const imageAction = liveActionsRef.current.find((a): a is Extract<CosmoUiAction, { type: 'image' }> => a.type === 'image');
+      const questionPagesAction = liveActionsRef.current.find((a): a is Extract<CosmoUiAction, { type: 'question_pages' }> => a.type === 'question_pages');
       if (!isIncognito && currentConvId) {
         const updated = readLocalChatData(userId);
-        const localCosmoMessage: LocalChatMessage = { id: aiMsgId, role: 'cosmo', text: fullText, hadImage: false, createdAt: new Date().toISOString(), ...(fileAction ? { cosmoFile: fileAction } : {}) };
+        const localCosmoMessage: LocalChatMessage = { id: aiMsgId, role: 'cosmo', text: fullText, hadImage: false, createdAt: new Date().toISOString(), ...(fileAction ? { cosmoFile: fileAction } : {}), ...(imageAction ? { cosmoImage: imageAction } : {}), ...(questionPagesAction ? { cosmoQuestionPages: questionPagesAction } : {}) };
         updated.messages[currentConvId] = [...(updated.messages[currentConvId] || []), localCosmoMessage];
         const conv = updated.conversations.find(c => c.id === currentConvId);
         if (conv) conv.updatedAt = new Date().toISOString();
@@ -996,7 +1015,7 @@ export default function AIChat({
           await saveAIChatMessage(userId, 'cosmo', fullText, false, currentConvId, {
             clientMessageId: aiMsgId,
             mode: effectiveMode,
-            ...(fileAction ? { metadata: { cosmoFile: fileAction } } : {}),
+            ...((fileAction || imageAction || questionPagesAction) ? { metadata: { ...(fileAction ? { cosmoFile: fileAction } : {}), ...(imageAction ? { cosmoImage: imageAction } : {}), ...(questionPagesAction ? { cosmoQuestionPages: questionPagesAction } : {}) } } : {}),
           });
         } catch (saveError) {
           console.error('Cosmo assistant message save failed:', saveError);

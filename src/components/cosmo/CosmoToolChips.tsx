@@ -11,7 +11,9 @@ export type CosmoUiAction =
   | { type: 'quiz'; id: string }
   | { type: 'whiteboard'; topic: string }
   | { type: 'generate_quiz'; topic: string; amount: number; difficulty: string; mode: 'generate' | 'extract' }
-  | { type: 'file'; format: 'txt' | 'md' | 'pdf' | 'csv' | 'docx' | 'xlsx'; title: string; content?: string; link?: CosmoFileLink; building?: boolean; chart?: CosmoChartSpec; textPdf?: boolean; contentOmitted?: boolean };
+  | { type: 'file'; format: 'txt' | 'md' | 'pdf' | 'csv' | 'docx' | 'xlsx'; title: string; content?: string; link?: CosmoFileLink; building?: boolean; chart?: CosmoChartSpec; textPdf?: boolean; contentOmitted?: boolean }
+  | { type: 'image'; jobId: string; keyIndex: number; prompt: string; caption: string; link?: CosmoFileLink; url?: string }
+  | { type: 'question_pages'; title: string; questions: Array<{ text: string; options?: string[]; answer?: string }>; includeAnswers: boolean };
 
 
 export function actionLabel(action: CosmoUiAction, isAr: boolean): string {
@@ -49,7 +51,7 @@ export function CosmoToolChips({
           </span>
         );
       })}
-      {actions?.filter(action => action.type !== 'generate_quiz' && action.type !== 'file').map((action, i) => (
+      {actions?.filter(action => action.type !== 'generate_quiz' && action.type !== 'file' && action.type !== 'image' && action.type !== 'question_pages').map((action, i) => (
         <button
           key={`a-${i}`}
           type="button"
@@ -63,6 +65,12 @@ export function CosmoToolChips({
       ))}
       {actions?.filter((a): a is Extract<CosmoUiAction, { type: 'file' }> => a.type === 'file').map((file, i) => (
         <CosmoFileCard key={`f-${i}`} file={file} theme={theme} isAr={isAr} />
+      ))}
+      {actions?.filter((a): a is Extract<CosmoUiAction, { type: 'image' }> => a.type === 'image').map((image, i) => (
+        <CosmoImageCard key={`img-${i}`} image={image} theme={theme} isAr={isAr} />
+      ))}
+      {actions?.filter((a): a is Extract<CosmoUiAction, { type: 'question_pages' }> => a.type === 'question_pages').map((spec, i) => (
+        <CosmoQuestionPagesCard key={`qp-${i}`} spec={spec} theme={theme} isAr={isAr} />
       ))}
     </div>
   );
@@ -142,5 +150,112 @@ function CosmoFileCard({ file, theme, isAr }: { file: Extract<CosmoUiAction, { t
         {expired ? (isAr ? 'إنشاء الملف من جديد' : 'Create it again') : (isAr ? 'تنزيل' : 'Download')}
       </button>}
     </div>
+  );
+}
+
+
+/** Generated image card: polls the job, then shows the picture itself (raw link hidden), caption + download. */
+function CosmoImageCard({ image, theme, isAr }: { image: Extract<CosmoUiAction, { type: 'image' }>; theme: CosmoPalette; isAr: boolean }) {
+  const [state, setState] = React.useState<'processing' | 'succeeded' | 'failed' | 'blocked'>(image.link || image.url ? 'succeeded' : 'processing');
+  const [src, setSrc] = React.useState<string | undefined>(image.link?.url || image.url);
+  const [error, setError] = React.useState('');
+  React.useEffect(() => {
+    if (state !== 'processing') return undefined;
+    let alive = true;
+    let tries = 0;
+    const poll = async () => {
+      tries += 1;
+      try {
+        const [{ fetchWithAuth }, { getApiUrl }] = await Promise.all([import('../../lib/authFetch'), import('../../lib/origin')]);
+        const res = await fetchWithAuth(getApiUrl('/api/ai/image/job'), {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ jobId: image.jobId, keyIndex: image.keyIndex }),
+        });
+        const data = await res.json().catch(() => ({})) as { status?: string; url?: string; link?: CosmoFileLink; error?: string };
+        if (!alive) return;
+        if (data.status === 'succeeded' && (data.link?.url || data.url)) {
+          setSrc(data.link?.url || data.url); setState('succeeded'); return;
+        }
+        if (data.status === 'failed' || data.status === 'blocked') {
+          setError(data.error || ''); setState(data.status); return;
+        }
+      } catch { /* keep polling */ }
+      if (alive && tries < 40) timer = window.setTimeout(poll, 5000);
+      else if (alive) setState('failed');
+    };
+    let timer = window.setTimeout(poll, 3000);
+    return () => { alive = false; window.clearTimeout(timer); };
+  }, [state, image.jobId, image.keyIndex]);
+  return (
+    <figure className="w-full max-w-md overflow-hidden rounded-2xl border" style={{ borderColor: '#2AC3BB40', background: '#2AC3BB12', color: theme.FG }} data-testid="cosmo-image-card">
+      {state === 'processing' && (
+        <div className="flex min-h-48 flex-col items-center justify-center gap-2 p-6 text-sm font-semibold" aria-busy="true">
+          <Loader2 className="h-6 w-6 animate-spin" aria-hidden="true" />
+          {isAr ? 'بجهّز الصورة دلوقتي... ممكن تاخد دقيقة' : 'Generating your image...'}
+        </div>
+      )}
+      {state === 'succeeded' && src && <img src={src} alt={image.caption} className="block w-full" loading="lazy" />}
+      {(state === 'failed' || state === 'blocked') && (
+        <div className="flex min-h-32 items-center justify-center gap-2 p-6 text-sm font-semibold">
+          <AlertCircle className="h-5 w-5" aria-hidden="true" />
+          {state === 'blocked'
+            ? (isAr ? 'الصورة اترفضت لأسباب أمان، جرّب وصفًا مختلفًا' : 'Image blocked by safety filters')
+            : (isAr ? 'ما قدرتش أولّد الصورة، جرّب تاني' : 'Image generation failed, try again')}
+          {error ? <span className="sr-only">{error}</span> : null}
+        </div>
+      )}
+      <figcaption className="flex items-center gap-2 p-3">
+        <span className="min-w-0 flex-1 truncate text-sm font-bold" dir="auto">{image.caption}</span>
+        {state === 'succeeded' && src && (
+          <a href={src} download target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold text-white" style={{ background: '#f97316' }}>
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />{isAr ? 'تنزيل' : 'Download'}
+          </a>
+        )}
+      </figcaption>
+    </figure>
+  );
+}
+
+
+/** Designed question pages: page images in chat + one PDF with all pages (3-day stored link). */
+function CosmoQuestionPagesCard({ spec, theme, isAr }: { spec: Extract<CosmoUiAction, { type: 'question_pages' }>; theme: CosmoPalette; isAr: boolean }) {
+  const [images, setImages] = React.useState<string[]>([]);
+  const [busy, setBusy] = React.useState(false);
+  React.useEffect(() => {
+    let alive = true;
+    import('../../lib/cosmoQuestionPages').then(m => { if (alive) setImages(m.renderQuestionPageImages(spec)); }).catch(() => undefined);
+    return () => { alive = false; };
+  }, [spec]);
+  const onPdf = async () => {
+    setBusy(true);
+    try {
+      const m = await import('../../lib/cosmoQuestionPages');
+      const blob = await m.buildQuestionPagesPdf(spec);
+      // Store for the 3-day chat window, then download the same bytes.
+      try {
+        const [{ fetchWithAuth }, { getApiUrl }] = await Promise.all([import('../../lib/authFetch'), import('../../lib/origin')]);
+        await fetchWithAuth(getApiUrl('/api/ai/cosmo-file?format=pdf'), { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: blob });
+      } catch { /* download still works */ }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a'); a.href = url; a.download = `${spec.title || 'questions'}.pdf`; a.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+    } finally { setBusy(false); }
+  };
+  return (
+    <figure className="w-full max-w-md overflow-hidden rounded-2xl border" style={{ borderColor: '#2AC3BB40', background: '#2AC3BB12', color: theme.FG }} data-testid="cosmo-question-pages-card">
+      <div className="flex gap-2 overflow-x-auto p-3">
+        {images.length ? images.map((src, i) => (
+          <img key={i} src={src} alt={`${spec.title} — ${isAr ? 'صفحة' : 'page'} ${i + 1}`} className="w-40 shrink-0 rounded-xl border" loading="lazy" />
+        )) : <span className="flex min-h-32 items-center gap-2 text-sm font-semibold"><Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />{isAr ? 'بصمّم الصفحات...' : 'Designing pages...'}</span>}
+      </div>
+      <figcaption className="flex items-center gap-2 p-3 pt-0">
+        <span className="min-w-0 flex-1 truncate text-sm font-bold" dir="auto">
+          {spec.title} · {spec.questions.length} {isAr ? 'سؤال' : 'questions'}{spec.includeAnswers ? (isAr ? ' · الإجابات في آخر صفحة' : ' · answers on last page') : (isAr ? ' · أسئلة بس' : ' · questions only')}
+        </span>
+        <button type="button" onClick={onPdf} disabled={busy || !images.length} className="inline-flex min-h-11 items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold text-white disabled:opacity-60" style={{ background: '#f97316' }}>
+          <Download className="h-3.5 w-3.5" aria-hidden="true" />PDF
+        </button>
+      </figcaption>
+    </figure>
   );
 }

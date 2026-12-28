@@ -16,6 +16,8 @@ export const RUNNING_LABELS_AR: Record<string, string> = {
   pdf_pages: 'بجهّز ملف PDF...',
   pdf_fill_form: 'بعبّي النموذج...',
   ocr: 'بقرأ الصفحات المصوّرة...',
+  generate_image: 'ببدأ توليد الصورة...',
+  design_question_pages: 'بصمّم الأسئلة في صور وPDF...',
 };
 
 export const RUNNING_LABELS_EN: Record<string, string> = {
@@ -33,6 +35,8 @@ export const RUNNING_LABELS_EN: Record<string, string> = {
   pdf_pages: 'Preparing the PDF...',
   pdf_fill_form: 'Filling the form...',
   ocr: 'Reading the scanned pages...',
+  generate_image: 'Generating the image...',
+  design_question_pages: 'Designing question pages...',
 };
 
 /** The words for a step that is running right now, so a task list can say what it is doing. */

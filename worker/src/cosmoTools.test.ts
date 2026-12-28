@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { detectQuizIntent, parseToolCall, runCosmoTool } from './cosmoTools';
+import { detectImageIntent, detectQuizIntent, imagePromptBlocked, parseToolCall, runCosmoTool } from './cosmoTools';
 import { COSMO_FILE_DONE_TEXT, COSMO_FILE_PREPARING_TEXT, fileDeliveryText, COSMO_TOOL_INSTRUCTION, COSMO_FILE_NUDGE } from './cosmoTools';
 
 describe('cosmo tool calls', () => {
@@ -145,5 +145,25 @@ describe('detectConvertIntent', () => {
     expect(detectConvertIntent('غيّر 5000 إلى 7500 وحوّله PDF', docx)).toBe(false);
     expect(detectConvertIntent('حوّل الملف ده لPDF', { name: 'a.pdf', mimeType: 'application/pdf' })).toBe(false);
     expect(detectConvertIntent('حوّل الملف ده لPDF', null)).toBe(false);
+  });
+});
+
+
+describe('Cosmo image generation tool (owner 2026-12-28)', () => {
+  it('detects clear image/design requests only', () => {
+    expect(detectImageIntent('اعملي صورة لبقرة في مزرعة')).toBe(true);
+    expect(detectImageIntent('ارسملي بوستر عن الجهاز الهضمي')).toBe(true);
+    expect(detectImageIntent('generate an image of a cow')).toBe(true);
+    expect(detectImageIntent('اشرحلي الصورة دي')).toBe(false);
+    expect(detectImageIntent('اعملي اختبار عن الأبقار')).toBe(false);
+  });
+  it('blocks disallowed prompts plainly', () => {
+    expect(imagePromptBlocked('nude woman')).toBe(true);
+    expect(imagePromptBlocked('صورة جنسية')).toBe(true);
+    expect(imagePromptBlocked('educational diagram of a cow stomach')).toBe(false);
+  });
+  it('parseToolCall accepts generate_image', () => {
+    const call = parseToolCall('<tool_call>{"name":"generate_image","args":{"prompt":"a cow","caption":"بقرة"}}</tool_call>');
+    expect(call?.name).toBe('generate_image');
   });
 });

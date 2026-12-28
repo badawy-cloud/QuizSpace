@@ -28,6 +28,9 @@ import {
 import { ChartSpecError, parseChartSpec, type CosmoChartSpec } from './cosmoChart';
 import { COSMO_LIMIT_FILES_TEXT, checkCosmoQuota, emailFromAuthHeader, logCosmoFileGenerated } from './cosmoQuota';
 import { apiFailureFrom } from './apiFailure';
+import { checkAiDailyCap } from './aiDailyCaps';
+import { submitImageJob, IMAGE_PROMPT_MAX } from './providerImages';
+import { logAiPerformance } from './services/aiLogger';
 
 export const COSMO_MAX_TOOL_ROUNDS = 10;
 
@@ -47,7 +50,9 @@ export type CosmoAction =
   | { type: 'generate_quiz'; topic: string; amount: number; difficulty: string; mode: 'generate' | 'extract'; jobId?: string }
   | (CosmoFileActionBase & { format: 'txt' | 'md' | 'pdf' | 'csv'; content: string; textPdf?: boolean })
   | (CosmoFileActionBase & { format: 'pdf' | 'docx' | 'xlsx' | 'pptx'; link: { url: string; path: string; expiresAt: string } })
-  | (CosmoFileActionBase & { format: 'pdf'; chart: CosmoChartSpec });
+  | (CosmoFileActionBase & { format: 'pdf'; chart: CosmoChartSpec })
+  | { type: 'image'; jobId: string; keyIndex: number; prompt: string; caption: string }
+  | { type: 'question_pages'; title: string; questions: Array<{ text: string; options?: string[]; answer?: string }>; includeAnswers: boolean };
 
 export interface CosmoToolCall { name: string; args: Record<string, unknown> }
 export interface CosmoToolOutcome {
@@ -61,7 +66,7 @@ export interface CosmoToolOutcome {
 }
 
 const PAGE_AR: Record<string, string> = { explore: 'استكشف', 'my-quizzes': 'اختباراتي', create: 'إنشاء اختبار', leaderboard: 'المتصدرين', achievements: 'الإنجازات', bookmarks: 'المحفوظات', classrooms: 'الفصول', profile: 'الملف الشخصي', settings: 'الإعدادات', community: 'المجتمع', rewards: 'المكافآت', store: 'المتجر', notifications: 'الإشعارات', analytics: 'التحليلات', categories: 'التصنيفات' };
-const TOOL_NAMES = ['search_my_quizzes', 'search_public_quizzes', 'web_search', 'summarize_text', 'open_page', 'open_quiz', 'explain_on_whiteboard', 'generate_quiz', 'create_file', 'create_chart', 'read_file', 'edit_docx', 'edit_xlsx', 'edit_pptx', 'office_to_pdf', 'pdf_pages', 'pdf_fill_form'] as const;
+const TOOL_NAMES = ['search_my_quizzes', 'search_public_quizzes', 'web_search', 'summarize_text', 'open_page', 'open_quiz', 'explain_on_whiteboard', 'generate_quiz', 'create_file', 'create_chart', 'read_file', 'edit_docx', 'edit_xlsx', 'edit_pptx', 'office_to_pdf', 'pdf_pages', 'pdf_fill_form', 'generate_image', 'design_question_pages'] as const;
 
 export const COSMO_TOOL_INSTRUCTION = `
 أدوات متاحة لك (استخدمها فقط عندما تلزم فعلًا، والمحادثة العادية تُجاب مباشرة بدون أدوات):
@@ -74,6 +79,8 @@ export const COSMO_TOOL_INSTRUCTION = `
 - explain_on_whiteboard {"topic": "..."}: يجهّز شرحًا على السبورة (لأعضاء Gold وDiamond).
 - generate_quiz {"topic": "عنوان الموضوع أو طلب المستخدم", "amount": 0, "difficulty": "سهل | متوسط | صعب", "mode": "generate | extract"}: يبدأ توليد اختبار حقيقي بنفس مسار زر التوليد (من الملف المرفق في المحادثة إن وُجد، وإلا من الموضوع). amount = 0 يعني أن العدد يُحدَّد تلقائيًا، أو رقم بين 3 و 500 إذا طلبه المستخدم. mode = extract فقط إذا طلب المستخدم استخراج الأسئلة الموجودة في الملف كما هي، وغير ذلك generate.
 - create_file {"format": "pdf | txt | md | csv", "title": "عنوان الملف", "content": "المحتوى الكامل"}: ينشئ ملفًا حقيقيًا يحمّله المستخدم من المحادثة. استخدمه عندما يطلب المستخدم ملفًا أو PDF أو txt أو تلخيصًا في ملف. اكتب في content المحتوى النهائي كاملًا وجاهزًا للتسليم بلغة المستخدم، بعنوان قصير وواضح، وبدون أي مقدمة أو كلام موجّه للمستخدم داخل الملف. الافتراضي pdf للتلخيصات والشروحات، وtxt للنص الخام، وcsv للجداول. عند تلخيص أو شرح ملف PDF أو مستند أو أي محتوى دراسي، نظّم المحتوى كده: عنوان رئيسي بـ # لكل قسم أساسي، وعناوين فرعية بـ ## (و### للأصغر عند الحاجة)، والتعريفات في سطر يبدأ بـ «> تعريف:»، وفي نهاية كل قسم اسكيمة حفظ في سطر يبدأ بـ «> اسكيمة الحفظ:» تجمع أهم ما يُحفظ فيه، والمعادلات في سطر يبدأ بـ «> معادلة:»، والتنبيهات المهمة للامتحان في سطر يبدأ بـ «> تنبيه امتحان:»، والمقارنات في جدول ماركداون (| ... |)، والنقاط الأساسية كنقاط تبدأ بـ - ، والخطوات المتسلسلة مرقّمة 1. 2. 3.، وفقرات قصيرة بينها. إن طلب تلخيص ملف أو نص مرفق فلخّص المحتوى الفعلي المقروء فقط ولا تخترع: لا تضف تعريفًا أو معادلة أو تنبيه امتحان غير موجود في المحتوى أو غير مستنتج منه بوضوح. عبارة مثل «في ملف PDF» أو «اعملي PDF» أو «طلعهولي txt» تعني إنشاء ملف جديد منك أنت، ولا تطلب منه إرفاق ملف إلا إذا قال صراحة «من الملف/المرفق». ممنوع تنشئ ملفًا بموضوع من عندك: لا تنادِ create_file إلا إذا كان الموضوع مذكورًا في كلام المستخدم أو في نص الملف المرفق أو في المحادثة السابقة. لو الموضوع مش مذكور، اسأل سؤالًا واحدًا عن الموضوع ولا تنادِ أي أداة. بعد النداء أخبره بجملة واحدة أن الملف بيتجهّز دلوقتي وأن زر التنزيل هيظهر تحت الرسالة أول ما يخلص، ولا تكرر محتوى الملف في الرد.
+- generate_image {"prompt": "وصف الصورة بالإنجليزية مفصّلًا", "caption": "عنوان قصير بلغة المستخدم"}: يولّد صورة/تصميمًا حقيقيًا يظهر كبطاقة صورة في المحادثة. استخدمه عندما يطلب المستخدم صورة أو رسمة أو تصميمًا أو بوستر. اكتب prompt وصفًا بصريًا واضحًا (الموضوع، الأسلوب، الألوان) وcaption قصيرًا. ممنوع المحتوى الجنسي أو العنيف أو صور أشخاص حقيقيين معروفين. بعد النداء أخبره بجملة واحدة أن الصورة بتتولّد وهتظهر هنا أول ما تخلص.
+- design_question_pages {"title": "عنوان", "questions": [{"text": "نص السؤال بالحرف", "options": ["اختيار"], "answer": "الإجابة"}], "includeAnswers": false}: يحوّل الأسئلة لصور صفحات مصممة (قالب ثابت، نص دقيق) + ملف PDF واحد فيه كل الصفحات. استخدمه عندما يطلب وضع الأسئلة في صور/تصميم وتجميعها PDF. الأسئلة من الملف المرفق/المحادثة/اختبار مولّد كما هي بدون تغيير نصها. includeAnswers=true فقط إذا طلب الإجابات، وتظهر في صفحة منفصلة أخيرة؛ غير كده أسئلة بس وقول كده.
 - create_chart {"kind": "bar | line | pie", "title": "عنوان الرسم", "labels": ["تسمية", "تسمية"], "series": [{"name": "اسم السلسلة", "values": [10, 20]}], "unit": "درجة"}: يرسم رسمًا بيانيًا حقيقيًا في ملف PDF. عدد القيم لازم يساوي عدد التسميات في كل سلسلة، والرسم الدائري بياخد سلسلة واحدة. استخدمه لأي طلب فيه أرقام تتقارن (درجاتك في المواد، نتايج على مدار شهور)، ومتستخدمش create_file لجدول أرقام محتاج رسمًا.
 - pdf_pages {"op": "extract | merge", "ranges": "2-5,8"}: على ملف PDF مرفق. extract يستخرج الصفحات المطلوبة في ملف PDF جديد، والترقيم يبدأ من 1 والنطاق شامل (2-5 = الصفحات 2 و3 و4 و5). merge يدمج الملفين اللي المستخدم رفعهم في نفس الرسالة بالترتيب اللي اترفقوا بيه (المرفق الأول ثم الملف التاني)؛ ولو الرسالة فيها ملف واحد بس، يدمجه مع آخر ملف PDF أنشأته أنت للمستخدم. الصفحة اللي بعد آخر صفحة بتترفض برقمها، فمتخمنش أرقام صفحات.
 - pdf_fill_form {"fields": {"اسم الحقل": "القيمة"}, "flatten": true}: يعبّي حقول نموذج داخل ملف PDF مرفق. لازم تنادي read_file أولًا لتعرف أسماء الحقول الحقيقية؛ أي اسم مش موجود بيترفض ومعاه قائمة الحقول، وأي قيمة مش من اختيارات الحقل بتترفض. خط النموذج ممكن يكون إنجليزي ويرفض الحروف العربية، وده بيرجع كخطأ واضح.
@@ -135,7 +142,7 @@ export const COSMO_FILE_NUDGE = 'المستخدم يطلب ملفًا جديدً
 
 /** Any tag-shaped block the model invents (tool calls, results, snake_case pseudo-tags) must never reach the user as text. */
 export function sanitizeCosmoText(text: string): string {
-  const known = '(?:tool_call|tool_result|function_calls?|invoke|create_file|create_chart|generate_quiz|open_page|open_quiz|web_search|summarize_text|explain_on_whiteboard|search_my_quizzes|search_public_quizzes|read_file|edit_docx|edit_xlsx|edit_pptx|office_to_pdf|pdf_pages|pdf_fill_form|antml[a-z_:]*)';
+  const known = '(?:tool_call|tool_result|function_calls?|invoke|create_file|create_chart|generate_quiz|open_page|open_quiz|web_search|summarize_text|explain_on_whiteboard|search_my_quizzes|search_public_quizzes|read_file|edit_docx|edit_xlsx|edit_pptx|office_to_pdf|pdf_pages|pdf_fill_form|generate_image|design_question_pages|antml[a-z_:]*)';
   return text
     .replace(new RegExp(`<(${known})\\b[^>]*>[\\s\\S]*?</\\1>`, 'gi'), '')
     .replace(new RegExp(`</?${known}\\b[^>]*>`, 'gi'), '')
@@ -272,6 +279,18 @@ export async function deliverFileViaTool(
 }
 
 export interface QuizIntent { topic: string; amount: number; difficulty: string; mode: 'generate' | 'extract' }
+
+/** Prompts Cosmo must refuse plainly before any provider call (provider filters still apply). */
+const IMAGE_BLOCKED = /(porn|nude|naked|sexual|erotic|عاري|عارية|إباحي|اباحي|جنسي|سكس|قتل|دموي|gore|behead|child.*(?:nude|sexual)|minor.*(?:nude|sexual))/i;
+export function imagePromptBlocked(prompt: string): boolean { return IMAGE_BLOCKED.test(String(prompt || '')); }
+
+/** Clear "make me an image/design" request, for the deterministic safety net. */
+export function detectImageIntent(prompt: string): boolean {
+  const text = String(prompt || '').trim();
+  if (!text || text.length > 2000) return false;
+  return /(?:اعمل|اعملي|ارسم|ارسملي|ولّد|ولد|صمّم|صمم|أنشئ|انشئ|generate|draw|create|design|make)[^.!؟?]{0,40}(?:صورة|صوره|رسمة|رسمه|تصميم|بوستر|image|picture|drawing|poster|illustration)/i.test(text)
+    || /(?:صورة|صوره|رسمة|تصميم|بوستر|image|picture|poster)\s+(?:ل|عن|فيها|of|about|showing)/i.test(text);
+}
 
 /**
  * Deterministic quiz-intent check. The model usually calls generate_quiz itself; this is the server-side safety
@@ -540,6 +559,55 @@ export async function runCosmoTool(call: CosmoToolCall, ctx: CosmoToolContext): 
           ? 'بدأ توليد الاختبار على السيرفر، وسيظهر في المحادثة عند اكتماله حتى لو قفلت الصفحة.'
           : 'بدأ توليد الاختبار الآن بنفس مسار زر التوليد، وسيظهر في المحادثة عند اكتماله.',
         action,
+      };
+    }
+    if (name === 'generate_image') {
+      const prompt = str(args.prompt, IMAGE_PROMPT_MAX);
+      const caption = str(args.caption, 120) || prompt.slice(0, 80);
+      if (!prompt) return fail('وصف الصورة ناقص', 'محتاج وصف للصورة المطلوبة.');
+      if (imagePromptBlocked(prompt) || imagePromptBlocked(ctx.requestText || '')) {
+        return fail('طلب صورة مرفوض', 'مش هقدر أولّد الصورة دي: المحتوى المطلوب غير مسموح. جرّب وصفًا تعليميًا أو تصميمًا عاديًا.');
+      }
+      // Separate image counter by plan; checked before submit, logged only on a real submit
+      // (a provider refusal/quota therefore charges nothing).
+      const quota = await checkAiDailyCap(ctx.env, ctx.userId, 'image_generate', { failClosed: true });
+      if (!quota.ok) return fail('وصلت لحد الصور اليومي', quota.message || 'وصلت للحد اليومي لإنشاء الصور بالذكاء الاصطناعي.');
+      try {
+        const submitted = await submitImageJob(ctx.env, prompt);
+        await logAiPerformance(ctx.env, ctx.authHeader || '', {
+          user_id: ctx.userId, operation: 'image_generate', provider: submitted.provider,
+          model: submitted.model, status: 'success', latency_ms: 0,
+        }).catch(() => undefined);
+        return {
+          ok: true, label: 'ببدأ توليد الصورة',
+          result: 'بدأ توليد الصورة، وهتظهر كبطاقة صورة في المحادثة أول ما تخلص (ممكن تاخد دقيقة). أخبر المستخدم بجملة واحدة.',
+          action: { type: 'image', jobId: submitted.jobId, keyIndex: submitted.keyIndex, prompt, caption },
+        };
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        const blocked = /blocked|moderation|safety|policy/i.test(detail);
+        return fail(blocked ? 'الصورة اترفضت' : 'توليد الصورة فشل',
+          blocked
+            ? 'مزود الصور رفض الوصف ده لأسباب أمان، وما اتحسبش عليك. جرّب وصفًا مختلفًا.'
+            : 'ما قدرتش أولّد الصورة دلوقتي (المزود مش متاح أو حصته خلصت)، وما اتحسبش عليك. جرّب تاني بعد شوية.');
+      }
+    }
+    if (name === 'design_question_pages') {
+      const title = str(args.title, 120) || 'أسئلة';
+      const raw = Array.isArray(args.questions) ? args.questions : [];
+      const questions = raw.slice(0, 100).map((q: any) => ({
+        text: str(q?.text, 1000),
+        options: Array.isArray(q?.options) ? q.options.slice(0, 6).map((o: unknown) => str(o, 300)).filter(Boolean) : undefined,
+        answer: str(q?.answer, 300) || undefined,
+      })).filter(q => q.text);
+      if (!questions.length) return fail('مفيش أسئلة', 'محتاج الأسئلة نفسها عشان أصممها في صور وPDF.');
+      const includeAnswers = args.includeAnswers === true && questions.some(q => q.answer);
+      const quota = await checkCosmoQuota(ctx.env, ctx.userId, 'file', emailFromAuthHeader(ctx.request.headers.get('Authorization')));
+      if (!quota.ok) return fail('وصلت لحد الملفات اليومي', COSMO_LIMIT_FILES_TEXT);
+      return {
+        ok: true, label: `صممت ${questions.length} سؤال في صور وPDF`,
+        result: `اتصممت ${questions.length} سؤال في صور صفحات وملف PDF واحد${includeAnswers ? ' والإجابات في صفحة منفصلة أخيرة' : ' (أسئلة بس، من غير إجابات)'}. أخبر المستخدم بكده بجملة واحدة.`,
+        action: { type: 'question_pages', title, questions, includeAnswers },
       };
     }
     if (name === 'create_file') {

@@ -141,14 +141,20 @@ describe('per-plan ceilings', () => {
     expect(review.cap).toBe(200);
   });
 
-  it('keeps the three flat kinds flat on every plan, and never reads the plan for them', async () => {
-    for (const kind of ['image_generate', 'quiz_title', 'quiz_classify'] as const) {
+  it('keeps the flat kinds flat on every plan, and never reads the plan for them', async () => {
+    for (const kind of ['quiz_title', 'quiz_classify'] as const) {
       resetPlanCacheForTests();
       const urls = stubCounts({ ai_performance_logs: 0 }, PLAN_ROWS.diamond);
       const verdict = await checkAiDailyCap(env, 'user-flat', kind);
       expect(verdict.cap, kind).toBe(AI_DAILY_CAPS[kind]);
       expect(urls.some(url => url.includes('/rest/v1/users?')), kind).toBe(false);
     }
+  });
+
+  it('image generation has its own counter by plan (owner 2026-12-28)', async () => {
+    stubCounts({ ai_performance_logs: 0 }, PLAN_ROWS.diamond);
+    const verdict = await checkAiDailyCap(env, 'user-image-diamond', 'image_generate');
+    expect(verdict.cap).toBe(40);
   });
 
   it('names the ceiling, the unit and what is left today in the refusal', async () => {

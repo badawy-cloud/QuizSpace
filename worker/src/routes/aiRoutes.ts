@@ -73,7 +73,7 @@ import { parseAudioUpload, transcribeWhisper } from '../whisperStt';
 import { COSMO_LIMIT_UPLOAD_TEXT, checkCosmoQuota, emailFromAuthHeader, uploadTooLarge } from '../cosmoQuota';
 import { canReadQuizForEssayGrade } from '../essayGradeAccess';
 import { checkAiDailyCap } from '../aiDailyCaps';
-import { latestCosmoFile } from '../cosmoFiles';
+import { latestCosmoFile, storeCosmoFile, cosmoFilesConfigured } from '../cosmoFiles';
 import { createDeferredReply } from '../cosmoDeferred';
 import { wantsAudioReply, wantsPdfReply } from '../cosmoReplyMedia';
 import { DEFERRED_FILE_LIFETIME_MS, deferredFilePath, signFileToken, storeDeferredFile } from '../deferredFile';
@@ -2437,7 +2437,22 @@ ${extraInstruction}`;
     }
     try {
       // Polled with the key that submitted the job: the job lives on that key's account.
-      return json(await readImageJob(env, jobId, keyIndex), 200, headers);
+      const status = await readImageJob(env, jobId, keyIndex);
+      // Cosmo chat retention: copy the finished image into our private bucket with a signed
+      // 3-day link, so the card never exposes the provider CDN link and the bytes die with
+      // the chat-file window. If storage is unavailable the provider url is the fallback.
+      if (status.status === 'succeeded' && status.url && cosmoFilesConfigured(env)) {
+        try {
+          const img = await fetch(status.url);
+          if (img.ok) {
+            const type = img.headers.get('content-type') || '';
+            const format = type.includes('webp') ? 'webp' : type.includes('jpeg') || type.includes('jpg') ? 'jpg' : 'png';
+            const link = await storeCosmoFile(env, userId, format, await img.arrayBuffer());
+            return json({ ...status, url: undefined, link }, 200, headers);
+          }
+        } catch (storeError) { console.warn('cosmo image store failed', storeError); }
+      }
+      return json(status, 200, headers);
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       return json({ error: `Image status could not be read: ${detail}`, code: 'image_job_failed', retryable: true }, 502, headers);
