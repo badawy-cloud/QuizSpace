@@ -13,6 +13,7 @@ export interface AiRequestOptions {
   response_format?: { type: 'json_object' };
   expectedAnswerCount?: number;
   allowPartial?: boolean;
+  validateResponse?: (text: string, provider: string, model: string) => void;
 }
 
 export type AnswerReviewResult = { text: string; model: string };
