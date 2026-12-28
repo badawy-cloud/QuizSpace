@@ -20,7 +20,7 @@ import FileProcessPageHeader, { type FileProcessResult } from '../components/Fil
 import { fileProcessErrorMessage, fileProgressTitle, fileStartLabel, type FileProcessMode } from '../lib/fileProcessCopy';
 import { isQuestionRow } from '../lib/questionRowShape';
 import { answerProvenance, answerIsConfirmed, answerCorrectedByAudit, questionReviewFlags, REVIEW_FLAG_LABELS } from '../lib/questionReviewState';
-import { aiSolveTargets, buildAiSolvePrompt, parseAiSolveProposals, type AiSolveProposal } from '../lib/aiSolveProposals';
+import { aiSolveTargets, applyAiSolveProposals, buildAiSolvePrompt, parseAiSolveProposals, type AiSolveProposal } from '../lib/aiSolveProposals';
 import { useQuizGenerator } from '../hooks/useQuizGenerator';
 import { ocrAttachment } from '../lib/cosmoOcr';
 import { generateQuizFromTranscription, requestQuizTitle } from '../services/aiWorkerClient';
@@ -2919,14 +2919,10 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
     } finally { setAiSolveBusy(false); }
   };
   const acceptAiSolve = (indexes: number[]) => {
-    const next = [...questions];
-    indexes.forEach(i => {
-      const proposal = aiSolveProposals.get(i);
-      if (!proposal || !next[i]) return;
-      next[i] = { ...next[i], correctIndex: proposal.correctIndex, correctAnswer: proposal.correctAnswer,
-        explanation: proposal.explanation || next[i].explanation,
-        answerSource: 'reviewed', reviewRequired: true } as Question;
-    });
+    // Accepting is the review itself: applyAiSolveProposals clears the
+    // doubtful flags, so counts/chips/button recompute from `next` at once
+    // and the cleared state is what persistExtractedDraftIfActive saves.
+    const next = applyAiSolveProposals(questions as any, aiSolveProposals, indexes) as Question[];
     setQuestions(next);
     persistExtractedDraftIfActive(next);
     setAiSolveProposals(prev => { const m = new Map(prev); indexes.forEach(i => m.delete(i)); return m; });
@@ -3445,16 +3441,11 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
           ['--theme-primary-dark' as string]: '#004847',
         } as React.CSSProperties}
       >
-        {/* Scrim: dissolves content into the fixed header without touching the top bar. */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none fixed inset-x-0 top-0 z-30 h-[140px] bg-[linear-gradient(to_bottom,#f8fafc_0%,#f8fafc_60px,rgba(248,250,252,0)_140px)] dark:bg-[linear-gradient(to_bottom,#031717_0%,#031717_60px,rgba(3,23,23,0)_140px)]"
-        />
-
-      {/* Visual Title Header — starts below the fixed header scrim so the page
-          title and its line are never washed out at the top of the screen. */}
+      {/* No top scrim/glow: it rendered as a giant empty dark-green
+          transparent block above the first card on mobile dark mode
+          (owner screenshot 2026-12-28). Content starts near the top. */}
       {!routeMethod && (
-      <div data-guide="create-head" className="flex flex-col gap-4 px-2 pt-16 sm:flex-row sm:items-center sm:justify-between">
+      <div data-guide="create-head" className="flex flex-col gap-4 px-2 pt-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="space-y-1">
           <h2 className="font-display font-black text-2xl sm:text-3xl text-slate-900 dark:text-[#FCF6EE] tracking-tight">
             {quizToEdit ? 'تعديل وتحديث الاختبار الحالي' : 'استوديو صياغة الأسئلة والاختبارات'}
@@ -3477,7 +3468,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
       )}
 
       {filePageOpen && !quizToEdit && (
-        <div className="order-1 px-0 pt-16">
+        <div className="order-1 px-0 pt-2">
           <FileProcessPageHeader
             isAr={isAr}
             fileName={uploadedFile?.name || extractedAttachmentRef.current?.name || ''}
@@ -3615,7 +3606,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
           data-testid={`create-method-page-${routeMethod.slug}`}
           aria-label={isAr ? routeMethod.titleAr : routeMethod.titleEn}
           dir={isAr ? 'rtl' : 'ltr'}
-          className="order-1 mt-16 space-y-4 rounded-[28px] border border-[#007472]/25 bg-white/80 p-5 text-start shadow-sm backdrop-blur-xl motion-safe:animate-fade-in dark:border-[#2AC3BB]/25 dark:bg-slate-900/60 sm:p-7"
+          className="order-1 mt-2 space-y-4 rounded-[28px] border border-[#007472]/25 bg-white/80 p-5 text-start shadow-sm backdrop-blur-xl motion-safe:animate-fade-in dark:border-[#2AC3BB]/25 dark:bg-slate-900/60 sm:p-7"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <button
@@ -5222,7 +5213,11 @@ A computer is a digital electronic machine...
               {questions.map((question, qIdx) => {
                 const hasText = question.text.trim().length > 0;
                 const hasValidAnswer = getInvalidQuizQuestions([question]).length === 0;
-                const isComplete = hasText && hasValidAnswer;
+                const reviewFlags = questionReviewFlags(question);
+                const needsAttention = reviewFlags.some(f => f === 'needs-review' || f === 'no-key' || f === 'unclear' || f === 'language');
+                // Chips are mutually exclusive states: a row still flagged
+                // for review is never also «جاهز ومكتمل».
+                const isComplete = hasText && hasValidAnswer && !needsAttention;
                 return (
                   <div
 
@@ -5257,10 +5252,10 @@ A computer is a digital electronic machine...
                         <span className={`inline-flex items-center text-xs font-bold px-3 py-1.5 rounded-xl border whitespace-normal text-center leading-5 ${
                           isComplete ? 'bg-emerald-50/50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-200/50' : 'bg-rose-50/50 dark:bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-200/50'
                         }`}>
-                          {isComplete ? ' جاهز ومكتمل' : hasText ? ' يحتاج إجابة مؤكدة' : ' مسودة فارغة'}
+                          {isComplete ? ' جاهز ومكتمل' : needsAttention ? ' محتاج مراجعة' : hasText ? ' يحتاج إجابة مؤكدة' : ' مسودة فارغة'}
                         </span>
 
-                        {questionReviewFlags(question).map((flag) => (
+                        {reviewFlags.filter(flag => !(needsAttention && flag === 'needs-review')).map((flag) => (
                           <span
                             key={flag}
                             data-review-flag={flag}

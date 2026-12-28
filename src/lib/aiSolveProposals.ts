@@ -25,6 +25,39 @@ export function aiSolveTargets(questions: GeneratedQuestion[]): number[] {
   return out;
 }
 
+/**
+ * Apply proposals the member explicitly accepted (one or all).
+ *
+ * Acceptance IS the review: the doubtful state that put the row in front of
+ * the member is cleared, so banner counts, the solve-button count and the
+ * row chips recompute from the returned rows immediately. The answer stays
+ * model-sourced ('ai-accepted', never document-confirmed), it just no
+ * longer asks for a review the member already did.
+ */
+export function applyAiSolveProposals(
+  questions: GeneratedQuestion[],
+  proposals: Map<number, AiSolveProposal>,
+  indexes: number[],
+): GeneratedQuestion[] {
+  const next = [...(questions || [])];
+  for (const i of indexes) {
+    const proposal = proposals.get(i);
+    if (!proposal || !next[i]) continue;
+    next[i] = {
+      ...next[i],
+      correctIndex: proposal.correctIndex,
+      correctAnswer: proposal.correctAnswer,
+      explanation: proposal.explanation || next[i].explanation,
+      answerSource: 'ai-accepted',
+      reviewRequired: false,
+      ocrReview: false,
+      textUnclear: '',
+      languageMismatch: '',
+    } as GeneratedQuestion;
+  }
+  return next;
+}
+
 export function buildAiSolvePrompt(batch: { index: number; question: GeneratedQuestion }[]): string {
   const rows = batch.map(({ index, question }) => ({
     index,

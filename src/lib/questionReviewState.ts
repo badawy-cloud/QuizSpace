@@ -66,7 +66,7 @@ export function answerIsConfirmed(question: GeneratedQuestion): boolean {
  */
 export type AnswerProvenance = 'confirmed' | 'model' | 'unconfirmed';
 
-const MODEL_SOURCES = new Set(['reviewed', 'unsupported']);
+const MODEL_SOURCES = new Set(['reviewed', 'ai-accepted', 'unsupported']);
 
 /** True when the audit moved the answer to a different option; the badge says so in its tooltip. */
 export function answerCorrectedByAudit(question: GeneratedQuestion): boolean {

@@ -635,6 +635,7 @@ export type AnswerSource =
   | 'audited'
   | 'audited-corrected'
   | 'reviewed'
+  | 'ai-accepted'
   | 'unsupported'
   | 'none';
 

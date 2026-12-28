@@ -14,9 +14,19 @@ describe('QuizCreator review states contract', () => {
   });
 
   it('puts the states on the row itself, from the shared state function', () => {
-    expect(source).toContain('questionReviewFlags(question).map((flag) => (');
+    expect(source).toContain('const reviewFlags = questionReviewFlags(question);');
     expect(source).toContain('data-review-flag={flag}');
     expect(source).toContain('REVIEW_FLAG_LABELS[flag].ar');
+  });
+
+  it('chips are mutually exclusive: needs-review is never also ready', () => {
+    expect(source).toContain('const isComplete = hasText && hasValidAnswer && !needsAttention;');
+    expect(source).toContain("needsAttention ? ' محتاج مراجعة'");
+  });
+
+  it('no giant dark-green transparent scrim above the first card', () => {
+    expect(source).not.toContain('h-[140px]');
+    expect(source).not.toContain('mt-16 space-y-4 rounded-[28px]');
   });
 
   it('keeps the summary silent when nothing needs a person', () => {
