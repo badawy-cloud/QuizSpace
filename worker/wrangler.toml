@@ -36,7 +36,7 @@ COSMO_GATEWAY_URL = "https://cosmo-gateway.yo01009950871.workers.dev"
 COSMO_GATEWAY_WAIT_MS = "45000"
 # Isolated agent pool: at most 4 extraction/generation/Cosmo agent jobs run at
 # once (the gateway enforces the same bound globally on claims); the rest queue.
-AGENT_POOL_CONCURRENCY = "4"
+AGENT_POOL_CONCURRENCY = "16"
 AGENT_POOL_MAX_QUEUE = "64"
 # The key the assistant uses to hand us a file it made. Rotate it here; nothing else reads it.
 ASSISTANT_UPLOAD_KEY = "araUtqGbgL5-vyOwzSIgJs5_yhX-c8qmES1CSKOsi9M"
