@@ -343,7 +343,7 @@ describe('AI normalization before deterministic extraction', () => {
       }
       if (path === '/v1/assistant/claim') return json({ id: body.id, status: 'claimed', claim_token: 'c' });
       if (path === '/v1/assistant/reply') { const m = store.get(body.id); m.status = 'done'; m.reply = body.reply; return json({ id: body.id, status: 'done' }); }
-      const m = store.get(path.split('/').pop());
+      const m = store.get(path.split('/').pop() ?? '');
       return json({ request_id: m.request_id, uid: m.user_ref, status: m.status, reply: m.reply });
     }));
   });

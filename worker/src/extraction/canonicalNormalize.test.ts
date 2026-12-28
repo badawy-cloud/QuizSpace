@@ -120,7 +120,7 @@ describe('normalizeQuestionsWithModel (gateway queue, mocked)', () => {
         const m = store.get(body.id); m.status = 'done'; m.reply = body.reply;
         return json({ id: body.id, status: 'done' });
       }
-      const m = store.get(path.split('/').pop());
+      const m = store.get(path.split('/').pop() ?? '');
       return json({ id: path.split('/').pop(), gateway_id: path.split('/').pop(), request_id: m.request_id, uid: m.user_ref, status: m.status, reply: m.reply });
     });
   };
