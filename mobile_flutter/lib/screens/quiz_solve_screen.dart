@@ -26,6 +26,19 @@ import 'error_bank_screen.dart';
 /// ring, lettered options, and a fixed bottom bar. «كروت» is a study mode
 /// over the same questions — it never touches answers, scoring or the timer
 /// semantics; the clock keeps running and the card says so.
+
+/// English/numeric lines inside the RTL page keep their own order:
+/// «500 kg / 1,000 kg» must not render reversed. Majority script wins,
+/// digits/units with no Arabic read LTR.
+TextDirection quizTextDirection(String text) {
+  final arabic = RegExp(r'[\u0600-\u06FF]').allMatches(text).length;
+  final latin = RegExp(r'[A-Za-z]').allMatches(text).length;
+  if (arabic == 0 && (latin > 0 || RegExp(r'[0-9]').hasMatch(text))) {
+    return TextDirection.ltr;
+  }
+  return latin > arabic ? TextDirection.ltr : TextDirection.rtl;
+}
+
 class QuizSolveScreen extends StatefulWidget {
   const QuizSolveScreen(
       {super.key,
@@ -78,6 +91,7 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
   // screen says it could not check, with a retry, instead of leaving the learner
   // looking at "your answer was recorded" with no right or wrong.
   final Set<int> _checkFailed = <int>{};
+  final Map<int, String> _checkFailureReasons = <int, String>{};
 
   /// The server review's own rows by question index, kept from the
   /// post-submit read: the correct answer in each row is what the review's
@@ -175,6 +189,7 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
     setState(() {
       _checking.add(page);
       _checkFailed.remove(page);
+      _checkFailureReasons.remove(page);
     });
     var answered = false;
     try {
@@ -192,9 +207,10 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
           });
         }
       }
-    } catch (_) {
-      // A refusal or a failure is not a verdict. Say so below rather than
-      // guessing right, and never guess wrong.
+    } catch (error) {
+      // A refusal or a failure is not a verdict. Keep the real cause so
+      // the banner can name it instead of a generic failure.
+      _checkFailureReasons[page] = error.toString();
     } finally {
       if (mounted) {
         setState(() {
@@ -490,6 +506,7 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
       reveals: _reveals,
       checking: _checking,
       failedChecks: _checkFailed,
+      checkFailureReasons: _checkFailureReasons,
       pickedAt: _pickedAt,
       remainingSeconds: _remainingSeconds,
       submitting: _submitting,
@@ -519,6 +536,7 @@ class QuizSolveView extends StatefulWidget {
     this.reveals = const <int, QuizAnswerCheck>{},
     required this.checking,
     this.failedChecks = const <int>{},
+    this.checkFailureReasons = const <int, String>{},
     this.pickedAt = const <int, DateTime>{},
     required this.remainingSeconds,
     required this.onSelect,
@@ -550,6 +568,7 @@ class QuizSolveView extends StatefulWidget {
 
   /// Questions where the verdict never arrived, so the screen can say so.
   final Set<int> failedChecks;
+  final Map<int, String> checkFailureReasons;
 
   /// When the answer on each question was committed, so the companion can
   /// stop on that instant and hold its analysing beat from real elapsed time.
@@ -855,7 +874,13 @@ class _SolveBody extends StatelessWidget {
                 : checking
                     ? 'جارٍ التحقق من إجابتك…'
                     : checkFailed
-                        ? 'تعذر التحقق من الإجابة الآن، اختيارك محفوظ'
+                        ? ((view.checkFailureReasons[page] ?? '')
+                                .contains('answer_key_unavailable')
+                            ? 'السؤال ده ملوش إجابة مسجلة، اختيارك محفوظ وهيتحسب عند التسليم'
+                            : (view.checkFailureReasons[page] ?? '')
+                                    .contains('check_budget_exhausted')
+                                ? 'وصلت لحد التحقق الفوري، اختيارك محفوظ والنتيجة عند التسليم'
+                                : 'تعذر التحقق من الإجابة الآن، اختيارك محفوظ')
                         : 'تم تسجيل إجابتك';
     final statusColor = revealed
         ? (pickedRight ? t.success : t.brick)
@@ -1000,6 +1025,7 @@ class _SolveBody extends StatelessWidget {
               children: [
                 Text(
                   question.text,
+                  textDirection: quizTextDirection(question.text),
                   textAlign: TextAlign.center,
                   style:
                       QsType.cardTitle(t).copyWith(fontSize: 19, height: 1.5),
@@ -1435,6 +1461,10 @@ class _OptionTile extends StatelessWidget {
               Expanded(
                 child: Text(
                   label,
+                  textDirection: quizTextDirection(label),
+                  textAlign: quizTextDirection(label) == TextDirection.ltr
+                      ? TextAlign.left
+                      : TextAlign.start,
                   style: QsType.body(t).copyWith(
                       fontWeight: marked ? FontWeight.w800 : FontWeight.w600,
                       fontSize: 14.5),
@@ -1583,6 +1613,8 @@ class _FlashcardsDeck extends StatelessWidget {
                             const SizedBox(width: QsSpace.sm),
                             Expanded(
                                 child: Text(question.options[i],
+                                    textDirection:
+                                        quizTextDirection(question.options[i]),
                                     style: QsType.body(t)
                                         .copyWith(fontSize: 14.5))),
                           ],

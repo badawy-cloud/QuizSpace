@@ -119,6 +119,9 @@ class MobileAuthNotice {
 }
 
 class QuizSpaceRepository {
+  /// One in-flight verification-pack fetch per quiz, shared by entry
+  /// preload and the first answer tap so answers load exactly once.
+  final Map<String, Future<void>> _packFetches = {};
   QuizSpaceRepository(
       {required this.supabaseUrl, required this.supabaseAnonKey}) {
     _registerOfflineHandlers();
@@ -460,8 +463,19 @@ class QuizSpaceRepository {
     required int questionIndex,
     required int selectedIndex,
   }) async {
-    if (ConnectivityService.instance.isOffline) {
-      final local = await _localVerdict(quizId, questionIndex, selectedIndex);
+    // All answers arrive once, at quiz entry, in the verification pack;
+    // every tap is then judged locally and instantly (Youssef, Dec 28:
+    // «يجيب كل الاجابات مره واحده علشان مش كل شويه يتحقق و يتأخر»).
+    // The server still re-grades the stored attempt authoritatively.
+    var local = await _localVerdict(quizId, questionIndex, selectedIndex);
+    if (local != null) return local;
+    if (!ConnectivityService.instance.isOffline &&
+        !quizId.trim().startsWith('daily-')) {
+      // Pack not here yet (entry preload still running or it failed):
+      // wait for that single fetch, retrying it once, before any
+      // per-question server check.
+      await _prefetchQuizOfflinePack(quizId.trim());
+      local = await _localVerdict(quizId, questionIndex, selectedIndex);
       if (local != null) return local;
     }
     try {
@@ -2685,7 +2699,17 @@ class QuizSpaceRepository {
   /// pack that cannot be fetched (an older server without the action,
   /// a connection that just dropped) simply means this quiz stays
   /// online-only, exactly as before.
-  Future<void> _prefetchQuizOfflinePack(String quizId) async {
+  Future<void> _prefetchQuizOfflinePack(String quizId) {
+    final running = _packFetches[quizId];
+    if (running != null) return running;
+    final future = _fetchQuizOfflinePack(quizId).whenComplete(() {
+      _packFetches.remove(quizId);
+    });
+    _packFetches[quizId] = future;
+    return future;
+  }
+
+  Future<void> _fetchQuizOfflinePack(String quizId) async {
     final uid = _currentUid;
     if (uid == null || uid.isEmpty) return;
     try {
@@ -3795,7 +3819,10 @@ class QuizSpaceRepository {
           debugPrint('UAT net: $action -> HTTP ${httpResponse.statusCode} '
               '${rawBody.length > 400 ? rawBody.substring(0, 400) : rawBody}');
         }
-        final serverMessage = (body['error'] ?? '').toString().trim();
+        final reason = (body['reason'] ?? '').toString().trim();
+        final serverMessage = reason.isNotEmpty
+            ? reason
+            : (body['error'] ?? '').toString().trim();
         throw MobileSessionException(
           serverMessage.isEmpty
               ? 'تعذر تحميل حسابك الآن. تحقق من الإنترنت وحاول مرة أخرى.'

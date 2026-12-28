@@ -32,6 +32,22 @@ interface StoredPack {
   quiz: Quiz;
 }
 
+// Stored obfuscated (XOR + base64), never a plain readable answer list
+// in localStorage. Not encryption against the browser's owner — only
+// stops casual reading; the server re-grades the stored attempt.
+function encodePack(raw: string): string {
+  const bytes = new TextEncoder().encode(raw);
+  let binary = '';
+  bytes.forEach((byte, i) => { binary += String.fromCharCode(byte ^ 0x5a ^ (i & 0xff)); });
+  return `v2:${btoa(binary)}`;
+}
+function decodePack(raw: string): string {
+  if (!raw.startsWith('v2:')) return raw;
+  const binary = atob(raw.slice(3));
+  const bytes = Uint8Array.from(binary, (ch, i) => ch.charCodeAt(0) ^ 0x5a ^ (i & 0xff));
+  return new TextDecoder().decode(bytes);
+}
+
 function readIndex(): string[] {
   try {
     const parsed = JSON.parse(window.localStorage.getItem(INDEX_KEY) || '[]');
@@ -45,7 +61,7 @@ export function cacheEnteredQuiz(quiz: Quiz): void {
   if (typeof window === 'undefined' || !quiz?.id || String(quiz.id).startsWith('daily-')) return;
   try {
     const pack: StoredPack = { quizId: quiz.id, fetchedAt: Date.now(), quiz };
-    window.localStorage.setItem(`${PACK_PREFIX}${quiz.id}`, JSON.stringify(pack));
+    window.localStorage.setItem(`${PACK_PREFIX}${quiz.id}`, encodePack(JSON.stringify(pack)));
     const index = readIndex().filter((id) => id !== quiz.id);
     index.push(quiz.id);
     while (index.length > MAX_PACKS) {
@@ -64,7 +80,7 @@ export function loadCachedQuiz(quizId: string): Quiz | null {
   try {
     const raw = window.localStorage.getItem(`${PACK_PREFIX}${quizId}`);
     if (!raw) return null;
-    const pack = JSON.parse(raw) as StoredPack;
+    const pack = JSON.parse(decodePack(raw)) as StoredPack;
     if (!pack?.quiz || pack.quizId !== quizId) return null;
     if (Date.now() - Number(pack.fetchedAt || 0) > MAX_AGE_MS) {
       window.localStorage.removeItem(`${PACK_PREFIX}${quizId}`);
@@ -89,14 +105,14 @@ export function clearCachedQuizzes(): void {
  * into the cached copy. The quiz the page is solving stays keyless
  * online; only the cached pack carries the key, for later/offline.
  */
-export async function prefetchQuizOfflinePack(quiz: Quiz): Promise<void> {
-  if (!isSupabaseConfigured || !quiz?.id || String(quiz.id).startsWith('daily-')) return;
+export async function prefetchQuizOfflinePack(quiz: Quiz): Promise<Quiz | null> {
+  if (!isSupabaseConfigured || !quiz?.id || String(quiz.id).startsWith('daily-')) return null;
   try {
     const { data, error } = await supabase.rpc('get_quiz_offline_pack', { p_quiz_id: quiz.id });
-    if (error || !data) return;
+    if (error || !data) return null;
     const row = Array.isArray(data) ? data[0] : data;
     const rawQuestions = Array.isArray(row?.questions) ? row.questions : null;
-    if (!rawQuestions) return;
+    if (!rawQuestions) return null;
     const keyByIndex = rawQuestions.map((question: any) => ({
       correctIndex: Number.isInteger(question?.correctIndex)
         ? question.correctIndex
@@ -118,7 +134,9 @@ export async function prefetchQuizOfflinePack(quiz: Quiz): Promise<void> {
       })),
     };
     cacheEnteredQuiz(merged);
+    return merged;
   } catch {
     // Fail soft: keyless cache from entry still opens offline.
+    return null;
   }
 }

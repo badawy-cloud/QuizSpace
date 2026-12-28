@@ -139,7 +139,7 @@ class QuizOfflinePackStore {
     final raw = prefs.getString(_indexKey);
     if (raw == null || raw.isEmpty) return [];
     try {
-      final decoded = jsonDecode(raw);
+      final decoded = jsonDecode(_decode(raw));
       if (decoded is List) {
         return [for (final id in decoded) id.toString()];
       }
@@ -147,10 +147,25 @@ class QuizOfflinePackStore {
     return [];
   }
 
+  // Stored obfuscated (XOR + base64), never as a plain readable answer
+  // list in preferences. This is not encryption against the device
+  // owner — nothing on-device can be — it only stops casual reading.
+  static String _encode(String raw) {
+    final bytes = utf8.encode(raw);
+    return 'v2:${base64Encode([for (var i = 0; i < bytes.length; i++) bytes[i] ^ 0x5A ^ (i & 0xFF)])}';
+  }
+
+  static String _decode(String raw) {
+    if (!raw.startsWith('v2:')) return raw;
+    final bytes = base64Decode(raw.substring(3));
+    return utf8.decode(
+        [for (var i = 0; i < bytes.length; i++) bytes[i] ^ 0x5A ^ (i & 0xFF)]);
+  }
+
   Future<void> save(QuizOfflinePack pack) async {
     final prefs = await _prefs();
     await prefs.setString(
-        '$_packPrefix${pack.quizId}', jsonEncode(pack.toMap()));
+        '$_packPrefix${pack.quizId}', _encode(jsonEncode(pack.toMap())));
     final index = await _index(prefs);
     index.remove(pack.quizId);
     index.add(pack.quizId);

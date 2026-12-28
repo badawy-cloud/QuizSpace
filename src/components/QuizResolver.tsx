@@ -14,6 +14,7 @@ import { describeScoreClaim } from '../lib/scoreClaim';
 import FlashcardsModal, { type FlashcardsServerAnswer } from './FlashcardsModal';
 import { getQuizById, submitQuizAttempt, submitGuestQuizAttempt, getQuizAnswerReview, getGuestQuizAnswerReview, getCompletionsByQuizId, updateCompletionReview, updateGuestQuizAttemptReview, rateQuestion, getUserRatedQuestions, getBestScoreByQuizId, getUserDailyQuizSlot, planNameToDailyQuizTier, savePdfExport, upsertQuizErrorBankItem, createCommunityPost } from '../lib/db';
 import { supabase } from '../lib/supabaseClient';
+import { prefetchQuizOfflinePack, loadCachedQuiz } from '../lib/quizOfflinePack';
 import { explainQuestionWithAI } from '../services/openrouterService';
 import { gradeEssayWithAI } from '../services/aiWorkerClient';
 import { getApiUrl } from '../lib/origin';
@@ -148,6 +149,26 @@ export default function QuizResolver({
     };
   }, [quizId, onQuizLockChange]);
 
+  React.useEffect(() => {
+    packQuestionsRef.current = null;
+    packPromiseRef.current = null;
+  }, [quizId]);
+
+  React.useEffect(() => {
+    if (!quiz?.id || String(quiz.id).startsWith('daily-')) return;
+    if (packPromiseRef.current) return;
+    const cached = loadCachedQuiz(quiz.id);
+    if (cached?.questions?.some((q: any) => Number.isInteger(q?.correctIndex) && q.correctIndex >= 0)) {
+      packQuestionsRef.current = cached.questions;
+    }
+    packPromiseRef.current = prefetchQuizOfflinePack(quiz).then((merged) => {
+      const questions = merged?.questions ?? packQuestionsRef.current;
+      if (questions) packQuestionsRef.current = questions;
+      return questions ?? null;
+    }).catch(() => packQuestionsRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quiz?.id]);
+
   // Solving states
   const [currentIdx, setCurrentIdx] = React.useState(0);
   const [selectedIdx, setSelectedIdx] = React.useState<number | null>(null);
@@ -155,6 +176,11 @@ export default function QuizResolver({
   // وقت ما المستخدم اختار، بالساعة الحقيقية، لكل سؤال. كوزمو بيوقف عليه،
   // والتحليل بياخد وقته منه — التوقيت مللي ثانية حقيقية مش عدد فريمات.
   const pickedAtRef = React.useRef<Record<number, number>>({});
+  // All answers arrive once at quiz entry in the verification pack;
+  // taps are judged locally and instantly, no per-question server wait
+  // (Youssef, Dec 28). Server re-grades the stored attempt.
+  const packQuestionsRef = React.useRef<any[] | null>(null);
+  const packPromiseRef = React.useRef<Promise<any[] | null> | null>(null);
   // The verdict for a tap comes from the server, not from a key in the payload:
   // the answer key stays in the private table and check_quiz_answer says right
   // or wrong. A failed check still shows the pick, with an honest state, rather
@@ -1238,8 +1264,10 @@ export default function QuizResolver({
     // Offline, the entered quiz's on-device pack answers at once: its
     // questions and key were pulled when the quiz was entered, exactly
     // so solving and checking never wait on a connection.
-    const offlineQuestion = quiz.questions[currentIdx];
-    if (!isDailyQuiz && typeof navigator !== 'undefined' && navigator.onLine === false
+    const packQuestion = packQuestionsRef.current?.[currentIdx];
+    const offlineQuestion = packQuestion && Number.isInteger(packQuestion.correctIndex)
+      ? packQuestion : quiz.questions[currentIdx];
+    if (!isDailyQuiz
         && offlineQuestion && offlineQuestion.type !== 'essay'
         && Number.isInteger(offlineQuestion.correctIndex) && offlineQuestion.correctIndex >= 0) {
       setAnswerVerdicts((previous) => ({
@@ -1265,7 +1293,16 @@ export default function QuizResolver({
       // A guest has no session, so the signed-in check would fail for them and
       // leave every question unverified. The guest endpoint answers the same
       // question for a public quiz, budgeted per guest id.
-      const verdictRequest = isGuest
+      // Wait for the one-time pack first; only a failed/keyless pack
+      // falls back to a per-question server check.
+      const packWait = packPromiseRef.current ?? Promise.resolve(null);
+      const verdictRequest: Promise<any> = packWait.then((packQuestions: any) => {
+        const pq = packQuestions?.[askedIndex];
+        if (pq && pq.type !== 'essay' && Number.isInteger(pq.correctIndex) && pq.correctIndex >= 0) {
+          return { data: { correct: idx === pq.correctIndex, correct_index: pq.correctIndex,
+            correct_answer: pq.options?.[pq.correctIndex] ?? '', explanation: pq.explanation ?? '' }, error: null };
+        }
+        return isGuest
         ? supabase.rpc('check_guest_quiz_answer', {
             p_quiz_id: quizId,
             p_question_index: askedIndex,
@@ -1277,6 +1314,7 @@ export default function QuizResolver({
             p_question_index: askedIndex,
             p_selected_index: idx,
           });
+      });
       void verdictRequest
         .then(({ data, error }) => {
           const payload = data as {
