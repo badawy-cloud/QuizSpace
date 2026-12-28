@@ -563,8 +563,8 @@ export async function runCosmoTool(call: CosmoToolCall, ctx: CosmoToolContext): 
     }
     if (name === 'generate_image') {
       const prompt = str(args.prompt, IMAGE_PROMPT_MAX);
-      const caption = str(args.caption, 120) || prompt.slice(0, 80);
       if (!prompt) return fail('وصف الصورة ناقص', 'محتاج وصف للصورة المطلوبة.');
+      const caption = str(args.caption, 120) || prompt.slice(0, 80);
       if (imagePromptBlocked(prompt) || imagePromptBlocked(ctx.requestText || '')) {
         return fail('طلب صورة مرفوض', 'مش هقدر أولّد الصورة دي: المحتوى المطلوب غير مسموح. جرّب وصفًا تعليميًا أو تصميمًا عاديًا.');
       }
@@ -595,11 +595,15 @@ export async function runCosmoTool(call: CosmoToolCall, ctx: CosmoToolContext): 
     if (name === 'design_question_pages') {
       const title = str(args.title, 120) || 'أسئلة';
       const raw = Array.isArray(args.questions) ? args.questions : [];
-      const questions = raw.slice(0, 100).map((q: any) => ({
-        text: str(q?.text, 1000),
-        options: Array.isArray(q?.options) ? q.options.slice(0, 6).map((o: unknown) => str(o, 300)).filter(Boolean) : undefined,
-        answer: str(q?.answer, 300) || undefined,
-      })).filter(q => q.text);
+      const questions = raw.slice(0, 100).flatMap((q: any) => {
+        const text = str(q?.text, 1000);
+        if (!text) return [];
+        return [{
+          text,
+          options: Array.isArray(q?.options) ? q.options.slice(0, 6).map((o: unknown) => str(o, 300)).filter((o: string | null): o is string => Boolean(o)) : undefined,
+          answer: str(q?.answer, 300) || undefined,
+        }];
+      });
       if (!questions.length) return fail('مفيش أسئلة', 'محتاج الأسئلة نفسها عشان أصممها في صور وPDF.');
       const includeAnswers = args.includeAnswers === true && questions.some(q => q.answer);
       const quota = await checkCosmoQuota(ctx.env, ctx.userId, 'file', emailFromAuthHeader(ctx.request.headers.get('Authorization')));
