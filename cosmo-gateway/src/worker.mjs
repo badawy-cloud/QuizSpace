@@ -51,6 +51,49 @@ const DAILY_LIMIT_PER_USER = 50; // no-plan fallback; env override DAILY_LIMIT
 // server-side from the member's row by the QuizSpace worker, never sent by the member.
 const PLAN_DAILY_LIMITS = { free: 10, silver: 50, gold: 150, diamond: 300 };
 const DELAY_NOTICE_AFTER_MS = 60 * 1000;
+// Isolated agent pool (2026-12-28): extraction, generation and Cosmo jobs
+// run in bounded parallel slots, enforced HERE on claims because this
+// Durable Object is the one place every isolate and assistant shares — a
+// per-isolate bound would multiply with every new isolate. Configurable
+// via AGENT_POOL_CONCURRENCY (default 4, clamped 1..16); jobs beyond the
+// bound stay pending in the queue instead of running unbounded.
+const DEFAULT_POOL_CONCURRENCY = 4;
+// A Cosmo turn carries its full conversation context (the worker composes
+// up to ~28k chars). That size is honoured only from the authenticated
+// QuizSpace worker; an unauthenticated create keeps the small chat limit.
+const MAX_COSMO_MESSAGE = 32000;
+const MAX_BODY_BYTES_AUTHENTICATED = 131072;
+
+function poolConcurrency(env) {
+  const parsed = Number(env?.AGENT_POOL_CONCURRENCY);
+  if (!Number.isFinite(parsed)) return DEFAULT_POOL_CONCURRENCY;
+  return Math.min(16, Math.max(1, Math.floor(parsed)));
+}
+function claimedActive(all) {
+  return all.filter(m => m.status === 'claimed' && m.claimed_until > now() && now() <= m.expires_at);
+}
+function poolStats(env, all) {
+  const claimed = claimedActive(all).length;
+  const queued = all.filter(m => m.status === 'pending' && now() <= m.expires_at).length;
+  const concurrency = poolConcurrency(env);
+  return { concurrency, claimed, queued, available: Math.max(0, concurrency - claimed) };
+}
+// One chat, one agent at a time: a non-file job may not be handed out or
+// claimed while an earlier job for the same conversation is pending or
+// claimed, so two turns of one chat can never run (or answer) out of order
+// or mix. File chunks are exempt: chunks of one extraction are independent
+// and identified by chunk index, and parallel chunks are the point.
+function conversationBlocked(all, candidate) {
+  if (FILE_KINDS.has(candidate.kind) || !candidate.conversation_id) return false;
+  return all.some(m => m.id !== candidate.id
+    && m.conversation_id === candidate.conversation_id
+    && !FILE_KINDS.has(m.kind)
+    && now() <= m.expires_at
+    && (m.status === 'claimed' && m.claimed_until > now()
+      // Sequence, not the clock: two turns created in the same millisecond
+      // still have an order, and the lane must honour it.
+      || (m.status === 'pending' && (m.seq ?? 0) < (candidate.seq ?? 0))));
+}
 
 const memory = new Map();
 
@@ -190,7 +233,7 @@ export async function handle(req, env = {}) {
 
   if (path === '/health') {
     if (req.method !== 'GET') return json({ error: 'method_not_allowed' }, 405);
-    return json({ ok: true, service: 'cosmo-gateway', version: '2.2.0-extract-generate' });
+    return json({ ok: true, service: 'cosmo-gateway', version: '2.3.0-agent-pool', pool_concurrency: poolConcurrency(env) });
   }
 
   // 1) Client creates a message
@@ -204,7 +247,7 @@ export async function handle(req, env = {}) {
       return json({ error: 'unauthorized' }, 401);
     }
     if (await rateLimited(env, `create:${ip}`, 60)) return json({ error: 'rate_limited' }, 429);
-    const { body, error, status } = await readJson(req, MAX_EXTRACT_BODY_BYTES);
+    const { body, error, status } = await readJson(req, MAX_BODY_BYTES_AUTHENTICATED);
     if (error) return json({ error }, status || 400);
     const kind = FILE_KINDS.has(body?.kind) ? body.kind : 'explain';
     if (body?.kind !== undefined && kind === 'explain' && body.kind !== 'explain') {
@@ -213,14 +256,15 @@ export async function handle(req, env = {}) {
     // Extractor jobs fail closed: only the authenticated QuizSpace worker may
     // queue a member's file, and only with request_id + anonymous uid.
     const requestId = typeof body?.request_id === 'string' ? body.request_id.slice(0, 80) : null;
+    if (requestId && !/^[A-Za-z0-9:_-]+$/.test(requestId)) return json({ error: 'bad_request_id' }, 400);
     if (FILE_KINDS.has(kind)) {
       if (!clientAuthenticated) return json({ error: 'unauthorized' }, 401);
-      if (!requestId || !/^[A-Za-z0-9:_-]+$/.test(requestId)) return json({ error: 'bad_request_id' }, 400);
+      if (!requestId) return json({ error: 'bad_request_id' }, 400);
       if (typeof body.user_ref !== 'string' || !body.user_ref.trim()) return json({ error: 'uid_required' }, 400);
     }
     if (typeof body?.message !== 'string') return json({ error: 'message_required' }, 400);
     const message = body.message.trim();
-    const maxMessage = FILE_KINDS.has(kind) ? MAX_EXTRACT_MESSAGE : MAX_MESSAGE;
+    const maxMessage = FILE_KINDS.has(kind) ? MAX_EXTRACT_MESSAGE : clientAuthenticated ? MAX_COSMO_MESSAGE : MAX_MESSAGE;
     if (!message || message.length > maxMessage) return json({ error: `message_required_max_${maxMessage}` }, 400);
     if (!FILE_KINDS.has(kind) && !linksSafe(message)) return json({ error: 'unsafe_link_in_message' }, 400);
     const userRef = typeof body.user_ref === 'string' ? body.user_ref.slice(0, 64) : null;
@@ -267,7 +311,10 @@ export async function handle(req, env = {}) {
       await storePut(env, dk, used + 1);
     }
     const readToken = crypto.randomUUID() + crypto.randomUUID();
+    const seq = ((await storeGet(env, 'meta:seq')) ?? 0) + 1;
+    await storePut(env, 'meta:seq', seq);
     const m = {
+      seq,
       id: crypto.randomUUID(), message, kind, request_id: requestId,
       user_ref: userRef, conversation_id: conversationId,
       status: 'pending', reply: null, claimed_until: null, claim_token_hash: null,
@@ -276,7 +323,7 @@ export async function handle(req, env = {}) {
     };
     await storePut(env, `msg:${m.id}`, m);
     if (idemKey) await storePut(env, `idem:${idemKey}`, { id: m.id, read_token: readToken, expires_at: m.expires_at });
-    return json({ ...publicView(m), read_token: readToken }, 201);
+    return json({ ...publicView(m), read_token: readToken , pool: poolStats(env, [...all, m]) }, 201);
   }
 
   // 2) Client polls status/reply
@@ -295,7 +342,8 @@ export async function handle(req, env = {}) {
       }
     }
     if (m.status !== 'done' && now() > m.expires_at + 60000) await storeDelete(env, `msg:${m.id}`);
-    return json(publicView(m));
+    const all = (await storeList(env, 'msg:')).map(([, v]) => v);
+    return json({ ...publicView(m), pool: poolStats(env, all) });
   }
 
   // Assistant-only endpoints
@@ -312,10 +360,15 @@ export async function handle(req, env = {}) {
       let limit = Number(url.searchParams.get('limit') || 5);
       if (!Number.isFinite(limit)) limit = 5;
       limit = Math.min(20, Math.max(1, Math.floor(limit)));
-      const messages = (await storeList(env, 'msg:')).map(([, v]) => v)
+      const all = (await storeList(env, 'msg:')).map(([, v]) => v);
+      const pool = poolStats(env, all);
+      // Pool dispatch: hand out at most the free slots, oldest first, and
+      // never a second turn of a chat that already has one in flight.
+      const messages = all
         .filter(m => m.status === 'pending' && now() <= m.expires_at)
-        .sort((a, b) => a.created_at - b.created_at)
-        .slice(0, limit)
+        .sort((a, b) => ((a.seq ?? 0) - (b.seq ?? 0)) || (a.created_at - b.created_at))
+        .filter(m => !conversationBlocked(all, m))
+        .slice(0, Math.min(limit, pool.available))
         .map(m => ({
           id: m.id, gateway_id: m.id, kind: m.kind || 'explain',
           request_id: m.request_id || null, uid: m.user_ref,
@@ -323,7 +376,7 @@ export async function handle(req, env = {}) {
           conversation_id: m.conversation_id ?? null,
           created_at: m.created_at, expires_at: m.expires_at,
         }));
-      return json({ messages });
+      return json({ messages, pool });
     }
 
     if (path === '/v1/assistant/claim' || path === '/v1/assistant/reply') {
@@ -338,6 +391,17 @@ export async function handle(req, env = {}) {
 
       if (path.endsWith('/claim')) {
         if (m.status === 'claimed' && m.claimed_until > now()) return json({ error: 'already_claimed' }, 409);
+        const all = (await storeList(env, 'msg:')).map(([, v]) => v);
+        const pool = poolStats(env, all);
+        if (pool.available <= 0) {
+          // Every agent slot is busy: the job stays queued, the claimer
+          // retries shortly. fallback stays false — this is queueing, not
+          // giving up, and the delay notice covers the member's wait.
+          return json({ error: 'pool_busy', fallback: false, retry_after_ms: 1000, pool }, 429);
+        }
+        if (conversationBlocked(all, m)) {
+          return json({ error: 'conversation_busy', fallback: false, retry_after_ms: 1000, pool }, 409);
+        }
         const claimToken = crypto.randomUUID() + crypto.randomUUID();
         m.status = 'claimed';
         m.claimed_until = now() + CLAIM_LEASE_MS;

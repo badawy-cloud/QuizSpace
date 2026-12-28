@@ -8,22 +8,25 @@ const header = readFileSync(resolve(process.cwd(), 'src/components/FileProcessPa
 describe('QuizCreator dedicated file page contract', () => {
   it('opens a dedicated full view for file/image instead of squeezing into the create step', () => {
     expect(source).toContain('const [filePageOpen, setFilePageOpen]');
-    expect(source).toContain("openFilePage(card.id as 'file' | 'image')");
+    expect(source).toContain('navigateCreate(method.slug)');
     expect(source).toContain('<FileProcessPageHeader');
-    // The create steps and studio header step aside while the file page is open.
-    expect(source).toContain('{!quizToEdit && !filePageOpen && (');
-    expect(source).toContain("{filePageOpen && !quizToEdit ? 'flex flex-col gap-6' : 'space-y-8'}");
+    // The chooser and studio header step aside while a method page is open.
+    expect(source).toContain('{!quizToEdit && !routeMethod && (');
+    expect(source).toContain("{routeMethod && !quizToEdit ? 'flex flex-col gap-6' : 'space-y-8'}");
     // Sections are ordered: page head, name, then upload/settings/start or review.
-    expect(source).toContain("${filePageOpen ? 'order-2' : ''}");
-    expect(source).toContain("${filePageOpen ? 'order-3' : ''}");
+    expect(source).toContain('className="order-2 space-y-4');
+    expect(source).toContain('glass-card order-3');
   });
 
   it('shows the file name at the top, the mode title, and the 3-hour deletion note', () => {
     expect(header).toContain('data-testid="file-process-page"');
     expect(header).toContain('اسم الملف');
+    expect(header).toContain('اسم الصورة');
     expect(header).toContain('بيتمسح نهائيًا بعد 3 ساعات بالكتير');
-    expect(header).toContain('role="radiogroup"');
-    expect(header).toContain('fileModeTitle(mode, isAr)');
+    // One door per page: no mode switch in the page head.
+    expect(header).not.toContain('radiogroup');
+    expect(header).not.toContain('onModeChange');
+    expect(header).toContain('fileModeTitle(mode, isAr, sourceKind)');
   });
 
   it('back and cancel preserve the draft', () => {
@@ -41,6 +44,7 @@ describe('QuizCreator dedicated file page contract', () => {
   });
 
   it('keeps upload, count/settings, organised start, progress and result/review on the page', () => {
+    expect(source).toContain('ارفع الصورة وظبّط الإعدادات');
     expect(source).toContain('ارفع الملف وظبّط الإعدادات');
     expect(source).toContain('id="file-question-count"');
     expect(source).toContain('إعدادات العملية وبدؤها');
@@ -65,7 +69,8 @@ describe('QuizCreator dedicated file page contract', () => {
     expect(source).toContain('fileRunModeRef.current = activeExtractionMode;');
     // The paste-generation handoff is generation-only.
     expect(source).toContain("activeExtractionMode === 'generate' && extractedText");
-    expect(header).toContain('وضعان مستقلان تمامًا');
+    expect(header).toContain('الصفحة دي للتوليد بس: مفيهاش استخراج');
+    expect(header).toContain('الصفحة دي للاستخراج بس: مفيهاش توليد');
   });
 
   it('the AI name lock fills the name and a manual name is never overwritten', () => {

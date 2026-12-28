@@ -89,7 +89,6 @@ Widget _creator() {
       saving: false,
       error: null,
       extractionNote: 'اتقرأ 12 سؤال من «capitals.pdf». راجعهم قبل النشر.',
-      onAttach: () async {},
       onAddQuestion: () {},
       onRemoveQuestion: (_) {},
       onSave: () async {},

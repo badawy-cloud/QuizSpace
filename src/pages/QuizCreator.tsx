@@ -8,7 +8,7 @@ import React from 'react';
 import { Question, Quiz } from '../types';
 import type { GenerationCoverage } from '../types';
 import { mergeGenerationCoverage, publishGenerationCoverage } from '../lib/generationCoverage';
-import { Plus, Trash2, Camera, Star, Bot, Wand2, Save, FileText, ChevronLeft, Image as ImageIcon, HelpCircle, Clock, Check, MessageSquare, User, BookOpen, Tag, FolderOpen, XCircle, Search, Crown, Eye } from 'lucide-react';
+import { Plus, Trash2, Camera, Star, Bot, Wand2, Save, FileText, ChevronLeft, ChevronRight, Image as ImageIcon, HelpCircle, Clock, Check, MessageSquare, User, BookOpen, Tag, FolderOpen, XCircle, Search, Crown, Eye, ClipboardPaste, Type } from 'lucide-react';
 import { createQuiz, updateQuiz, getQuizzes, getOwnedQuizWithAnswers, persistQuestionImages } from '../lib/db';
 import { translations } from '../lib/i18n';
 import { getApiUrl, getAppOrigin } from '../lib/origin';
@@ -50,6 +50,14 @@ import OverlayPortal from '../components/OverlayPortal';
 import { encryptMessage } from '../lib/encryption';
 import { pdfItemsToText, isUnreadableTextLayer } from '../lib/pdfTextLines';
 import { useSearchParams } from '../hooks/useSearchParams';
+import {
+  CREATE_METHODS,
+  canonicalPathForCreateMethod,
+  createMethodForLegacyMode,
+  resolveCreateMethod,
+  type CreateMethodSlug,
+} from '../lib/createMethod';
+import { resolveAppBasePath } from '../lib/appRoute';
 import { applySourceAnswerKey, applyVerifiedAnswerReviews, normalizeSingleQuestionReviewResponse } from '../lib/extractedAnswerReview';
 import { mergeExtractedRows } from '../lib/mergeExtractedQuestions';
 import { PageRequestPacer } from '../lib/pageRequestPacer';
@@ -466,7 +474,7 @@ export default function QuizCreator({
   userPlan = 'Free',
   isAdmin = false
 }: QuizCreatorProps) {
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams] = useSearchParams();
   // Entering create from the dashboard is a fresh studio, always. A previous extraction is only
   // restored when the entry says so, which is what «كمّل من هنا» does. Before this, the draft was
   // restored on every mount, so a plain #/dashboard/create brought the old quiz back.
@@ -483,46 +491,49 @@ export default function QuizCreator({
   // The resume prompt used to ask for a decision without showing anything. This opens the
   // extracted questions inside the prompt so the draft can be read before choosing.
   const [showExtractedDraftPreview, setShowExtractedDraftPreview] = React.useState(false);
-  const [activeMode, setActiveMode] = React.useState<'manual' | 'ocr' | 'ai' | 'paste'>(() => {
-    // A home-page card can ask for one flow; the hint is read once so the next visit starts normally.
-    try {
-      const requested = localStorage.getItem('quizspace_create_mode');
-      localStorage.removeItem('quizspace_create_mode');
-      if (requested === 'ocr' || requested === 'paste' || requested === 'ai' || requested === 'manual') return requested;
-    } catch (_) { /* storage blocked: keep the default mode */ }
-    return 'manual';
-  });
-  // The creation flow is three steps in his order: the source, then the upload box with the
-  // quiz name and description, then the questions the run produced.
-  const [wizardStep, setWizardStep] = React.useState<1 | 2 | 3>(quizToEdit ? 3 : 1);
-  const [sourceKind, setSourceKind] = React.useState<'file' | 'image' | 'manual' | null>(quizToEdit ? 'manual' : null);
-  // The whole file operation lives on its own page, not squeezed into the
-  // create step: choosing a file/image source opens this dedicated view
-  // (file name, mode, upload, count/settings, progress, result/review).
-  // Back/cancel only close the view — the draft (file, name, settings and
-  // any landed questions) is preserved exactly as it was.
-  const [filePageOpen, setFilePageOpen] = React.useState(false);
+  // One page per creation source: /create is only the chooser, and each
+  // method (/create/extract-file, /create/text, ...) is its own page with no
+  // mode switch inside it. The route is the source of truth; the panels below
+  // are driven from it, and this component stays mounted across method
+  // routes so going back to the chooser preserves the draft exactly.
+  const routeMethod = quizToEdit ? null : resolveCreateMethod(searchParams, window.location);
+  const routeMethodSlug = routeMethod?.slug ?? null;
+  const [activeMode, setActiveMode] = React.useState<'manual' | 'ocr' | 'ai' | 'paste'>(routeMethod?.activeMode ?? 'manual');
+  // Internal stage of the current page only: 1 = chooser, 2 = the method's
+  // own setup (name + source), 3 = questions/editor review on that page.
+  const [wizardStep, setWizardStep] = React.useState<1 | 2 | 3>(quizToEdit ? 3 : routeMethod ? (routeMethod.slug === 'manual' ? 3 : 2) : 1);
+  const [sourceKind, setSourceKind] = React.useState<'file' | 'image' | 'manual' | null>(quizToEdit ? 'manual' : routeMethod?.sourceKind ?? null);
+  // File/image methods render the dedicated file-process page head (file name
+  // first, the page's single door, upload, count/settings, progress,
+  // result/review). Back/cancel only navigate to the chooser — the draft
+  // (file, name, settings and any landed questions) is preserved.
+  const [filePageOpen, setFilePageOpen] = React.useState(Boolean(routeMethod?.isFilePage));
+  const navigateCreate = React.useCallback((slug: CreateMethodSlug | null, extra?: Record<string, string>, replace = false) => {
+    const basePath = resolveAppBasePath(window.location.pathname, window.location.hostname, import.meta.env.BASE_URL || '/');
+    const params = new URLSearchParams(window.location.search);
+    params.delete('tab');
+    params.delete('method');
+    params.delete('quizId');
+    if (extra) {
+      for (const [key, value] of Object.entries(extra)) {
+        if (value) params.set(key, value);
+        else params.delete(key);
+      }
+    }
+    const query = params.toString();
+    const target = `${basePath}${canonicalPathForCreateMethod(slug)}${query ? `?${query}` : ''}`;
+    if (replace) window.history.replaceState(null, '', target);
+    else window.history.pushState(null, '', target);
+  }, []);
   const [fileResult, setFileResult] = React.useState<FileProcessResult | null>(null);
   // The door the current/last file run actually went through, so progress,
   // result and error copy can name it honestly even after the picker moves.
   const fileRunModeRef = React.useRef<FileProcessMode | null>(null);
-  const openFilePage = React.useCallback((kind: 'file' | 'image') => {
-    setSourceKind(kind);
-    if (fileResult) {
-      // A landed result reopens as its review; setup is one explicit
-      // «عملية ملف جديدة» away, and the questions stay put either way.
-      setActiveMode('manual');
-      setWizardStep(3);
-    } else {
-      setActiveMode('ocr');
-      setWizardStep(2);
-    }
-    setFilePageOpen(true);
-  }, [fileResult]);
+  // Back/cancel from any method page: chooser only, draft untouched.
   const closeFilePage = React.useCallback(() => {
-    setFilePageOpen(false);
-    setWizardStep(1);
-  }, []);
+    navigateCreate(null);
+  }, [navigateCreate]);
+  const backToChooser = closeFilePage;
   // Whether there is anything to come back to, so the deliberate resume link only appears when it
   // leads somewhere. Read once: it must not resurrect a prompt by itself.
   const [hasResumableWork] = React.useState<boolean>(() => {
@@ -878,7 +889,7 @@ export default function QuizCreator({
     errorMsg?: string;
   }[]>([]);
   const [activeBatchId, setActiveBatchId] = React.useState<number | null>(null);
-  const [extractionMode, setExtractionMode] = React.useState<'literal' | 'generate'>('literal');
+  const [extractionMode, setExtractionMode] = React.useState<'literal' | 'generate'>(routeMethod?.extractionMode ?? 'literal');
 
   // AI Prompt/Topic state
   const [aiTopic, setAiTopic] = React.useState('');
@@ -905,6 +916,65 @@ export default function QuizCreator({
 
   // Drag over states for file uploads
   const [dragActive, setDragActive] = React.useState(false);
+
+  // The route drives the page. Switching method routes (chooser card, back
+  // button, browser back/forward, a direct link) re-points the panels at
+  // that method only; nothing about the draft — file, name, settings,
+  // questions — is cleared by moving between pages.
+  const appliedRouteSlugRef = React.useRef<string | null | undefined>(undefined);
+  React.useEffect(() => {
+    if (quizToEdit) return;
+    if (appliedRouteSlugRef.current === routeMethodSlug) return;
+    const firstApply = appliedRouteSlugRef.current === undefined;
+    appliedRouteSlugRef.current = routeMethodSlug;
+    if (!routeMethod) {
+      // Chooser: list the methods only. A legacy home-page hint or a typed
+      // topic from the landing page still lands on its method page, once.
+      if (firstApply) {
+        try {
+          const requested = localStorage.getItem('quizspace_create_mode');
+          localStorage.removeItem('quizspace_create_mode');
+          const mapped = createMethodForLegacyMode(requested);
+          if (mapped) {
+            navigateCreate(mapped, {}, true);
+            return;
+          }
+          const prefillTopic = localStorage.getItem('quiz_prefill_topic');
+          if (prefillTopic?.trim()) {
+            localStorage.removeItem('quiz_prefill_topic');
+            setAiTopic(prefillTopic.trim());
+            navigateCreate('topic', {}, true);
+            return;
+          }
+        } catch (_) { /* storage blocked: stay on the chooser */ }
+      }
+      setFilePageOpen(false);
+      setSourceKind(null);
+      setWizardStep(1);
+      return;
+    }
+    setSourceKind(routeMethod.sourceKind);
+    if (routeMethod.isFilePage) {
+      // The door is fixed by the route: extraction pages never generate and
+      // generation pages never extract, and there is no switch to flip.
+      if (routeMethod.extractionMode) setExtractionMode(routeMethod.extractionMode);
+      setFilePageOpen(true);
+      if (fileResult && fileResult.mode === routeMethod.extractionMode) {
+        // A landed result reopens as its review on the same page.
+        setActiveMode('manual');
+        setWizardStep(3);
+      } else {
+        setActiveMode('ocr');
+        setWizardStep(2);
+      }
+      return;
+    }
+    setFilePageOpen(false);
+    setActiveMode(routeMethod.activeMode);
+    setWizardStep(routeMethod.slug === 'manual' ? 3 : 2);
+    // fileResult is read for the reopen-as-review case only; re-running this
+    // effect when a result lands would yank the page back to setup.
+  }, [routeMethodSlug, quizToEdit, navigateCreate]);
 
   // New batching generator hook
   const {
@@ -1055,7 +1125,7 @@ export default function QuizCreator({
 
     void resumePendingExtraction();
     return () => { cancelled = true; };
-  }, [creatorName, generateAndSaveQuiz, isAr, pdfCount, quizToEdit, userId]);
+  }, [creatorName, generateAndSaveQuiz, isAr, pdfCount, quizToEdit, resumeRequested, userId]);
 
   const renderErrorMsg = (errorStr: string | null) => {
     if (!errorStr) return null;
@@ -1803,6 +1873,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
       ? (isAr ? `هذا الـquiz غير مسموح حله آليًا لعدم وجود إجابات موثوقة. يرجى حل الاختبار يدويًا لتجنب أي مشاكل. الأسئلة المستخرجة محفوظة أمامك.` : `This quiz is not eligible for automatic solving because verified answers are unavailable. Please solve it manually to avoid errors. The extracted questions are preserved below.`)
       : null);
     goToEditor();
+    navigateCreate('manual', { resume: '' });
     setShowResumeExtractedDraft(false);
     setPendingExtractedDraft(null);
     setResumePromptAnswered(true);
@@ -1844,7 +1915,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
       correctIndex: 0,
       explanation: '',
     }]);
-    goToEditor();
+    navigateCreate(null, { resume: '' });
     setPostExtractionSolvePending(false);
     setOcrError(null);
     setSaveError(null);
@@ -1923,6 +1994,22 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
   };
 
   const processSelectedFile = (file: File) => {
+    // Each page takes only its own source: image pages take images, file
+    // pages take documents. A wrong drop is refused plainly, with the page
+    // that does take it named, instead of silently changing the method.
+    const isImage = file.type.startsWith('image/');
+    if (sourceKind === 'image' && !isImage) {
+      setOcrError(isAr
+        ? `«${file.name}» مش صورة. الصفحة دي للصور بس؛ الملفات ليها صفحتها: «${extractionMode === 'generate' ? 'توليد من ملف' : 'استخراج من ملف'}» من قائمة طرق الإنشاء.`
+        : `“${file.name}” is not an image. This page takes images only; documents have their own page from the creation methods list.`);
+      return;
+    }
+    if (sourceKind === 'file' && isImage) {
+      setOcrError(isAr
+        ? `«${file.name}» صورة. الصفحة دي للملفات بس؛ الصور ليها صفحتها: «${extractionMode === 'generate' ? 'توليد من صورة' : 'استخراج من صورة'}» من قائمة طرق الإنشاء.`
+        : `“${file.name}” is an image. This page takes documents only; images have their own page from the creation methods list.`);
+      return;
+    }
     lastSolvedQuestionsRef.current = [];
     extractedDraftActiveRef.current = true;
     extractedDraftMetaRef.current = {
@@ -2508,12 +2595,10 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
       // busy engine is told so, never quietly turned into generation.
       if (activeExtractionMode === 'generate' && extractedText && extractedText.length > 30 && isTransientGenerationError) {
         const busyMessage = isAr
-          ? `تمت قراءة الملف بنجاح (${extractedText.length} حرفاً) لكن محرك التوليد مشغول حالياً بسبب الضغط العالي. لصقنا نص الملف تلقائياً في تبويب «لصق نصوص PDF» — عد بعد لحظات واضغط توليد وسيعمل مباشرة.`
-          : `The file was read successfully (${extractedText.length} characters), but the AI engine is busy under heavy load. We pasted its text into the “Paste PDF text” tab — come back in a moment and press generate.`;
+          ? `تمت قراءة الملف بنجاح (${extractedText.length} حرفاً) لكن محرك التوليد مشغول حالياً بسبب الضغط العالي. لصقنا نص الملف تلقائياً في صفحة «من نص» — عد بعد لحظات واضغط توليد وسيعمل مباشرة.`
+          : `The file was read successfully (${extractedText.length} characters), but the AI engine is busy under heavy load. We pasted its text into the “From text” page — come back in a moment and press generate.`;
         setPastedText(extractedText);
-        setFilePageOpen(false);
-        setWizardStep(2);
-        setActiveMode('paste');
+        navigateCreate('text');
         refundFreeUse('file');
         setOcrError(busyMessage);
         setPasteError(busyMessage);
@@ -2572,6 +2657,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
       setSentenceUses(nextVal);
       localStorage.setItem('cosmo_limit_sentence_ai', nextVal.toString());
     }
+    const manualTitle = !aiNameLockedRef.current ? title.trim() : '';
     setIsGeneratingAi(true);
     setAiError(null);
 
@@ -2587,7 +2673,10 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
         category: 'عام',
       });
 
-      setTitle(result.title);
+      // A name he typed wins; the AI name only fills a locked/empty field,
+      // after generation, and then unlocks for hand editing.
+      setTitle(manualTitle || result.title);
+      if (aiNameLockedRef.current) setAiNameLocked(false);
       setDescription(result.description);
       setQuestions(
         result.quiz.questions.map((q: any, i: number) => ({
@@ -2635,6 +2724,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
       setBookUses(nextVal);
       localStorage.setItem('cosmo_limit_book_paste', nextVal.toString());
     }
+    const manualTitle = !aiNameLockedRef.current ? title.trim() : '';
     setIsGeneratingPaste(true);
     setPasteError(null);
 
@@ -2650,7 +2740,8 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
         category: 'عام',
       });
 
-      setTitle(result.title);
+      setTitle(manualTitle || result.title);
+      if (aiNameLockedRef.current) setAiNameLocked(false);
       setDescription(result.description);
       setQuestions(
         result.quiz.questions.map((q: any, i: number) => ({
@@ -3277,7 +3368,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
 
 
       <div
-        className={`max-w-4xl mx-auto pb-16 motion-safe:animate-fade-in text-right bg-transparent ${filePageOpen && !quizToEdit ? 'flex flex-col gap-6' : 'space-y-8'}`}
+        className={`max-w-4xl mx-auto pb-16 motion-safe:animate-fade-in text-right bg-transparent ${routeMethod && !quizToEdit ? 'flex flex-col gap-6' : 'space-y-8'}`}
         dir="rtl"
         style={{
           // Keep the creator inside the site palette: the glass tokens fall back to
@@ -3296,7 +3387,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
 
       {/* Visual Title Header — starts below the fixed header scrim so the page
           title and its line are never washed out at the top of the screen. */}
-      {!filePageOpen && (
+      {!routeMethod && (
       <div data-guide="create-head" className="flex flex-col gap-4 px-2 pt-16 sm:flex-row sm:items-center sm:justify-between">
         <div className="space-y-1">
           <h2 className="font-display font-black text-2xl sm:text-3xl text-slate-900 dark:text-[#FCF6EE] tracking-tight">
@@ -3325,11 +3416,11 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
             isAr={isAr}
             fileName={uploadedFile?.name || extractedAttachmentRef.current?.name || ''}
             mode={extractionMode}
-            onModeChange={setExtractionMode}
+            sourceKind={sourceKind === 'image' ? 'image' : 'file'}
             onBack={closeFilePage}
             onCancel={closeFilePage}
             isProcessing={isProcessingOcr}
-            result={fileResult}
+            result={fileResult && fileResult.mode === extractionMode ? fileResult : null}
             onNewOperation={() => {
               setFileResult(null);
               setActiveMode('ocr');
@@ -3341,100 +3432,66 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
         </div>
       )}
 
-      {!quizToEdit && !filePageOpen && (
-        <>
-        {/* Steps, in his order: source, then the box with the name, then the questions */}
-        <div data-guide="create-steps" className="relative z-30 rounded-2xl border border-[#007472]/20 dark:border-[#2AC3BB]/20 bg-white/70 dark:bg-slate-900/50 p-3 backdrop-blur-xl">
-          <div className="flex items-center gap-2">
-            {([1, 2, 3] as const).map((step) => {
-              const label = step === 1 ? 'المصدر' : step === 2 ? 'الملف والاسم' : 'الأسئلة';
-              const active = wizardStep === step;
-              const done = wizardStep > step;
+      {/* /create is only the chooser: it lists the methods, each card is its
+          own route/page. No source panel, tab or mode switch lives here. */}
+      {!quizToEdit && !routeMethod && (
+        <section
+          data-testid="create-chooser"
+          data-guide="create-chooser"
+          aria-label={isAr ? 'طرق إنشاء الاختبار' : 'Quiz creation methods'}
+          className="relative z-30 rounded-[28px] border border-[#007472]/20 bg-white/70 p-4 backdrop-blur-xl motion-safe:animate-fade-in dark:border-[#2AC3BB]/20 dark:bg-slate-900/50 sm:p-6"
+        >
+          <h3 className="text-base font-black text-slate-900 dark:text-slate-50 sm:text-lg">
+            {isAr ? 'اختر طريقة الإنشاء' : 'Choose a creation method'}
+          </h3>
+          <p className="mt-1 text-xs font-semibold leading-6 text-slate-500 dark:text-slate-400">
+            {isAr
+              ? 'كل طريقة ليها صفحتها لوحدها: من ملف، من صورة، من نص، من موضوع، أو يدوي. اختر واحدة وكمّل فيها للآخر.'
+              : 'Every method has its own page: from a file, an image, text, a topic, or by hand. Pick one and finish on its page.'}
+          </p>
+          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {CREATE_METHODS.map((method) => {
+              const MethodIcon = method.slug === 'extract-file' || method.slug === 'generate-file'
+                ? FileText
+                : method.slug === 'extract-image' || method.slug === 'generate-image'
+                  ? Camera
+                  : method.slug === 'text'
+                    ? Type
+                    : method.slug === 'topic'
+                      ? Bot
+                      : method.slug === 'import'
+                        ? ClipboardPaste
+                        : Plus;
               return (
-                <div key={step} className="flex flex-1 items-center gap-2">
-                  <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-black ${active ? 'bg-[#007472] text-white' : done ? 'bg-emerald-500 text-white' : 'bg-slate-200 text-slate-500 dark:bg-slate-800 dark:text-slate-400'}`}>{step}</span>
-                  <span className={`text-xs font-bold ${active ? 'text-[#007472] dark:text-[#2AC3BB]' : 'text-slate-500 dark:text-slate-400'}`}>{label}</span>
-                  {step < 3 && <span className="h-px flex-1 bg-slate-200 dark:bg-slate-700" />}
-                </div>
+                <button
+                  key={method.slug}
+                  type="button"
+                  data-create-method={method.slug}
+                  onClick={() => navigateCreate(method.slug)}
+                  className="flex min-h-11 flex-col items-start gap-2 rounded-2xl border border-slate-200/70 bg-white/80 p-4 text-right transition-[border-color,box-shadow,transform] duration-200 hover:border-[#007472]/50 hover:shadow-md motion-safe:active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#007472]/50 dark:border-slate-700/70 dark:bg-slate-900/60"
+                >
+                  <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#007472] to-[#2AC3BB] text-white">
+                    <MethodIcon className="h-4 w-4" aria-hidden="true" />
+                  </span>
+                  <span className="text-sm font-black text-slate-800 dark:text-slate-100">{isAr ? method.titleAr : method.titleEn}</span>
+                  <span className="text-[11px] font-semibold leading-5 text-slate-500 dark:text-slate-400">{isAr ? method.hintAr : method.hintEn}</span>
+                </button>
               );
             })}
           </div>
 
-          {wizardStep === 1 && (
-            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
-              {([
-                { id: 'file', title: 'ملف', hint: 'PDF أو Word فيه الأسئلة والإجابات', icon: FileText, mode: 'ocr' as const },
-                { id: 'image', title: 'صورة', hint: 'صورة أو سكان لمادة عليها أسئلة', icon: Camera, mode: 'ocr' as const },
-                { id: 'manual', title: 'يدوي', hint: 'اكتب الأسئلة بنفسك من غير ملف', icon: Plus, mode: 'manual' as const },
-              ]).map((card) => {
-                const CardIcon = card.icon;
-                return (
-                  <button
-                    key={card.id}
-                    type="button"
-                    onClick={() => {
-                      if (card.id === 'manual') {
-                        setFilePageOpen(false);
-                        setSourceKind('manual');
-                        setActiveMode(card.mode);
-                        setWizardStep(2);
-                      } else {
-                        // File/image work gets its own page, not the create step.
-                        openFilePage(card.id as 'file' | 'image');
-                      }
-                    }}
-                    className="flex min-h-11 flex-col items-start gap-2 rounded-2xl border border-slate-200/70 bg-white/80 p-4 text-right transition-[border-color,box-shadow,transform] duration-200 hover:border-[#007472]/50 hover:shadow-md motion-safe:active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#007472]/50 dark:border-slate-700/70 dark:bg-slate-900/60"
-                  >
-                    <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#007472] to-[#2AC3BB] text-white"><CardIcon className="h-4 w-4" /></span>
-                    <span className="text-sm font-black text-slate-800 dark:text-slate-100">{card.title}</span>
-                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">{card.hint}</span>
-                  </button>
-                );
-              })}
-            </div>
+          {(title.trim() || questions.some(question => String(question.text || '').trim())) && (
+            <button
+              type="button"
+              onClick={() => navigateCreate('manual')}
+              className="mt-4 inline-flex min-h-11 items-center rounded-xl border border-[#007472]/25 bg-[#007472]/5 px-4 text-xs font-black text-[#007472] transition hover:bg-[#007472]/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#007472]/50 dark:border-[#2AC3BB]/30 dark:bg-[#2AC3BB]/10 dark:text-[#2AC3BB]"
+            >
+              {isAr ? 'عندك مسودة شغالة — كمّل تحريرها من صفحة اليدوي' : 'You have a draft in progress — continue it on the manual page'}
+            </button>
           )}
 
-          {wizardStep === 1 && (
-            <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] font-bold">
-              <span className="text-slate-500 dark:text-slate-400">أو:</span>
-              <button
-                type="button"
-                onClick={() => { setFilePageOpen(false); setActiveMode('paste'); setWizardStep(2); }}
-                className="inline-flex min-h-11 items-center rounded-xl border border-slate-200 px-4 text-xs font-black text-slate-600 transition-[border-color,transform] duration-200 hover:border-[#007472]/50 motion-safe:active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#007472]/50 dark:border-slate-700 dark:text-slate-300"
-              >
-                لصق نص
-              </button>
-              <button
-                type="button"
-                onClick={() => { setFilePageOpen(false); setActiveMode('ai'); setWizardStep(2); }}
-                className="inline-flex min-h-11 items-center rounded-xl border border-slate-200 px-4 text-xs font-black text-slate-600 transition-[border-color,transform] duration-200 hover:border-[#007472]/50 motion-safe:active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#007472]/50 dark:border-slate-700 dark:text-slate-300"
-              >
-                توليد من موضوع
-              </button>
-            </div>
-          )}
-
-          {/* When the site cannot read the file, hand the person a way through instead of an error. */}
-          {wizardStep === 1 && (
-            <ScannedFileFallback
-              isAr={isAr}
-              onImport={(imported) => {
-                // The import used to fill the editor and leave the reader on step one with nothing to
-                // press: the questions were in state and no screen said so. Land them in the editor.
-                setQuestions(imported);
-                goToEditor();
-                showToast(
-                  'success',
-                  isAr
-                    ? `أُضيفت ${imported.length} سؤالًا إلى المحرر. راجع كل سؤال قبل النشر.`
-                    : `Added ${imported.length} questions to the editor. Review each one before publishing.`,
-                );
-              }}
-            />
-          )}
-
-          {wizardStep === 1 && activeExtractionJobs.length > 0 && (
-            <div className="mt-3 rounded-xl border border-[#007472]/25 bg-[#007472]/5 p-3 text-start dark:border-[#2AC3BB]/30 dark:bg-[#2AC3BB]/10">
+          {activeExtractionJobs.length > 0 && (
+            <div className="mt-4 rounded-xl border border-[#007472]/25 bg-[#007472]/5 p-3 text-start dark:border-[#2AC3BB]/30 dark:bg-[#2AC3BB]/10">
               <p className="text-xs font-black text-[#007472] dark:text-[#2AC3BB]">
                 {isAr ? 'فيه استخراج شغّال على السيرفر دلوقتي' : 'An extraction is running on the server'}
               </p>
@@ -3447,19 +3504,12 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
                     <button
                       type="button"
                       onClick={() => {
-                        // The route the resume already understands: remember THIS job, then ask the page to
-                        // resume. Nothing new to learn, and it works for a job another device started.
+                        // Remember THIS job, then resume it on the extraction
+                        // page. It works for a job another device started too.
                         rememberPendingExtractionJob(job);
-                        setActiveMode('ocr');
-                        setWizardStep(2);
-                        setFilePageOpen(true);
-                        setSearchParams(prev => {
-                          const next = new URLSearchParams(prev);
-                          next.set('resume', '1');
-                          return next;
-                        });
+                        navigateCreate('extract-file', { resume: '1' });
                       }}
-                      className="inline-flex min-h-9 items-center rounded-lg border border-[#007472]/25 bg-white px-3 text-[11px] font-black text-[#007472] transition hover:bg-[#007472]/10 dark:border-[#2AC3BB]/30 dark:bg-slate-900 dark:text-[#2AC3BB]"
+                      className="inline-flex min-h-9 items-center rounded-lg border border-[#007472]/25 bg-white px-3 text-[11px] font-black text-[#007472] transition hover:bg-[#007472]/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#007472]/50 dark:border-[#2AC3BB]/30 dark:bg-slate-900 dark:text-[#2AC3BB]"
                     >
                       {isAr ? 'تابع من هنا' : 'Continue here'}
                     </button>
@@ -3469,12 +3519,10 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
             </div>
           )}
 
-          {wizardStep === 1 && hasResumableWork && !resumeRequested && (
+          {hasResumableWork && !resumeRequested && (
             <button
               type="button"
               onClick={() => {
-                // Do the resume here rather than relying on the URL: a hash change alone left the
-                // page on step 1 with the draft untouched, which is a dead route back to his work.
                 const stored = loadExtractedQuizDraft(draftOwnerId);
                 if (stored) {
                   setPendingExtractedDraft(stored);
@@ -3482,41 +3530,73 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
                   handleResumeExtractedDraft(stored);
                   return;
                 }
-                // No local draft: only a remembered job can bring work back, and that needs the route.
-                window.history.pushState(null, '', '/dashboard/create?resume=1');
+                // No local draft: only a remembered job can bring work back,
+                // and that resumes on the extraction page.
+                navigateCreate('extract-file', { resume: '1' });
               }}
-              className="mt-3 inline-flex min-h-11 items-center rounded-xl border border-[#007472]/25 bg-[#007472]/5 px-4 text-xs font-black text-[#007472] transition hover:bg-[#007472]/10 dark:border-[#2AC3BB]/30 dark:bg-[#2AC3BB]/10 dark:text-[#2AC3BB]"
+              className="mt-4 inline-flex min-h-11 items-center rounded-xl border border-[#007472]/25 bg-[#007472]/5 px-4 text-xs font-black text-[#007472] transition hover:bg-[#007472]/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#007472]/50 dark:border-[#2AC3BB]/30 dark:bg-[#2AC3BB]/10 dark:text-[#2AC3BB]"
             >
               عندك شغل من ملف سابق؟ كمّل من هنا
             </button>
           )}
+        </section>
+      )}
 
-          {wizardStep >= 2 && uploadedFile && (
-            <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-2xl border border-[#007472]/25 bg-[#007472]/5 px-4 py-3 text-right motion-safe:animate-fade-in dark:border-[#2AC3BB]/30 dark:bg-[#2AC3BB]/10" dir="rtl">
-              <FileText className="h-5 w-5 shrink-0 text-[#007472] dark:text-[#2AC3BB]" />
-              <p className="min-w-0 flex-1 truncate text-sm font-black text-slate-800 dark:text-slate-100" title={uploadedFile.name}>{uploadedFile.name}</p>
-              <p className="w-full text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                {isAr ? 'الملف محفوظ عندنا عشان الاستخراج يكمل، وبيتمسح نهائيًا بعد 3 ساعات بالكتير.' : 'Your file is kept only so extraction can finish, and is deleted completely within 3 hours.'}
-              </p>
-            </div>
-          )}
-
-          {wizardStep > 1 && (
+      {/* Head of a non-file method page: its name, what it does, and the
+          organised way back to the chooser with the draft preserved. */}
+      {!quizToEdit && routeMethod && !routeMethod.isFilePage && (
+        <section
+          data-testid={`create-method-page-${routeMethod.slug}`}
+          aria-label={isAr ? routeMethod.titleAr : routeMethod.titleEn}
+          dir={isAr ? 'rtl' : 'ltr'}
+          className="order-1 mt-16 space-y-4 rounded-[28px] border border-[#007472]/25 bg-white/80 p-5 text-start shadow-sm backdrop-blur-xl motion-safe:animate-fade-in dark:border-[#2AC3BB]/25 dark:bg-slate-900/60 sm:p-7"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <button
               type="button"
-              onClick={() => {
-                // From the questions step the upload step is dead (the editor already switched the
-                // mode), so back goes to the source cards, which always work.
-                setWizardStep(1);
-              }}
-              className="mt-3 inline-flex min-h-11 min-w-24 items-center justify-center rounded-xl border border-slate-200 px-4 text-xs font-black text-[#007472] transition hover:bg-slate-50 dark:border-slate-700 dark:text-[#2AC3BB] dark:hover:bg-slate-800"
+              onClick={backToChooser}
+              className="inline-flex min-h-11 min-w-24 items-center justify-center gap-1.5 rounded-xl border border-slate-200 px-4 text-xs font-black text-[#007472] transition-[background-color,transform] duration-200 hover:bg-[#007472]/5 motion-safe:active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#007472]/50 dark:border-slate-700 dark:text-[#2AC3BB]"
             >
-              رجوع
+              <ChevronRight className="h-4 w-4 rtl:rotate-0 ltr:rotate-180" aria-hidden="true" />
+              <span>{isAr ? 'رجوع لطرق الإنشاء' : 'Back to creation methods'}</span>
             </button>
-          )}
-        </div>
+            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+              {isAr ? 'الرجوع مش بيمسح المسودة' : 'Going back keeps your draft'}
+            </span>
+          </div>
+          <div>
+            <h2 className="text-lg font-black text-slate-900 dark:text-slate-50 sm:text-xl">
+              {isAr ? routeMethod.titleAr : routeMethod.titleEn}
+            </h2>
+            <p className="mt-1 text-xs font-semibold leading-6 text-slate-500 dark:text-slate-400">
+              {isAr ? routeMethod.hintAr : routeMethod.hintEn}
+            </p>
+          </div>
+        </section>
+      )}
 
-        </>
+      {/* Import is its own page too, not a floating button over the chooser. */}
+      {!quizToEdit && routeMethodSlug === 'import' && wizardStep === 2 && (
+        <div className="order-3">
+          <ScannedFileFallback
+            isAr={isAr}
+            variant="page"
+            onImport={(imported) => {
+              setQuestions(imported);
+              goToEditor();
+              navigateCreate('manual');
+              // Locked/empty name is generated from the imported questions;
+              // a typed name is never overwritten.
+              fillGenericTitleAfterRun(title, imported);
+              showToast(
+                'success',
+                isAr
+                  ? `أُضيفت ${imported.length} سؤالًا إلى المحرر. راجع كل سؤال قبل النشر.`
+                  : `Added ${imported.length} questions to the editor. Review each one before publishing.`,
+              );
+            }}
+          />
+        </div>
       )}
 
       {/* UI Panels for different creation modes */}
@@ -3527,7 +3607,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
 
 
 
-            className="glass-card p-6 sm:p-10 rounded-[32px] space-y-6 relative overflow-hidden"
+            className="glass-card order-3 p-6 sm:p-10 rounded-[32px] space-y-6 relative overflow-hidden"
           >
             <div className="absolute -top-32 -left-32 w-64 h-64 bg-[#007472]/10 dark:bg-[#2AC3BB]/10 rounded-full blur-[60px] pointer-events-none" />
             <div className="absolute -bottom-32 -right-32 w-64 h-64 bg-[#2AC3BB]/10 rounded-full blur-[60px] pointer-events-none" />
@@ -3650,8 +3730,8 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
 
             {renderErrorMsg(aiError)}
 
-                {wizardStep >= 3 && (
             <button
+              type="button"
               onClick={() => {
                 if (userPlan !== 'Gold' && userPlan !== 'Diamond' && sentenceUses <= 0) {
                   setShowPaywallSentence(true);
@@ -3659,7 +3739,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
                 }
                 handleGenerateAiQuiz();
               }}
-               disabled={isGeneratingAi || isGenerating}
+               disabled={isGeneratingAi || isGenerating || (!aiNameLocked && !title.trim())}
               className={`w-full flex items-center justify-center gap-2 px-6 py-3.5 rounded-2xl text-white font-bold transition-all disabled:opacity-50 cursor-pointer ${
                 (userPlan !== 'Gold' && userPlan !== 'Diamond' && sentenceUses <= 0)
                   ? 'bg-slate-400 dark:bg-slate-700 hover:bg-slate-500'
@@ -3689,7 +3769,11 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
                 </>
               )}
             </button>
-                )}
+            {!aiNameLocked && !title.trim() && (
+              <p className="text-[11px] font-black text-amber-600 dark:text-amber-400" role="note">
+                {isAr ? 'اكتب اسم الاختبار فوق، أو فعّل «ولّد الاسم بالذكاء الاصطناعي»، عشان تقدر تبدأ.' : 'Write the quiz name above, or turn on AI naming, to start.'}
+              </p>
+            )}
           </div>
         )}
 
@@ -3700,7 +3784,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
 
 
 
-            className="glass-card p-6 sm:p-10 rounded-[32px] space-y-6 relative overflow-hidden"
+            className="glass-card order-3 p-6 sm:p-10 rounded-[32px] space-y-6 relative overflow-hidden"
           >
             <div className="absolute top-0 right-0 w-64 h-64 bg-amber-500/10 rounded-full blur-[60px] pointer-events-none" />
 
@@ -3788,7 +3872,6 @@ A computer is a digital electronic machine...
               </div>
 
               <div className="pt-2">
-                {wizardStep >= 3 && (
                 <button
                   type="button"
                   onClick={() => {
@@ -3798,7 +3881,7 @@ A computer is a digital electronic machine...
                     }
                     handleGenerateFromPastedText();
                   }}
-                  disabled={isGeneratingPaste || isGenerating || (!pastedText.trim() && (userPlan === 'Gold' || userPlan === 'Diamond' || bookUses > 0))}
+                  disabled={isGeneratingPaste || isGenerating || (!aiNameLocked && !title.trim()) || (!pastedText.trim() && (userPlan === 'Gold' || userPlan === 'Diamond' || bookUses > 0))}
                   className={`w-full flex items-center justify-center gap-2 px-6 py-3.5 rounded-2xl text-white font-bold transition-all disabled:opacity-50 cursor-pointer ${
                     (userPlan !== 'Gold' && userPlan !== 'Diamond' && bookUses <= 0)
                       ? 'bg-slate-400 dark:bg-slate-700 hover:bg-slate-500'
@@ -3828,6 +3911,10 @@ A computer is a digital electronic machine...
                     </>
                   )}
                 </button>
+                {!aiNameLocked && !title.trim() && (
+                  <p className="mt-2 text-[11px] font-black text-amber-600 dark:text-amber-400" role="note">
+                    {isAr ? 'اكتب اسم الاختبار فوق، أو فعّل «ولّد الاسم بالذكاء الاصطناعي»، عشان تقدر تبدأ.' : 'Write the quiz name above, or turn on AI naming, to start.'}
+                  </p>
                 )}
               </div>
             </div>
@@ -3843,11 +3930,11 @@ A computer is a digital electronic machine...
 
 
 
-            className={`glass-card p-6 sm:p-10 rounded-[32px] space-y-6 relative overflow-hidden ${filePageOpen ? 'order-3' : ''}`}
+            className="glass-card order-3 p-6 sm:p-10 rounded-[32px] space-y-6 relative overflow-hidden"
           >
             <div className="absolute top-0 right-0 w-64 h-64 bg-amber-500/10 rounded-full blur-[60px] pointer-events-none" />
 
-            {showPaywallOcr && renderPaywallOverlay("الاستخراج من ملف", "File Extractions")}
+            {showPaywallOcr && renderPaywallOverlay(extractionMode === 'generate' ? (sourceKind === 'image' ? "التوليد من صورة" : "التوليد من ملف") : (sourceKind === 'image' ? "الاستخراج من صورة" : "الاستخراج من ملف"), extractionMode === 'generate' ? "Generation" : "Extraction")}
 
             <div className="flex items-start gap-4 relative z-10" dir="rtl">
               <div className="p-3 bg-amber-50 dark:bg-slate-800/80 rounded-2xl text-amber-600 dark:text-amber-400 shadow-sm border border-amber-100 dark:border-amber-900/30">
@@ -3855,13 +3942,17 @@ A computer is a digital electronic machine...
               </div>
               <div className="space-y-1 flex-1 text-right">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <h3 className="font-display font-black text-xl text-slate-800 dark:text-slate-100 tracking-tight">{isAr ? 'ارفع الملف وظبّط الإعدادات' : 'Attach the file and set the options'}</h3>
+                  <h3 className="font-display font-black text-xl text-slate-800 dark:text-slate-100 tracking-tight">{sourceKind === 'image' ? (isAr ? 'ارفع الصورة وظبّط الإعدادات' : 'Attach the image and set the options') : (isAr ? 'ارفع الملف وظبّط الإعدادات' : 'Attach the file and set the options')}</h3>
                   {renderUsesIndicator(fileUses)}
                 </div>
                 <p className="text-xs text-slate-600 dark:text-slate-400 font-medium">
-                  {extractionMode === 'generate'
-                    ? (isAr ? 'ارفع صورة أو ملف PDF/Word فيه شرح، وهنولّد أسئلة جديدة من محتواه بالعدد والإعدادات اللي تختارها تحت.' : 'Attach an image or PDF/Word file with explanation material, and new questions will be generated from it with the count and settings below.')
-                    : (isAr ? 'ارفع صورة لورقة امتحان أو ملف PDF/Word فيه أسئلة، وهنستخرج الأسئلة الموجودة فيه زي ما هي.' : 'Attach an exam image or a PDF/Word file that contains questions, and the existing questions will be extracted as they are.')}
+                  {sourceKind === 'image'
+                    ? (extractionMode === 'generate'
+                      ? (isAr ? 'ارفع صورة فيها شرح أو مخطط، وهنولّد أسئلة جديدة من محتواها بالعدد والإعدادات اللي تختارها تحت.' : 'Attach an image with explanation material or a diagram, and new questions will be generated from it with the count and settings below.')
+                      : (isAr ? 'ارفع صورة لورقة امتحان عليها أسئلة، وهنستخرج الأسئلة الموجودة فيها زي ما هي.' : 'Attach a photo of an exam paper, and the existing questions will be extracted as they are.'))
+                    : (extractionMode === 'generate'
+                      ? (isAr ? 'ارفع ملف PDF/Word فيه شرح، وهنولّد أسئلة جديدة من محتواه بالعدد والإعدادات اللي تختارها تحت.' : 'Attach a PDF/Word file with explanation material, and new questions will be generated from it with the count and settings below.')
+                      : (isAr ? 'ارفع ملف PDF/Word فيه أسئلة، وهنستخرج الأسئلة الموجودة فيه زي ما هي.' : 'Attach a PDF/Word file that contains questions, and the existing questions will be extracted as they are.'))}
                 </p>
               </div>
             </div>
@@ -3877,7 +3968,7 @@ A computer is a digital electronic machine...
             )}
 
             {/* Conditional Google Drive integration layout */}
-            {gdriveAccount && !uploadedFile ? (
+            {gdriveAccount && sourceKind === 'file' && !uploadedFile ? (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6 relative z-10" dir="rtl">
                 {/* Column 1: Choose from device (Drag & Drop) */}
                 <div
@@ -3894,7 +3985,7 @@ A computer is a digital electronic machine...
                   <input
                     type="file"
                     id="document-upload-input"
-                    accept="image/*, application/pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, application/msword, application/vnd.openxmlformats-officedocument.wordprocessingml.document, application/vnd.ms-excel, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/vnd.ms-powerpoint, application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                    accept={'application/pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, application/msword, application/vnd.openxmlformats-officedocument.wordprocessingml.document, application/vnd.ms-excel, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/vnd.ms-powerpoint, application/vnd.openxmlformats-officedocument.presentationml.presentation'}
                     onChange={handleFileChange}
                     className="hidden"
                   />
@@ -3904,7 +3995,7 @@ A computer is a digital electronic machine...
                     </div>
                     <div className="space-y-1">
                       <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">{isAr ? 'اختر ملفاً من جهازك' : 'Choose file from device'}</p>
-                      <p className="text-xs text-slate-600 dark:text-slate-400 font-medium font-sans">{isAr ? 'اسحب وأسقط صورة أو ملف PDF/Word هنا' : 'Drag & drop an image, PDF, or Word file here'}</p>
+                      <p className="text-xs text-slate-600 dark:text-slate-400 font-medium font-sans">{isAr ? 'اسحب وأسقط ملف PDF/Word هنا' : 'Drag & drop a PDF/Word file here'}</p>
                     </div>
                   </label>
                 </div>
@@ -3929,7 +4020,7 @@ A computer is a digital electronic machine...
                       {isAr ? 'استيراد من Google Drive' : 'Import from Google Drive'}
                     </p>
                     <p className="text-xs text-slate-400 dark:text-[#2AC3BB] font-bold">
-                      {isAr ? 'توليد فوري من مستندات السحابة' : 'Instant generation from cloud documents'}
+                      {extractionMode === 'generate' ? (isAr ? 'توليد من مستندات السحابة' : 'Generate from cloud documents') : (isAr ? 'استخراج من مستندات السحابة' : 'Extract from cloud documents')}
                     </p>
                   </div>
                 </div>
@@ -3950,7 +4041,7 @@ A computer is a digital electronic machine...
                 <input
                   type="file"
                   id="document-upload-input"
-                  accept="image/*, application/pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, application/msword, application/vnd.openxmlformats-officedocument.wordprocessingml.document, application/vnd.ms-excel, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/vnd.ms-powerpoint, application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                  accept={sourceKind === 'image' ? 'image/*' : 'application/pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, application/msword, application/vnd.openxmlformats-officedocument.wordprocessingml.document, application/vnd.ms-excel, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/vnd.ms-powerpoint, application/vnd.openxmlformats-officedocument.presentationml.presentation'}
                   onChange={handleFileChange}
                   className="hidden"
                 />
@@ -3982,8 +4073,8 @@ A computer is a digital electronic machine...
                         <FileText className="w-6 h-6 text-primary" />
                       </div>
                       <div className="space-y-1">
-                        <p className="text-sm font-semibold text-slate-755 dark:text-slate-300">{isAr ? 'اسحب صورة الامتحان أو ملف PDF/Word وألقه هنا' : 'Drag & drop exam image or PDF/Word here'}</p>
-                        <p className="text-xs text-slate-400 font-medium font-sans">{isAr ? 'يدعم JPG وPNG وGIF وAVIF وPDF وWord وExcel وPowerPoint' : 'Supports JPG, PNG, GIF, AVIF, PDF, Word, Excel, and PowerPoint files'}
+                        <p className="text-sm font-semibold text-slate-755 dark:text-slate-300">{sourceKind === 'image' ? (isAr ? 'اسحب الصورة وألقها هنا' : 'Drag & drop the image here') : (isAr ? 'اسحب ملف PDF/Word وألقه هنا' : 'Drag & drop a PDF/Word file here')}</p>
+                        <p className="text-xs text-slate-400 font-medium font-sans">{sourceKind === 'image' ? (isAr ? 'يدعم JPG وPNG وGIF وAVIF' : 'Supports JPG, PNG, GIF, and AVIF') : (isAr ? 'يدعم PDF وWord وExcel وPowerPoint' : 'Supports PDF, Word, Excel, and PowerPoint files')}
 </p>
                       </div>
                     </div>
@@ -3993,7 +4084,7 @@ A computer is a digital electronic machine...
             )}
 
             {/* Subtle placeholder link if Google Drive is NOT connected and no file is uploaded */}
-            {!gdriveAccount && !uploadedFile && (
+            {!gdriveAccount && sourceKind === 'file' && !uploadedFile && (
               <div className="flex justify-center pt-2 relative z-10" dir="rtl">
                 <button
                   type="button"
@@ -4003,7 +4094,7 @@ A computer is a digital electronic machine...
                   }}
                   className="text-xs text-[#007472] hover:text-[#007472] dark:text-[#2AC3BB] dark:hover:text-[#2AC3BB] font-bold hover:underline cursor-pointer flex items-center gap-1.5 bg-[#007472]/5 dark:bg-[#2AC3BB]/10 px-4 py-2.5 rounded-xl border border-[#007472]/15 dark:border-[#2AC3BB]/20 hover:border-[#007472]/30"
                 >
-                  <span>{isAr ? '+ ربط حساباتك السحابية للتوليد الفوري' : '+ Connect your cloud accounts for instant generation'}</span>
+                  <span>{extractionMode === 'generate' ? (isAr ? '+ ربط حساباتك السحابية للتوليد من ملفاتها' : '+ Connect your cloud accounts to generate from their files') : (isAr ? '+ ربط حساباتك السحابية للاستخراج من ملفاتها' : '+ Connect your cloud accounts to extract from their files')}</span>
                 </button>
               </div>
             )}
@@ -4071,7 +4162,7 @@ A computer is a digital electronic machine...
                 </div>
 
                 <p className="text-xs text-slate-600 dark:text-slate-400 leading-normal">
-                  أخبر الذكاء الاصطناعي عما تريد استخراجه أو التركيز عليه من هذا الملف تحديداً (مثلاً: رتبها، استبعد مقدمات الفصول، ركز على أسئلة الامتحان فقط، إلخ).
+                  {extractionMode === 'generate' ? 'أخبر الذكاء الاصطناعي بما تريد توليد أسئلة حوله أو التركيز عليه من هذا المصدر تحديداً (مثلاً: ركز على الفصل الثالث، واستبعد المقدمات، إلخ).' : 'أخبر الذكاء الاصطناعي عما تريد استخراجه أو التركيز عليه من هذا المصدر تحديداً (مثلاً: رتبها، استبعد مقدمات الفصول، ركز على أسئلة الامتحان فقط، إلخ).'}
                 </p>
 
                 <textarea
@@ -4100,7 +4191,7 @@ A computer is a digital electronic machine...
                 <div className="flex flex-col gap-2 rounded-2xl border border-[#007472]/20 dark:border-[#2AC3BB]/20 dark:border-[#2AC3BB]/20 bg-white/60 dark:bg-slate-950/30 p-3">
                   <div className="flex items-center justify-between gap-3" dir="rtl">
                     <span className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                      {isAr ? 'اجعل كوزمو يقرأ الملف أولًا ويشرح لك ما سيفعله قبل الاستخراج.' : 'Let Cosmo read the file first and explain what it will do before extraction.'}
+                      {extractionMode === 'generate' ? (isAr ? 'اجعل كوزمو يقرأ المصدر أولًا ويشرح لك ما سيفعله قبل التوليد.' : 'Let Cosmo read the source first and explain what it will do before generation.') : (isAr ? 'اجعل كوزمو يقرأ المصدر أولًا ويشرح لك ما سيفعله قبل الاستخراج.' : 'Let Cosmo read the source first and explain what it will do before extraction.')}
                     </span>
                     <button
                       type="button"
@@ -4374,7 +4465,7 @@ A computer is a digital electronic machine...
                       ) : (
                         <>
                           {extractionMode === 'generate' && <Star className="h-4 w-4" aria-hidden="true" />}
-                          <span>{fileStartLabel(extractionMode, isAr)}</span>
+                          <span>{fileStartLabel(extractionMode, isAr, sourceKind === 'image' ? 'image' : 'file')}</span>
                         </>
                       )}
                     </button>
@@ -4387,8 +4478,8 @@ A computer is a digital electronic machine...
 
         {/* Panel 3: Manual Editor/Verifier Form (Active edit modes) */}
         {wizardStep === 2 && !quizToEdit && (
-          <div data-guide="create-step-2" className={`space-y-4 rounded-[24px] border border-slate-200/70 bg-white/80 p-5 text-right dark:border-slate-700/70 dark:bg-slate-900/60 ${filePageOpen ? 'order-2' : ''}`}>
-            {activeMode !== 'manual' && (
+          <div data-guide="create-step-2" className="order-2 space-y-4 rounded-[24px] border border-slate-200/70 bg-white/80 p-5 text-right dark:border-slate-700/70 dark:bg-slate-900/60">
+            {routeMethodSlug !== 'manual' && (
               <>
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -4426,37 +4517,21 @@ A computer is a digital electronic machine...
                 </div>
               </>
             )}
-            {activeMode === 'ocr' ? (
-              <p className="text-[11px] font-semibold leading-5 text-slate-500 dark:text-slate-400">
-                {aiNameLocked
-                  ? 'الاسم مقفول وهيتولد بالذكاء الاصطناعي بعد ما الأسئلة تجهز. ارفع الملف تحت، ظبّط العدد والإعدادات، واضغط زر بدء العملية.'
-                  : 'اكتب الاسم أو فعّل توليده بالذكاء الاصطناعي، وبعدين ارفع الملف تحت وظبّط العدد والإعدادات واضغط زر بدء العملية.'}
-              </p>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setWizardStep(3)}
-                  disabled={activeMode !== 'manual' && !aiNameLocked && !title.trim()}
-                  className="min-h-11 w-full rounded-[18px] bg-gradient-to-l from-[#007472] to-[#2AC3BB] px-4 py-3 text-sm font-black text-white shadow-md transition-[transform,opacity] duration-200 motion-safe:active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#007472]/50 disabled:opacity-40"
-                >
-                  التالي
-                </button>
-                <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                  {activeMode === 'manual' ? 'اضغط التالي واكتب أسئلتك.' : aiNameLocked ? 'الاسم مقفول وهيتولد بالذكاء الاصطناعي بعد ما الأسئلة تجهز. اضغط التالي.' : 'اكتب الاسم أو ولّده بالذكاء الاصطناعي، واضغط التالي.'}
-                </p>
-              </>
-            )}
+            <p className="text-[11px] font-semibold leading-5 text-slate-500 dark:text-slate-400">
+              {aiNameLocked
+                ? (isAr ? 'الاسم مقفول وهيتولد بالذكاء الاصطناعي بعد ما الأسئلة تجهز من محتواها. كمّل في نفس الصفحة تحت.' : 'The name is locked and will be generated from the questions once they are ready. Continue below on this page.')
+                : (isAr ? 'اكتب الاسم أو فعّل «ولّد الاسم بالذكاء الاصطناعي»، وبعدين كمّل في نفس الصفحة تحت.' : 'Write the name or turn on AI naming, then continue below on this page.')}
+            </p>
           </div>
         )}
 
-        {(wizardStep >= 2 || quizToEdit) && activeMode === 'manual' && (
+        {(wizardStep >= 2 || quizToEdit) && activeMode === 'manual' && routeMethodSlug !== 'import' && (
           <div
 
 
 
 
-            className={`space-y-8 ${filePageOpen && !quizToEdit ? 'order-3' : ''}`}
+            className={`space-y-8 ${routeMethod && !quizToEdit ? 'order-3' : ''}`}
           >
             {manualSolveOnlyNotice && (
               <div

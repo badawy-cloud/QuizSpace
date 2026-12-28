@@ -1,5 +1,7 @@
 // The creator wizard: four steps (الأساسيات، الأسئلة، الإعدادات،
-// المراجعة والنشر) over the same form the one-page creator held.
+// المراجعة والنشر) — the manual / review screen. It carries no
+// creation source of any other method (no file doors, no AI panel, no
+// tabs); each source has its own screen and lands its questions here.
 // Navigation is guarded per step in words, state survives going back
 // and forth, and publish still refuses an incomplete quiz by sending
 // the maker to the step that owns the gap.
@@ -9,30 +11,8 @@ import 'package:quizspace_mobile/design/qs_tokens.dart';
 import 'package:quizspace_mobile/design/qs_widgets.dart';
 import 'package:quizspace_mobile/screens/quiz_creator_screen.dart';
 import 'package:quizspace_mobile/services/creator_draft_store.dart';
-import 'package:quizspace_mobile/services/mobile_ai_service.dart';
-import 'package:quizspace_mobile/widgets/ai_depth_widgets.dart';
-
-class _FakeGenerator implements QuizAiGenerator {
-  @override
-  Future<GeneratedQuizResult> generateFromTopic({
-    required String topic,
-    required int count,
-    String difficulty = '',
-    String language = '',
-    Set<String> types = const {'mcq', 'tf', 'essay'},
-    void Function(int done, int total)? onProgress,
-  }) async =>
-      const GeneratedQuizResult(title: '', description: '', questions: []);
-
-  @override
-  Future<GeneratedQuizResult> generateFromPastedText({
-    required String text,
-    required int count,
-    Set<String> types = const {'mcq', 'tf', 'essay'},
-    void Function(int done, int total)? onProgress,
-  }) async =>
-      const GeneratedQuizResult(title: '', description: '', questions: []);
-}
+import 'package:quizspace_mobile/widgets/ai_depth_widgets.dart'
+    show CreatorAiPanel;
 
 class _Harness {
   _Harness({List<QuizQuestionDraft>? questions})
@@ -47,7 +27,6 @@ class _Harness {
   var essayGradingMode = 'manual';
 
   Widget app({
-    bool withAi = false,
     bool withExtras = false,
     bool reduceMotion = false,
     bool dark = false,
@@ -93,9 +72,6 @@ class _Harness {
             questions: questions,
             saving: false,
             error: null,
-            aiGenerator: withAi ? _FakeGenerator() : null,
-            onAiGenerated: withAi ? (_, __) {} : null,
-            onAttach: () async {},
             onAddQuestion: () =>
                 setState(() => questions.add(QuizQuestionDraft())),
             onAddEssayQuestion: () =>
@@ -183,8 +159,10 @@ void main() {
     await _tap(tester, 'التالي');
     expect(find.textContaining('اكتب اسمًا واضحًا للاختبار الأول'),
         findsOneWidget);
-    // The two full-width file doors stand over the name field now, so it
-    // is scrolled to like a person would.
+    // No file doors stand over the name field on this screen: choosing
+    // a method happens on the chooser, processing on its own screen.
+    expect(find.text('استخراج الأسئلة الموجودة'), findsNothing);
+    expect(find.text('توليد أسئلة جديدة من ملف'), findsNothing);
     await tester.scrollUntilVisible(find.text('اسم الاختبار'), 200,
         scrollable: _stepScrollable());
     expect(find.text('اسم الاختبار'), findsOneWidget);
@@ -194,9 +172,13 @@ void main() {
     await tester.pumpAndSettle();
     await _tap(tester, 'التالي');
     await _expectStep(tester, 2);
-    expect(find.text('الأسئلة من ملف'), findsOneWidget);
-    expect(find.text('استخراج الأسئلة الموجودة'), findsWidgets);
-    expect(find.text('توليد أسئلة جديدة من ملف'), findsWidgets);
+    // The questions step is the editable list only: no file doors and
+    // no AI panel with tabs into other sources.
+    expect(find.text('مراجعة الأسئلة وتعديلها'), findsOneWidget);
+    expect(find.text('الأسئلة من ملف'), findsNothing);
+    expect(find.text('استخراج الأسئلة الموجودة'), findsNothing);
+    expect(find.text('توليد أسئلة جديدة من ملف'), findsNothing);
+    expect(find.byType(CreatorAiPanel), findsNothing);
 
     // No complete question yet: refused here too.
     await _tap(tester, 'التالي');
@@ -264,24 +246,29 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('the AI panel keeps its own state across steps', (tester) async {
+  testWidgets('manual questions keep their state across steps',
+      (tester) async {
     final harness = _Harness();
     harness.title.text = 'اختبار الأحياء';
+    harness.questions.first.question.text = 'إيه وظيفة الميتوكوندريا؟';
+    harness.questions.first.options[0].text = 'إنتاج الطاقة';
+    harness.questions.first.options[1].text = 'تخزين الماء';
     addTearDown(harness.dispose);
-    await _pump(tester, harness.app(withAi: true));
+    await _pump(tester, harness.app());
 
     await _tap(tester, 'التالي');
-    expect(find.byType(CreatorAiPanel), findsOneWidget);
-    final topicField = find.descendant(
-      of: find.byType(CreatorAiPanel),
-      matching: find.byType(TextField),
-    );
-    await tester.enterText(topicField.first, 'الخلية ووظائفها');
-    await tester.pumpAndSettle();
+    expect(find.byType(CreatorAiPanel), findsNothing);
+    await tester.scrollUntilVisible(
+        find.text('إيه وظيفة الميتوكوندريا؟'), 200,
+        scrollable: _stepScrollable());
+    expect(find.text('إيه وظيفة الميتوكوندريا؟'), findsOneWidget);
 
     await _tap(tester, 'السابق');
     await _tap(tester, 'التالي');
-    expect(find.text('الخلية ووظائفها'), findsOneWidget);
+    await tester.scrollUntilVisible(
+        find.text('إيه وظيفة الميتوكوندريا؟'), 200,
+        scrollable: _stepScrollable());
+    expect(find.text('إيه وظيفة الميتوكوندريا؟'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -337,8 +324,8 @@ void main() {
     expect(find.text('الاسم ناقص'), findsOneWidget);
     expect(find.text('الأسئلة 0/1'), findsOneWidget);
     expect(find.text('مفتوح'), findsOneWidget);
-    // The file card and the draft card stand over the basics section now,
-    // so it is scrolled to the way a person reaches it.
+    // The draft card stands over the basics section, so it is scrolled
+    // to the way a person reaches it.
     await tester.scrollUntilVisible(find.text('بيانات الاختبار'), 200,
         scrollable: _stepScrollable());
     expect(find.text('بيانات الاختبار'), findsOneWidget);
@@ -348,9 +335,7 @@ void main() {
 
     await _tap(tester, 'التالي');
     expect(find.text('أسئلة الاختبار'), findsOneWidget);
-    expect(find.text('إضافة الأسئلة'), findsOneWidget);
-    // The file card above the list carries a line about how long the file is
-    // kept, so the list header can start just below the fold.
+    expect(find.text('مراجعة الأسئلة وتعديلها'), findsOneWidget);
     await tester.scrollUntilVisible(find.text('قائمة الأسئلة'), 120,
         scrollable: _stepScrollable());
     expect(find.text('قائمة الأسئلة'), findsOneWidget);

@@ -44,6 +44,7 @@ class _FakeGenerator implements QuizAiGenerator {
 Widget _creatorPanel() => SingleChildScrollView(
       padding: const EdgeInsets.all(16),
       child: CreatorAiPanel(
+        source: CreatorAiSource.topic,
         generator: _FakeGenerator(),
         onGenerated: (_, __) {},
       ),
@@ -64,8 +65,6 @@ Widget _creatorForm() {
     error: null,
     aiNote:
         'اتولد 10 سؤال من الموضوع، و1 سؤال محتاج مراجعة الإجابة الصح. راجعهم قبل النشر.',
-    aiGenerator: _FakeGenerator(),
-    onAiGenerated: (_, __) {},
     onAddQuestion: () {},
     onRemoveQuestion: (_) {},
     onSave: () async {},

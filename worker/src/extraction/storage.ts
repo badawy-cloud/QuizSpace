@@ -136,6 +136,12 @@ export async function deleteSourceFile(env: ExtractionJobEnv, authHeader: string
  * constant: a retention window that exists as two literals drifts, and the drift is a member
  * reading a promise the sweeper does not keep. A finished job deletes its source immediately;
  * this window is only the backstop for abandoned/stuck jobs.
+ *
+ * Cosmo chat files share this bucket under the `deferred/` prefix and live
+ * under a different promise (three days, cosmoRetention.ts). This sweep is
+ * the create-flow promise only and must never reach into `deferred/`:
+ * without the exemption below it deleted a member's Cosmo file at three
+ * hours, two days and twenty-one hours before the agent was done with it.
  */
 export const EXTRACTION_UPLOAD_RETENTION_HOURS = 3;
 const STALE_UPLOAD_MS = EXTRACTION_UPLOAD_RETENTION_HOURS * 60 * 60 * 1000;
@@ -163,6 +169,8 @@ export async function deleteStaleExtractionUploads(env: ExtractionJobEnv): Promi
   const stale: string[] = [];
   const top = await list('');
   for (const folder of top.slice(0, 500)) {
+    // Cosmo chat files (three-day retention) are not creation uploads.
+    if (folder.name === 'deferred') continue;
     if (folder.id) {
       if (folder.created_at && Date.parse(folder.created_at) < cutoff) stale.push(folder.name);
       continue;

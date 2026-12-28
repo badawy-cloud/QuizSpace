@@ -281,13 +281,18 @@ void main() {
       GeneratedQuizResult? landed;
       String? source;
       await tester.pumpWidget(_app(CreatorAiPanel(
+        source: CreatorAiSource.topic,
         generator: generator,
         onGenerated: (result, label) {
           landed = result;
           source = label;
         },
       )));
-      expect(find.text('من موضوع'), findsWidgets);
+      expect(find.text('توليد أسئلة من موضوع'), findsOneWidget);
+      // One source on this panel: no tab into paste or voice.
+      expect(find.text('لصق نص'), findsNothing);
+      expect(find.text('من الصوت'), findsNothing);
+      expect(find.text('النص الملصق'), findsNothing);
       await tester.enterText(find.byType(TextField).first, 'أساسيات الكيمياء');
       await tester.tap(find.text('توليد الاختبار الآن'));
       await tester.pumpAndSettle();
@@ -300,15 +305,23 @@ void main() {
     testWidgets('empty topic and short paste are refused in words',
         (tester) async {
       _big(tester);
+      // The topic source on its own panel.
       await tester.pumpWidget(_app(CreatorAiPanel(
+        source: CreatorAiSource.topic,
         generator: _FakeGenerator(),
         onGenerated: (_, __) {},
       )));
       await tester.tap(find.text('توليد الاختبار الآن'));
       await tester.pumpAndSettle();
       expect(find.textContaining('اكتب موضوع الاختبار'), findsOneWidget);
-      await tester.tap(find.text('لصق نص').last);
-      await tester.pumpAndSettle();
+      // The pasted-text source is a different panel, not a tab on this one.
+      await tester.pumpWidget(_app(CreatorAiPanel(
+        source: CreatorAiSource.pastedText,
+        generator: _FakeGenerator(),
+        onGenerated: (_, __) {},
+      )));
+      expect(find.text('توليد أسئلة من نص ملصق'), findsOneWidget);
+      expect(find.text('الموضوع التعليمي'), findsNothing);
       await tester.enterText(find.byType(TextField).first, 'نص قصير');
       await tester.tap(find.text('توليد الأسئلة من النص'));
       await tester.pumpAndSettle();
@@ -319,6 +332,7 @@ void main() {
       _big(tester);
       _big(tester);
       await tester.pumpWidget(_app(CreatorAiPanel(
+        source: CreatorAiSource.topic,
         generator: _FakeGenerator(fail: true),
         onGenerated: (_, __) {},
       )));

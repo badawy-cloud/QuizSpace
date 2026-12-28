@@ -17,18 +17,33 @@
  *   - Nothing is written twice: the reply's client message id is derived from the instant row, so a
  *     second poll, a retried cron or an overlapping isolate collides on the unique index instead of
  *     making a second message.
- *   - Nothing stays stored: a file is read through a one-hour signed link, and the sweep deletes the
- *     object once that link is dead.
+ *   - Nothing stays stored past its window: a Cosmo chat file is read through a signed link that
+ *     lives at most three days (the owner's retention order, cosmoRetention.ts, so the agent can
+ *     reach it in a follow-up), and the sweep deletes the object once that link is dead.
+ *   - The pool answers: with the external assistant stopped, an isolated
+ *     server-side pool agent claims the pending turn on the minute cron,
+ *     runs the model with this chat's full context, and replies through
+ *     the same gateway_id. Bounded concurrency and per-chat lanes keep
+ *     chats parallel and unmixed (agentPool.ts).
  */
 import type { Env } from './platform';
 import { anonymousConversationRef, composeGatewayMessage, memberRef } from './cosmoGateway';
 import { readMemberPlanTier } from './aiDailyCaps';
 import { rehostLinks } from './deferredLinks';
+import { runInAgentPool } from './agentPool';
+import { generateWithProviderChain } from './providerChain';
+import { COSMO_CHAT_FILE_RETENTION_MS } from './cosmoRetention';
+import {
+  enrichReplyWithAudio,
+  normalizeReplyMediaLinks,
+  noteMissingPdf,
+  type ReplyMediaDeps,
+} from './cosmoReplyMedia';
 import type { CosmoGatewayHistoryItem } from './cosmoGateway';
 
 export const DEFERRED_POLL_CRON = '* * * * *';
 export const DEFERRED_MAX_AGE_MS = 30 * 60 * 1000;
-export const DEFERRED_FILE_LIFETIME_MS = 60 * 60 * 1000;
+export const DEFERRED_FILE_LIFETIME_MS = COSMO_CHAT_FILE_RETENTION_MS;
 export const DEFERRED_DELAY_NOTICE_MS = 60 * 1000;
 const DEFERRED_POLL_BATCH = 20;
 const DEFAULT_GATEWAY_URL = 'https://cosmo-gateway.yo01009950871.workers.dev';
@@ -45,6 +60,11 @@ export interface DeferredState {
   filePath?: string;
   fileExpiresAt?: string;
   delayNoticeAt?: string;
+  /** The member asked to hear the explanation: append a spoken player link. */
+  wantsAudio?: boolean;
+  /** The member asked for a PDF: the reply must carry a PDF card or say it could not. */
+  wantsPdf?: boolean;
+  requestId?: string;
 }
 
 /** What the member sees the second they hit send. Fixed text, no model call, honest per kind. */
@@ -135,6 +155,9 @@ export function readDeferredState(row: Pick<DeferredMessageRow, 'metadata'>): De
     filePath: state.filePath ? String(state.filePath) : undefined,
     fileExpiresAt: state.fileExpiresAt ? String(state.fileExpiresAt) : undefined,
     delayNoticeAt: state.delayNoticeAt ? String(state.delayNoticeAt) : undefined,
+    wantsAudio: state.wantsAudio === true,
+    wantsPdf: state.wantsPdf === true,
+    requestId: state.requestId ? String(state.requestId) : undefined,
   };
 }
 
@@ -163,6 +186,8 @@ export async function createDeferredReply(
     prompt: string;
     history?: CosmoGatewayHistoryItem[];
     filePath?: string;
+    wantsAudio?: boolean;
+    wantsPdf?: boolean;
     fetchFn?: typeof fetch;
     now?: number;
   },
@@ -174,6 +199,7 @@ export async function createDeferredReply(
   const secret = String(env.COSMO_USERREF_SECRET || '').trim();
   let gatewayConversation = '';
   let gatewayId = '';
+  const requestId = crypto.randomUUID();
   try {
     gatewayConversation = await anonymousConversationRef(input.userId, input.conversationId);
     const userRef = secret ? await memberRef(secret, input.userId) : gatewayConversation;
@@ -182,6 +208,8 @@ export async function createDeferredReply(
       method: 'POST',
       headers: { 'content-type': 'application/json', ...(env.COSMO_CLIENT_TOKEN ? { authorization: `Bearer ${env.COSMO_CLIENT_TOKEN}` } : {}) },
       body: JSON.stringify({
+        kind: 'explain',
+        request_id: requestId,
         conversation_id: gatewayConversation,
         user_ref: userRef,
         plan: await readMemberPlanTier(env, input.userId) ?? undefined,
@@ -212,6 +240,9 @@ export async function createDeferredReply(
     createdAt: new Date(now).toISOString(),
     filePath: input.filePath,
     fileExpiresAt: input.filePath ? new Date(now + DEFERRED_FILE_LIFETIME_MS).toISOString() : undefined,
+    wantsAudio: input.wantsAudio === true,
+    wantsPdf: input.wantsPdf === true,
+    requestId,
   };
   const text = deferredInstantText(input.kind);
   const row = {
@@ -267,6 +298,9 @@ async function markRow(
 /**
  * Writes the explanation as its own Cosmo message. The client message id is derived from the instant
  * row, so a repeated poll cannot make a second message: the unique index refuses it and nothing is lost.
+ * Media in the reply is finished here: agent links are re-hosted behind our signed door, bare
+ * audio/PDF links become a player / PDF card with the link hidden, and a voice request answered in
+ * text only is spoken by the worker and appended as a player.
  */
 async function writeFollowUp(
   env: Env,
@@ -275,6 +309,8 @@ async function writeFollowUp(
   text: string,
   origin = '',
   idSuffix = '',
+  state?: DeferredState | null,
+  media?: ReplyMediaDeps,
 ): Promise<boolean> {
   const headers = serviceHeaders(env);
   if (!headers) return false;
@@ -287,6 +323,12 @@ async function writeFollowUp(
       body = rehosted.text;
     } catch {
       body = text;
+    }
+    body = normalizeReplyMediaLinks(body);
+    if (state?.wantsAudio) {
+      body = await enrichReplyWithAudio(env, { userId: row.user_id, text: body, origin }, media);
+    } else if (state?.wantsPdf) {
+      body = noteMissingPdf(body);
     }
   }
   const response = await fetchFn(`${baseUrl(env)}/rest/v1/cosmo_messages`, {
@@ -309,51 +351,153 @@ async function writeFollowUp(
   return response.ok || response.status === 409;
 }
 
+export interface DeferredPollDeps {
+  fetchFn?: typeof fetch;
+  now?: () => number;
+  /** Test seam / alternative model for the pool agent. */
+  callModel?: (prompt: string) => Promise<{ text: string; provider?: string }>;
+  media?: ReplyMediaDeps;
+}
+
+interface GatewayPendingMessage {
+  id: string;
+  message: string;
+  conversation_id?: string | null;
+  request_id?: string | null;
+}
+
 /**
- * One poll: every pending turn is asked about once. A reply inside the window is written; a turn past
- * the window, or one the gateway dropped, is closed with a sentence the member can act on.
+ * The pool agent for one deferred turn: claim this exact gateway job, run
+ * the model on this chat's composed context, reply on the same gateway_id.
+ * Returns the reply text, or null when the job is not ours to run (pool
+ * busy, another agent claimed it, ids do not match) — the turn then stays
+ * pending for the next poll instead of being answered from mixed context.
+ */
+async function runDeferredPoolAgent(
+  env: Env,
+  fetchFn: typeof fetch,
+  row: DeferredMessageRow,
+  state: DeferredState,
+  pendingMessage: GatewayPendingMessage | undefined,
+  deps: DeferredPollDeps,
+): Promise<string | null> {
+  if (!env.COSMO_ASSISTANT_TOKEN || !pendingMessage?.message) return null;
+  if (pendingMessage.conversation_id && state.gatewayConversation
+    && pendingMessage.conversation_id !== state.gatewayConversation) return null;
+  if (pendingMessage.request_id && state.requestId
+    && pendingMessage.request_id !== state.requestId) return null;
+  const call = gatewayFetch(env, fetchFn);
+  const claimed = await call('/v1/assistant/claim', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${env.COSMO_ASSISTANT_TOKEN}` },
+    body: JSON.stringify({ id: state.gatewayId }),
+  }).catch(() => null);
+  if (!claimed?.ok) return null;
+  const claimBody = (await claimed.json().catch(() => null)) as { claim_token?: unknown } | null;
+  const claimToken = typeof claimBody?.claim_token === 'string' ? claimBody.claim_token : '';
+  const callModel = deps.callModel || (async (prompt: string) => {
+    const result = await generateWithProviderChain(env, [{ role: 'user', content: prompt }], {
+      timeoutMs: 90_000,
+      preferInception: true,
+    });
+    return { text: result.text, provider: `${result.provider}/${result.model}` };
+  });
+  const answer = await callModel(pendingMessage.message);
+  if (!answer.text?.trim()) return null;
+  const reply = answer.text.trim().slice(0, 12_000);
+  const replied = await call('/v1/assistant/reply', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${env.COSMO_ASSISTANT_TOKEN}` },
+    body: JSON.stringify({ id: state.gatewayId, claim_token: claimToken, reply }),
+  }).catch(() => null);
+  return replied?.ok ? reply : null;
+}
+
+/**
+ * One poll: pending turns are handled in parallel through the bounded agent
+ * pool (one lane per conversation, so chats never mix and one chat stays in
+ * order). A reply inside the window is written as a new message in the same
+ * conversation; a turn past the window, or one the gateway dropped, is
+ * closed with a sentence the member can act on; a turn still running after
+ * sixty seconds gets one delay message instead of silence.
  */
 export async function pollDeferredReplies(
   env: Env,
-  deps: { fetchFn?: typeof fetch; now?: () => number } = {},
+  deps: DeferredPollDeps = {},
 ): Promise<{ checked: number; delivered: number; closed: number }> {
   const fetchFn = deps.fetchFn ?? fetch;
   const now = deps.now ?? Date.now;
   const rows = await readPending(env, fetchFn);
+  // The gateway hands out at most the free pool slots, oldest first, one
+  // turn per conversation: that list is the dispatch decision, not ours.
+  const pendingById = new Map<string, GatewayPendingMessage>();
+  if (env.COSMO_ASSISTANT_TOKEN && rows.length) {
+    const pending = await gatewayFetch(env, fetchFn)('/v1/assistant/pending?limit=20', {
+      headers: { authorization: `Bearer ${env.COSMO_ASSISTANT_TOKEN}` },
+    }).catch(() => null);
+    if (pending?.ok) {
+      const body = (await pending.json().catch(() => null)) as { messages?: GatewayPendingMessage[] } | null;
+      for (const message of body?.messages ?? []) {
+        if (message?.id) pendingById.set(message.id, message);
+      }
+    }
+  }
   let delivered = 0;
   let closed = 0;
-  for (const row of rows) {
+  const processRow = async (row: DeferredMessageRow): Promise<void> => {
     const state = readDeferredState(row);
-    if (!state) continue;
+    if (!state) return;
     if (deferredIsTooLate(state.createdAt, now())) {
       if (await writeFollowUp(env, fetchFn, row, deferredLateText())) {
         await markRow(env, fetchFn, row, { ...state, status: 'late' });
         closed += 1;
       }
-      continue;
+      return;
     }
     const status = await gatewayFetch(env, fetchFn)(
       `/v1/messages/${encodeURIComponent(state.gatewayId)}`,
     ).catch(() => null);
-    if (!status || !status.ok) continue;
-    const body = (await status.json().catch(() => null)) as { status?: string; reply?: string; fallback?: boolean } | null;
-    if (!body) continue;
+    if (!status || !status.ok) return;
+    let body = (await status.json().catch(() => null)) as { status?: string; reply?: string; fallback?: boolean; delay_message?: unknown } | null;
+    if (!body) return;
+    if (body.status !== 'done' && !body.fallback && body.status !== 'expired') {
+      // Nobody external is coming: the pool agent answers this turn now.
+      const pendingMessage = pendingById.get(state.gatewayId);
+      if (pendingMessage) {
+        const reply = await runInAgentPool(env, {
+          kind: 'cosmo-deferred',
+          requestId: state.requestId || state.gatewayId,
+          gatewayId: state.gatewayId,
+          uid: state.gatewayConversation || row.id,
+          conversationId: state.gatewayConversation || undefined,
+          laneKey: state.gatewayConversation || row.conversation_id || row.id,
+          isolationKey: `cosmo-deferred:${state.gatewayId}`,
+        }, () => runDeferredPoolAgent(env, fetchFn, row, state, pendingMessage, deps), {
+          timeoutMs: 120_000,
+          queueTimeoutMs: 30_000,
+        }).catch(error => {
+          console.warn('Deferred pool agent could not answer', error);
+          return null;
+        });
+        if (reply) body = { status: 'done', reply };
+      }
+    }
     const waitingMs = now() - Date.parse(state.createdAt);
     if (body.status !== 'done' && !body.fallback && body.status !== 'expired' && !state.delayNoticeAt && waitingMs >= DEFERRED_DELAY_NOTICE_MS) {
-      const notice = typeof (body as { delay_message?: unknown }).delay_message === 'string' && String((body as { delay_message: string }).delay_message).trim()
-        ? String((body as { delay_message: string }).delay_message).trim()
+      const notice = typeof body.delay_message === 'string' && body.delay_message.trim()
+        ? body.delay_message.trim()
         : deferredDelayText();
       if (await writeFollowUp(env, fetchFn, row, notice, '', 'delay-')) {
         await markRow(env, fetchFn, row, { ...state, delayNoticeAt: new Date(now()).toISOString() });
       }
-      continue;
+      return;
     }
     if (body.status === 'done' && typeof body.reply === 'string' && body.reply.trim()) {
-      if (await writeFollowUp(env, fetchFn, row, body.reply.trim(), workerOrigin(env))) {
+      if (await writeFollowUp(env, fetchFn, row, body.reply.trim(), workerOrigin(env), '', state, deps.media)) {
         await markRow(env, fetchFn, row, { ...state, status: 'done' });
         delivered += 1;
       }
-      continue;
+      return;
     }
     if (body.fallback || body.status === 'expired') {
       if (await writeFollowUp(env, fetchFn, row, deferredFailedText())) {
@@ -361,11 +505,14 @@ export async function pollDeferredReplies(
         closed += 1;
       }
     }
-  }
+  };
+  await Promise.all(rows.map(row => processRow(row).catch(error => {
+    console.warn('Deferred reply poll row failed', error);
+  })));
   return { checked: rows.length, delivered, closed };
 }
 
-/** Deletes the uploaded files whose link has died. Nothing a member sent stays stored for its own sake. */
+/** Deletes the uploaded Cosmo chat files whose three days are up. Nothing a member sent stays stored for its own sake. */
 export async function deleteExpiredDeferredFiles(
   env: Env,
   deps: { fetchFn?: typeof fetch; now?: () => number } = {},

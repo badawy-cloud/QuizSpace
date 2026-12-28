@@ -11,6 +11,34 @@ Assistant -> POST /v1/assistant/reply         (Bearer)
 Cosmo -> GET /v1/messages/:id                 (poll; expired => fallback to current models)
 ```
 
+## Isolated agent pool (2026-12-28)
+
+Extraction, generation and Cosmo jobs run in bounded parallel agent slots,
+enforced here on claims because this Durable Object is the one place every
+isolate and assistant shares:
+
+- `AGENT_POOL_CONCURRENCY` (default 4, clamped 1..16): at most that many
+  claimed jobs run at once. `GET /v1/assistant/pending` hands out at most
+  the free slots, oldest first; a claim beyond the bound answers
+  `429 pool_busy` (`fallback: false`) and the job stays queued.
+- One chat, one agent at a time: a second turn of the same
+  `conversation_id` is neither handed out nor claimable (`409
+  conversation_busy`) until the earlier turn is answered. Different chats
+  run in parallel. File chunks are exempt (independent, chunk-indexed).
+- Every job carries `request_id` + `gateway_id` + anonymous `uid` +
+  `conversation_id`; replies are checked against those ids by the worker.
+- Plan daily limits are counted once, here: free 10 / silver 50 / gold 150
+  / diamond 300, honoured only from the authenticated QuizSpace worker.
+- A waiting turn reports `delay_message` after 60 seconds; pool stats ride
+  on create/status/pending responses.
+- The worker's own pool agents claim and answer Cosmo/extraction/generation
+  jobs (the external assistant is stopped); an external assistant claiming
+  first still works through the same endpoints.
+
+Cosmo chat files live at most three days in the worker's private storage
+(signed links only), then are deleted completely; quiz-creation uploads
+keep their separate three-hour window.
+
 ## Safety built in
 - Assistant endpoints require `ASSISTANT_TOKEN` (constant-time compare); wrong token = 401.
 - Messages expire after 10 minutes; expired status returns `fallback: true` so Cosmo

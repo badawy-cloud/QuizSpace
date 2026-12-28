@@ -158,6 +158,117 @@ const auth = t => ({ authorization: `Bearer ${t}` });
   assert(r.status === 201, 'unauthenticated plan claim does not raise ceiling (falls back, still creates)');
 }
 
+
+// --- isolated agent pool: bounded claims, queueing, per-chat lanes ---
+{
+  const env = makeEnv({ AGENT_POOL_CONCURRENCY: '2' });
+  const ids = [];
+  for (let i = 0; i < 3; i++) {
+    const r = await call(env, 'POST', '/v1/messages',
+      { message: `job ${i}`, user_ref: `u_pool_${i}`, conversation_id: `c_pool_${i}`, request_id: `req-pool-${i}` });
+    assert(r.status === 201, `pool job ${i} created`);
+    ids.push((await r.json()).id);
+  }
+  let r = await call(env, 'GET', '/v1/assistant/pending?limit=5', null, auth(env.ASSISTANT_TOKEN));
+  let body = await r.json();
+  assert(body.messages.length === 2, 'pending hands out at most the free pool slots');
+  assert(body.pool.concurrency === 2 && body.pool.queued === 3, 'pool stats report bound and queue');
+  for (const id of ids.slice(0, 2)) {
+    r = await call(env, 'POST', '/v1/assistant/claim', { id }, auth(env.ASSISTANT_TOKEN));
+    assert(r.status === 200, 'claim inside the pool bound ok');
+  }
+  r = await call(env, 'POST', '/v1/assistant/claim', { id: ids[2] }, auth(env.ASSISTANT_TOKEN));
+  body = await r.json();
+  assert(r.status === 429 && body.error === 'pool_busy' && body.fallback === false,
+    'claim beyond the pool bound queues (pool_busy, not fallback)');
+  r = await call(env, 'GET', '/v1/assistant/pending?limit=5', null, auth(env.ASSISTANT_TOKEN));
+  assert((await r.json()).messages.length === 0, 'no dispatch while every slot is busy');
+  // Free one slot: the queued job can now be claimed.
+  r = await call(env, 'POST', '/v1/assistant/reply', { id: ids[0], reply: 'done' }, auth(env.ASSISTANT_TOKEN));
+  assert(r.status === 200, 'reply frees a pool slot');
+  r = await call(env, 'POST', '/v1/assistant/claim', { id: ids[2] }, auth(env.ASSISTANT_TOKEN));
+  assert(r.status === 200, 'queued job claimed after a slot frees');
+}
+{
+  // Two turns of one chat never run at once; a different chat is unaffected.
+  const env = makeEnv();
+  const mk = async (user, conv, msg) => {
+    const r = await call(env, 'POST', '/v1/messages', { message: msg, user_ref: user, conversation_id: conv });
+    return (await r.json()).id;
+  };
+  const a1 = await mk('u_a', 'chat_a', 'first');
+  const a2 = await mk('u_a', 'chat_a', 'second');
+  const b1 = await mk('u_b', 'chat_b', 'other chat');
+  let r = await call(env, 'GET', '/v1/assistant/pending?limit=5', null, auth(env.ASSISTANT_TOKEN));
+  const pendingIds = (await r.json()).messages.map(m => m.id);
+  assert(pendingIds.includes(a1) && pendingIds.includes(b1) && !pendingIds.includes(a2),
+    'pending: earliest turn per chat only, other chats in parallel');
+  r = await call(env, 'POST', '/v1/assistant/claim', { id: a2 }, auth(env.ASSISTANT_TOKEN));
+  assert(r.status === 409 && (await r.json()).error === 'conversation_busy',
+    'second turn of a chat cannot jump its lane');
+  r = await call(env, 'POST', '/v1/assistant/claim', { id: a1 }, auth(env.ASSISTANT_TOKEN));
+  assert(r.status === 200, 'first turn of the chat claims');
+  r = await call(env, 'POST', '/v1/assistant/claim', { id: b1 }, auth(env.ASSISTANT_TOKEN));
+  assert(r.status === 200, 'different chat claims in parallel');
+  await call(env, 'POST', '/v1/assistant/reply', { id: a1, reply: 'answer one' }, auth(env.ASSISTANT_TOKEN));
+  r = await call(env, 'POST', '/v1/assistant/claim', { id: a2 }, auth(env.ASSISTANT_TOKEN));
+  assert(r.status === 200, 'follow-up claims after the earlier turn answered');
+}
+
+// --- plan daily limits at their real numbers (free 10, diamond above it) ---
+{
+  const env = makeEnv({ CLIENT_TOKEN: 'client-secret-not-real' });
+  const h = auth('client-secret-not-real');
+  const completeOne = async (user, plan) => {
+    const r = await call(env, 'POST', '/v1/messages', { message: 'x', user_ref: user, plan }, h);
+    if (r.status !== 201) return r;
+    const { id } = await r.json();
+    await call(env, 'POST', '/v1/assistant/claim', { id }, auth(env.ASSISTANT_TOKEN));
+    await call(env, 'POST', '/v1/assistant/reply', { id, reply: 'ok' }, auth(env.ASSISTANT_TOKEN));
+    return r;
+  };
+  for (let i = 0; i < 10; i++) {
+    const r = await completeOne('u_free10', 'free');
+    assert(r.status === 201, `free plan turn ${i + 1} of 10 allowed`);
+  }
+  let r = await completeOne('u_free10', 'free');
+  let body = await r.json();
+  assert(r.status === 429 && body.daily_limit === 10 && body.plan === 'free',
+    'free plan 11th turn refused at the daily limit of 10');
+  for (let i = 0; i < 11; i++) {
+    r = await completeOne('u_diamond11', 'diamond');
+  }
+  assert(r.status === 201, 'diamond plan turn 11 allowed (limit 300)');
+}
+
+// --- full conversation context size only from the authenticated worker ---
+{
+  const env = makeEnv({ CLIENT_TOKEN: 'client-secret-not-real' });
+  let r = await call(env, 'POST', '/v1/messages',
+    { message: 'س'.repeat(20000), user_ref: 'u_big', conversation_id: 'c_big' },
+    auth('client-secret-not-real'));
+  assert(r.status === 201, 'authenticated full-context Cosmo message accepted');
+  const env2 = makeEnv();
+  r = await call(env2, 'POST', '/v1/messages', { message: 'x'.repeat(5000) });
+  assert(r.status === 400, 'unauthenticated oversize message still refused');
+}
+
+// --- delay notice after 60 seconds ---
+{
+  const env = makeEnv();
+  const old = Date.now() - 61_000;
+  env._store.set('msg:cccccccc-cccc-4ccc-8ccc-cccccccccccc', {
+    id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', status: 'pending', message: 'x',
+    user_ref: 'u_delay', conversation_id: 'c_delay', request_id: 'req-delay',
+    created_at: old, expires_at: Date.now() + 600_000,
+  });
+  let r = await call(env, 'GET', '/v1/messages/cccccccc-cccc-4ccc-8ccc-cccccccccccc');
+  let body = await r.json();
+  assert(typeof body.delay_message === 'string' && body.delay_message.length > 0,
+    'delay message after 60s instead of silent waiting');
+  assert(body.pool && body.pool.concurrency === 4, 'status reports the default pool bound of 4');
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);
 console.log('ALL TESTS PASSED');

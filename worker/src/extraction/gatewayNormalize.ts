@@ -17,6 +17,7 @@
  * tells the member — the file is never silently dropped.
  */
 import { generateWithProviderChain } from '../providerChain';
+import { runInAgentPool } from '../agentPool';
 import { buildNormalizationPrompt, parseCanonicalText } from './canonicalNormalize';
 
 const DEFAULT_GATEWAY_URL = 'https://cosmo-gateway.yo01009950871.workers.dev';
@@ -29,6 +30,8 @@ export interface GatewayNormalizeEnv {
   COSMO_GATEWAY?: { fetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> };
   COSMO_CLIENT_TOKEN?: string;
   COSMO_ASSISTANT_TOKEN?: string;
+  AGENT_POOL_CONCURRENCY?: string;
+  AGENT_POOL_MAX_QUEUE?: string;
   [key: string]: unknown;
 }
 
@@ -59,6 +62,28 @@ export interface GatewayChunkResult {
 export type GatewayJobKind = 'extract-normalize' | 'generate-questions';
 
 export async function runGatewayFileJob(
+  env: GatewayNormalizeEnv,
+  input: { kind: GatewayJobKind; requestId: string; uid: string; chunkIndex: number; chunkTotal: number; prompt: string; validateResponse?: (text: string) => void },
+  deps: { fetchFn?: FetchFn; callModel?: ModelCall; sleepFn?: (ms: number) => Promise<unknown>; nowFn?: () => number } = {},
+): Promise<GatewayChunkResult> {
+  // Bounded parallel isolation: at most AGENT_POOL_CONCURRENCY agent jobs
+  // (extraction + generation + Cosmo together) run at once in this isolate,
+  // the rest queue; the gateway enforces the same bound on claims globally.
+  // One chunk is one isolation key, so the same chunk can never run twice
+  // at once and a result can only return to its own request/uid/chunk.
+  return runInAgentPool(env, {
+    kind: input.kind,
+    requestId: input.requestId,
+    uid: input.uid,
+    conversationId: input.requestId,
+    isolationKey: `${input.kind}:${input.requestId}:${input.chunkIndex}`,
+  }, () => runGatewayFileJobInPool(env, input, deps), {
+    timeoutMs: GATEWAY_CHUNK_TIMEOUT_MS + 30_000,
+    queueTimeoutMs: GATEWAY_CHUNK_TIMEOUT_MS,
+  });
+}
+
+async function runGatewayFileJobInPool(
   env: GatewayNormalizeEnv,
   input: { kind: GatewayJobKind; requestId: string; uid: string; chunkIndex: number; chunkTotal: number; prompt: string; validateResponse?: (text: string) => void },
   deps: { fetchFn?: FetchFn; callModel?: ModelCall; sleepFn?: (ms: number) => Promise<unknown>; nowFn?: () => number } = {},
@@ -106,15 +131,31 @@ export async function runGatewayFileJob(
     throw new Error('Gateway reply did not carry this request_id/uid.');
   }
 
-  // Claim as the isolated normalization worker, then rewrite with the model.
-  const claimed = await fetchFn(`${base}/v1/assistant/claim`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${env.COSMO_ASSISTANT_TOKEN}` },
-    body: JSON.stringify({ id: gatewayId }),
-  });
-  if (!claimed.ok) throw new Error(`Gateway claim failed (${claimed.status}).`);
-  const claimBody: any = await claimed.json().catch(() => null);
-  const claimToken = typeof claimBody?.claim_token === 'string' ? claimBody.claim_token : '';
+  // Claim as the isolated pool agent, then run the model. Pool-busy is
+  // queueing, not failure: retry the claim until the chunk deadline.
+  // Already-claimed means another agent has this exact job; then we only
+  // poll for its reply instead of running the model a second time.
+  let claimToken = '';
+  let claimedByUs = false;
+  while (true) {
+    const claimed = await fetchFn(`${base}/v1/assistant/claim`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${env.COSMO_ASSISTANT_TOKEN}` },
+      body: JSON.stringify({ id: gatewayId }),
+    });
+    if (claimed.ok) {
+      const claimBody: any = await claimed.json().catch(() => null);
+      claimToken = typeof claimBody?.claim_token === 'string' ? claimBody.claim_token : '';
+      claimedByUs = true;
+      break;
+    }
+    if (claimed.status === 409) break;
+    if (claimed.status === 429 && nowFn() < deadline) {
+      await sleepFn(Math.min(POLL_MS, Math.max(0, deadline - nowFn())));
+      continue;
+    }
+    throw new Error(`Gateway claim failed (${claimed.status}).`);
+  }
 
   const callModel: ModelCall = deps.callModel || (async prompt => {
     const result = await generateWithProviderChain(env as any, [{ role: 'user', content: prompt }], {
@@ -130,14 +171,17 @@ export async function runGatewayFileJob(
     });
     return { text: result.text, provider: `${result.provider}/${result.model}` };
   });
-  const answer = await callModel(input.prompt);
-
-  const replied = await fetchFn(`${base}/v1/assistant/reply`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${env.COSMO_ASSISTANT_TOKEN}` },
-    body: JSON.stringify({ id: gatewayId, claim_token: claimToken, reply: answer.text }),
-  });
-  if (!replied.ok) throw new Error(`Gateway reply failed (${replied.status}).`);
+  let provider = 'gateway-agent';
+  if (claimedByUs) {
+    const answer = await callModel(input.prompt);
+    provider = answer.provider;
+    const replied = await fetchFn(`${base}/v1/assistant/reply`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${env.COSMO_ASSISTANT_TOKEN}` },
+      body: JSON.stringify({ id: gatewayId, claim_token: claimToken, reply: answer.text }),
+    });
+    if (!replied.ok) throw new Error(`Gateway reply failed (${replied.status}).`);
+  }
 
   // Return path: poll the same gateway_id with the read token until done.
   while (true) {
@@ -152,7 +196,7 @@ export async function runGatewayFileJob(
         }
         return {
           canonicalText: body.reply,
-          provider: answer.provider,
+          provider,
           requestId: input.requestId,
           gatewayId,
           uid: input.uid,

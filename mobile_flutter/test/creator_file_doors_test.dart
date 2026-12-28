@@ -1,8 +1,9 @@
-// The create flow's file doors: extraction and generation are separate,
-// labelled by where the answers come from, and neither falls back into the
-// other. The file's name stands first, the upload is kept three hours at
-// most, and «ولّد الاسم بالذكاء الاصطناعي» locks the name field until the
-// AI names the quiz from its landed questions.
+// The create flow's file methods: extraction and generation are
+// separate screens, labelled by where the answers come from, and
+// neither falls back into the other. The file's name stands first on
+// its screen and on the basics step it lands in, the upload is kept
+// three hours at most, and «ولّد الاسم بالذكاء الاصطناعي» locks the
+// name field until the AI names the quiz from its landed questions.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quizspace_mobile/design/qs_tokens.dart';
@@ -113,7 +114,6 @@ void main() {
   group('the basics step', () {
     Future<void> pumpForm(
       WidgetTester tester, {
-      required void Function(String mode) onDoor,
       bool aiTitleLocked = false,
       VoidCallback? onToggleAiTitle,
     }) async {
@@ -135,8 +135,6 @@ void main() {
           question.dispose();
         }
       });
-      var mode = 'literal';
-      var count = 10;
       await tester.pumpWidget(
         MaterialApp(
           theme: QsTheme.light(),
@@ -146,8 +144,7 @@ void main() {
             child: child ?? const SizedBox.shrink(),
           ),
           home: Scaffold(
-            body: StatefulBuilder(
-              builder: (context, setState) => QuizCreatorForm(
+            body: QuizCreatorForm(
                 formKey: GlobalKey<FormState>(),
                 titleController: title,
                 descriptionController: description,
@@ -156,40 +153,35 @@ void main() {
                 onToggleAiTitle: onToggleAiTitle ?? () {},
                 aiTitleLocked: aiTitleLocked,
                 sourceFileName: 'امتحان الأحياء.pdf',
-                fileMode: mode,
-                fileQuestionCount: count,
-                onFileModeChanged: (next) => setState(() => mode = next),
-                onOpenFileDoor: onDoor,
-                onFileQuestionCountChanged: (next) =>
-                    setState(() => count = next),
+                fileMode: 'literal',
                 questions: questions,
                 saving: false,
                 error: null,
-                onAttach: () async {},
                 onAddQuestion: () {},
                 onRemoveQuestion: (_) {},
                 onSave: () async {},
               ),
-            ),
           ),
         ),
       );
       await tester.pumpAndSettle();
     }
 
-    testWidgets('the file name stands first, over both labelled doors',
+    testWidgets('the file name stands first, read-only, over the basics',
         (tester) async {
-      await pumpForm(tester, onDoor: (_) {});
+      await pumpForm(tester);
 
       expect(find.text('امتحان الأحياء.pdf'), findsOneWidget);
-      expect(find.text('استخراج الأسئلة الموجودة'), findsOneWidget);
-      expect(find.text('الأسئلة والإجابات من الملف نفسه، من غير توليد.'),
-          findsOneWidget);
-      expect(find.text('توليد أسئلة جديدة من ملف'), findsOneWidget);
-      expect(find.text('أسئلة جديدة مكتوبة من شرح الملف، بالعدد اللي تختاره.'),
-          findsOneWidget);
-      expect(find.textContaining('3 ساعات بالكتير'), findsOneWidget);
-      // The name field is under the file card, not over it.
+      expect(find.text('استخراج من ملف'), findsOneWidget);
+      expect(
+          find.textContaining('اتستخرجت من الملف ده نفسه'), findsOneWidget);
+      // No doors on this screen: extraction and generation are chosen
+      // on the chooser and processed on their own screens.
+      expect(find.text('استخراج الأسئلة الموجودة'), findsNothing);
+      expect(find.text('توليد أسئلة جديدة من ملف'), findsNothing);
+      expect(find.text('عدد الأسئلة الجديدة'), findsNothing);
+      expect(find.textContaining('3 ساعات بالكتير'), findsNothing);
+      // The name field is under the file banner, not over it.
       expect(
         tester.getTopLeft(find.text('امتحان الأحياء.pdf')).dy,
         lessThan(tester.getTopLeft(find.text('بيانات الاختبار')).dy),
@@ -197,30 +189,9 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('tapping a door opens its page, count not squeezed here',
-        (tester) async {
-      final chosen = <String>[];
-      await pumpForm(tester, onDoor: chosen.add);
-
-      // The whole process lives on the door's own page now: no count
-      // chips and no attach button squeezed into the basics step.
-      expect(find.text('عدد الأسئلة الجديدة'), findsNothing);
-      expect(find.text('إرفاق ملف وتوليد أسئلة جديدة'), findsNothing);
-      await tester.tap(find.text('توليد أسئلة جديدة من ملف'));
-      await tester.pumpAndSettle();
-
-      expect(chosen, ['generate']);
-      expect(find.text('عدد الأسئلة الجديدة'), findsNothing);
-
-      await tester.tap(find.text('استخراج الأسئلة الموجودة'));
-      await tester.pumpAndSettle();
-      expect(chosen, ['generate', 'literal']);
-      expect(tester.takeException(), isNull);
-    });
-
     testWidgets('a locked AI name disables the field and lets basics pass',
         (tester) async {
-      await pumpForm(tester, onDoor: (_) {}, aiTitleLocked: true);
+      await pumpForm(tester, aiTitleLocked: true);
 
       final field = tester.widget<TextFormField>(
         find.byType(TextFormField).first,
@@ -235,7 +206,7 @@ void main() {
       // questions. The questions step is where it lands.
       await tester.tap(find.text('التالي'));
       await tester.pumpAndSettle();
-      expect(find.text('إضافة الأسئلة'), findsOneWidget);
+      expect(find.text('مراجعة الأسئلة وتعديلها'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });

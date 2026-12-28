@@ -22,7 +22,7 @@ describe('extraction upload retention sweep', () => {
       }
       const { prefix } = JSON.parse(String(init?.body || '{}'));
       const entries = prefix === ''
-        ? [{ name: 'user-1', id: null }]
+        ? [{ name: 'user-1', id: null }, { name: 'deferred', id: null }]
         : prefix === 'user-1'
           ? [{ name: 'job-old', id: null }, { name: 'job-fresh', id: null }]
           : prefix === 'user-1/job-old'
@@ -38,5 +38,8 @@ describe('extraction upload retention sweep', () => {
 
     expect(count).toBe(1);
     expect(deleted).toEqual([['user-1/job-old/old.pdf']]);
+    // The Cosmo deferred/ prefix (three-day retention) is never listed or
+    // deleted by the three-hour create-flow sweep.
+    expect(JSON.stringify(deleted)).not.toContain('deferred');
   });
 });

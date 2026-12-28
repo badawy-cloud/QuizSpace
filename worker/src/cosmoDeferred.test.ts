@@ -9,6 +9,7 @@ import {
   readDeferredState,
 } from './cosmoDeferred';
 import type { Env } from './platform';
+import { resetAgentPoolForTests } from './agentPool';
 
 const env = {
   SUPABASE_URL: 'https://project.supabase.co',
@@ -26,6 +27,9 @@ interface Call {
 function fakeFetch(handlers: {
   pending: unknown[];
   gateway?: (url: string) => unknown;
+  gatewayPending?: unknown[];
+  onClaim?: (body: unknown) => void;
+  onReply?: (body: unknown) => void;
   onInsert?: (body: unknown) => void;
   onPatch?: (body: unknown) => void;
 }) {
@@ -38,6 +42,9 @@ function fakeFetch(handlers: {
     const json = (value: unknown, status = 200) =>
       new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
     if (url.includes('metadata->deferred->>status=eq.pending')) return json(handlers.pending);
+    if (url.includes('/v1/assistant/pending')) return json({ messages: handlers.gatewayPending ?? [] });
+    if (url.includes('/v1/assistant/claim')) { handlers.onClaim?.(body); return json({ id: (body as any)?.id, status: 'claimed', claim_token: 'c' }); }
+    if (url.includes('/v1/assistant/reply')) { handlers.onReply?.(body); return json({ id: (body as any)?.id, status: 'done' }); }
     if (url.includes('/v1/messages/')) return json(handlers.gateway ? handlers.gateway(url) : { status: 'pending' });
     if (url.includes('/rest/v1/cosmo_messages') && method === 'POST') {
       handlers.onInsert?.(body);
@@ -52,7 +59,7 @@ function fakeFetch(handlers: {
   return { fetchFn, calls };
 }
 
-function pendingRow(createdAt: string) {
+function pendingRow(createdAt: string, extra: Record<string, unknown> = {}) {
   return {
     id: 'row-1',
     user_id: 'user-1',
@@ -67,6 +74,7 @@ function pendingRow(createdAt: string) {
         gatewayId: 'gw-1',
         gatewayConversation: 'anon-1',
         createdAt,
+        ...extra,
       },
     },
   };
@@ -150,5 +158,96 @@ describe('deferred turns', () => {
     expect(result.closed).toBe(1);
     expect(inserted.text).toBe(deferredLateText());
     expect(gatewayAsked).toBe(false);
+  });
+});
+
+describe('deferred turns answered by the pool agent', () => {
+  it('claims the pending file turn, explains it with its own context, and delivers in the same conversation', async () => {
+    resetAgentPoolForTests();
+    const poolEnv = { ...env, COSMO_ASSISTANT_TOKEN: 'assistant-test' } as unknown as Env;
+    const created = new Date(Date.now() - 30_000).toISOString();
+    let inserted: any = null;
+    let claimed: any = null;
+    let replied: any = null;
+    const { fetchFn } = fakeFetch({
+      pending: [pendingRow(created, { requestId: 'req-1' })],
+      gateway: () => ({ status: 'pending' }),
+      gatewayPending: [{
+        id: 'gw-1', message: 'سياق المحادثة: موضوعنا الخلية\nاشرح الملف المرفق',
+        conversation_id: 'anon-1', request_id: 'req-1',
+      }],
+      onClaim: body => { claimed = body; },
+      onReply: body => { replied = body; },
+      onInsert: body => { inserted = body; },
+    });
+    const result = await pollDeferredReplies(poolEnv, {
+      fetchFn,
+      now: () => Date.now(),
+      callModel: async prompt => {
+        expect(prompt).toContain('موضوعنا الخلية');
+        expect(prompt).not.toContain('الجاذبية');
+        return { text: 'شرح الملف: الخلية وحدة البناء.' };
+      },
+    });
+    expect(result).toEqual({ checked: 1, delivered: 1, closed: 0 });
+    expect(claimed).toEqual({ id: 'gw-1' });
+    expect(replied).toMatchObject({ id: 'gw-1', reply: 'شرح الملف: الخلية وحدة البناء.' });
+    expect(inserted).toMatchObject({
+      conversation_id: 'conv-1',
+      text: 'شرح الملف: الخلية وحدة البناء.',
+      client_message_id: 'deferred-row-1',
+    });
+  });
+
+  it('appends a spoken player link when the member asked for a voice explanation', async () => {
+    resetAgentPoolForTests();
+    const poolEnv = { ...env, COSMO_ASSISTANT_TOKEN: 'assistant-test' } as unknown as Env;
+    const created = new Date(Date.now() - 30_000).toISOString();
+    let inserted: any = null;
+    const { fetchFn } = fakeFetch({
+      pending: [pendingRow(created, { requestId: 'req-1', wantsAudio: true })],
+      gateway: () => ({ status: 'pending' }),
+      gatewayPending: [{
+        id: 'gw-1', message: 'اشرح الملف ورد صوتي',
+        conversation_id: 'anon-1', request_id: 'req-1',
+      }],
+      onInsert: body => { inserted = body; },
+    });
+    const result = await pollDeferredReplies(poolEnv, {
+      fetchFn,
+      now: () => Date.now(),
+      callModel: async () => ({ text: 'شرح الملف كامل هنا.' }),
+      media: {
+        synthesize: async () => ({ bytes: new ArrayBuffer(8), contentType: 'audio/wav' }),
+        storeFile: async () => 'deferred/user-1/voice.b64.wav',
+      },
+    });
+    expect(result.delivered).toBe(1);
+    expect(inserted.text).toContain('[اسمع الشرح](');
+    expect(inserted.text).toContain('/api/ai/file/deferred/user-1/voice.b64.wav?t=');
+    expect(inserted.text).not.toMatch(/(^|\s)https?:\/\/[^\s]*voice\.b64\.wav/);
+  });
+
+  it('does not claim a job whose ids do not match this row', async () => {
+    resetAgentPoolForTests();
+    const poolEnv = { ...env, COSMO_ASSISTANT_TOKEN: 'assistant-test' } as unknown as Env;
+    const created = new Date(Date.now() - 30_000).toISOString();
+    let claimAttempted = false;
+    const { fetchFn } = fakeFetch({
+      pending: [pendingRow(created, { requestId: 'req-1' })],
+      gateway: () => ({ status: 'pending' }),
+      gatewayPending: [{
+        id: 'gw-1', message: 'محادثة تانية خالص',
+        conversation_id: 'anon-OTHER', request_id: 'req-OTHER',
+      }],
+      onClaim: () => { claimAttempted = true; },
+    });
+    const result = await pollDeferredReplies(poolEnv, {
+      fetchFn,
+      now: () => Date.now(),
+      callModel: async () => ({ text: 'should not run' }),
+    });
+    expect(result).toEqual({ checked: 1, delivered: 0, closed: 0 });
+    expect(claimAttempted).toBe(false);
   });
 });

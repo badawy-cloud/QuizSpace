@@ -1,14 +1,67 @@
+/**
+ * Cosmo through the isolated agent pool (owner's order, 2026-12-28).
+ *
+ * A Cosmo turn travels the gateway queue carrying only request_id +
+ * gateway_id + an anonymous uid + an anonymous conversation_id — no name,
+ * email, account id or account context — with the FULL conversation context
+ * of that one chat (the client sends up to twelve turns; the old five-turn,
+ * 500-char slice made the agent forget the chat it was in). Each chat is a
+ * separate lane: turns of one conversation run one at a time in order,
+ * different conversations run in parallel in bounded pool slots
+ * (agentPool.ts, and the gateway enforces the same bound on claims).
+ *
+ * Who answers: an isolated server-side pool agent claims the job and runs
+ * the provider-chain model, exactly like extraction/generation jobs — the
+ * external assistant (Instinct) is stopped, and a queue nobody claims is
+ * just a 45-second wait before the fallback. If an external assistant
+ * claims first, or the pool is busy, this turn queues and polls instead;
+ * on timeout, daily-limit or any gateway failure it returns null and the
+ * caller falls back to the current models honestly. Plan daily limits
+ * (free 10 / silver 50 / gold 150 / diamond 300) are counted once, in the
+ * gateway, from the plan the worker read server-side.
+ *
+ * Turns that need the tool set (web search, my quizzes, whiteboard, chart,
+ * making a file/quiz) do not enter the pool: the pool agent has no tools
+ * and must never pretend it searched or built something. The caller
+ * already excludes file/quiz intents; cosmoPoolEligible guards the rest.
+ *
+ * Audio/PDF replies: the agent is told to answer with labelled markdown
+ * links, which the client renders as an in-chat player / PDF card with the
+ * signed link hidden. A voice request answered in text only is spoken by
+ * the worker (cosmoReplyMedia) before the reply returns.
+ */
 import type { Env } from './platform';
 import { readMemberPlanTier } from './aiDailyCaps';
+import { runInAgentPool } from './agentPool';
+import { generateWithProviderChain } from './providerChain';
+import {
+  enrichReplyWithAudio,
+  normalizeReplyMediaLinks,
+  noteMissingPdf,
+  wantsAudioReply,
+  wantsPdfReply,
+  type ReplyMediaDeps,
+} from './cosmoReplyMedia';
 
 export interface CosmoGatewayHistoryItem { role: string; content: string }
-export interface CosmoGatewayResult { text: string; provider: 'cosmo-gateway'; model: 'instinct' }
+export interface CosmoGatewayResult {
+  text: string;
+  provider: 'cosmo-gateway';
+  model: 'agent-pool';
+  requestId: string;
+  gatewayId: string;
+}
 type FetchFn = typeof fetch;
+type ModelCall = (prompt: string) => Promise<{ text: string; provider?: string }>;
 
 const DEFAULT_GATEWAY_URL = 'https://cosmo-gateway.yo01009950871.workers.dev';
+const DEFAULT_WORKER_ORIGIN = 'https://quiz-space-ai.yo01009950871.workers.dev';
 const DEFAULT_WAIT_MS = 45_000;
-const POLL_MS = 2_000;
-const MAX_GATEWAY_MESSAGE = 3_900;
+const POLL_MS = 1_000;
+/** The gateway's authenticated Cosmo message ceiling; compose stays under it. */
+export const MAX_GATEWAY_MESSAGE = 28_000;
+const MAX_HISTORY_TURNS = 12;
+const MAX_PROMPT_CHARS = 6_000;
 
 export function cosmoGatewayEnabled(env: Env): boolean {
   return env.COSMO_GATEWAY_ENABLED === '1' || env.COSMO_GATEWAY_ENABLED === 'true';
@@ -35,65 +88,216 @@ export async function anonymousConversationRef(userId: string, conversationId: u
   return `cosmo-${hex.slice(0, 32)}`;
 }
 
+const TOOL_TURN = /(ابحث|ابحثلي|دور\s*(?:لي|على)|بحث\s*(?:على|في)\s*(?:النت|الإنترنت|الانترنت|الويب)|على\s*(?:النت|الإنترنت|الانترنت)|اختباراتي|اختبارات\s*المنصة|سبورة|رسم\s*بياني|ويب|web\s*search|search\s+(?:the\s+)?(?:web|internet|online)|my\s+quizzes|whiteboard|chart)/i;
+const FILE_MAKE = /(?:اعمل|أعمل|اعملي|جهز|جهّز|طلع|طلّع|حوّل|حول|صدّر|صدر|انشئ|أنشئ|ولد|ولّد|make|create|export|convert|generate)[^\n]{0,40}(?:\bpdf\b|بي\s?دي\s?اف|\btxt\b|\bcsv\b|ملف|اختبار|quiz)/i;
+
+/**
+ * Whether a plain turn may go to the pool agent. Tool/file/quiz turns stay
+ * on the tool path that can really do them; everything else is the pool's.
+ */
+export function cosmoPoolEligible(prompt: string): boolean {
+  const text = String(prompt || '').trim();
+  if (!text) return false;
+  return !TOOL_TURN.test(text) && !FILE_MAKE.test(text);
+}
+
+/**
+ * The full conversation context of this one chat, newest turns kept whole.
+ * The budget is spent from the newest turn backwards, so a long chat loses
+ * its oldest turns (and says so) instead of truncating every turn to a
+ * fragment the agent cannot follow.
+ */
 export function composeGatewayMessage(prompt: string, history: CosmoGatewayHistoryItem[] = []): string {
-  const instruction = 'أنت Cosmo AI، مساعد تعليمي داخل QuizSpace. أجب بلغة المستخدم بوضوح واختصار، من غير إيموجي، ولا تدّعِ فتح ملف أو بحث أو إنشاء شيء لم يحدث.';
-  const recent = history.slice(-5)
-    .map(item => `${item.role === 'assistant' ? 'Cosmo' : 'المستخدم'}: ${item.content.trim().slice(0, 500)}`)
-    .filter(line => line.length > 12)
-    .join('\n');
-  const current = `المستخدم: ${prompt.trim().slice(0, 2_500)}`;
-  const composed = [instruction, recent ? `سياق المحادثة:\n${recent}` : '', current].filter(Boolean).join('\n\n');
-  return composed.slice(0, MAX_GATEWAY_MESSAGE);
+  const instruction = [
+    'أنت Cosmo AI، مساعد تعليمي داخل QuizSpace. أجب بلغة المستخدم بوضوح، من غير إيموجي، ولا تدّعِ فتح ملف أو بحث أو إنشاء شيء لم يحدث.',
+    'سياق المحادثة اللي تحت ده هو محادثة واحدة بعينها: كمّل عليها وافتكر اللي اتقال فيها، وما تخلطش مع أي محادثة تانية.',
+    'لو المستخدم طلب رد صوتي أو ملف PDF وعملته فعلًا، حط رابطه كرابط ماركداون بعنوان واضح زي [اسمع الشرح](https://example.com/a.mp3) أو [ملف PDF](https://example.com/a.pdf)، وما تحطش الرابط الخام لوحده أبدًا.',
+    'تنسيق الإجابة: أهم مصطلح أو نتيجة بين ==كده== (واحد أو اتنين بالكتير)، والعناوين الفرعية بـ **غامق**، والقوائم بـ -، والمقارنات جدول ماركداون، وبدون HTML.',
+  ].join('\n');
+  const currentPrompt = prompt.trim();
+  const current = `المستخدم: ${currentPrompt.slice(0, MAX_PROMPT_CHARS)}${currentPrompt.length > MAX_PROMPT_CHARS ? '\n[باقي الرسالة مقطوع لطولها]' : ''}`;
+  const turns = history.slice(-MAX_HISTORY_TURNS)
+    .map(item => ({
+      label: item.role === 'assistant' || item.role === 'model' ? 'Cosmo' : 'المستخدم',
+      content: String(item.content || '').trim(),
+    }))
+    .filter(item => item.content.length > 0);
+  let budget = MAX_GATEWAY_MESSAGE - instruction.length - current.length - 64;
+  const kept: string[] = [];
+  let droppedOlder = false;
+  for (let index = turns.length - 1; index >= 0; index -= 1) {
+    const line = `${turns[index].label}: ${turns[index].content}`;
+    if (line.length <= budget) {
+      kept.unshift(line);
+      budget -= line.length + 1;
+    } else if (budget > 400) {
+      // The newest turn that does not fit whole keeps its most recent part.
+      kept.unshift(`${turns[index].label}: ${turns[index].content.slice(-(budget - 16))}`);
+      droppedOlder = index > 0;
+      budget = 0;
+      break;
+    } else {
+      droppedOlder = true;
+      break;
+    }
+  }
+  const context = kept.length
+    ? `سياق المحادثة${droppedOlder ? ' (أقدم جزء منها محذوف لطولها)' : ''}:\n${kept.join('\n')}`
+    : '';
+  return [instruction, context, current].filter(Boolean).join('\n\n').slice(0, MAX_GATEWAY_MESSAGE);
 }
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
+export interface CosmoGatewayDeps {
+  fetchFn?: FetchFn;
+  sleepFn?: (ms: number) => Promise<unknown>;
+  nowFn?: () => number;
+  /** Test seam / alternative model. Receives the composed full-context message. */
+  callModel?: ModelCall;
+  media?: ReplyMediaDeps;
+}
+
 export async function tryCosmoGateway(
   env: Env,
   input: { prompt: string; history?: CosmoGatewayHistoryItem[]; conversationId?: unknown; userId: string; explain?: boolean },
-  deps: { fetchFn?: FetchFn; sleepFn?: (ms: number) => Promise<unknown>; nowFn?: () => number } = {},
+  deps: CosmoGatewayDeps = {},
 ): Promise<CosmoGatewayResult | null> {
-  // The gateway belongs to the explain path and to nothing else. Turned on for the whole worker, it took
-  // every plain text turn in Cosmo, so one member's ordinary messages spent a shared daily budget that the
-  // whole product then had to wait on. A caller has to ask for it by name.
-  if (!cosmoGatewayEnabled(env) || input.explain !== true || !input.prompt.trim()) return null;
+  if (!cosmoGatewayEnabled(env) || !input.prompt.trim()) return null;
+  // An explicit explain request always enters the pool; an ordinary turn
+  // enters it too (the pool is Cosmo's agent now, not a side path), unless
+  // it needs tools the pool agent does not have.
+  if (input.explain !== true && !cosmoPoolEligible(input.prompt)) return null;
   const fetchFn = deps.fetchFn ?? fetch;
   const sleepFn = deps.sleepFn ?? sleep;
   const nowFn = deps.nowFn ?? Date.now;
   const base = (env.COSMO_GATEWAY_URL || DEFAULT_GATEWAY_URL).replace(/\/$/, '');
   const configuredWait = Number(env.COSMO_GATEWAY_WAIT_MS);
   const waitMs = Number.isFinite(configuredWait) && configuredWait >= 0 ? Math.min(configuredWait, DEFAULT_WAIT_MS) : DEFAULT_WAIT_MS;
+  const requestId = crypto.randomUUID();
   try {
     const conversationRef = await anonymousConversationRef(input.userId, input.conversationId);
     const secret = String(env.COSMO_USERREF_SECRET || '').trim();
     // Without the secret there is no safe way to name a member, so the turn stays anonymous rather than
     // sending the account id: the daily limit is coarser that way, the identity never leaves the worker.
     const userRef = secret ? await memberRef(secret, input.userId) : conversationRef;
-    const created = await fetchFn(`${base}/v1/messages`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', ...(env.COSMO_CLIENT_TOKEN ? { authorization: `Bearer ${env.COSMO_CLIENT_TOKEN}` } : {}) },
-      body: JSON.stringify({ conversation_id: conversationRef, user_ref: userRef, plan: await readMemberPlanTier(env, input.userId) ?? undefined, message: composeGatewayMessage(input.prompt, input.history) }),
-    });
-    if (!created.ok) return null;
-    const createdBody: any = await created.json().catch(() => null);
-    const id = typeof createdBody?.id === 'string' ? createdBody.id : '';
-    if (!id) return null;
-    const deadline = nowFn() + waitMs;
-    while (true) {
-      const readToken = typeof createdBody?.read_token === 'string' ? createdBody.read_token : '';
-      const status = await fetchFn(`${base}/v1/messages/${encodeURIComponent(id)}`, readToken ? { headers: { 'x-read-token': readToken } } : undefined);
-      if (status.ok) {
-        const body: any = await status.json().catch(() => null);
-        if (body?.status === 'done' && typeof body.reply === 'string' && body.reply.trim()) {
-          return { text: body.reply.trim(), provider: 'cosmo-gateway', model: 'instinct' };
-        }
-        if (body?.fallback || body?.status === 'expired') return null;
+    const plan = await readMemberPlanTier(env, input.userId) ?? undefined;
+    const message = composeGatewayMessage(input.prompt, input.history ?? []);
+    const origin = String(env.WORKER_ORIGIN || DEFAULT_WORKER_ORIGIN).replace(/\/$/, '');
+
+    const finish = async (reply: string, gatewayId: string): Promise<CosmoGatewayResult> => {
+      let text = normalizeReplyMediaLinks(reply.trim());
+      if (wantsAudioReply(input.prompt)) {
+        text = await enrichReplyWithAudio(env, { userId: input.userId, text, origin }, deps.media);
+      } else if (wantsPdfReply(input.prompt)) {
+        text = noteMissingPdf(text);
       }
-      if (nowFn() >= deadline) return null;
-      await sleepFn(Math.min(POLL_MS, Math.max(0, deadline - nowFn())));
-    }
+      return { text, provider: 'cosmo-gateway', model: 'agent-pool', requestId, gatewayId };
+    };
+
+    return await runInAgentPool(env, {
+      kind: 'cosmo',
+      requestId,
+      uid: userRef,
+      conversationId: conversationRef,
+      laneKey: conversationRef,
+      plan: plan ?? null,
+    }, async () => {
+      const gatewayFetch = (path: string, init?: RequestInit): Promise<Response> => {
+        const binding = env.COSMO_GATEWAY;
+        if (binding && typeof binding.fetch === 'function' && !deps.fetchFn) {
+          return binding.fetch(`${base}${path}`, init);
+        }
+        return fetchFn(`${base}${path}`, init);
+      };
+      const created = await gatewayFetch('/v1/messages', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'idempotency-key': requestId,
+          ...(env.COSMO_CLIENT_TOKEN ? { authorization: `Bearer ${env.COSMO_CLIENT_TOKEN}` } : {}),
+        },
+        body: JSON.stringify({
+          kind: 'explain',
+          request_id: requestId,
+          conversation_id: conversationRef,
+          user_ref: userRef,
+          plan,
+          message,
+        }),
+      });
+      if (!created.ok) return null;
+      const createdBody: any = await created.json().catch(() => null);
+      const gatewayId = typeof createdBody?.id === 'string' ? createdBody.id : '';
+      if (!gatewayId) return null;
+      // A reply that does not carry this request's ids is not this request's
+      // reply, however plausible it looks.
+      if (createdBody?.request_id && createdBody.request_id !== requestId) return null;
+      if (createdBody?.uid && createdBody.uid !== userRef) return null;
+      const readToken = typeof createdBody?.read_token === 'string' ? createdBody.read_token : '';
+      const deadline = nowFn() + waitMs;
+
+      const callModel: ModelCall = deps.callModel || (async prompt => {
+        const result = await generateWithProviderChain(env, [{ role: 'user', content: prompt }], {
+          timeoutMs: Math.max(5_000, deadline - nowFn()),
+          preferInception: true,
+        });
+        return { text: result.text, provider: `${result.provider}/${result.model}` };
+      });
+
+      // Claim as the isolated pool agent and answer. Pool-busy means queue
+      // and retry the claim; already-claimed means an external agent has
+      // it and we only poll. Without the assistant token there is no
+      // self-claim and the turn waits for an external agent, as before.
+      let answeredByPool = false;
+      while (env.COSMO_ASSISTANT_TOKEN && nowFn() < deadline) {
+        const claimed = await gatewayFetch('/v1/assistant/claim', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${env.COSMO_ASSISTANT_TOKEN}` },
+          body: JSON.stringify({ id: gatewayId }),
+        }).catch(() => null);
+        if (!claimed) break;
+        if (claimed.status === 409) break; // external agent / earlier turn of this chat
+        if (claimed.status === 429) {
+          await sleepFn(Math.min(POLL_MS, Math.max(0, deadline - nowFn())));
+          continue;
+        }
+        if (!claimed.ok) break;
+        const claimBody: any = await claimed.json().catch(() => null);
+        const claimToken = typeof claimBody?.claim_token === 'string' ? claimBody.claim_token : '';
+        const answer = await callModel(message);
+        if (!answer.text?.trim()) return null;
+        const replied = await gatewayFetch('/v1/assistant/reply', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${env.COSMO_ASSISTANT_TOKEN}` },
+          body: JSON.stringify({ id: gatewayId, claim_token: claimToken, reply: answer.text.trim().slice(0, 12_000) }),
+        }).catch(() => null);
+        if (!replied?.ok) return null;
+        answeredByPool = true;
+        break;
+      }
+      void answeredByPool;
+
+      while (true) {
+        const status = await gatewayFetch(
+          `/v1/messages/${encodeURIComponent(gatewayId)}`,
+          readToken ? { headers: { 'x-read-token': readToken } } : undefined,
+        ).catch(() => null);
+        if (status?.ok) {
+          const body: any = await status.json().catch(() => null);
+          if (body?.status === 'done' && typeof body.reply === 'string' && body.reply.trim()) {
+            if (body.request_id && body.request_id !== requestId) return null;
+            if (body.uid && body.uid !== userRef) return null;
+            return finish(body.reply, gatewayId);
+          }
+          if (body?.fallback || body?.status === 'expired') return null;
+        }
+        if (nowFn() >= deadline) return null;
+        await sleepFn(Math.min(POLL_MS, Math.max(0, deadline - nowFn())));
+      }
+    }, { timeoutMs: waitMs + 15_000, queueTimeoutMs: waitMs });
   } catch (error) {
-    console.warn('cosmo gateway unavailable; falling back to current models', error);
+    console.warn('cosmo pool unavailable; falling back to current models', error);
     return null;
   }
 }

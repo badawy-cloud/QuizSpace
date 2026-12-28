@@ -59,8 +59,11 @@ function toQuestion(row: ParsedRow, index: number): Question {
   };
 }
 
-export function ScannedFileFallback({ isAr = true, onImport }: { isAr?: boolean; onImport?: (questions: Question[]) => void }) {
-  const [open, setOpen] = React.useState(false);
+export function ScannedFileFallback({ isAr = true, onImport, variant = 'overlay' }: { isAr?: boolean; onImport?: (questions: Question[]) => void; variant?: 'overlay' | 'page' }) {
+  // On its own route (/create/import) the tool is the page itself, not a
+  // floating button opening a dialog over another method's page.
+  const isPage = variant === 'page';
+  const [open, setOpen] = React.useState(isPage);
   const [pasted, setPasted] = React.useState('');
   const [copied, setCopied] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
@@ -101,13 +104,14 @@ export function ScannedFileFallback({ isAr = true, onImport }: { isAr?: boolean;
     const rows = result?.questions || [];
     if (!rows.length || !onImport) return;
     onImport(rows.map(toQuestion));
-    setOpen(false);
+    if (!isPage) setOpen(false);
     setPasted('');
     setResult(null);
   };
 
   return (
     <>
+      {!isPage && (
       <button
         type="button"
         onClick={() => setOpen(true)}
@@ -117,16 +121,17 @@ export function ScannedFileFallback({ isAr = true, onImport }: { isAr?: boolean;
         <Sparkles className="h-4 w-4" />
         الملف صعب القراءة؟
       </button>
+      )}
 
       {open && (
-        <div className="dark fixed inset-0 z-[10030] flex items-center justify-center overflow-y-auto bg-slate-950/85 p-3 backdrop-blur-xl sm:p-6" dir="rtl">
-          <div className="my-auto flex max-h-[92dvh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-[#2AC3BB]/35 bg-[#07171d] text-white shadow-[0_0_80px_rgba(0,116,114,0.35)]">
+        <div className={isPage ? 'dark' : 'dark fixed inset-0 z-[10030] flex items-center justify-center overflow-y-auto bg-slate-950/85 p-3 backdrop-blur-xl sm:p-6'} dir="rtl">
+          <div className={isPage ? 'flex w-full flex-col overflow-hidden rounded-3xl border border-[#2AC3BB]/35 bg-[#07171d] text-white shadow-[0_0_80px_rgba(0,116,114,0.35)] motion-safe:animate-fade-in' : 'my-auto flex max-h-[92dvh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-[#2AC3BB]/35 bg-[#07171d] text-white shadow-[0_0_80px_rgba(0,116,114,0.35)]'}>
             <div className="flex shrink-0 items-center justify-between gap-4 border-b border-white/10 px-5 py-4">
               <div>
                 <h2 className="text-lg font-black text-white">حوّل الملف إلى PDF منظّم ثم ارفعه هنا</h2>
                 <p className="mt-1 text-xs font-medium text-slate-300">انسخ الطلب، أرفق صور الصفحات في ChatGPT أو Gemini، ونزّل ملف PDF الذي يعطيه لك، ثم ارفعه هنا.</p>
               </div>
-              <button type="button" onClick={() => setOpen(false)} className="rounded-2xl border border-white/20 bg-white/5 p-2 text-white transition hover:bg-white/15"><X className="h-4 w-4" /></button>
+              {!isPage && <button type="button" onClick={() => setOpen(false)} aria-label="إغلاق" className="rounded-2xl border border-white/20 bg-white/5 p-2 text-white transition hover:bg-white/15"><X className="h-4 w-4" /></button>}
             </div>
 
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">

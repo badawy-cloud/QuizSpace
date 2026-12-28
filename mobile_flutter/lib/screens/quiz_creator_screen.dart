@@ -15,6 +15,7 @@ import '../services/extraction_job_store.dart';
 import '../services/extraction_service.dart';
 import '../services/mobile_ai_service.dart';
 import '../widgets/ai_depth_widgets.dart';
+import 'quiz_creation_screens.dart';
 import 'quiz_file_process_screen.dart';
 import 'profile_screen.dart'
     show
@@ -161,9 +162,15 @@ class QuizQuestionDraft {
   }
 }
 
-/// «إنشاء اختبار» on the paper/ink/brass sheet: manual questions, extraction
-/// from a file, and the web creator's two AI doors (topic generation and
-/// paste-text) landing in the same editable list, with honest step progress.
+/// «إنشاء اختبار» on the paper/ink/brass sheet. Entry is the method
+/// chooser ([QuizCreationChooserScreen]) and every source has its own
+/// screen — file extraction, file generation, topic, pasted text,
+/// voice, manual (Youssef, 2026-12-28: «من ملف و من نص و من كذا كل واحد
+/// ليه صفحه لواحدها»). Whichever screen made the questions, they land
+/// in the same editable draft here for review and publish; backing out
+/// of any source screen, or back to the chooser, preserves that draft.
+/// Editing an existing quiz skips the chooser and opens the draft
+/// directly, as does a quiz or document handed in already made.
 class QuizCreatorScreen extends StatefulWidget {
   const QuizCreatorScreen({
     super.key,
@@ -255,6 +262,17 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
   Timer? _autosaveTimer;
   bool _saving = false;
   int _formEpoch = 0;
+
+  /// False while the maker stands on the method chooser; true once a
+  /// method's questions have landed, the manual screen was chosen, a
+  /// draft was restored, or this screen is an edit / was handed a made
+  /// quiz or document. Going back to the chooser flips it again without
+  /// touching anything typed.
+  bool _enteredDraft = false;
+
+  /// What was typed on the AI source screens, kept here so leaving one
+  /// and returning finds it exactly as it was left.
+  final CreatorAiDraft _aiDraft = CreatorAiDraft();
   String? _error;
   bool _extracting = false;
 
@@ -303,6 +321,12 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
   @override
   void initState() {
     super.initState();
+    // An edit, a handed-in document and a handed-in generated quiz have
+    // already chosen their source; only a fresh create starts at the
+    // chooser.
+    _enteredDraft = (widget.initialQuizId?.isNotEmpty ?? false) ||
+        widget.initialDocument != null ||
+        widget.initialGenerated != null;
     final document = widget.initialDocument;
     if (document != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -358,12 +382,15 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       _coverUrl = draft.coverUrl;
       _questions
         ..clear()
-        ..addAll(draft.questions.isEmpty
-            ? [QuizQuestionDraft()]
-            : draft.questions.map(QuizQuestionDraft.fromMap));
+        ..addAll(
+          draft.questions.isEmpty
+              ? [QuizQuestionDraft()]
+              : draft.questions.map(QuizQuestionDraft.fromMap),
+        );
       _restorableDraft = null;
       _aiTitleLocked = false;
       _error = null;
+      _enteredDraft = true;
     });
   }
 
@@ -379,16 +406,18 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
     _autosaveTimer?.cancel();
     _autosaveTimer = Timer(const Duration(milliseconds: 800), () {
       if (!mounted) return;
-      widget.draftStore.save(CreatorDraft(
-        title: _titleController.text,
-        description: _descriptionController.text,
-        category: _categoryController.text,
-        timeLimit: int.tryParse(_timeLimitController.text.trim()) ?? 0,
-        essayGradingMode: _essayGradingMode,
-        coverUrl: _coverUrl,
-        questions: _questions.map((item) => item.toMap()).toList(),
-        savedAt: DateTime.now(),
-      ));
+      widget.draftStore.save(
+        CreatorDraft(
+          title: _titleController.text,
+          description: _descriptionController.text,
+          category: _categoryController.text,
+          timeLimit: int.tryParse(_timeLimitController.text.trim()) ?? 0,
+          essayGradingMode: _essayGradingMode,
+          coverUrl: _coverUrl,
+          questions: _questions.map((item) => item.toMap()).toList(),
+          savedAt: DateTime.now(),
+        ),
+      );
     });
   }
 
@@ -473,6 +502,7 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
     for (final question in _questions) {
       question.dispose();
     }
+    _aiDraft.dispose();
     super.dispose();
   }
 
@@ -484,23 +514,29 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       return;
     }
     if (_titleController.text.trim().length < 2) {
-      setState(() => _error = _aiTitleLocked
-          ? 'الاسم لسه هيتولّد بالذكاء الاصطناعي بعد ما الأسئلة توصل. استخرج أو ولّد الأسئلة الأول، أو افتح حقل الاسم واكتبه بنفسك.'
-          : 'اكتب اسمًا واضحًا للاختبار.');
+      setState(
+        () => _error = _aiTitleLocked
+            ? 'الاسم لسه هيتولّد بالذكاء الاصطناعي بعد ما الأسئلة توصل. استخرج أو ولّد الأسئلة الأول، أو افتح حقل الاسم واكتبه بنفسك.'
+            : 'اكتب اسمًا واضحًا للاختبار.',
+      );
       return;
     }
     if (!(_formKey.currentState?.validate() ?? false)) return;
     for (final question in _questions) {
       if (!question.isComplete) {
-        setState(() => _error =
-            'اكتب نص كل سؤال، وأول اختيارين على الأقل في أسئلة الاختيار. السؤال المقالي محتاج نصه بس.');
+        setState(
+          () => _error =
+              'اكتب نص كل سؤال، وأول اختيارين على الأقل في أسئلة الاختيار. السؤال المقالي محتاج نصه بس.',
+        );
         return;
       }
     }
     final timeLimit = int.tryParse(_timeLimitController.text.trim()) ?? -1;
     if (timeLimit < 0 || timeLimit > 1440) {
-      setState(() => _error =
-          'الحد الزمني بالدقائق من 0 (مفتوح) لحد 1440. راجعه واحفظ تاني.');
+      setState(
+        () => _error =
+            'الحد الزمني بالدقائق من 0 (مفتوح) لحد 1440. راجعه واحفظ تاني.',
+      );
       return;
     }
     setState(() {
@@ -548,9 +584,11 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Center(
-                  child: QsStamp(
-                      text: _isEditing ? 'اتحفظ التعديل' : 'اتنشر الاختبار',
-                      brass: true)),
+                child: QsStamp(
+                  text: _isEditing ? 'اتحفظ التعديل' : 'اتنشر الاختبار',
+                  brass: true,
+                ),
+              ),
               const SizedBox(height: QsSpace.lg),
               Text(
                 _isEditing
@@ -576,9 +614,11 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       _resetForm();
     } catch (error) {
       if (mounted) {
-        setState(() => _error = error is MobileSessionException
-            ? error.message
-            : 'تعذر حفظ الاختبار. حاول مرة أخرى.');
+        setState(
+          () => _error = error is MobileSessionException
+              ? error.message
+              : 'تعذر حفظ الاختبار. حاول مرة أخرى.',
+        );
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -604,6 +644,8 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       _aiNote = null;
       _aiTitleLocked = false;
       _sourceFileName = '';
+      // Published: the next quiz starts at the chooser again.
+      _enteredDraft = false;
       _formEpoch++;
     });
   }
@@ -622,27 +664,17 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
     final bytes = file.bytes;
     if (bytes == null || bytes.isEmpty) {
       throw const MobileSessionException(
-          'تعذر قراءة الملف من الجهاز. جرّب ملفًا آخر.');
+        'تعذر قراءة الملف من الجهاز. جرّب ملفًا آخر.',
+      );
     }
     return (name: file.name, bytes: bytes);
   }
 
-  /// Legacy attach for a form rendered without the file page (captures):
-  /// pick, then read in place exactly as before.
-  Future<void> _attachAndExtract() async {
-    try {
-      final picked = await _pickFileBytes();
-      if (picked == null || !mounted) return;
-      await _extractBytes(picked.name, picked.bytes);
-    } on MobileSessionException catch (error) {
-      if (mounted) setState(() => _error = error.message);
-    }
-  }
-
-  /// Opens the file process on its own full page (Youssef, 2026-12-28:
-  /// «كل العملية ملهاش صفحه لواحدها»). The door tapped is the page's mode;
-  /// the page returns its result here and only here does the draft change,
-  /// so backing out of it preserves the draft exactly as it was.
+  /// Opens the tapped file method's own screen — extraction and
+  /// generation are different screens, not one page with a switch
+  /// (Youssef, 2026-12-28). The screen returns its result here and only
+  /// here does the draft change, so backing out of it preserves the
+  /// draft exactly as it was and lands back on the chooser.
   Future<void> _openFilePage(String mode) async {
     if (_isEditing || _extracting) return;
     FocusManager.instance.primaryFocus?.unfocus();
@@ -650,33 +682,42 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       _fileMode = mode;
       _filePageAbandoned = false;
     });
+    Future<ExtractionJob> runJob({
+      required String fileName,
+      required Uint8List bytes,
+      required String mode,
+      required int questionCount,
+      required void Function(double fraction) onUploadProgress,
+      required void Function(ExtractionJob job) onJob,
+    }) =>
+        _runFileJob(
+          fileName: fileName,
+          bytes: bytes,
+          mode: mode,
+          questionCount: questionCount,
+          onUploadProgress: onUploadProgress,
+          onJob: onJob,
+        );
     final result = await Navigator.of(context).push<QuizFileProcessResult>(
       QsRoute(
-        builder: (_) => QuizFileProcessScreen(
-          mode: mode,
-          initialFileName: _sourceFileName,
-          initialQuestionCount: _fileQuestionCount,
-          aiTitleLocked: _aiTitleLocked,
-          onToggleAiTitle: _toggleAiTitle,
-          readAiTitleLocked: () => _aiTitleLocked,
-          pickFile: _pickFileBytes,
-          runJob: ({
-            required fileName,
-            required bytes,
-            required mode,
-            required questionCount,
-            required onUploadProgress,
-            required onJob,
-          }) =>
-              _runFileJob(
-            fileName: fileName,
-            bytes: bytes,
-            mode: mode,
-            questionCount: questionCount,
-            onUploadProgress: onUploadProgress,
-            onJob: onJob,
-          ),
-        ),
+        builder: (_) => mode == 'generate'
+            ? QuizFileGenerationScreen(
+                initialFileName: _sourceFileName,
+                initialQuestionCount: _fileQuestionCount,
+                aiTitleLocked: _aiTitleLocked,
+                onToggleAiTitle: _toggleAiTitle,
+                readAiTitleLocked: () => _aiTitleLocked,
+                pickFile: _pickFileBytes,
+                runJob: runJob,
+              )
+            : QuizFileExtractionScreen(
+                initialFileName: _sourceFileName,
+                aiTitleLocked: _aiTitleLocked,
+                onToggleAiTitle: _toggleAiTitle,
+                readAiTitleLocked: () => _aiTitleLocked,
+                pickFile: _pickFileBytes,
+                runJob: runJob,
+              ),
       ),
     );
     if (!mounted || result == null) return;
@@ -743,12 +784,14 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
         onUploadProgress: onUploadProgress,
         onJob: onJob,
         onCreated: (created) {
-          unawaited(widget.jobStore.save(
-            memberId: memberId,
-            jobId: created.id,
-            fileName: fileName,
-            extractionMode: mode,
-          ));
+          unawaited(
+            widget.jobStore.save(
+              memberId: memberId,
+              jobId: created.id,
+              fileName: fileName,
+              extractionMode: mode,
+            ),
+          );
         },
       );
       if (memberId.isNotEmpty) await widget.jobStore.clear(memberId);
@@ -794,8 +837,11 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
   /// Puts a finished job's questions into the form. Shared by a fresh extraction
   /// and by one that finished while the app was closed, so both land the same
   /// way - which is the whole point of keeping the job.
-  void _applyJob(ExtractionJob job, String fileName,
-      {String mode = 'literal'}) {
+  void _applyJob(
+    ExtractionJob job,
+    String fileName, {
+    String mode = 'literal',
+  }) {
     if (job.id.isNotEmpty && !_appliedFileJobIds.add(job.id)) return;
     final drafts = <QuizQuestionDraft>[];
     var essays = 0;
@@ -877,6 +923,7 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
           '${job.warnings.isEmpty ? '' : ' ${job.warnings.join(' ')}'}';
       _error = null;
       _landedSignal++;
+      _enteredDraft = true;
     });
     if (_aiTitleLocked) {
       unawaited(_nameWithAi(fallbackTitle: (job.title ?? '').trim()));
@@ -951,7 +998,9 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
           _extracting = false;
           _extractionNote = null;
           _error = fileJobFailureMessage(
-              mode: remembered.extractionMode, raw: job.error);
+            mode: remembered.extractionMode,
+            raw: job.error,
+          );
         });
         return;
       }
@@ -982,8 +1031,10 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       await widget.jobStore.clear(memberId);
       if (!mounted) return;
       _applyJob(
-          finished, finished.fileName.trim().isEmpty ? name : finished.fileName,
-          mode: remembered.extractionMode);
+        finished,
+        finished.fileName.trim().isEmpty ? name : finished.fileName,
+        mode: remembered.extractionMode,
+      );
     } on ExtractionStillRunning {
       if (!mounted) return;
       // The phone stopped watching; the worker did not stop reading. The
@@ -1053,12 +1104,14 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
         // Written down the moment the job exists: from here it runs on the
         // worker whether the app stays open or not.
         onCreated: (job) {
-          unawaited(widget.jobStore.save(
-            memberId: memberId,
-            jobId: job.id,
-            fileName: fileName,
-            extractionMode: mode,
-          ));
+          unawaited(
+            widget.jobStore.save(
+              memberId: memberId,
+              jobId: job.id,
+              fileName: fileName,
+              extractionMode: mode,
+            ),
+          );
         },
       );
       if (!mounted) return;
@@ -1104,15 +1157,17 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
     var needsReview = 0;
     for (final question in result.questions.take(200)) {
       if (question.isEssay) {
-        drafts.add(QuizQuestionDraft.fromMap({
-          ...question.raw,
-          'type': 'essay',
-          'text': question.text,
-          if (question.correctAnswer.isNotEmpty)
-            'correctAnswer': question.correctAnswer,
-          if (question.explanation.isNotEmpty)
-            'explanation': question.explanation,
-        }));
+        drafts.add(
+          QuizQuestionDraft.fromMap({
+            ...question.raw,
+            'type': 'essay',
+            'text': question.text,
+            if (question.correctAnswer.isNotEmpty)
+              'correctAnswer': question.correctAnswer,
+            if (question.explanation.isNotEmpty)
+              'explanation': question.explanation,
+          }),
+        );
         essays++;
         continue;
       }
@@ -1132,8 +1187,10 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       drafts.add(draft);
     }
     if (drafts.isEmpty) {
-      setState(() => _error =
-          'الذكاء الاصطناعي مرجّعش أسئلة صالحة. جرّب موضوعًا أوضح أو نصًا أطول.');
+      setState(
+        () => _error =
+            'الذكاء الاصطناعي مرجّعش أسئلة صالحة. جرّب موضوعًا أوضح أو نصًا أطول.',
+      );
       return;
     }
     for (final item in _questions) {
@@ -1158,6 +1215,7 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
           '${needsReview > 0 ? '، و$needsReview سؤال محتاج مراجعة الإجابة الصح' : ''}'
           '${essays > 0 ? '، منهم $essays سؤال مقالي تقدر تعدّل إجابته النموذجية' : ''}. راجعهم قبل النشر.';
       _error = null;
+      _enteredDraft = true;
     });
     if (_aiTitleLocked) {
       unawaited(_nameWithAi(fallbackTitle: result.title.trim()));
@@ -1199,16 +1257,20 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
         withData: true,
       );
     } on PlatformException {
-      setState(() => _coverNote =
-          'تعذر فتح اختيار الصور. الاختبار يقدر يتنشر من غير غلاف.');
+      setState(
+        () => _coverNote =
+            'تعذر فتح اختيار الصور. الاختبار يقدر يتنشر من غير غلاف.',
+      );
       return;
     }
     if (picked == null || picked.files.isEmpty || !mounted) return;
     final file = picked.files.first;
     final bytes = file.bytes;
     if (bytes == null || bytes.isEmpty) {
-      setState(() => _coverNote =
-          'تعذر قراءة الصورة من الجهاز. جرّب صورة تانية، أو انشر من غير غلاف.');
+      setState(
+        () => _coverNote =
+            'تعذر قراءة الصورة من الجهاز. جرّب صورة تانية، أو انشر من غير غلاف.',
+      );
       return;
     }
     final refusal = ProfileImageRules.validateSource(
@@ -1236,7 +1298,8 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       );
       if (prepared.length > ProfileImageRules.coverMaxUploadBytes) {
         throw const MobileSessionException(
-            'الصورة كبيرة زيادة حتى بعد تصغيرها. اختر صورة أصغر، أو انشر من غير غلاف.');
+          'الصورة كبيرة زيادة حتى بعد تصغيرها. اختر صورة أصغر، أو انشر من غير غلاف.',
+        );
       }
       final upload = await widget.repository.requestQuizCoverUpload(
         mimeType: 'image/png',
@@ -1255,9 +1318,11 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       _scheduleAutosave();
     } catch (error) {
       if (mounted) {
-        setState(() => _coverNote = error is MobileSessionException
-            ? error.message
-            : 'تعذر رفع الغلاف. الاختبار يقدر يتنشر من غيره، جرّب تاني بعدين.');
+        setState(
+          () => _coverNote = error is MobileSessionException
+              ? error.message
+              : 'تعذر رفع الغلاف. الاختبار يقدر يتنشر من غيره، جرّب تاني بعدين.',
+        );
       }
     } finally {
       if (mounted) setState(() => _coverBusy = false);
@@ -1279,8 +1344,9 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       _aiTitleLocked = true;
       _error = null;
     });
-    final hasQuestions =
-        _questions.any((question) => question.question.text.trim().isNotEmpty);
+    final hasQuestions = _questions.any(
+      (question) => question.question.text.trim().isNotEmpty,
+    );
     if (hasQuestions) unawaited(_nameWithAi());
   }
 
@@ -1335,18 +1401,146 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
     if (chosen.isNotEmpty) _scheduleAutosave();
   }
 
+  /// The draft behind the chooser already holds work worth offering
+  /// back before a new method replaces its questions.
+  bool get _hasDraft =>
+      _titleController.text.trim().isNotEmpty ||
+      _questions.any((question) => question.question.text.trim().isNotEmpty);
+
+  void _backToChooser() {
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() => _enteredDraft = false);
+  }
+
+  /// The chooser tapped a method: open that method's own screen, and
+  /// only that screen. Manual is the draft screen itself; the others
+  /// are pushed routes that return their questions here.
+  void _selectMethod(QuizCreationMethod method) {
+    switch (method) {
+      case QuizCreationMethod.fileExtraction:
+        _openFilePage('literal');
+      case QuizCreationMethod.fileGeneration:
+        _openFilePage('generate');
+      case QuizCreationMethod.topic:
+      case QuizCreationMethod.pastedText:
+      case QuizCreationMethod.voice:
+        _openAiPage(method);
+      case QuizCreationMethod.manual:
+        setState(() => _enteredDraft = true);
+    }
+  }
+
+  /// Opens one AI source's own screen. Backing out returns nothing and
+  /// preserves both the draft and what was typed on that screen (it
+  /// lives in [_aiDraft]); a generated result lands in the draft and
+  /// walks the maker into it for review.
+  Future<void> _openAiPage(QuizCreationMethod method) async {
+    if (_isEditing || _extracting) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    final generator = widget.aiGenerator ?? MobileAiService();
+    final result = await Navigator.of(context).push<QuizAiGenerationResult>(
+      QsRoute(
+        builder: (_) => switch (method) {
+          QuizCreationMethod.pastedText => QuizTextGenerationScreen(
+              generator: generator,
+              draft: _aiDraft,
+              aiTitleLocked: _aiTitleLocked,
+              onToggleAiTitle: _toggleAiTitle,
+              readAiTitleLocked: () => _aiTitleLocked,
+            ),
+          QuizCreationMethod.voice => QuizVoiceGenerationScreen(
+              generator: generator,
+              draft: _aiDraft,
+              aiTitleLocked: _aiTitleLocked,
+              onToggleAiTitle: _toggleAiTitle,
+              readAiTitleLocked: () => _aiTitleLocked,
+            ),
+          _ => QuizTopicGenerationScreen(
+              generator: generator,
+              draft: _aiDraft,
+              aiTitleLocked: _aiTitleLocked,
+              onToggleAiTitle: _toggleAiTitle,
+              readAiTitleLocked: () => _aiTitleLocked,
+            ),
+        },
+      ),
+    );
+    if (!mounted || result == null) return;
+    _onAiGenerated(result.result, result.sourceLabel);
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
     final classroomName = widget.classroomName;
+    final entered = _enteredDraft || _isEditing;
+    final form = QuizCreatorForm(
+      editing: _isEditing,
+      onBack: _isEditing
+          ? (Navigator.of(context).canPop()
+              ? () => Navigator.of(context).pop()
+              : null)
+          : _backToChooser,
+      formKey: _formKey,
+      titleController: _titleController,
+      descriptionController: _descriptionController,
+      categoryController: _categoryController,
+      timeLimitController: _timeLimitController,
+      essayGradingMode: _essayGradingMode,
+      onEssayGradingModeChanged: (mode) {
+        setState(() => _essayGradingMode = mode);
+        _scheduleAutosave();
+      },
+      coverUrl: _coverUrl,
+      coverBusy: _coverBusy,
+      coverNote: _coverNote,
+      onPickCover: _pickCover,
+      onRemoveCover: () {
+        setState(() {
+          _coverUrl = '';
+          _coverNote = null;
+        });
+        _scheduleAutosave();
+      },
+      onToggleAiTitle: _isEditing ? null : _toggleAiTitle,
+      aiTitleLocked: _aiTitleLocked,
+      titleBusy: _titleBusy,
+      sourceFileName: _sourceFileName,
+      fileMode: _fileMode,
+      restorableDraft: _restorableDraft,
+      onRestoreDraft: _restoreDraft,
+      onDiscardDraft: _discardDraft,
+      onFormChanged: _scheduleAutosave,
+      questions: _questions,
+      saving: _saving || _loadingDraft,
+      error: _error,
+      extracting: _extracting,
+      uploadProgress: _uploadProgress,
+      extractionNote: _extractionNote,
+      aiNote: _aiNote,
+      landedSignal: _landedSignal,
+      // Asks the worker again about the job the screen is holding,
+      // without another upload.
+      onResumeJob: _extracting ? _resumeStoredJob : null,
+      onAddQuestion: _addQuestion,
+      onAddEssayQuestion: _addEssayQuestion,
+      onRemoveQuestion: _removeQuestion,
+      onSave: _save,
+      resetSignal: _formEpoch,
+    );
     return SafeArea(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (!_isEditing && classroomName != null && classroomName.isNotEmpty)
+          if (entered &&
+              !_isEditing &&
+              classroomName != null &&
+              classroomName.isNotEmpty)
             Container(
               padding: const EdgeInsets.symmetric(
-                  horizontal: QsSpace.page, vertical: QsSpace.sm),
+                horizontal: QsSpace.page,
+                vertical: QsSpace.sm,
+              ),
               decoration: BoxDecoration(
                 color: t.paperRaised,
                 border: Border(bottom: BorderSide(color: t.line)),
@@ -1365,69 +1559,57 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
               ),
             ),
           Expanded(
-            child: QuizCreatorForm(
-              editing: _isEditing,
-              onBack: _isEditing && Navigator.of(context).canPop()
-                  ? () => Navigator.of(context).pop()
-                  : null,
-              formKey: _formKey,
-              titleController: _titleController,
-              descriptionController: _descriptionController,
-              categoryController: _categoryController,
-              timeLimitController: _timeLimitController,
-              essayGradingMode: _essayGradingMode,
-              onEssayGradingModeChanged: (mode) {
-                setState(() => _essayGradingMode = mode);
-                _scheduleAutosave();
+            child: AnimatedSwitcher(
+              duration: qsReduceMotion(context)
+                  ? QsMotion.reducedFade
+                  : QsMotion.tabSwitch,
+              switchInCurve: QsMotion.easeEnter,
+              switchOutCurve: QsMotion.easeExit,
+              transitionBuilder: (child, animation) {
+                final isRtl = Directionality.of(context) == TextDirection.rtl;
+                final travel = qsReduceMotion(context) ? 0.0 : 0.04;
+                return FadeTransition(
+                  opacity: animation,
+                  child: SlideTransition(
+                    position: Tween<Offset>(
+                      begin: Offset(isRtl ? -travel : travel, 0),
+                      end: Offset.zero,
+                    ).animate(animation),
+                    child: child,
+                  ),
+                );
               },
-              coverUrl: _coverUrl,
-              coverBusy: _coverBusy,
-              coverNote: _coverNote,
-              onPickCover: _pickCover,
-              onRemoveCover: () {
-                setState(() {
-                  _coverUrl = '';
-                  _coverNote = null;
-                });
-                _scheduleAutosave();
-              },
-              onToggleAiTitle: _isEditing ? null : _toggleAiTitle,
-              aiTitleLocked: _aiTitleLocked,
-              titleBusy: _titleBusy,
-              sourceFileName: _sourceFileName,
-              fileMode: _fileMode,
-              fileQuestionCount: _fileQuestionCount,
-              onFileModeChanged: _extracting
-                  ? null
-                  : (mode) => setState(() => _fileMode = mode),
-              onFileQuestionCountChanged: _extracting
-                  ? null
-                  : (count) => setState(() => _fileQuestionCount = count),
-              restorableDraft: _restorableDraft,
-              onRestoreDraft: _restoreDraft,
-              onDiscardDraft: _discardDraft,
-              onFormChanged: _scheduleAutosave,
-              questions: _questions,
-              saving: _saving || _loadingDraft,
-              error: _error,
-              extracting: _extracting,
-              uploadProgress: _uploadProgress,
-              extractionNote: _extractionNote,
-              aiNote: _aiNote,
-              aiGenerator:
-                  _isEditing ? null : (widget.aiGenerator ?? MobileAiService()),
-              onAiGenerated: _onAiGenerated,
-              onAttach: _extracting ? null : _attachAndExtract,
-              onOpenFileDoor: _isEditing ? null : _openFilePage,
-              landedSignal: _landedSignal,
-              // Asks the worker again about the job the screen is holding,
-              // without another upload.
-              onResumeJob: _extracting ? _resumeStoredJob : null,
-              onAddQuestion: _addQuestion,
-              onAddEssayQuestion: _addEssayQuestion,
-              onRemoveQuestion: _removeQuestion,
-              onSave: _save,
-              resetSignal: _formEpoch,
+              child: entered
+                  ? KeyedSubtree(
+                      key: const ValueKey('creator-manual-screen'),
+                      child: _isEditing
+                          ? form
+                          : QuizManualCreatorScreen(
+                              onBackToChooser: _backToChooser,
+                              child: form,
+                            ),
+                    )
+                  : KeyedSubtree(
+                      key: const ValueKey('creator-chooser-screen'),
+                      child: QuizCreationChooserScreen(
+                        onSelect: _selectMethod,
+                        classroomName: classroomName,
+                        sourceFileName: _sourceFileName,
+                        extracting: _extracting,
+                        uploadProgress: _uploadProgress,
+                        extractionNote: _extractionNote,
+                        error: _error,
+                        onResumeJob: _extracting ? _resumeStoredJob : null,
+                        hasDraft: _hasDraft,
+                        onContinueDraft: () =>
+                            setState(() => _enteredDraft = true),
+                        restorableDraftTitle: _restorableDraft?.title,
+                        restorableDraftQuestions:
+                            _restorableDraft?.questions.length ?? 0,
+                        onRestoreDraft: _restoreDraft,
+                        onDiscardDraft: _discardDraft,
+                      ),
+                    ),
             ),
           ),
         ],
@@ -1438,13 +1620,15 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
 
 /// Pure form so the layout can be captured without a repository.
 ///
-/// A four-step wizard (الأساسيات، الأسئلة، الإعدادات، المراجعة والنشر)
-/// over the same fields the one-page form held: state lives in the
-/// controllers and question drafts the screen owns, every step stays
-/// mounted offstage so nothing typed is lost going back and forth, and
-/// the progress segments read live from what is actually typed. Step
-/// blockers only guard navigation; the screen still re-validates
-/// everything before it writes.
+/// The manual / review screen: a four-step wizard (الأساسيات، الأسئلة،
+/// الإعدادات، المراجعة والنشر) over the draft the screen owns. It holds
+/// no creation source of any other method — no file doors, no AI panel,
+/// no tabs; those live on their own screens and land their questions
+/// here. State lives in the controllers and question drafts, every step
+/// stays mounted offstage so nothing typed is lost going back and
+/// forth, and the progress segments read live from what is actually
+/// typed. Step blockers only guard navigation; the screen still
+/// re-validates everything before it writes.
 class QuizCreatorForm extends StatefulWidget {
   const QuizCreatorForm({
     super.key,
@@ -1467,9 +1651,6 @@ class QuizCreatorForm extends StatefulWidget {
     this.titleBusy = false,
     this.sourceFileName = '',
     this.fileMode = 'literal',
-    this.fileQuestionCount = 10,
-    this.onFileModeChanged,
-    this.onFileQuestionCountChanged,
     this.restorableDraft,
     this.onRestoreDraft,
     this.onDiscardDraft,
@@ -1482,10 +1663,6 @@ class QuizCreatorForm extends StatefulWidget {
     this.onResumeJob,
     this.extractionNote,
     this.aiNote,
-    this.aiGenerator,
-    this.onAiGenerated,
-    this.onAttach,
-    this.onOpenFileDoor,
     this.landedSignal = 0,
     required this.onAddQuestion,
     this.onAddEssayQuestion,
@@ -1518,15 +1695,14 @@ class QuizCreatorForm extends StatefulWidget {
   final bool aiTitleLocked;
   final bool titleBusy;
 
-  /// The picked file, named at the top of the basics step, and which door
-  /// reads it: `literal` extracts its own questions, `generate` writes new
-  /// ones from its explanation. Null callbacks freeze the choice while a
-  /// job is running.
+  /// The file the questions came from, when they came from one: its name
+  /// stands first at the top of the basics step, read-only, and
+  /// [fileMode] says how it was read (`literal` extracted its own
+  /// questions, `generate` wrote new ones from its explanation). The
+  /// file itself is chosen and processed on that method's own screen,
+  /// never here.
   final String sourceFileName;
   final String fileMode;
-  final int fileQuestionCount;
-  final ValueChanged<String>? onFileModeChanged;
-  final ValueChanged<int>? onFileQuestionCountChanged;
   final CreatorDraft? restorableDraft;
   final VoidCallback? onRestoreDraft;
   final Future<void> Function()? onDiscardDraft;
@@ -1544,18 +1720,6 @@ class QuizCreatorForm extends StatefulWidget {
 
   /// What the last AI generation landed, shown over the question list.
   final String? aiNote;
-
-  /// The AI generation doors. Null hides the panel (editing an existing
-  /// quiz, or a capture that does not exercise it).
-  final QuizAiGenerator? aiGenerator;
-  final void Function(GeneratedQuizResult result, String sourceLabel)?
-      onAiGenerated;
-  final Future<void> Function()? onAttach;
-
-  /// Opens the file process on its own full page for the tapped door
-  /// (`literal` / `generate`). Null in a capture, where the doors fall back
-  /// to selecting the mode and attaching in place.
-  final ValueChanged<String>? onOpenFileDoor;
 
   /// Bumped by the screen when a file job's questions land in the draft;
   /// the wizard walks to the questions step to review them.
@@ -1607,7 +1771,7 @@ class _QuizCreatorFormState extends State<QuizCreatorForm>
       for (final question in widget.questions) ...[
         question.question,
         question.modelAnswer,
-        ...question.options
+        ...question.options,
       ],
     };
     for (final controller in _listened.difference(wanted)) {
@@ -1625,9 +1789,13 @@ class _QuizCreatorFormState extends State<QuizCreatorForm>
   void initState() {
     super.initState();
     _syncListeners();
-    // A document handed in at open extracts at once: start where its
-    // progress and questions land instead of on the basics.
-    if (widget.extracting) {
+    // A document handed in at open extracts at once, and a source
+    // screen's questions land here already made: start where the
+    // progress and questions are reviewed instead of on the basics.
+    if (!widget.editing &&
+        (widget.extracting ||
+            widget.aiNote != null ||
+            widget.extractionNote != null)) {
       _step = 1;
       _furthestStep = 1;
     }
@@ -1711,7 +1879,7 @@ class _QuizCreatorFormState extends State<QuizCreatorForm>
         _namedOrLocked,
         _anyComplete,
         _timeValid,
-        _named && _allComplete && _timeValid
+        _named && _allComplete && _timeValid,
       ];
 
   /// Why this step cannot be left forwards yet, in words; null to proceed.
@@ -1729,7 +1897,7 @@ class _QuizCreatorFormState extends State<QuizCreatorForm>
             ? null
             : 'اكتب سؤالًا مكتملًا واحدًا على الأقل قبل ما تكمّل — '
                 'سؤال الاختيار محتاج نص وأول اختيارين، والمقالي محتاج نصه بس. '
-                'أو ولّد الأسئلة بالذكاء الاصطناعي، أو استخرجها من ملف.';
+                'أو ارجع لطرق الإنشاء واختر طريقة تانية تجيب الأسئلة.';
       case 2:
         return _timeValid
             ? null
@@ -1773,16 +1941,20 @@ class _QuizCreatorFormState extends State<QuizCreatorForm>
   void _publish() {
     if (!_named) {
       _goTo(0);
-      setState(() => _stepError = widget.aiTitleLocked
-          ? 'الاسم لسه هيتولّد بالذكاء الاصطناعي بعد ما الأسئلة توصل. استخرج أو ولّد الأسئلة الأول، أو افتح حقل الاسم واكتبه بنفسك.'
-          : _stepBlocker(0));
+      setState(
+        () => _stepError = widget.aiTitleLocked
+            ? 'الاسم لسه هيتولّد بالذكاء الاصطناعي بعد ما الأسئلة توصل. استخرج أو ولّد الأسئلة الأول، أو افتح حقل الاسم واكتبه بنفسك.'
+            : _stepBlocker(0),
+      );
       return;
     }
     if (!_allComplete) {
       _goTo(1);
-      setState(() => _stepError =
-          'لسه فيه أسئلة ناقصة. اكتب نص كل سؤال، وأول اختيارين على الأقل '
-              'في أسئلة الاختيار. السؤال المقالي محتاج نصه بس.');
+      setState(
+        () => _stepError =
+            'لسه فيه أسئلة ناقصة. اكتب نص كل سؤال، وأول اختيارين على الأقل '
+                'في أسئلة الاختيار. السؤال المقالي محتاج نصه بس.',
+      );
       return;
     }
     if (!_timeValid) {
@@ -1851,8 +2023,9 @@ class _QuizCreatorFormState extends State<QuizCreatorForm>
                           child: AnimatedBuilder(
                             animation: _transition,
                             builder: (context, child) {
-                              final curved = QsMotion.easeTravel
-                                  .transform(_transition.value);
+                              final curved = QsMotion.easeTravel.transform(
+                                _transition.value,
+                              );
                               final isRtl = Directionality.of(context) ==
                                   TextDirection.rtl;
                               // Forward in RTL travels leftwards, so the
@@ -1900,10 +2073,7 @@ class _QuizCreatorFormState extends State<QuizCreatorForm>
                           gradient: LinearGradient(
                             begin: Alignment.topCenter,
                             end: Alignment.bottomCenter,
-                            colors: [
-                              t.paper.withValues(alpha: 0),
-                              t.paper,
-                            ],
+                            colors: [t.paper.withValues(alpha: 0), t.paper],
                           ),
                         ),
                       ),
@@ -1915,7 +2085,11 @@ class _QuizCreatorFormState extends State<QuizCreatorForm>
             if (_stepError != null || widget.error != null)
               Padding(
                 padding: const EdgeInsets.fromLTRB(
-                    QsSpace.page, QsSpace.sm, QsSpace.page, 0),
+                  QsSpace.page,
+                  QsSpace.sm,
+                  QsSpace.page,
+                  0,
+                ),
                 child: _CreatorErrorBox(
                   stepError: _stepError,
                   error: widget.error,
@@ -1985,7 +2159,7 @@ class _CreatorHeader extends StatelessWidget {
             ? 'الأسئلة زي ما سبتها. عدّل اللي تحبه خطوة خطوة، والحفظ في الآخر.'
             : 'اسم واضح ووصف قصير وغلاف اختياري.';
       case 1:
-        return 'ولّدها أو استخرجها من ملف أو اكتبها — كله في قائمة واحدة.';
+        return 'راجع الأسئلة وعدّلها أو اكتبها بنفسك — كلها في قائمة واحدة.';
       case 2:
         return 'التصنيف والوقت وتصحيح المقالي.';
       default:
@@ -2003,8 +2177,12 @@ class _CreatorHeader extends StatelessWidget {
     // line of guidance, a small counter, then the ribbon and the state
     // chips at micro size.
     return Container(
-      padding:
-          const EdgeInsets.fromLTRB(QsSpace.page, QsSpace.sm, QsSpace.page, 6),
+      padding: const EdgeInsets.fromLTRB(
+        QsSpace.page,
+        QsSpace.sm,
+        QsSpace.page,
+        6,
+      ),
       decoration: BoxDecoration(
         color: t.paperRaised,
         border: Border(bottom: BorderSide(color: t.line)),
@@ -2028,8 +2206,11 @@ class _CreatorHeader extends StatelessWidget {
                       shape: BoxShape.circle,
                       border: Border.all(color: t.line),
                     ),
-                    child: Icon(Icons.arrow_forward_rounded,
-                        size: 17, color: t.inkSoft),
+                    child: Icon(
+                      Icons.arrow_forward_rounded,
+                      size: 17,
+                      color: t.inkSoft,
+                    ),
                   ),
                 ),
                 const SizedBox(width: QsSpace.sm),
@@ -2047,8 +2228,9 @@ class _CreatorHeader extends StatelessWidget {
                       _purpose,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: QsType.micro(t)
-                          .copyWith(fontSize: 11.5, height: 1.35),
+                      style: QsType.micro(
+                        t,
+                      ).copyWith(fontSize: 11.5, height: 1.35),
                     ),
                   ],
                 ),
@@ -2057,9 +2239,10 @@ class _CreatorHeader extends StatelessWidget {
               Text(
                 '${step + 1}/${labels.length}',
                 style: QsType.micro(t).copyWith(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w900,
-                    color: t.accent),
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w900,
+                  color: t.accent,
+                ),
               ),
             ],
           ),
@@ -2126,11 +2309,7 @@ class _SummaryChips extends StatelessWidget {
     ];
     // Wrapped, not scrolled: the strip used to run off the screen edge and
     // cut the last chip mid-word («الوقت مفتـ…»). Every state now reads whole.
-    return Wrap(
-      spacing: QsSpace.sm,
-      runSpacing: QsSpace.sm,
-      children: chips,
-    );
+    return Wrap(spacing: QsSpace.sm, runSpacing: QsSpace.sm, children: chips);
   }
 
   Widget _timeChip() {
@@ -2185,8 +2364,9 @@ class _SummaryChip extends StatelessWidget {
           Text(
             label,
             maxLines: 1,
-            style: QsType.micro(t).copyWith(
-                fontSize: 10.5, color: fg, fontWeight: FontWeight.w800),
+            style: QsType.micro(
+              t,
+            ).copyWith(fontSize: 10.5, color: fg, fontWeight: FontWeight.w800),
           ),
         ],
       ),
@@ -2220,8 +2400,10 @@ class _CreatorSection extends StatelessWidget {
           Text(title, style: QsType.cardTitle(t).copyWith(fontSize: 15)),
           if (subtitle != null) ...[
             const SizedBox(height: 2),
-            Text(subtitle!,
-                style: QsType.micro(t).copyWith(fontSize: 11.5, height: 1.4)),
+            Text(
+              subtitle!,
+              style: QsType.micro(t).copyWith(fontSize: 11.5, height: 1.4),
+            ),
           ],
           const SizedBox(height: 10),
           child,
@@ -2295,8 +2477,11 @@ class _WizardProgress extends StatelessWidget {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             if (valid[i] && i != step) ...[
-                              Icon(Icons.check_rounded,
-                                  size: 13, color: t.accent),
+                              Icon(
+                                Icons.check_rounded,
+                                size: 13,
+                                color: t.accent,
+                              ),
                               const SizedBox(width: 3),
                             ],
                             Text(
@@ -2355,7 +2540,11 @@ class _WizardNavBar extends StatelessWidget {
     // as chrome pinned under the step, not as one more block in the form.
     return Container(
       padding: const EdgeInsets.fromLTRB(
-          QsSpace.page, QsSpace.sm, QsSpace.page, QsSpace.sm),
+        QsSpace.page,
+        QsSpace.sm,
+        QsSpace.page,
+        QsSpace.sm,
+      ),
       decoration: BoxDecoration(
         color: t.paperRaised,
         border: Border(top: BorderSide(color: t.line)),
@@ -2407,14 +2596,19 @@ class _BasicsStep extends StatelessWidget {
     final t = context.qs;
     return ListView(
       key: const PageStorageKey('creator-step-basics'),
-      padding: EdgeInsets.fromLTRB(QsSpace.page, QsSpace.md, QsSpace.page,
-          QsSpace.bottomBarClearanceFor(context)),
+      padding: EdgeInsets.fromLTRB(
+        QsSpace.page,
+        QsSpace.md,
+        QsSpace.page,
+        QsSpace.bottomBarClearanceFor(context),
+      ),
       children: [
-        // The file comes first: its name at the very top, then the two
-        // doors that read it, then the quiz's own name under them.
-        if (!form.editing &&
-            (form.onAttach != null || form.onOpenFileDoor != null)) ...[
-          QsRise(child: _SourceFileCard(form: form)),
+        // The file comes first: when the questions came from a file,
+        // its name stands at the very top, read-only, over the quiz's
+        // own name. Choosing or processing a file happens on that
+        // method's own screen, never here.
+        if (!form.editing && form.sourceFileName.trim().isNotEmpty) ...[
+          QsRise(child: _SourceFileBanner(form: form)),
           const SizedBox(height: QsSpace.lg),
         ],
         if (form.restorableDraft != null) ...[
@@ -2442,13 +2636,16 @@ class _BasicsStep extends StatelessWidget {
                   textInputAction: TextInputAction.next,
                   maxLength: 160,
                   decoration: InputDecoration(
-                      labelText: 'اسم الاختبار',
-                      hintText: form.aiTitleLocked
-                          ? 'هيتولّد بالذكاء الاصطناعي بعد الأسئلة'
-                          : null,
-                      prefixIcon: Icon(form.aiTitleLocked
+                    labelText: 'اسم الاختبار',
+                    hintText: form.aiTitleLocked
+                        ? 'هيتولّد بالذكاء الاصطناعي بعد الأسئلة'
+                        : null,
+                    prefixIcon: Icon(
+                      form.aiTitleLocked
                           ? Icons.lock_rounded
-                          : Icons.title_rounded)),
+                          : Icons.title_rounded,
+                    ),
+                  ),
                   validator: (value) =>
                       !form.aiTitleLocked && (value ?? '').trim().length < 2
                           ? 'اكتب اسمًا واضحًا للاختبار.'
@@ -2460,8 +2657,9 @@ class _BasicsStep extends StatelessWidget {
                   maxLines: 2,
                   maxLength: 4000,
                   decoration: const InputDecoration(
-                      labelText: 'الوصف (اختياري)',
-                      prefixIcon: Icon(Icons.notes_rounded)),
+                    labelText: 'الوصف (اختياري)',
+                    prefixIcon: Icon(Icons.notes_rounded),
+                  ),
                 ),
                 if (form.onToggleAiTitle != null) ...[
                   const SizedBox(height: QsSpace.md),
@@ -2514,169 +2712,61 @@ class _BasicsStep extends StatelessWidget {
   }
 }
 
-/// The two file doors, first thing on the basics step: the file's name at
-/// the top, then each door as its own full-width button. Tapping a door
-/// opens the whole process on its own page (Youssef, 2026-12-28) — attach,
-/// settings, progress and result live there, not squeezed into this step.
-///
-/// The doors are separate and labelled by where the answers come from:
-/// extraction takes the questions already in the file with the file's own
-/// answers, generation writes new questions from the file's explanation.
-/// Neither falls back into the other.
-class _SourceFileCard extends StatelessWidget {
-  const _SourceFileCard({required this.form});
+/// The source file, named first at the top of the basics step when the
+/// questions came from one. Read-only: which file and how it was read,
+/// with no door, button or switch — extraction and generation each
+/// live on their own screen, reached from the method chooser.
+class _SourceFileBanner extends StatelessWidget {
+  const _SourceFileBanner({required this.form});
 
   final QuizCreatorForm form;
-
-  void _openDoor(String mode) {
-    final opener = form.onOpenFileDoor;
-    if (opener != null) {
-      opener(mode);
-      return;
-    }
-    // A capture without the page: selecting the door is all it can show.
-    form.onFileModeChanged?.call(mode);
-  }
 
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
     final generate = form.fileMode == 'generate';
     final fileName = form.sourceFileName.trim();
-    final running = form.extracting;
     return QsCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const QsIconTile(icon: Icons.upload_file_rounded, size: 38),
-              const SizedBox(width: QsSpace.sm),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      fileName.isEmpty ? 'لسه مفيش ملف مختار' : fileName,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: QsType.cardTitle(t),
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      running
-                          ? generate
-                              ? 'بيتم توليد أسئلة جديدة من شرح الملف دلوقتي.'
-                              : 'بيتم استخراج الأسئلة الموجودة في الملف دلوقتي.'
-                          : fileName.isEmpty
-                              ? 'اختار باب، وكل العملية هتتم في صفحته: إرفاق الملف والإعدادات والتقدم والنتيجة.'
-                              : 'ده الملف اللي الأسئلة هتيجي منه. اختار باب عشان تكمّل في صفحته.',
-                      style: QsType.small(t).copyWith(height: 1.55),
-                    ),
-                  ],
+          QsIconTile(
+            icon: generate
+                ? Icons.auto_awesome_rounded
+                : Icons.fact_check_outlined,
+            size: 38,
+          ),
+          const SizedBox(width: QsSpace.sm),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  fileName,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: QsType.cardTitle(t),
                 ),
-              ),
-            ],
+                const SizedBox(height: 3),
+                Text(
+                  form.extracting
+                      ? generate
+                          ? 'بيتم توليد أسئلة جديدة من شرح الملف دلوقتي.'
+                          : 'بيتم استخراج الأسئلة الموجودة في الملف دلوقتي.'
+                      : generate
+                          ? 'الأسئلة اتولّدت من شرح الملف ده. راجعها وعدّلها قبل النشر.'
+                          : 'الأسئلة والإجابات اتستخرجت من الملف ده نفسه. راجعها وعدّلها قبل النشر.',
+                  style: QsType.small(t).copyWith(height: 1.55),
+                ),
+              ],
+            ),
           ),
-          const SizedBox(height: QsSpace.md),
-          _FileModeButton(
-            icon: Icons.fact_check_outlined,
-            title: 'استخراج الأسئلة الموجودة',
-            subtitle: 'الأسئلة والإجابات من الملف نفسه، من غير توليد.',
-            selected: !generate,
-            onTap: running ? null : () => _openDoor('literal'),
-          ),
-          const SizedBox(height: QsSpace.sm),
-          _FileModeButton(
-            icon: Icons.auto_awesome_rounded,
-            title: 'توليد أسئلة جديدة من ملف',
-            subtitle: 'أسئلة جديدة مكتوبة من شرح الملف، بالعدد اللي تختاره.',
-            selected: generate,
-            onTap: running ? null : () => _openDoor('generate'),
-          ),
-          const SizedBox(height: QsSpace.sm),
-          Text(
-            extractionRetentionNote,
-            style: QsType.micro(t).copyWith(height: 1.5),
+          const SizedBox(width: QsSpace.sm),
+          QsPill(
+            label: generate ? 'توليد من ملف' : 'استخراج من ملف',
+            tone: QsPillTone.brass,
           ),
         ],
-      ),
-    );
-  }
-}
-
-/// One of the two file doors: a full-width row that opens the process page
-/// for its mode. Selection animates (colour, border, check) unless the
-/// member asked the system for reduced motion.
-class _FileModeButton extends StatelessWidget {
-  const _FileModeButton({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final bool selected;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = context.qs;
-    final reduceMotion = qsReduceMotion(context);
-    return QsPressable(
-      borderRadius: QsRadius.tile,
-      onTap: onTap,
-      semanticLabel: title,
-      child: AnimatedContainer(
-        duration: reduceMotion ? QsMotion.reducedFade : QsMotion.tabSwitch,
-        curve: QsMotion.easeEnter,
-        padding: const EdgeInsets.all(QsSpace.sm),
-        decoration: BoxDecoration(
-          color: selected
-              ? t.accent.withValues(alpha: t.isDark ? .16 : .09)
-              : t.paperRaised,
-          borderRadius: BorderRadius.circular(QsRadius.tile),
-          border: Border.all(
-            color: selected ? t.accent : t.lineStrong,
-            width: selected ? 1.6 : 1,
-          ),
-        ),
-        child: Row(
-          children: [
-            QsIconTile(icon: icon, size: 36),
-            const SizedBox(width: QsSpace.sm),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: QsType.small(t).copyWith(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w900,
-                      color: t.ink,
-                      height: 1.4,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    subtitle,
-                    style: QsType.micro(t).copyWith(height: 1.45),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: QsSpace.sm),
-            // Forward in RTL points to the end side: the left.
-            Icon(Icons.arrow_back_rounded,
-                size: 18, color: onTap == null ? t.inkFaint : t.accent),
-          ],
-        ),
       ),
     );
   }
@@ -2699,16 +2789,25 @@ class _RunningJobStrip extends StatelessWidget {
     final t = context.qs;
     final percent = (progress.clamp(0.0, 1.0) * 100).round();
     return Padding(
-      padding:
-          const EdgeInsets.fromLTRB(QsSpace.page, QsSpace.sm, QsSpace.page, 0),
+      padding: const EdgeInsets.fromLTRB(
+        QsSpace.page,
+        QsSpace.sm,
+        QsSpace.page,
+        0,
+      ),
       child: Container(
         padding: const EdgeInsets.fromLTRB(
-            QsSpace.sm, QsSpace.sm, QsSpace.xs, QsSpace.sm),
+          QsSpace.sm,
+          QsSpace.sm,
+          QsSpace.xs,
+          QsSpace.sm,
+        ),
         decoration: BoxDecoration(
           color: t.accent.withValues(alpha: t.isDark ? .14 : .07),
           borderRadius: BorderRadius.circular(QsRadius.tile),
           border: Border.all(
-              color: t.accent.withValues(alpha: t.isDark ? .4 : .28)),
+            color: t.accent.withValues(alpha: t.isDark ? .4 : .28),
+          ),
         ),
         child: Row(
           children: [
@@ -2720,8 +2819,9 @@ class _RunningJobStrip extends StatelessWidget {
                 children: [
                   Text(
                     'بيتقرأ الملف دلوقتي',
-                    style: QsType.small(t)
-                        .copyWith(fontWeight: FontWeight.w900, height: 1.4),
+                    style: QsType.small(
+                      t,
+                    ).copyWith(fontWeight: FontWeight.w900, height: 1.4),
                   ),
                   if (percent > 0)
                     Text(
@@ -2738,14 +2838,15 @@ class _RunningJobStrip extends StatelessWidget {
                 semanticLabel: 'حدّث حالة القراءة',
                 minHitSize: 40,
                 child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
                   child: Text(
                     'حدّث',
-                    style: QsType.micro(t).copyWith(
-                      color: t.accent,
-                      fontWeight: FontWeight.w900,
-                    ),
+                    style: QsType.micro(
+                      t,
+                    ).copyWith(color: t.accent, fontWeight: FontWeight.w900),
                   ),
                 ),
               ),
@@ -2756,21 +2857,11 @@ class _RunningJobStrip extends StatelessWidget {
   }
 }
 
-/// A file door from either step: the full page when the screen provides
-/// one, otherwise the capture fallback of selecting the mode and attaching
-/// in place.
-void _openFileDoor(QuizCreatorForm form, String mode) {
-  final opener = form.onOpenFileDoor;
-  if (opener != null) {
-    opener(mode);
-    return;
-  }
-  form.onFileModeChanged?.call(mode);
-  form.onAttach?.call();
-}
-
-/// Step 2 — الأسئلة: every door that fills the list (AI topic / paste /
-/// voice, file extraction, typing by hand) over the editable questions.
+/// Step 2 — الأسئلة: the editable question list, and only that. Every
+/// method that fills it (file extraction, file generation, topic,
+/// pasted text, voice) has its own screen and lands its questions
+/// here; writing by hand happens in the cards below. No source form,
+/// door or tab stands on this step.
 class _QuestionsStep extends StatelessWidget {
   const _QuestionsStep({required this.form, required this.completeQuestions});
 
@@ -2782,78 +2873,35 @@ class _QuestionsStep extends StatelessWidget {
     final t = context.qs;
     return ListView(
       key: const PageStorageKey('creator-step-questions'),
-      padding: EdgeInsets.fromLTRB(QsSpace.page, QsSpace.md, QsSpace.page,
-          QsSpace.bottomBarClearanceFor(context)),
+      padding: EdgeInsets.fromLTRB(
+        QsSpace.page,
+        QsSpace.md,
+        QsSpace.page,
+        QsSpace.bottomBarClearanceFor(context),
+      ),
       children: [
+        // The file's name first when the questions came from one, the
+        // same read-only banner the basics step carries.
+        if (!form.editing && form.sourceFileName.trim().isNotEmpty) ...[
+          QsRise(child: _SourceFileBanner(form: form)),
+          const SizedBox(height: QsSpace.lg),
+        ],
         const QsRise(
+          index: 1,
           child: QsSectionHeader(
-            title: 'إضافة الأسئلة',
+            title: 'مراجعة الأسئلة وتعديلها',
             subtitle:
-                'اختار الطريقة اللي تناسبك — كلها بتقع في نفس القائمة تحت وتتراجع قبل النشر.',
+                'دي الأسئلة اللي هتتنشر. عدّل أي سؤال أو اكتب أسئلة جديدة بنفسك تحت، ولو عايز الأسئلة تيجي بطريقة تانية ارجع لطرق الإنشاء من السهم اللي فوق.',
           ),
         ),
-        if (form.aiGenerator != null && form.onAiGenerated != null) ...[
+        if (form.extracting) ...[
           const SizedBox(height: QsSpace.md),
           QsRise(
-            index: 1,
-            child: CreatorAiPanel(
-              generator: form.aiGenerator!,
-              onGenerated: form.onAiGenerated!,
-            ),
-          ),
-        ],
-        const SizedBox(height: QsSpace.md),
-        QsRise(
-          index: 2,
-          child: QsCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                        child:
-                            Text('الأسئلة من ملف', style: QsType.cardTitle(t))),
-                    const QsIconTile(icon: Icons.upload_file_rounded, size: 38),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  form.sourceFileName.trim().isEmpty
-                      ? 'PDF أو Word أو نص، لحد 12 ميجابايت. اختار باب، وكل العملية هتتم في صفحته، والأسئلة هترجع هنا تراجعها قبل النشر.'
-                      : '«${form.sourceFileName.trim()}» — اختار باب عشان تكمّل في صفحته، والأسئلة هترجع هنا تراجعها قبل النشر.',
-                  style: QsType.small(t).copyWith(height: 1.6),
-                ),
-                const SizedBox(height: QsSpace.md),
-                _FileModeButton(
-                  icon: Icons.fact_check_outlined,
-                  title: 'استخراج الأسئلة الموجودة',
-                  subtitle: 'الأسئلة والإجابات من الملف نفسه، من غير توليد.',
-                  selected: form.fileMode != 'generate',
-                  onTap: form.extracting
-                      ? null
-                      : () => _openFileDoor(form, 'literal'),
-                ),
-                const SizedBox(height: QsSpace.sm),
-                _FileModeButton(
-                  icon: Icons.auto_awesome_rounded,
-                  title: 'توليد أسئلة جديدة من ملف',
-                  subtitle:
-                      'أسئلة جديدة مكتوبة من شرح الملف، بالعدد اللي تختاره.',
-                  selected: form.fileMode == 'generate',
-                  onTap: form.extracting
-                      ? null
-                      : () => _openFileDoor(form, 'generate'),
-                ),
-                if (!form.extracting) ...[
-                  const SizedBox(height: QsSpace.sm),
-                  Text(
-                    extractionRetentionNote,
-                    style: QsType.micro(t).copyWith(height: 1.5),
-                  ),
-                ],
-                if (form.extracting) ...[
-                  const SizedBox(height: QsSpace.md),
+            index: 2,
+            child: QsCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
                   QsProgressBar(
                     value: (form.uploadProgress.clamp(0.0, 1.0) * 100).round(),
                     total: 100,
@@ -2863,32 +2911,45 @@ class _QuestionsStep extends StatelessWidget {
                             : 'بيتستخرج من الملف دلوقتي'
                         : 'بيترفع الملف',
                   ),
+                  if (form.extractionNote != null) ...[
+                    const SizedBox(height: QsSpace.sm),
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        form.extractionNote!,
+                        style: QsType.small(t).copyWith(height: 1.6),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: QsSpace.md),
                   const _ExtractionSkeleton(),
                 ],
-                if (form.extractionNote != null) ...[
-                  const SizedBox(height: QsSpace.md),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(
-                        form.extracting
-                            ? Icons.hourglass_top_rounded
-                            : Icons.fact_check_outlined,
-                        size: 17,
-                        color: t.accent,
-                      ),
-                      const SizedBox(width: 7),
-                      Expanded(
-                          child: Text(form.extractionNote!,
-                              style: QsType.small(t).copyWith(height: 1.6))),
-                    ],
-                  ),
-                ],
-              ],
+              ),
             ),
           ),
-        ),
+        ],
+        if (!form.extracting && form.extractionNote != null) ...[
+          const SizedBox(height: QsSpace.md),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                form.extracting
+                    ? Icons.hourglass_top_rounded
+                    : Icons.fact_check_outlined,
+                size: 17,
+                color: t.accent,
+              ),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  form.extractionNote!,
+                  style: QsType.small(t).copyWith(height: 1.6),
+                ),
+              ),
+            ],
+          ),
+        ],
         const SizedBox(height: QsSpace.xl),
         QsRise(
           index: 3,
@@ -2921,25 +2982,6 @@ class _QuestionsStep extends StatelessWidget {
             ],
           ),
         ),
-        if (form.extractionNote != null) ...[
-          const SizedBox(height: QsSpace.md),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(
-                form.extracting
-                    ? Icons.hourglass_top_rounded
-                    : Icons.fact_check_outlined,
-                size: 17,
-                color: t.accent,
-              ),
-              const SizedBox(width: 7),
-              Expanded(
-                  child: Text(form.extractionNote!,
-                      style: QsType.small(t).copyWith(height: 1.6))),
-            ],
-          ),
-        ],
         if (form.aiNote != null) ...[
           const SizedBox(height: QsSpace.md),
           Container(
@@ -2948,7 +2990,8 @@ class _QuestionsStep extends StatelessWidget {
               color: t.accent.withValues(alpha: t.isDark ? .14 : .08),
               borderRadius: BorderRadius.circular(QsRadius.tile),
               border: Border.all(
-                  color: t.accent.withValues(alpha: t.isDark ? .4 : .3)),
+                color: t.accent.withValues(alpha: t.isDark ? .4 : .3),
+              ),
             ),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -2956,8 +2999,11 @@ class _QuestionsStep extends StatelessWidget {
                 Icon(Icons.auto_awesome_rounded, size: 17, color: t.accent),
                 const SizedBox(width: 7),
                 Expanded(
-                    child: Text(form.aiNote!,
-                        style: QsType.small(t).copyWith(height: 1.6))),
+                  child: Text(
+                    form.aiNote!,
+                    style: QsType.small(t).copyWith(height: 1.6),
+                  ),
+                ),
               ],
             ),
           ),
@@ -2982,17 +3028,19 @@ class _QuestionsStep extends StatelessWidget {
             children: [
               Expanded(
                 child: QsGhostButton(
-                    label: 'إضافة سؤال اختيار',
-                    icon: Icons.add_rounded,
-                    onPressed: form.onAddQuestion),
+                  label: 'إضافة سؤال اختيار',
+                  icon: Icons.add_rounded,
+                  onPressed: form.onAddQuestion,
+                ),
               ),
               if (form.onAddEssayQuestion != null) ...[
                 const SizedBox(width: QsSpace.sm),
                 Expanded(
                   child: QsGhostButton(
-                      label: 'إضافة سؤال مقالي',
-                      icon: Icons.edit_note_rounded,
-                      onPressed: form.onAddEssayQuestion),
+                    label: 'إضافة سؤال مقالي',
+                    icon: Icons.edit_note_rounded,
+                    onPressed: form.onAddEssayQuestion,
+                  ),
                 ),
               ],
             ],
@@ -3014,8 +3062,12 @@ class _SettingsStep extends StatelessWidget {
   Widget build(BuildContext context) {
     return ListView(
       key: const PageStorageKey('creator-step-settings'),
-      padding: EdgeInsets.fromLTRB(QsSpace.page, QsSpace.md, QsSpace.page,
-          QsSpace.bottomBarClearanceFor(context)),
+      padding: EdgeInsets.fromLTRB(
+        QsSpace.page,
+        QsSpace.md,
+        QsSpace.page,
+        QsSpace.bottomBarClearanceFor(context),
+      ),
       children: [
         QsRise(
           child: _CreatorSection(
@@ -3028,8 +3080,9 @@ class _SettingsStep extends StatelessWidget {
                   controller: form.categoryController,
                   maxLength: 80,
                   decoration: const InputDecoration(
-                      labelText: 'التصنيف',
-                      prefixIcon: Icon(Icons.category_outlined)),
+                    labelText: 'التصنيف',
+                    prefixIcon: Icon(Icons.category_outlined),
+                  ),
                 ),
                 if (form.timeLimitController != null) ...[
                   const SizedBox(height: 4),
@@ -3038,8 +3091,9 @@ class _SettingsStep extends StatelessWidget {
                     keyboardType: TextInputType.number,
                     inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                     decoration: const InputDecoration(
-                        labelText: 'الحد الزمني بالدقائق (0 يعني مفتوح)',
-                        prefixIcon: Icon(Icons.timer_outlined)),
+                      labelText: 'الحد الزمني بالدقائق (0 يعني مفتوح)',
+                      prefixIcon: Icon(Icons.timer_outlined),
+                    ),
                   ),
                 ],
               ],
@@ -3112,8 +3166,12 @@ class _ReviewStep extends StatelessWidget {
         form.questions.isNotEmpty && completeQuestions == form.questions.length;
     return ListView(
       key: const PageStorageKey('creator-step-review'),
-      padding: EdgeInsets.fromLTRB(QsSpace.page, QsSpace.md, QsSpace.page,
-          QsSpace.bottomBarClearanceFor(context)),
+      padding: EdgeInsets.fromLTRB(
+        QsSpace.page,
+        QsSpace.md,
+        QsSpace.page,
+        QsSpace.bottomBarClearanceFor(context),
+      ),
       children: [
         QsRise(
           child: _CreatorSection(
@@ -3134,8 +3192,10 @@ class _ReviewStep extends StatelessWidget {
                       errorBuilder: (_, __, ___) => Container(
                         height: 120,
                         color: t.paperDeep,
-                        child:
-                            Icon(Icons.broken_image_outlined, color: t.inkSoft),
+                        child: Icon(
+                          Icons.broken_image_outlined,
+                          color: t.inkSoft,
+                        ),
                       ),
                     ),
                   ),
@@ -3147,10 +3207,12 @@ class _ReviewStep extends StatelessWidget {
                 ),
                 if (description.isNotEmpty) ...[
                   const SizedBox(height: 6),
-                  Text(description,
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      style: QsType.small(t).copyWith(height: 1.6)),
+                  Text(
+                    description,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: QsType.small(t).copyWith(height: 1.6),
+                  ),
                 ],
                 const SizedBox(height: QsSpace.md),
                 const Divider(height: 1),
@@ -3227,9 +3289,12 @@ class _ReviewStep extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text('تحسين أخير',
-                    style: QsType.small(t)
-                        .copyWith(fontWeight: FontWeight.w800, color: t.ink)),
+                Text(
+                  'تحسين أخير',
+                  style: QsType.small(
+                    t,
+                  ).copyWith(fontWeight: FontWeight.w800, color: t.ink),
+                ),
                 const SizedBox(height: QsSpace.sm),
                 QsGhostButton(
                   label: form.titleBusy
@@ -3269,8 +3334,10 @@ class _ReviewRow extends StatelessWidget {
         children: [
           SizedBox(
             width: 96,
-            child: Text(label,
-                style: QsType.small(t).copyWith(fontWeight: FontWeight.w800)),
+            child: Text(
+              label,
+              style: QsType.small(t).copyWith(fontWeight: FontWeight.w800),
+            ),
           ),
           const SizedBox(width: QsSpace.sm),
           Expanded(child: Text(value, style: QsType.small(t))),
@@ -3310,10 +3377,13 @@ class _ChecklistRow extends StatelessWidget {
             ),
             const SizedBox(width: QsSpace.sm),
             Expanded(
-              child: Text(label,
-                  style: QsType.small(t).copyWith(
-                      fontWeight: FontWeight.w800,
-                      color: done ? t.ink : t.brick)),
+              child: Text(
+                label,
+                style: QsType.small(t).copyWith(
+                  fontWeight: FontWeight.w800,
+                  color: done ? t.ink : t.brick,
+                ),
+              ),
             ),
             Icon(Icons.chevron_left_rounded, size: 18, color: t.inkSoft),
           ],
@@ -3351,18 +3421,24 @@ class _CreatorErrorBox extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 if (stepError != null)
-                  Text(stepError!,
-                      style: QsType.small(t).copyWith(
-                          color: t.brick,
-                          fontWeight: FontWeight.w800,
-                          height: 1.6)),
+                  Text(
+                    stepError!,
+                    style: QsType.small(t).copyWith(
+                      color: t.brick,
+                      fontWeight: FontWeight.w800,
+                      height: 1.6,
+                    ),
+                  ),
                 if (error != null) ...[
                   if (stepError != null) const SizedBox(height: 4),
-                  Text(error!,
-                      style: QsType.small(t).copyWith(
-                          color: t.brick,
-                          fontWeight: FontWeight.w800,
-                          height: 1.6)),
+                  Text(
+                    error!,
+                    style: QsType.small(t).copyWith(
+                      color: t.brick,
+                      fontWeight: FontWeight.w800,
+                      height: 1.6,
+                    ),
+                  ),
                   const SizedBox(height: 4),
                   Text(
                     'شغلك زي ما هو ما ضاعش. راجع اللي فوق وجرّب تاني، أو اكتب الأسئلة يدويًا في خطوة الأسئلة.',
@@ -3411,11 +3487,12 @@ class _ExtractionSkeleton extends StatelessWidget {
 }
 
 class _QuestionCard extends StatefulWidget {
-  const _QuestionCard(
-      {required this.index,
-      required this.state,
-      required this.canRemove,
-      required this.onRemove});
+  const _QuestionCard({
+    required this.index,
+    required this.state,
+    required this.canRemove,
+    required this.onRemove,
+  });
 
   final int index;
   final QuizQuestionDraft state;
@@ -3440,13 +3517,17 @@ class _QuestionCardState extends State<_QuestionCard> {
           Row(
             children: [
               QsPill(
-                  label: qsIsolate('${widget.index + 1}'),
-                  tone: QsPillTone.brass,
-                  filled: true),
+                label: qsIsolate('${widget.index + 1}'),
+                tone: QsPillTone.brass,
+                filled: true,
+              ),
               const SizedBox(width: 8),
               Expanded(
-                  child: Text('السؤال ${widget.index + 1}',
-                      style: QsType.cardTitle(t).copyWith(fontSize: 15))),
+                child: Text(
+                  'السؤال ${widget.index + 1}',
+                  style: QsType.cardTitle(t).copyWith(fontSize: 15),
+                ),
+              ),
               QsPill(
                 label: state.isComplete ? 'مكتمل' : 'ناقص',
                 icon: state.isComplete
@@ -3468,8 +3549,11 @@ class _QuestionCardState extends State<_QuestionCard> {
                       borderRadius: BorderRadius.circular(QsRadius.tile),
                       border: Border.all(color: t.lineStrong),
                     ),
-                    child: Icon(Icons.delete_outline_rounded,
-                        size: 18, color: t.brick),
+                    child: Icon(
+                      Icons.delete_outline_rounded,
+                      size: 18,
+                      color: t.brick,
+                    ),
                   ),
                 ),
             ],
@@ -3479,8 +3563,9 @@ class _QuestionCardState extends State<_QuestionCard> {
             controller: state.question,
             maxLines: 3,
             decoration: const InputDecoration(
-                labelText: 'نص السؤال',
-                prefixIcon: Icon(Icons.help_outline_rounded)),
+              labelText: 'نص السؤال',
+              prefixIcon: Icon(Icons.help_outline_rounded),
+            ),
           ),
           if (state.imageUrl.trim().isNotEmpty) ...[
             const SizedBox(height: QsSpace.md),
@@ -3503,9 +3588,12 @@ class _QuestionCardState extends State<_QuestionCard> {
             ),
           ],
           const SizedBox(height: QsSpace.md),
-          Text('نوع السؤال',
-              style: QsType.micro(t)
-                  .copyWith(fontWeight: FontWeight.w800, color: t.inkSoft)),
+          Text(
+            'نوع السؤال',
+            style: QsType.micro(
+              t,
+            ).copyWith(fontWeight: FontWeight.w800, color: t.inkSoft),
+          ),
           const SizedBox(height: QsSpace.xs),
           Row(
             children: [
@@ -3543,8 +3631,9 @@ class _QuestionCardState extends State<_QuestionCard> {
               maxLines: 4,
               maxLength: 4000,
               decoration: const InputDecoration(
-                  labelText: 'الإجابة النموذجية (اختيارية)',
-                  prefixIcon: Icon(Icons.fact_check_outlined)),
+                labelText: 'الإجابة النموذجية (اختيارية)',
+                prefixIcon: Icon(Icons.fact_check_outlined),
+              ),
             ),
             Text(
               'الطالب بيكتب إجابته، ودي المرجع اللي التصحيح بيقارن بيه. مش بتظهر للطالب قبل ما يسلّم.',
@@ -3553,9 +3642,12 @@ class _QuestionCardState extends State<_QuestionCard> {
           ] else ...[
             Row(
               children: [
-                Text('الاختيارات',
-                    style: QsType.micro(t).copyWith(
-                        fontWeight: FontWeight.w800, color: t.inkSoft)),
+                Text(
+                  'الاختيارات',
+                  style: QsType.micro(
+                    t,
+                  ).copyWith(fontWeight: FontWeight.w800, color: t.inkSoft),
+                ),
                 const SizedBox(width: QsSpace.sm),
                 Expanded(
                   child: Text(
@@ -3622,8 +3714,9 @@ class _QuestionCardState extends State<_QuestionCard> {
                     Expanded(
                       child: TextField(
                         controller: state.options[index],
-                        decoration:
-                            InputDecoration(labelText: 'الاختيار ${index + 1}'),
+                        decoration: InputDecoration(
+                          labelText: 'الاختيار ${index + 1}',
+                        ),
                       ),
                     ),
                   ],
@@ -3709,8 +3802,10 @@ class _DraftRestoreCard extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('فيه مسودة محفوظة على الجهاز',
-                        style: QsType.cardTitle(t).copyWith(fontSize: 15)),
+                    Text(
+                      'فيه مسودة محفوظة على الجهاز',
+                      style: QsType.cardTitle(t).copyWith(fontSize: 15),
+                    ),
                     Text(
                       '«$title» — ${draft.questions.length} سؤال. تكمل من مكان ما وقفت؟',
                       style: QsType.small(t).copyWith(height: 1.6),

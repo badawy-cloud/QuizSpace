@@ -75,6 +75,7 @@ import { canReadQuizForEssayGrade } from '../essayGradeAccess';
 import { checkAiDailyCap } from '../aiDailyCaps';
 import { latestCosmoFile } from '../cosmoFiles';
 import { createDeferredReply } from '../cosmoDeferred';
+import { wantsAudioReply, wantsPdfReply } from '../cosmoReplyMedia';
 import { DEFERRED_FILE_LIFETIME_MS, deferredFilePath, signFileToken, storeDeferredFile } from '../deferredFile';
 import { signSourceFile, uploadSourceFile } from '../cosmoQuizHandoff';
 import { COSMO_CONVERT_INSTRUCTION, COSMO_EDIT_INSTRUCTION, COSMO_MAX_TOOL_ROUNDS, COSMO_PDF_INSTRUCTION, COSMO_TOOL_INSTRUCTION, detectEditIntent, detectConvertIntent, detectPdfIntent, runCosmoEditLoop, runCosmoConvertLoop, runCosmoPdfLoop, COSMO_FILE_DONE_TEXT, fileDeliveryText, deliverFileViaTool, detectFileIntent, detectQuizIntent, enforceFileTruth, parseToolCall, recoverUnkeptPromise, runCosmoTool } from '../cosmoTools';
@@ -2451,7 +2452,7 @@ ${extraInstruction}`;
     }
     const history = Array.isArray(body.history)
       ? body.history
-          .slice(-5)
+          .slice(-12)
           .filter(
             (message: any) =>
               (message?.role === 'user' || message?.role === 'model') && typeof message.text === 'string',
@@ -2500,7 +2501,7 @@ ${extraInstruction}`;
     const reasoning_effort = await getAccountReasoningEffort(request, env, userId, body.effort);
     const history = Array.isArray(body.history)
       ? body.history
-          .slice(-5)
+          .slice(-12)
           .filter(
             (message: any) =>
               (message?.role === 'user' || message?.role === 'model') && typeof message.text === 'string',
@@ -2661,18 +2662,21 @@ ${extraInstruction}`;
         prompt: question,
         history,
         filePath: storedPath,
+        wantsAudio: wantsAudioReply(typeof body.prompt === 'string' ? body.prompt : ''),
+        wantsPdf: wantsPdfReply(typeof body.prompt === 'string' ? body.prompt : ''),
       });
       if (deferred.ok) {
-        meta.setAiOperation('cosmo_deferred'); meta.setAiProvider('cosmo-gateway'); meta.setAiModel('instinct');
-        await logAiPerformance(env, authHeader, { user_id: userId, operation: 'cosmo_deferred', provider: 'cosmo-gateway', model: 'instinct', status: 'success', latency_ms: Date.now() - startTime });
+        meta.setAiOperation('cosmo_deferred'); meta.setAiProvider('cosmo-gateway'); meta.setAiModel('agent-pool');
+        await logAiPerformance(env, authHeader, { user_id: userId, operation: 'cosmo_deferred', provider: 'cosmo-gateway', model: 'agent-pool', status: 'success', latency_ms: Date.now() - startTime });
         return json({ text: stripEmoji(deferred.text), deferred: true }, 200, headers);
       }
       deferReason = `start:${deferred.reason}`;
     }
     messages.push({ role: 'user', content: await prepareCosmoUserContent(body, env, userId) });
 
-    // Plain text turns go to Youssef's assistant gateway first. Attachments, file/quiz intents and
-    // answer review keep their existing tool/provider paths, so PDF/file behaviour is unchanged.
+    // Plain text turns go to the isolated agent pool through the gateway first, with this chat's
+    // full context; tool/file/quiz turns and answer review keep their existing paths, and a pool
+    // timeout or daily limit falls back to the current models below.
     if (!isAnswerReviewRequest && !hasAttachment && !detectFileIntent(body.prompt, false) && !detectQuizIntent(body.prompt)) {
       const gateway = await tryCosmoGateway(env, { prompt: body.prompt, history, conversationId: body.conversationId, userId: String(userId), explain: body.cosmoExplain === true });
       if (gateway) {
@@ -2900,7 +2904,7 @@ ${extraInstruction}`;
     }
     const history = Array.isArray(body.history)
       ? body.history
-          .slice(-5)
+          .slice(-12)
           .filter(
             (message: any) =>
               (message?.role === 'user' || message?.role === 'model') && typeof message.text === 'string',

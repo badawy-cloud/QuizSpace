@@ -1,9 +1,16 @@
 import type { Env } from './platform';
 import { apiFailure, apiFailureFrom } from './apiFailure';
+import { COSMO_CHAT_FILE_RETENTION_SECONDS } from './cosmoRetention';
 
 /** Private bucket for files Cosmo builds. Only the worker (service key) writes, signs and deletes. */
 export const COSMO_FILES_BUCKET = 'cosmo-generated-files';
-export const COSMO_FILE_TTL_SECONDS = 3600;
+/**
+ * A generated Cosmo chat file lives at most three days (owner's order,
+ * 2026-12-28, cosmoRetention.ts): the signed link and the stored bytes die
+ * at the same mark, so the agent can still reach the file in a follow-up
+ * inside the window and nothing of the member's stays stored past it.
+ */
+export const COSMO_FILE_TTL_SECONDS = COSMO_CHAT_FILE_RETENTION_SECONDS;
 export const COSMO_FILE_MAX_BYTES = 8 * 1024 * 1024;
 const MIME: Record<string, string> = { docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', pdf: 'application/pdf', txt: 'text/plain; charset=utf-8', md: 'text/markdown; charset=utf-8', csv: 'text/csv; charset=utf-8' };
 
@@ -37,8 +44,8 @@ async function ensureBucket(env: Env) {
  * fetch the bytes until it expires, exactly like a share link. This was chosen on purpose: the links are tapped from
  * WhatsApp on a phone, where the browser has no session, so a route that required the caller's token would fail at the
  * moment the feature is used. What protects the file is the rest of this design: unguessable uuid paths in a private
- * bucket (no public object route, a tokenless sign request is refused), a 60-minute signature, deletion within 15
- * minutes after, and the link only ever being shown to the owner in their own chat. Do not "fix" this into an
+ * bucket (no public object route, a tokenless sign request is refused), a three-day signature (the owner's Cosmo chat
+ * retention window), deletion within 15 minutes after, and the link only ever being shown to the owner in their own chat. Do not "fix" this into an
  * identity-bound stream without solving the no-session download case first.
  */
 /** Whether this format can be stored and signed. Every kind an edit tool can produce has to be in here. */
@@ -96,13 +103,13 @@ async function list(env: Env, prefix: string): Promise<Entry[]> {
 }
 
 /**
- * Deletes every generated file older than the one-hour link lifetime. Runs from the cron trigger every 15 minutes, so
- * the guarantee is: the signed link dies at exactly 60 minutes, and the stored bytes are gone within 15 minutes after.
- * Never describe this to a user as "deleted after an hour".
+ * Deletes every generated file older than the three-day Cosmo chat window. Runs from the cron trigger every
+ * 15 minutes, so the guarantee is: the signed link dies at exactly three days, and the stored bytes are gone
+ * within 15 minutes after. Never describe this to a user as "deleted after three days" without that margin.
  */
-export async function deleteExpiredCosmoFiles(env: Env): Promise<number> {
+export async function deleteExpiredCosmoFiles(env: Env, now = Date.now()): Promise<number> {
   if (!cosmoFilesConfigured(env)) return 0;
-  const cutoff = Date.now() - COSMO_FILE_TTL_SECONDS * 1000;
+  const cutoff = now - COSMO_FILE_TTL_SECONDS * 1000;
   let top: Entry[];
   try { top = await list(env, ''); } catch { return 0; } // bucket not created yet: nothing to clean
   const stale: string[] = [];

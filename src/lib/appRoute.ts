@@ -1,4 +1,5 @@
 import { isPrimaryAppHost } from './siteUrl';
+import { hasUnknownCreateSubRoute, isCreateMethodSlug } from './createMethod';
 
 export interface RouteLocation {
   pathname: string;
@@ -85,7 +86,12 @@ export function resolveActiveTab(searchParams: SearchParamsLike, loc: RouteLocat
   // Check search params first. The value comes from the address bar, so it is validated the same
   // way a dashboard sub-route is: an unknown tab must not leave the app on an empty screen.
   const tabParam = searchParams.get('tab');
-  if (tabParam) return resolveDashboardTab(tabParam, Boolean(searchParams.get('quizId')));
+  if (tabParam) {
+    const methodParam = searchParams.get('method');
+    if (tabParam === 'create' && methodParam && !isCreateMethodSlug(methodParam)) return 'not-found';
+    return resolveDashboardTab(tabParam, Boolean(searchParams.get('quizId')));
+  }
+  if (hasUnknownCreateSubRoute(loc)) return 'not-found';
 
   // Check pathname
   const path = loc.pathname;
@@ -95,7 +101,15 @@ export function resolveActiveTab(searchParams: SearchParamsLike, loc: RouteLocat
     pathParts = pathParts.slice(1);
   }
   if (pathParts[0] === 'dashboard' && pathParts[1]) {
+    // /dashboard/create/<method> is a creation-method page; an unknown method
+    // is not-found, never the chooser pretending the address was fine.
+    if (pathParts[1] === 'create' && pathParts[2]) {
+      return isCreateMethodSlug(pathParts[2]) ? 'create' : 'not-found';
+    }
     return resolveDashboardTab(pathParts[1]);
+  }
+  if (pathParts[0] === 'create' && pathParts[1]) {
+    return isCreateMethodSlug(pathParts[1]) ? 'create' : 'not-found';
   }
   if (pathParts[0] === 'quiz' && pathParts[1]) {
     return 'quiz';
@@ -131,7 +145,13 @@ export function resolveActiveTab(searchParams: SearchParamsLike, loc: RouteLocat
     const hashClean = hash.replace(/^#\/?/, '').split('?')[0];
     const parts = hashClean.split('/');
     if (parts[0] === 'dashboard' && parts[1]) {
+      if (parts[1] === 'create' && parts[2]) {
+        return isCreateMethodSlug(parts[2]) ? 'create' : 'not-found';
+      }
       return resolveDashboardTab(parts[1]);
+    }
+    if (parts[0] === 'create' && parts[1]) {
+      return isCreateMethodSlug(parts[1]) ? 'create' : 'not-found';
     }
     if (parts[0] === 'quiz' && parts[1]) {
       return 'quiz';

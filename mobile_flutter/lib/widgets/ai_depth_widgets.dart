@@ -8,23 +8,59 @@ import '../design/qs_tokens.dart';
 import '../design/qs_widgets.dart';
 import '../services/mobile_ai_service.dart';
 
-/// The creator's AI doors on one paper card: «بالذكاء الاصطناعي» (a
-/// topic becomes questions), «لصق نص» (pasted source text becomes
-/// questions) and «من الصوت» (a dictated or picked recording is
-/// transcribed, then becomes questions). The panel owns only its
-/// form; the questions land in the creator's editable list through
+/// One AI creation source. Each source is its own screen in the app
+/// (Youssef, 2026-12-28: «من ملف و من نص و من كذا كل واحد ليه صفحه
+/// لواحدها»); there is no tab or mode switch between them anywhere.
+enum CreatorAiSource { topic, pastedText, voice }
+
+/// What the maker typed into the AI source screens, owned by the creator
+/// screen rather than by any one source page: backing out of the topic
+/// page and walking back in finds the topic exactly as it was left, and
+/// the same for the pasted text, the transcript and the shared settings.
+class CreatorAiDraft {
+  final topic = TextEditingController();
+  final pastedText = TextEditingController();
+  final transcript = TextEditingController();
+  int count = 10;
+  String difficulty = 'متوازن';
+  String language = 'تلقائي';
+  final Set<String> types = {'mcq', 'tf', 'essay'};
+
+  void dispose() {
+    topic.dispose();
+    pastedText.dispose();
+    transcript.dispose();
+  }
+}
+
+/// One AI source on one paper card: «من موضوع» (a topic becomes
+/// questions), «من نص ملصق» (pasted source text becomes questions) or
+/// «من الصوت» (a dictated or picked recording is transcribed, then
+/// becomes questions) — whichever [source] the screen that hosts this
+/// panel was opened for, and no other. The panel owns only its form;
+/// the questions land in the creator's editable list through
 /// [onGenerated], and nothing is saved until the maker publishes.
 class CreatorAiPanel extends StatefulWidget {
   const CreatorAiPanel({
     super.key,
+    required this.source,
     required this.generator,
     required this.onGenerated,
+    this.draft,
   });
 
+  /// The one source this panel is. Fixed for the panel's whole life.
+  final CreatorAiSource source;
   final QuizAiGenerator generator;
 
-  /// The generated quiz and which door made it («الموضوع» / «النص الملصق»),
-  /// for the note the creator shows over the filled list.
+  /// The maker's typed input, kept by the creator so leaving this
+  /// source's screen and returning preserves it. Null in a capture,
+  /// where the panel keeps its own.
+  final CreatorAiDraft? draft;
+
+  /// The generated quiz and which source made it («الموضوع» /
+  /// «النص الملصق» / «التسجيل الصوتي»), for the note the creator shows
+  /// over the filled list.
   final void Function(GeneratedQuizResult result, String sourceLabel)
       onGenerated;
 
@@ -42,18 +78,25 @@ class _CreatorAiPanelState extends State<CreatorAiPanel> {
     'essay': 'مقالي',
   };
 
-  int _tab = 0;
-  final _topicController = TextEditingController();
-  final _pasteController = TextEditingController();
-  final _transcriptController = TextEditingController();
+  /// The typed input lives in the draft the creator owns, so this page
+  /// can be left and re-entered without losing it. A capture that hands
+  /// in no draft gets a private one, disposed with the panel.
+  late final CreatorAiDraft _draft = widget.draft ?? CreatorAiDraft();
+  TextEditingController get _topicController => _draft.topic;
+  TextEditingController get _pasteController => _draft.pastedText;
+  TextEditingController get _transcriptController => _draft.transcript;
+  int get _count => _draft.count;
+  set _count(int value) => _draft.count = value;
+  String get _difficulty => _draft.difficulty;
+  set _difficulty(String value) => _draft.difficulty = value;
+  String get _language => _draft.language;
+  set _language(String value) => _draft.language = value;
+  Set<String> get _types => _draft.types;
+
   final _speech = SpeechToText();
   bool _listening = false;
   bool _transcribing = false;
   String? _voiceNote;
-  int _count = 10;
-  String _difficulty = 'متوازن';
-  String _language = 'تلقائي';
-  final Set<String> _types = {'mcq', 'tf', 'essay'};
   bool _generating = false;
   int _done = 0;
   int _total = 0;
@@ -62,9 +105,7 @@ class _CreatorAiPanelState extends State<CreatorAiPanel> {
   @override
   void dispose() {
     if (_listening) _speech.cancel();
-    _topicController.dispose();
-    _pasteController.dispose();
-    _transcriptController.dispose();
+    if (widget.draft == null) _draft.dispose();
     super.dispose();
   }
 
@@ -99,8 +140,10 @@ class _CreatorAiPanelState extends State<CreatorAiPanel> {
     );
     if (!mounted) return;
     if (!available) {
-      setState(() => _error =
-          'الإدخال الصوتي مش متاح على الجهاز ده. اتأكد إن إذن المايك مفتوح، أو اختر ملفًا صوتيًا.');
+      setState(
+        () => _error =
+            'الإدخال الصوتي مش متاح على الجهاز ده. اتأكد إن إذن المايك مفتوح، أو اختر ملفًا صوتيًا.',
+      );
       return;
     }
     String? locale;
@@ -141,7 +184,8 @@ class _CreatorAiPanelState extends State<CreatorAiPanel> {
             _transcriptController.text =
                 current.isEmpty ? words : '$current $words';
             _transcriptController.selection = TextSelection.collapsed(
-                offset: _transcriptController.text.length);
+              offset: _transcriptController.text.length,
+            );
           });
         } else {
           setState(() => _voiceNote = words);
@@ -155,8 +199,10 @@ class _CreatorAiPanelState extends State<CreatorAiPanel> {
   Future<void> _pickAudio() async {
     final service = _voiceService;
     if (service == null) {
-      setState(() => _error =
-          'التفريغ الصوتي مش متاح في النسخة دي. جرّب الإملاء بالمايك.');
+      setState(
+        () => _error =
+            'التفريغ الصوتي مش متاح في النسخة دي. جرّب الإملاء بالمايك.',
+      );
       return;
     }
     if (_generating || _transcribing || _listening) return;
@@ -180,7 +226,8 @@ class _CreatorAiPanelState extends State<CreatorAiPanel> {
     final bytes = file.bytes;
     if (bytes == null || bytes.isEmpty) {
       setState(
-          () => _error = 'تعذر قراءة الملف الصوتي من الجهاز. جرّب ملفًا آخر.');
+        () => _error = 'تعذر قراءة الملف الصوتي من الجهاز. جرّب ملفًا آخر.',
+      );
       return;
     }
     setState(() {
@@ -200,8 +247,9 @@ class _CreatorAiPanelState extends State<CreatorAiPanel> {
         _voiceNote = null;
         final current = _transcriptController.text.trim();
         _transcriptController.text = current.isEmpty ? text : '$current\n$text';
-        _transcriptController.selection =
-            TextSelection.collapsed(offset: _transcriptController.text.length);
+        _transcriptController.selection = TextSelection.collapsed(
+          offset: _transcriptController.text.length,
+        );
       });
     } catch (error) {
       if (!mounted) return;
@@ -232,29 +280,36 @@ class _CreatorAiPanelState extends State<CreatorAiPanel> {
 
   Future<void> _generate() async {
     if (_generating) return;
-    final fromPaste = _tab == 1;
-    final fromVoice = _tab == 2;
+    final fromPaste = widget.source == CreatorAiSource.pastedText;
+    final fromVoice = widget.source == CreatorAiSource.voice;
     final topic = _topicController.text.trim();
     final pasted = _pasteController.text.trim();
     final transcript = _transcriptController.text.trim();
     if (!fromPaste && !fromVoice && topic.isEmpty) {
       setState(
-          () => _error = 'اكتب موضوع الاختبار الأول، زي «أساسيات الكيمياء».');
+        () => _error = 'اكتب موضوع الاختبار الأول، زي «أساسيات الكيمياء».',
+      );
       return;
     }
     if (fromPaste && pasted.length < 40) {
-      setState(() =>
-          _error = 'الصق نصًا أطول شوية (فقرة على الأقل) عشان تطلع منه أسئلة.');
+      setState(
+        () => _error =
+            'الصق نصًا أطول شوية (فقرة على الأقل) عشان تطلع منه أسئلة.',
+      );
       return;
     }
     if (fromVoice && transcript.length < 40) {
-      setState(() => _error =
-          'سجّل شرحًا أطول شوية أو اختر ملفًا صوتيًا، عشان تطلع منه أسئلة.');
+      setState(
+        () => _error =
+            'سجّل شرحًا أطول شوية أو اختر ملفًا صوتيًا، عشان تطلع منه أسئلة.',
+      );
       return;
     }
     if (fromVoice && _voiceService == null) {
-      setState(() => _error =
-          'التوليد من الصوت مش متاح في النسخة دي. جرّب تبويب النص الملصق.');
+      setState(
+        () => _error =
+            'التوليد من الصوت مش متاح في النسخة دي. ارجع واختر طريقة تانية.',
+      );
       return;
     }
     FocusManager.instance.primaryFocus?.unfocus();
@@ -297,12 +352,13 @@ class _CreatorAiPanelState extends State<CreatorAiPanel> {
       if (!mounted) return;
       setState(() => _generating = false);
       widget.onGenerated(
-          result,
-          fromVoice
-              ? 'التسجيل الصوتي'
-              : fromPaste
-                  ? 'النص الملصق'
-                  : 'الموضوع');
+        result,
+        fromVoice
+            ? 'التسجيل الصوتي'
+            : fromPaste
+                ? 'النص الملصق'
+                : 'الموضوع',
+      );
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -314,6 +370,28 @@ class _CreatorAiPanelState extends State<CreatorAiPanel> {
     }
   }
 
+  String get _title => switch (widget.source) {
+        CreatorAiSource.topic => 'توليد أسئلة من موضوع',
+        CreatorAiSource.pastedText => 'توليد أسئلة من نص ملصق',
+        CreatorAiSource.voice => 'توليد أسئلة من الصوت',
+      };
+
+  String get _subtitle => switch (widget.source) {
+        CreatorAiSource.topic =>
+          'اكتب الموضوع التعليمي، وهيتولّد أسئلة جديدة عنه تراجعها '
+              'وتعدلها قبل النشر. ده توليد لأسئلة جديدة، مش استخراج '
+              'لأسئلة موجودة في ملف، والتوليد بيستبدل الأسئلة الحالية.',
+        CreatorAiSource.pastedText =>
+          'الصق النص، وهيتولّد أسئلة جديدة منه تراجعها وتعدلها قبل '
+              'النشر. ده توليد لأسئلة جديدة من النص، مش استخراج '
+              'لأسئلة موجودة في ملف، والتوليد بيستبدل الأسئلة الحالية.',
+        CreatorAiSource.voice =>
+          'سجّل شرحك بصوتك أو اختر تسجيلًا، وهيتولّد أسئلة جديدة منه '
+              'تراجعها وتعدلها قبل النشر. ده توليد لأسئلة جديدة، مش '
+              'استخراج لأسئلة موجودة في ملف، والتوليد بيستبدل الأسئلة '
+              'الحالية.',
+      };
+
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
@@ -324,35 +402,25 @@ class _CreatorAiPanelState extends State<CreatorAiPanel> {
           Row(
             children: [
               Expanded(
-                child: Text('توليد الأسئلة بالذكاء الاصطناعي',
-                    style: QsType.section(t).copyWith(fontSize: 18)),
+                child: Text(
+                  _title,
+                  style: QsType.section(t).copyWith(fontSize: 18),
+                ),
               ),
-              const QsIconTile(icon: Icons.auto_awesome_rounded, size: 38),
+              QsIconTile(
+                icon: switch (widget.source) {
+                  CreatorAiSource.topic => Icons.lightbulb_outline_rounded,
+                  CreatorAiSource.pastedText => Icons.content_paste_rounded,
+                  CreatorAiSource.voice => Icons.mic_rounded,
+                },
+                size: 38,
+              ),
             ],
           ),
           const SizedBox(height: 6),
-          Text(
-            'اكتب موضوعًا أو الصق نصًا أو سجّل شرحك بصوتك، وهيتولّد أسئلة جديدة تنزل في نفس الصفحة تحت عشان تراجعها وتعدلها قبل النشر. ده توليد لأسئلة جديدة، مش استخراج لأسئلة موجودة في ملف. التوليد بيستبدل الأسئلة الحالية.',
-            style: QsType.small(t).copyWith(height: 1.6),
-          ),
+          Text(_subtitle, style: QsType.small(t).copyWith(height: 1.6)),
           const SizedBox(height: QsSpace.md),
-          QsSegmentedTabs(
-            labels: const ['من موضوع', 'لصق نص', 'من الصوت'],
-            icons: const [
-              Icons.auto_awesome_rounded,
-              Icons.content_paste_rounded,
-              Icons.mic_rounded
-            ],
-            selectedIndex: _tab,
-            onSelect: _generating
-                ? (_) {}
-                : (index) => setState(() {
-                      _tab = index;
-                      _error = null;
-                    }),
-          ),
-          const SizedBox(height: QsSpace.md),
-          if (_tab == 0) ...[
+          if (widget.source == CreatorAiSource.topic) ...[
             TextField(
               controller: _topicController,
               enabled: !_generating,
@@ -378,7 +446,7 @@ class _CreatorAiPanelState extends State<CreatorAiPanel> {
               selected: {_language},
               onSelect: (value) => setState(() => _language = value),
             ),
-          ] else if (_tab == 1) ...[
+          ] else if (widget.source == CreatorAiSource.pastedText) ...[
             TextField(
               controller: _pasteController,
               enabled: !_generating,
@@ -431,8 +499,9 @@ class _CreatorAiPanelState extends State<CreatorAiPanel> {
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: QsType.micro(t).copyWith(
-                    color: _listening ? t.brick : t.inkSoft,
-                    fontWeight: FontWeight.w800),
+                  color: _listening ? t.brick : t.inkSoft,
+                  fontWeight: FontWeight.w800,
+                ),
               ),
             ],
             const SizedBox(height: QsSpace.sm),
@@ -462,9 +531,7 @@ class _CreatorAiPanelState extends State<CreatorAiPanel> {
           _ChipRow(
             label: 'أنواع الأسئلة',
             options: _typeLabels.values.toList(growable: false),
-            selected: {
-              for (final type in _types) _typeLabels[type]!,
-            },
+            selected: {for (final type in _types) _typeLabels[type]!},
             onSelect: (label) {
               final type = _typeLabels.entries
                   .firstWhere((entry) => entry.value == label)
@@ -497,15 +564,81 @@ class _CreatorAiPanelState extends State<CreatorAiPanel> {
           QsPrimaryButton(
             label: _generating
                 ? 'بيتم التوليد...'
-                : (_tab == 0
-                    ? 'توليد الاختبار الآن'
-                    : _tab == 1
-                        ? 'توليد الأسئلة من النص'
-                        : 'توليد الأسئلة من التسجيل'),
+                : switch (widget.source) {
+                    CreatorAiSource.topic => 'توليد الاختبار الآن',
+                    CreatorAiSource.pastedText => 'توليد الأسئلة من النص',
+                    CreatorAiSource.voice => 'توليد الأسئلة من التسجيل',
+                  },
             icon: _generating ? null : Icons.auto_awesome_rounded,
             busy: _generating,
             onPressed:
                 _generating || _transcribing || _listening ? null : _generate,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// «ولّد الاسم بالذكاء الاصطناعي»: the AI-name lock, shown on every
+/// creation source's own screen (file extraction, file generation,
+/// topic, pasted text, voice) so locking the name is never a trip back
+/// to another screen. The lock itself lives in the creator draft; this
+/// card only shows and toggles it. [verb] names the source's process
+/// («الاستخراج» / «التوليد») in the explanation.
+class AiTitleLockCard extends StatelessWidget {
+  const AiTitleLockCard({
+    super.key,
+    required this.locked,
+    required this.verb,
+    required this.onToggle,
+  });
+
+  final bool locked;
+  final String verb;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return QsCard(
+      padding: const EdgeInsets.all(QsSpace.md),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(
+                locked ? Icons.lock_rounded : Icons.auto_awesome_rounded,
+                size: 18,
+                color: t.accent,
+              ),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(child: Text('اسم الاختبار', style: QsType.cardTitle(t))),
+              if (locked)
+                const QsPill(
+                  label: 'مقفول للذكاء الاصطناعي',
+                  tone: QsPillTone.neutral,
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            locked
+                ? 'حقل الاسم مقفول. أول ما $verb يخلص والأسئلة توصل، '
+                    'الذكاء الاصطناعي هيسمّي الاختبار منها ويفتح الحقل '
+                    'عشان تعدّله لو حبيت.'
+                : 'اضغط الزر فيتقفل حقل الاسم، والذكاء الاصطناعي يسمّي '
+                    'الاختبار بعد ما الأسئلة توصل من $verb.',
+            style: QsType.small(t).copyWith(height: 1.65),
+          ),
+          const SizedBox(height: QsSpace.md),
+          QsGhostButton(
+            label: locked
+                ? 'الاسم مقفول — اضغط للإلغاء'
+                : 'ولّد الاسم بالذكاء الاصطناعي',
+            icon: locked ? Icons.lock_rounded : Icons.auto_awesome_rounded,
+            onPressed: onToggle,
           ),
         ],
       ),
@@ -533,9 +666,12 @@ class _ChipRow extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(label,
-            style: QsType.micro(t)
-                .copyWith(fontSize: 12.5, fontWeight: FontWeight.w800)),
+        Text(
+          label,
+          style: QsType.micro(
+            t,
+          ).copyWith(fontSize: 12.5, fontWeight: FontWeight.w800),
+        ),
         const SizedBox(height: 6),
         Wrap(
           spacing: QsSpace.sm,
@@ -670,7 +806,10 @@ class _AiErrorBox extends StatelessWidget {
             child: Text(
               message,
               style: QsType.small(t).copyWith(
-                  color: t.brick, fontWeight: FontWeight.w800, height: 1.6),
+                color: t.brick,
+                fontWeight: FontWeight.w800,
+                height: 1.6,
+              ),
             ),
           ),
         ],
@@ -724,8 +863,11 @@ class _CosmoModeBarState extends State<CosmoModeBar> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final context = _selectedKey.currentContext;
       if (context != null) {
-        Scrollable.ensureVisible(context,
-            alignment: 0.5, duration: Duration.zero);
+        Scrollable.ensureVisible(
+          context,
+          alignment: 0.5,
+          duration: Duration.zero,
+        );
       }
     });
   }
@@ -766,9 +908,10 @@ class _CosmoModeBarState extends State<CosmoModeBar> {
           ],
           const SizedBox(width: QsSpace.md),
           Container(
-              width: 1,
-              margin: const EdgeInsets.symmetric(vertical: 8),
-              color: t.lineStrong),
+            width: 1,
+            margin: const EdgeInsets.symmetric(vertical: 8),
+            color: t.lineStrong,
+          ),
           const SizedBox(width: QsSpace.md),
           Semantics(
             toggled: webSearch,
@@ -825,7 +968,10 @@ class _AiExplainCardState extends State<AiExplainCard> {
   bool _loading = false;
 
   String get _key => _explanationKey(
-      widget.questionText, widget.options, widget.correctAnswer);
+        widget.questionText,
+        widget.options,
+        widget.correctAnswer,
+      );
 
   @override
   void initState() {
@@ -881,14 +1027,19 @@ class _AiExplainCardState extends State<AiExplainCard> {
               children: [
                 Icon(Icons.auto_awesome_rounded, size: 16, color: t.accent),
                 const SizedBox(width: 6),
-                Text('شرح Cosmo',
-                    style: QsType.micro(t)
-                        .copyWith(fontSize: 12.5, fontWeight: FontWeight.w800)),
+                Text(
+                  'شرح Cosmo',
+                  style: QsType.micro(
+                    t,
+                  ).copyWith(fontSize: 12.5, fontWeight: FontWeight.w800),
+                ),
               ],
             ),
             const SizedBox(height: 6),
-            QsBidiText(_explanation!,
-                style: QsType.small(t).copyWith(color: t.ink, height: 1.7)),
+            QsBidiText(
+              _explanation!,
+              style: QsType.small(t).copyWith(color: t.ink, height: 1.7),
+            ),
           ],
         ),
       );

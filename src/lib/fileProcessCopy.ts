@@ -12,14 +12,31 @@
 
 export type FileProcessMode = 'literal' | 'generate';
 
-export function fileModeTitle(mode: FileProcessMode, isAr: boolean): string {
+export type FileProcessSourceKind = 'file' | 'image';
+
+export function fileModeTitle(mode: FileProcessMode, isAr: boolean, sourceKind: FileProcessSourceKind = 'file'): string {
+  if (sourceKind === 'image') {
+    if (mode === 'generate') {
+      return isAr ? 'توليد أسئلة جديدة من محتوى الصورة' : 'Generate new questions from the image';
+    }
+    return isAr ? 'استخراج الأسئلة الموجودة في الصورة' : 'Extract the questions in the image';
+  }
   if (mode === 'generate') {
     return isAr ? 'توليد أسئلة جديدة من شرح الملف' : 'Generate new questions from the file';
   }
   return isAr ? 'استخراج الأسئلة الموجودة في الملف' : 'Extract the questions in the file';
 }
 
-export function fileModeDescription(mode: FileProcessMode, isAr: boolean): string {
+export function fileModeDescription(mode: FileProcessMode, isAr: boolean, sourceKind: FileProcessSourceKind = 'file'): string {
+  if (sourceKind === 'image') {
+    return mode === 'generate'
+      ? (isAr
+        ? 'بنقرأ محتوى الصورة ونكتب أسئلة جديدة منه — أسئلة مولّدة، مش منقولة من الصورة، ومش محتاجة أسئلة جاهزة فيها.'
+        : 'We read the image and write new questions from it — generated questions, not copied from the image, and no ready-made questions need to be in it.')
+      : (isAr
+        ? 'بنستخرج الأسئلة الموجودة أصلًا في الصورة زي ما هي، والإجابات منها فقط — من غير أي توليد أو إجابات مخترعة.'
+        : 'We extract the questions already in the image as they are, with answers from it only — nothing generated, no invented answers.');
+  }
   if (mode === 'generate') {
     return isAr
       ? 'بنقرأ شرح الملف ونكتب أسئلة جديدة منه — أسئلة مولّدة، مش منقولة من الملف، ومش محتاجة أسئلة جاهزة جواه.'
@@ -30,9 +47,11 @@ export function fileModeDescription(mode: FileProcessMode, isAr: boolean): strin
     : 'We extract the questions already in the file as they are, with answers from the file itself only \u2014 nothing generated, no invented answers.';
 }
 
-export function fileStartLabel(mode: FileProcessMode, isAr: boolean): string {
+export function fileStartLabel(mode: FileProcessMode, isAr: boolean, sourceKind: FileProcessSourceKind = 'file'): string {
   if (mode === 'generate') {
-    return isAr ? 'حلّل الملف وولّد الأسئلة' : 'Analyse the file and generate questions';
+    return sourceKind === 'image'
+      ? (isAr ? 'حلّل الصورة وولّد الأسئلة' : 'Analyse the image and generate questions')
+      : (isAr ? 'حلّل الملف وولّد الأسئلة' : 'Analyse the file and generate questions');
   }
   return isAr ? 'استخرج الأسئلة الموجودة فقط' : 'Extract the existing questions only';
 }

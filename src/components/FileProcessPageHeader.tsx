@@ -5,6 +5,7 @@ import {
   fileModeTitle,
   fileResultSummary,
   type FileProcessMode,
+  type FileProcessSourceKind,
 } from '../lib/fileProcessCopy';
 
 export interface FileProcessResult {
@@ -17,8 +18,9 @@ interface FileProcessPageHeaderProps {
   isAr: boolean;
   /** The picked file's name, shown first at the top of the page. */
   fileName: string;
+  /** The one door this page runs, fixed by its route — never switchable here. */
   mode: FileProcessMode;
-  onModeChange: (mode: FileProcessMode) => void;
+  sourceKind?: FileProcessSourceKind;
   /** Back to the source cards; the draft (file, name, settings, questions) is kept. */
   onBack: () => void;
   /** Leave the file page without losing the draft. */
@@ -31,19 +33,18 @@ interface FileProcessPageHeaderProps {
   onUnlockAiName: () => void;
 }
 
-const MODES: FileProcessMode[] = ['literal', 'generate'];
-
 /**
- * The head of the dedicated file-process page: the file's name first, the
- * chosen door named plainly, the two doors as a radio choice, and the
- * organised way out (back / cancel, both preserving the draft). The upload,
+ * The head of one dedicated file-process page: the file's name first, the
+ * page's single door named plainly (extraction and generation are separate
+ * routes, so there is no mode switch here), and the organised way out
+ * (back / cancel, both preserving the draft). The upload,
  * settings, progress and review sections render below it in QuizCreator.
  */
 export default function FileProcessPageHeader({
   isAr,
   fileName,
   mode,
-  onModeChange,
+  sourceKind = 'file',
   onBack,
   onCancel,
   isProcessing,
@@ -85,13 +86,13 @@ export default function FileProcessPageHeader({
         </span>
         <div className="min-w-0 flex-1">
           <p className="text-[11px] font-black uppercase tracking-wide text-[#007472] dark:text-[#2AC3BB]">
-            {isAr ? 'اسم الملف' : 'File name'}
+            {sourceKind === 'image' ? (isAr ? 'اسم الصورة' : 'Image name') : (isAr ? 'اسم الملف' : 'File name')}
           </p>
           <h2
             className="truncate text-lg font-black text-slate-900 dark:text-slate-50 sm:text-xl"
             title={shownFileName || undefined}
           >
-            {shownFileName || (isAr ? 'لسه ما اخترتش ملف' : 'No file chosen yet')}
+            {shownFileName || (sourceKind === 'image' ? (isAr ? 'لسه ما اخترتش صورة' : 'No image chosen yet') : (isAr ? 'لسه ما اخترتش ملف' : 'No file chosen yet'))}
           </h2>
           <p className="mt-1 flex items-start gap-1.5 text-[11px] font-semibold leading-5 text-slate-500 dark:text-slate-400">
             <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -148,53 +149,20 @@ export default function FileProcessPageHeader({
         <div className="space-y-3">
           <div>
             <h3 className="text-base font-black text-slate-900 dark:text-slate-50 sm:text-lg">
-              {fileModeTitle(mode, isAr)}
+              {fileModeTitle(mode, isAr, sourceKind)}
             </h3>
             <p className="mt-1 text-xs font-semibold leading-6 text-slate-500 dark:text-slate-400">
-              {fileModeDescription(mode, isAr)}
+              {fileModeDescription(mode, isAr, sourceKind)}
             </p>
           </div>
-          <div
-            role="radiogroup"
-            aria-label={isAr ? 'اختر وضع معالجة الملف' : 'Choose how to process the file'}
-            className="grid grid-cols-1 gap-3 sm:grid-cols-2"
-          >
-            {MODES.map((option) => {
-              const selected = mode === option;
-              return (
-                <button
-                  key={option}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  disabled={isProcessing}
-                  onClick={() => onModeChange(option)}
-                  className={`flex min-h-11 flex-col items-start gap-1 rounded-2xl border p-4 text-start transition-[border-color,background-color,box-shadow,transform] duration-200 motion-safe:active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#007472]/50 disabled:cursor-not-allowed disabled:opacity-60 ${
-                    selected
-                      ? 'border-[#007472] bg-[#007472]/5 shadow-md shadow-[#007472]/10 ring-2 ring-[#007472]/20 dark:border-[#2AC3BB] dark:bg-[#2AC3BB]/10'
-                      : 'border-slate-200 bg-white/70 hover:border-[#007472]/50 dark:border-slate-700 dark:bg-slate-900/50'
-                  }`}
-                >
-                  <span className="flex items-center gap-2 text-sm font-black text-slate-800 dark:text-slate-100">
-                    <span
-                      aria-hidden="true"
-                      className={`flex h-5 w-5 items-center justify-center rounded-full border-2 ${selected ? 'border-[#007472] bg-[#007472] text-white dark:border-[#2AC3BB]' : 'border-slate-300 text-transparent dark:border-slate-600'}`}
-                    >
-                      <Check className="h-3 w-3" />
-                    </span>
-                    {fileModeTitle(option, isAr)}
-                  </span>
-                  <span className="text-[11px] font-semibold leading-5 text-slate-500 dark:text-slate-400">
-                    {fileModeDescription(option, isAr)}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
           <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-            {isAr
-              ? 'وضعان مستقلان تمامًا: الاستخراج مش بيولّد، والتوليد مش بيستخرج. ارفع الملف، ظبّط العدد والإعدادات، وبعدين ابدأ من زر العملية تحت.'
-              : 'Two separate modes: extraction never generates, generation never extracts. Attach the file, set the count and settings, then start below.'}
+            {mode === 'generate'
+              ? (isAr
+                ? 'الصفحة دي للتوليد بس: مفيهاش استخراج. ارفع المصدر، ظبّط العدد والإعدادات، وبعدين ابدأ من زر العملية تحت. الاستخراج ليه صفحته لوحده من قائمة طرق الإنشاء.'
+                : 'This page only generates: there is no extraction here. Attach the source, set the count and settings, then start below. Extraction has its own page from the creation methods list.')
+              : (isAr
+                ? 'الصفحة دي للاستخراج بس: مفيهاش توليد. ارفع المصدر، ظبّط العدد والإعدادات، وبعدين ابدأ من زر العملية تحت. التوليد ليه صفحته لوحده من قائمة طرق الإنشاء.'
+                : 'This page only extracts: there is no generation here. Attach the source, set the count and settings, then start below. Generation has its own page from the creation methods list.')}
           </p>
         </div>
       )}

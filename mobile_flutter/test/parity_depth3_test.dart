@@ -528,17 +528,19 @@ void main() {
       expect(find.textContaining('نسخ'), findsWidgets);
     });
 
-    testWidgets('creator voice tab shows dictation and file doors',
+    testWidgets('creator voice source shows dictation and file doors',
         (tester) async {
       await tester.pumpWidget(_app(SingleChildScrollView(
         child: CreatorAiPanel(
+          source: CreatorAiSource.voice,
           generator: _FakeGenerator(),
           onGenerated: (_, __) {},
         ),
       )));
       await tester.pump();
-      await tester.tap(find.text('من الصوت'));
-      await tester.pump();
+      // Its own source only: no topic field, no pasted-text field.
+      expect(find.text('الموضوع التعليمي'), findsNothing);
+      expect(find.text('النص الملصق'), findsNothing);
       expect(find.textContaining('سجّل بالمايك'), findsOneWidget);
       expect(find.textContaining('اختر ملفًا صوتيًا'), findsOneWidget);
       expect(find.textContaining('النص المفرّغ'), findsWidgets);

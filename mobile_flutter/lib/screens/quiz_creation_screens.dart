@@ -1,0 +1,858 @@
+import 'package:flutter/material.dart';
+
+import '../design/qs_motion.dart';
+import '../design/qs_tokens.dart';
+import '../design/qs_widgets.dart';
+import '../services/mobile_ai_service.dart';
+import '../widgets/ai_depth_widgets.dart';
+
+/// Every way a quiz's questions can come to exist in the app. Each one
+/// is its own screen (Youssef, 2026-12-28: «من ملف و من نص و من كذا كل
+/// واحد ليه صفحه لواحدها»): the chooser below only lists them, and no
+/// screen carries a tab or a mode switch into another one.
+///
+/// There is no image source: the file doors accept PDF/Word/text only
+/// (see `ExtractionService.mimeTypes`), and the cover picker is a cover,
+/// not a question source.
+enum QuizCreationMethod {
+  fileExtraction,
+  fileGeneration,
+  topic,
+  pastedText,
+  voice,
+  manual,
+}
+
+extension QuizCreationMethodCopy on QuizCreationMethod {
+  String get title => switch (this) {
+        QuizCreationMethod.fileExtraction => 'استخراج الأسئلة الموجودة من ملف',
+        QuizCreationMethod.fileGeneration => 'توليد أسئلة جديدة من ملف',
+        QuizCreationMethod.topic => 'توليد أسئلة من موضوع',
+        QuizCreationMethod.pastedText => 'توليد أسئلة من نص ملصق',
+        QuizCreationMethod.voice => 'توليد أسئلة من الصوت',
+        QuizCreationMethod.manual => 'كتابة الأسئلة بنفسي',
+      };
+
+  String get subtitle => switch (this) {
+        QuizCreationMethod.fileExtraction =>
+          'الأسئلة والإجابات من الملف نفسه، زي ما هي مكتوبة فيه، من غير توليد.',
+        QuizCreationMethod.fileGeneration =>
+          'أسئلة جديدة مكتوبة من شرح الملف، بالعدد اللي تختاره.',
+        QuizCreationMethod.topic =>
+          'اكتب الموضوع التعليمي، والذكاء الاصطناعي يكتب أسئلة جديدة عنه.',
+        QuizCreationMethod.pastedText =>
+          'الصق فقرات من الكتاب أو الشرح، والأسئلة هتتولّد منها.',
+        QuizCreationMethod.voice =>
+          'اشرح بصوتك أو اختر تسجيلًا، والأسئلة هتتولّد من شرحك.',
+        QuizCreationMethod.manual =>
+          'اكتب كل سؤال واختياراته وإجابته الصح بنفسك، سؤال سؤال.',
+      };
+
+  IconData get icon => switch (this) {
+        QuizCreationMethod.fileExtraction => Icons.fact_check_outlined,
+        QuizCreationMethod.fileGeneration => Icons.auto_awesome_rounded,
+        QuizCreationMethod.topic => Icons.lightbulb_outline_rounded,
+        QuizCreationMethod.pastedText => Icons.content_paste_rounded,
+        QuizCreationMethod.voice => Icons.mic_rounded,
+        QuizCreationMethod.manual => Icons.edit_note_rounded,
+      };
+
+  /// The chooser's group heading for this method.
+  String get group => switch (this) {
+        QuizCreationMethod.fileExtraction ||
+        QuizCreationMethod.fileGeneration =>
+          'من ملف',
+        QuizCreationMethod.topic ||
+        QuizCreationMethod.pastedText ||
+        QuizCreationMethod.voice =>
+          'بالذكاء الاصطناعي',
+        QuizCreationMethod.manual => 'بنفسك',
+      };
+}
+
+/// The entry to creating a quiz: a list of the methods, and nothing
+/// else. Tapping one opens that method's own screen; no method's form,
+/// settings or progress lives here. What does live here is the state of
+/// the draft behind it — a saved draft offered back, a file job still
+/// running on the worker, a failure said in words — so returning here
+/// never hides work in progress.
+class QuizCreationChooserScreen extends StatelessWidget {
+  const QuizCreationChooserScreen({
+    super.key,
+    required this.onSelect,
+    this.classroomName,
+    this.sourceFileName = '',
+    this.extracting = false,
+    this.uploadProgress = 0,
+    this.extractionNote,
+    this.error,
+    this.onResumeJob,
+    this.hasDraft = false,
+    this.onContinueDraft,
+    this.restorableDraftTitle,
+    this.restorableDraftQuestions = 0,
+    this.onRestoreDraft,
+    this.onDiscardDraft,
+  });
+
+  final ValueChanged<QuizCreationMethod> onSelect;
+
+  /// Create-for-class destination, named before any method is chosen so
+  /// the maker knows where the quiz will land.
+  final String? classroomName;
+
+  /// The last file chosen, named here so reopening a file method is a
+  /// continuation, not a fresh start.
+  final String sourceFileName;
+
+  /// A file job is still running on the worker. The other source
+  /// methods wait for it (its questions would land over a second
+  /// source's work); the draft and manual writing stay open.
+  final bool extracting;
+  final double uploadProgress;
+  final String? extractionNote;
+  final String? error;
+  final VoidCallback? onResumeJob;
+
+  /// The draft behind this chooser already holds work (a title or a
+  /// complete question): offer it back before any new method replaces
+  /// its questions.
+  final bool hasDraft;
+  final VoidCallback? onContinueDraft;
+
+  /// A local autosave from a previous opening, offered before typing.
+  final String? restorableDraftTitle;
+  final int restorableDraftQuestions;
+  final VoidCallback? onRestoreDraft;
+  final Future<void> Function()? onDiscardDraft;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final classroom = classroomName?.trim() ?? '';
+    var riseIndex = 0;
+    return QsPaper(
+      child: SafeArea(
+        bottom: false,
+        child: ListView(
+          key: const PageStorageKey('quiz-creation-chooser'),
+          padding: EdgeInsetsDirectional.fromSTEB(
+            QsSpace.page,
+            QsSpace.md,
+            QsSpace.page,
+            QsSpace.bottomBarClearanceFor(context),
+          ),
+          children: [
+            QsRise(
+              index: riseIndex++,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'إنشاء اختبار',
+                    style: QsType.title(t).copyWith(fontSize: 24),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'الأسئلة هتيجي منين؟ اختر طريقة، وكل طريقة ليها '
+                    'صفحتها لوحدها من أولها لآخرها. الأسئلة هترجع '
+                    'تراجعها وتعدلها قبل النشر في كل الحالات.',
+                    style: QsType.small(t).copyWith(height: 1.65),
+                  ),
+                  if (classroom.isNotEmpty) ...[
+                    const SizedBox(height: QsSpace.sm),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(Icons.school_rounded, size: 17, color: t.accent),
+                        const SizedBox(width: 7),
+                        Expanded(
+                          child: Text(
+                            'الاختبار ده هيتنشر لفصل «$classroom» بس، مش في الكتالوج العام.',
+                            style: QsType.small(t).copyWith(height: 1.55),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            if (extracting) ...[
+              const SizedBox(height: QsSpace.lg),
+              QsRise(
+                index: riseIndex++,
+                child: _RunningFileCard(
+                  fileName: sourceFileName,
+                  progress: uploadProgress,
+                  note: extractionNote,
+                  onResumeJob: onResumeJob,
+                ),
+              ),
+            ] else if (extractionNote != null &&
+                extractionNote!.trim().isNotEmpty) ...[
+              const SizedBox(height: QsSpace.lg),
+              QsRise(
+                index: riseIndex++,
+                child: _NoteCard(
+                  icon: Icons.fact_check_outlined,
+                  text: extractionNote!,
+                ),
+              ),
+            ],
+            if (error != null && error!.trim().isNotEmpty) ...[
+              const SizedBox(height: QsSpace.md),
+              QsRise(
+                index: riseIndex++,
+                child: _ErrorCard(text: error!),
+              ),
+            ],
+            if (restorableDraftTitle != null) ...[
+              const SizedBox(height: QsSpace.lg),
+              QsRise(
+                index: riseIndex++,
+                child: _RestorableDraftCard(
+                  title: restorableDraftTitle!,
+                  questions: restorableDraftQuestions,
+                  onRestore: onRestoreDraft,
+                  onDiscard: onDiscardDraft,
+                ),
+              ),
+            ],
+            if (hasDraft && onContinueDraft != null) ...[
+              const SizedBox(height: QsSpace.lg),
+              QsRise(
+                index: riseIndex++,
+                child: QsCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text('عندك مسودة شغالة', style: QsType.cardTitle(t)),
+                      const SizedBox(height: 6),
+                      Text(
+                        'رجوعك هنا ما ضيّعش حاجة. كمّل المسودة زي ما '
+                        'هي، أو اختر طريقة جديدة — وخلي بالك إن '
+                        'الاستخراج أو التوليد بيستبدل أسئلة المسودة '
+                        'الحالية.',
+                        style: QsType.small(t).copyWith(height: 1.65),
+                      ),
+                      const SizedBox(height: QsSpace.md),
+                      QsPrimaryButton(
+                        label: 'كمّل المسودة',
+                        icon: Icons.edit_note_rounded,
+                        onPressed: onContinueDraft,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+            for (final group in const [
+              'من ملف',
+              'بالذكاء الاصطناعي',
+              'بنفسك',
+            ]) ...[
+              const SizedBox(height: QsSpace.xl),
+              QsRise(
+                index: riseIndex++,
+                child: Text(group, style: QsType.section(t)),
+              ),
+              const SizedBox(height: QsSpace.sm),
+              for (final method in QuizCreationMethod.values.where(
+                (method) => method.group == group,
+              )) ...[
+                QsRise(
+                  index: riseIndex++,
+                  child: _MethodCard(
+                    method: method,
+                    fileName: method == QuizCreationMethod.fileExtraction ||
+                            method == QuizCreationMethod.fileGeneration
+                        ? sourceFileName
+                        : '',
+                    // While a file job runs, the other sources wait so
+                    // its questions cannot land over a second source's
+                    // work; writing by hand stays open.
+                    onTap: extracting && method != QuizCreationMethod.manual
+                        ? null
+                        : () => onSelect(method),
+                  ),
+                ),
+                const SizedBox(height: QsSpace.sm),
+              ],
+            ],
+            if (extracting) ...[
+              const SizedBox(height: QsSpace.xs),
+              Text(
+                'طرق الاستخراج والتوليد مقفولة لحد ما شغل الملف يخلص، '
+                'عشان أسئلته ما تنزلش فوق شغل بدأته في طريقة تانية. '
+                'تقدر تكمّل المسودة أو تكتب يدويًا، وخلي بالك إن '
+                'أسئلة الملف هتنزل مكان الأسئلة الحالية لما تخلص.',
+                style: QsType.micro(t).copyWith(height: 1.55),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// One method on the chooser: a full-width card that opens that
+/// method's own screen. Selection feedback is the press squash and the
+/// route's own transition; nothing expands in place.
+class _MethodCard extends StatelessWidget {
+  const _MethodCard({
+    required this.method,
+    required this.fileName,
+    required this.onTap,
+  });
+
+  final QuizCreationMethod method;
+  final String fileName;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final enabled = onTap != null;
+    return QsPressable(
+      borderRadius: QsRadius.tile,
+      onTap: onTap,
+      semanticLabel: method.title,
+      child: AnimatedOpacity(
+        duration:
+            qsReduceMotion(context) ? QsMotion.reducedFade : QsMotion.tabSwitch,
+        opacity: enabled ? 1 : .55,
+        child: Container(
+          padding: const EdgeInsets.all(QsSpace.md),
+          decoration: BoxDecoration(
+            color: t.paperRaised,
+            borderRadius: BorderRadius.circular(QsRadius.tile),
+            border: Border.all(color: t.lineStrong),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              QsIconTile(icon: method.icon, size: 42),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      method.title,
+                      style: QsType.small(t).copyWith(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w900,
+                        color: t.ink,
+                        height: 1.4,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      method.subtitle,
+                      style: QsType.micro(t).copyWith(height: 1.55),
+                    ),
+                    if (fileName.trim().isNotEmpty) ...[
+                      const SizedBox(height: 5),
+                      Text(
+                        'آخر ملف: ${fileName.trim()}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: QsType.micro(t).copyWith(
+                          color: t.accent,
+                          fontWeight: FontWeight.w800,
+                          height: 1.45,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(width: QsSpace.sm),
+              // Forward in RTL points to the end side: the left.
+              Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: Icon(
+                  Icons.arrow_back_rounded,
+                  size: 18,
+                  color: enabled ? t.accent : t.inkFaint,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A file job still running on the worker, on the chooser where the
+/// maker lands when they walk back in.
+class _RunningFileCard extends StatelessWidget {
+  const _RunningFileCard({
+    required this.fileName,
+    required this.progress,
+    required this.note,
+    required this.onResumeJob,
+  });
+
+  final String fileName;
+  final double progress;
+  final String? note;
+  final VoidCallback? onResumeJob;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final percent = (progress.clamp(0.0, 1.0) * 100).round();
+    return QsCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const QsIconTile(icon: Icons.hourglass_top_rounded, size: 38),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      fileName.trim().isEmpty
+                          ? 'بيتقرأ الملف دلوقتي'
+                          : fileName.trim(),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: QsType.cardTitle(t),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      note?.trim().isNotEmpty == true
+                          ? note!.trim()
+                          : 'الشغل شغال على الخادم، والأسئلة هتنزل في '
+                              'المسودة أول ما تخلص.',
+                      style: QsType.small(t).copyWith(height: 1.6),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          if (percent > 0) ...[
+            const SizedBox(height: QsSpace.md),
+            QsProgressBar(
+              value: percent,
+              total: 100,
+              remainingLabel: 'بيتقرأ الملف دلوقتي',
+            ),
+          ],
+          if (onResumeJob != null) ...[
+            const SizedBox(height: QsSpace.md),
+            QsGhostButton(
+              label: 'حدّث حالة القراءة',
+              icon: Icons.refresh_rounded,
+              onPressed: onResumeJob,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _NoteCard extends StatelessWidget {
+  const _NoteCard({required this.icon, required this.text});
+
+  final IconData icon;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Container(
+      padding: const EdgeInsets.all(QsSpace.md),
+      decoration: BoxDecoration(
+        color: t.accent.withValues(alpha: t.isDark ? .14 : .08),
+        borderRadius: BorderRadius.circular(QsRadius.tile),
+        border: Border.all(
+          color: t.accent.withValues(alpha: t.isDark ? .4 : .3),
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 18, color: t.accent),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(text, style: QsType.small(t).copyWith(height: 1.65)),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ErrorCard extends StatelessWidget {
+  const _ErrorCard({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Container(
+      padding: const EdgeInsets.all(QsSpace.md),
+      decoration: BoxDecoration(
+        color: t.brick.withValues(alpha: t.isDark ? .16 : .10),
+        borderRadius: BorderRadius.circular(QsRadius.tile),
+        border: Border.all(color: t.brick.withValues(alpha: .45)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.error_outline_rounded, size: 19, color: t.brick),
+          const SizedBox(width: QsSpace.sm),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(text, style: QsType.small(t).copyWith(height: 1.65)),
+                const SizedBox(height: 4),
+                Text(
+                  'مسودتك زي ما هي ما ضاعتش. جرّب الطريقة تاني، أو '
+                  'اختر طريقة تانية من اللي تحت.',
+                  style: QsType.small(t).copyWith(height: 1.6),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RestorableDraftCard extends StatelessWidget {
+  const _RestorableDraftCard({
+    required this.title,
+    required this.questions,
+    required this.onRestore,
+    required this.onDiscard,
+  });
+
+  final String title;
+  final int questions;
+  final VoidCallback? onRestore;
+  final Future<void> Function()? onDiscard;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final shown = title.trim().isEmpty ? 'مسودة من غير اسم' : title.trim();
+    return QsCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const QsIconTile(icon: Icons.history_rounded, size: 38),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'فيه مسودة محفوظة على الجهاز',
+                      style: QsType.cardTitle(t).copyWith(fontSize: 15),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '«$shown» — $questions سؤال. تكمّل من مكان ما وقفت؟',
+                      style: QsType.small(t).copyWith(height: 1.6),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: QsSpace.md),
+          Row(
+            children: [
+              Expanded(
+                child: QsPrimaryButton(
+                  label: 'استعدها',
+                  icon: Icons.restore_rounded,
+                  onPressed: onRestore,
+                ),
+              ),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: QsGhostButton(
+                  label: 'ابدأ من جديد',
+                  icon: Icons.delete_outline_rounded,
+                  onPressed: onDiscard == null ? null : () => onDiscard!(),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// What an AI source screen hands back when its questions are ready:
+/// the generated quiz and which source made it. A plain back hands
+/// back nothing, and the typed input stays in the creator's draft.
+typedef QuizAiGenerationResult = ({
+  GeneratedQuizResult result,
+  String sourceLabel,
+});
+
+/// The shared frame of the three AI source screens: back row with the
+/// source's own pill, the source's panel and nothing of any other
+/// source, then the AI-name lock. Each concrete screen below fixes its
+/// source; there is no switch between them here.
+class _AiSourceScreenFrame extends StatefulWidget {
+  const _AiSourceScreenFrame({
+    required this.source,
+    required this.pillLabel,
+    required this.generator,
+    required this.draft,
+    required this.aiTitleLocked,
+    required this.onToggleAiTitle,
+    required this.readAiTitleLocked,
+  });
+
+  final CreatorAiSource source;
+  final String pillLabel;
+  final QuizAiGenerator generator;
+  final CreatorAiDraft draft;
+  final bool aiTitleLocked;
+  final VoidCallback? onToggleAiTitle;
+
+  /// The lock lives in the creator draft behind this route; the reader
+  /// lets the page show its current state after a toggle, the same way
+  /// the file screens do.
+  final bool Function()? readAiTitleLocked;
+
+  @override
+  State<_AiSourceScreenFrame> createState() => _AiSourceScreenFrameState();
+}
+
+class _AiSourceScreenFrameState extends State<_AiSourceScreenFrame> {
+  late bool _aiTitleLocked = widget.aiTitleLocked;
+
+  bool get _lockedNow => widget.readAiTitleLocked?.call() ?? _aiTitleLocked;
+
+  void _toggleAiTitle() {
+    widget.onToggleAiTitle?.call();
+    if (mounted) setState(() => _aiTitleLocked = _lockedNow);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Scaffold(
+      backgroundColor: t.paper,
+      body: QsPaper(
+        child: SafeArea(
+          bottom: false,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsetsDirectional.fromSTEB(
+                  QsSpace.page,
+                  QsSpace.sm,
+                  QsSpace.page,
+                  0,
+                ),
+                child: Row(
+                  children: [
+                    const QsBackButton(),
+                    const Spacer(),
+                    QsPill(
+                      label: widget.pillLabel,
+                      icon: Icons.auto_awesome_rounded,
+                      tone: QsPillTone.brass,
+                    ),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: ListView(
+                  key: PageStorageKey('quiz-ai-source-${widget.source.name}'),
+                  padding: EdgeInsetsDirectional.fromSTEB(
+                    QsSpace.page,
+                    QsSpace.md,
+                    QsSpace.page,
+                    QsSpace.bottomBarClearanceFor(context),
+                  ),
+                  children: [
+                    QsRise(
+                      child: CreatorAiPanel(
+                        source: widget.source,
+                        generator: widget.generator,
+                        draft: widget.draft,
+                        onGenerated: (result, sourceLabel) =>
+                            Navigator.of(context).pop<QuizAiGenerationResult>((
+                          result: result,
+                          sourceLabel: sourceLabel,
+                        )),
+                      ),
+                    ),
+                    if (widget.onToggleAiTitle != null) ...[
+                      const SizedBox(height: QsSpace.md),
+                      QsRise(
+                        index: 1,
+                        child: AiTitleLockCard(
+                          locked: _lockedNow,
+                          verb: 'التوليد',
+                          onToggle: _toggleAiTitle,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: QsSpace.md),
+                    QsRise(
+                      index: 2,
+                      child: Text(
+                        'الرجوع من الصفحة دي ما بيضيّعش اللي كتبته: '
+                        'هتلاقيه زي ما هو لو فتحتها تاني، ومسودة '
+                        'الاختبار نفسها ما بتتغيرش غير لما الأسئلة '
+                        'توصل.',
+                        style: QsType.micro(t).copyWith(height: 1.6),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// «توليد أسئلة من موضوع» — its own screen: a topic, its difficulty
+/// and language, and no pasted-text or voice field anywhere on it.
+class QuizTopicGenerationScreen extends StatelessWidget {
+  const QuizTopicGenerationScreen({
+    super.key,
+    required this.generator,
+    required this.draft,
+    this.aiTitleLocked = false,
+    this.onToggleAiTitle,
+    this.readAiTitleLocked,
+  });
+
+  final QuizAiGenerator generator;
+  final CreatorAiDraft draft;
+  final bool aiTitleLocked;
+  final VoidCallback? onToggleAiTitle;
+  final bool Function()? readAiTitleLocked;
+
+  @override
+  Widget build(BuildContext context) => _AiSourceScreenFrame(
+        source: CreatorAiSource.topic,
+        pillLabel: 'توليد من موضوع',
+        generator: generator,
+        draft: draft,
+        aiTitleLocked: aiTitleLocked,
+        onToggleAiTitle: onToggleAiTitle,
+        readAiTitleLocked: readAiTitleLocked,
+      );
+}
+
+/// «توليد أسئلة من نص ملصق» — its own screen: the pasted text and
+/// nothing of the topic or voice sources.
+class QuizTextGenerationScreen extends StatelessWidget {
+  const QuizTextGenerationScreen({
+    super.key,
+    required this.generator,
+    required this.draft,
+    this.aiTitleLocked = false,
+    this.onToggleAiTitle,
+    this.readAiTitleLocked,
+  });
+
+  final QuizAiGenerator generator;
+  final CreatorAiDraft draft;
+  final bool aiTitleLocked;
+  final VoidCallback? onToggleAiTitle;
+  final bool Function()? readAiTitleLocked;
+
+  @override
+  Widget build(BuildContext context) => _AiSourceScreenFrame(
+        source: CreatorAiSource.pastedText,
+        pillLabel: 'توليد من نص',
+        generator: generator,
+        draft: draft,
+        aiTitleLocked: aiTitleLocked,
+        onToggleAiTitle: onToggleAiTitle,
+        readAiTitleLocked: readAiTitleLocked,
+      );
+}
+
+/// «توليد أسئلة من الصوت» — its own screen: dictation, a picked
+/// recording and its transcript, and nothing of the topic or
+/// pasted-text sources.
+class QuizVoiceGenerationScreen extends StatelessWidget {
+  const QuizVoiceGenerationScreen({
+    super.key,
+    required this.generator,
+    required this.draft,
+    this.aiTitleLocked = false,
+    this.onToggleAiTitle,
+    this.readAiTitleLocked,
+  });
+
+  final QuizAiGenerator generator;
+  final CreatorAiDraft draft;
+  final bool aiTitleLocked;
+  final VoidCallback? onToggleAiTitle;
+  final bool Function()? readAiTitleLocked;
+
+  @override
+  Widget build(BuildContext context) => _AiSourceScreenFrame(
+        source: CreatorAiSource.voice,
+        pillLabel: 'توليد من الصوت',
+        generator: generator,
+        draft: draft,
+        aiTitleLocked: aiTitleLocked,
+        onToggleAiTitle: onToggleAiTitle,
+        readAiTitleLocked: readAiTitleLocked,
+      );
+}
+
+/// «كتابة الأسئلة بنفسي» — the manual screen, and also where every
+/// other method's questions land for review: basics, the editable
+/// question list, settings, review and publish, with no source form of
+/// any other method on it. Back — the header's arrow or the system
+/// gesture — returns to the method chooser with the draft preserved,
+/// instead of leaving the creator altogether.
+class QuizManualCreatorScreen extends StatelessWidget {
+  const QuizManualCreatorScreen({
+    super.key,
+    required this.onBackToChooser,
+    required this.child,
+  });
+
+  final VoidCallback onBackToChooser;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope<void>(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) onBackToChooser();
+      },
+      child: child,
+    );
+  }
+}

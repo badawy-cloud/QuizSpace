@@ -28,7 +28,7 @@ describe('starting a new quiz', () => {
   });
 
   it('offers a deliberate way back to a previous import', () => {
-    expect(source).toContain('#/dashboard/create?resume=1');
+    expect(source).toContain("navigateCreate('extract-file', { resume: '1' });");
     expect(source).toContain('عندك شغل من ملف سابق؟ كمّل من هنا');
   });
 
@@ -48,7 +48,7 @@ describe('starting a new quiz', () => {
   });
 
   it('gives back a real clickable target', () => {
-    expect(source).toContain('inline-flex min-h-11 min-w-24 items-center justify-center rounded-xl');
+    expect(source).toContain('inline-flex min-h-11 min-w-24 items-center justify-center gap-1.5 rounded-xl');
     expect(source).toContain('setWizardStep(1);');
   });
 

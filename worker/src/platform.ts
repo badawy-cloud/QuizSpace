@@ -72,6 +72,10 @@ export interface Env {
   COSMO_USERREF_SECRET?: string;
   COSMO_CLIENT_TOKEN?: string;
   COSMO_ASSISTANT_TOKEN?: string;
+  /** Isolated agent pool bound (extraction/generation/Cosmo). Default 4, clamped 1..16. */
+  AGENT_POOL_CONCURRENCY?: string;
+  /** How many agent jobs may queue when every pool slot is busy. Default 64. */
+  AGENT_POOL_MAX_QUEUE?: string;
   EXTRACTION_NORMALIZE?: string;
   /** Cap of offer emails per cron run (daily Resend quota guard). Default 80. */
   OFFER_EMAIL_MAX_PER_RUN?: string;

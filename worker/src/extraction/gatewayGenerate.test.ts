@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { buildGenerationPrompt, generateChunkViaGateway, validateGeneratedRows } from './gatewayGenerate';
+import { runGatewayFileJob } from './gatewayNormalize';
+import { resetAgentPoolForTests } from '../agentPool';
 import { extractionPrompt, generatePrompt } from './prompts';
 import { mergeEvidenceAnswers } from './canonicalNormalize';
 
@@ -86,5 +88,60 @@ describe('extraction / generation separation', () => {
     const merged = mergeEvidenceAnswers(rows, lines);
     expect(merged.fromEvidence).toBe(0);
     expect(merged.rows[0].correctAnswer).toBe('');
+  });
+});
+
+describe('five simultaneous file jobs through the pool', () => {
+  it('runs extraction and generation chunks in parallel, bounded at 4, results isolated per request', async () => {
+    resetAgentPoolForTests();
+    const store = new Map<string, any>();
+    let counter = 0;
+    const fetchFn = vi.fn(async (url: string, init: any = {}) => {
+      const path = new URL(url).pathname;
+      const body = init.body ? JSON.parse(init.body) : {};
+      const json = (obj: any, status = 200) => new Response(JSON.stringify(obj), { status });
+      if (path === '/v1/messages' && init.method === 'POST') {
+        counter += 1;
+        const id = `44444444-4444-4444-8444-44444444444${counter}`;
+        store.set(id, { ...body, status: 'pending', reply: null });
+        return json({ id, gateway_id: id, request_id: body.request_id, uid: body.user_ref, read_token: 'r', status: 'pending' }, 201);
+      }
+      if (path === '/v1/assistant/claim') return json({ id: body.id, status: 'claimed', claim_token: 'c' });
+      if (path === '/v1/assistant/reply') {
+        const m = store.get(body.id); m.status = 'done'; m.reply = body.reply;
+        return json({ id: body.id, status: 'done' });
+      }
+      const m = store.get(path.split('/').pop() ?? '');
+      return json({ request_id: m.request_id, uid: m.user_ref, status: m.status, reply: m.reply });
+    });
+    let running = 0;
+    let maxRunning = 0;
+    const env = { COSMO_CLIENT_TOKEN: 'client-test', COSMO_ASSISTANT_TOKEN: 'assistant-test' } as any;
+    const jobs = [1, 2, 3, 4, 5].map(n => runGatewayFileJob(env, {
+      kind: n % 2 ? 'extract-normalize' : 'generate-questions',
+      requestId: `req-${n}`,
+      uid: `m-anon-${n}`,
+      chunkIndex: 0,
+      chunkTotal: 1,
+      prompt: `material-${n}`,
+    }, {
+      fetchFn: fetchFn as any,
+      sleepFn: async () => undefined,
+      callModel: async prompt => {
+        running += 1; maxRunning = Math.max(maxRunning, running);
+        await new Promise(resolve => setTimeout(resolve, 30));
+        running -= 1;
+        return { text: `result-for-${prompt}`, provider: 'mock/model' };
+      },
+    }));
+    const results = await Promise.all(jobs);
+    expect(maxRunning).toBe(4);
+    results.forEach((result, index) => {
+      const n = index + 1;
+      expect(result.requestId).toBe(`req-${n}`);
+      expect(result.uid).toBe(`m-anon-${n}`);
+      expect(result.canonicalText).toBe(`result-for-material-${n}`);
+    });
+    expect(new Set(results.map(r => r.gatewayId)).size).toBe(5);
   });
 });

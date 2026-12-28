@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quizspace_mobile/data/quizspace_repository.dart';
 import 'package:quizspace_mobile/design/qs_tokens.dart';
+import 'package:quizspace_mobile/screens/quiz_creation_screens.dart';
 import 'package:quizspace_mobile/screens/quiz_creator_screen.dart';
 import 'package:quizspace_mobile/services/extraction_errors.dart';
 import 'package:quizspace_mobile/services/extraction_job_store.dart';
@@ -150,9 +151,11 @@ void main() {
 
     await _open(tester, fake);
 
-    final form = tester.widget<QuizCreatorForm>(find.byType(QuizCreatorForm));
-    expect(form.questions.where((question) => question.question.text.trim().isNotEmpty),
-        isEmpty, reason: 'a job whose file is gone must not land its questions');
+    // Nothing landed, so the maker is still on the method chooser,
+    // where the expiry is said in words.
+    expect(find.byType(QuizCreationChooserScreen), findsOneWidget);
+    expect(find.text(_question), findsNothing,
+        reason: 'a job whose file is gone must not land its questions');
     expect(find.text(extractionJobExpiredMessage), findsWidgets,
         reason: 'the member has to be told the file expired and to upload again');
     final stored = await const ExtractionJobStore().read(_member);
@@ -187,8 +190,11 @@ void main() {
 
     await _open(tester, fake);
 
-    final form = tester.widget<QuizCreatorForm>(find.byType(QuizCreatorForm));
-    expect(form.extractionNote, extractionKeepsRunningMessage,
+    // Still running: the chooser carries the running file card, named,
+    // with the keeps-running note, until its questions land.
+    expect(find.byType(QuizCreationChooserScreen), findsOneWidget);
+    expect(find.text(_fileName), findsWidgets);
+    expect(find.text(extractionKeepsRunningMessage), findsOneWidget,
         reason: 'the member was not told the file is still being read');
     final stored = await const ExtractionJobStore().read(_member);
     expect(stored?.id, 'job-1',

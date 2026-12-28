@@ -3,6 +3,12 @@ main = "src/worker.mjs"
 compatibility_date = "2026-12-01"
 workers_dev = true
 
+[vars]
+# Isolated agent pool bound, enforced globally here on claims: at most 4
+# claimed agent jobs (extraction/generation/Cosmo) run at once; the rest
+# stay pending in the queue. Keep in step with the worker's value.
+AGENT_POOL_CONCURRENCY = "4"
+
 [[durable_objects.bindings]]
 name = "COSMO_QUEUE"
 class_name = "CosmoQueue"

@@ -1,4 +1,5 @@
 import type { Env } from './platform';
+import { COSMO_CHAT_FILE_RETENTION_MS } from './cosmoRetention';
 
 /**
  * The file door on our own domain.
@@ -13,7 +14,13 @@ import type { Env } from './platform';
  */
 
 export const DEFERRED_FILE_PREFIX = 'deferred/';
-export const DEFERRED_FILE_LIFETIME_MS = 60 * 60 * 1000;
+/**
+ * A Cosmo chat file lives at most three days (cosmoRetention.ts), so the
+ * agent can still reach it in a follow-up; the signed link dies at the same
+ * mark and the sweep deletes the bytes. This is not the create-flow window
+ * (three hours, extraction/storage.ts) and the two sweeps never cross.
+ */
+export const DEFERRED_FILE_LIFETIME_MS = COSMO_CHAT_FILE_RETENTION_MS;
 const BUCKET = 'quiz-extraction-uploads';
 
 function baseUrl(env: Env): string {
@@ -111,7 +118,16 @@ export async function storeDeferredFile(
   // The bucket accepts documents and refuses audio outright, so a recording is stored as base64 text
   // under a name that says what it really is, and the door decodes it back on the way out. The member
   // still gets an audio file at an audio URL; only the storage form differs.
-  const extension = String(contentType).split('/').pop() || '';
+  // The stored name's extension is what the client keys on: audio/mpeg must
+  // land as .mp3 or the reply renders a bare link instead of the in-chat
+  // player (the player's extension list has mp3, not mpeg).
+  const EXTENSION_BY_TYPE: Record<string, string> = {
+    'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/x-m4a': 'm4a',
+    'audio/ogg': 'ogg', 'audio/wav': 'wav', 'audio/x-wav': 'wav',
+    'audio/webm': 'webm', 'application/pdf': 'pdf',
+  };
+  const extension = EXTENSION_BY_TYPE[String(contentType).split(';')[0].trim().toLowerCase()]
+    || String(contentType).split('/').pop() || '';
   const asBase64 = contentType.startsWith('audio/');
   const path = newDeferredFileKey(userId, asBase64 ? `b64.${extension}` : extension);
   const payload = asBase64
@@ -154,37 +170,68 @@ export async function readDeferredFile(
 }
 
 /**
- * Deletes the files whose hour is up. Returns what it deleted and what it could not, so a failed sweep
- * is reported instead of passing as a quiet hour.
+ * Deletes every Cosmo chat file older than three days, completely.
+ *
+ * The listing is one level deep and the keys are deferred/<user>/<file>, so
+ * the sweep walks both levels: the old version listed only `deferred/` and
+ * skipped every folder-shaped entry, which meant re-hosted audio/PDF replies
+ * and assistant uploads (which have no message row to expire them) were
+ * never deleted at all. Returns what it deleted and what it could not, so
+ * a failed sweep is reported instead of passing as a quiet quarter hour.
  */
 export async function sweepDeferredFiles(
   env: Env,
   now = Date.now(),
+  deps: { fetchFn?: typeof fetch } = {},
 ): Promise<{ deleted: number; failed: number }> {
   const secret = serviceKey(env);
   if (!secret) return { deleted: 0, failed: 0 };
-  let deleted = 0;
-  let failed = 0;
-  const list = await fetch(`${baseUrl(env)}/storage/v1/object/list/${BUCKET}`, {
-    method: 'POST',
-    headers: { apikey: secret, Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ prefix: DEFERRED_FILE_PREFIX, limit: 1000 }),
-  }).catch(() => null);
-  if (!list || !list.ok) return { deleted: 0, failed: 1 };
-  const rows = (await list.json().catch(() => [])) as Array<{ name?: string; created_at?: string; id?: string }>;
-  for (const row of Array.isArray(rows) ? rows : []) {
-    const name = String(row?.name || '');
-    const created = Date.parse(String(row?.created_at || ''));
-    // The listing is one level deep, so a prefix-shaped entry is a folder: its files are swept by the
-    // next listing of that folder.
-    if (!name || !Number.isFinite(created)) continue;
-    if (now - created < DEFERRED_FILE_LIFETIME_MS) continue;
-    const removed = await fetch(`${baseUrl(env)}/storage/v1/object/${BUCKET}/${DEFERRED_FILE_PREFIX}${name}`, {
-      method: 'DELETE',
-      headers: { apikey: secret, Authorization: `Bearer ${secret}` },
+  const fetchFn = deps.fetchFn ?? fetch;
+  const headers = { apikey: secret, Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json' };
+  type Entry = { name?: string; created_at?: string; id?: string | null };
+  const list = async (prefix: string): Promise<Entry[] | null> => {
+    const response = await fetchFn(`${baseUrl(env)}/storage/v1/object/list/${BUCKET}`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ prefix, limit: 1000 }),
     }).catch(() => null);
-    if (removed && (removed.ok || removed.status === 404)) deleted += 1;
-    else failed += 1;
+    if (!response || !response.ok) return null;
+    const rows = (await response.json().catch(() => [])) as Entry[];
+    return Array.isArray(rows) ? rows : [];
+  };
+  const cutoff = now - DEFERRED_FILE_LIFETIME_MS;
+  const stale: string[] = [];
+  let failed = 0;
+  const top = await list(DEFERRED_FILE_PREFIX);
+  if (!top) return { deleted: 0, failed: 1 };
+  for (const folder of top.slice(0, 500)) {
+    const folderName = String(folder?.name || '');
+    if (!folderName) continue;
+    if (folder.id) {
+      // A file directly under deferred/ (no user folder): its own age decides.
+      const created = Date.parse(String(folder.created_at || ''));
+      if (Number.isFinite(created) && created < cutoff) stale.push(`${DEFERRED_FILE_PREFIX}${folderName}`);
+      continue;
+    }
+    const files = await list(`${DEFERRED_FILE_PREFIX}${folderName}`);
+    if (!files) { failed += 1; continue; }
+    for (const file of files) {
+      const name = String(file?.name || '');
+      const created = Date.parse(String(file?.created_at || ''));
+      if (!name || !file.id || !Number.isFinite(created)) continue;
+      if (created < cutoff) stale.push(`${DEFERRED_FILE_PREFIX}${folderName}/${name}`);
+    }
+  }
+  let deleted = 0;
+  for (let index = 0; index < stale.length; index += 100) {
+    const batch = stale.slice(index, index + 100);
+    const removed = await fetchFn(`${baseUrl(env)}/storage/v1/object/${BUCKET}`, {
+      method: 'DELETE',
+      headers,
+      body: JSON.stringify({ prefixes: batch }),
+    }).catch(() => null);
+    if (removed && (removed.ok || removed.status === 404)) deleted += batch.length;
+    else failed += batch.length;
   }
   return { deleted, failed };
 }

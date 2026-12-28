@@ -270,7 +270,6 @@ void main() {
         extracting: true,
         uploadProgress: .45,
         extractionNote: 'بيتم رفع الملف...',
-        onAttach: () async {},
         onAddQuestion: () {},
         onRemoveQuestion: (_) {},
         onSave: () async {},

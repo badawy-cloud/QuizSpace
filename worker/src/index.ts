@@ -41,7 +41,8 @@ import { handleCosmoRoutes } from './cosmoRoutes';
 import { handleExtractionRoutes } from './extractionRoutes';
 import { deleteStaleExtractionUploads } from './extraction/storage';
 import { EXTRACTION_SWEEP_CRON, sweepStalledExtractionJobs } from './extraction/stalledJobs';
-import { DEFERRED_FILE_LIFETIME_MS, deferredFilePath, readDeferredFile, signFileToken, storeDeferredFile, verifyFileToken } from './deferredFile';
+import { DEFERRED_FILE_LIFETIME_MS, deferredFilePath, readDeferredFile, signFileToken, storeDeferredFile, sweepDeferredFiles, verifyFileToken } from './deferredFile';
+import { deleteExpiredCosmoAttachmentText } from './cosmoAttachmentMemory';
 import { DEFERRED_POLL_CRON, deleteExpiredDeferredFiles, pollDeferredReplies } from './cosmoDeferred';
 import { requirePaidAssistant } from './paidGate';
 import { checkAiDailyCap } from './aiDailyCaps';
@@ -224,7 +225,8 @@ async function handler(request: Request, env: Env, _ctx: WorkerExecutionContext)
 
   // The assistant's door: the key in the header is the whole auth, so no session is needed and no model
   // allowance is spent. It hands us the file it made (the audio it spoke, the PDF it built) and gets back
-  // a signed link on our own domain, alive for an hour like every other file here.
+  // a signed link on our own domain, alive for the Cosmo chat window (three days) like every
+  // other Cosmo chat file here, then deleted completely by the sweep.
   if (request.method === 'POST' && new URL(request.url).pathname === '/api/ai/assistant/upload') {
     const expected = String((env as unknown as { ASSISTANT_UPLOAD_KEY?: string }).ASSISTANT_UPLOAD_KEY || '');
     const presented = request.headers.get('x-assistant-key') || '';
@@ -636,6 +638,16 @@ export default {
     ctx.waitUntil(sendNotificationEmails(env).catch(error => console.error('Notification emails failed', error)));
     ctx.waitUntil(sendOfferEmails(env).catch(error => console.error('Offer emails failed', error)));
     ctx.waitUntil(deleteExpiredCosmoFiles(env).catch(error => console.error('Cosmo file cleanup failed', error)));
+    // Cosmo chat files past three days are deleted completely: generated
+    // files above, deferred uploads/replies (deferred/ prefix) here, and
+    // the extracted attachment text kept with the message below. The
+    // create-flow sweep (three hours) never touches the deferred/ prefix.
+    ctx.waitUntil(sweepDeferredFiles(env)
+      .then(result => { if (result.deleted || result.failed) console.log('Cosmo deferred file sweep', JSON.stringify(result)); })
+      .catch(error => console.error('Cosmo deferred file sweep failed', error)));
+    ctx.waitUntil(deleteExpiredCosmoAttachmentText(env)
+      .then(cleaned => { if (cleaned) console.log('Cosmo attachment text expired', cleaned); })
+      .catch(error => console.error('Cosmo attachment text cleanup failed', error)));
     ctx.waitUntil(deleteStaleExtractionUploads(env).catch(error => console.error('Extraction upload sweep failed', error)));
     ctx.waitUntil(expireLapsedSubscriptions(env).catch(error => console.error('Subscription expiry sweep failed', error)));
     ctx.waitUntil(processDueAccountDeletions(env).catch(error => console.error('Account deletion sweep failed', error)));

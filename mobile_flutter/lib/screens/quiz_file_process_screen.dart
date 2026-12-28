@@ -10,6 +10,7 @@ import '../design/qs_tokens.dart';
 import '../design/qs_widgets.dart';
 import '../services/extraction_errors.dart';
 import '../services/extraction_service.dart';
+import '../widgets/ai_depth_widgets.dart' show AiTitleLockCard;
 
 /// Picks one document. Null means the maker backed out of the picker; a
 /// thrown [MobileSessionException] carries a member-facing reason.
@@ -64,15 +65,87 @@ class QuizFileProcessResult {
   bool get completed => job != null;
 }
 
+/// «استخراج الأسئلة الموجودة من ملف» — its own screen, and only that:
+/// the questions and answers come from the file itself, with no
+/// generation UI anywhere on it. The app opens this screen, never the
+/// shared process core below with a mode to switch.
+class QuizFileExtractionScreen extends StatelessWidget {
+  const QuizFileExtractionScreen({
+    super.key,
+    required this.pickFile,
+    required this.runJob,
+    this.initialFileName = '',
+    this.aiTitleLocked = false,
+    this.onToggleAiTitle,
+    this.readAiTitleLocked,
+  });
+
+  final QuizFilePicker pickFile;
+  final QuizFileJobRunner runJob;
+  final String initialFileName;
+  final bool aiTitleLocked;
+  final VoidCallback? onToggleAiTitle;
+  final bool Function()? readAiTitleLocked;
+
+  @override
+  Widget build(BuildContext context) => QuizFileProcessScreen(
+        mode: 'literal',
+        pickFile: pickFile,
+        runJob: runJob,
+        initialFileName: initialFileName,
+        aiTitleLocked: aiTitleLocked,
+        onToggleAiTitle: onToggleAiTitle,
+        readAiTitleLocked: readAiTitleLocked,
+      );
+}
+
+/// «توليد أسئلة جديدة من ملف» — its own screen, and only that: new
+/// questions written from the file's explanation, with its count
+/// setting here and no extraction UI anywhere on it.
+class QuizFileGenerationScreen extends StatelessWidget {
+  const QuizFileGenerationScreen({
+    super.key,
+    required this.pickFile,
+    required this.runJob,
+    this.initialFileName = '',
+    this.initialQuestionCount = 10,
+    this.aiTitleLocked = false,
+    this.onToggleAiTitle,
+    this.readAiTitleLocked,
+  });
+
+  final QuizFilePicker pickFile;
+  final QuizFileJobRunner runJob;
+  final String initialFileName;
+  final int initialQuestionCount;
+  final bool aiTitleLocked;
+  final VoidCallback? onToggleAiTitle;
+  final bool Function()? readAiTitleLocked;
+
+  @override
+  Widget build(BuildContext context) => QuizFileProcessScreen(
+        mode: 'generate',
+        pickFile: pickFile,
+        runJob: runJob,
+        initialFileName: initialFileName,
+        initialQuestionCount: initialQuestionCount,
+        aiTitleLocked: aiTitleLocked,
+        onToggleAiTitle: onToggleAiTitle,
+        readAiTitleLocked: readAiTitleLocked,
+      );
+}
+
 /// The whole file process on its own full page (Youssef, 2026-12-28:
 /// «كل العملية ملهاش صفحه لواحدها و دا لما اعمل توليد من ملف»).
 ///
-/// One door, one page: the file's name stands at the top under the mode's
-/// own title, generation gets its count here and nowhere else, progress
-/// walks its stages in the open, and the result is summarised for review
-/// before it lands in the creator draft. Backing out at any point leaves
-/// the draft exactly as it was; backing out mid-job leaves the job running
-/// on the worker and says so.
+/// The shared core behind [QuizFileExtractionScreen] and
+/// [QuizFileGenerationScreen]: one door, one page, and the page is only
+/// ever the door it was opened through — there is no mode switch on it.
+/// The file's name stands first at the top, generation gets its count
+/// here and nowhere else, progress walks its stages in the open, and
+/// the result is summarised for review before it lands in the creator
+/// draft. Backing out at any point leaves the draft exactly as it was;
+/// backing out mid-job leaves the job running on the worker and says so.
 class QuizFileProcessScreen extends StatefulWidget {
   const QuizFileProcessScreen({
     super.key,
@@ -360,7 +433,11 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
               children: [
                 Padding(
                   padding: const EdgeInsetsDirectional.fromSTEB(
-                      QsSpace.page, QsSpace.sm, QsSpace.page, 0),
+                    QsSpace.page,
+                    QsSpace.sm,
+                    QsSpace.page,
+                    0,
+                  ),
                   child: Row(
                     children: [
                       QsBackButton(onPressed: _leave),
@@ -379,33 +456,43 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
                   child: SingleChildScrollView(
                     key: const PageStorageKey('quiz-file-process'),
                     padding: const EdgeInsetsDirectional.fromSTEB(
-                        QsSpace.page, QsSpace.md, QsSpace.page, QsSpace.lg),
+                      QsSpace.page,
+                      QsSpace.md,
+                      QsSpace.page,
+                      QsSpace.lg,
+                    ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
+                        // The file's name first, at the very top of its
+                        // screen, before the title that explains the
+                        // process: what will be read is the first thing
+                        // the maker checks.
                         QsRise(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Text(_title,
-                                  style:
-                                      QsType.title(t).copyWith(fontSize: 24)),
-                              const SizedBox(height: 6),
-                              Text(_subtitle,
-                                  style:
-                                      QsType.small(t).copyWith(height: 1.65)),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: QsSpace.lg),
-                        QsRise(
-                          index: 1,
                           child: _FileCard(
                             generate: _generate,
                             fileName: _fileName,
                             fileMeta: _fileMeta,
                             hasFile: _hasFile,
                             running: _running,
+                          ),
+                        ),
+                        const SizedBox(height: QsSpace.lg),
+                        QsRise(
+                          index: 1,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Text(
+                                _title,
+                                style: QsType.title(t).copyWith(fontSize: 24),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                _subtitle,
+                                style: QsType.small(t).copyWith(height: 1.65),
+                              ),
+                            ],
                           ),
                         ),
                         const SizedBox(height: QsSpace.md),
@@ -423,7 +510,7 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
                           const SizedBox(height: QsSpace.md),
                           QsRise(
                             index: 3,
-                            child: _AiNameCard(
+                            child: AiTitleLockCard(
                               locked: _lockedNow,
                               verb: _verb,
                               onToggle: _toggleAiTitle,
@@ -463,15 +550,18 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
                                 key: const ValueKey('file-error'),
                                 padding: const EdgeInsets.only(top: QsSpace.md),
                                 child: _ErrorCard(
-                                    generate: _generate, error: _error ?? ''),
+                                  generate: _generate,
+                                  error: _error ?? '',
+                                ),
                               ),
                             QuizFileProcessPhase.background => Padding(
                                 key: const ValueKey('file-background'),
                                 padding: const EdgeInsets.only(top: QsSpace.md),
                                 child: _BackgroundCard(note: _note),
                               ),
-                            _ =>
-                              const SizedBox.shrink(key: ValueKey('file-none')),
+                            _ => const SizedBox.shrink(
+                                key: ValueKey('file-none'),
+                              ),
                           },
                         ),
                       ],
@@ -497,12 +587,7 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
   }
 }
 
-typedef _JobSummary = ({
-  int usable,
-  int essays,
-  int needsReview,
-  int unusable,
-});
+typedef _JobSummary = ({int usable, int essays, int needsReview, int unusable});
 
 /// The same usability rule the creator applies when the job lands, so the
 /// summary on this page never promises questions the draft will drop.
@@ -592,8 +677,10 @@ class _FileCard extends StatelessWidget {
                       style: QsType.cardTitle(t),
                     ),
                     const SizedBox(height: 3),
-                    Text(fileMeta,
-                        style: QsType.small(t).copyWith(height: 1.55)),
+                    Text(
+                      fileMeta,
+                      style: QsType.small(t).copyWith(height: 1.55),
+                    ),
                   ],
                 ),
               ),
@@ -613,8 +700,10 @@ class _FileCard extends StatelessWidget {
               Icon(Icons.schedule_rounded, size: 15, color: t.accent),
               const SizedBox(width: 6),
               Expanded(
-                child: Text(extractionRetentionNote,
-                    style: QsType.micro(t).copyWith(height: 1.5)),
+                child: Text(
+                  extractionRetentionNote,
+                  style: QsType.micro(t).copyWith(height: 1.5),
+                ),
               ),
             ],
           ),
@@ -692,67 +781,6 @@ class _SettingsCard extends StatelessWidget {
   }
 }
 
-/// The AI-name lock, shown where the questions are made so locking it is
-/// never a trip back to the basics step.
-class _AiNameCard extends StatelessWidget {
-  const _AiNameCard({
-    required this.locked,
-    required this.verb,
-    required this.onToggle,
-  });
-
-  final bool locked;
-  final String verb;
-  final VoidCallback onToggle;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = context.qs;
-
-    return QsCard(
-      padding: const EdgeInsets.all(QsSpace.md),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Icon(locked ? Icons.lock_rounded : Icons.auto_awesome_rounded,
-                  size: 18, color: t.accent),
-              const SizedBox(width: QsSpace.sm),
-              Expanded(
-                child: Text('اسم الاختبار', style: QsType.cardTitle(t)),
-              ),
-              if (locked)
-                const QsPill(
-                  label: 'مقفول للذكاء الاصطناعي',
-                  tone: QsPillTone.neutral,
-                ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            locked
-                ? 'حقل الاسم مقفول. أول ما $verb يخلص والأسئلة توصل، '
-                    'الذكاء الاصطناعي هيسمّي الاختبار منها ويفتح الحقل '
-                    'عشان تعدّله لو حبيت.'
-                : 'اضغط الزر فيتقفل حقل الاسم، والذكاء الاصطناعي يسمّي '
-                    'الاختبار بعد ما الأسئلة توصل من $verb.',
-            style: QsType.small(t).copyWith(height: 1.65),
-          ),
-          const SizedBox(height: QsSpace.md),
-          QsGhostButton(
-            label: locked
-                ? 'الاسم مقفول — اضغط للإلغاء'
-                : 'ولّد الاسم بالذكاء الاصطناعي',
-            icon: locked ? Icons.lock_rounded : Icons.auto_awesome_rounded,
-            onPressed: onToggle,
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 /// The process stages, the live note and the skeleton while it runs.
 class _StagesCard extends StatelessWidget {
   const _StagesCard({
@@ -822,8 +850,10 @@ class _StagesCard extends StatelessWidget {
               const SizedBox(height: QsSpace.sm),
               Semantics(
                 liveRegion: true,
-                child:
-                    Text(note!, style: QsType.small(t).copyWith(height: 1.6)),
+                child: Text(
+                  note!,
+                  style: QsType.small(t).copyWith(height: 1.6),
+                ),
               ),
             ],
             const SizedBox(height: QsSpace.md),
@@ -891,19 +921,24 @@ class _DoneCard extends StatelessWidget {
             runSpacing: QsSpace.sm,
             children: [
               QsPill(
-                  label: '${summary.usable} سؤال جاهز للمراجعة',
-                  tone: QsPillTone.brass),
+                label: '${summary.usable} سؤال جاهز للمراجعة',
+                tone: QsPillTone.brass,
+              ),
               if (summary.essays > 0)
                 QsPill(
-                    label: '${summary.essays} مقالي', tone: QsPillTone.neutral),
+                  label: '${summary.essays} مقالي',
+                  tone: QsPillTone.neutral,
+                ),
               if (summary.needsReview > 0)
                 QsPill(
-                    label: '${summary.needsReview} محتاج مراجعة الإجابة',
-                    tone: QsPillTone.brick),
+                  label: '${summary.needsReview} محتاج مراجعة الإجابة',
+                  tone: QsPillTone.brick,
+                ),
               if (summary.unusable > 0)
                 QsPill(
-                    label: '${summary.unusable} ما نفعش يتحفظ',
-                    tone: QsPillTone.neutral),
+                  label: '${summary.unusable} ما نفعش يتحفظ',
+                  tone: QsPillTone.neutral,
+                ),
             ],
           ),
           if (preview.isNotEmpty) ...[
@@ -915,15 +950,18 @@ class _DoneCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   QsPill(
-                      label: qsIsolate('${i + 1}'),
-                      tone: QsPillTone.brass,
-                      filled: true),
+                    label: qsIsolate('${i + 1}'),
+                    tone: QsPillTone.brass,
+                    filled: true,
+                  ),
                   const SizedBox(width: QsSpace.sm),
                   Expanded(
-                    child: Text(preview[i],
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: QsType.small(t).copyWith(height: 1.55)),
+                    child: Text(
+                      preview[i],
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: QsType.small(t).copyWith(height: 1.55),
+                    ),
                   ),
                 ],
               ),
@@ -931,8 +969,10 @@ class _DoneCard extends StatelessWidget {
           ],
           if (job.warnings.isNotEmpty) ...[
             const SizedBox(height: QsSpace.md),
-            Text(job.warnings.join(' '),
-                style: QsType.small(t).copyWith(height: 1.6)),
+            Text(
+              job.warnings.join(' '),
+              style: QsType.small(t).copyWith(height: 1.6),
+            ),
           ],
           if (aiTitleLocked) ...[
             const SizedBox(height: QsSpace.md),
@@ -976,7 +1016,10 @@ class _ErrorCard extends StatelessWidget {
                 Text(
                   generate ? 'التوليد ما كملش' : 'الاستخراج ما كملش',
                   style: QsType.small(t).copyWith(
-                      color: t.brick, fontWeight: FontWeight.w900, height: 1.5),
+                    color: t.brick,
+                    fontWeight: FontWeight.w900,
+                    height: 1.5,
+                  ),
                 ),
                 const SizedBox(height: 4),
                 Text(error, style: QsType.small(t).copyWith(height: 1.65)),
@@ -1060,20 +1103,20 @@ class _BottomBar extends StatelessWidget {
           'بيتفتح اختيار الملف...',
           null,
           null,
-          true
+          true,
         ),
       QuizFileProcessPhase.uploading => ('بيترفع الملف...', null, null, true),
       QuizFileProcessPhase.processing => (
           generate ? 'بيتم توليد الأسئلة...' : 'بيتم استخراج الأسئلة...',
           null,
           null,
-          true
+          true,
         ),
       QuizFileProcessPhase.done => (
           'راجع الأسئلة في الاختبار',
           Icons.fact_check_outlined,
           onLeave,
-          false
+          false,
         ),
       QuizFileProcessPhase.error => hasFile
           ? ('حاول تاني', Icons.refresh_rounded, onStart, false)
@@ -1082,29 +1125,29 @@ class _BottomBar extends StatelessWidget {
           'ارجع للاختبار',
           Icons.arrow_forward_rounded,
           onLeave,
-          false
+          false,
         ),
     };
     final secondary = switch (phase) {
       QuizFileProcessPhase.idle when hasFile => (
           'تغيير الملف',
           Icons.swap_horiz_rounded,
-          onPick
+          onPick,
         ),
       QuizFileProcessPhase.uploading || QuizFileProcessPhase.processing => (
           'رجوع وسيبها تكمّل في الخلفية',
           Icons.schedule_rounded,
-          onLeave
+          onLeave,
         ),
       QuizFileProcessPhase.done => (
           'اعمل ملف تاني',
           Icons.upload_file_rounded,
-          onAnotherFile
+          onAnotherFile,
         ),
       QuizFileProcessPhase.error when hasFile => (
           'تغيير الملف',
           Icons.swap_horiz_rounded,
-          onPick
+          onPick,
         ),
       _ => null,
     };
@@ -1168,19 +1211,19 @@ class _StageRow extends StatelessWidget {
           Icons.check_rounded,
           t.onPrimary,
           t.accent.withValues(alpha: t.isDark ? .16 : .09),
-          t.brass
+          t.brass,
         ),
       _StageState.current => (
           Icons.hourglass_top_rounded,
           t.accent,
           t.accent.withValues(alpha: t.isDark ? .16 : .09),
-          t.accent
+          t.accent,
         ),
       _StageState.failed => (
           Icons.error_outline_rounded,
           t.brick,
           t.brick.withValues(alpha: t.isDark ? .16 : .10),
-          t.brick
+          t.brick,
         ),
       _StageState.pending => (null, t.inkFaint, t.paperRaised, t.lineStrong),
     };
@@ -1188,12 +1231,16 @@ class _StageRow extends StatelessWidget {
       duration: reduceMotion ? QsMotion.reducedFade : QsMotion.tabSwitch,
       curve: QsMotion.easeEnter,
       padding: const EdgeInsets.symmetric(
-          horizontal: QsSpace.sm, vertical: QsSpace.sm),
+        horizontal: QsSpace.sm,
+        vertical: QsSpace.sm,
+      ),
       decoration: BoxDecoration(
         color: state == _StageState.pending ? t.paper : bg,
         borderRadius: BorderRadius.circular(QsRadius.tile),
         border: Border.all(
-            color: border, width: state == _StageState.current ? 1.6 : 1),
+          color: border,
+          width: state == _StageState.current ? 1.6 : 1,
+        ),
       ),
       child: Row(
         children: [
@@ -1211,9 +1258,12 @@ class _StageRow extends StatelessWidget {
               border: Border.all(color: border),
             ),
             child: icon == null
-                ? Text(qsIsolate('${index + 1}'),
-                    style: QsType.micro(t)
-                        .copyWith(color: fg, fontWeight: FontWeight.w900))
+                ? Text(
+                    qsIsolate('${index + 1}'),
+                    style: QsType.micro(
+                      t,
+                    ).copyWith(color: fg, fontWeight: FontWeight.w900),
+                  )
                 : Icon(icon, size: 15, color: fg),
           ),
           const SizedBox(width: QsSpace.sm),
@@ -1231,9 +1281,12 @@ class _StageRow extends StatelessWidget {
             ),
           ),
           if (state == _StageState.current)
-            Text('دلوقتي',
-                style: QsType.micro(t)
-                    .copyWith(color: t.accent, fontWeight: FontWeight.w900)),
+            Text(
+              'دلوقتي',
+              style: QsType.micro(
+                t,
+              ).copyWith(color: t.accent, fontWeight: FontWeight.w900),
+            ),
         ],
       ),
     );
@@ -1264,8 +1317,10 @@ class _CountChip extends StatelessWidget {
       child: AnimatedContainer(
         duration: reduceMotion ? QsMotion.reducedFade : QsMotion.tabSwitch,
         curve: QsMotion.easeEnter,
-        padding:
-            const EdgeInsets.symmetric(horizontal: QsSpace.md, vertical: 9),
+        padding: const EdgeInsets.symmetric(
+          horizontal: QsSpace.md,
+          vertical: 9,
+        ),
         decoration: BoxDecoration(
           color: selected ? t.primaryFill : t.paperRaised,
           borderRadius: BorderRadius.circular(QsRadius.chip),

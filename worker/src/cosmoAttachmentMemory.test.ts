@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { loadCosmoAttachmentText, rememberCosmoAttachmentText, MAX_STORED_ATTACHMENT_CHARS } from './cosmoAttachmentMemory';
+import { deleteExpiredCosmoAttachmentText, loadCosmoAttachmentText, rememberCosmoAttachmentText, MAX_STORED_ATTACHMENT_CHARS } from './cosmoAttachmentMemory';
 import type { Env } from './platform';
 
 const env = { SUPABASE_URL: 'https://x.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'svc' } as unknown as Env;
@@ -69,8 +69,66 @@ describe('cosmo attachment text memory', () => {
   });
 
   it('reads the newest stored file text back for the conversation', async () => {
-    vi.stubGlobal('fetch', async () => jsonResponse([{ metadata: { attachmentText: 'نص محفوظ', attachmentFileName: 'تقرير.pdf' } }]));
+    vi.stubGlobal('fetch', async () => jsonResponse([{
+      metadata: { attachmentText: 'نص محفوظ', attachmentFileName: 'تقرير.pdf' },
+      created_at: new Date(Date.now() - 2 * 24 * 3600_000).toISOString(),
+    }]));
     await expect(loadCosmoAttachmentText(env, 'u1', 'conv-1')).resolves.toEqual({ fileName: 'تقرير.pdf', text: 'نص محفوظ' });
+  });
+
+  it('refuses file text older than three days on read, sweep or no sweep', async () => {
+    const now = Date.now();
+    vi.stubGlobal('fetch', async () => jsonResponse([{
+      metadata: {
+        attachmentText: 'نص قديم', attachmentFileName: 'old.pdf',
+        attachmentExpiresAt: new Date(now - 60_000).toISOString(),
+      },
+      created_at: new Date(now - 4 * 24 * 3600_000).toISOString(),
+    }]));
+    await expect(loadCosmoAttachmentText(env, 'u1', 'conv-1', now)).resolves.toBeNull();
+    // Legacy rows without an expiry stamp expire by message age too.
+    vi.stubGlobal('fetch', async () => jsonResponse([{
+      metadata: { attachmentText: 'نص قديم', attachmentFileName: 'old.pdf' },
+      created_at: new Date(now - 3 * 24 * 3600_000 - 60_000).toISOString(),
+    }]));
+    await expect(loadCosmoAttachmentText(env, 'u1', 'conv-1', now)).resolves.toBeNull();
+  });
+
+  it('stamps a three-day expiry when the file text is stored', async () => {
+    let patched: any = null;
+    vi.stubGlobal('fetch', async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'PATCH') { patched = JSON.parse(String(init.body)); return jsonResponse(null); }
+      return jsonResponse([{ id: 'row-1', metadata: {} }]);
+    });
+    const now = 1_700_000_000_000;
+    await rememberCosmoAttachmentText(env, {
+      userId: 'u1', conversationId: 'conv-1', fileName: 'x.pdf', text: 'نص', now,
+    });
+    expect(Date.parse(patched.metadata.attachmentExpiresAt) - now).toBe(3 * 24 * 3600_000);
+  });
+
+  it('deletes expired attachment text completely and keeps the message itself', async () => {
+    const patches: Array<{ url: string; body: any }> = [];
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (init?.method === 'PATCH') {
+        patches.push({ url, body: JSON.parse(String(init.body)) });
+        return jsonResponse(null);
+      }
+      // The sweep query itself only returns rows past the three-day cutoff.
+      expect(url).toContain('attachmentText=not.is.null');
+      expect(url).toContain('created_at=lt.');
+      return jsonResponse([{
+        id: 'row-old',
+        metadata: {
+          fileName: 'old.pdf', attachmentText: 'نص الملف كله',
+          attachmentFileName: 'old.pdf', attachmentExpiresAt: '2026-12-20T00:00:00.000Z',
+        },
+      }]);
+    });
+    await expect(deleteExpiredCosmoAttachmentText(env, Date.now())).resolves.toBe(1);
+    expect(patches).toHaveLength(1);
+    expect(patches[0].url).toContain('id=eq.row-old');
+    expect(patches[0].body.metadata).toEqual({ fileName: 'old.pdf' });
   });
 
   it('returns null when the conversation never carried a file', async () => {

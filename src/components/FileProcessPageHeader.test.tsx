@@ -11,7 +11,6 @@ function renderHeader(overrides: Partial<React.ComponentProps<typeof FileProcess
     isAr: true,
     fileName: 'final-bank.pdf',
     mode: 'literal',
-    onModeChange: vi.fn(),
     onBack: vi.fn(),
     onCancel: vi.fn(),
     isProcessing: false,
@@ -34,15 +33,20 @@ describe('FileProcessPageHeader', () => {
     expect(screen.getByText(/بيتمسح نهائيًا بعد 3 ساعات/)).toBeTruthy();
   });
 
-  it('names the chosen mode clearly and keeps the two doors separate', () => {
-    const props = renderHeader({ mode: 'generate' });
+  it('names its single door clearly, with no mode switch on the page', () => {
+    renderHeader({ mode: 'generate' });
     expect(screen.getAllByText('توليد أسئلة جديدة من شرح الملف').length).toBeGreaterThan(0);
-    const radios = screen.getAllByRole('radio');
-    expect(radios).toHaveLength(2);
-    expect(radios[0].getAttribute('aria-checked')).toBe('false');
-    expect(radios[1].getAttribute('aria-checked')).toBe('true');
-    fireEvent.click(radios[0]);
-    expect(props.onModeChange).toHaveBeenCalledWith('literal');
+    expect(screen.getByText(/الصفحة دي للتوليد بس: مفيهاش استخراج/)).toBeTruthy();
+    expect(screen.queryByRole('radio')).toBeNull();
+    expect(screen.queryByText(/استخراج الأسئلة الموجودة في الملف/)).toBeNull();
+  });
+
+  it('an extraction page shows no generation door, and image pages name the image', () => {
+    renderHeader({ mode: 'literal', sourceKind: 'image', fileName: 'exam.png' });
+    expect(screen.getByText('اسم الصورة')).toBeTruthy();
+    expect(screen.getAllByText('استخراج الأسئلة الموجودة في الصورة').length).toBeGreaterThan(0);
+    expect(screen.getByText(/الصفحة دي للاستخراج بس: مفيهاش توليد/)).toBeTruthy();
+    expect(screen.queryByRole('radio')).toBeNull();
   });
 
   it('back and cancel are organised buttons that preserve the draft', () => {

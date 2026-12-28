@@ -656,7 +656,7 @@ export async function runCosmoTool(call: CosmoToolCall, ctx: CosmoToolContext): 
       return {
         ok: true,
         label: 'جهّزت ملف PDF',
-        result: `${summary}. الفحص التلقائي: ${review.pages} صفحة وكلها فيها محتوى. رابط التحميل (صالح ساعة): ${stored.url}`,
+        result: `${summary}. الفحص التلقائي: ${review.pages} صفحة وكلها فيها محتوى. رابط التحميل (صالح ٣ أيام): ${stored.url}`,
         action: { type: 'file', format: 'pdf', title, link: stored, receipt: `${summary}. الفحص التلقائي: ${review.pages} صفحة وكلها فيها محتوى.` },
       };
     }
@@ -719,7 +719,7 @@ export async function runCosmoTool(call: CosmoToolCall, ctx: CosmoToolContext): 
         return {
           ok: true,
           label: `عدّلت الملف (${kind.toUpperCase()})`,
-          result: `تم إنشاء نسخة معدّلة جديدة (الأصل لم يتغيّر): ${edited.summary}. ${edited.review}. رابط التحميل (صالح ساعة): ${stored.url}`,
+          result: `تم إنشاء نسخة معدّلة جديدة (الأصل لم يتغيّر): ${edited.summary}. ${edited.review}. رابط التحميل (صالح ٣ أيام): ${stored.url}`,
           action: { type: 'file', format: kind, title, link: stored },
         };
       } catch (error) {
@@ -891,8 +891,8 @@ async function runCosmoToolLoop(
       if (action) {
         // A file's sentence comes from the check that produced it: the model may not describe a file it has not verified.
         const receipt = (action as { receipt?: string }).receipt;
-        if (receipt) return { text: url ? `${receipt}\n\nرابط التحميل (صالح ساعة): ${url}` : receipt, tool: last, action };
-        return { text: url && !clean.includes(url) ? `${clean}\n\nرابط التحميل (صالح ساعة): ${url}` : clean, tool: last, action };
+        if (receipt) return { text: url ? `${receipt}\n\nرابط التحميل (صالح ٣ أيام): ${url}` : receipt, tool: last, action };
+        return { text: url && !clean.includes(url) ? `${clean}\n\nرابط التحميل (صالح ٣ أيام): ${url}` : clean, tool: last, action };
       }
       // A file turn that ends without an artifact is a missed call, not an answer - even when another tool ran first
       // (a read_file followed by prose was how a reply once announced a PDF that was never made). One nudge, then the
@@ -910,7 +910,7 @@ async function runCosmoToolLoop(
       return { text: spec.failedText, tool: last, action };
     }
     if (round === COSMO_MAX_TOOL_ROUNDS) {
-      return { text: action ? sanitizeCosmoText(`${spec.builtText}${url ? `\nرابط التحميل (صالح ساعة): ${url}` : ''}`) : spec.limitText, tool: last, action };
+      return { text: action ? sanitizeCosmoText(`${spec.builtText}${url ? `\nرابط التحميل (صالح ٣ أيام): ${url}` : ''}`) : spec.limitText, tool: last, action };
     }
     // Only this conversation's own tools may run: a file path never enters here, and an unrelated tool cannot act
     // halfway through an edit.

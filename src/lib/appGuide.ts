@@ -71,7 +71,7 @@ export const TAB_GUIDES: Record<string, TabGuide> = {
     name: t('إنشاء اختبار', 'Create a quiz'),
     steps: [
       { target: 'create-head', title: t('اعمل اختبارك هنا', 'Build your quiz here'), body: t('الصفحة دي بتحوّل موضوع أو ملف أو نص لأسئلة جاهزة، وتقدر تعدّل كل سؤال بنفسك بعد كده.', 'This page turns a topic, a file or some text into ready questions, and you can edit every question yourself afterwards.') },
-      { target: 'create-steps', title: t('اختار مصدر الأسئلة', 'Choose a source for your questions'), body: t('ابدأ بملف أو صورة، أو اكتب الأسئلة بنفسك. بعدها سمِّ الاختبار وراجع الأسئلة.', 'Start with a file or a picture, or write the questions yourself. Then name the quiz and review the questions.') },
+      { target: 'create-chooser', title: t('اختار طريقة الإنشاء', 'Choose a creation method'), body: t('كل طريقة ليها صفحتها لوحدها: استخراج أو توليد من ملف أو صورة، من نص، من موضوع، أو يدوي. اختر واحدة وكمّل فيها للآخر.', 'Every method has its own page: extract or generate from a file or image, from text, from a topic, or by hand. Pick one and finish on its page.') },
     ],
     updates: [],
   },

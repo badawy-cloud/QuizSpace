@@ -244,6 +244,7 @@ Widget _duel(DuelState? state) => KnowledgeDuelView(
 
 Widget _creatorVoice() => SingleChildScrollView(
       child: CreatorAiPanel(
+        source: CreatorAiSource.voice,
         generator: _FakeGenerator(),
         onGenerated: (_, __) {},
       ),
@@ -539,9 +540,7 @@ void main() {
     });
     testWidgets('creator voice $label 390', (tester) async {
       await _render(tester, _creatorVoice(), 'creator-voice-$label-390.png',
-          theme: theme, interact: (tester) async {
-        await tester.tap(find.text('من الصوت'));
-      });
+          theme: theme);
     });
     testWidgets('analytics depth $label 390', (tester) async {
       await _render(tester, _analytics(), 'analytics-depth-$label-390.png',

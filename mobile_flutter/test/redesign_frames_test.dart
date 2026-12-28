@@ -224,16 +224,17 @@ void main() {
 
   testWidgets('the create page, dark', (tester) async {
     await pumpShell(tester, dark: true, tab: 'create');
-    // The step's scroll region ends above the pinned strip, not behind it:
-    // the last line of the viewport is clipped at the strip's top edge.
+    // Entry is the method chooser: every creation method listed, each
+    // opening its own screen, and no wizard step or source form here.
+    expect(find.text('إنشاء اختبار'), findsWidgets);
+    expect(find.text('استخراج الأسئلة الموجودة من ملف'), findsOneWidget);
+    expect(find.text('توليد أسئلة جديدة من ملف'), findsOneWidget);
+    expect(find.text('التالي'), findsNothing);
     final list = find
         .descendant(
             of: find.byType(QuizCreatorScreen), matching: find.byType(ListView))
         .first;
-    final next = find.text('التالي');
-    expect(tester.getRect(list).bottom,
-        lessThanOrEqualTo(tester.getRect(next).top),
-        reason: 'the form scrolls to the strip, not under it');
+    expect(tester.getRect(list).height, greaterThan(0));
     await capture(tester, '1-create-dark');
   });
 
