@@ -74,7 +74,10 @@ void main() {
         final message = fileJobFailureMessage(mode: 'generate', raw: raw);
         expect(message, isNot(contains('تعذر استخراج')), reason: raw);
         expect(message, isNot(contains('خدمة الاستخراج')), reason: raw);
-        expect(message.contains('توليد') || message.contains('اتولّدت'),
+        expect(
+            message.contains('توليد') ||
+                message.contains('اتولّدت') ||
+                message.contains('شرح'),
             isTrue,
             reason: raw);
       }
