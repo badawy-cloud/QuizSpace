@@ -302,7 +302,7 @@ void main() {
       timeLimitController: TextEditingController(text: '0'),
       onEssayGradingModeChanged: (_) {},
       onPickCover: () async {},
-      onSuggestTitle: () async {},
+      onToggleAiTitle: () {},
       restorableDraft: CreatorDraft(
         title: 'مسودة التشريح',
         description: '',

@@ -126,7 +126,7 @@ void main() {
     expect(questions, contains(_question),
         reason: 'the questions from the closed run never reached the form');
     expect(questions.length, 2);
-    expect(form.extractionNote ?? '', contains('اتقرأ 2 سؤال'),
+    expect(form.extractionNote ?? '', contains('اتستخرج 2 سؤال موجود'),
         reason: 'the member was not told what came back');
     expect(form.extractionNote ?? '', contains(_fileName),
         reason: 'the member was not told which file came back');
@@ -145,7 +145,7 @@ void main() {
       questions: [
         {'text': _question, 'options': ['بيتبخر', 'بيتجمد'], 'correctIndex': 0},
       ],
-      age: const Duration(days: 8),
+      age: const Duration(hours: 4),
     ));
 
     await _open(tester, fake);
@@ -166,7 +166,7 @@ void main() {
       questions: [
         {'text': _question, 'options': ['بيتبخر', 'بيتجمد'], 'correctIndex': 0},
       ],
-      age: const Duration(days: 6),
+      age: const Duration(hours: 2),
     ));
 
     await _open(tester, fake);
@@ -177,7 +177,7 @@ void main() {
             .map((question) => question.question.text.trim())
             .where((text) => text.isNotEmpty),
         contains(_question),
-        reason: 'a file from six days ago is still there and must come back');
+        reason: 'a file from two hours ago is still there and must come back');
   });
 
   testWidgets('a job still running says so and keeps its id', (tester) async {

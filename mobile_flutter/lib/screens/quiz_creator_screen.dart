@@ -257,6 +257,20 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
   String? _error;
   bool _extracting = false;
 
+  /// The file door the maker chose: `literal` extracts the questions already
+  /// in the file (answers from the file only), `generate` writes new
+  /// questions from its explanation. Separate doors, no fallback either way.
+  String _fileMode = 'literal';
+  int _fileQuestionCount = 10;
+
+  /// The picked file's name, shown first at the top of the basics step from
+  /// the moment it is chosen, not only in the note after it lands.
+  String _sourceFileName = '';
+
+  /// «ولّد الاسم بالذكاء الاصطناعي» pressed: the name field is locked and
+  /// the AI names the quiz once extraction/generation lands its questions.
+  bool _aiTitleLocked = false;
+
   /// What the last AI generation landed in the form, said over the question
   /// list where the maker reviews it.
   String? _aiNote;
@@ -333,6 +347,7 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
             ? [QuizQuestionDraft()]
             : draft.questions.map(QuizQuestionDraft.fromMap));
       _restorableDraft = null;
+      _aiTitleLocked = false;
       _error = null;
     });
   }
@@ -454,7 +469,9 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       return;
     }
     if (_titleController.text.trim().length < 2) {
-      setState(() => _error = 'اكتب اسمًا واضحًا للاختبار.');
+      setState(() => _error = _aiTitleLocked
+          ? 'الاسم لسه هيتولّد بالذكاء الاصطناعي بعد ما الأسئلة توصل. استخرج أو ولّد الأسئلة الأول، أو افتح حقل الاسم واكتبه بنفسك.'
+          : 'اكتب اسمًا واضحًا للاختبار.');
       return;
     }
     if (!(_formKey.currentState?.validate() ?? false)) return;
@@ -570,6 +587,8 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
         ..add(QuizQuestionDraft());
       _error = null;
       _aiNote = null;
+      _aiTitleLocked = false;
+      _sourceFileName = '';
       _formEpoch++;
     });
   }
@@ -596,12 +615,14 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
 
   /// The extraction door: the injected one in a test, the real one in the app.
   ExtractionService get _extraction =>
-      widget.extractionService ?? ExtractionService(repository: widget.repository);
+      widget.extractionService ??
+      ExtractionService(repository: widget.repository);
 
   /// Puts a finished job's questions into the form. Shared by a fresh extraction
   /// and by one that finished while the app was closed, so both land the same
   /// way - which is the whole point of keeping the job.
-  void _applyJob(ExtractionJob job, String fileName) {
+  void _applyJob(ExtractionJob job, String fileName,
+      {String mode = 'literal'}) {
     final drafts = <QuizQuestionDraft>[];
     var essays = 0;
     var needsReview = 0;
@@ -650,7 +671,12 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
         _extracting = false;
         _uploadProgress = 0;
         _extractionNote = null;
-        _error = 'مفيش أسئلة صالحة اتقرأت من الملف ده. جرّب ملفًا أوضح.';
+        _error = fileJobFailureMessage(
+          mode: mode,
+          raw: mode == 'generate'
+              ? 'مفيش أسئلة جديدة اتولّدت من شرح الملف ده. جرّب ملفًا أوضح.'
+              : 'مفيش أسئلة صالحة اتقرأت من الملف ده. جرّب ملفًا أوضح.',
+        );
       });
       return;
     }
@@ -658,20 +684,29 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       item.dispose();
     }
     setState(() {
-      if (_titleController.text.trim().isEmpty) {
+      if (!_aiTitleLocked && _titleController.text.trim().isEmpty) {
         _titleController.text = (job.title ?? '').trim();
       }
+      _sourceFileName = fileName;
       _questions
         ..clear()
         ..addAll(drafts);
       _extracting = false;
       _uploadProgress = 0;
-      _extractionNote = 'اتقرأ ${drafts.length} سؤال من «$fileName»'
+      final head = mode == 'generate'
+          ? 'اتولّد ${drafts.length} سؤال جديد من شرح «$fileName» — أسئلة جديدة مكتوبة من المحتوى، مش منقولة من الملف'
+          : 'اتستخرج ${drafts.length} سؤال موجود في «$fileName» — الأسئلة والإجابات من الملف نفسه، من غير توليد';
+      _extractionNote = '$head'
           '${needsReview > 0 ? '، و$needsReview سؤال محتاج مراجعة الإجابة الصح' : ''}'
           '${essays > 0 ? '، منهم $essays سؤال مقالي تقدر تعدّل إجابته النموذجية' : ''}'
-          '${unusable > 0 ? '، و$unusable سؤال اتقرأ من غير اختيارات فمش هينفع يتحفظ' : ''}. راجعهم قبل النشر.';
+          '${unusable > 0 ? '، و$unusable سؤال اتقرأ من غير اختيارات فمش هينفع يتحفظ' : ''}. راجعهم قبل النشر.'
+          '${job.warnings.isEmpty ? '' : ' ${job.warnings.join(' ')}'}';
       _error = null;
     });
+    if (_aiTitleLocked) {
+      unawaited(_nameWithAi(fallbackTitle: (job.title ?? '').trim()));
+    }
+    _scheduleAutosave();
   }
 
   /// Picks up a job this account started and never finished, including one that
@@ -695,17 +730,29 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
     }
     if (stored == null || !stored.isUsable) return;
     if (!mounted) return;
-    final label = stored.fileName.trim().isEmpty ? 'الملف' : '«${stored.fileName.trim()}»';
+    final remembered = stored;
+    // The file's name stands at the top again, and its door is the one it
+    // was started through - a resumed generation is never relabelled as an
+    // extraction or the other way round.
+    setState(() {
+      _sourceFileName = remembered.fileName;
+      _fileMode = remembered.extractionMode;
+    });
+    final label = remembered.fileName.trim().isEmpty
+        ? 'الملف'
+        : '«${remembered.fileName.trim()}»';
     try {
-      final job = await extraction.fetchJob(stored.id);
+      final job = await extraction.fetchJob(remembered.id);
       if (!mounted) return;
-      final name = job.fileName.trim().isEmpty ? stored.fileName : job.fileName;
-      // The worker keeps the uploaded file for a week and no longer, so a job
-      // older than that can never finish. Saying so is better than sitting on
-      // work that will never land.
+      final name =
+          job.fileName.trim().isEmpty ? remembered.fileName : job.fileName;
+      // The worker keeps the uploaded file for three hours at most, so a
+      // job older than that can never finish. Saying so is better than
+      // sitting on work that will never land.
       final created = job.createdAt;
       if (created != null &&
-          DateTime.now().difference(created.toLocal()) > ExtractionService.retention) {
+          DateTime.now().difference(created.toLocal()) >
+              ExtractionService.retention) {
         await widget.jobStore.clear(memberId);
         if (!mounted) return;
         setState(() {
@@ -719,7 +766,7 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       if (job.isComplete) {
         await widget.jobStore.clear(memberId);
         if (!mounted) return;
-        _applyJob(job, name);
+        _applyJob(job, name, mode: remembered.extractionMode);
         return;
       }
       if (job.isFailed) {
@@ -728,7 +775,8 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
         setState(() {
           _extracting = false;
           _extractionNote = null;
-          _error = memberFacingExtractionError(job.error);
+          _error = fileJobFailureMessage(
+              mode: remembered.extractionMode, raw: job.error);
         });
         return;
       }
@@ -739,7 +787,9 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
         _extracting = true;
         _uploadProgress = 0;
         _error = null;
-        _extractionNote = 'بنكمّل قراءة $label اللي بدأتها قبل كده...';
+        _extractionNote = remembered.extractionMode == 'generate'
+            ? 'بنكمّل توليد أسئلة جديدة من شرح $label اللي بدأته قبل كده...'
+            : 'بنكمّل استخراج أسئلة $label اللي بدأته قبل كده...';
       });
       final finished = await extraction.watch(
         job: job,
@@ -756,7 +806,9 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       );
       await widget.jobStore.clear(memberId);
       if (!mounted) return;
-      _applyJob(finished, finished.fileName.trim().isEmpty ? name : finished.fileName);
+      _applyJob(
+          finished, finished.fileName.trim().isEmpty ? name : finished.fileName,
+          mode: remembered.extractionMode);
     } on ExtractionStillRunning {
       if (!mounted) return;
       // The phone stopped watching; the worker did not stop reading. The
@@ -786,10 +838,12 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       setState(() => _error = 'تعذر قراءة الملف من الجهاز. جرّب ملفًا آخر.');
       return;
     }
+    final mode = _fileMode;
     setState(() {
+      _sourceFileName = fileName;
       _extracting = true;
       _uploadProgress = 0;
-      _extractionNote = 'بيتم رفع الملف...';
+      _extractionNote = 'بيتم رفع «$fileName»...';
       _error = null;
     });
     try {
@@ -798,12 +852,16 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       final job = await extraction.run(
         fileName: fileName,
         bytes: bytes,
+        extractionMode: mode,
+        requestedQuestionCount: _fileQuestionCount,
         onUploadProgress: (fraction) {
           if (!mounted) return;
           setState(() {
             _uploadProgress = fraction;
             if (fraction >= 1) {
-              _extractionNote = 'اترفع الملف. بيتم قراءة الأسئلة...';
+              _extractionNote = mode == 'generate'
+                  ? 'اترفع الملف. بيتم توليد أسئلة جديدة من شرحه...'
+                  : 'اترفع الملف. بيتم استخراج الأسئلة الموجودة فيه...';
             }
           });
         },
@@ -824,13 +882,14 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
             memberId: memberId,
             jobId: job.id,
             fileName: fileName,
+            extractionMode: mode,
           ));
         },
       );
       if (!mounted) return;
       await widget.jobStore.clear(memberId);
       if (!mounted) return;
-      _applyJob(job, fileName);
+      _applyJob(job, fileName, mode: mode);
     } on ExtractionStillRunning {
       // Not a failure: the worker is still reading. The id stays stored, so the
       // next time this screen opens the work is picked back up instead of paid
@@ -848,9 +907,12 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
         _extracting = false;
         _uploadProgress = 0;
         _extractionNote = null;
-        _error = error is MobileSessionException
-            ? memberFacingExtractionError(error.message)
-            : 'تعذر استخراج الأسئلة من الملف. حاول مرة أخرى.';
+        _error = fileJobFailureMessage(
+          mode: mode,
+          raw: error is MobileSessionException
+              ? error.message
+              : 'تعذر قراءة الملف. حاول مرة أخرى.',
+        );
       });
     }
   }
@@ -901,7 +963,9 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       item.dispose();
     }
     setState(() {
-      if (_titleController.text.trim().isEmpty && result.title.isNotEmpty) {
+      if (!_aiTitleLocked &&
+          _titleController.text.trim().isEmpty &&
+          result.title.isNotEmpty) {
         _titleController.text = result.title;
       }
       if (_descriptionController.text.trim().isEmpty &&
@@ -911,12 +975,16 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       _questions
         ..clear()
         ..addAll(drafts);
-      _aiNote = 'اتولد ${drafts.length} سؤال من $sourceLabel'
+      _aiNote =
+          'اتولّد ${drafts.length} سؤال جديد من $sourceLabel — أسئلة جديدة مولّدة، مش مستخرجة من ملف'
           '${result.partial && result.requestedCount > 0 ? ' (طلبت ${result.requestedCount}، والباقي ما كملش — تقدر تولّد تاني أو تضيف يدويًا)' : ''}'
           '${needsReview > 0 ? '، و$needsReview سؤال محتاج مراجعة الإجابة الصح' : ''}'
           '${essays > 0 ? '، منهم $essays سؤال مقالي تقدر تعدّل إجابته النموذجية' : ''}. راجعهم قبل النشر.';
       _error = null;
     });
+    if (_aiTitleLocked) {
+      unawaited(_nameWithAi(fallbackTitle: result.title.trim()));
+    }
     _scheduleAutosave();
   }
 
@@ -1019,43 +1087,75 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
     }
   }
 
-  Future<void> _suggestTitle() async {
+  /// «ولّد الاسم بالذكاء الاصطناعي»: locks the name field and hands the
+  /// naming to the AI, which names the quiz once extraction/generation
+  /// lands its questions (or right away, when questions are already here).
+  /// Pressing it again unlocks the field and the maker names it by hand.
+  void _toggleAiTitle() {
+    if (_titleBusy) return;
+    if (_aiTitleLocked) {
+      setState(() => _aiTitleLocked = false);
+      return;
+    }
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      _aiTitleLocked = true;
+      _error = null;
+    });
+    final hasQuestions =
+        _questions.any((question) => question.question.text.trim().isNotEmpty);
+    if (hasQuestions) unawaited(_nameWithAi());
+  }
+
+  /// Names the locked quiz from its landed questions through the worker's
+  /// quiz-title route, then unlocks the field so the maker can adjust the
+  /// name. A refused or empty suggestion falls back to the title the
+  /// extraction/generation itself carried; with neither, the field stays
+  /// locked and the maker is told to unlock and name it by hand.
+  Future<void> _nameWithAi({String fallbackTitle = ''}) async {
     if (_titleBusy) return;
     final summaries = _questions
         .map((question) => question.question.text.trim())
         .where((text) => text.isNotEmpty)
         .toList(growable: false);
-    if (summaries.isEmpty) {
-      setState(() => _error =
-          'اكتب سؤالًا واحدًا على الأقل الأول، وبعدين اطلب عنوانًا مقترحًا.');
-      return;
-    }
-    setState(() {
-      _titleBusy = true;
-      _error = null;
-    });
+    if (summaries.isEmpty) return;
+    setState(() => _titleBusy = true);
+    var named = '';
     try {
       final suggest =
           widget.titleSuggester ?? MobileAiService().suggestQuizTitle;
-      final title = await suggest(
+      named = (await suggest(
         title: _titleController.text,
         summaries: summaries,
-      );
-      if (!mounted) return;
-      if (title.trim().isNotEmpty &&
-          title.trim() != _titleController.text.trim()) {
-        setState(() => _titleController.text = title.trim());
-        _scheduleAutosave();
-      }
-    } catch (error) {
-      if (mounted) {
-        setState(() => _error = error is MobileSessionException
-            ? error.message
-            : 'تعذر اقتراح عنوان دلوقتي. عنوانك زي ما هو.');
-      }
-    } finally {
-      if (mounted) setState(() => _titleBusy = false);
+      ))
+          .trim();
+    } catch (_) {
+      // The fallback below is the naming; a failed suggestion must not
+      // strand a locked, unnamed quiz.
+      named = '';
     }
+    if (!mounted) return;
+    // The maker may have unlocked while the suggestion was in flight; their
+    // hand wins and nothing is written over it.
+    if (!_aiTitleLocked) {
+      setState(() => _titleBusy = false);
+      return;
+    }
+    final chosen = named.length >= 2
+        ? named
+        : (fallbackTitle.trim().length >= 2 ? fallbackTitle.trim() : '');
+    setState(() {
+      _titleBusy = false;
+      if (chosen.isNotEmpty) {
+        _titleController.text = chosen;
+        _aiTitleLocked = false;
+        _error = null;
+      } else {
+        _error =
+            'الذكاء الاصطناعي ما عرفش يسمّي الاختبار دلوقتي. اضغط زر الاسم تاني عشان تفتح الحقل وتكتبه بنفسك.';
+      }
+    });
+    if (chosen.isNotEmpty) _scheduleAutosave();
   }
 
   @override
@@ -1114,8 +1214,18 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
                 });
                 _scheduleAutosave();
               },
-              onSuggestTitle: _suggestTitle,
+              onToggleAiTitle: _isEditing ? null : _toggleAiTitle,
+              aiTitleLocked: _aiTitleLocked,
               titleBusy: _titleBusy,
+              sourceFileName: _sourceFileName,
+              fileMode: _fileMode,
+              fileQuestionCount: _fileQuestionCount,
+              onFileModeChanged: _extracting
+                  ? null
+                  : (mode) => setState(() => _fileMode = mode),
+              onFileQuestionCountChanged: _extracting
+                  ? null
+                  : (count) => setState(() => _fileQuestionCount = count),
               restorableDraft: _restorableDraft,
               onRestoreDraft: _restoreDraft,
               onDiscardDraft: _discardDraft,
@@ -1173,8 +1283,14 @@ class QuizCreatorForm extends StatefulWidget {
     this.coverNote,
     this.onPickCover,
     this.onRemoveCover,
-    this.onSuggestTitle,
+    this.onToggleAiTitle,
+    this.aiTitleLocked = false,
     this.titleBusy = false,
+    this.sourceFileName = '',
+    this.fileMode = 'literal',
+    this.fileQuestionCount = 10,
+    this.onFileModeChanged,
+    this.onFileQuestionCountChanged,
     this.restorableDraft,
     this.onRestoreDraft,
     this.onDiscardDraft,
@@ -1214,8 +1330,22 @@ class QuizCreatorForm extends StatefulWidget {
   final String? coverNote;
   final Future<void> Function()? onPickCover;
   final VoidCallback? onRemoveCover;
-  final Future<void> Function()? onSuggestTitle;
+
+  /// «ولّد الاسم بالذكاء الاصطناعي»: locks/unlocks the name field. Null
+  /// hides the button (editing, or a capture that does not exercise it).
+  final VoidCallback? onToggleAiTitle;
+  final bool aiTitleLocked;
   final bool titleBusy;
+
+  /// The picked file, named at the top of the basics step, and which door
+  /// reads it: `literal` extracts its own questions, `generate` writes new
+  /// ones from its explanation. Null callbacks freeze the choice while a
+  /// job is running.
+  final String sourceFileName;
+  final String fileMode;
+  final int fileQuestionCount;
+  final ValueChanged<String>? onFileModeChanged;
+  final ValueChanged<int>? onFileQuestionCountChanged;
   final CreatorDraft? restorableDraft;
   final VoidCallback? onRestoreDraft;
   final Future<void> Function()? onDiscardDraft;
@@ -1367,6 +1497,11 @@ class _QuizCreatorFormState extends State<QuizCreatorForm>
 
   bool get _named => widget.titleController.text.trim().length >= 2;
 
+  /// A locked name is a name on its way: the AI names the quiz once the
+  /// questions land, so the basics step may be left before it exists. The
+  /// review step still refuses to publish an unnamed quiz.
+  bool get _namedOrLocked => _named || widget.aiTitleLocked;
+
   bool get _anyComplete => widget.questions.any(_questionComplete);
 
   bool get _allComplete =>
@@ -1381,8 +1516,12 @@ class _QuizCreatorFormState extends State<QuizCreatorForm>
 
   /// Honest per-step completion for the progress segments: filled only
   /// when the step truly holds what it asks for.
-  List<bool> get _stepValid =>
-      [_named, _anyComplete, _timeValid, _named && _allComplete && _timeValid];
+  List<bool> get _stepValid => [
+        _namedOrLocked,
+        _anyComplete,
+        _timeValid,
+        _named && _allComplete && _timeValid
+      ];
 
   /// Why this step cannot be left forwards yet, in words; null to proceed.
   /// Questions only ask for one complete question here — the rest may
@@ -1391,9 +1530,9 @@ class _QuizCreatorFormState extends State<QuizCreatorForm>
   String? _stepBlocker(int step) {
     switch (step) {
       case 0:
-        return _named
+        return _namedOrLocked
             ? null
-            : 'اكتب اسمًا واضحًا للاختبار الأول، وبعدين كمّل للأسئلة.';
+            : 'اكتب اسمًا واضحًا للاختبار الأول، أو اضغط «ولّد الاسم بالذكاء الاصطناعي» وكمّل للأسئلة.';
       case 1:
         return _anyComplete
             ? null
@@ -1443,7 +1582,9 @@ class _QuizCreatorFormState extends State<QuizCreatorForm>
   void _publish() {
     if (!_named) {
       _goTo(0);
-      setState(() => _stepError = _stepBlocker(0));
+      setState(() => _stepError = widget.aiTitleLocked
+          ? 'الاسم لسه هيتولّد بالذكاء الاصطناعي بعد ما الأسئلة توصل. استخرج أو ولّد الأسئلة الأول، أو افتح حقل الاسم واكتبه بنفسك.'
+          : _stepBlocker(0));
       return;
     }
     if (!_allComplete) {
@@ -1490,7 +1631,7 @@ class _QuizCreatorFormState extends State<QuizCreatorForm>
               furthestStep: _furthestStep,
               valid: _stepValid,
               onTapStep: _goTo,
-              named: _named,
+              named: _namedOrLocked,
               completeQuestions: completeQuestions,
               totalQuestions: widget.questions.length,
               timeLimitController: widget.timeLimitController,
@@ -1671,8 +1812,8 @@ class _CreatorHeader extends StatelessWidget {
     // line of guidance, a small counter, then the ribbon and the state
     // chips at micro size.
     return Container(
-      padding: const EdgeInsets.fromLTRB(
-          QsSpace.page, QsSpace.sm, QsSpace.page, 6),
+      padding:
+          const EdgeInsets.fromLTRB(QsSpace.page, QsSpace.sm, QsSpace.page, 6),
       decoration: BoxDecoration(
         color: t.paperRaised,
         border: Border(bottom: BorderSide(color: t.line)),
@@ -2078,8 +2219,15 @@ class _BasicsStep extends StatelessWidget {
       padding: EdgeInsets.fromLTRB(QsSpace.page, QsSpace.md, QsSpace.page,
           QsSpace.bottomBarClearanceFor(context)),
       children: [
+        // The file comes first: its name at the very top, then the two
+        // doors that read it, then the quiz's own name under them.
+        if (!form.editing && form.onAttach != null) ...[
+          QsRise(child: _SourceFileCard(form: form)),
+          const SizedBox(height: QsSpace.lg),
+        ],
         if (form.restorableDraft != null) ...[
           QsRise(
+            index: 1,
             child: _DraftRestoreCard(
               draft: form.restorableDraft!,
               onRestore: form.onRestoreDraft,
@@ -2089,7 +2237,7 @@ class _BasicsStep extends StatelessWidget {
           const SizedBox(height: QsSpace.lg),
         ],
         QsRise(
-          index: 1,
+          index: 2,
           child: _CreatorSection(
             title: 'بيانات الاختبار',
             subtitle: 'الاسم هو اللي بيظهر للطالب الأول، والوصف اختياري.',
@@ -2098,14 +2246,21 @@ class _BasicsStep extends StatelessWidget {
               children: [
                 TextFormField(
                   controller: form.titleController,
+                  enabled: !form.aiTitleLocked,
                   textInputAction: TextInputAction.next,
                   maxLength: 160,
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                       labelText: 'اسم الاختبار',
-                      prefixIcon: Icon(Icons.title_rounded)),
-                  validator: (value) => (value ?? '').trim().length < 2
-                      ? 'اكتب اسمًا واضحًا للاختبار.'
-                      : null,
+                      hintText: form.aiTitleLocked
+                          ? 'هيتولّد بالذكاء الاصطناعي بعد الأسئلة'
+                          : null,
+                      prefixIcon: Icon(form.aiTitleLocked
+                          ? Icons.lock_rounded
+                          : Icons.title_rounded)),
+                  validator: (value) =>
+                      !form.aiTitleLocked && (value ?? '').trim().length < 2
+                          ? 'اكتب اسمًا واضحًا للاختبار.'
+                          : null,
                 ),
                 const SizedBox(height: 4),
                 TextFormField(
@@ -2116,21 +2271,28 @@ class _BasicsStep extends StatelessWidget {
                       labelText: 'الوصف (اختياري)',
                       prefixIcon: Icon(Icons.notes_rounded)),
                 ),
-                if (form.onSuggestTitle != null) ...[
+                if (form.onToggleAiTitle != null) ...[
                   const SizedBox(height: QsSpace.md),
                   const Divider(height: 1),
                   const SizedBox(height: QsSpace.md),
                   QsGhostButton(
                     label: form.titleBusy
-                        ? 'بيقترح عنوانًا...'
-                        : 'اقترح عنوانًا بالذكاء الاصطناعي',
-                    icon: form.titleBusy ? null : Icons.auto_awesome_rounded,
-                    onPressed:
-                        form.titleBusy ? null : () => form.onSuggestTitle!(),
+                        ? 'بيولّد الاسم...'
+                        : form.aiTitleLocked
+                            ? 'الاسم مقفول وهيتولّد بعد الأسئلة — اضغط للإلغاء'
+                            : 'ولّد الاسم بالذكاء الاصطناعي',
+                    icon: form.titleBusy
+                        ? null
+                        : form.aiTitleLocked
+                            ? Icons.lock_rounded
+                            : Icons.auto_awesome_rounded,
+                    onPressed: form.titleBusy ? null : form.onToggleAiTitle,
                   ),
                   const SizedBox(height: QsSpace.xs),
                   Text(
-                    'الاقتراح بيتبني على أسئلتك، فبيبقى أدق بعد ما تكتبها في الخطوة الجاية وترجع هنا.',
+                    form.aiTitleLocked
+                        ? 'حقل الاسم مقفول دلوقتي. أول ما الاستخراج أو التوليد يخلص، الذكاء الاصطناعي هيسمّي الاختبار من أسئلته ويفتح الحقل عشان تعدّله لو حبيت.'
+                        : 'اضغطه فيتقفل حقل الاسم، والذكاء الاصطناعي يسمّي الاختبار بعد ما الأسئلة توصل من الاستخراج أو التوليد.',
                     style: QsType.micro(t).copyWith(height: 1.5),
                   ),
                 ],
@@ -2141,7 +2303,7 @@ class _BasicsStep extends StatelessWidget {
         if (form.onPickCover != null) ...[
           const SizedBox(height: QsSpace.lg),
           QsRise(
-            index: 2,
+            index: 3,
             child: _CreatorSection(
               title: 'صورة الغلاف',
               subtitle: 'اختيارية، وبتظهر على بطاقة الاختبار.',
@@ -2156,6 +2318,263 @@ class _BasicsStep extends StatelessWidget {
           ),
         ],
       ],
+    );
+  }
+}
+
+/// The file door, first thing on the basics step: the file's name at the
+/// top, the two reading doors as organized animated buttons under it, and
+/// the retention promise where the member decides to upload.
+///
+/// The doors are separate and labelled by where the answers come from:
+/// extraction takes the questions already in the file with the file's own
+/// answers, generation writes new questions from the file's explanation.
+/// Neither falls back into the other.
+class _SourceFileCard extends StatelessWidget {
+  const _SourceFileCard({required this.form});
+
+  final QuizCreatorForm form;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final generate = form.fileMode == 'generate';
+    final fileName = form.sourceFileName.trim();
+    final reduceMotion = qsReduceMotion(context);
+    return QsCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const QsIconTile(icon: Icons.upload_file_rounded, size: 38),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      fileName.isEmpty ? 'لسه مفيش ملف مختار' : fileName,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: QsType.cardTitle(t),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      fileName.isEmpty
+                          ? 'PDF أو Word أو نص، لحد 12 ميجابايت.'
+                          : 'ده الملف اللي الأسئلة هتيجي منه.',
+                      style: QsType.small(t).copyWith(height: 1.5),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: QsSpace.sm),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: _FileModeButton(
+                  icon: Icons.fact_check_outlined,
+                  title: 'استخراج الأسئلة الموجودة',
+                  subtitle: 'الأسئلة والإجابات من الملف نفسه، من غير توليد.',
+                  selected: !generate,
+                  onTap: form.onFileModeChanged == null
+                      ? null
+                      : () => form.onFileModeChanged!('literal'),
+                ),
+              ),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: _FileModeButton(
+                  icon: Icons.auto_awesome_rounded,
+                  title: 'توليد أسئلة جديدة',
+                  subtitle: 'أسئلة جديدة مكتوبة من شرح الملف.',
+                  selected: generate,
+                  onTap: form.onFileModeChanged == null
+                      ? null
+                      : () => form.onFileModeChanged!('generate'),
+                ),
+              ),
+            ],
+          ),
+          AnimatedSize(
+            duration: reduceMotion ? QsMotion.reducedFade : QsMotion.tabSwitch,
+            curve: QsMotion.easeEnter,
+            alignment: AlignmentDirectional.topStart,
+            child: generate
+                ? Padding(
+                    padding: const EdgeInsets.only(top: QsSpace.md),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('عدد الأسئلة الجديدة',
+                            style: QsType.small(t)
+                                .copyWith(fontWeight: FontWeight.w900)),
+                        const SizedBox(height: QsSpace.sm),
+                        Wrap(
+                          spacing: QsSpace.sm,
+                          runSpacing: QsSpace.sm,
+                          children: [
+                            for (final count in const [5, 10, 20, 50])
+                              _FileCountChip(
+                                count: count,
+                                selected: form.fileQuestionCount == count,
+                                onTap: form.onFileQuestionCountChanged == null
+                                    ? null
+                                    : () =>
+                                        form.onFileQuestionCountChanged!(count),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  )
+                : const SizedBox.shrink(),
+          ),
+          const SizedBox(height: QsSpace.sm),
+          QsGhostButton(
+            height: 46,
+            label: form.extracting
+                ? generate
+                    ? 'بيتم توليد الأسئلة...'
+                    : 'بيتم استخراج الأسئلة...'
+                : generate
+                    ? 'إرفاق ملف وتوليد أسئلة جديدة'
+                    : 'إرفاق ملف واستخراج الأسئلة',
+            icon: form.extracting ? null : Icons.upload_file_rounded,
+            onPressed: form.onAttach == null ? null : () => form.onAttach!(),
+          ),
+          const SizedBox(height: QsSpace.sm),
+          Text(
+            extractionRetentionNote,
+            style: QsType.micro(t).copyWith(height: 1.5),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// One of the two file doors. Selection animates (colour, border, check)
+/// unless the member asked the system for reduced motion.
+class _FileModeButton extends StatelessWidget {
+  const _FileModeButton({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final bool selected;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final reduceMotion = qsReduceMotion(context);
+    return QsPressable(
+      borderRadius: QsRadius.tile,
+      onTap: onTap,
+      semanticLabel: title,
+      child: AnimatedContainer(
+        duration: reduceMotion ? QsMotion.reducedFade : QsMotion.tabSwitch,
+        curve: QsMotion.easeEnter,
+        padding: const EdgeInsets.all(QsSpace.sm),
+        decoration: BoxDecoration(
+          color: selected
+              ? t.accent.withValues(alpha: t.isDark ? .16 : .09)
+              : t.paperRaised,
+          borderRadius: BorderRadius.circular(QsRadius.tile),
+          border: Border.all(
+            color: selected ? t.accent : t.lineStrong,
+            width: selected ? 1.6 : 1,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(icon, size: 18, color: selected ? t.accent : t.inkFaint),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: QsType.small(t).copyWith(
+                      fontWeight: FontWeight.w900,
+                      color: selected ? t.ink : t.inkFaint,
+                      height: 1.35,
+                    ),
+                  ),
+                ),
+                AnimatedOpacity(
+                  duration:
+                      reduceMotion ? QsMotion.reducedFade : QsMotion.tabSwitch,
+                  opacity: selected ? 1 : 0,
+                  child: Icon(Icons.check_circle_rounded,
+                      size: 16, color: t.accent),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              subtitle,
+              style: QsType.micro(t).copyWith(height: 1.45),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _FileCountChip extends StatelessWidget {
+  const _FileCountChip({
+    required this.count,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final int count;
+  final bool selected;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final reduceMotion = qsReduceMotion(context);
+    return QsPressable(
+      borderRadius: QsRadius.chip,
+      onTap: onTap,
+      semanticLabel: '$count سؤال',
+      minHitSize: 40,
+      child: AnimatedContainer(
+        duration: reduceMotion ? QsMotion.reducedFade : QsMotion.tabSwitch,
+        curve: QsMotion.easeEnter,
+        padding:
+            const EdgeInsets.symmetric(horizontal: QsSpace.md, vertical: 7),
+        decoration: BoxDecoration(
+          color: selected ? t.primaryFill : t.paperRaised,
+          borderRadius: BorderRadius.circular(QsRadius.chip),
+          border: Border.all(color: selected ? t.brass : t.lineStrong),
+        ),
+        child: Text(
+          qsIsolate('$count'),
+          style: QsType.small(t).copyWith(
+            fontWeight: FontWeight.w900,
+            color: selected ? t.onPrimary : t.ink,
+          ),
+        ),
+      ),
     );
   }
 }
@@ -2185,8 +2604,8 @@ class _RunningJobStrip extends StatelessWidget {
         decoration: BoxDecoration(
           color: t.accent.withValues(alpha: t.isDark ? .14 : .07),
           borderRadius: BorderRadius.circular(QsRadius.tile),
-          border:
-              Border.all(color: t.accent.withValues(alpha: t.isDark ? .4 : .28)),
+          border: Border.all(
+              color: t.accent.withValues(alpha: t.isDark ? .4 : .28)),
         ),
         child: Row(
           children: [
@@ -2277,40 +2696,50 @@ class _QuestionsStep extends StatelessWidget {
                 Row(
                   children: [
                     Expanded(
-                        child: Text('استخراج الأسئلة من ملف',
+                        child: Text(
+                            form.fileMode == 'generate'
+                                ? 'توليد أسئلة جديدة من ملف'
+                                : 'استخراج الأسئلة الموجودة في ملف',
                             style: QsType.cardTitle(t))),
                     const QsIconTile(icon: Icons.upload_file_rounded, size: 38),
                   ],
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  'PDF أو Word أو نص، لحد 12 ميجابايت. السيرفر بيقرأ الملف ويرجّع الأسئلة هنا، وتراجعها قبل النشر.',
+                  form.sourceFileName.trim().isEmpty
+                      ? 'PDF أو Word أو نص، لحد 12 ميجابايت. اخترت الباب من خطوة الأساسيات، والأسئلة هترجع هنا تراجعها قبل النشر.'
+                      : '«${form.sourceFileName.trim()}» — ${form.fileMode == 'generate' ? 'أسئلة جديدة هتتكتب من شرح الملف.' : 'الأسئلة والإجابات من الملف نفسه، من غير توليد.'}',
                   style: QsType.small(t).copyWith(height: 1.6),
                 ),
                 const SizedBox(height: QsSpace.md),
-                if (!form.extracting)
-                  Padding(
-                    padding: const EdgeInsets.only(top: QsSpace.sm),
-                    child: Text(
-                      extractionRetentionNote,
-                      style: QsType.micro(t).copyWith(height: 1.5),
-                    ),
-                  ),
                 QsGhostButton(
                   label: form.extracting
-                      ? 'بيتم الاستخراج...'
-                      : 'إرفاق ملف واستخراج الأسئلة',
+                      ? form.fileMode == 'generate'
+                          ? 'بيتم توليد الأسئلة...'
+                          : 'بيتم استخراج الأسئلة...'
+                      : form.fileMode == 'generate'
+                          ? 'إرفاق ملف وتوليد أسئلة جديدة'
+                          : 'إرفاق ملف واستخراج الأسئلة',
                   icon: form.extracting ? null : Icons.upload_file_rounded,
                   onPressed:
                       form.onAttach == null ? null : () => form.onAttach!(),
                 ),
+                if (!form.extracting) ...[
+                  const SizedBox(height: QsSpace.sm),
+                  Text(
+                    extractionRetentionNote,
+                    style: QsType.micro(t).copyWith(height: 1.5),
+                  ),
+                ],
                 if (form.extracting) ...[
                   const SizedBox(height: QsSpace.md),
                   QsProgressBar(
                     value: (form.uploadProgress.clamp(0.0, 1.0) * 100).round(),
                     total: 100,
                     remainingLabel: form.uploadProgress >= 1
-                        ? 'بيتقرأ الملف دلوقتي'
+                        ? form.fileMode == 'generate'
+                            ? 'بيتولّد من شرح الملف دلوقتي'
+                            : 'بيتستخرج من الملف دلوقتي'
                         : 'بيترفع الملف',
                   ),
                   const SizedBox(height: QsSpace.md),
@@ -2670,7 +3099,7 @@ class _ReviewStep extends StatelessWidget {
             ),
           ),
         ),
-        if (form.onSuggestTitle != null) ...[
+        if (form.onToggleAiTitle != null) ...[
           const SizedBox(height: QsSpace.lg),
           QsRise(
             index: 2,
@@ -2683,11 +3112,16 @@ class _ReviewStep extends StatelessWidget {
                 const SizedBox(height: QsSpace.sm),
                 QsGhostButton(
                   label: form.titleBusy
-                      ? 'بيقترح عنوانًا...'
-                      : 'اقترح عنوانًا بالذكاء الاصطناعي',
-                  icon: form.titleBusy ? null : Icons.auto_awesome_rounded,
-                  onPressed:
-                      form.titleBusy ? null : () => form.onSuggestTitle!(),
+                      ? 'بيولّد الاسم...'
+                      : form.aiTitleLocked
+                          ? 'الاسم مقفول وهيتولّد بعد الأسئلة — اضغط للإلغاء'
+                          : 'ولّد الاسم بالذكاء الاصطناعي',
+                  icon: form.titleBusy
+                      ? null
+                      : form.aiTitleLocked
+                          ? Icons.lock_rounded
+                          : Icons.auto_awesome_rounded,
+                  onPressed: form.titleBusy ? null : form.onToggleAiTitle,
                 ),
               ],
             ),
@@ -2934,7 +3368,8 @@ class _QuestionCardState extends State<_QuestionCard> {
               child: Image.network(
                 state.imageUrl.trim(),
                 fit: BoxFit.contain,
-                errorBuilder: (context, error, stackTrace) => const SizedBox.shrink(),
+                errorBuilder: (context, error, stackTrace) =>
+                    const SizedBox.shrink(),
               ),
             ),
             Align(

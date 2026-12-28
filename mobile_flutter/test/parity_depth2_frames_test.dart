@@ -47,7 +47,7 @@ Widget _creator() {
     coverUrl: '',
     coverNote: null,
     onPickCover: () async {},
-    onSuggestTitle: () async {},
+    onToggleAiTitle: () {},
     restorableDraft: CreatorDraft(
       title: 'مسودة التشريح',
       description: '',

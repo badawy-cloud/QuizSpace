@@ -523,7 +523,7 @@ export default function QuizCreator({
         // p2 came back titled "(b) 240 days" from exactly this path, which the extraction-side guard
         // never sees because this title arrives after the run. Same rule here, or the plain title stays.
         if (titleLooksLikeDocumentLine(next)) return;
-        setTitle(current => (current === titleAtRun ? next : current));
+        setTitle(current => (aiNameLockedRef.current || current === titleAtRun ? next : current));
       })
       .catch(() => {
         // No spinner, no flash, no message: the plain title simply stays.
@@ -638,6 +638,12 @@ export default function QuizCreator({
 
   // Quiz information
   const [title, setTitle] = React.useState('');
+  // «ولّد الاسم بالذكاء الاصطناعي»: while locked, the name field is disabled and the name is
+  // produced from the questions after extraction/generation. Unlocking restores manual editing;
+  // a manual name is never overwritten without this toggle.
+  const [aiNameLocked, setAiNameLocked] = React.useState(false);
+  const aiNameLockedRef = React.useRef(false);
+  React.useEffect(() => { aiNameLockedRef.current = aiNameLocked; }, [aiNameLocked]);
   const [description, setDescription] = React.useState('');
   const [category, setCategory] = React.useState('عام');
   const [distributionRouting, setDistributionRouting] = React.useState<'public' | 'classroom' | 'community'>('public');
@@ -3250,7 +3256,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
                       setActiveMode(card.mode);
                       setWizardStep(2);
                     }}
-                    className="flex flex-col items-start gap-2 rounded-2xl border border-slate-200/70 bg-white/80 p-4 text-right transition-all hover:border-[#007472]/50 hover:shadow-md dark:border-slate-700/70 dark:bg-slate-900/60"
+                    className="flex min-h-11 flex-col items-start gap-2 rounded-2xl border border-slate-200/70 bg-white/80 p-4 text-right transition-[border-color,box-shadow,transform] duration-200 hover:border-[#007472]/50 hover:shadow-md motion-safe:active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#007472]/50 dark:border-slate-700/70 dark:bg-slate-900/60"
                   >
                     <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#007472] to-[#2AC3BB] text-white"><CardIcon className="h-4 w-4" /></span>
                     <span className="text-sm font-black text-slate-800 dark:text-slate-100">{card.title}</span>
@@ -3267,14 +3273,14 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
               <button
                 type="button"
                 onClick={() => { setActiveMode('paste'); setWizardStep(2); }}
-                className="rounded-lg border border-slate-200 px-3 py-1.5 text-slate-600 transition-all hover:border-[#007472]/50 dark:border-slate-700 dark:text-slate-300"
+                className="inline-flex min-h-11 items-center rounded-xl border border-slate-200 px-4 text-xs font-black text-slate-600 transition-[border-color,transform] duration-200 hover:border-[#007472]/50 motion-safe:active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#007472]/50 dark:border-slate-700 dark:text-slate-300"
               >
                 لصق نص
               </button>
               <button
                 type="button"
                 onClick={() => { setActiveMode('ai'); setWizardStep(2); }}
-                className="rounded-lg border border-slate-200 px-3 py-1.5 text-slate-600 transition-all hover:border-[#007472]/50 dark:border-slate-700 dark:text-slate-300"
+                className="inline-flex min-h-11 items-center rounded-xl border border-slate-200 px-4 text-xs font-black text-slate-600 transition-[border-color,transform] duration-200 hover:border-[#007472]/50 motion-safe:active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#007472]/50 dark:border-slate-700 dark:text-slate-300"
               >
                 توليد من موضوع
               </button>
@@ -3353,6 +3359,16 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
             >
               عندك شغل من ملف سابق؟ كمّل من هنا
             </button>
+          )}
+
+          {wizardStep >= 2 && uploadedFile && (
+            <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-2xl border border-[#007472]/25 bg-[#007472]/5 px-4 py-3 text-right motion-safe:animate-fade-in dark:border-[#2AC3BB]/30 dark:bg-[#2AC3BB]/10" dir="rtl">
+              <FileText className="h-5 w-5 shrink-0 text-[#007472] dark:text-[#2AC3BB]" />
+              <p className="min-w-0 flex-1 truncate text-sm font-black text-slate-800 dark:text-slate-100" title={uploadedFile.name}>{uploadedFile.name}</p>
+              <p className="w-full text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                {isAr ? 'الملف محفوظ عندنا عشان الاستخراج يكمل، وبيتمسح نهائيًا بعد 3 ساعات بالكتير.' : 'Your file is kept only so extraction can finish, and is deleted completely within 3 hours.'}
+              </p>
+            </div>
           )}
 
           {wizardStep > 1 && (
@@ -4273,14 +4289,26 @@ A computer is a digital electronic machine...
             {activeMode !== 'manual' && (
               <>
                 <div className="space-y-2">
-                  <label className="text-xs font-bold text-slate-600 dark:text-slate-400">اسم الاختبار</label>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-xs font-bold text-slate-600 dark:text-slate-400">اسم الاختبار</label>
+                    <button
+                      type="button"
+                      aria-pressed={aiNameLocked}
+                      onClick={() => setAiNameLocked(prev => !prev)}
+                      className={`inline-flex min-h-11 items-center gap-1.5 rounded-xl border px-3 text-[11px] font-black transition-[background-color,color,transform] duration-200 motion-safe:active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#007472]/50 ${aiNameLocked ? 'border-[#007472] bg-[#007472] text-white dark:border-[#2AC3BB] dark:bg-[#007472]' : 'border-[#007472]/30 bg-[#007472]/5 text-[#007472] hover:bg-[#007472]/10 dark:border-[#2AC3BB]/40 dark:text-[#2AC3BB]'}`}
+                    >
+                      <Wand2 className="h-3.5 w-3.5" />
+                      <span>{aiNameLocked ? 'الاسم هيتولد بالذكاء الاصطناعي — اضغط للإلغاء' : 'ولّد الاسم بالذكاء الاصطناعي'}</span>
+                    </button>
+                  </div>
                   <input
                     type="text"
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
+                    disabled={aiNameLocked}
                     dir="auto"
-                    placeholder="مثال: مراجعة الفصل الثالث"
-                    className="w-full rounded-[18px] border border-slate-200/80 bg-slate-50/80 px-4 py-3 text-sm font-bold text-slate-800 outline-none focus:border-[#007472] dark:border-slate-800/80 dark:bg-slate-900/50 dark:text-slate-100"
+                    placeholder={aiNameLocked ? 'الاسم هيتولد بعد الاستخراج من محتوى الأسئلة' : 'مثال: مراجعة الفصل الثالث'}
+                    className="w-full rounded-[18px] border border-slate-200/80 bg-slate-50/80 px-4 py-3 text-sm font-bold text-slate-800 outline-none transition-[border-color,opacity] duration-200 focus:border-[#007472] disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-800/80 dark:bg-slate-900/50 dark:text-slate-100"
                   />
                 </div>
                 <div className="space-y-2">
@@ -4299,13 +4327,13 @@ A computer is a digital electronic machine...
             <button
               type="button"
               onClick={() => setWizardStep(3)}
-              disabled={activeMode !== 'manual' && !title.trim()}
+              disabled={activeMode !== 'manual' && !aiNameLocked && !title.trim()}
               className="w-full rounded-[18px] bg-gradient-to-l from-[#007472] to-[#2AC3BB] px-4 py-3 text-sm font-black text-white shadow-md transition-all disabled:opacity-40"
             >
               التالي
             </button>
             <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-              {activeMode === 'manual' ? 'اضغط التالي واكتب أسئلتك.' : 'اختار الملف، اكتب الاسم، واضغط التالي. التحليل والتوليد في الخطوة الجاية.'}
+              {activeMode === 'manual' ? 'اضغط التالي واكتب أسئلتك.' : aiNameLocked ? 'الاسم مقفول وهيتولد بالذكاء الاصطناعي بعد الاستخراج. اضغط التالي.' : 'اختار الملف، اكتب الاسم أو ولّده بالذكاء الاصطناعي، واضغط التالي.'}
             </p>
           </div>
         )}
@@ -4423,7 +4451,8 @@ A computer is a digital electronic machine...
                       placeholder="مثال: أسئلة مراجعة الجغرافيا للصف الثالث الثانوي"
                       value={title}
                       onChange={(e) => setTitle(e.target.value)}
-                      className="w-full bg-slate-50/80 dark:bg-slate-900/50 border border-slate-200/80 dark:border-slate-800/80 pr-12 pl-4 py-4 rounded-[20px] outline-none text-sm text-slate-800 dark:text-slate-100 focus:border-[#007472] dark:border-[#2AC3BB] focus:ring-4 focus:ring-[#007472]/10 focus:bg-white dark:focus:bg-slate-900 transition-all font-bold text-right shadow-inner backdrop-blur-sm"
+                      disabled={aiNameLocked}
+                      className="w-full disabled:cursor-not-allowed disabled:opacity-60 bg-slate-50/80 dark:bg-slate-900/50 border border-slate-200/80 dark:border-slate-800/80 pr-12 pl-4 py-4 rounded-[20px] outline-none text-sm text-slate-800 dark:text-slate-100 focus:border-[#007472] dark:border-[#2AC3BB] focus:ring-4 focus:ring-[#007472]/10 focus:bg-white dark:focus:bg-slate-900 transition-all font-bold text-right shadow-inner backdrop-blur-sm"
                       dir="rtl"
                     />
                     <FileText className="w-5 h-5 text-[#2AC3BB] absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none" />

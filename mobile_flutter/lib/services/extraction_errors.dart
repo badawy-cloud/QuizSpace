@@ -60,11 +60,15 @@ class PdfTextLayerRejection {
     }
     if (decoded is! Map) return null;
     final map = decoded;
-    final code = (map['code'] ?? map['error'] ?? map['error_code'] ?? '').toString().trim();
+    final code = (map['code'] ?? map['error'] ?? map['error_code'] ?? '')
+        .toString()
+        .trim();
     if (code != pdfTextLayerRejectedCode) return null;
     final reader = (map['reader'] ?? '').toString().trim();
     final rawChars = map['chars'];
-    final chars = rawChars is num ? rawChars.round() : int.tryParse('${rawChars ?? ''}') ?? 0;
+    final chars = rawChars is num
+        ? rawChars.round()
+        : int.tryParse('${rawChars ?? ''}') ?? 0;
     // The sentence is the part a member reads. It is taken only when it is
     // written in Arabic; an English-only payload leaves the app to say it its
     // own way.
@@ -76,7 +80,9 @@ class PdfTextLayerRejection {
     } else if (message is String) {
       arabic = message.trim();
     }
-    if (arabic.isNotEmpty && !RegExp(r'[\u0600-\u06FF]').hasMatch(arabic)) arabic = '';
+    if (arabic.isNotEmpty && !RegExp(r'[\u0600-\u06FF]').hasMatch(arabic)) {
+      arabic = '';
+    }
     return PdfTextLayerRejection(
       reader: reader,
       chars: chars < 0 ? 0 : chars,
@@ -104,12 +110,29 @@ const String extractionKeepsRunningMessage =
 /// What the member reads when a remembered job is older than the retention
 /// window: the file itself is gone, so nothing can be resumed.
 const String extractionJobExpiredMessage =
-    'الملف اللي رفعته قبل كده اتشال بعد مدة الاحتفاظ بيه (7 أيام)، فمش هنقدر '
-    'نكمّل قراءته. ارفعه تاني ونكمّل من الأول.';
+    'الملف اللي رفعته قبل كده اتشال بعد مدة الاحتفاظ بيه (3 ساعات بالكتير)، '
+    'فمش هنقدر نكمّل قراءته. ارفعه تاني ونكمّل من الأول.';
 
 /// Said where the member picks a file, before they find out by losing one.
 const String extractionRetentionNote =
-    'الملف بيتحفظ 7 أيام، وتقدر تكمّل قراءته في أي وقت خلالهم.';
+    'الملف المرفوع بيتحفظ 3 ساعات بالكتير وبعدين بيتحذف.';
+
+/// A failed file job, said by the door the member chose.
+///
+/// Extraction and generation are separate doors and neither falls back into
+/// the other: a file with no extractable questions does not quietly become
+/// generated ones, and a failed generation does not pretend the file's own
+/// questions were read. The line names what did not happen and the door to
+/// pick instead, the same separation the web creator states.
+String fileJobFailureMessage({required String mode, required String? raw}) {
+  final base = memberFacingExtractionError(raw);
+  if (mode == 'generate') {
+    return '$base ما استخرجناش أسئلة موجودة في الملف بدلها؛ '
+        'لو الملف فيه أسئلة جاهزة اختر «استخراج الأسئلة الموجودة».';
+  }
+  return '$base ما ولّدناش أسئلة جديدة بدلها؛ '
+      'لو عايز أسئلة جديدة من شرح الملف اختر «توليد أسئلة جديدة» بنفسك.';
+}
 
 /// What the member reads for any other failure whose own words are ours.
 const String extractionUnknownFailureMessage =
@@ -145,15 +168,16 @@ const String extractionFailureMessage =
     'خدمة الاستخراج غير متاحة الآن. حاول مرة أخرى.';
 
 /// Arabic letters, so "is this written for a member?" is a fact and not a guess.
-final RegExp _arabic = RegExp(r'[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]');
+final RegExp _arabic = RegExp(
+    r'[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]');
 
 /// Our own vocabulary: SCREAMING_SNAKE codes, snake_case codes, a bare status,
 /// or a payload. None of these belongs on a member's screen.
 final RegExp _internalCode = RegExp(
-  r'[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+'          // PDF_TEXT_LAYER_REJECTED
-  r'|\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b'     // cosmo_save_failed, not_available
+  r'[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+' // PDF_TEXT_LAYER_REJECTED
+  r'|\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b' // cosmo_save_failed, not_available
   r'|\b(?:HTTP|status|code)\s*[:=]?\s*[1-5]\d\d\b'
-  r'|\b[1-5]\d\d\b\s*(?:failed|error)',     // "Job creation failed: 409"
+  r'|\b[1-5]\d\d\b\s*(?:failed|error)', // "Job creation failed: 409"
   caseSensitive: false,
 );
 

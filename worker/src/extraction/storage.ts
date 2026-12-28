@@ -131,12 +131,14 @@ export async function deleteSourceFile(env: ExtractionJobEnv, authHeader: string
 /**
  * How long an extraction upload is kept, in the one place the number lives.
  *
- * A member's realistic return is a study week, not an evening, so the window is seven days. The sweeper
- * and the "your file expired" message both read this constant: a retention window that exists as two
- * literals drifts, and the drift is a member reading a promise the sweeper does not keep.
+ * Owner's order (2026-12-28): an uploaded file stays at most three hours, then it is deleted
+ * completely. The sweeper (quarter-hour cron) and the "your file expired" message both read this
+ * constant: a retention window that exists as two literals drifts, and the drift is a member
+ * reading a promise the sweeper does not keep. A finished job deletes its source immediately;
+ * this window is only the backstop for abandoned/stuck jobs.
  */
-export const EXTRACTION_UPLOAD_RETENTION_DAYS = 7;
-const STALE_UPLOAD_MS = EXTRACTION_UPLOAD_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+export const EXTRACTION_UPLOAD_RETENTION_HOURS = 3;
+const STALE_UPLOAD_MS = EXTRACTION_UPLOAD_RETENTION_HOURS * 60 * 60 * 1000;
 
 /**
  * Deletes extraction uploads that outlived their job. deleteSourceFile only runs when a job finishes,

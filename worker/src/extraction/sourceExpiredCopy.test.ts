@@ -16,10 +16,10 @@ describe('an extraction job whose source file expired', () => {
   });
 
   it('reads the window from the one constant, so the copy and the sweeper cannot drift', () => {
-    expect(lifecycle).toContain('EXTRACTION_UPLOAD_RETENTION_DAYS');
+    expect(lifecycle).toContain('EXTRACTION_UPLOAD_RETENTION_HOURS');
     const storage = readFileSync('worker/src/extraction/storage.ts', 'utf8');
-    expect(storage).toContain('EXTRACTION_UPLOAD_RETENTION_DAYS = 7');
-    expect(storage).toContain('STALE_UPLOAD_MS = EXTRACTION_UPLOAD_RETENTION_DAYS * 24 * 60 * 60 * 1000');
+    expect(storage).toContain('EXTRACTION_UPLOAD_RETENTION_HOURS = 3');
+    expect(storage).toContain('STALE_UPLOAD_MS = EXTRACTION_UPLOAD_RETENTION_HOURS * 60 * 60 * 1000');
   });
 
   it('leaves every other failure on the generic line', () => {

@@ -75,7 +75,7 @@ class _Harness {
             onEssayGradingModeChanged: (mode) =>
                 setState(() => essayGradingMode = mode),
             onPickCover: withExtras ? () async {} : null,
-            onSuggestTitle: withExtras ? () async {} : null,
+            onToggleAiTitle: withExtras ? () {} : null,
             restorableDraft: withExtras
                 ? CreatorDraft(
                     title: 'مسودة قديمة',
@@ -190,7 +190,7 @@ void main() {
     await tester.pumpAndSettle();
     await _tap(tester, 'التالي');
     await _expectStep(tester, 2);
-    expect(find.text('استخراج الأسئلة من ملف'), findsOneWidget);
+    expect(find.text('استخراج الأسئلة الموجودة في ملف'), findsOneWidget);
 
     // No complete question yet: refused here too.
     await _tap(tester, 'التالي');
@@ -288,7 +288,10 @@ void main() {
     await _pump(tester, harness.app(withExtras: true));
 
     expect(find.text('فيه مسودة محفوظة على الجهاز'), findsOneWidget);
-    expect(find.text('اقترح عنوانًا بالذكاء الاصطناعي'), findsOneWidget);
+    await tester.scrollUntilVisible(
+        find.text('ولّد الاسم بالذكاء الاصطناعي'), 200,
+        scrollable: _stepScrollable());
+    expect(find.text('ولّد الاسم بالذكاء الاصطناعي'), findsOneWidget);
     await tester.scrollUntilVisible(find.text('اختر صورة غلاف'), 200,
         scrollable: _stepScrollable());
     expect(find.text('اختر صورة غلاف'), findsOneWidget);
@@ -323,12 +326,16 @@ void main() {
     expect(find.byType(QsProgressBar), findsNothing);
     // The old in-step hero is gone; sections carry the grouping instead.
     expect(find.text('استوديو صياغة الأسئلة والاختبارات'), findsNothing);
-    expect(find.text('بيانات الاختبار'), findsOneWidget);
 
     // Summary chips start honest and update live as fields fill.
     expect(find.text('الاسم ناقص'), findsOneWidget);
     expect(find.text('الأسئلة 0/1'), findsOneWidget);
     expect(find.text('مفتوح'), findsOneWidget);
+    // The file card and the draft card stand over the basics section now,
+    // so it is scrolled to the way a person reaches it.
+    await tester.scrollUntilVisible(find.text('بيانات الاختبار'), 200,
+        scrollable: _stepScrollable());
+    expect(find.text('بيانات الاختبار'), findsOneWidget);
     await tester.enterText(find.byType(TextFormField).at(0), 'اختبار العواصم');
     await tester.pumpAndSettle();
     expect(find.text('الاسم ✓'), findsOneWidget);

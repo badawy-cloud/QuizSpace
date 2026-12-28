@@ -10,10 +10,20 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// The id is written the moment the job is created and cleared only when the
 /// questions are in the form or the job has failed for good.
 class StoredExtractionJob {
-  const StoredExtractionJob({required this.id, this.fileName = ''});
+  const StoredExtractionJob({
+    required this.id,
+    this.fileName = '',
+    this.extractionMode = 'literal',
+  });
 
   final String id;
   final String fileName;
+
+  /// Which door started the job (`literal` | `generate`), so a resumed job
+  /// is labelled by what it actually did. The worker's job view does not
+  /// carry the mode yet; jobs stored before this field read as literal,
+  /// which is the only door those versions had.
+  final String extractionMode;
 
   bool get isUsable => id.trim().isNotEmpty;
 }
@@ -32,12 +42,17 @@ class ExtractionJobStore {
     required String memberId,
     required String jobId,
     String fileName = '',
+    String extractionMode = 'literal',
   }) async {
     if (jobId.trim().isEmpty) return;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
       keyFor(memberId),
-      jsonEncode({'id': jobId.trim(), 'name': fileName}),
+      jsonEncode({
+        'id': jobId.trim(),
+        'name': fileName,
+        'mode': extractionMode == 'generate' ? 'generate' : 'literal',
+      }),
     );
   }
 
@@ -55,6 +70,9 @@ class ExtractionJobStore {
       return StoredExtractionJob(
         id: id,
         fileName: (decoded['name'] ?? '').toString(),
+        extractionMode: (decoded['mode'] ?? '').toString() == 'generate'
+            ? 'generate'
+            : 'literal',
       );
     } catch (_) {
       return null;
