@@ -27,6 +27,7 @@ import AdminSubscriptions from '../components/AdminSubscriptions';
 import AdminOffersPanel from '../components/AdminOffersPanel';
 import AdminVerificationBadgesPanel from '../components/AdminVerificationBadgesPanel';
 import AdminAiModelHealth from '../components/AdminAiModelHealth';
+import AdminAiGatewayMonitoring from '../components/AdminAiGatewayMonitoring';
 import AdminNativeUpdatesPanel from '../components/AdminNativeUpdatesPanel';
 import AdminQuizEditorPanel from '../components/AdminQuizEditorPanel';
 import { isAttemptLog } from '../lib/aiModelMonitoring';
@@ -130,6 +131,7 @@ export default function AdminDashboard({
   const [aiLogs, setAiLogs] = useState<any[]>([]);
   // Per-attempt rows explain one provider's answer; the request cards and the request table show whole requests only.
   const aiRequestLogs = aiLogs.filter((log) => !isAttemptLog(log));
+  const [aiMonitoringSection, setAiMonitoringSection] = useState<'overview' | 'gateway' | 'requests' | 'providers'>('overview');
   const [isLoadingLogs, setIsLoadingLogs] = useState(false);
   const [aiMonitoringError, setAiMonitoringError] = useState<string | null>(null);
   const [rewardBalances, setRewardBalances] = useState<Record<string, any>>({});
@@ -1281,6 +1283,21 @@ export default function AdminDashboard({
                   </button>
                 </div>
 
+                <div className="flex flex-wrap gap-2" role="tablist" aria-label={isAr ? 'أقسام مراقبة الذكاء الاصطناعي' : 'AI monitoring sections'}>
+                  {([
+                    ['overview', isAr ? 'نظرة عامة' : 'Overview'],
+                    ['gateway', isAr ? 'البوابة' : 'Gateway'],
+                    ['requests', isAr ? 'سجل الطلبات' : 'Request log'],
+                    ['providers', isAr ? 'المزودون والموديلات' : 'Providers & models'],
+                  ] as const).map(([id, labelText]) => (
+                    <button key={id} type="button" role="tab" aria-selected={aiMonitoringSection === id}
+                      onClick={() => setAiMonitoringSection(id)}
+                      className={`px-3.5 py-1.5 rounded-xl text-xs font-black transition cursor-pointer ${aiMonitoringSection === id ? 'bg-[#007472] text-white dark:bg-[#2AC3BB] dark:text-slate-950' : 'border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'}`}>
+                      {labelText}
+                    </button>
+                  ))}
+                </div>
+
                 {aiMonitoringError && (
                   <div className="p-4 rounded-xl border border-rose-200 dark:border-rose-900/50 bg-rose-50/80 dark:bg-rose-950/20 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center justify-between">
                     <span>{aiMonitoringError}</span>
@@ -1294,6 +1311,7 @@ export default function AdminDashboard({
                   </div>
                 )}
 
+                {aiMonitoringSection === 'overview' && (<>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div className="p-5 rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900/60">
                     <p className="text-xs font-bold text-slate-600 dark:text-slate-400">{isAr ? 'إجمالي الطلبات (آخر 100)' : 'Total Requests'}</p>
@@ -1313,8 +1331,22 @@ export default function AdminDashboard({
                   </div>
                 </div>
 
-                <AdminAiModelHealth lang={isAr ? 'ar' : 'en'} />
+                <AdminAiGatewayMonitoring lang={isAr ? 'ar' : 'en'} showLog={false} />
+                </>)}
 
+                {aiMonitoringSection === 'gateway' && (
+                  <AdminAiGatewayMonitoring lang={isAr ? 'ar' : 'en'} showLog={false} />
+                )}
+
+                {aiMonitoringSection === 'requests' && (
+                  <AdminAiGatewayMonitoring lang={isAr ? 'ar' : 'en'} showLog />
+                )}
+
+                {aiMonitoringSection === 'providers' && (
+                  <AdminAiModelHealth lang={isAr ? 'ar' : 'en'} />
+                )}
+
+                {aiMonitoringSection === 'requests' && (
                 <div className="overflow-hidden rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900/60">
                   <div className="overflow-x-auto">
                     <table className="w-full text-xs text-start" dir={isAr ? 'rtl' : 'ltr'}>
@@ -1351,6 +1383,7 @@ export default function AdminDashboard({
                     </table>
                   </div>
                 </div>
+                )}
               </div>
             )}
 
