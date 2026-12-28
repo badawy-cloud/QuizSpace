@@ -15,7 +15,10 @@ export interface DocumentExtractionEnv {
   INCEPTION_API_KEY?: string;
   XKIRO_API_KEY?: string;
   EXTRACTION_NORMALIZE?: string;
-  [key: string]: unknown;
+  COSMO_GATEWAY_URL?: string;
+  COSMO_GATEWAY?: { fetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> };
+  COSMO_CLIENT_TOKEN?: string;
+  COSMO_ASSISTANT_TOKEN?: string;
 }
 
 export interface DocumentExtractionResult {
