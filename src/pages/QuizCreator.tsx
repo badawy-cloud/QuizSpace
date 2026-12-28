@@ -709,6 +709,23 @@ export default function QuizCreator({
     }
   ]);
 
+  // Manual/import pages have no generation run to name the quiz, so a locked
+  // name is produced from the questions already written/imported. A typed
+  // name is never touched: this only fires while the lock is on.
+  const aiNameManualFiredRef = React.useRef('');
+  React.useEffect(() => {
+    if (!aiNameLocked || routeMethodSlug !== 'manual') return;
+    const stems = questions.map(q => String(q.text || '').trim()).filter(Boolean);
+    if (!stems.length) return;
+    const key = stems.slice(0, 12).join('|');
+    if (aiNameManualFiredRef.current === key) return;
+    const timer = window.setTimeout(() => {
+      aiNameManualFiredRef.current = key;
+      fillGenericTitleAfterRun('', questions);
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [aiNameLocked, routeMethodSlug, questions, fillGenericTitleAfterRun]);
+
   React.useEffect(() => {
     const fetchClassrooms = async () => {
       setLoadingClassrooms(true);
@@ -3572,6 +3589,32 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
               {isAr ? routeMethod.hintAr : routeMethod.hintEn}
             </p>
           </div>
+          {/* Every creation page carries the name field with the AI-name
+              lock at its top — text, topic, manual and import included,
+              not only the file pages. */}
+          <div className="space-y-2" data-testid="create-ai-name">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-xs font-bold text-slate-600 dark:text-slate-400">{isAr ? 'اسم الاختبار' : 'Quiz name'}</label>
+              <button
+                type="button"
+                aria-pressed={aiNameLocked}
+                onClick={() => setAiNameLocked(prev => !prev)}
+                className={`inline-flex min-h-11 items-center gap-1.5 rounded-xl border px-3 text-[11px] font-black transition-[background-color,color,transform] duration-200 motion-safe:active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#007472]/50 ${aiNameLocked ? 'border-[#007472] bg-[#007472] text-white dark:border-[#2AC3BB] dark:bg-[#007472]' : 'border-[#007472]/30 bg-[#007472]/5 text-[#007472] hover:bg-[#007472]/10 dark:border-[#2AC3BB]/40 dark:text-[#2AC3BB]'}`}
+              >
+                <Wand2 className="h-3.5 w-3.5" />
+                <span>{aiNameLocked ? (isAr ? 'الاسم هيتولد بالذكاء الاصطناعي — اضغط للإلغاء' : 'AI will name it — tap to cancel') : (isAr ? 'ولّد الاسم بالذكاء الاصطناعي' : 'Generate the name with AI')}</span>
+              </button>
+            </div>
+            <input
+              type="text"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              disabled={aiNameLocked}
+              dir="auto"
+              placeholder={aiNameLocked ? (isAr ? 'الاسم هيتولد من المحتوى بعد ما الأسئلة تجهز' : 'The name will be generated from the content once questions are ready') : (isAr ? 'مثال: مراجعة الفصل الثالث' : 'e.g. Chapter 3 review')}
+              className="w-full rounded-[18px] border border-slate-200/80 bg-slate-50/80 px-4 py-3 text-sm font-bold text-slate-800 outline-none transition-[border-color,opacity] duration-200 focus:border-[#007472] disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-800/80 dark:bg-slate-900/50 dark:text-slate-100"
+            />
+          </div>
         </section>
       )}
 
@@ -4477,7 +4520,7 @@ A computer is a digital electronic machine...
         )}
 
         {/* Panel 3: Manual Editor/Verifier Form (Active edit modes) */}
-        {wizardStep === 2 && !quizToEdit && (
+        {wizardStep === 2 && !quizToEdit && (!routeMethod || routeMethod.isFilePage) && (
           <div data-guide="create-step-2" className="order-2 space-y-4 rounded-[24px] border border-slate-200/70 bg-white/80 p-5 text-right dark:border-slate-700/70 dark:bg-slate-900/60">
             {routeMethodSlug !== 'manual' && (
               <>

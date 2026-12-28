@@ -106,4 +106,14 @@ describe('QuizCreator separate page per creation source contract', () => {
     expect(source).toContain('motion-reduce:hidden');
     expect(header).toContain('motion-safe:animate-pulse');
   });
+
+  it('AI-name lock sits in the head of every non-file page too (text/topic/manual/import)', () => {
+    expect(source).toContain('data-testid="create-ai-name"');
+    expect(source).toContain('!routeMethod.isFilePage');
+    // Step-2 name panel no longer duplicates it on non-file pages.
+    expect(source).toContain("(!routeMethod || routeMethod.isFilePage)");
+    // Manual page: locked name is generated from the written questions.
+    expect(source).toContain("routeMethodSlug !== 'manual'");
+    expect(source).toContain("fillGenericTitleAfterRun('', questions)");
+  });
 });
