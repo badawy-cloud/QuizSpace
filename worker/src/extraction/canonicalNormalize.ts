@@ -49,6 +49,7 @@ export function buildNormalizationPrompt(chunk: string): string {
     '- Never invent a question, an option, or an answer. Include every question in the text, in order, keeping its printed number and its section (numbering may restart per section).',
     '- One option per line, labelled a) b) c) d) in the printed order. Options printed side by side or in a table become separate lines.',
     '- The Answer line states the correct option ONLY when the file itself marks it (bold, highlight, tick, printed key, or an explicit answer line). Copy the option text after its letter. If the file does not mark an answer, omit the Answer line for that question — never answer from your own knowledge.',
+    '- Formatting evidence from the file is annotated inline: ⟦BOLD⟧...⟦/BOLD⟧ means the file set that text in bold, ⟦RED⟧...⟦/RED⟧ means the file printed it in red. When exactly one option of a question carries such a mark, that marked option IS the file\'s correct answer: emit its Answer line. A marked stem, heading or instruction is not an answer. Never copy the ⟦...⟧ markers into your output.',
     '- True/false: Answer: True or Answer: False, only when the file states it; otherwise omit the Answer line.',
     '- Essay/short-notes questions stay essay: Model Answer only when the file prints one; a numbered list under the question is part of that model answer, never options.',
     '- Keep the language of the file. Drop page numbers, headers, footers and instructions that are not questions.',
@@ -68,6 +69,7 @@ export interface CanonicalParse {
 /** Parse canonical text with the same deterministic analyser the direct path uses. */
 export function parseCanonicalText(text: string): CanonicalParse {
   const cleaned = String(text || '')
+    .replace(/⟦\/?(?:BOLD|RED)⟧/g, '')
     .replace(/^```[a-z]*\s*/i, '')
     .replace(/\s*```$/i, '')
     .trim();
@@ -82,6 +84,110 @@ export function parseCanonicalText(text: string): CanonicalParse {
     generatedBy: 'ai-normalized/analyser',
   }));
   return { rows, blocks: analysis.summary.blocks, needsModel: analysis.summary.needsModel };
+}
+
+/** One source line with the formatting the file gave it — where answer marks live. */
+export interface EvidenceLine {
+  text: string;
+  bold?: boolean;
+  red?: boolean;
+}
+
+/**
+ * The source text with its answer marks made visible. Plain text throws bold
+ * and red away, and a bold option is often the ONLY place a paper states its
+ * key (Final_bank part 1: 63/63 answered from bold lines, 23/63 from plain
+ * text) — sent plain, the formatter rightly omits every MCQ Answer line and
+ * the quiz comes back with no answers. The markers are evidence, not content:
+ * the prompt tells the model to read them and never copy them out.
+ */
+export function annotateAnswerEvidence(lines: EvidenceLine[]): string {
+  return (lines || []).map(line => {
+    let text = String(line?.text ?? '');
+    if (!text.trim()) return text;
+    if (line.red) text = `⟦RED⟧${text}⟦/RED⟧`;
+    if (line.bold) text = `⟦BOLD⟧${text}⟦/BOLD⟧`;
+    return text;
+  }).join('\n');
+}
+
+const signatureOf = (value: unknown) => String(value ?? '')
+  .normalize('NFKC')
+  .replace(/[^\p{L}\p{N}]+/gu, '')
+  .toLocaleLowerCase();
+
+export interface EvidenceMergeResult {
+  rows: any[];
+  /** Rows whose answer was filled or settled from the file's own evidence. */
+  fromEvidence: number;
+}
+
+/**
+ * Merge answers the file itself states (bold/red mark, printed key, explicit
+ * label/model answer) into rows produced by a model rewrite, matched by
+ * option set, stem, or section+paper number. The deterministic analyser
+ * reads that evidence from the lines directly, so an answer survives even
+ * when the formatter omits its Answer line. Evidence only ever fills a
+ * missing answer or overrides a model's differing one when the file marked
+ * or keyed it explicitly; nothing is invented here.
+ */
+export function mergeEvidenceAnswers(rows: any[], evidenceLines?: EvidenceLine[] | null): EvidenceMergeResult {
+  if (!rows?.length || !evidenceLines?.length) return { rows, fromEvidence: 0 };
+  const evidence = (analyserToPipelineQuestions(analyseQuestionPaper(evidenceLines as any)) as any[])
+    .filter(row => String(row.correctAnswer || '').trim()
+      && ['marked', 'key', 'label'].includes(String(row.answerSource || '')));
+  if (!evidence.length) return { rows, fromEvidence: 0 };
+  const byOptions = new Map<string, any>();
+  const byStem = new Map<string, any>();
+  const bySectionNumber = new Map<string, any>();
+  for (const row of evidence) {
+    const options = (row.options || []).map(signatureOf).filter(Boolean).sort().join('|');
+    if (options) byOptions.set(options, row);
+    const stem = signatureOf(row.text).slice(0, 160);
+    if (stem) byStem.set(stem, row);
+    const section = String(row.paperSection || row.type || '');
+    if (section && Number(row.paperNumber ?? row.number) > 0) {
+      bySectionNumber.set(`${section}:${Number(row.paperNumber ?? row.number)}`, row);
+    }
+  }
+  let fromEvidence = 0;
+  const merged = rows.map(row => {
+    const options = Array.isArray(row.options) ? row.options : [];
+    const source = byOptions.get(options.map(signatureOf).filter(Boolean).sort().join('|'))
+      || byStem.get(signatureOf(row.text).slice(0, 160))
+      || bySectionNumber.get(`${String(row.paperSection || row.type || '')}:${Number(row.paperNumber ?? row.number)}`);
+    if (!source) return row;
+    const evidenceAnswer = String(source.correctAnswer || '').trim();
+    if (!evidenceAnswer) return row;
+    const currentAnswer = String(row.correctAnswer || '').trim();
+    const explicit = source.answerSource === 'marked' || source.answerSource === 'key';
+    if (currentAnswer && signatureOf(currentAnswer) === signatureOf(evidenceAnswer)) return row;
+    if (currentAnswer && !explicit) return row;
+    if (row.type === 'essay') {
+      fromEvidence += 1;
+      return { ...row, correctAnswer: evidenceAnswer, answerSource: source.answerSource, reviewRequired: false };
+    }
+    let index = options.findIndex((option: unknown) => signatureOf(option) === signatureOf(evidenceAnswer));
+    if (index < 0 && Number.isInteger(source.correctIndex)
+      && signatureOf(options[source.correctIndex]) === signatureOf((source.options || [])[source.correctIndex])) {
+      index = source.correctIndex;
+    }
+    if (index < 0 || index >= options.length) {
+      // True/false rows may carry the verdict as text without matching options.
+      if (row.type !== 'tf') return row;
+      fromEvidence += 1;
+      return { ...row, correctAnswer: evidenceAnswer, answerSource: source.answerSource, reviewRequired: false };
+    }
+    fromEvidence += 1;
+    return {
+      ...row,
+      correctIndex: index,
+      correctAnswer: String(options[index]),
+      answerSource: source.answerSource,
+      reviewRequired: false,
+    };
+  });
+  return { rows: merged, fromEvidence };
 }
 
 const normalizeForMatch = (value: unknown) => String(value ?? '')
@@ -206,6 +312,9 @@ export function normalizedIsBetter(direct: DirectQuality, verification: Verifica
   // A rewrite that invents rows is never better, however complete it looks.
   if (verification.untraceable > 0 && verification.untraceable / verification.rows.length > 0.1) return false;
   const answered = verification.rows.filter(row => String(row.correctAnswer || '').trim() || Number(row.correctIndex) >= 0).length;
+  // A rewrite that loses answers the direct parse had is never better, however
+  // many rows it adds: "works but without answers" is the failure this guards.
+  if (answered < direct.answered) return false;
   const review = verification.rows.filter(row => row.reviewRequired).length;
   const score = answered * 2 + (verification.rows.length - review);
   return score > direct.score;
@@ -240,6 +349,12 @@ type ModelCall = (prompt: string) => Promise<{ text: string; provider: string }>
 export interface NormalizeOptions {
   /** Anonymous member UID carried through the gateway; never account data. */
   uid?: string;
+  /**
+   * Source lines with their formatting (bold/red). When present, the text
+   * sent through the gateway carries ⟦BOLD⟧/⟦RED⟧ evidence markers and the
+   * answers the file marks are merged back deterministically afterwards.
+   */
+  evidenceLines?: EvidenceLine[] | null;
   /** Test seam: replaces the isolated worker's model call. */
   callModel?: ModelCall;
   fetchFn?: typeof fetch;
@@ -257,7 +372,11 @@ export async function normalizeQuestionsWithModel(
   sourceText: string,
   options: NormalizeOptions = {},
 ): Promise<NormalizationResult> {
-  const chunks = splitForNormalization(sourceText);
+  const evidenceLines = options.evidenceLines?.length ? options.evidenceLines : null;
+  // The formatter sees the file's answer marks; verification below still runs
+  // against the plain source, so a marker can never confirm itself.
+  const modelSource = evidenceLines ? annotateAnswerEvidence(evidenceLines) : sourceText;
+  const chunks = splitForNormalization(modelSource);
   if (!chunks.length) throw new Error('Nothing to normalize.');
   const { normalizeChunkViaGateway } = await import('./gatewayNormalize');
   const requestId = crypto.randomUUID();
@@ -276,7 +395,10 @@ export async function normalizeQuestionsWithModel(
     rows.push(...parseCanonicalText(answer.canonicalText).rows);
   }
   if (!rows.length) throw new Error('Normalization returned no questions.');
-  const verification = verifyAgainstSource(rows, sourceText);
+  // Belt and braces: even if the formatter omits an Answer line, an answer
+  // the file marked/keyed is merged back from the evidence lines directly.
+  const merged = mergeEvidenceAnswers(rows, evidenceLines);
+  const verification = verifyAgainstSource(merged.rows, sourceText);
   return {
     rows: verification.rows,
     provider: [...providers].join(', '),

@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  annotateAnswerEvidence,
   assessDirectExtraction,
   buildNormalizationPrompt,
+  mergeEvidenceAnswers,
   normalizeQuestionsWithModel,
   normalizedIsBetter,
   parseCanonicalText,
@@ -147,5 +149,74 @@ describe('normalizeQuestionsWithModel (gateway queue, mocked)', () => {
     await expect(normalizeQuestionsWithModel({}, SOURCE, {
       callModel: async () => ({ text: CANONICAL, provider: 'mock/model' }),
     })).rejects.toThrow(/not configured/);
+  });
+});
+
+
+describe('answer evidence (bold/red marks survive normalization)', () => {
+  const evidenceLines = [
+    { text: 'PART 1: MULTIPLE CHOICE QUESTIONS (MCQ)', bold: true },
+    { text: '1. What is an adult female rabbit called?' },
+    { text: 'a- Boiler   b- Doe', bold: false },
+    { text: 'c- Kindle   d- Queen' },
+    { text: '2. Which animal is a ruminant?' },
+    { text: 'a- Horse   b- Cow' },
+    { text: 'c- Dog   d- Cat' },
+  ];
+  // The bold option as its own line, the way the PDF line builder emits it.
+  const boldOptionLines = [
+    { text: 'PART 1: MULTIPLE CHOICE QUESTIONS (MCQ)', bold: true },
+    { text: '1. What is an adult female rabbit called?' },
+    { text: 'a- Boiler' },
+    { text: 'b- Doe', bold: true },
+    { text: 'c- Kindle' },
+    { text: 'd- Queen' },
+    { text: '2. Which animal is a ruminant?' },
+    { text: 'a- Horse' },
+    { text: 'b- Cow' },
+    { text: 'c- Dog' },
+    { text: 'd- Cat' },
+  ];
+
+  it('annotates bold/red lines and the prompt explains the markers', () => {
+    const annotated = annotateAnswerEvidence(boldOptionLines);
+    expect(annotated).toContain('⟦BOLD⟧b- Doe⟦/BOLD⟧');
+    const prompt = buildNormalizationPrompt(annotated);
+    expect(prompt).toContain('⟦BOLD⟧');
+    expect(prompt).toContain('that marked option IS the file');
+    expect(prompt).toContain('Never copy the ⟦...⟧ markers');
+    expect(evidenceLines.length).toBeGreaterThan(0);
+  });
+
+  it('merges the marked answer into a row the formatter left unanswered', () => {
+    const rows = [
+      { number: 1, paperSection: 'mcq', type: 'mcq', text: 'What is an adult female rabbit called?', options: ['Boiler', 'Doe', 'Kindle', 'Queen'], correctIndex: -1, correctAnswer: '', reviewRequired: true },
+      { number: 2, paperSection: 'mcq', type: 'mcq', text: 'Which animal is a ruminant?', options: ['Horse', 'Cow', 'Dog', 'Cat'], correctIndex: -1, correctAnswer: '' },
+    ];
+    const merged = mergeEvidenceAnswers(rows, boldOptionLines);
+    expect(merged.fromEvidence).toBe(1);
+    expect(merged.rows[0].correctAnswer).toBe('Doe');
+    expect(merged.rows[0].correctIndex).toBe(1);
+    expect(merged.rows[0].reviewRequired).toBe(false);
+    // No mark in the file for Q2: still unanswered, never invented.
+    expect(merged.rows[1].correctAnswer).toBe('');
+  });
+
+  it('the file mark overrides a differing model answer', () => {
+    const rows = [
+      { number: 1, paperSection: 'mcq', type: 'mcq', text: 'What is an adult female rabbit called?', options: ['Boiler', 'Doe', 'Kindle', 'Queen'], correctIndex: 0, correctAnswer: 'Boiler' },
+    ];
+    const merged = mergeEvidenceAnswers(rows, boldOptionLines);
+    expect(merged.rows[0].correctAnswer).toBe('Doe');
+  });
+
+  it('normalized rows that lose answers are never better than the direct parse', () => {
+    const direct = assessDirectExtraction(
+      [{ type: 'mcq', text: 'Q?', options: ['a', 'b'], correctIndex: 0, correctAnswer: 'a' }], SOURCE);
+    const unanswered = Array.from({ length: 5 }, (_, i) => ({
+      number: i + 1, text: `What is an adult female rabbit called ${i}?`, type: 'mcq',
+      options: ['Boiler', 'Doe'], correctIndex: -1, correctAnswer: '',
+    }));
+    expect(normalizedIsBetter(direct, verifyAgainstSource(unanswered, SOURCE))).toBe(false);
   });
 });

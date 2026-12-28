@@ -5,9 +5,11 @@ import { generateWithProviderChain } from './providerChain';
 import { FsmQuestionParser } from './fsmQuestionParser';
 import {
   assessDirectExtraction,
+  mergeEvidenceAnswers,
   normalizeQuestionsWithModel,
   normalizedIsBetter,
   normalizationEnabled,
+  type EvidenceLine,
 } from './extraction/canonicalNormalize';
 import { pdfItemsToText, isUnreadableTextLayer, isReversedArabicLine, reverseVisualLine } from './pdfTextLines';
 
@@ -706,7 +708,7 @@ export async function extractQuestionsFromText(
   env: DocumentExtractionEnv,
   customInstruction?: string,
   onProgress?: (progress: DocumentExtractionProgress) => Promise<void> | void,
-  options?: { uid?: string },
+  options?: { uid?: string; evidenceLines?: EvidenceLine[] | null },
 ): Promise<DocumentExtractionResult> {
   // A Word file often numbers its questions with the dash in front («-1In animal production...»).
   // The local parser does not see a question number in that shape, so the opening block reads as
@@ -715,12 +717,17 @@ export async function extractQuestionsFromText(
   const allowedTypes = parseAllowedQuestionTypes(customInstruction);
   const localFastPath = normalizeQuestions(parseLiteralQuestions(normalizedText), allowedTypes, { preserveDuplicates: true });
   const fsmFallback = normalizeQuestions(parseFsmQuestionsForLegacyOutput(normalizedText, allowedTypes), allowedTypes, { preserveDuplicates: true });
-  const directRows = isReliableLiteralExtraction(normalizedText, localFastPath)
+  const directParsed = isReliableLiteralExtraction(normalizedText, localFastPath)
     ? localFastPath
     : isReliableLiteralExtraction(normalizedText, fsmFallback)
       ? fsmFallback
       : localFastPath.length >= fsmFallback.length ? localFastPath : fsmFallback;
-  const directProvider = directRows === localFastPath ? 'local-format-parser' : 'local-fsm-parser';
+  // Answers the file marks in bold/red (or keys/labels) live in the evidence
+  // lines, not in plain text: merge them into the direct parse first, so a
+  // paper whose only key is formatting is already answered and never needs
+  // the model rewrite at all.
+  const directRows = mergeEvidenceAnswers(directParsed, options?.evidenceLines).rows;
+  const directProvider = directParsed === localFastPath ? 'local-format-parser' : 'local-fsm-parser';
   const directReliable = isReliableLiteralExtraction(normalizedText, directRows);
   const directQuality = assessDirectExtraction(directRows, normalizedText);
   const directResult = (warnings?: string[]): DocumentExtractionResult => ({
@@ -745,7 +752,7 @@ export async function extractQuestionsFromText(
   const normalizationWarnings: string[] = [];
   if (directQuality.needsNormalization && normalizationEnabled(env)) {
     try {
-      const normalized = await normalizeQuestionsWithModel(env, normalizedText, { uid: options?.uid });
+      const normalized = await normalizeQuestionsWithModel(env, normalizedText, { uid: options?.uid, evidenceLines: options?.evidenceLines });
       const rows = normalized.rows.filter(row => allowedTypes.includes(row.type));
       if (rows.length && normalizedIsBetter(directQuality, { ...normalized.verification, rows })) {
         if (onProgress) await onProgress({ processed: 1, total: 1, questionsExtracted: rows.length });

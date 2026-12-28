@@ -7,6 +7,8 @@ import { extractPdfTextContent, extractQuestionsFromText, readPdfTextLayer, pdfT
 import { analyseQuestionPaper } from './questionPaperAnalyser';
 import { attachPdfFigures } from './pdfFigures';
 import { applyMarkedAnswers } from './markedAnswers';
+import { readPdfTextLayer as readPdfEvidenceLayer } from './pdfTextLayer';
+import type { EvidenceLine } from './canonicalNormalize';
 import { readDocxLines } from './docxBoldLines';
 import { generateWithProviderChain } from '../providerChain';
 import { anonymousConversationRef, memberRef } from '../cosmoGateway';
@@ -395,6 +397,8 @@ async function extractJobQuizInner(
   // The marks a .docx carries as formatting, read once from the file's own weight and applied to the
   // rows afterwards: the paper already stated its key, so a row must never come back without it.
   let docxAnalysis: ReturnType<typeof analyseQuestionPaper> | null = null;
+  // Lines with the file's bold/red marks: plain text alone loses a key stated only in formatting.
+  let evidenceLines: EvidenceLine[] | null = null;
 
   if (mimeType === 'application/pdf') {
     const pageCount = (await PDFDocument.load(source)).getPageCount();
@@ -423,6 +427,9 @@ async function extractJobQuizInner(
       return { ...vision, warnings: [pdfTextLayerRejectedMessage(layer.chars).ar] };
     }
     text = layer.text;
+    if (isLiteral && text.trim().length > 40) {
+      evidenceLines = (await readPdfEvidenceLayer(source).catch(() => null))?.lines || null;
+    }
     if (text.trim().length > 40) {
       // Structured Question Banks already contain the question, choices and
       // answer key. Extract them losslessly before either Literal or Generate;
@@ -438,7 +445,7 @@ async function extractJobQuizInner(
         if (isLiteral) {
           const result = await extractQuestionsFromText(text, env, job.custom_instruction || undefined, async progress => {
             await onProgress(progress.processed, progress.total, progress.questionsExtracted);
-          }, { uid: await anonymousUid(env, job.user_id) });
+          }, { uid: await anonymousUid(env, job.user_id), evidenceLines });
           if (result.questions.length > 0 || !hasStructuredTableSignal) {
             return {
               ...result,
@@ -461,7 +468,7 @@ async function extractJobQuizInner(
       if (isLiteral) {
         const result = await extractQuestionsFromText(text, env, job.custom_instruction || undefined, async progress => {
           await onProgress(progress.processed, progress.total, progress.questionsExtracted);
-        }, { uid: await anonymousUid(env, job.user_id) });
+        }, { uid: await anonymousUid(env, job.user_id), evidenceLines });
         return {
           ...result,
           questions: applyRequestedQuestionCount(result.questions, job.extraction_mode, job.requested_question_count),
@@ -484,6 +491,7 @@ async function extractJobQuizInner(
     if (docxLines.length) {
       text = docxLines.map(line => line.text).join('\n');
       docxAnalysis = analyseQuestionPaper(docxLines);
+      evidenceLines = docxLines;
     } else {
       const result = await mammoth.extractRawText({ arrayBuffer: wordDocument.buffer });
       text = result.value;
@@ -499,7 +507,7 @@ async function extractJobQuizInner(
     if (isLiteral) {
       const result = await extractQuestionsFromText(text, env, job.custom_instruction || undefined, async progress => {
         await onProgress(progress.processed, progress.total, progress.questionsExtracted);
-      }, { uid: await anonymousUid(env, job.user_id) });
+      }, { uid: await anonymousUid(env, job.user_id), evidenceLines });
       const counted = applyRequestedQuestionCount(result.questions, job.extraction_mode, job.requested_question_count);
       const marked = applyMarkedAnswers(counted, docxAnalysis);
       return {

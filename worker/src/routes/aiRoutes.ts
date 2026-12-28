@@ -20,6 +20,7 @@ import { enforceOptionProvenance } from '../extraction/optionProvenance';
 import { filterUntraceableStems } from '../extraction/stemTraceability';
 import { repairLeadingDashNumbering, analyseQuestionPaper, analyserToPipelineQuestions } from '../extraction/questionPaperAnalyser';
 import { normalizeQuestionsWithModel, normalizationEnabled } from '../extraction/canonicalNormalize';
+import { readPdfTextLayer as readPdfEvidenceLayer } from '../extraction/pdfTextLayer';
 import { buildTranscriptionQuizPrompt } from '../transcriptionQuizPrompt';
 import { isGenericQuizTitle, normalizeQuestions, repairGeneratedQuestionsDetailed, validateStrictQuizPayload } from '../extraction/schemas';
 import { chooseTitleWithModelFallback } from '../extraction/titleFallback';
@@ -752,10 +753,19 @@ export async function handleAiRoutes(
     // run never takes this path, so measured papers cannot regress.
     if (analyserFallback && literalMode && normalizationEnabled(env)) {
       try {
-        const normalized = await normalizeQuestionsWithModel(env, transcription, { uid: await anonymousUid(env, userId) });
+        // The lines carry the file's bold/red answer marks; the transcription
+        // alone does not, and a formatter sent plain text rightly omits every
+        // Answer line the paper only stated in formatting.
+        const normalized = await normalizeQuestionsWithModel(env, transcription, {
+          uid: await anonymousUid(env, userId),
+          evidenceLines: textLayerLines,
+        });
         const rows = normalized.rows.filter(row => allowed.includes(row.type as typeof allowed[number]));
         const untraceableShare = rows.length ? normalized.verification.untraceable / rows.length : 1;
+        const answeredRows = rows.filter(row => String(row.correctAnswer || '').trim()).length;
+        const analyserAnswered = analyserResolved.filter(row => String(row.correctAnswer || '').trim()).length;
         if (rows.length > analyserResolved.length
+          && answeredRows >= analyserAnswered
           && (analyserBlocks === 0 || rows.length * 2 >= analyserBlocks)
           && untraceableShare <= 0.1) {
           analyserResolved = rows.map(row => ({ ...row, analyserResolved: true }));
@@ -2217,9 +2227,15 @@ ${extraInstruction}`;
         const fileData = Uint8Array.from(atob(body.fileBase64), (c) => c.charCodeAt(0));
 
         if (isPdf) {
-          const pdfText = await extractPdfTextContent(fileData);
+          // Lines with bold/red, not plain text alone: a bold option may be the
+          // only place the paper states its key.
+          const evidenceLayer = await readPdfEvidenceLayer(fileData).catch(() => null);
+          const pdfText = evidenceLayer?.text || await extractPdfTextContent(fileData);
           if (pdfText.trim().length > 40) {
-            const result = await extractQuestionsFromText(pdfText, env, body.customInstruction, undefined, { uid: await anonymousUid(env, userId) });
+            const result = await extractQuestionsFromText(pdfText, env, body.customInstruction, undefined, {
+              uid: await anonymousUid(env, userId),
+              evidenceLines: evidenceLayer?.lines,
+            });
             await logAiPerformance(env, authHeader, {
               user_id: userId,
               operation: 'extraction_text',
