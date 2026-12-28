@@ -150,7 +150,7 @@
    the whole field on mobile browsers. */
 .cosmo-prompt-bar .prompt-bar__field:focus-within {
   outline: none;
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--pb-spark) 42%, transparent), 0 10px 28px color-mix(in srgb, var(--pb-spark) 12%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--pb-ink) 18%, transparent);
 }
 
 .cosmo-prompt-bar .prompt-bar__input:focus,
@@ -159,35 +159,7 @@
   box-shadow: none;
 }
 
-.prompt-bar__field::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: inherit;
-  background: radial-gradient(
-    140% 120% at 0% 100%,
-    color-mix(in srgb, var(--pb-spark) 26%, transparent),
-    transparent 62%
-  );
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 500ms ease;
-}
 
-.prompt-bar__field[data-max]::before {
-  opacity: 1;
-}
-
-.prompt-bar__sparks {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  width: 100%;
-  height: 100%;
-  border-radius: inherit;
-  pointer-events: none;
-}
 
 .prompt-bar__chips {
   display: flex;

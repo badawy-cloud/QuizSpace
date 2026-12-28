@@ -217,9 +217,32 @@ export function hasPointableSubject(source: string | undefined | null): boolean 
 }
 
 /** A success claim must be earned: without a real file action the reply may not say a file was made. */
-export function enforceFileTruth(text: string, madeFile: boolean, attemptedDelivery: boolean, toolErrored = false): string {
+export function cosmoAttachedFileChoicesText(attachmentName?: string): string {
+  const name = String(attachmentName || '').trim().slice(0, 80);
+  const label = name ? `ملفك «${name}»` : 'الملف المرفق';
+  return `قرأت ${label}، فمش هسألك هو عن إيه. تحب أعمل إيه منه بالظبط: أستخرج أسئلته كما هي في اختبار، ولا أولّد أسئلة جديدة من محتواه، ولا أشرحه/ألخّصه؟`;
+}
+
+export function enforceFileTruth(
+  text: string,
+  madeFile: boolean,
+  attemptedDelivery: boolean,
+  toolErrored = false,
+  attachedFileName?: string | null,
+): string {
   const clean = sanitizeCosmoText(text);
   if (madeFile) return clean;
+  // Owner screenshot 2026-12-28: the file was attached and read («قرأت 4 صفحات»), yet the reply asked what
+  // the file should be about. An attached/read file IS the subject: never ask its topic; offer concrete
+  // actions on its actual content instead.
+  if (attachedFileName !== undefined && attachedFileName !== null) {
+    if (clean === COSMO_ASK_TOPIC_TEXT || /الملف يكون عن إيه|إيه اللي تحب يكون جواه/.test(clean)) {
+      return cosmoAttachedFileChoicesText(attachedFileName);
+    }
+    if (isClarifyingQuestion(clean) && !/الملف يكون عن|جواه/.test(clean)) return clean;
+    if (attemptedDelivery && !toolErrored) return cosmoAttachedFileChoicesText(attachedFileName);
+    return attemptedDelivery || FILE_CLAIM.test(clean) ? cosmoAttachedFileChoicesText(attachedFileName) : clean;
+  }
   // A clarifying question stands on its own: it asks for what the file needs and promises nothing.
   if (isClarifyingQuestion(clean)) return clean;
   // He asked for a file, no file was made, and nothing technical broke: the turn ends by asking him for the one
@@ -531,7 +554,8 @@ export async function runCosmoTool(call: CosmoToolCall, ctx: CosmoToolContext): 
       if (!title || !content) return fail('ملف غير صالح', 'العنوان أو المحتوى فارغ أو أطول من المسموح.');
       // No subject anywhere in what he actually said: the only honest move is one question, never a file about a topic
       // the model picked for him.
-      if (!hasPointableSubject(ctx.requestText)) {
+      const hasAttachedSubject = Boolean(ctx.attachment || (Array.isArray(ctx.attachments) && ctx.attachments.length) || ctx.state?.read);
+      if (!hasAttachedSubject && !hasPointableSubject(ctx.requestText)) {
         return {
           ...fail(
             'مفيش موضوع',
@@ -545,7 +569,9 @@ export async function runCosmoTool(call: CosmoToolCall, ctx: CosmoToolContext): 
         return {
           ...fail(
             'محتوى الملف فاضي',
-            'الملف اللي كنت هتنشئه مفيهوش المحتوى المطلوب، هو بس بيطلب من المستخدم يحدد الموضوع. ما اتعملش أي ملف. اسأل المستخدم سؤالًا واحدًا عن الموضوع اللي عايز شرحه (أو عن «الشرح» المقصود)، وبعد ما يجاوب ابعت الملف بمحتواه الحقيقي كاملًا. ممنوع تنشئ ملف فاضي أو ملف بيطلب منه يكتب المحتوى بنفسه.',
+            hasAttachedSubject
+              ? 'المحتوى اللي كنت هتنشئه فاضي/placeholder، لكن فيه ملف مرفق مقروء في المحادثة وهو الموضوع نفسه. ما اتعملش أي ملف، وممنوع تسأل المستخدم الملف عن إيه أو إيه اللي جواه. اقرأ الملف المرفق بـ read_file لو لسه ما قرأتوش، وبعدين أنشئ الملف من محتواه الحقيقي وسياق المحادثة مباشرة.'
+              : 'الملف اللي كنت هتنشئه مفيهوش المحتوى المطلوب، هو بس بيطلب من المستخدم يحدد الموضوع. ما اتعملش أي ملف. اسأل المستخدم سؤالًا واحدًا عن الموضوع اللي عايز شرحه (أو عن «الشرح» المقصود)، وبعد ما يجاوب ابعت الملف بمحتواه الحقيقي كاملًا. ممنوع تنشئ ملف فاضي أو ملف بيطلب منه يكتب المحتوى بنفسه.',
           ),
           askTopic: true,
         };

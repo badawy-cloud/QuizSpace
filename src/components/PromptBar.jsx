@@ -616,7 +616,6 @@ export default function PromptBar({
           if (e.target === e.currentTarget || e.target === inputRef.current) focusInput();
         }}
       >
-        <canvas ref={sparkRef} className="prompt-bar__sparks" aria-hidden="true" />
         {attachments.length > 0 ? (
           <div className="prompt-bar__chips">
             {attachments.map((file, i) => (

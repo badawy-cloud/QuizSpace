@@ -102,6 +102,18 @@ describe('file truth', () => {
     expect(detectFileIntent('لخص الملف ده في ملف PDF', true)).toBe(true);
     expect(detectFileIntent('لخص الملف ده في ملف PDF', false)).toBe(false);
   });
+  it('attached/read file is the subject: never asks what it is about (owner 2026-12-28)', () => {
+    const name = 'Veterinary Economics.pdf';
+    for (const reply of [COSMO_ASK_TOPIC_TEXT, 'تم إنشاء الملف بنجاح ✅', 'قبل ما أعمله، الملف يكون عن إيه؟']) {
+      const out = enforceFileTruth(reply, false, true, false, name);
+      expect(out).not.toContain('الملف يكون عن إيه، وإيه');
+      expect(out).toContain(name);
+      expect(out).toContain('أستخرج أسئلته كما هي');
+      expect(out).toContain('أولّد أسئلة جديدة');
+    }
+    // No attachment: original ask-topic behaviour unchanged.
+    expect(enforceFileTruth('هجهزلك الملف حالًا', false, true, false, null)).toBe(COSMO_ASK_TOPIC_TEXT);
+  });
 });
 
 describe('hasPointableSubject', () => {

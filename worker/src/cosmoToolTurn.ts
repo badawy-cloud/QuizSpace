@@ -165,7 +165,7 @@ export async function runCosmoToolTurn(args: CosmoToolTurnArgs): Promise<CosmoTo
   }
   // A refusal that says the request itself is missing what the file needs ends the turn as a question, not as
   // a failure notice: the person answers it in one line and the next message makes the file.
-  result = { ...result, text: enforceFileTruth(result.text, madeFile, askedFile, toolErrored) };
+  result = { ...result, text: enforceFileTruth(result.text, madeFile, askedFile, toolErrored, args.attachmentName || args.attachment?.name || (args.attachments?.length ? args.attachments[0]?.name || '' : null)) };
 
   // Safety net: a clear "make me a quiz" request must always start the real generation pipeline, even when
   // the model answers with narration instead of the tool block. Same tool, same arguments, same client path.

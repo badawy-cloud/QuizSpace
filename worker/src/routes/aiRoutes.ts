@@ -2846,7 +2846,7 @@ ${extraInstruction}`;
       const requestText = messages.filter((message: any) => message.role === 'user').slice(-4)
         .map((message: any) => (typeof message.content === 'string' ? message.content : ''))
         .join('\n');
-      const toolCtx = { env, request, userId: String(userId), isGuest: userId === 'guest' || userId === 'placeholder-user', requestText };
+      const toolCtx = { env, request, userId: String(userId), isGuest: userId === 'guest' || userId === 'placeholder-user', requestText, attachment: attachmentInputs[0], attachments: attachmentInputs };
       const own = parseToolCall(text);
       const delivered = own?.name === 'create_file'
         ? { outcome: await runCosmoTool(own, toolCtx) }
@@ -2860,7 +2860,7 @@ ${extraInstruction}`;
         text = fileDeliveryText(delivered.outcome.action);
       }
     }
-    if (!isAnswerReview) text = enforceFileTruth(text, madeFile, askedFile, toolErrored);
+    if (!isAnswerReview) text = enforceFileTruth(text, madeFile, askedFile, toolErrored, attachmentInputs.length ? attachmentInputs[0].name : null);
     let startedQuiz = false;
     if (!isAnswerReview && !madeFile) {
       const intent = detectQuizIntent(typeof body.prompt === 'string' ? body.prompt : '');

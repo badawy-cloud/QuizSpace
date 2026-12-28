@@ -6,6 +6,7 @@ const promptBar = readFileSync(resolve(process.cwd(), 'src/components/PromptBar.
 const aiChat = readFileSync(resolve(process.cwd(), 'src/pages/AIChat.tsx'), 'utf8');
 const showcase = readFileSync(resolve(process.cwd(), 'src/components/cosmo/CosmoQuizShowcase.tsx'), 'utf8');
 const hero = readFileSync(resolve(process.cwd(), 'src/components/cosmo/CosmoWelcomeHero.tsx'), 'utf8');
+const promptCss = readFileSync(resolve(process.cwd(), 'src/components/PromptBar.css'), 'utf8');
 
 describe('Cosmo mobile tap + glow contract (owner 2026-12-28)', () => {
   it('effort («متوسط») tap opens menu only: stops propagation, never focuses textarea', () => {
@@ -32,5 +33,12 @@ describe('Cosmo mobile tap + glow contract (owner 2026-12-28)', () => {
     expect(aiChat).not.toContain('-mb-[140px] h-[140px]');
     expect(hero).not.toContain('min-h-full');
     expect(hero).not.toContain('m-auto w-full');
+  });
+
+  it('composer has no green glow/sparkles', () => {
+    expect(promptBar).not.toContain('prompt-bar__sparks');
+    expect(promptCss).not.toContain('.prompt-bar__sparks');
+    expect(promptCss).not.toContain('.prompt-bar__field::before');
+    expect(promptCss).not.toContain('0 10px 28px color-mix(in srgb, var(--pb-spark)');
   });
 });
