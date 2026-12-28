@@ -29,6 +29,8 @@ export interface AnalyserQuestion {
   modelAnswer?: string;
   /** How the answer was found, so a reviewer can see why it is there. */
   answerSource: 'marked' | 'key' | 'label' | 'none';
+  /** The section the paper printed it in, when a heading named one: numbering restarts per section. */
+  section?: string;
   /** The paper's own signals disagree (tick vs printed answer, or letter vs wording). */
   answerConflict?: boolean;
   /** Set when the block could not be resolved without a model: no options, or no answer found. */
@@ -182,6 +184,15 @@ function takeLeadingMark(line: string): { marked: boolean; rest: string } {
 export function splitOptionsOnOneLine(line: string): Array<{ label: string; text: string }> {
   const value = String(line || '');
   let markers = [...value.matchAll(/(?:^|\s)([أ-يa-fA-F])\s*[\)\.]\s*/gu)];
+  // The dash form ("a- Buller b- Doe") is how a whole organised bank prints its two option columns.
+  // A dash is also ordinary punctuation inside a stem, so dash markers are only believed when their
+  // labels run consecutively (a then b, c then d) - a stray "e- mail" never does.
+  if (markers.length < 2) {
+    const dashed = [...value.matchAll(/(?:^|\s)([a-fA-F])\s*[-:]\s+/gu)];
+    const consecutive = dashed.length >= 2 && dashed.every((marker, index) => index === 0
+      || marker[1].toLowerCase().charCodeAt(0) === dashed[index - 1][1].toLowerCase().charCodeAt(0) + 1);
+    if (consecutive) markers = dashed;
+  }
   // An export that puts its option letter in a box prints "A نص الخيار" with no punctuation after the
   // letter. Two or more of those on one line are options; a single one is just a word starting with a
   // letter, which is why the bare form is only accepted in company. But a line that already carries
@@ -439,6 +450,76 @@ export interface AnalyserOptions {
 
 type AnalyserLine = { text: string; bold: boolean; red?: boolean };
 
+const TF_SECTION_HEADING = /true\s*(?:&|and)\s*false|أسئلة\s+(?:ال)?صح|صح\s*(?:و|أو)\s*خطأ/iu;
+const ESSAY_SECTION_HEADING = /short\s+notes|essay\s+questions|أسئلة\s+مقالية|المقالي/iu;
+const TF_ROW = /^(\d{1,3})\s+(.+?)\s*[✔✘✓✗]\s*(TRUE|FALSE)\s*$/iu;
+const TF_ROW_BARE = /^(\d{1,3})\s*[✔✘✓✗]\s*(TRUE|FALSE)\s*$/iu;
+
+/**
+ * A true/false table prints its answer in a column of its own: "15  A statement.   ✔ TRUE", with the
+ * number carrying no punctuation, so no block ever opened and a whole section vanished. A wrapped
+ * statement is stranger still - first line plain, then "15 ✔ TRUE" (number and answer centred on the
+ * row), then the continuation. Rows are rewritten into the canonical numbered-stem + Answer: shape
+ * the rest of the analyser already reads.
+ */
+function expandTfTableLines(list: AnalyserLine[]): AnalyserLine[] {
+  const out: AnalyserLine[] = [];
+  let inTf = false;
+  let index = 0;
+  const plain: string[] = [];
+  const emit = (number: string, statement: string, answer: string) => {
+    out.push({ text: `${number}. ${statement.trim()}`, bold: false });
+    out.push({ text: `Answer: ${answer.toUpperCase()}`, bold: false });
+  };
+  while (index < list.length) {
+    const line = list[index];
+    const text = line.text.trim();
+    if (TF_SECTION_HEADING.test(text)) { inTf = true; plain.length = 0; out.push(line); index += 1; continue; }
+    if (inTf && /^\s*(?:part|section|unit)\b/iu.test(text)) {
+      // A true/false section that prints canonical questions instead of a table buffered its lines
+      // waiting for a row that never came; hand them back untouched.
+      for (const held of plain) out.push({ text: held, bold: false });
+      inTf = false; plain.length = 0; out.push(line); index += 1; continue;
+    }
+    if (!inTf) { out.push(line); index += 1; continue; }
+    if (!text || /^#?\s*statement\b.*\banswer\s*$/iu.test(text) || /^page\s+\d+\s+of\s+\d+$/iu.test(text)) { index += 1; continue; }
+    const row = text.match(TF_ROW);
+    if (row && row[2].split(/\s+/).length >= 2) {
+      emit(row[1], [...plain, row[2]].join(' '), row[3]);
+      plain.length = 0;
+      index += 1;
+      continue;
+    }
+    const bare = text.match(TF_ROW_BARE);
+    if (bare) {
+      // The statement started above the number; its continuation sits below, before the next row.
+      // Plain lines after this row belong to it, except a last plain line that the next bare row
+      // needs as its own first line.
+      const following: string[] = [];
+      let look = index + 1;
+      while (look < list.length) {
+        const next = list[look].text.trim();
+        if (!next || /^page\s+\d+\s+of\s+\d+$/iu.test(next) || /^#?\s*statement\b.*\banswer\s*$/iu.test(next)) { look += 1; continue; }
+        if (TF_ROW.test(next) || TF_ROW_BARE.test(next) || /^\s*(?:part|section|unit)\b/iu.test(next)) break;
+        following.push(next);
+        look += 1;
+      }
+      const nextIsBare = look < list.length && TF_ROW_BARE.test(list[look].text.trim());
+      const continuation = nextIsBare && following.length ? following.slice(0, -1) : following;
+      const held = nextIsBare && following.length ? [following[following.length - 1]] : [];
+      emit(bare[1], [...plain, ...continuation].join(' '), bare[2]);
+      plain.length = 0;
+      plain.push(...held);
+      index = look;
+      continue;
+    }
+    plain.push(text);
+    index += 1;
+  }
+  for (const held of plain) out.push({ text: held, bold: false });
+  return out;
+}
+
 export function analyseQuestionPaper(
   transcription: string | AnalyserLine[],
   options: AnalyserOptions = {},
@@ -462,7 +543,7 @@ export function analyseQuestionPaper(
     }
     return out;
   };
-  const lines = splitAfterQuestion(inputLines.filter(line => !PAGE_MARKER.test(line.text.trim())));
+  const lines = expandTfTableLines(splitAfterQuestion(inputLines.filter(line => !PAGE_MARKER.test(line.text.trim()))));
   const text = lines.map(line => line.text).join('\n');
   const key = parseKey(text);
   const wordingKey = parseWordingKey(text);
@@ -482,7 +563,7 @@ export function analyseQuestionPaper(
     }
   }
 
-  type Block = { number: number; lines: AnalyserLine[] };
+  type Block = { number: number; lines: AnalyserLine[]; section?: string };
   const blocks: Block[] = [];
   // Set when the document had no usable numbering and was segmented on shape alone: a paper read that
   // way is one we know little about, so only an explicit mark or a key may settle an answer.
@@ -498,6 +579,7 @@ export function analyseQuestionPaper(
   // Badge cards print the stem above a badge that stands alone, so wordy lines seen before a block
   // opens are kept for that block instead of being dropped as preamble.
   let pendingStem: AnalyserLine[] = [];
+  let currentSection: string | undefined;
   const SECTION_HEADING = /^\s*(?:القسم|الجزء|section|part|unit)(?:\s|:|：|$)/iu;
 
   for (const rawLine of lines) {
@@ -515,7 +597,10 @@ export function analyseQuestionPaper(
     if (blocks.length && KEY_HEADING.test(line.text)) { current = null; continue; }
     // A new section may restart its numbering at 1. The heading is the paper saying so; without
     // honouring it, the whole second section was appended to the last question of the first.
-    if (SECTION_HEADING.test(line.text)) {
+    if (SECTION_HEADING.test(line.text) || ESSAY_SECTION_HEADING.test(line.text) || TF_SECTION_HEADING.test(line.text)) {
+      currentSection = ESSAY_SECTION_HEADING.test(line.text) ? 'essay'
+        : TF_SECTION_HEADING.test(line.text) ? 'tf'
+        : /multiple\s+choice|اختيار\s+من\s+متعدد/iu.test(line.text) ? 'mcq' : undefined;
       if (blocks.length) { restart = true; current = null; pendingStem = []; }
       continue;
     }
@@ -541,7 +626,10 @@ export function analyseQuestionPaper(
     const currentComplete = Boolean(current && (current.lines.filter(entry => isOptionLine(entry.text)).length >= 2
       || current.lines.some(entry => ANSWER_LABEL.test(entry.text))));
     const readRest = read?.rest ?? '';
-    const opens = Boolean(read) && !numericOptionSequence && (blocks.length === 0
+    // In an essay section the model answer is itself a numbered list ("1- Species. 2- Breed."):
+    // only a numbered line that asks something opens the next question there.
+    const essayListItem = currentSection === 'essay' && blocks.length > 0 && !/\?\s*$/.test(readRest.trim());
+    const opens = Boolean(read) && !numericOptionSequence && !essayListItem && (blocks.length === 0
       ? candidate <= 3 || (readRest.length >= 12 && /[؟?:]/u.test(readRest))
       : restart
         ? true
@@ -572,7 +660,7 @@ export function analyseQuestionPaper(
         }
       }
       pendingStem = [];
-      current = { number: read.number, lines: openingLines };
+      current = { number: read.number, lines: openingLines, section: currentSection };
       blocks.push(current);
       expected = read.number + 1;
       restart = false;
@@ -642,15 +730,46 @@ export function analyseQuestionPaper(
   const numberCounts = new Map<number, number>();
   for (const block of blocks) numberCounts.set(block.number, (numberCounts.get(block.number) || 0) + 1);
   for (const block of blocks) {
+    // An essay section prints the model answer under the question, often as a numbered list. Those
+    // list items are the answer, never options: reading them as options turned every enumerate
+    // question into a garbled MCQ whose "correct" option somebody then had to invent.
+    if (block.section === 'essay') {
+      const texts = block.lines.map(entry => entry.text.trim()).filter(Boolean)
+        .filter(text => !/^page\s+\d+\s+of\s+\d+$/iu.test(text));
+      const stemEnd = texts.findIndex(text => /\?\s*$/.test(text));
+      const stemPart = stemEnd >= 0 ? texts.slice(0, stemEnd + 1) : texts.slice(0, 1);
+      let answerPart = stemEnd >= 0 ? texts.slice(stemEnd + 1) : texts.slice(1);
+      // A sub-heading for the next topic ("MANAGEMENT OF HORSE") trails the previous answer.
+      while (answerPart.length && /^[A-Z][A-Z\s&]{3,40}$/.test(answerPart[answerPart.length - 1])) answerPart.pop();
+      const modelAnswer = answerPart.join(' ')
+        .replace(/^\s*(?:answer|الإجابة|الاجابة)\s*[:：-]\s*/iu, '')
+        .replace(/\s+/g, ' ').trim();
+      const reasons: string[] = [];
+      if (!modelAnswer) reasons.push('no answer found in the text');
+      questions.push({
+        number: block.number,
+        text: stripMarks(stemPart.join(' ')).trim(),
+        type: 'essay',
+        options: [],
+        correctIndex: null,
+        ...(modelAnswer ? { modelAnswer } : {}),
+        answerSource: modelAnswer ? 'label' : 'none',
+        section: block.section,
+        needsModel: reasons.length > 0,
+        reasons,
+        rawText: [block.number ? `${block.number}.` : '', ...block.lines.map(line => line.text)].join(' ').trim(),
+      });
+      continue;
+    }
     const reasons: string[] = [];
     const stemLines: string[] = [];
     const options_list: AnalyserOption[] = [];
     // Bold says which option is the answer only when it singles ONE option out. A paper that sets its
     // whole option block in a heavier face (dr-mona does, and its red answer mark is not in the text at
     // all) marks nothing by weight, and taking the last bold line as the answer confirmed a wrong one.
-    const boldOptions: string[] = [];
+    const boldOptions: number[] = [];
     // A key printed in red marks its answer that way far more often than by weight.
-    const redOptions: string[] = [];
+    const redOptions: number[] = [];
     let labelAnswer = '';
     for (const line of block.lines) {
       const label = line.text.match(ANSWER_LABEL);
@@ -706,8 +825,8 @@ export function analyseQuestionPaper(
           marked: shapeSegmented ? /[\u2713\u2714\u2611\u221a]/u.test(line.text) : (leading.marked || markedLine(leading.rest)),
         });
         // The file set this option in a heavier face: on a paper that marks by weight, that is the answer.
-        if (line.bold) boldOptions.push(text);
-        if (line.red) redOptions.push(text);
+        if (line.bold) boldOptions.push(options_list.length - 1);
+        if (line.red) redOptions.push(options_list.length - 1);
         continue;
       }
       // A wrapped option continues on the next plain line: "توفير علف متوازن / وماء نظيف باستمرار"
@@ -810,18 +929,18 @@ export function analyseQuestionPaper(
 
     let correctIndex: number | null = null;
     let answerSource: AnalyserQuestion['answerSource'] = 'none';
+    // By index, not wording: a wrapped option gains its continuation line after the bold was read,
+    // so its final text no longer equals the text that was bold.
     const boldOption = !shapeSegmented && boldOptions.length === 1 ? boldOptions[0] : null;
     // Exactly one red option is the paper saying "this is the answer". Several red options are a design
     // choice, not a key, and settle nothing.
-    const redOption = redOptions.length === 1 ? redOptions[0] : null;
-    const redAt = redOption ? options_list.findIndex(option => option.text === redOption) : -1;
+    const redAt = redOptions.length === 1 ? redOptions[0] : -1;
     if (redAt >= 0) {
       options_list[redAt].marked = true;
       correctIndex = redAt;
       answerSource = 'marked';
-    } else if (boldOption) {
-      const at = options_list.findIndex(option => option.text === boldOption);
-      if (at >= 0) options_list[at].marked = true;
+    } else if (boldOption !== null && options_list[boldOption]) {
+      options_list[boldOption].marked = true;
     } else if (!Array.isArray(transcription)) {
       // Text-only callers get wording matching, which is ambiguous when a paper repeats an option set.
       for (const option of options_list) {
@@ -914,6 +1033,7 @@ export function analyseQuestionPaper(
       ...(modelAnswer ? { modelAnswer } : {}),
       ...(answerConflict ? { answerConflict } : {}),
       answerSource,
+      ...(block.section ? { section: block.section } : {}),
       needsModel: reasons.length > 0,
       reasons,
       rawText: [block.number ? `${block.number}.` : '', ...block.lines.map(line => line.text)].join(' ').trim(),
@@ -944,6 +1064,7 @@ export function analyserToPipelineQuestions(result: AnalyserResult): Array<Recor
         // The paper's own number, trusted: two rows carrying different ones are two questions
         // however alike their stems, and no dedupe pass may merge them.
         paperNumber: question.number,
+        ...(question.section ? { paperSection: question.section } : {}),
         text: question.text,
         type: question.type,
         options: question.options.map(option => option.text),

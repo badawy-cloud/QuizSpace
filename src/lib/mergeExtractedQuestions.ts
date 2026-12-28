@@ -79,6 +79,7 @@ function answerRank(row: MergeableRow): number {
  * no paper number can still be a repeat of a numbered one; two different paper numbers cannot.
  */
 function differentPaperNumbers(left: MergeableRow, right: MergeableRow): boolean {
+  if (left?.paperSection && right?.paperSection && left.paperSection !== right.paperSection) return true;
   // Badge-identified rows carry the paper's number as badgeNumber too; either is the paper's own.
   const a = Number(left?.paperNumber ?? left?.badgeNumber);
   const b = Number(right?.paperNumber ?? right?.badgeNumber);

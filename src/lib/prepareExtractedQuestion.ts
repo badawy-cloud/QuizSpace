@@ -41,5 +41,6 @@ export function prepareExtractedQuestion(raw: any, index: number, stamp = Date.n
   // see it treats two differently-numbered rows with one stem as a repeat and deletes one.
   const paperNumber = Number(raw?.paperNumber);
   if (Number.isInteger(paperNumber) && paperNumber > 0) question.paperNumber = paperNumber;
+  if (typeof raw?.paperSection === 'string' && raw.paperSection.trim()) question.paperSection = raw.paperSection.trim();
   return question;
 }

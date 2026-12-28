@@ -33,6 +33,8 @@ export interface Question {
    * physiology bank's Q22 as a repeat of Q1.
    */
   paperNumber?: number;
+  /** The section that number belongs to; numbering restarts per section. */
+  paperSection?: string;
 }
 
 export interface Quiz {

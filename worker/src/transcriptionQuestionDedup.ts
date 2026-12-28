@@ -33,6 +33,9 @@ function contentWords(question: any): Set<string> {
  * or the same one, may merge.
  */
 export function differentPaperNumbers(left: any, right: any): boolean {
+  // Numbering restarts per section (MCQ 15, true/false 15, essay 15 are three questions), so the
+  // section is part of the identity when both rows carry one.
+  if (left?.paperSection && right?.paperSection && left.paperSection !== right.paperSection) return true;
   const a = Number(left?.paperNumber ?? (left?.analyserResolved ? left?.number : NaN));
   const b = Number(right?.paperNumber ?? (right?.analyserResolved ? right?.number : NaN));
   return Number.isInteger(a) && a > 0 && Number.isInteger(b) && b > 0 && a !== b;

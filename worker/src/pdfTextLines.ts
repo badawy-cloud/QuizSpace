@@ -94,7 +94,7 @@ export function buildPdfTextLines(items: PdfTextItemLike[], isBold?: (item: PdfT
   }
   lines.sort((a, b) => b.y - a.y);
 
-  const out: PdfTextLine[] = lines.map(line => {
+  const out: PdfTextLine[] = lines.flatMap(line => {
     const joined = line.items.map(i => i.str).join('');
     const arabicChars = (joined.match(new RegExp(ARABIC_RE.source, 'gu')) || []).length;
     const latinChars = (joined.match(/[A-Za-z]/g) || []).length;
@@ -103,9 +103,34 @@ export function buildPdfTextLines(items: PdfTextItemLike[], isBold?: (item: PdfT
     // the one before it. Sorting that by position would undo the order the file already has, so the
     // stream order is kept when it is already the reading order. A layer written in visual order (the
     // usual case, and what jsPDF produced before) runs the other way and is sorted below.
-    const ordered = rtl && line.items.length > 1 && isLogicalStream(line.items)
+    const orderedAll = rtl && line.items.length > 1 && isLogicalStream(line.items)
       ? [...line.items]
       : [...line.items].sort((a, b) => (rtl ? b.right - a.right || a.order - b.order : a.x - b.x || a.order - b.order));
+    // Two options can sit side by side on one baseline in two columns ("a- Buller    b- Doe"), with
+    // only one of them set in bold because it is the answer. Joined into one line, the pair read as a
+    // single option and the line's bold flag belonged to both. A wide gap before a fresh option marker,
+    // on a line that already starts with one, is a column boundary: each option becomes its own line
+    // carrying its own weight.
+    const OPTION_START = /^\s*(?:[a-fA-F]|\d{1,2})\s*[-).:]\s+\S/u;
+    const groups: Array<typeof orderedAll> = [];
+    for (const item of orderedAll) {
+      // A spacer item can carry the whole column gap as its width (" " 255pt wide between the two
+      // options), which hides the boundary and votes in the bold count. The gap logic below puts the
+      // space back where words need one.
+      if (!item.str.trim()) continue;
+      const group = groups[groups.length - 1];
+      const prev = group?.[group.length - 1];
+      const gap = prev ? (rtl ? prev.x - item.right : item.x - prev.right) : 0;
+      const groupText = group ? group.map(i => i.str).join('') : '';
+      if (group && prev && gap > 12 && OPTION_START.test(item.str) && OPTION_START.test(groupText)) {
+        groups.push([item]);
+      } else if (group) {
+        group.push(item);
+      } else {
+        groups.push([item]);
+      }
+    }
+    return groups.map(ordered => {
     let text = '';
     ordered.forEach((it, idx) => {
       if (idx > 0) {
@@ -120,25 +145,26 @@ export function buildPdfTextLines(items: PdfTextItemLike[], isBold?: (item: PdfT
       }
       text += it.str;
     });
-    const boldCount = line.items.filter(item => item.bold).length;
+    const boldCount = ordered.filter(item => item.bold).length;
     // A key often colours only the answer's own words, leaving its label black ("C) Progesterone"), so
     // red is measured over the line's characters rather than its item count.
-    const chars = line.items.filter(item => item.str.trim()).reduce((total, item) => total + item.str.trim().length, 0);
-    const redChars = line.items.filter(item => item.red).reduce((total, item) => total + item.str.trim().length, 0);
+    const chars = ordered.filter(item => item.str.trim()).reduce((total, item) => total + item.str.trim().length, 0);
+    const redChars = ordered.filter(item => item.red).reduce((total, item) => total + item.str.trim().length, 0);
     // The line's own size and position, so a heading can be read from how the page looks rather than
     // from how its sentences end.
-    const sizes = line.items.map(item => item.size).filter(size => Number.isFinite(size) && size > 0).sort((a, b) => a - b);
-    const left = Math.min(...line.items.map(item => item.x));
-    const right = Math.max(...line.items.map(item => item.right));
+    const sizes = ordered.map(item => item.size).filter(size => Number.isFinite(size) && size > 0).sort((a, b) => a - b);
+    const left = Math.min(...ordered.map(item => item.x));
+    const right = Math.max(...ordered.map(item => item.right));
     return {
       text: PRESENTATION_RE.test(text) || rtl ? normalizeLine(text) : text.replace(/\s+/g, ' ').trim(),
-      bold: boldCount * 2 >= line.items.length,
+      bold: boldCount * 2 >= ordered.length,
       red: chars > 0 && redChars * 3 >= chars,
       x: Number.isFinite(left) ? left : undefined,
       right: Number.isFinite(right) ? right : undefined,
       size: sizes.length ? sizes[Math.floor(sizes.length / 2)] : undefined,
-      y: line.items.length ? line.items[0].y : undefined,
+      y: ordered.length ? ordered[0].y : undefined,
     };
+    });
   });
   return out.filter(line => line.text);
 }

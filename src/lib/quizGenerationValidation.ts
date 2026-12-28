@@ -80,7 +80,7 @@ function paperNumberOf(question: unknown): number {
 export function dedupeGeneratedQuestions<T extends { text?: unknown }>(
   questions: T[] | null | undefined,
 ): GeneratedQuestionDedupe<T> {
-  const seen: Array<{ key: string; paperNumber: number }> = [];
+  const seen: Array<{ key: string; paperNumber: number; paperSection: string }> = [];
   const kept: T[] = [];
   let duplicateCount = 0;
   for (const question of questions || []) {
@@ -90,13 +90,15 @@ export function dedupeGeneratedQuestions<T extends { text?: unknown }>(
       continue;
     }
     const paperNumber = paperNumberOf(question);
+    const paperSection = String((question as { paperSection?: unknown } | null)?.paperSection || '');
     const isRepeat = seen.some(entry => entry.key === key
+      && !(entry.paperSection && paperSection && entry.paperSection !== paperSection)
       && !(entry.paperNumber && paperNumber && entry.paperNumber !== paperNumber));
     if (isRepeat) {
       duplicateCount += 1;
       continue;
     }
-    seen.push({ key, paperNumber });
+    seen.push({ key, paperNumber, paperSection });
     kept.push(question);
   }
   return { questions: kept, duplicateCount };
