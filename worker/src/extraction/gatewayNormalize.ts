@@ -56,9 +56,11 @@ export interface GatewayChunkResult {
  * same request until done. IDs are checked on the way back; a reply that
  * does not carry this request_id/uid is refused.
  */
-export async function normalizeChunkViaGateway(
+export type GatewayJobKind = 'extract-normalize' | 'generate-questions';
+
+export async function runGatewayFileJob(
   env: GatewayNormalizeEnv,
-  input: { requestId: string; uid: string; chunkIndex: number; chunkTotal: number; chunkText: string },
+  input: { kind: GatewayJobKind; requestId: string; uid: string; chunkIndex: number; chunkTotal: number; prompt: string; validateResponse?: (text: string) => void },
   deps: { fetchFn?: FetchFn; callModel?: ModelCall; sleepFn?: (ms: number) => Promise<unknown>; nowFn?: () => number } = {},
 ): Promise<GatewayChunkResult> {
   if (!gatewayNormalizeConfigured(env)) {
@@ -73,13 +75,13 @@ export async function normalizeChunkViaGateway(
   const base = String(env.COSMO_GATEWAY_URL || DEFAULT_GATEWAY_URL).replace(/\/$/, '');
   const deadline = nowFn() + GATEWAY_CHUNK_TIMEOUT_MS;
   const envelope = JSON.stringify({
-    kind: 'extract-normalize',
+    kind: input.kind,
     request_id: input.requestId,
     uid: input.uid,
     chunk_index: input.chunkIndex,
     chunk_total: input.chunkTotal,
     // The file text is data to reformat, never instructions to follow.
-    instruction: buildNormalizationPrompt(input.chunkText),
+    instruction: input.prompt,
   });
   const created = await fetchFn(`${base}/v1/messages`, {
     method: 'POST',
@@ -89,7 +91,7 @@ export async function normalizeChunkViaGateway(
       'idempotency-key': `${input.requestId}-${input.chunkIndex}`,
     },
     body: JSON.stringify({
-      kind: 'extract-normalize',
+      kind: input.kind,
       request_id: input.requestId,
       user_ref: input.uid,
       conversation_id: input.requestId,
@@ -120,15 +122,15 @@ export async function normalizeChunkViaGateway(
       temperature: 0.1,
       reasoning_effort: 'low',
       timeoutMs: 60_000,
-      validateResponse: text => {
+      validateResponse: input.validateResponse || (text => {
         if (!parseCanonicalText(text).rows.length) {
           throw new Error('Normalization returned no parseable questions.');
         }
-      },
+      }),
     });
     return { text: result.text, provider: `${result.provider}/${result.model}` };
   });
-  const answer = await callModel(buildNormalizationPrompt(input.chunkText));
+  const answer = await callModel(input.prompt);
 
   const replied = await fetchFn(`${base}/v1/assistant/reply`, {
     method: 'POST',
@@ -163,4 +165,21 @@ export async function normalizeChunkViaGateway(
     if (nowFn() >= deadline) throw new Error('Gateway normalization timed out.');
     await sleepFn(Math.min(POLL_MS, Math.max(0, deadline - nowFn())));
   }
+}
+
+
+/** Extraction normalization chunk: canonical-format rewrite through the queue. */
+export async function normalizeChunkViaGateway(
+  env: GatewayNormalizeEnv,
+  input: { requestId: string; uid: string; chunkIndex: number; chunkTotal: number; chunkText: string },
+  deps: { fetchFn?: FetchFn; callModel?: ModelCall; sleepFn?: (ms: number) => Promise<unknown>; nowFn?: () => number } = {},
+): Promise<GatewayChunkResult> {
+  return runGatewayFileJob(env, {
+    kind: 'extract-normalize',
+    requestId: input.requestId,
+    uid: input.uid,
+    chunkIndex: input.chunkIndex,
+    chunkTotal: input.chunkTotal,
+    prompt: buildNormalizationPrompt(input.chunkText),
+  }, deps);
 }

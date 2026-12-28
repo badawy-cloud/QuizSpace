@@ -1,0 +1,90 @@
+import { describe, expect, it, vi } from 'vitest';
+import { buildGenerationPrompt, generateChunkViaGateway, validateGeneratedRows } from './gatewayGenerate';
+import { extractionPrompt, generatePrompt } from './prompts';
+import { mergeEvidenceAnswers } from './canonicalNormalize';
+
+const MATERIAL = 'Rabbits are herbivores. An adult female rabbit is called a doe. A group of rabbits is a colony.';
+
+const GENERATED = JSON.stringify({
+  title: 'Rabbits',
+  description: 'Generated from the material',
+  questions: [
+    { number: 1, text: 'What is an adult female rabbit called?', type: 'mcq', options: ['Buck', 'Doe', 'Kit', 'Colony'], correctIndex: 1, correctAnswer: 'Doe', explanation: '' },
+    { number: 2, text: 'What do rabbits eat?', type: 'mcq', options: ['Meat', 'Plants', 'Fish', 'Insects'], correctIndex: 1, correctAnswer: 'Plants', explanation: '' },
+    { number: 2, text: 'What do rabbits eat?', type: 'mcq', options: ['Meat', 'Plants', 'Fish', 'Insects'], correctIndex: 1, correctAnswer: 'Plants', explanation: '' },
+    { number: 3, text: 'Broken row?', type: 'mcq', options: ['Only', 'Two'], correctIndex: 0, correctAnswer: 'Only', explanation: '' },
+  ],
+});
+
+const fakeGateway = () => {
+  const store = new Map<string, any>();
+  return vi.fn(async (url: string, init: any = {}) => {
+    const path = new URL(url).pathname;
+    const body = init.body ? JSON.parse(init.body) : {};
+    const json = (obj: any, status = 200) => new Response(JSON.stringify(obj), { status });
+    if (path === '/v1/messages' && init.method === 'POST') {
+      const id = '33333333-3333-4333-8333-333333333333';
+      store.set(id, { ...body, status: 'pending', reply: null });
+      return json({ id, gateway_id: id, request_id: body.request_id, uid: body.user_ref, read_token: 'r', status: 'pending' }, 201);
+    }
+    if (path === '/v1/assistant/claim') return json({ id: body.id, status: 'claimed', claim_token: 'c' });
+    if (path === '/v1/assistant/reply') { const m = store.get(body.id); m.status = 'done'; m.reply = body.reply; return json({ id: body.id, status: 'done' }); }
+    const m = store.get(path.split('/').pop() ?? '');
+    return json({ id: path.split('/').pop(), gateway_id: path.split('/').pop(), request_id: m.request_id, uid: m.user_ref, status: m.status, reply: m.reply });
+  });
+};
+
+describe('generation through the gateway', () => {
+  it('carries kind + request_id + uid, validates count/options/answers, drops duplicates and broken rows', async () => {
+    const fetchFn = fakeGateway();
+    const result = await generateChunkViaGateway(
+      { COSMO_CLIENT_TOKEN: 'client', COSMO_ASSISTANT_TOKEN: 'assistant' },
+      { material: MATERIAL, count: 2, uid: 'm-anonymous-uid', chunkIndex: 0, chunkTotal: 1, allowedTypes: ['mcq'] },
+      { fetchFn: fetchFn as any, callModel: async () => ({ text: GENERATED, provider: 'mock/model' }) },
+    );
+    expect(result.questions).toHaveLength(2);
+    expect(result.questions.every(q => q.options.length === 4 && q.correctAnswer)).toBe(true);
+    expect(result.questions[0].answerSource).toBe('generated');
+    const create = JSON.parse(fetchFn.mock.calls[0][1].body);
+    expect(create.kind).toBe('generate-questions');
+    expect(create.user_ref).toBe('m-anonymous-uid');
+    expect(create.request_id).toBeTruthy();
+    expect(create.message).not.toContain('@');
+  });
+
+  it('validation refuses rows without one marked correct answer', () => {
+    const validation = validateGeneratedRows({ questions: [
+      { text: 'Q?', type: 'mcq', options: ['a', 'b', 'c', 'd'], correctIndex: -1, correctAnswer: '' },
+    ] }, { count: 5, material: MATERIAL });
+    expect(validation.questions).toHaveLength(0);
+    expect(validation.dropped).toBe(1);
+  });
+});
+
+describe('extraction / generation separation', () => {
+  it('generation prompt writes new questions and never copies existing ones, even from a bank', () => {
+    const bank = Array.from({ length: 30 }, (_, i) => `${i + 1}. Question ${i + 1}?\na) x\nb) y\nc) z\nd) w`).join('\n');
+    const prompt = generatePrompt(10, null, bank);
+    expect(prompt).toContain('ولّد 10 سؤالًا جديدًا');
+    expect(prompt).toContain('لا تنسخ أسئلة موجودة');
+    expect(prompt).not.toContain('استخرج كل سؤال مرقّم');
+    expect(buildGenerationPrompt({ material: MATERIAL, count: 3 })).toContain('never claim a generated question came from the file');
+  });
+
+  it('extraction prompt never generates and never guesses answers', () => {
+    const prompt = extractionPrompt(null, MATERIAL);
+    expect(prompt).toContain('do not guess');
+    expect(prompt).toContain('never fabricate an answer');
+  });
+
+  it('an extraction file with no answer marks stays unanswered, not generated', () => {
+    const rows = [{ number: 1, paperSection: 'mcq', type: 'mcq', text: 'What is an adult female rabbit called?', options: ['Boiler', 'Doe', 'Kindle', 'Queen'], correctIndex: -1, correctAnswer: '' }];
+    const lines = [
+      { text: '1. What is an adult female rabbit called?' },
+      { text: 'a- Boiler' }, { text: 'b- Doe' }, { text: 'c- Kindle' }, { text: 'd- Queen' },
+    ];
+    const merged = mergeEvidenceAnswers(rows, lines);
+    expect(merged.fromEvidence).toBe(0);
+    expect(merged.rows[0].correctAnswer).toBe('');
+  });
+});

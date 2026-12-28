@@ -109,13 +109,14 @@ ${customInstruction?.trim() ? `Additional instructions: ${customInstruction.trim
 }
 
 export function generatePrompt(amount: number | null | undefined, customInstruction?: string | null, sourceText = ''): string {
-  const isQuestionBank = detectQuestionBank(sourceText).isQuestionBank;
-  const scopeInstruction = isQuestionBank
-    ? `هذا الجزء من بنك أسئلة مرقّم. استخرج كل سؤال مرقّم يظهر في هذا الجزء، مع خياراته وإجابته الموجودة في المصدر. لا تكتفِ بعدد تقريبي ولا تلخّص الأسئلة ولا تنشئ أسئلة جديدة بدل الأسئلة الموجودة. إذا انقطع السؤال بين جزأين فاستخرج الجزء الموجود هنا كاملاً واترك الدمج للمعالج.`
-    : Number.isInteger(amount) && Number(amount) > 0
-      ? `استخرج أو أنشئ ${amount} سؤالاً بدقة متناهية من محتوى هذا الجزء من الملف.`
-      : 'افحص هذا الجزء من المستند بدقة وتعمق شديد؛ استخرج كل مفهوم أو تعريف أو معلومة أو فكرة رئيسية أو فرعية تستحق التقييم والاختبار. حدد تلقائياً عدد الأسئلة المناسب لكثافة المحتوى العلمي والمعرفي في هذا الجزء (بما يضمن التغطية الشاملة دون إهمال أي جزئية، ودون حشو سطحي أو تكرار). ركز على صياغة أسئلة احترافية تقيس الفهم والتحليل والتطبيق.';
-  return `${scopeInstruction} ${sourceLanguageInstruction(sourceText)} ${allowedQuestionTypesInstruction(customInstruction)} حافظ على معلومات المستند ولا تخمّن أي معلومة غير موجودة. عند إنشاء سؤال اختيار من متعدد أو صح/خطأ، يجب أن يكون correctIndex مطابقًا لخيار موجود وأن تكون correctAnswer نص ذلك الخيار، ثم راجع كل إجابة مقابل محتوى الملف قبل الإرجاع. لا تستخدم correctIndex=-1 أو إجابة فارغة للأسئلة الموضوعية؛ إذا لم توجد إجابة موثوقة مباشرة من المحتوى، لا تغيّر النوع إلى نوع غير مسموح، بل أنشئ السؤال بأحد الأنواع المسموحة فقط. أعد JSON فقط بالشكل: {"title":"","description":"","questions":[{"number":1,"text":"","type":"mcq","options":[],"correctIndex":0,"correctAnswer":"","explanation":""}]}.${customInstruction?.trim() ? ` تعليمات إضافية: ${customInstruction.trim().slice(0, 2000)}` : ''}`;
+  // Generation only (separated from extraction 2026-12-28): write NEW
+  // questions from the material. Copying questions already in a file is the
+  // literal extraction pipeline's job; this prompt never asks for it, even
+  // when the material is a numbered question bank.
+  const scopeInstruction = Number.isInteger(amount) && Number(amount) > 0
+    ? `ولّد ${amount} سؤالًا جديدًا بدقة من محتوى هذا الجزء من المادة.`
+    : 'افحص هذا الجزء من المادة بدقة؛ ولّد أسئلة جديدة تغطي كل مفهوم أو تعريف أو معلومة تستحق التقييم، بعدد يناسب كثافة المحتوى دون حشو أو تكرار.';
+  return `${scopeInstruction} لا تنسخ أسئلة موجودة أصلًا في المادة ولا تدّعِ أن سؤالًا مولّدًا جاء من الملف. ${sourceLanguageInstruction(sourceText)} ${allowedQuestionTypesInstruction(customInstruction)} حافظ على معلومات المادة ولا تخمّن أي معلومة غير موجودة. كل سؤال اختيار من متعدد له 4 خيارات بالضبط وإجابة صحيحة واحدة، ويجب أن يكون correctIndex مطابقًا لخيار موجود وأن تكون correctAnswer نص ذلك الخيار، ثم راجع كل إجابة مقابل محتوى المادة قبل الإرجاع. لا تستخدم correctIndex=-1 أو إجابة فارغة للأسئلة الموضوعية. أعد JSON فقط بالشكل: {"title":"","description":"","questions":[{"number":1,"text":"","type":"mcq","options":[],"correctIndex":0,"correctAnswer":"","explanation":""}]}.${customInstruction?.trim() ? ` تعليمات إضافية: ${customInstruction.trim().slice(0, 2000)}` : ''}`;
 }
 
 export function documentVisionPrompt(job: ExtractionJobRow): string {

@@ -9,13 +9,13 @@ import { attachPdfFigures } from './pdfFigures';
 import { applyMarkedAnswers } from './markedAnswers';
 import { readPdfTextLayer as readPdfEvidenceLayer } from './pdfTextLayer';
 import type { EvidenceLine } from './canonicalNormalize';
+import { generateChunkViaGateway } from './gatewayGenerate';
 import { readDocxLines } from './docxBoldLines';
 import { generateWithProviderChain } from '../providerChain';
 import { anonymousConversationRef, memberRef } from '../cosmoGateway';
 import { hasProviderKeys } from '../providerKeys';
 import type { ExtractionJobEnv, ExtractionJobRow } from './types';
 import {
-  detectQuestionBank,
   documentVisionPrompt,
   extractionPrompt,
   generatePrompt,
@@ -244,17 +244,14 @@ export async function generateQuestionsFromText(
   env: ExtractionJobEnv,
   onProgress: (processed: number, total: number, questionCount: number) => Promise<void>,
 ): Promise<{ title: string; description: string; questions: any[]; provider: string; chunks: number; sourceQuestionCount?: number; duplicateQuestions?: string[] }> {
-  const questionBank = detectQuestionBank(text);
-  // A numbered question bank has a source-defined target. Do not replace its
-  // 300+ questions with the old text-density heuristic (which produced only a
-  // few dozen questions for the Animal Breeding bank). Other Generate inputs
-  // retain the previous content-derived behaviour.
-  const automaticCount = questionBank.isQuestionBank
-    ? Math.min(600, Math.max(1, questionBank.numberedQuestions))
-    : generatedQuestionTarget(text.length);
-  // The old requested count belonged to the topic-quiz UI and could reduce a
-  // complete file to three questions. Always cover the whole source instead.
-  const requestedCount = automaticCount;
+  // Generation is separated from extraction (2026-12-28): this pipeline only
+  // WRITES new questions from the material. A numbered question bank in
+  // generate mode is material to write from, never a set to copy out — copying
+  // existing questions is the literal extraction pipeline's job alone.
+  const automaticCount = generatedQuestionTarget(text.length);
+  const requestedCount = Number(job.requested_question_count) > 0
+    ? Math.min(600, Number(job.requested_question_count))
+    : automaticCount;
   // Large explicit requests must also cover the whole source. Sending 100/200
   // questions in one prompt commonly reaches the model output limit and makes
   // the whole job fail, so split the source and assign a proportional target
@@ -292,9 +289,7 @@ export async function generateQuestionsFromText(
     : sourceChunks.map(() => null);
   const messages = [{
     role: 'system',
-    content: questionBank.isQuestionBank
-      ? 'أنت محرك قراءة بنك أسئلة مصدرية. هذا الملف يحتوي أسئلة مرقمة موجودة بالفعل. اقرأ الجزء كاملًا واستخرج كل سؤال مرقم ظاهر فيه، مع نصه واختياراته والإجابة المحددة في المصدر. لا تنشئ أسئلة بديلة ولا تختصر ولا تتوقف بعد عدد صغير. إذا وجدت صفًا أو جدولًا يحتوي رقم السؤال والاختيارات والإجابة، حوّله إلى سؤال واحد. أعد JSON فقط دون مقدمة أو Markdown.'
-      : 'أنت محرك استخراج وبناء اختبارات مصدرية. نفّذ خط العمل على هذا الجزء بالترتيب: اقرأ المحتوى كاملًا، التقط التعريفات والنقاط والعلاقات والجداول والمعادلات، ثم ابنِ أسئلة من المعلومات الموجودة فقط. لا تعتمد على كلام المستخدم خارج المصدر ولا على اسم الملف، ولا تقل إن الملف لا يحتوي أسئلة لأن المطلوب تحويل الشرح إلى اختبار. أعد JSON فقط دون مقدمة أو Markdown، مع رقم السؤال ثم نصه ثم الاختيارات ثم الإجابة الصحيحة ثم الشرح.',
+    content: 'أنت محرك توليد أسئلة جديدة من مادة مصدرية. اكتب أسئلة جديدة من المعلومات الموجودة في المادة فقط؛ لا تنسخ أسئلة موجودة أصلًا في الملف ولا تدّعِ أن سؤالًا مولّدًا جاء من الملف. لا تعتمد على كلام المستخدم خارج المصدر ولا على اسم الملف. أعد JSON فقط دون مقدمة أو Markdown، مع رقم السؤال ثم نصه ثم الاختيارات ثم الإجابة الصحيحة ثم الشرح.',
   }];
   let lastError: unknown;
   const allowedTypes = parseAllowedQuestionTypes(job.custom_instruction);
@@ -315,10 +310,35 @@ export async function generateQuestionsFromText(
       const chunkTarget = chunkTargets[chunkIndex] || null;
       const chunkMessages = [
         messages[0],
-        { role: 'user', content: `${generatePrompt(chunkTarget, job.custom_instruction, stripInternalMarkers(sourceChunk))}\n\nمحتوى الملف المصدر — الجزء الحالي ${questionBank.isQuestionBank ? '(استخرج كل الأسئلة المرقمة الموجودة هنا، ولا تترك أي سؤال)' : '(استخرج كل النقاط القابلة للسؤال من هذا الجزء)'}:\n${stripInternalMarkers(sourceChunk)}` },
+        { role: 'user', content: `${generatePrompt(chunkTarget, job.custom_instruction, stripInternalMarkers(sourceChunk))}\n\nمحتوى الملف المصدر — الجزء الحالي '(ولّد أسئلة جديدة من نقاط هذا الجزء)':\n${stripInternalMarkers(sourceChunk)}` },
       ];
       let chunkError: unknown;
       try {
+        // Generation runs through the gateway queue first (request_id +
+        // gateway_id + anonymous UID, isolated worker, deterministic
+        // validation on return). Any gateway failure falls back to the
+        // direct provider chain below; the member is never left with a
+        // silent partial result.
+        try {
+          const gateway = await generateChunkViaGateway(env as any, {
+            material: stripInternalMarkers(sourceChunk),
+            count: chunkTarget || 10,
+            uid: await anonymousUid(env, job.user_id),
+            chunkIndex,
+            chunkTotal: sourceChunks.length,
+            allowedTypes,
+            customInstruction: job.custom_instruction,
+          });
+          if (gateway.questions.length) {
+            return {
+              response: { model: gateway.provider },
+              quiz: { title: gateway.title, description: gateway.description },
+              questions: gateway.questions,
+            };
+          }
+        } catch (gatewayError) {
+          console.warn('Gateway generation failed; falling back to the direct provider chain.', gatewayError);
+        }
         const response = await callAiWithFallback(env, chunkMessages, AI_TEXT_FALLBACKS, {
           // An Arabic question with four options and an explanation needs roughly 350-450 tokens; a smaller budget cut the JSON short and lost most of a section's questions.
           maxTokens: chunkTarget ? Math.min(12_000, Math.max(4_000, chunkTarget * 450)) : 8_000,
@@ -333,9 +353,8 @@ export async function generateQuestionsFromText(
         });
         const quiz = parseJson(response.text);
         let verifiedQuestions = validateGeneratedQuestions(normalizeQuestions(quiz, allowedTypes));
-        // A numbered bank already carries its own answers from the source; only questions the model
-        // WROTE get the independent check against the source text.
-        if (!questionBank.isQuestionBank) {
+        // Generated questions get the independent check against the source text.
+        {
           const audit = await auditGeneratedSection(env, sourceChunk, verifiedQuestions);
           if (audit.ran && audit.questions.length) verifiedQuestions = audit.questions;
         }

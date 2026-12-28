@@ -2059,28 +2059,11 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
             ? 'تعذر استخراج أسئلة مكتوبة من هذا الملف بوضع الاستخراج الحرفي. إذا كان الملف مصورًا، اختر وضع إنشاء الأسئلة ليتم نسخ كل صفحة أولًا. لم يتم إنشاء اختبار جزئي.'
             : 'No written questions could be extracted in literal mode. If this is a scanned PDF, choose Generate mode so each page is transcribed first. No partial quiz was created.');
         }
-        setExtractionMode('generate');
-        setOcrProgress(prev => prev ? {
-          ...prev,
-          stage: 'analyzing',
-          percentage: 30,
-          message: 'لم نجد أسئلة جاهزة؛ جاري صياغة أسئلة جديدة من شرح الملف تلقائيًا...'
-        } : prev);
-        result = await generateAndSaveQuiz({
-          type: 'file_direct',
-          fileUri,
-          fileUploadName,
-          sourceFile: uploadedFile,
-          mimeType: inferredMimeType,
-          totalPages,
-          extractionMode: 'generate',
-          customInstruction: effectiveInstruction || 'Generate questions only from the source document, preserve its language, and do not invent information.',
-          totalQuestions: pdfCount,
-          userId,
-          creatorName,
-          category: 'عام',
-          persist: false,
-        });
+        // Extraction and generation are separated: a failed extraction never
+        // silently becomes generation. The member chooses generation himself.
+        throw new Error(isAr
+          ? 'تعذر استخراج أسئلة موجودة من هذا الملف بوضع الاستخراج. لم يتم توليد أسئلة بدلًا منها؛ اختر «توليد أسئلة جديدة» بنفسك لو عايز أسئلة من شرح الملف.'
+          : 'No existing questions could be extracted from this file in extraction mode. Nothing was generated instead; choose Generate yourself if you want new questions from the material.');
       }
 
       const hasUsableQuestions = Array.isArray(result?.quiz?.questions) && result.quiz.questions.some((question: any) =>
@@ -2102,41 +2085,20 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
         && !isImageUpload
         && uploadedFile.size >= 30_000
         && extractedQuestionCount < 10;
-      if ((!hasUsableQuestions || lowCoverageLiteralResult || lowCoverageGeneratedResult) && activeExtractionMode === 'literal') {
-        // The person uploaded their own paper and asked for its questions. If the read came back
-        // short, the page writes new questions from the content instead - a different product from
-        // what they asked for, so it is said out loud and not only in a progress line.
+      if (activeExtractionMode === 'literal' && !hasUsableQuestions) {
+        throw new Error(isAr
+          ? 'لم نجد أسئلة موجودة قابلة للاستخراج في هذا الملف. لم يتم توليد أسئلة بدلًا منها؛ اختر «توليد أسئلة جديدة» بنفسك لو عايز أسئلة من شرح الملف.'
+          : 'No existing questions could be extracted from this file. Nothing was generated instead; choose Generate yourself if you want new questions from the material.');
+      }
+      if (lowCoverageLiteralResult) {
+        // Few extracted questions is the extraction result, full stop: it is
+        // reported, never topped up with generated questions.
         showToast(
           'info',
           isAr
-            ? `الملف أعطى ${extractedQuestionCount} سؤالًا فقط، فانتقلنا إلى توليد أسئلة جديدة من محتواه بدلًا من استخراج أسئلته. ستجد الأسئلة المولّدة في المسودة، ومصدرها شرح الملف لا أسئلته.`
-            : `The file gave only ${extractedQuestionCount} question(s), so new questions are being written from its content instead of extracted from it. The draft will hold generated questions, not the paper's own.`,
+            ? `استخرجنا ${extractedQuestionCount} سؤالًا موجودًا في الملف فقط، من غير توليد أي أسئلة إضافية. لو عايز أسئلة جديدة من شرح الملف اختر «توليد أسئلة جديدة».`
+            : `Extracted only the ${extractedQuestionCount} question(s) present in the file, with nothing generated. Choose Generate if you want new questions from the material.`,
         );
-        setExtractionMode('generate');
-        setOcrProgress(prev => prev ? {
-          ...prev,
-          stage: 'analyzing',
-          percentage: 30,
-          message: lowCoverageLiteralResult
-            ? `تم استخراج ${extractedQuestionCount} أسئلة فقط من ملف كبير؛ جاري تغطية محتوى الملف بالكامل...`
-            : 'لم نجد أسئلة جاهزة؛ جاري صياغة أسئلة جديدة من شرح الملف تلقائيًا...'
-        } : prev);
-        result = await generateAndSaveQuiz({
-          type: 'file_direct',
-          fileUri,
-          fileUploadName,
-          sourceFile: uploadedFile,
-          mimeType: inferredMimeType,
-          totalPages,
-          extractionMode: 'generate',
-          customInstruction: effectiveInstruction || 'Generate questions only from the source document, preserve its language, and do not invent information.',
-          totalQuestions: 0,
-          userId,
-          creatorName,
-          category: 'عام',
-          persist: false,
-          scanPdfPages: inferredMimeType === 'application/pdf' || uploadedFile.name.toLowerCase().endsWith('.pdf'),
-        });
       }
 
       if (lowCoverageGeneratedResult) {
@@ -4230,7 +4192,7 @@ A computer is a digital electronic machine...
                       <span className="text-xs font-extrabold text-slate-700 dark:text-slate-200">استخراج الأسئلة الموجودة بالملف</span>
                     </div>
                     <p className="text-xs text-slate-400 dark:text-slate-550 leading-relaxed mt-1.5 flex-1">
-                      استخراج حرفي أمين للأسئلة الموجودة بالفعل في مستندك دون زيادة أو توليد إضافي — مثالي لأوراق الامتحانات والواجبات.
+                      استخراج حرفي أمين للأسئلة الموجودة بالفعل في مستندك فقط، والإجابات من الملف نفسه فقط — من غير أي توليد أو إجابات مخترعة. مثالي لأوراق الامتحانات والواجبات.
                     </p>
                     {wizardStep >= 3 && (
                     <button
@@ -4269,7 +4231,7 @@ A computer is a digital electronic machine...
                       <span className="text-xs font-extrabold text-slate-700 dark:text-slate-200">Generate — توليد بالذكاء الاصطناعي</span>
                     </div>
                     <p className="text-xs text-slate-400 dark:text-slate-550 leading-relaxed mt-1.5 flex-1">
-                      يحلل الـAI محتوى الملف أو الصورة ويفهم الشرح والعناوين والجداول والرسوم، ثم يصيغ أسئلة جديدة دقيقة منه — بدون الحاجة لوجود أسئلة جاهزة داخل الملف.
+                      يحلل الـAI محتوى الملف أو الصورة ثم يكتب أسئلة جديدة من الشرح — أسئلة مولّدة، مش منقولة من الملف، ومن غير الحاجة لوجود أسئلة جاهزة داخله.
                     </p>
                     {wizardStep >= 3 && (
                     <button

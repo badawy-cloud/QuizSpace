@@ -84,14 +84,15 @@ describe('worker/src/extraction/prompts: Prompt Generation & Heuristics', () => 
       expect(prompt).toContain('"questions": [');
     });
 
-    it('adjusts generatePrompt for question bank vs lecture notes', () => {
+    it('generatePrompt always writes new questions, even from a question bank (separated from extraction)', () => {
       const bankText = Array.from({ length: 30 }, (_, i) => `${i + 1} Question text`).join('\n');
       const bankPrompt = generatePrompt(null, null, bankText);
-      expect(bankPrompt).toContain('هذا الجزء من بنك أسئلة مرقّم');
+      expect(bankPrompt).toContain('لا تنسخ أسئلة موجودة');
+      expect(bankPrompt).not.toContain('استخرج كل سؤال مرقّم');
 
       const notesText = 'Lecture notes on physiology without any questions';
       const notesPrompt = generatePrompt(10, null, notesText);
-      expect(notesPrompt).toContain('استخرج أو أنشئ 10 سؤالاً بدقة متناهية');
+      expect(notesPrompt).toContain('ولّد 10 سؤالًا جديدًا');
     });
   });
 
