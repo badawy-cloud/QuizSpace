@@ -24,6 +24,20 @@ const DONE_RETENTION_MS = 30 * 60 * 1000;
 const MAX_MESSAGE = 4000;
 const MAX_REPLY = 12000;
 const MAX_BODY_BYTES = 32768;
+// Extractor normalization jobs (2026-12-28): a member's file chunk travels
+// through this queue carrying only request_id + gateway_id + anonymous uid,
+// an isolated server-side worker rewrites its formatting, and the canonical
+// text returns through the same request. File text is larger than a chat
+// message and may legitimately contain URLs, so this kind gets its own
+// limits and skips the rendered-link guard (the reply is parsed as data by
+// the extractor, never rendered as links). Authenticated client only: the
+// QuizSpace worker already applied the member's plan quota upstream.
+const EXTRACT_KIND = 'extract-normalize';
+const MAX_EXTRACT_MESSAGE = 16000;
+const MAX_EXTRACT_REPLY = 20000;
+const MAX_EXTRACT_BODY_BYTES = 65536;
+const MAX_PENDING_EXTRACT_PER_USER = 12;
+const EXTRACT_DAILY_LIMIT = 600;
 const MAX_PENDING_GLOBAL = 200;
 const MAX_PENDING_PER_USER = 3;
 const DAILY_LIMIT_PER_USER = 50; // no-plan fallback; env override DAILY_LIMIT
@@ -117,13 +131,13 @@ function linksSafe(text) {
   return true;
 }
 
-async function readJson(req) {
+async function readJson(req, maxBytes = MAX_BODY_BYTES) {
   const ct = req.headers.get('content-type') || '';
   if (!ct.includes('application/json')) return { error: 'content_type_must_be_json' };
   const len = Number(req.headers.get('content-length') || 0);
-  if (len > MAX_BODY_BYTES) return { error: 'body_too_large', status: 413 };
+  if (len > maxBytes) return { error: 'body_too_large', status: 413 };
   const text = await req.text();
-  if (text.length > MAX_BODY_BYTES) return { error: 'body_too_large', status: 413 };
+  if (text.length > maxBytes) return { error: 'body_too_large', status: 413 };
   try { return { body: JSON.parse(text) }; } catch { return { error: 'bad_json' }; }
 }
 
@@ -132,6 +146,10 @@ function publicView(m) {
   const waitingMs = now() - m.created_at;
   return {
     id: m.id,
+    gateway_id: m.id,
+    kind: m.kind || 'explain',
+    request_id: m.request_id || null,
+    uid: m.user_ref || null,
     status: expired ? 'expired' : m.status,
     reply: m.status === 'done' ? m.reply : null,
     fallback: expired,
@@ -168,7 +186,7 @@ export async function handle(req, env = {}) {
 
   if (path === '/health') {
     if (req.method !== 'GET') return json({ error: 'method_not_allowed' }, 405);
-    return json({ ok: true, service: 'cosmo-gateway', version: '2.0.0-hardened' });
+    return json({ ok: true, service: 'cosmo-gateway', version: '2.1.0-extract-normalize' });
   }
 
   // 1) Client creates a message
@@ -181,13 +199,26 @@ export async function handle(req, env = {}) {
       if (await rateLimited(env, `authfail:${ip}`, 20)) return json({ error: 'rate_limited' }, 429);
       return json({ error: 'unauthorized' }, 401);
     }
-    if (await rateLimited(env, `create:${ip}`, 30)) return json({ error: 'rate_limited' }, 429);
-    const { body, error, status } = await readJson(req);
+    if (await rateLimited(env, `create:${ip}`, 60)) return json({ error: 'rate_limited' }, 429);
+    const { body, error, status } = await readJson(req, MAX_EXTRACT_BODY_BYTES);
     if (error) return json({ error }, status || 400);
+    const kind = body?.kind === EXTRACT_KIND ? EXTRACT_KIND : 'explain';
+    if (body?.kind !== undefined && kind === 'explain' && body.kind !== 'explain') {
+      return json({ error: 'bad_kind' }, 400);
+    }
+    // Extractor jobs fail closed: only the authenticated QuizSpace worker may
+    // queue a member's file, and only with request_id + anonymous uid.
+    const requestId = typeof body?.request_id === 'string' ? body.request_id.slice(0, 80) : null;
+    if (kind === EXTRACT_KIND) {
+      if (!clientAuthenticated) return json({ error: 'unauthorized' }, 401);
+      if (!requestId || !/^[A-Za-z0-9:_-]+$/.test(requestId)) return json({ error: 'bad_request_id' }, 400);
+      if (typeof body.user_ref !== 'string' || !body.user_ref.trim()) return json({ error: 'uid_required' }, 400);
+    }
     if (typeof body?.message !== 'string') return json({ error: 'message_required' }, 400);
     const message = body.message.trim();
-    if (!message || message.length > MAX_MESSAGE) return json({ error: 'message_required_max_4000' }, 400);
-    if (!linksSafe(message)) return json({ error: 'unsafe_link_in_message' }, 400);
+    const maxMessage = kind === EXTRACT_KIND ? MAX_EXTRACT_MESSAGE : MAX_MESSAGE;
+    if (!message || message.length > maxMessage) return json({ error: `message_required_max_${maxMessage}` }, 400);
+    if (kind !== EXTRACT_KIND && !linksSafe(message)) return json({ error: 'unsafe_link_in_message' }, 400);
     const userRef = typeof body.user_ref === 'string' ? body.user_ref.slice(0, 64) : null;
     if (userRef && !/^[A-Za-z0-9:_-]+$/.test(userRef)) return json({ error: 'bad_user_ref' }, 400);
     const conversationId = typeof body.conversation_id === 'string'
@@ -210,16 +241,21 @@ export async function handle(req, env = {}) {
     const all = (await storeList(env, 'msg:')).map(([, v]) => v);
     const pending = all.filter(m => m.status !== 'done' && now() <= m.expires_at);
     if (pending.length >= MAX_PENDING_GLOBAL) return json({ error: 'queue_full', fallback: true }, 503);
-    if (userRef && pending.filter(m => m.user_ref === userRef).length >= MAX_PENDING_PER_USER) {
+    const pendingCap = kind === EXTRACT_KIND ? MAX_PENDING_EXTRACT_PER_USER : MAX_PENDING_PER_USER;
+    if (userRef && pending.filter(m => m.user_ref === userRef && (m.kind || 'explain') === kind).length >= pendingCap) {
       return json({ error: 'too_many_pending_for_user', fallback: true }, 429);
     }
     // Per-user daily cap (Cairo day), counted in DO storage.
     if (userRef) {
       const day = new Date(now() + 2 * 3600000).toISOString().slice(0, 10);
-      const dailyLimit = plan && clientAuthenticated
-        ? (Number(env[`DAILY_LIMIT_${plan.toUpperCase()}`]) || PLAN_DAILY_LIMITS[plan])
-        : (Number(env.DAILY_LIMIT) || DAILY_LIMIT_PER_USER);
-      const dk = `daily:${userRef}:${day}`;
+      // Extractor chunks do not spend the member's explain allowance: the
+      // upstream worker already charged the generation quota for the file.
+      const dailyLimit = kind === EXTRACT_KIND
+        ? EXTRACT_DAILY_LIMIT
+        : plan && clientAuthenticated
+          ? (Number(env[`DAILY_LIMIT_${plan.toUpperCase()}`]) || PLAN_DAILY_LIMITS[plan])
+          : (Number(env.DAILY_LIMIT) || DAILY_LIMIT_PER_USER);
+      const dk = kind === EXTRACT_KIND ? `daily-extract:${userRef}:${day}` : `daily:${userRef}:${day}`;
       const used = (await storeGet(env, dk)) ?? 0;
       if (used >= dailyLimit) {
         return json({ error: 'daily_limit_reached', daily_limit: dailyLimit, plan: plan && clientAuthenticated ? plan : null, fallback: true }, 429);
@@ -228,7 +264,7 @@ export async function handle(req, env = {}) {
     }
     const readToken = crypto.randomUUID() + crypto.randomUUID();
     const m = {
-      id: crypto.randomUUID(), message,
+      id: crypto.randomUUID(), message, kind, request_id: requestId,
       user_ref: userRef, conversation_id: conversationId,
       status: 'pending', reply: null, claimed_until: null, claim_token_hash: null,
       read_token_hash: await sha256Hex(readToken),
@@ -277,7 +313,9 @@ export async function handle(req, env = {}) {
         .sort((a, b) => a.created_at - b.created_at)
         .slice(0, limit)
         .map(m => ({
-          id: m.id, message: m.message, user_ref: m.user_ref,
+          id: m.id, gateway_id: m.id, kind: m.kind || 'explain',
+          request_id: m.request_id || null, uid: m.user_ref,
+          message: m.message, user_ref: m.user_ref,
           conversation_id: m.conversation_id ?? null,
           created_at: m.created_at, expires_at: m.expires_at,
         }));
@@ -286,7 +324,7 @@ export async function handle(req, env = {}) {
 
     if (path === '/v1/assistant/claim' || path === '/v1/assistant/reply') {
       if (req.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
-      const { body, error, status } = await readJson(req);
+      const { body, error, status } = await readJson(req, MAX_EXTRACT_BODY_BYTES);
       if (error) return json({ error }, status || 400);
       if (typeof body?.id !== 'string' || !/^[0-9a-f-]{36}$/.test(body.id)) return json({ error: 'bad_id' }, 400);
       const m = await storeGet(env, `msg:${body.id}`);
@@ -313,8 +351,9 @@ export async function handle(req, env = {}) {
       }
       if (typeof body.reply !== 'string') return json({ error: 'reply_required' }, 400);
       const reply = body.reply.trim();
-      if (!reply || reply.length > MAX_REPLY) return json({ error: 'reply_required_max_12000' }, 400);
-      if (!linksSafe(reply)) return json({ error: 'unsafe_link_in_reply' }, 400);
+      const maxReply = m.kind === EXTRACT_KIND ? MAX_EXTRACT_REPLY : MAX_REPLY;
+      if (!reply || reply.length > maxReply) return json({ error: `reply_required_max_${maxReply}` }, 400);
+      if (m.kind !== EXTRACT_KIND && !linksSafe(reply)) return json({ error: 'unsafe_link_in_reply' }, 400);
       m.status = 'done'; m.reply = reply; m.replied_at = now();
       await storePut(env, `msg:${m.id}`, m);
       return json({ id: m.id, status: 'done' });

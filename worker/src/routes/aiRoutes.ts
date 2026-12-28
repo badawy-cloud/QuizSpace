@@ -19,6 +19,7 @@ import { describeEmptyGeneration, filterGroundedQuestions } from '../transcripti
 import { enforceOptionProvenance } from '../extraction/optionProvenance';
 import { filterUntraceableStems } from '../extraction/stemTraceability';
 import { repairLeadingDashNumbering, analyseQuestionPaper, analyserToPipelineQuestions } from '../extraction/questionPaperAnalyser';
+import { normalizeQuestionsWithModel, normalizationEnabled } from '../extraction/canonicalNormalize';
 import { buildTranscriptionQuizPrompt } from '../transcriptionQuizPrompt';
 import { isGenericQuizTitle, normalizeQuestions, repairGeneratedQuestionsDetailed, validateStrictQuizPayload } from '../extraction/schemas';
 import { chooseTitleWithModelFallback } from '../extraction/titleFallback';
@@ -34,7 +35,7 @@ import { startFlowJob, finishFlowJob, reportFlowJobProgress } from '../extractio
 import type { FlowJobInput } from '../extractionFlowJob';
 import { capRowsToPaperNumbering, dropFailedOptionRows } from '../extraction/scanRowLimits';
 import { readQuestionNumber } from '../extraction/questionPaperAnalyser';
-import { auditGeneratedSection } from '../extraction/aiPipeline';
+import { auditGeneratedSection, anonymousUid } from '../extraction/aiPipeline';
 import { getAccountReasoningEffort, getCosmoAccountContext, hasGoldOrDiamondAccess, hasPaidCosmoAccess } from '../auth';
 import type { Env } from '../platform';
 import { extractAttachmentText, formatSourceForModel } from '../attachmentPipeline';
@@ -741,8 +742,43 @@ export async function handleAiRoutes(
     // fewer than half the numbered items it found, the whole transcription goes to the model and the
     // response says so in `analyserFallback`.
     const analyserBlocks = Number((analyserSummary as any)?.blocks || 0);
-    const analyserFallback = textLayerOn && (analyserResolved.length === 0
+    let analyserFallback = textLayerOn && (analyserResolved.length === 0
       || (analyserBlocks > 0 && analyserResolved.length * 2 < analyserBlocks));
+    // The owner's pipeline (2026-12-28): before giving the whole paper to the
+    // model as JSON, let AI rewrite it into the canonical format the
+    // deterministic analyser reads, then extract and verify against the
+    // original transcription. Server-side provider chain only — members'
+    // files never reach the owner's personal assistant. A clean analyser
+    // run never takes this path, so measured papers cannot regress.
+    if (analyserFallback && literalMode && normalizationEnabled(env)) {
+      try {
+        const normalized = await normalizeQuestionsWithModel(env, transcription, { uid: await anonymousUid(env, userId) });
+        const rows = normalized.rows.filter(row => allowed.includes(row.type as typeof allowed[number]));
+        const untraceableShare = rows.length ? normalized.verification.untraceable / rows.length : 1;
+        if (rows.length > analyserResolved.length
+          && (analyserBlocks === 0 || rows.length * 2 >= analyserBlocks)
+          && untraceableShare <= 0.1) {
+          analyserResolved = rows.map(row => ({ ...row, analyserResolved: true }));
+          analyserUnresolvedText = rows
+            .filter(row => row.reviewRequired)
+            .map(row => `${row.number}. ${row.text}`)
+            .join('\n\n');
+          analyserFallback = false;
+          if (analyserSummary) {
+            (analyserSummary as any).normalized = true;
+            (analyserSummary as any).normalizedProvider = normalized.provider;
+            (analyserSummary as any).normalizedFlagged = normalized.verification.flagged;
+          }
+        } else if (analyserSummary) {
+          (analyserSummary as any).normalizationRejected = {
+            rows: rows.length, blocks: analyserBlocks, untraceable: normalized.verification.untraceable,
+          };
+        }
+      } catch (error) {
+        console.warn('AI normalization failed; falling back to the model sections.', error);
+        if (analyserSummary) (analyserSummary as any).normalizationFailed = true;
+      }
+    }
     if (analyserFallback) {
       console.warn('Analyser resolved too little of a text-layer paper; falling back to the model.', {
         resolved: analyserResolved.length,
@@ -2183,7 +2219,7 @@ ${extraInstruction}`;
         if (isPdf) {
           const pdfText = await extractPdfTextContent(fileData);
           if (pdfText.trim().length > 40) {
-            const result = await extractQuestionsFromText(pdfText, env, body.customInstruction);
+            const result = await extractQuestionsFromText(pdfText, env, body.customInstruction, undefined, { uid: await anonymousUid(env, userId) });
             await logAiPerformance(env, authHeader, {
               user_id: userId,
               operation: 'extraction_text',
@@ -2211,7 +2247,7 @@ ${extraInstruction}`;
         }
 
         if (textContent.trim()) {
-          const result = await extractQuestionsFromText(textContent, env, body.customInstruction);
+          const result = await extractQuestionsFromText(textContent, env, body.customInstruction, undefined, { uid: await anonymousUid(env, userId) });
           await logAiPerformance(env, authHeader, {
             user_id: userId,
             operation: 'extraction_text',

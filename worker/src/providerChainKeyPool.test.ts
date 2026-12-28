@@ -130,7 +130,7 @@ describe('xKiro answers from the key pool', () => {
       throw new Error(`Unexpected provider request: ${url}`);
     });
 
-    const result = await generateWithProviderChain(twoKeyEnv({ GROQ_API_KEY: 'groq-key' }), TEXT_MESSAGES);
+    const result = await generateWithProviderChain(twoKeyEnv({ GROQ_API_KEY: 'groq-key' }), TEXT_MESSAGES, { preferXkiro: true });
 
     expect(result.provider).toBe('groq');
     expect(calls.filter(call => call.url.includes('api.xkiro.com')).map(keyOf)).toEqual([KEY_ONE, KEY_TWO]);

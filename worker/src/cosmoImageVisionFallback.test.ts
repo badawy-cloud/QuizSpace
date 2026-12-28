@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from './platform';
-import { resetProviderHealth, SUBQ_VISION_MODEL, XKIRO_VISION_MODEL } from './providerChain';
+import { resetProviderHealth, SUBQ_VISION_MODEL, XKIRO_VISION_MODEL, GROQ_VISION_MODEL } from './providerChain';
 import { resetKeyHealth } from './providerKeys';
 import worker from './index';
 
 const IMAGE_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/9pAAAAAASUVORK5CYII=';
 const envBase = {
-  INCEPTION_API_KEY: 'test-inception-key',
+  GROQ_API_KEY: 'test-groq-key',
   XKIRO_API_KEY: 'test-xkiro-key',
   SUPABASE_URL: 'https://test-project.supabase.co',
   SUPABASE_ANON_KEY: 'test-supabase-key',
@@ -65,7 +65,7 @@ describe('Cosmo image → xKiro vision integration', () => {
   it('sends image data to xKiro and returns the response', async () => {
     const calls = stubProviderFetch((url) => {
       if (url.includes('api.xkiro.com')) return jsonResponse({ choices: [{ message: { content: 'الصورة تحتوي مربعًا أزرق.' } }] });
-      if (url.includes('api.inceptionlabs.ai')) return jsonResponse({ choices: [{ message: { content: 'يوجد مربع أزرق في الصورة.' } }] });
+      if (url.includes('api.groq.com')) return jsonResponse({ choices: [{ message: { content: 'يوجد مربع أزرق في الصورة.' } }] });
       throw new Error(`Unexpected provider request: ${url}`);
     });
 
@@ -79,12 +79,12 @@ describe('Cosmo image → xKiro vision integration', () => {
     expect(body.model).toBe(SUBQ_VISION_MODEL);
     const imageMessage = body.messages.find((message: any) => message.role === 'user');
     expect(imageMessage.content).toContainEqual({ type: 'image_url', image_url: { url: `data:image/png;base64,${IMAGE_BASE64}` } });
-    expect(new URL(calls[1].url).hostname).toBe('api.inceptionlabs.ai');
+    expect(new URL(calls[1].url).hostname).toBe('api.groq.com');
   });
 
   it('returns a safe error when xKiro is unavailable', async () => {
     const calls = stubProviderFetch((url) => {
-      if (url.includes('api.xkiro.com')) return jsonResponse({ error: 'simulated outage' }, 503);
+      if (url.includes('api.xkiro.com') || url.includes('api.groq.com')) return jsonResponse({ error: 'simulated outage' }, 503);
       throw new Error(`Unexpected provider request: ${url}`);
     });
     const response = await sendImageMessage();
@@ -95,6 +95,7 @@ describe('Cosmo image → xKiro vision integration', () => {
     expect(calls.map(call => [new URL(call.url).hostname, requestBody(call).model])).toEqual([
       ['api.xkiro.com', SUBQ_VISION_MODEL],
       ['api.xkiro.com', XKIRO_VISION_MODEL],
+      ['api.groq.com', GROQ_VISION_MODEL],
     ]);
   });
 });

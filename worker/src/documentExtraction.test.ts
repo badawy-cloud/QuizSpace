@@ -256,7 +256,7 @@ describe('model chunk marker counting', () => {
   it('does not throw Expected at least when numbered options inflate markers and the model returns some questions', async () => {
     generate.mockResolvedValue(modelReply([modelQuestion(1), modelQuestion(2)]));
 
-    const result = await extractQuestionsFromText(source, {} as any, mcqOnly);
+    const result = await extractQuestionsFromText(source, { EXTRACTION_NORMALIZE: '0' } as any, mcqOnly);
 
     expect(generate).toHaveBeenCalledTimes(1);
     expect(result.questions).toHaveLength(2);
@@ -271,7 +271,7 @@ describe('model chunk marker counting', () => {
     delete (indexOnly as any).correctAnswer;
     generate.mockResolvedValue(modelReply([indexOnly]));
 
-    const result = await extractQuestionsFromText(source, {} as any, mcqOnly);
+    const result = await extractQuestionsFromText(source, { EXTRACTION_NORMALIZE: '0' } as any, mcqOnly);
 
     expect(result.questions).toHaveLength(1);
     expect(result.questions[0].correctIndex).toBe(0);
@@ -282,7 +282,7 @@ describe('model chunk marker counting', () => {
     const outOfRange = { ...modelQuestion(1), correctIndex: 9, correctAnswer: '' };
     generate.mockResolvedValue(modelReply([outOfRange]));
 
-    const result = await extractQuestionsFromText(source, {} as any, mcqOnly);
+    const result = await extractQuestionsFromText(source, { EXTRACTION_NORMALIZE: '0' } as any, mcqOnly);
 
     expect(result.questions[0].correctIndex).toBe(-1);
     expect(result.questions[0].correctAnswer).toBe('');
@@ -295,12 +295,73 @@ describe('model chunk marker counting', () => {
       .mockResolvedValueOnce(modelReply([modelQuestion(1)]))
       .mockResolvedValueOnce(modelReply([modelQuestion(3)]));
 
-    const result = await extractQuestionsFromText(source, {} as any, mcqOnly);
+    const result = await extractQuestionsFromText(source, { EXTRACTION_NORMALIZE: '0' } as any, mcqOnly);
 
     expect(generate).toHaveBeenCalledTimes(3);
     expect(result.questions.map(question => question.text)).toEqual([
       'Real question number 1 about topic 1?',
       'Real question number 3 about topic 3?',
     ]);
+  });
+});
+
+describe('AI normalization before deterministic extraction', () => {
+  // Options printed side by side with the answer only in a key table the
+  // direct parsers read poorly: rows come back without answers, so the gate
+  // sends the file to be reformatted first, then extracted deterministically.
+  const messy = [
+    '1. What is an adult female rabbit called? a- Boiler b- Doe c- Kindle d- Queen',
+    '2. Which animal is a ruminant? a- Horse b- Cow c- Dog d- Cat',
+    '3. What does a doe eat mainly? a- Meat b- Grass c- Fish d- Insects',
+    '4. How many legs does a rabbit have? a- Two b- Four c- Six d- Eight',
+    '5. Where does a rabbit live? a- Burrow b- Nest c- Den d- Web',
+    '6. What is a baby rabbit called? a- Pup b- Kit c- Cub d- Calf',
+    'Solutions >> Q1: Doe | Q2: Cow | Q3: Grass | Q4: Four | Q5: Burrow | Q6: Kit',
+  ].join('\n');
+  const canonical = [
+    'PART 1: MULTIPLE CHOICE QUESTIONS (MCQ)',
+    '1. What is an adult female rabbit called?', 'a) Boiler', 'b) Doe', 'c) Kindle', 'd) Queen', 'Answer: b) Doe',
+    '2. Which animal is a ruminant?', 'a) Horse', 'b) Cow', 'c) Dog', 'd) Cat', 'Answer: b) Cow',
+    '3. What does a doe eat mainly?', 'a) Meat', 'b) Grass', 'c) Fish', 'd) Insects', 'Answer: b) Grass',
+    '4. How many legs does a rabbit have?', 'a) Two', 'b) Four', 'c) Six', 'd) Eight', 'Answer: b) Four',
+    '5. Where does a rabbit live?', 'a) Burrow', 'b) Nest', 'c) Den', 'd) Web', 'Answer: a) Burrow',
+    '6. What is a baby rabbit called?', 'a) Pup', 'b) Kit', 'c) Cub', 'd) Calf', 'Answer: b) Kit',
+  ].join('\n');
+
+  const gatewayEnv = { COSMO_CLIENT_TOKEN: 'client', COSMO_ASSISTANT_TOKEN: 'assistant' } as any;
+  beforeEach(() => {
+    generate.mockReset();
+    const store = new Map<string, any>();
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: any = {}) => {
+      const path = new URL(url).pathname;
+      const body = init.body ? JSON.parse(init.body) : {};
+      const json = (obj: any, status = 200) => new Response(JSON.stringify(obj), { status });
+      if (path === '/v1/messages' && init.method === 'POST') {
+        const id = '22222222-2222-4222-8222-222222222222';
+        store.set(id, { ...body, status: 'pending', reply: null });
+        return json({ id, gateway_id: id, request_id: body.request_id, uid: body.user_ref, read_token: 'r', status: 'pending' }, 201);
+      }
+      if (path === '/v1/assistant/claim') return json({ id: body.id, status: 'claimed', claim_token: 'c' });
+      if (path === '/v1/assistant/reply') { const m = store.get(body.id); m.status = 'done'; m.reply = body.reply; return json({ id: body.id, status: 'done' }); }
+      const m = store.get(path.split('/').pop());
+      return json({ request_id: m.request_id, uid: m.user_ref, status: m.status, reply: m.reply });
+    }));
+  });
+
+  it('reformats first, then extracts deterministically with verified answers', async () => {
+    generate.mockResolvedValue({ text: canonical, provider: 'mock', model: 'formatter' });
+    const result = await extractQuestionsFromText(messy, gatewayEnv);
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(String(generate.mock.calls[0][1][0].content)).toContain('You are a formatter');
+    expect(result.provider).toContain('ai-normalized');
+    expect(result.questions).toHaveLength(6);
+    expect(result.questions.map(q => q.correctAnswer)).toEqual(['Doe', 'Cow', 'Grass', 'Four', 'Burrow', 'Kit']);
+  });
+
+  it('falls back to the direct parse with an honest warning when normalization fails', async () => {
+    generate.mockRejectedValue(new Error('provider down'));
+    const result = await extractQuestionsFromText(messy, gatewayEnv);
+    expect(result.provider).not.toContain('ai-normalized');
+    expect(result.warnings?.join(' ')).toContain('القراءة المباشرة');
   });
 });

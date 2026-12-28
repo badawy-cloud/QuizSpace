@@ -58,40 +58,39 @@ beforeEach(() => { resetProviderHealth(); });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('free provider fallbacks behind the paid chain', () => {
-  it('moves to Groq when the primary text provider answers 429', async () => {
+  it('moves to xKiro when Groq, the primary text provider since Inception retired, answers 429', async () => {
     const calls = stubProviderFetch((url) => {
-      if (url.includes('api.xkiro.com')) return jsonResponse({ error: 'rate limited' }, 429, { 'retry-after': '30' });
-      if (url.includes('api.groq.com')) return textResponse('سؤال من جرو');
+      if (url.includes('api.groq.com')) return jsonResponse({ error: 'rate limited' }, 429, { 'retry-after': '30' });
+      if (url.includes('api.xkiro.com')) return textResponse('سؤال من جرو');
       throw new Error(`Unexpected provider request: ${url}`);
     });
     const env = { ...baseEnv, XKIRO_API_KEY: 'xkiro-key', GROQ_API_KEY: 'groq-key' } as Env;
 
     const result = await generateWithProviderChain(env, TEXT_MESSAGES);
 
-    expect(result.provider).toBe('groq');
-    expect(result.model).toBe(GROQ_TEXT_MODEL);
+    expect(result.provider).toBe('xkiro');
     expect(result.text).toBe('سؤال من جرو');
-    expect(calls.map((call) => new URL(call.url).hostname)).toEqual(['api.xkiro.com', 'api.groq.com']);
-    expect(bodyOf(calls[1]).model).toBe(GROQ_TEXT_MODEL);
-    expect(calls[1].init.headers).toMatchObject({ Authorization: 'Bearer groq-key' });
+    expect(calls.map((call) => new URL(call.url).hostname)).toEqual(['api.groq.com', 'api.xkiro.com']);
+    expect(bodyOf(calls[0]).model).toBe(GROQ_TEXT_MODEL);
+    expect(calls[0].init.headers).toMatchObject({ Authorization: 'Bearer groq-key' });
   });
 
   it('skips a provider that just answered 429 on the next request', async () => {
     const calls = stubProviderFetch((url) => {
-      if (url.includes('api.xkiro.com')) return jsonResponse({ error: 'rate limited' }, 429, { 'retry-after': '30' });
-      if (url.includes('api.groq.com')) return textResponse('سؤال من جرو');
+      if (url.includes('api.groq.com')) return jsonResponse({ error: 'rate limited' }, 429, { 'retry-after': '30' });
+      if (url.includes('api.xkiro.com')) return textResponse('سؤال من جرو');
       throw new Error(`Unexpected provider request: ${url}`);
     });
     const env = { ...baseEnv, XKIRO_API_KEY: 'xkiro-key', GROQ_API_KEY: 'groq-key' } as Env;
 
     await generateWithProviderChain(env, TEXT_MESSAGES);
-    expect(providerHealth().xkiro).toBeGreaterThan(Date.now());
+    expect(providerHealth().groq).toBeGreaterThan(Date.now());
 
     const second = await generateWithProviderChain(env, TEXT_MESSAGES);
 
-    expect(second.provider).toBe('groq');
-    // The cooled-down provider is not called again: one call to Groq, none to xKiro.
-    expect(calls.map((call) => new URL(call.url).hostname)).toEqual(['api.xkiro.com', 'api.groq.com', 'api.groq.com']);
+    expect(second.provider).toBe('xkiro');
+    // The cooled-down provider is not called again.
+    expect(calls.map((call) => new URL(call.url).hostname)).toEqual(['api.groq.com', 'api.xkiro.com', 'api.xkiro.com']);
   });
 
   it('reads an image through the free vision chain when the primary reader is spent', async () => {
@@ -237,7 +236,7 @@ describe('free provider fallbacks behind the paid chain', () => {
 
   it('reports every provider that failed when the whole chain is out', async () => {
     stubProviderFetch((url) => jsonResponse({ error: 'rate limited' }, 429));
-    const env = { ...baseEnv, XKIRO_API_KEY: 'xkiro-key', INCEPTION_API_KEY: 'inception-key' } as Env;
+    const env = { ...baseEnv, XKIRO_API_KEY: 'xkiro-key', GROQ_API_KEY: 'groq-key' } as Env;
 
     // Inception is asked first for text while mercury-3 is available, so it is named first in the failure;
     // from 28 December 2026 Groq leads the chain and is named first instead.

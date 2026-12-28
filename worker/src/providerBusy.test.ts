@@ -28,18 +28,17 @@ describe('isProviderBusy', () => {
 });
 
 describe('generateSectionText', () => {
-  it('takes the same chain as every other text call: Inception first', async () => {
-    // The composer used to call Cerebras ahead of the chain. It now starts where every text call
-    // starts, so the first request goes to Inception.
+  it('takes the same chain as every other text call: Groq first since Inception retired', async () => {
+    // The composer used to call Cerebras ahead of the chain. It now starts where every text call starts.
     const calls: string[] = [];
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
       calls.push(String(url));
       return new Response(JSON.stringify({ choices: [{ message: { content: '{"a":1}' } }] }), { status: 200 });
     }));
-    const env: any = { INCEPTION_API_KEY: 'i', XKIRO_API_KEY: 'x' };
+    const env: any = { GROQ_API_KEY: 'g', XKIRO_API_KEY: 'x' };
     const answer = await generateSectionText(env, [{ role: 'user', content: 'hi' }]);
-    expect(answer.provider).toBe('inception');
-    expect(calls[0]).toContain('inceptionlabs');
+    expect(answer.provider).toBe('groq');
+    expect(calls[0]).toContain('groq.com');
     vi.unstubAllGlobals();
   });
 

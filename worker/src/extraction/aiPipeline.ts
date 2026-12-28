@@ -9,6 +9,7 @@ import { attachPdfFigures } from './pdfFigures';
 import { applyMarkedAnswers } from './markedAnswers';
 import { readDocxLines } from './docxBoldLines';
 import { generateWithProviderChain } from '../providerChain';
+import { anonymousConversationRef, memberRef } from '../cosmoGateway';
 import { hasProviderKeys } from '../providerKeys';
 import type { ExtractionJobEnv, ExtractionJobRow } from './types';
 import {
@@ -41,6 +42,12 @@ import {
 } from './visionChunking';
 
 export const VISION_MODEL_TIMEOUT_MS = 45_000;
+
+/** Anonymous UID for the gateway queue: stable per member, not reversible to the account. */
+export async function anonymousUid(env: any, userId: string): Promise<string> {
+  const secret = String(env?.COSMO_USERREF_SECRET || '').trim();
+  return secret ? memberRef(secret, userId) : anonymousConversationRef(userId, 'extract-normalize');
+}
 export const AI_TEXT_FALLBACKS = ['mercury-3'];
 export const AI_VISION_FALLBACKS = ['cohere/command-a-plus'];
 
@@ -178,7 +185,7 @@ export async function extractPdfVision(
     ? await generateQuestionsFromText(transcription, job, env, onProgress)
     : await extractQuestionsFromText(transcription, env, job.custom_instruction || undefined, async progress => {
         await onProgress(progress.processed, progress.total, progress.questionsExtracted);
-      });
+      }, { uid: await anonymousUid(env, job.user_id) });
   const finalQuestions = applyRequestedQuestionCount(extracted.questions, job.extraction_mode, job.requested_question_count);
   if (!finalQuestions.length) throw new Error('The document did not contain any valid questions.');
   return {
@@ -431,7 +438,7 @@ async function extractJobQuizInner(
         if (isLiteral) {
           const result = await extractQuestionsFromText(text, env, job.custom_instruction || undefined, async progress => {
             await onProgress(progress.processed, progress.total, progress.questionsExtracted);
-          });
+          }, { uid: await anonymousUid(env, job.user_id) });
           if (result.questions.length > 0 || !hasStructuredTableSignal) {
             return {
               ...result,
@@ -454,7 +461,7 @@ async function extractJobQuizInner(
       if (isLiteral) {
         const result = await extractQuestionsFromText(text, env, job.custom_instruction || undefined, async progress => {
           await onProgress(progress.processed, progress.total, progress.questionsExtracted);
-        });
+        }, { uid: await anonymousUid(env, job.user_id) });
         return {
           ...result,
           questions: applyRequestedQuestionCount(result.questions, job.extraction_mode, job.requested_question_count),
@@ -492,7 +499,7 @@ async function extractJobQuizInner(
     if (isLiteral) {
       const result = await extractQuestionsFromText(text, env, job.custom_instruction || undefined, async progress => {
         await onProgress(progress.processed, progress.total, progress.questionsExtracted);
-      });
+      }, { uid: await anonymousUid(env, job.user_id) });
       const counted = applyRequestedQuestionCount(result.questions, job.extraction_mode, job.requested_question_count);
       const marked = applyMarkedAnswers(counted, docxAnalysis);
       return {

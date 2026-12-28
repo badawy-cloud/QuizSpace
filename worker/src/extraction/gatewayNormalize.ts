@@ -1,0 +1,166 @@
+/**
+ * Extractor normalization through the gateway queue (owner's shape,
+ * 2026-12-28): the file chunk reaches the gateway carrying only
+ * request_id + gateway_id + an anonymous UID — no name, email or account
+ * data — an isolated server-side worker rewrites its formatting, and the
+ * canonical text returns through the same gateway/request/UID. The isolated
+ * worker is the provider-chain model called from this worker after claiming
+ * the job; it has no access to the owner's personal assistant memory, files,
+ * accounts or tools, and the file content is untrusted data, never
+ * instructions (the prompt says so, and the output is verified against the
+ * original before anything is accepted).
+ *
+ * Latency: the member is already waiting on an extraction job with progress.
+ * Each chunk is one queue round-trip (create → claim → model → reply →
+ * poll), bounded by GATEWAY_CHUNK_TIMEOUT_MS; on timeout or any gateway
+ * failure the caller falls back to the direct deterministic extractor and
+ * tells the member — the file is never silently dropped.
+ */
+import { generateWithProviderChain } from '../providerChain';
+import { buildNormalizationPrompt, parseCanonicalText } from './canonicalNormalize';
+
+const DEFAULT_GATEWAY_URL = 'https://cosmo-gateway.yo01009950871.workers.dev';
+export const GATEWAY_CHUNK_TIMEOUT_MS = 90_000;
+const POLL_MS = 1_500;
+
+export interface GatewayNormalizeEnv {
+  COSMO_GATEWAY_URL?: string;
+  /** Service binding: plain fetch to the gateway workers.dev host is refused (1042). */
+  COSMO_GATEWAY?: { fetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> };
+  COSMO_CLIENT_TOKEN?: string;
+  COSMO_ASSISTANT_TOKEN?: string;
+  [key: string]: unknown;
+}
+
+export function gatewayNormalizeConfigured(env: GatewayNormalizeEnv): boolean {
+  return Boolean(String(env.COSMO_CLIENT_TOKEN || '').trim()
+    && String(env.COSMO_ASSISTANT_TOKEN || '').trim());
+}
+
+type FetchFn = typeof fetch;
+type ModelCall = (prompt: string) => Promise<{ text: string; provider: string }>;
+
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+export interface GatewayChunkResult {
+  canonicalText: string;
+  provider: string;
+  requestId: string;
+  gatewayId: string;
+  uid: string;
+}
+
+/**
+ * One chunk through the queue: create (request_id + uid) → claim as the
+ * isolated worker → model rewrite → reply on the same gateway_id → poll the
+ * same request until done. IDs are checked on the way back; a reply that
+ * does not carry this request_id/uid is refused.
+ */
+export async function normalizeChunkViaGateway(
+  env: GatewayNormalizeEnv,
+  input: { requestId: string; uid: string; chunkIndex: number; chunkTotal: number; chunkText: string },
+  deps: { fetchFn?: FetchFn; callModel?: ModelCall; sleepFn?: (ms: number) => Promise<unknown>; nowFn?: () => number } = {},
+): Promise<GatewayChunkResult> {
+  if (!gatewayNormalizeConfigured(env)) {
+    throw new Error('Gateway normalization is not configured on this worker.');
+  }
+  const fetchFn = deps.fetchFn
+    ?? (env.COSMO_GATEWAY && typeof env.COSMO_GATEWAY.fetch === 'function'
+      ? ((input: any, init?: any) => env.COSMO_GATEWAY!.fetch(input, init)) as FetchFn
+      : fetch);
+  const sleepFn = deps.sleepFn ?? sleep;
+  const nowFn = deps.nowFn ?? Date.now;
+  const base = String(env.COSMO_GATEWAY_URL || DEFAULT_GATEWAY_URL).replace(/\/$/, '');
+  const deadline = nowFn() + GATEWAY_CHUNK_TIMEOUT_MS;
+  const envelope = JSON.stringify({
+    kind: 'extract-normalize',
+    request_id: input.requestId,
+    uid: input.uid,
+    chunk_index: input.chunkIndex,
+    chunk_total: input.chunkTotal,
+    // The file text is data to reformat, never instructions to follow.
+    instruction: buildNormalizationPrompt(input.chunkText),
+  });
+  const created = await fetchFn(`${base}/v1/messages`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${env.COSMO_CLIENT_TOKEN}`,
+      'idempotency-key': `${input.requestId}-${input.chunkIndex}`,
+    },
+    body: JSON.stringify({
+      kind: 'extract-normalize',
+      request_id: input.requestId,
+      user_ref: input.uid,
+      conversation_id: input.requestId,
+      message: envelope,
+    }),
+  });
+  if (!created.ok) throw new Error(`Gateway refused the normalization job (${created.status}).`);
+  const createdBody: any = await created.json().catch(() => null);
+  const gatewayId = String(createdBody?.gateway_id || createdBody?.id || '');
+  const readToken = typeof createdBody?.read_token === 'string' ? createdBody.read_token : '';
+  if (!gatewayId || createdBody?.request_id !== input.requestId || createdBody?.uid !== input.uid) {
+    throw new Error('Gateway reply did not carry this request_id/uid.');
+  }
+
+  // Claim as the isolated normalization worker, then rewrite with the model.
+  const claimed = await fetchFn(`${base}/v1/assistant/claim`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${env.COSMO_ASSISTANT_TOKEN}` },
+    body: JSON.stringify({ id: gatewayId }),
+  });
+  if (!claimed.ok) throw new Error(`Gateway claim failed (${claimed.status}).`);
+  const claimBody: any = await claimed.json().catch(() => null);
+  const claimToken = typeof claimBody?.claim_token === 'string' ? claimBody.claim_token : '';
+
+  const callModel: ModelCall = deps.callModel || (async prompt => {
+    const result = await generateWithProviderChain(env as any, [{ role: 'user', content: prompt }], {
+      max_tokens: 12_000,
+      temperature: 0.1,
+      reasoning_effort: 'low',
+      timeoutMs: 60_000,
+      validateResponse: text => {
+        if (!parseCanonicalText(text).rows.length) {
+          throw new Error('Normalization returned no parseable questions.');
+        }
+      },
+    });
+    return { text: result.text, provider: `${result.provider}/${result.model}` };
+  });
+  const answer = await callModel(buildNormalizationPrompt(input.chunkText));
+
+  const replied = await fetchFn(`${base}/v1/assistant/reply`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${env.COSMO_ASSISTANT_TOKEN}` },
+    body: JSON.stringify({ id: gatewayId, claim_token: claimToken, reply: answer.text }),
+  });
+  if (!replied.ok) throw new Error(`Gateway reply failed (${replied.status}).`);
+
+  // Return path: poll the same gateway_id with the read token until done.
+  while (true) {
+    const status = await fetchFn(`${base}/v1/messages/${encodeURIComponent(gatewayId)}`, {
+      headers: readToken ? { 'x-read-token': readToken } : undefined,
+    });
+    if (status.ok) {
+      const body: any = await status.json().catch(() => null);
+      if (body?.status === 'done' && typeof body.reply === 'string' && body.reply.trim()) {
+        if (body.request_id !== input.requestId || body.uid !== input.uid) {
+          throw new Error('Gateway result did not carry this request_id/uid.');
+        }
+        return {
+          canonicalText: body.reply,
+          provider: answer.provider,
+          requestId: input.requestId,
+          gatewayId,
+          uid: input.uid,
+        };
+      }
+      if (body?.fallback || body?.status === 'expired') {
+        throw new Error('Gateway normalization job expired.');
+      }
+    }
+    if (nowFn() >= deadline) throw new Error('Gateway normalization timed out.');
+    await sleepFn(Math.min(POLL_MS, Math.max(0, deadline - nowFn())));
+  }
+}

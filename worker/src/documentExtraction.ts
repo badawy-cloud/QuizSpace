@@ -3,11 +3,19 @@ import { extractText as extractPdfText } from 'unpdf';
 import { getDocument } from 'unpdf/pdfjs';
 import { generateWithProviderChain } from './providerChain';
 import { FsmQuestionParser } from './fsmQuestionParser';
+import {
+  assessDirectExtraction,
+  normalizeQuestionsWithModel,
+  normalizedIsBetter,
+  normalizationEnabled,
+} from './extraction/canonicalNormalize';
 import { pdfItemsToText, isUnreadableTextLayer, isReversedArabicLine, reverseVisualLine } from './pdfTextLines';
 
 export interface DocumentExtractionEnv {
   INCEPTION_API_KEY?: string;
   XKIRO_API_KEY?: string;
+  EXTRACTION_NORMALIZE?: string;
+  [key: string]: unknown;
 }
 
 export interface DocumentExtractionResult {
@@ -21,6 +29,8 @@ export interface DocumentExtractionResult {
   sourceQuestionCount?: number;
   /** Text of each repeated question that was collapsed, so the summary can name what was dropped. */
   duplicateQuestions?: string[];
+  /** Honest member-facing notes, e.g. normalization was tried and the direct parse kept. */
+  warnings?: string[];
 }
 
 /**
@@ -693,6 +703,7 @@ export async function extractQuestionsFromText(
   env: DocumentExtractionEnv,
   customInstruction?: string,
   onProgress?: (progress: DocumentExtractionProgress) => Promise<void> | void,
+  options?: { uid?: string },
 ): Promise<DocumentExtractionResult> {
   // A Word file often numbers its questions with the dash in front («-1In animal production...»).
   // The local parser does not see a question number in that shape, so the opening block reads as
@@ -700,29 +711,62 @@ export async function extractQuestionsFromText(
   const normalizedText = repairLeadingDashNumbering(text.trim());
   const allowedTypes = parseAllowedQuestionTypes(customInstruction);
   const localFastPath = normalizeQuestions(parseLiteralQuestions(normalizedText), allowedTypes, { preserveDuplicates: true });
-  if (isReliableLiteralExtraction(normalizedText, localFastPath)) {
-    if (onProgress) await onProgress({ processed: 1, total: 1, questionsExtracted: localFastPath.length });
-    return {
-      title: 'Extracted Quiz',
-      description: 'Questions extracted from the uploaded document.',
-      questions: localFastPath.map((question, index) => ({ ...question, number: question.number || index + 1 })),
-      rawResponses: [],
-      chunks: 1,
-      provider: 'local-format-parser',
-    };
-  }
-
   const fsmFallback = normalizeQuestions(parseFsmQuestionsForLegacyOutput(normalizedText, allowedTypes), allowedTypes, { preserveDuplicates: true });
-  if (isReliableLiteralExtraction(normalizedText, fsmFallback)) {
-    if (onProgress) await onProgress({ processed: 1, total: 1, questionsExtracted: fsmFallback.length });
-    return {
-      title: 'Extracted Quiz',
-      description: 'Questions extracted from the uploaded document.',
-      questions: fsmFallback.map((question, index) => ({ ...question, number: question.number || index + 1 })),
-      rawResponses: [],
-      chunks: 1,
-      provider: 'local-fsm-parser',
-    };
+  const directRows = isReliableLiteralExtraction(normalizedText, localFastPath)
+    ? localFastPath
+    : isReliableLiteralExtraction(normalizedText, fsmFallback)
+      ? fsmFallback
+      : localFastPath.length >= fsmFallback.length ? localFastPath : fsmFallback;
+  const directProvider = directRows === localFastPath ? 'local-format-parser' : 'local-fsm-parser';
+  const directReliable = isReliableLiteralExtraction(normalizedText, directRows);
+  const directQuality = assessDirectExtraction(directRows, normalizedText);
+  const directResult = (warnings?: string[]): DocumentExtractionResult => ({
+    title: 'Extracted Quiz',
+    description: 'Questions extracted from the uploaded document.',
+    questions: directRows.map((question, index) => ({ ...question, number: question.number || index + 1 })),
+    rawResponses: [],
+    chunks: 1,
+    provider: directProvider,
+    ...(warnings?.length ? { warnings } : {}),
+  });
+  // A clean direct parse is never sent to a model: measured-good papers
+  // (Final_bank 544/544) cannot be made worse by a rewrite.
+  if (directReliable && !directQuality.needsNormalization) {
+    if (onProgress) await onProgress({ processed: 1, total: 1, questionsExtracted: directRows.length });
+    return directResult();
+  }
+  // The owner's pipeline: the file is rewritten by AI into the canonical
+  // format the deterministic extractor reads, then extracted and verified
+  // against the original. Accepted only when measurably better than the
+  // direct parse; otherwise the direct/model path below runs as before.
+  const normalizationWarnings: string[] = [];
+  if (directQuality.needsNormalization && normalizationEnabled(env)) {
+    try {
+      const normalized = await normalizeQuestionsWithModel(env, normalizedText, { uid: options?.uid });
+      const rows = normalized.rows.filter(row => allowedTypes.includes(row.type));
+      if (rows.length && normalizedIsBetter(directQuality, { ...normalized.verification, rows })) {
+        if (onProgress) await onProgress({ processed: 1, total: 1, questionsExtracted: rows.length });
+        return {
+          title: 'Extracted Quiz',
+          description: 'Questions extracted from the uploaded document.',
+          questions: rows.map((question, index) => ({ ...question, number: question.number || index + 1 })),
+          rawResponses: [],
+          chunks: normalized.chunks,
+          provider: `ai-normalized (${normalized.provider}) + deterministic analyser`,
+          ...(normalized.verification.flagged
+            ? { warnings: [`${normalized.verification.flagged} سؤال لم نتحقق من نصه أو إجابته في الملف الأصلي، فهو معلّم للمراجعة قبل النشر.`] }
+            : {}),
+        };
+      }
+      normalizationWarnings.push('أعدنا تنسيق الملف بالذكاء الاصطناعي لكن النتيجة لم تكن أفضل من القراءة المباشرة، فاستخدمنا القراءة المباشرة.');
+    } catch (error) {
+      console.warn('AI normalization failed; falling back to the direct extractor.', error);
+      normalizationWarnings.push('تعذّرت إعادة تنسيق الملف بالذكاء الاصطناعي، فاستخدمنا القراءة المباشرة للملف.');
+    }
+  }
+  if (directReliable) {
+    if (onProgress) await onProgress({ processed: 1, total: 1, questionsExtracted: directRows.length });
+    return directResult(normalizationWarnings);
   }
 
   const chunks = splitTextForExtraction(normalizedText);

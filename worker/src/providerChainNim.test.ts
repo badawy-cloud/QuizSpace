@@ -57,19 +57,19 @@ beforeEach(() => { resetProviderHealth(); });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('NVIDIA NIM in the provider chain', () => {
-  it('answers a text call when Inception and xKiro are both spent', async () => {
+  it('answers a text call when Groq and xKiro are both spent', async () => {
     const calls = stubProviderFetch((url) => {
       if (url.includes('api.nvidia.com')) return textResponse('سؤال من NIM');
       return jsonResponse({ error: 'rate limited' }, 429, { 'retry-after': '30' });
     });
-    const env = { ...baseEnv, INCEPTION_API_KEY: 'inception-key', XKIRO_API_KEY: 'xkiro-key', NVIDIA_NIM_API_KEY: 'nvapi-key' } as Env;
+    const env = { ...baseEnv, GROQ_API_KEY: 'groq-key', XKIRO_API_KEY: 'xkiro-key', NVIDIA_NIM_API_KEY: 'nvapi-key' } as Env;
 
     const result = await generateWithProviderChain(env, TEXT_MESSAGES);
 
     expect(result.provider).toBe('nim');
     expect(result.model).toBe(NIM_TEXT_MODEL);
     expect(result.text).toBe('سؤال من NIM');
-    expect(calls.map((call) => new URL(call.url).hostname)).toEqual(['api.inceptionlabs.ai', 'api.xkiro.com', 'integrate.api.nvidia.com']);
+    expect(calls.map((call) => new URL(call.url).hostname)).toEqual(['api.groq.com', 'api.xkiro.com', 'integrate.api.nvidia.com']);
     expect(bodyOf(calls[2]).model).toBe(NIM_TEXT_MODEL);
     expect(calls[2].init.headers).toMatchObject({ Authorization: 'Bearer nvapi-key' });
     // A copy job's temperature reaches the provider unchanged: the chain does not raise it.

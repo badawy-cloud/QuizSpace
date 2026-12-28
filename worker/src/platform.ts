@@ -71,6 +71,8 @@ export interface Env {
   /** Key for the member reference sent to the Cosmo gateway: stable per member, not reversible. */
   COSMO_USERREF_SECRET?: string;
   COSMO_CLIENT_TOKEN?: string;
+  COSMO_ASSISTANT_TOKEN?: string;
+  EXTRACTION_NORMALIZE?: string;
   /** Cap of offer emails per cron run (daily Resend quota guard). Default 80. */
   OFFER_EMAIL_MAX_PER_RUN?: string;
   ALLOWED_ORIGIN: string;

@@ -29,3 +29,5 @@ jobs:
           printf '%s' "$TOKEN" | wrangler secret put CLIENT_TOKEN --config cosmo-gateway/wrangler.toml
       - name: Set assistant token secret
         run: cd cosmo-gateway && printf '%s' "$COSMO_ASSISTANT_TOKEN" | wrangler secret put ASSISTANT_TOKEN --config wrangler.toml
+      - name: Set assistant token on QuizSpace worker (isolated extractor normalization worker)
+        run: printf '%s' "$COSMO_ASSISTANT_TOKEN" | wrangler secret put COSMO_ASSISTANT_TOKEN --name quiz-space-ai

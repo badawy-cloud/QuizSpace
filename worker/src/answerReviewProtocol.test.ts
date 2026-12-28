@@ -6,7 +6,7 @@ import {
 } from './index';
 
 const env = {
-  INCEPTION_API_KEY: 'test-key',
+  GROQ_API_KEY: 'test-key',
   DEEPSEEK_API_KEY: 'test-key',
   SUPABASE_URL: 'https://placeholder.supabase.co',
   SUPABASE_ANON_KEY: 'test-key',
@@ -61,11 +61,11 @@ describe('answer review protocol', () => {
     await expect(callAiWithParallelAnswerReviewFallback(
       env,
       [{ role: 'user', content: 'review' }],
-      ['mercury-3'],
+      ['openai/gpt-oss-120b'],
       { expectedAnswerCount: 1, timeoutMs: 500, response_format: { type: 'json_object' }, allowPartial: true },
     )).rejects.toThrow();
 
-    expect(models).toEqual(['mercury-3']);
+    expect(models).toEqual(['openai/gpt-oss-120b']);
   });
 
   it('rejects when every provider response is incomplete', async () => {
