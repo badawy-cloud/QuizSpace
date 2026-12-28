@@ -139,7 +139,7 @@ class QuizOfflinePackStore {
     final raw = prefs.getString(_indexKey);
     if (raw == null || raw.isEmpty) return [];
     try {
-      final decoded = jsonDecode(_decode(raw));
+      final decoded = jsonDecode(raw);
       if (decoded is List) {
         return [for (final id in decoded) id.toString()];
       }
@@ -184,7 +184,7 @@ class QuizOfflinePackStore {
     if (raw == null || raw.isEmpty) return null;
     QuizOfflinePack? pack;
     try {
-      final decoded = jsonDecode(raw);
+      final decoded = jsonDecode(_decode(raw));
       if (decoded is Map) {
         pack = QuizOfflinePack.fromMap(Map<String, dynamic>.from(decoded));
       }
