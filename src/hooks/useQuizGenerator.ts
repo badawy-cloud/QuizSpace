@@ -840,6 +840,13 @@ export function useQuizGenerator() {
         throw lastGenerationError || new Error('فشل توليد أي أسئلة صالحة للطلب المختار.');
       }
 
+      // A shortfall after the top-up attempts is said out loud, never
+      // shipped silently as if the requested count had arrived.
+      if (type !== 'file_direct' && !automaticCount && generationQuestionCount > 0
+        && accumulatedQuestions.length < generationQuestionCount) {
+        throw new Error(`وصل ${accumulatedQuestions.length} من ${generationQuestionCount} سؤال مطلوب بعد محاولات الاستكمال. جرّب تاني عشان يوصلك العدد كامل.`);
+      }
+
       setProgress({
         current: accumulatedQuestions.length,
         total: generationQuestionCount,

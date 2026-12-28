@@ -1,6 +1,8 @@
 export function filterValidGeneratedQuestions<T extends { text?: unknown; type?: unknown; options?: unknown }>(questions: T[] | null | undefined): T[] {
   return (questions || []).filter((question) => {
-    if (String(question?.text || '').trim().length === 0) return false;
+    // Punctuation alone («.», «,.») is not a question: it is what remains
+    // when a wrong-language reply was stripped instead of rejected.
+    if (!/[\p{L}\p{N}]/u.test(String(question?.text || ''))) return false;
     if (question?.type !== 'mcq') return true;
     // Never put an unusable MCQ card into the editor: blank options, or the
     // same option twice (['القاهرة', 'القاهرة']) leaves two right answers.

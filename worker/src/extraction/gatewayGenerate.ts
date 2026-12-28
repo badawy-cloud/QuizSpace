@@ -96,9 +96,9 @@ export function validateGeneratedRows(raw: any, input: {
       || signatureOf(options[correctIndex]) !== signatureOf(correctAnswer)) {
       correctIndex = options.findIndex((o: string) => signatureOf(o) === signatureOf(correctAnswer));
     }
-    const shapeOk = Boolean(text) && allowed.has(type) && (
+    const shapeOk = /[\p{L}\p{N}]/u.test(text) && allowed.has(type) && (
       type === 'essay'
-        ? Boolean(correctAnswer)
+        ? /[\p{L}\p{N}]/u.test(correctAnswer)
         : type === 'mcq'
           ? options.length === 4 && correctIndex >= 0
           : options.length === 2 && correctIndex >= 0

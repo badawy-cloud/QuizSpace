@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { GeneratedQuiz } from '../types';
-import { hasUnexpectedForeignLanguage, normalizeArabicGeneratedQuiz, requiresArabicGeneration } from './quizLanguageValidation';
+import { hasRealContent, hasUnexpectedForeignLanguage, lacksArabicContent, normalizeArabicGeneratedQuiz, requiresArabicGeneration } from './quizLanguageValidation';
 
 const arabicQuiz: GeneratedQuiz = {
   title: 'اختبار النظام الشمسي',
@@ -30,6 +30,32 @@ describe('Arabic quiz language validation', () => {
     const normalized = normalizeArabicGeneratedQuiz(leaked);
     expect(normalized.questions[0].explanation).toBe('تكوّن النظام الشمسي قبل 4.6 مليار سنة عبر مستمر.');
     expect(hasUnexpectedForeignLanguage(normalized)).toBe(false);
+  });
+
+  it('flags an English reply to an Arabic topic instead of stripping it to punctuation', () => {
+    const english = {
+      title: 'Digestive system',
+      description: 'Questions about cattle digestion.',
+      questions: [{
+        text: 'What is the function of the rumen?',
+        type: 'mcq' as const,
+        options: ['Fermentation', 'Absorption'],
+        correctIndex: 0,
+        correctAnswer: 'Fermentation',
+        explanation: 'Microbes ferment fibre.',
+      }],
+    };
+    expect(lacksArabicContent(english)).toBe(true);
+    expect(lacksArabicContent(arabicQuiz)).toBe(false);
+    // The sanitiser no longer empties a wrong-language field.
+    expect(normalizeArabicGeneratedQuiz(english).questions[0].text)
+      .toBe('What is the function of the rumen?');
+  });
+
+  it('treats punctuation-only fields as no content', () => {
+    expect(hasRealContent('.')).toBe(false);
+    expect(hasRealContent(',.')).toBe(false);
+    expect(hasRealContent('ما وظيفة الكرش؟')).toBe(true);
   });
 
   it('keeps clean Arabic content unchanged', () => {

@@ -25,7 +25,40 @@ export function hasUnexpectedForeignLanguage(quiz: GeneratedQuiz): boolean {
   return contentFields(quiz).some((value) => FOREIGN_SCRIPT.test(value));
 }
 
+/** True when a field carries real letters/digits, not punctuation alone («.», «,.»). */
+export function hasRealContent(value: unknown): boolean {
+  return /[\p{L}\p{N}]/u.test(String(value ?? ''));
+}
+
+export function hasArabicContent(value: unknown): boolean {
+  return ARABIC_LETTER.test(String(value ?? ''));
+}
+
+/**
+ * An Arabic-topic quiz whose questions/description carry no Arabic at all:
+ * the provider answered in another language. Stripping that language (the
+ * old cleanArabicField behaviour) left punctuation-only questions in the
+ * editor, so this must be rejected and retried, never sanitised into shape.
+ */
+export function lacksArabicContent(quiz: GeneratedQuiz): boolean {
+  const fields = [
+    quiz.description,
+    ...quiz.questions.flatMap((question) => [
+      question.text,
+      question.correctAnswer || '',
+      ...(question.options || []),
+    ]),
+  ].filter((value): value is string => typeof value === 'string' && value.trim());
+  if (!fields.length) return true;
+  const arabicFields = fields.filter(hasArabicContent).length;
+  return arabicFields < Math.ceil(fields.length / 2);
+}
+
 function cleanArabicField(value: string): string {
+  // Only strip foreign-script leakage from a field that actually contains
+  // Arabic. A field with no Arabic is a wrong-language answer, not leakage;
+  // stripping it would leave punctuation pretending to be a question.
+  if (!hasArabicContent(value)) return value.trim();
   return value
     .replace(/，/gu, '،')
     .replace(FOREIGN_TEXT, ' ')

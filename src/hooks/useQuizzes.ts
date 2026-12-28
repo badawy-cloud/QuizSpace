@@ -11,7 +11,7 @@ import { Quiz, GeneratedQuiz } from '../types';
  */
 export const QUIZZES_STALE_MS = 5 * 60_000;
 import { generateWithOpenRouter } from '../services/openrouterService';
-import { hasUnexpectedForeignLanguage, normalizeArabicGeneratedQuiz, requiresArabicGeneration } from '../lib/quizLanguageValidation';
+import { hasRealContent, hasUnexpectedForeignLanguage, lacksArabicContent, normalizeArabicGeneratedQuiz, requiresArabicGeneration } from '../lib/quizLanguageValidation';
 
 function normalizeAnswer(value: unknown): string {
   return String(value ?? '')
@@ -42,7 +42,7 @@ export function validateAndCleanQuiz(data: any): GeneratedQuiz {
   }
 
   const title = typeof data.title === 'string' && data.title.trim() ? data.title.trim() : 'اختبار أكاديمي مخصص';
-  const description = typeof data.description === 'string' && data.description.trim() ? data.description.trim() : 'اختبار تم توليده بواسطة الذكاء الاصطناعي';
+  const description = typeof data.description === 'string' && hasRealContent(data.description) ? data.description.trim() : 'اختبار تم توليده بواسطة الذكاء الاصطناعي';
 
   if (!data.questions || !Array.isArray(data.questions) || data.questions.length === 0) {
     throw new Error('Questions array must be a non-empty array');
@@ -53,7 +53,7 @@ export function validateAndCleanQuiz(data: any): GeneratedQuiz {
       throw new Error(`Question at index ${index} is not an object`);
     }
 
-    if (!q.text || typeof q.text !== 'string' || !q.text.trim()) {
+    if (!q.text || typeof q.text !== 'string' || !hasRealContent(q.text)) {
       throw new Error(`Question at index ${index} lacks a valid text prompt`);
     }
 
@@ -65,7 +65,7 @@ export function validateAndCleanQuiz(data: any): GeneratedQuiz {
 
     if (type === 'mcq') {
       const candidateOptions = Array.isArray(q.options)
-        ? q.options.map((opt: any) => String(opt || '').trim()).filter(Boolean)
+        ? q.options.map((opt: any) => String(opt || '').trim()).filter(hasRealContent)
         : [];
       // Never invent placeholder options («خيّار أ»…) and then point the answer
       // key at one: a card the provider left without two real, distinct
@@ -98,7 +98,8 @@ export function validateAndCleanQuiz(data: any): GeneratedQuiz {
         : inferredIndex ?? -1;
     } else {
       // Essay questions are assessed separately and do not need selectable options.
-      correctAnswer = typeof q.correctAnswer === 'string' ? q.correctAnswer.trim() : '';
+      correctAnswer = typeof q.correctAnswer === 'string' && hasRealContent(q.correctAnswer) ? q.correctAnswer.trim() : '';
+      if (!correctAnswer) throw new Error(`Essay question at index ${index} lacks a model answer`);
     }
 
     return {
@@ -161,20 +162,28 @@ export async function generateQuizWithFallback(
 
   const errors: string[] = [];
   for (const provider of providers) {
-    try {
-      console.log(`Attempting Quiz generation with ${provider.key}...`);
-      const result = await withTimeout(provider.run(), PROVIDER_TIMEOUT_MS, provider.key);
-      const cleaned = validateAndCleanQuiz(result);
-      const languageSafe = enforceArabic ? normalizeArabicGeneratedQuiz(cleaned) : cleaned;
-      if (enforceArabic && hasUnexpectedForeignLanguage(languageSafe)) {
-        throw new Error('Generated quiz contains unexpected foreign-language text');
+    // A wrong-language or punctuation-only reply is a provider miss, not a
+    // quiz: retry it (with the language demand restated) instead of
+    // sanitising it into empty questions in the editor.
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      try {
+        console.log(`Attempting Quiz generation with ${provider.key}...`);
+        const result = await withTimeout(provider.run(), PROVIDER_TIMEOUT_MS, provider.key);
+        const cleaned = validateAndCleanQuiz(result);
+        if (enforceArabic && lacksArabicContent(cleaned)) {
+          throw new Error('Generated quiz is not in Arabic although the topic is Arabic');
+        }
+        const languageSafe = enforceArabic ? normalizeArabicGeneratedQuiz(cleaned) : cleaned;
+        if (enforceArabic && hasUnexpectedForeignLanguage(languageSafe)) {
+          throw new Error('Generated quiz contains unexpected foreign-language text');
+        }
+        console.log(`${provider.key} Quiz Generation succeeded and passed schema validation!`);
+        return languageSafe;
+      } catch (err: any) {
+        const errMsg = err.message || err;
+        console.warn(`${provider.key} Generation failed:`, errMsg);
+        errors.push(`${provider.key}: ${errMsg}`);
       }
-      console.log(`${provider.key} Quiz Generation succeeded and passed schema validation!`);
-      return languageSafe;
-    } catch (err: any) {
-      const errMsg = err.message || err;
-      console.warn(`${provider.key} Generation failed:`, errMsg);
-      errors.push(`${provider.key}: ${errMsg}`);
     }
   }
 
