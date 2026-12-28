@@ -183,6 +183,10 @@ void main() {
     await _tap(tester, 'التالي');
     expect(find.textContaining('اكتب اسمًا واضحًا للاختبار الأول'),
         findsOneWidget);
+    // The two full-width file doors stand over the name field now, so it
+    // is scrolled to like a person would.
+    await tester.scrollUntilVisible(find.text('اسم الاختبار'), 200,
+        scrollable: _stepScrollable());
     expect(find.text('اسم الاختبار'), findsOneWidget);
 
     await tester.enterText(find.byType(TextFormField).at(0), 'اختبار العواصم');
@@ -190,7 +194,9 @@ void main() {
     await tester.pumpAndSettle();
     await _tap(tester, 'التالي');
     await _expectStep(tester, 2);
-    expect(find.text('استخراج الأسئلة الموجودة في ملف'), findsOneWidget);
+    expect(find.text('الأسئلة من ملف'), findsOneWidget);
+    expect(find.text('استخراج الأسئلة الموجودة'), findsWidgets);
+    expect(find.text('توليد أسئلة جديدة من ملف'), findsWidgets);
 
     // No complete question yet: refused here too.
     await _tap(tester, 'التالي');

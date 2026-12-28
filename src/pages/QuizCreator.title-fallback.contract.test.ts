@@ -12,8 +12,9 @@ describe('QuizCreator late title contract', () => {
     expect(askAt).toBeGreaterThan(publishAt);
   });
 
-  it('never replaces a title the person typed', () => {
-    expect(source).toContain('setTitle(current => (current === titleAtRun ? next : current));');
+  it('never replaces a title the person typed, unless AI naming was locked on', () => {
+    expect(source).toContain('setTitle(current => (aiNameLockedRef.current || current === titleAtRun ? next : current));');
+    expect(source).toContain('if (!aiNameLockedRef.current && titleAtRun.trim()');
   });
 
   it('says nothing when the call dies', () => {

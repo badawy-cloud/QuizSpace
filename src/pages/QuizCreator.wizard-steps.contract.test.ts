@@ -27,22 +27,24 @@ describe('QuizCreator wizard contract', () => {
     expect(nextAt).toBeGreaterThan(nameAt);
   });
 
-  it('holds the next button until the name is filled', () => {
-    expect(source).toContain("disabled={activeMode !== 'manual' && !title.trim()}");
+  it('holds the next button until the name is filled or AI naming is locked on', () => {
+    expect(source).toContain("disabled={activeMode !== 'manual' && !aiNameLocked && !title.trim()}");
+    expect(source).toContain('ولّد الاسم بالذكاء الاصطناعي');
+    expect(source).toContain('disabled={aiNameLocked}');
   });
 
   it('lands on the questions step when a run fills the editor', () => {
     expect(source).toContain("setActiveMode('manual');\n    setWizardStep(3);");
   });
 
-  it('starts a run only from the questions step, never from the upload step', () => {
+  it('starts topic/paste runs from the questions step, and file runs from the file page', () => {
     const gates = source.split('{wizardStep >= 3 && (').length - 1;
-    expect(gates).toBe(4);
-    for (const marker of ["setExtractionMode('literal');", "setExtractionMode('generate');"]) {
-      const at = source.lastIndexOf(marker);
-      const before = source.slice(Math.max(0, at - 600), at);
-      expect(before).toContain('{wizardStep >= 3 && (');
-    }
+    expect(gates).toBe(2);
+    // The file operation has its own page: its single start button runs the
+    // chosen door directly, with no squeezed next-step in between.
+    expect(source).toContain('openFilePage(card.id as');
+    expect(source).toContain('handleProcessDocument(extractionMode);');
+    expect(source).toContain('fileStartLabel(extractionMode, isAr)');
   });
 
   it('keeps paste and topic generation reachable from step one, on the same path', () => {

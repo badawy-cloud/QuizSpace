@@ -74,7 +74,7 @@ describe('a scanned PDF is transcribed, then read as text', () => {
     generate.mockResolvedValue({ text: '   ', model: 'gemini/gemini-3.5-flash-lite', provider: 'gemini' });
 
     await expect(extractPdfVision(await onePagePdf(), job, {} as any, async () => undefined))
-      .rejects.toThrow(/no text|valid questions/i);
+      .rejects.toThrow(/unreadable_file/i);
     expect(extractFromText).not.toHaveBeenCalled();
   });
 });

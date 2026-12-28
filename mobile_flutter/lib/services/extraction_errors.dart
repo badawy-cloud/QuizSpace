@@ -125,13 +125,64 @@ const String extractionRetentionNote =
 /// questions were read. The line names what did not happen and the door to
 /// pick instead, the same separation the web creator states.
 String fileJobFailureMessage({required String mode, required String? raw}) {
-  final base = memberFacingExtractionError(raw);
   if (mode == 'generate') {
-    return '$base ما استخرجناش أسئلة موجودة في الملف بدلها؛ '
+    return '${generationFacingFileError(raw)} '
+        'ما استخرجناش أسئلة موجودة في الملف بدلها؛ '
         'لو الملف فيه أسئلة جاهزة اختر «استخراج الأسئلة الموجودة».';
   }
+  final base = memberFacingExtractionError(raw);
   return '$base ما ولّدناش أسئلة جديدة بدلها؛ '
       'لو عايز أسئلة جديدة من شرح الملف اختر «توليد أسئلة جديدة» بنفسك.';
+}
+
+/// A failed generation, in generation's own words.
+///
+/// The job underneath is shared with extraction, and its failures arrive
+/// wearing extraction's vocabulary («تعذر استخراج الأسئلة»، «خدمة
+/// الاستخراج»). A member who asked for new questions must never be told an
+/// extraction failed — they never asked for one. Known sentences are
+/// re-said as the generation failure they actually were, keeping the
+/// actionable part (sign in, photograph the pages, the plan); anything
+/// still carrying extraction's words after that becomes the plain
+/// generation line rather than reaching the screen mislabelled.
+String generationFacingFileError(String? raw) {
+  var message = memberFacingExtractionError(raw);
+  if (message == extractionTextLayerMessage || message.contains('طبقة النص')) {
+    return 'طبقة النص في الملف ده مش مقروءة، فالتطبيق مش قادر يقرأ شرح '
+        'الملف عشان يولّد منه أسئلة جديدة. صوّر صفحات الملف أو اعملهم '
+        'سكان وارفعهم صور، أو جرّب نسخة تانية من الملف.';
+  }
+  const rewrites = <String, String>{
+    'سجّل الدخول أولًا لاستخراج الأسئلة من ملف':
+        'سجّل الدخول أولًا لتوليد أسئلة جديدة من ملف',
+    'تعذر تأمين جلسة الاستخراج': 'تعذر تأمين جلسة التوليد',
+    'استخراج الأسئلة من الملفات متاح لأعضاء الباقات المدفوعة فقط':
+        'توليد أسئلة جديدة من الملفات متاح لأعضاء الباقات المدفوعة فقط',
+    'خدمة الاستخراج غير مضبوطة في نسخة التطبيق الحالية':
+        'خدمة توليد الأسئلة من الملف غير مضبوطة في نسخة التطبيق الحالية',
+    'خدمة الاستخراج غير متاحة الآن':
+        'خدمة توليد الأسئلة من الملف غير متاحة الآن',
+    'خدمة الاستخراج اتأخرت': 'خدمة توليد الأسئلة من الملف اتأخرت',
+    'تعذر الوصول لخدمة الاستخراج': 'تعذر الوصول لخدمة توليد الأسئلة من الملف',
+    'تعذر بدء الاستخراج': 'تعذر بدء توليد الأسئلة من الملف',
+    'تعذر استخراج الأسئلة من الملف': 'تعذر توليد أسئلة جديدة من شرح الملف',
+    'مفيش أسئلة اتقرأت من الملف ده': 'مفيش أسئلة جديدة اتولّدت من شرح الملف ده',
+    'الملف فاضي. اختر ملفًا فيه أسئلة': 'الملف فاضي. اختر ملفًا فيه شرح',
+    extractionUnknownFailureMessage:
+        'حصلت مشكلة في توليد أسئلة جديدة من شرح الملف، والتطبيق مش قادر '
+            'يوضّح السبب. جرّب تاني، ولو اتكررت جرّب ملف تاني أو ابعتلنا '
+            'من مركز التواصل.',
+  };
+  for (final entry in rewrites.entries) {
+    message = message.replaceAll(entry.key, entry.value);
+  }
+  if (message.contains('استخراج') ||
+      message.contains('اتستخرج') ||
+      message.contains('المستخرج')) {
+    return 'تعذر توليد أسئلة جديدة من شرح الملف ده. جرّب ملفًا أوضح '
+        'أو عددًا أقل من الأسئلة.';
+  }
+  return message;
 }
 
 /// What the member reads for any other failure whose own words are ours.

@@ -10,6 +10,14 @@ import { applyMarkedAnswers } from './markedAnswers';
 import { readPdfTextLayer as readPdfEvidenceLayer } from './pdfTextLayer';
 import type { EvidenceLine } from './canonicalNormalize';
 import { generateChunkViaGateway } from './gatewayGenerate';
+import {
+  FileJobError,
+  generationFailedError,
+  isProviderRefusal,
+  noMaterialError,
+  providerRefusalError,
+  unreadableFileError,
+} from './fileJobErrors';
 import { readDocxLines } from './docxBoldLines';
 import { generateWithProviderChain } from '../providerChain';
 import { anonymousConversationRef, memberRef } from '../cosmoGateway';
@@ -177,7 +185,9 @@ export async function extractPdfVision(
     }
   }
   const transcription = transcriptions.join('\n\n').trim();
-  if (!transcription) throw new Error('The document did not contain any valid questions.');
+  // No transcription is an unreadable file, not a file without questions:
+  // generation never needed existing questions, so it must not say so.
+  if (!transcription) throw unreadableFileError('vision transcription was empty');
   // Which text path the transcription goes through follows the job's own mode, exactly as a .txt or a .docx
   // would. A literal run copies what the paper says and reads its key; a composing run has to WRITE
   // questions and their answers, and only the composing prompt asks for an answer key and checks it. Sent
@@ -189,10 +199,16 @@ export async function extractPdfVision(
         await onProgress(progress.processed, progress.total, progress.questionsExtracted);
       }, { uid: await anonymousUid(env, job.user_id) });
   const finalQuestions = applyRequestedQuestionCount(extracted.questions, job.extraction_mode, job.requested_question_count);
-  if (!finalQuestions.length) throw new Error('The document did not contain any valid questions.');
+  if (!finalQuestions.length) {
+    throw job.extraction_mode === 'generate'
+      ? generationFailedError('vision transcription produced no generated questions')
+      : new Error('The document did not contain any valid questions.');
+  }
   return {
     title: chooseQuizTitle(extracted.title, job.source_file_name, transcription),
-    description: extracted.description?.trim() || `أسئلة مستخرجة من محتوى ${sourceFileBaseName(job.source_file_name) || 'الملف'}.`,
+    description: extracted.description?.trim() || (job.extraction_mode === 'generate'
+      ? `أسئلة مولدة من محتوى ${sourceFileBaseName(job.source_file_name) || 'الملف'}.`
+      : `أسئلة مستخرجة من محتوى ${sourceFileBaseName(job.source_file_name) || 'الملف'}.`),
     questions: finalQuestions,
     provider: [...providers, extracted.provider].filter(Boolean).join(', '),
     chunks: chunks.length,
@@ -247,7 +263,12 @@ export async function generateQuestionsFromText(
   // Generation is separated from extraction (2026-12-28): this pipeline only
   // WRITES new questions from the material. A numbered question bank in
   // generate mode is material to write from, never a set to copy out — copying
-  // existing questions is the literal extraction pipeline's job alone.
+  // existing questions is the literal extraction pipeline's job alone. Zero
+  // existing questions is the normal case here, not a failure; the only
+  // content gate is whether there is material to write from at all.
+  if (text.trim().length < 120) {
+    throw noMaterialError(`only ${text.trim().length} characters of material`);
+  }
   const automaticCount = generatedQuestionTarget(text.length);
   const requestedCount = Number(job.requested_question_count) > 0
     ? Math.min(600, Number(job.requested_question_count))
@@ -391,7 +412,16 @@ export async function generateQuestionsFromText(
     }
   }
 
-  if (!allQuestions.length) throw lastError instanceof Error ? lastError : new Error('The document did not contain any valid questions.');
+  if (!allQuestions.length) {
+    // Name the real failure: a provider refusal is a refusal (and the error
+    // job is refunded), anything else is generation not completing. Neither
+    // is "the file had no questions" — this pipeline never looked for any.
+    if (lastError instanceof FileJobError) throw lastError;
+    if (isProviderRefusal(lastError)) {
+      throw providerRefusalError(lastError instanceof Error ? lastError.message : String(lastError));
+    }
+    throw generationFailedError(lastError instanceof Error ? lastError.message : 'no section produced a valid question');
+  }
   const finalQuestions = allQuestions.slice(0, requestedCount);
   return {
     title,
@@ -450,10 +480,13 @@ async function extractJobQuizInner(
       evidenceLines = (await readPdfEvidenceLayer(source).catch(() => null))?.lines || null;
     }
     if (text.trim().length > 40) {
-      // Structured Question Banks already contain the question, choices and
-      // answer key. Extract them losslessly before either Literal or Generate;
-      // sending them through an LLM can truncate a large bank at its output
-      // limit and is unnecessary.
+      // Generation reads the material and writes new questions from it. A
+      // readable text layer IS the material — a table layout, an answer-key
+      // column or a bank of existing questions is an extraction concern and
+      // must not reroute generation through the vision reader, and a
+      // generation failure must surface as itself, never be swallowed as a
+      // "table parser" hiccup and retried blind.
+      if (!isLiteral) return generateQuestionsFromText(text, job, env, onProgress);
       try {
         const hasStructuredTableSignal = shouldAttemptStructuredTableExtraction(text);
 
@@ -461,21 +494,18 @@ async function extractJobQuizInner(
         // question banks. A layout signal alone is not enough reason to send a
         // readable PDF through the slower vision provider; that path previously
         // left this 20-page MCQ bank stuck at the initial 8% stage.
-        if (isLiteral) {
-          const result = await extractQuestionsFromText(text, env, job.custom_instruction || undefined, async progress => {
-            await onProgress(progress.processed, progress.total, progress.questionsExtracted);
-          }, { uid: await anonymousUid(env, job.user_id), evidenceLines });
-          if (result.questions.length > 0 || !hasStructuredTableSignal) {
-            return {
-              ...result,
-              questions: applyRequestedQuestionCount(result.questions, job.extraction_mode, job.requested_question_count),
-              title: chooseQuizTitle(result.title, job.source_file_name, text),
-              description: result.description?.trim() || `أسئلة مستخرجة من محتوى ${sourceFileBaseName(job.source_file_name) || 'الملف'}.`,
-            };
-          }
+        const result = await extractQuestionsFromText(text, env, job.custom_instruction || undefined, async progress => {
+          await onProgress(progress.processed, progress.total, progress.questionsExtracted);
+        }, { uid: await anonymousUid(env, job.user_id), evidenceLines });
+        if (result.questions.length > 0 || !hasStructuredTableSignal) {
+          return {
+            ...result,
+            questions: applyRequestedQuestionCount(result.questions, job.extraction_mode, job.requested_question_count),
+            title: chooseQuizTitle(result.title, job.source_file_name, text),
+            description: result.description?.trim() || `أسئلة مستخرجة من محتوى ${sourceFileBaseName(job.source_file_name) || 'الملف'}.`,
+          };
         }
 
-        if (!hasStructuredTableSignal) return generateQuestionsFromText(text, job, env, onProgress);
         // Tables are layout-dependent. Do not trust coordinate/text parsing as
         // the source of truth because merged cells, RTL columns, and scanned
         // cells can silently reorder questions and answers. Send the complete
@@ -484,18 +514,15 @@ async function extractJobQuizInner(
       } catch (error) {
         console.warn('PDF table parser unavailable; continuing with the configured extraction mode.', error);
       }
-      if (isLiteral) {
-        const result = await extractQuestionsFromText(text, env, job.custom_instruction || undefined, async progress => {
-          await onProgress(progress.processed, progress.total, progress.questionsExtracted);
-        }, { uid: await anonymousUid(env, job.user_id), evidenceLines });
-        return {
-          ...result,
-          questions: applyRequestedQuestionCount(result.questions, job.extraction_mode, job.requested_question_count),
-          title: chooseQuizTitle(result.title, job.source_file_name, text),
-          description: result.description?.trim() || `أسئلة مستخرجة من محتوى ${sourceFileBaseName(job.source_file_name) || 'الملف'}.`,
-        };
-      }
-      return generateQuestionsFromText(text, job, env, onProgress);
+      const result = await extractQuestionsFromText(text, env, job.custom_instruction || undefined, async progress => {
+        await onProgress(progress.processed, progress.total, progress.questionsExtracted);
+      }, { uid: await anonymousUid(env, job.user_id), evidenceLines });
+      return {
+        ...result,
+        questions: applyRequestedQuestionCount(result.questions, job.extraction_mode, job.requested_question_count),
+        title: chooseQuizTitle(result.title, job.source_file_name, text),
+        description: result.description?.trim() || `أسئلة مستخرجة من محتوى ${sourceFileBaseName(job.source_file_name) || 'الملف'}.`,
+      };
     }
     return extractPdfVision(source, job, env, onProgress);
   }
@@ -538,12 +565,19 @@ async function extractJobQuizInner(
       };
     }
 
-    const generated = await generateQuestionsFromText(text, job, env, onProgress);
-    if (docxAnalysis) {
-      const marked = applyMarkedAnswers(generated.questions, docxAnalysis);
-      return { ...generated, questions: marked.questions, ...(marked.fromMark ? { answersFromMark: marked.fromMark, answersOverriddenByMark: marked.overridden } : {}) };
-    }
-    return generated;
+    // Generated answers stand on the generation validation alone. The
+    // document's bold/red marks are evidence for questions already in the
+    // file — extraction evidence — and must never override a generated
+    // question's answer.
+    return generateQuestionsFromText(text, job, env, onProgress);
+  }
+
+  // A document whose text could not be read at all is unreadable, not a
+  // picture to guess from: sending a .docx/.txt payload as an image only
+  // manufactures a refusal or invented questions. Images keep the vision
+  // path below, which is the one reader that can actually see them.
+  if (!mimeType.startsWith('image/') && !mimeType.includes('powerpoint') && !mimeType.includes('presentationml')) {
+    throw unreadableFileError(`no text could be read from ${mimeType}`);
   }
 
   const prompt = isLiteral
@@ -561,13 +595,22 @@ async function extractJobQuizInner(
     { maxTokens: job.extraction_mode === 'generate' && job.requested_question_count ? 8_000 : 12_000, temperature: job.extraction_mode === 'generate' ? 0.2 : 0.1 },
   );
   const quiz = parseJson(response.text);
-  const questions = normalizeQuestions(quiz, parseAllowedQuestionTypes(job.custom_instruction));
-  if (!questions.length) throw new Error('The document did not contain any valid questions.');
+  const rawQuestions = normalizeQuestions(quiz, parseAllowedQuestionTypes(job.custom_instruction));
+  // Generated rows keep the same answer evidence bar as the text pipeline:
+  // a marked correct answer that matches an option, never an unmarked guess.
+  const questions = isLiteral ? rawQuestions : validateGeneratedQuestions(rawQuestions);
+  if (!questions.length) {
+    throw isLiteral
+      ? new Error('The document did not contain any valid questions.')
+      : generationFailedError('vision generation produced no valid questions');
+  }
   const finalQuestions = applyRequestedQuestionCount(questions, job.extraction_mode, job.requested_question_count);
   await onProgress(1, 1, finalQuestions.length);
   return {
     title: chooseQuizTitle(quiz?.title, job.source_file_name, text),
-    description: typeof quiz?.description === 'string' && quiz.description.trim() ? quiz.description.trim() : `أسئلة مستخرجة من محتوى ${sourceFileBaseName(job.source_file_name) || 'الملف'}.`,
+    description: typeof quiz?.description === 'string' && quiz.description.trim() ? quiz.description.trim() : (isLiteral
+      ? `أسئلة مستخرجة من محتوى ${sourceFileBaseName(job.source_file_name) || 'الملف'}.`
+      : `أسئلة مولدة من محتوى ${sourceFileBaseName(job.source_file_name) || 'الملف'}.`),
     questions: finalQuestions,
     provider: response.model,
     chunks: 1,

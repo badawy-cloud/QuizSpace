@@ -182,7 +182,7 @@ export default function ExtractionTerminalLog({
           </span>
         </div>
         <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-emerald-400/15 bg-emerald-400/[0.07] px-2 py-1 font-mono text-xs font-bold tracking-wider text-emerald-300">
-          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" /> LIVE
+          <span className="h-1.5 w-1.5 motion-safe:animate-pulse rounded-full bg-emerald-400" /> LIVE
         </span>
       </header>
 

@@ -60,6 +60,29 @@ void main() {
       expect(message, contains('استخراج الأسئلة الموجودة'));
     });
 
+    test('a generation failure never reads as an extraction failure', () {
+      // The shared job reports in extraction's words; the generation page
+      // must re-say them as the generation failure they actually were.
+      for (final raw in [
+        'تعذر استخراج الأسئلة من الملف. جرّب ملفًا آخر.',
+        'خدمة الاستخراج غير متاحة الآن. حاول مرة أخرى.',
+        'سجّل الدخول أولًا لاستخراج الأسئلة من ملف.',
+        'استخراج الأسئلة من الملفات متاح لأعضاء الباقات المدفوعة فقط.',
+        'مفيش أسئلة اتقرأت من الملف ده.',
+        'الملف فاضي. اختر ملفًا فيه أسئلة.',
+      ]) {
+        final message = fileJobFailureMessage(mode: 'generate', raw: raw);
+        expect(message, isNot(contains('تعذر استخراج')), reason: raw);
+        expect(message, isNot(contains('خدمة الاستخراج')), reason: raw);
+        expect(message, contains('توليد'), reason: raw);
+      }
+      final login = fileJobFailureMessage(
+        mode: 'generate',
+        raw: 'سجّل الدخول أولًا لاستخراج الأسئلة من ملف.',
+      );
+      expect(login, contains('سجّل الدخول أولًا لتوليد أسئلة جديدة من ملف'));
+    });
+
     test('the upload is kept three hours at most, and said so', () {
       expect(ExtractionService.retention, const Duration(hours: 3));
       expect(extractionRetentionNote, contains('3 ساعات بالكتير'));
@@ -85,7 +108,7 @@ void main() {
   group('the basics step', () {
     Future<void> pumpForm(
       WidgetTester tester, {
-      required void Function(String mode) onMode,
+      required void Function(String mode) onDoor,
       bool aiTitleLocked = false,
       VoidCallback? onToggleAiTitle,
     }) async {
@@ -130,10 +153,8 @@ void main() {
                 sourceFileName: 'امتحان الأحياء.pdf',
                 fileMode: mode,
                 fileQuestionCount: count,
-                onFileModeChanged: (next) => setState(() {
-                  mode = next;
-                  onMode(next);
-                }),
+                onFileModeChanged: (next) => setState(() => mode = next),
+                onOpenFileDoor: onDoor,
                 onFileQuestionCountChanged: (next) =>
                     setState(() => count = next),
                 questions: questions,
@@ -153,14 +174,15 @@ void main() {
 
     testWidgets('the file name stands first, over both labelled doors',
         (tester) async {
-      await pumpForm(tester, onMode: (_) {});
+      await pumpForm(tester, onDoor: (_) {});
 
       expect(find.text('امتحان الأحياء.pdf'), findsOneWidget);
       expect(find.text('استخراج الأسئلة الموجودة'), findsOneWidget);
       expect(find.text('الأسئلة والإجابات من الملف نفسه، من غير توليد.'),
           findsOneWidget);
-      expect(find.text('توليد أسئلة جديدة'), findsOneWidget);
-      expect(find.text('أسئلة جديدة مكتوبة من شرح الملف.'), findsOneWidget);
+      expect(find.text('توليد أسئلة جديدة من ملف'), findsOneWidget);
+      expect(find.text('أسئلة جديدة مكتوبة من شرح الملف، بالعدد اللي تختاره.'),
+          findsOneWidget);
       expect(find.textContaining('3 ساعات بالكتير'), findsOneWidget);
       // The name field is under the file card, not over it.
       expect(
@@ -170,24 +192,30 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('choosing generation reveals the count and relabels attach',
+    testWidgets('tapping a door opens its page, count not squeezed here',
         (tester) async {
       final chosen = <String>[];
-      await pumpForm(tester, onMode: chosen.add);
+      await pumpForm(tester, onDoor: chosen.add);
 
+      // The whole process lives on the door's own page now: no count
+      // chips and no attach button squeezed into the basics step.
       expect(find.text('عدد الأسئلة الجديدة'), findsNothing);
-      await tester.tap(find.text('توليد أسئلة جديدة'));
+      expect(find.text('إرفاق ملف وتوليد أسئلة جديدة'), findsNothing);
+      await tester.tap(find.text('توليد أسئلة جديدة من ملف'));
       await tester.pumpAndSettle();
 
       expect(chosen, ['generate']);
-      expect(find.text('عدد الأسئلة الجديدة'), findsOneWidget);
-      expect(find.text('إرفاق ملف وتوليد أسئلة جديدة'), findsOneWidget);
+      expect(find.text('عدد الأسئلة الجديدة'), findsNothing);
+
+      await tester.tap(find.text('استخراج الأسئلة الموجودة'));
+      await tester.pumpAndSettle();
+      expect(chosen, ['generate', 'literal']);
       expect(tester.takeException(), isNull);
     });
 
     testWidgets('a locked AI name disables the field and lets basics pass',
         (tester) async {
-      await pumpForm(tester, onMode: (_) {}, aiTitleLocked: true);
+      await pumpForm(tester, onDoor: (_) {}, aiTitleLocked: true);
 
       final field = tester.widget<TextFormField>(
         find.byType(TextFormField).first,

@@ -6,7 +6,8 @@ import type {
   ExtractionJobEnv,
   ExtractionJobRow,
 } from './types';
-import { extractionPrompt, parseAllowedQuestionTypes } from './prompts';
+import { documentVisionPrompt, extractionPrompt, parseAllowedQuestionTypes } from './prompts';
+import { FileJobError, fileJobErrorMessage, generationFailedError, unreadableFileError, type FileJobMode } from './fileJobErrors';
 import { inspectExtraction } from './suspicion';
 import { providerCompleter, runPagePass, splitPages, unreadablePaperMessage } from './pagePass';
 import { persistCosmoQuizForJob } from '../cosmoQuizPersist';
@@ -39,6 +40,7 @@ import {
   AI_VISION_FALLBACKS,
   callAiWithFallback,
   extractJobQuiz,
+  generateQuestionsFromText,
   parseJson,
 } from './aiPipeline';
 import { PDF_TEXT_LAYER_REJECTED, PdfTextLayerRejectedError, extractPdfTextContent } from '../documentExtraction';
@@ -64,11 +66,16 @@ function isUserFacingDiagnosis(text: string): boolean {
   return true;
 }
 
-export function cleanMessage(value: unknown): string {
+export function cleanMessage(value: unknown, mode: FileJobMode = 'literal'): string {
   const text = value instanceof Error ? value.message : String(value || '');
   // The browser draws the pages when a PDF's own layer cannot be read, so this one has to reach the
   // client intact rather than be flattened into a generic failure sentence.
   if (text.startsWith(PDF_TEXT_LAYER_REJECTED)) return text.trim();
+  // The door decides the sentence: unreadable file, no material, provider
+  // refusal and generation-not-completing are different truths, and none of
+  // them is "the file had no clear questions" — generation never needed any.
+  const byKind = fileJobErrorMessage(value, mode);
+  if (byKind) return byKind;
   if (/no extractable text|no valid questions|did not contain any valid/i.test(text)) {
     return 'لم يتم العثور على أسئلة واضحة في الملف المرفوع.';
   }
@@ -76,7 +83,9 @@ export function cleanMessage(value: unknown): string {
     return 'الملف محمي أو لا يمكن قراءته. أزل كلمة المرور ثم أعد المحاولة.';
   }
   if (isUserFacingDiagnosis(text)) return text.trim();
-  return 'تعذر إكمال استخراج الأسئلة من الملف. تأكد من أن الملف سليم ثم أعد المحاولة.';
+  return mode === 'generate'
+    ? 'تعذر إكمال توليد الأسئلة من الملف. تأكد من أن الملف سليم ثم أعد المحاولة. مفيش حاجة اتخصمت منك.'
+    : 'تعذر إكمال استخراج الأسئلة من الملف. تأكد من أن الملف سليم ثم أعد المحاولة.';
 }
 
 /**
@@ -399,8 +408,10 @@ export async function reconcileVisionParentJob(
       processed_chunks: completed.length,
       total_chunks: total,
       progress_percentage: Math.max(8, Math.round(5 + (completed.length / total) * 90)),
-      progress_message: 'تعذر استخراج أحد أجزاء الملف الممسوح.',
-      error_message: cleanMessage(failed[0].error_message),
+      progress_message: parent.extraction_mode === 'generate'
+        ? 'تعذر توليد الأسئلة من أحد أجزاء الملف الممسوح.'
+        : 'تعذر استخراج أحد أجزاء الملف الممسوح.',
+      error_message: cleanMessage(failed[0].error_message, parent.extraction_mode),
       processing_token: null,
       processing_lease_expires_at: null,
     });
@@ -425,6 +436,24 @@ export async function reconcileVisionParentJob(
 
   const allowedTypes = parseAllowedQuestionTypes(parent.custom_instruction);
   const questions = normalizeQuestions(completed.flatMap(chunk => normalizeQuestions(chunk.questions_json, allowedTypes)), allowedTypes);
+  // Generation ending with nothing is a failure, not an answer: the material
+  // was there to write from, so the job errors (and is refunded) with the
+  // generation sentence instead of completing empty as if the file simply
+  // held no questions to read.
+  if (!questions.length && parent.extraction_mode === 'generate') {
+    await updateClaimedJob(env, authHeader, parent.id, parentToken, {
+      status: 'error',
+      processed_chunks: total,
+      total_chunks: total,
+      progress_percentage: 100,
+      progress_message: 'توليد الأسئلة من الملف ما كملش.',
+      error_message: cleanMessage(generationFailedError('scanned chunks produced no generated questions'), 'generate'),
+      processing_token: null,
+      processing_lease_expires_at: null,
+    });
+    await logExtractionPerformance(env, authHeader, parent, 'xkiro', 'error', Date.now() - startedAt, total, 'generation produced no questions');
+    return;
+  }
   // A paper with no questions in it is a real answer, not a failure: a member who uploads a sheet of
   // notes should be told the file holds no questions, not shown a broken-service message. The job
   // completes with nothing in it and says so.
@@ -446,23 +475,34 @@ export async function reconcileVisionParentJob(
   }
 
   const providers = [...new Set(completed.map(chunk => chunk.provider).filter(Boolean))].join(', ') || 'xkiro';
+  const isGenerate = parent.extraction_mode === 'generate';
   // The verdict rides on the job so a suspicious extraction is countable, and so the page-level pass
-  // has one place to hang off when it lands.
-  const verdict = inspectExtraction(
-    questions as Array<{ text?: unknown; correctAnswer?: unknown; correctIndex?: unknown }>,
-    completed.map(chunk => String((chunk as { source_text?: unknown }).source_text || '')).join('\n'),
-  );
+  // has one place to hang off when it lands. It judges an extraction against
+  // the paper's own question markers; generated questions are new by design
+  // and their count answers to the request, not to the paper, so generation
+  // is never put through it.
+  const verdict = isGenerate
+    ? null
+    : inspectExtraction(
+        questions as Array<{ text?: unknown; correctAnswer?: unknown; correctIndex?: unknown }>,
+        completed.map(chunk => String((chunk as { source_text?: unknown }).source_text || '')).join('\n'),
+      );
+  const quizDescription = isGenerate
+    ? `أسئلة مولدة من محتوى ${sourceFileBaseName(parent.source_file_name) || 'الملف الممسوح ضوئيًا'}.`
+    : `أسئلة مستخرجة من محتوى ${sourceFileBaseName(parent.source_file_name) || 'الملف الممسوح ضوئيًا'}.`;
   await updateClaimedJob(env, authHeader, parent.id, parentToken, {
     status: 'complete',
     progress_percentage: 100,
     processed_chunks: total,
     total_chunks: total,
-    progress_message: `اكتمل الاستخراج: ${questions.length} سؤالاً جاهزاً للمراجعة.`,
+    progress_message: isGenerate
+      ? `اكتمل توليد ${questions.length} سؤالاً جديداً من مادة الملف.`
+      : `اكتمل الاستخراج: ${questions.length} سؤالاً جاهزاً للمراجعة.`,
     questions_json: questions,
     quiz_title: deriveQuizTitle(parent.source_file_name),
-    quiz_description: `أسئلة مستخرجة من محتوى ${sourceFileBaseName(parent.source_file_name) || 'الملف الممسوح ضوئيًا'}.`,
+    quiz_description: quizDescription,
     provider: providers,
-    warnings: verdict.suspicious
+    warnings: verdict?.suspicious
       ? [`مراجعة مطلوبة: ${verdict.reasons.join('، ')} (${verdict.extracted} سؤال، ${verdict.markers} علامة في الورقة).`]
       : null,
     completed_at: new Date().toISOString(),
@@ -474,7 +514,7 @@ export async function reconcileVisionParentJob(
     ...parent,
     questions_json: questions,
     quiz_title: deriveQuizTitle(parent.source_file_name),
-    quiz_description: `أسئلة مستخرجة من محتوى ${sourceFileBaseName(parent.source_file_name) || 'الملف الممسوح ضوئيًا'}.`,
+    quiz_description: quizDescription,
   });
   if (isSafeStoragePath(parent.file_storage_path, parent.user_id)) {
     await deleteSourceFile(env, authHeader, parent.file_storage_path);
@@ -593,8 +633,11 @@ export async function processExtractionJob(
       result = await runExtraction();
     } catch (firstError) {
       // Not a provider hiccup: retrying reads the same unusable layer a second time and spends the
-      // user's quota to learn nothing.
+      // user's quota to learn nothing. The same holds for a file that cannot
+      // be read, material too thin to write from, and a provider refusal:
+      // the second attempt meets the same wall.
       if (firstError instanceof PdfTextLayerRejectedError) throw firstError;
+      if (firstError instanceof FileJobError) throw firstError;
       console.warn('Extraction attempt 1 failed; retrying once.', { jobId: job.id, firstError });
       await updateClaimedJob(env, authHeader, job.id, token, {
         progress_message: 'تعذّرت المحاولة الأولى، جارٍ إعادة المحاولة تلقائيًا (المحاولة 2 من 2).',
@@ -603,6 +646,13 @@ export async function processExtractionJob(
     }
     provider = result.provider;
     chunks = result.chunks;
+    // Generation with nothing to show is a failure with a refund, never a
+    // completed empty job: completing empty is what told the member "no
+    // questions were read from this file" about a run that was supposed to
+    // write new ones from the material.
+    if (!result.questions.length && job.extraction_mode === 'generate') {
+      throw generationFailedError('generation pipeline returned no questions');
+    }
     // Same rule as the chunked path: a readable file with no questions in it is an answer, not a fault.
     if (!result.questions.length) {
       await updateClaimedJob(env, authHeader, job.id, token, {
@@ -623,18 +673,33 @@ export async function processExtractionJob(
     // The suspicion verdict is the trigger for the page pass: a paper that came out wrong is read again
     // page by page, and the questions are taken from where the map found them. A paper that still does
     // not hold up is not saved as a quiz at all.
+    //
+    // Extraction only. The verdict compares the rows against the paper's own
+    // question markers and numbering — a generated set is new questions whose
+    // count answers to the member's request, so a bank of a hundred existing
+    // questions asked for ten new ones read as a "count mismatch", the page
+    // pass replaced the generated rows with extracted essay rows, the verdict
+    // stayed suspicious, and the job completed with no questions at all.
+    // Generated answers are already held to their own evidence bar inside
+    // the generation pipeline (marked answer matching an option, grounding,
+    // optional audit); they are never re-judged as an extraction.
+    const isGenerate = job.extraction_mode === 'generate';
     let sourceText = '';
-    try {
-      sourceText = job.file_mime_type === 'application/pdf' ? await extractPdfTextContent(source) : '';
-    } catch {
-      sourceText = '';
+    if (!isGenerate) {
+      try {
+        sourceText = job.file_mime_type === 'application/pdf' ? await extractPdfTextContent(source) : '';
+      } catch {
+        sourceText = '';
+      }
     }
-    let singlePassVerdict = inspectExtraction(
-      result.questions as Array<{ text?: unknown; correctAnswer?: unknown; correctIndex?: unknown }>,
-      sourceText,
-    );
+    let singlePassVerdict = isGenerate
+      ? null
+      : inspectExtraction(
+          result.questions as Array<{ text?: unknown; correctAnswer?: unknown; correctIndex?: unknown }>,
+          sourceText,
+        );
     let pagePassRan = false;
-    if (singlePassVerdict.suspicious) {
+    if (singlePassVerdict?.suspicious) {
       const pages = splitPages(sourceText);
       if (pages.length) {
         pagePassRan = true;
@@ -667,7 +732,7 @@ export async function processExtractionJob(
     }
     // Still not believable after a second, page-level read: save nothing rather than a quiz the member
     // would have to solve and could not be graded. The job says so in the member's own words.
-    if (pagePassRan && singlePassVerdict.suspicious) {
+    if (pagePassRan && singlePassVerdict?.suspicious) {
       await updateClaimedJob(env, authHeader, job.id, token, {
         status: 'complete',
         progress_percentage: 100,
@@ -685,7 +750,7 @@ export async function processExtractionJob(
     }
     const singlePassWarnings = [
       ...(result.warnings ?? []),
-      ...(singlePassVerdict.suspicious
+      ...(singlePassVerdict?.suspicious
         ? [`مراجعة مطلوبة: ${singlePassVerdict.reasons.join('، ')} (${singlePassVerdict.extracted} سؤال).`]
         : []),
     ];
@@ -728,10 +793,14 @@ export async function processExtractionJob(
     try {
       await updateClaimedJob(env, authHeader, job.id, token, {
         status: 'error',
-        progress_message: sourceExpired ? 'الملف الأصلي مش متاح خلاص.' : 'توقفت المهمة قبل اكتمال الاستخراج.',
+        progress_message: sourceExpired
+          ? 'الملف الأصلي مش متاح خلاص.'
+          : job.extraction_mode === 'generate'
+            ? 'توقفت المهمة قبل اكتمال توليد الأسئلة.'
+            : 'توقفت المهمة قبل اكتمال الاستخراج.',
         error_message: sourceExpired
           ? `الملف اللي اترفع اتحذف نهائيًا بعد مدة الاحتفاظ بيه (${EXTRACTION_UPLOAD_RETENTION_HOURS} ساعات)، فمش ممكن نكمّل قراءته. ارفع الملف تاني لو لسه محتاج الأسئلة.`
-          : cleanMessage(error),
+          : cleanMessage(error, job.extraction_mode),
         processing_token: null,
         processing_lease_expires_at: null,
       });
@@ -771,28 +840,66 @@ export async function processExtractionJobChunk(
       (_, offset) => chunk.page_start - 1 + offset,
     ));
     pages.forEach(page => chunkPdf.addPage(page));
-    const request = await callAiWithFallback(env, [{
-      role: 'user',
-      content: [
-        { type: 'text', text: extractionPrompt(parent.custom_instruction) },
-        {
-          type: 'file',
-          file: {
-            filename: `pages-${chunk.page_start}-${chunk.page_end}.pdf`,
-            file_data: `data:application/pdf;base64,${base64FromBytes(new Uint8Array(await chunkPdf.save()))}`,
-          },
+    const chunkFile = {
+      type: 'file',
+      file: {
+        filename: `pages-${chunk.page_start}-${chunk.page_end}.pdf`,
+        file_data: `data:application/pdf;base64,${base64FromBytes(new Uint8Array(await chunkPdf.save()))}`,
+      },
+    };
+    // The door decides what a scanned chunk is for. Extraction copies the
+    // questions printed on the pages; generation transcribes the pages as
+    // material and writes new questions from it — the same split the
+    // non-chunked vision path already makes. Asking a generation chunk for
+    // extracted questions made a material-only scan fail with "no valid
+    // questions" about a file that was never supposed to contain any.
+    let request: { text: string; model: string };
+    let questions: any[];
+    if (parent.extraction_mode === 'generate') {
+      const transcriptionRequest = await callAiWithFallback(env, [{
+        role: 'user',
+        content: [{ type: 'text', text: documentVisionPrompt(parent) }, chunkFile],
+      }], AI_VISION_FALLBACKS, {
+        temperature: 0.1,
+        validateResponse: text => {
+          if (!String(text || '').trim()) throw new Error('The vision reader returned no text for these pages.');
         },
-      ],
-    // The same temperature the text path uses for a copy job: low enough to stay literal to the page.
-    }], AI_VISION_FALLBACKS, { temperature: 0.1 });
-    const questions = normalizeQuestions(parseJson(request.text), parseAllowedQuestionTypes(parent.custom_instruction)).map((question) => ({
+      });
+      const transcription = String(transcriptionRequest.text || '').trim();
+      if (!transcription) throw unreadableFileError('scanned chunk transcription was empty');
+      // The requested count is for the whole file; each chunk writes in
+      // proportion to its own material instead of the full count per chunk.
+      const generated = await generateQuestionsFromText(
+        transcription,
+        { ...parent, requested_question_count: null },
+        env,
+        async () => undefined,
+      );
+      request = { text: '', model: `${transcriptionRequest.model}, ${generated.provider}` };
+      questions = generated.questions;
+    } else {
+      request = await callAiWithFallback(env, [{
+        role: 'user',
+        content: [
+          { type: 'text', text: extractionPrompt(parent.custom_instruction) },
+          chunkFile,
+        ],
+      // The same temperature the text path uses for a copy job: low enough to stay literal to the page.
+      }], AI_VISION_FALLBACKS, { temperature: 0.1 });
+      questions = normalizeQuestions(parseJson(request.text), parseAllowedQuestionTypes(parent.custom_instruction));
+    }
+    questions = questions.map((question) => ({
       ...question,
       fingerprint: questionFingerprint(question),
       sourceDocumentId: parent.id,
       sourceChunkId: chunk.id,
       sourcePages: Array.from({ length: chunk.page_end - chunk.page_start + 1 }, (_, offset) => chunk.page_start + offset),
     }));
-    if (!questions.length) throw new Error('The document did not contain any valid questions.');
+    if (!questions.length) {
+      throw parent.extraction_mode === 'generate'
+        ? generationFailedError('scanned chunk produced no generated questions')
+        : new Error('The document did not contain any valid questions.');
+    }
     await updateClaimedChunk(env, authHeader, jobId, chunk.id, token, {
       status: 'complete',
       questions_json: questions,
@@ -809,7 +916,7 @@ export async function processExtractionJobChunk(
       await updateClaimedChunk(env, authHeader, jobId, chunk.id, token, {
         status: 'pending',
         processing_token: null,
-        error_message: cleanMessage(error),
+        error_message: cleanMessage(error, parent.extraction_mode),
       });
       await updateClaimedJob(env, authHeader, parent.id, parent.processing_token, {
         progress_message: `تعذر إتمام جزء من الملف، ستتم إعادة المحاولة بعد ${backoffSeconds} ثانية (${deliveryAttempts}/${MAX_VISION_CHUNK_DELIVERY_ATTEMPTS}).`,
@@ -819,7 +926,7 @@ export async function processExtractionJobChunk(
     await updateClaimedChunk(env, authHeader, jobId, chunk.id, token, {
       status: 'error',
       processing_token: null,
-      error_message: cleanMessage(error),
+      error_message: cleanMessage(error, parent.extraction_mode),
     });
     await reconcileVisionParentJob(env, authHeader, parent, parent.processing_token, startedAt);
     return 'complete';

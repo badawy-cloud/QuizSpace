@@ -15,6 +15,7 @@ import '../services/extraction_job_store.dart';
 import '../services/extraction_service.dart';
 import '../services/mobile_ai_service.dart';
 import '../widgets/ai_depth_widgets.dart';
+import 'quiz_file_process_screen.dart';
 import 'profile_screen.dart'
     show
         ProfileCropResult,
@@ -274,6 +275,20 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
   /// What the last AI generation landed in the form, said over the question
   /// list where the maker reviews it.
   String? _aiNote;
+
+  /// Bumped when a file job's questions land, so the wizard walks the maker
+  /// to the questions step to review them (the file page itself is gone by
+  /// then, and basics is not where the result is reviewed).
+  int _landedSignal = 0;
+
+  /// The maker backed out of the file page while its job was still running:
+  /// the job's completion is then applied here instead of on that page.
+  bool _filePageAbandoned = false;
+
+  /// Jobs already landed in the draft. A job watched both by the page's
+  /// runner and by the resume path must land once, never twice over edits
+  /// the maker made after the first landing.
+  final Set<String> _appliedFileJobIds = <String>{};
   double _uploadProgress = 0;
   String? _extractionNote;
 
@@ -593,24 +608,182 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
     });
   }
 
-  /// Attaches a document and lets the server read it, the same way the web
-  /// create flow does: signed upload, worker job, questions land in the draft
-  /// for the creator to review before publishing.
-  Future<void> _attachAndExtract() async {
+  /// Picks one document for the file page. Null is the maker backing out
+  /// of the picker; unreadable bytes are said out loud on that page.
+  Future<({String name, Uint8List bytes})?> _pickFileBytes() async {
     FocusManager.instance.primaryFocus?.unfocus();
     final picked = await FilePicker.pickFiles(
       withData: true,
       type: FileType.custom,
       allowedExtensions: ExtractionService.allowedExtensions,
     );
-    if (picked == null || picked.files.isEmpty) return;
+    if (picked == null || picked.files.isEmpty) return null;
     final file = picked.files.first;
     final bytes = file.bytes;
     if (bytes == null || bytes.isEmpty) {
-      setState(() => _error = 'تعذر قراءة الملف من الجهاز. جرّب ملفًا آخر.');
+      throw const MobileSessionException(
+          'تعذر قراءة الملف من الجهاز. جرّب ملفًا آخر.');
+    }
+    return (name: file.name, bytes: bytes);
+  }
+
+  /// Legacy attach for a form rendered without the file page (captures):
+  /// pick, then read in place exactly as before.
+  Future<void> _attachAndExtract() async {
+    try {
+      final picked = await _pickFileBytes();
+      if (picked == null || !mounted) return;
+      await _extractBytes(picked.name, picked.bytes);
+    } on MobileSessionException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    }
+  }
+
+  /// Opens the file process on its own full page (Youssef, 2026-12-28:
+  /// «كل العملية ملهاش صفحه لواحدها»). The door tapped is the page's mode;
+  /// the page returns its result here and only here does the draft change,
+  /// so backing out of it preserves the draft exactly as it was.
+  Future<void> _openFilePage(String mode) async {
+    if (_isEditing || _extracting) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      _fileMode = mode;
+      _filePageAbandoned = false;
+    });
+    final result = await Navigator.of(context).push<QuizFileProcessResult>(
+      QsRoute(
+        builder: (_) => QuizFileProcessScreen(
+          mode: mode,
+          initialFileName: _sourceFileName,
+          initialQuestionCount: _fileQuestionCount,
+          aiTitleLocked: _aiTitleLocked,
+          onToggleAiTitle: _toggleAiTitle,
+          readAiTitleLocked: () => _aiTitleLocked,
+          pickFile: _pickFileBytes,
+          runJob: ({
+            required fileName,
+            required bytes,
+            required mode,
+            required questionCount,
+            required onUploadProgress,
+            required onJob,
+          }) =>
+              _runFileJob(
+            fileName: fileName,
+            bytes: bytes,
+            mode: mode,
+            questionCount: questionCount,
+            onUploadProgress: onUploadProgress,
+            onJob: onJob,
+          ),
+        ),
+      ),
+    );
+    if (!mounted || result == null) return;
+    setState(() {
+      _fileMode = result.mode;
+      _fileQuestionCount = result.questionCount;
+      if (result.fileName.trim().isNotEmpty) {
+        _sourceFileName = result.fileName;
+      }
+    });
+    final job = result.job;
+    if (job != null) {
+      _filePageAbandoned = false;
+      _applyJob(job, result.fileName, mode: result.mode);
       return;
     }
-    await _extractBytes(file.name, bytes);
+    if (result.background) {
+      // The job is still on the worker. Keep it on show and keep watching
+      // it from here, so its questions land in this draft when they come.
+      _filePageAbandoned = true;
+      setState(() {
+        _extracting = true;
+        _error = null;
+        _extractionNote = extractionKeepsRunningMessage;
+      });
+      unawaited(_resumeStoredJob());
+      return;
+    }
+    if (result.failed) {
+      // A finished failure must not resurface as a resumed job next opening.
+      unawaited(_clearStoredJob());
+    }
+  }
+
+  Future<void> _clearStoredJob() async {
+    try {
+      final memberId = _extraction.memberId;
+      if (memberId.isNotEmpty) await widget.jobStore.clear(memberId);
+    } catch (_) {
+      // No session or no storage: there is nothing stored to clear.
+    }
+  }
+
+  /// Runs one file job for the file page: the service, the stored job id
+  /// (written the moment the job exists, so it outlives the app), and —
+  /// only when the maker already backed out of the page — landing the
+  /// result in this draft, since the page is no longer there to show it.
+  Future<ExtractionJob> _runFileJob({
+    required String fileName,
+    required Uint8List bytes,
+    required String mode,
+    required int questionCount,
+    required void Function(double fraction) onUploadProgress,
+    required void Function(ExtractionJob job) onJob,
+  }) async {
+    final extraction = _extraction;
+    final memberId = extraction.memberId;
+    try {
+      final job = await extraction.run(
+        fileName: fileName,
+        bytes: bytes,
+        extractionMode: mode,
+        requestedQuestionCount: questionCount,
+        onUploadProgress: onUploadProgress,
+        onJob: onJob,
+        onCreated: (created) {
+          unawaited(widget.jobStore.save(
+            memberId: memberId,
+            jobId: created.id,
+            fileName: fileName,
+            extractionMode: mode,
+          ));
+        },
+      );
+      if (memberId.isNotEmpty) await widget.jobStore.clear(memberId);
+      if (_filePageAbandoned && mounted) {
+        _applyJob(job, fileName, mode: mode);
+      }
+      return job;
+    } on ExtractionStillRunning {
+      if (_filePageAbandoned && mounted) {
+        setState(() {
+          _extracting = true;
+          _error = null;
+          _extractionNote = extractionKeepsRunningMessage;
+        });
+      }
+      rethrow;
+    } catch (error) {
+      if (_filePageAbandoned && mounted) {
+        setState(() {
+          _extracting = false;
+          _uploadProgress = 0;
+          _extractionNote = null;
+          _error = fileJobFailureMessage(
+            mode: mode,
+            raw: error is MobileSessionException
+                ? error.message
+                : mode == 'generate'
+                    ? 'تعذر توليد أسئلة جديدة من شرح الملف. حاول مرة أخرى.'
+                    : 'تعذر استخراج الأسئلة من الملف. حاول مرة أخرى.',
+          );
+        });
+        unawaited(_clearStoredJob());
+      }
+      rethrow;
+    }
   }
 
   /// The extraction door: the injected one in a test, the real one in the app.
@@ -623,6 +796,7 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
   /// way - which is the whole point of keeping the job.
   void _applyJob(ExtractionJob job, String fileName,
       {String mode = 'literal'}) {
+    if (job.id.isNotEmpty && !_appliedFileJobIds.add(job.id)) return;
     final drafts = <QuizQuestionDraft>[];
     var essays = 0;
     var needsReview = 0;
@@ -702,6 +876,7 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
           '${unusable > 0 ? '، و$unusable سؤال اتقرأ من غير اختيارات فمش هينفع يتحفظ' : ''}. راجعهم قبل النشر.'
           '${job.warnings.isEmpty ? '' : ' ${job.warnings.join(' ')}'}';
       _error = null;
+      _landedSignal++;
     });
     if (_aiTitleLocked) {
       unawaited(_nameWithAi(fallbackTitle: (job.title ?? '').trim()));
@@ -911,7 +1086,9 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
           mode: mode,
           raw: error is MobileSessionException
               ? error.message
-              : 'تعذر قراءة الملف. حاول مرة أخرى.',
+              : mode == 'generate'
+                  ? 'تعذر توليد أسئلة جديدة من شرح الملف. حاول مرة أخرى.'
+                  : 'تعذر استخراج الأسئلة من الملف. حاول مرة أخرى.',
         );
       });
     }
@@ -1241,6 +1418,8 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
                   _isEditing ? null : (widget.aiGenerator ?? MobileAiService()),
               onAiGenerated: _onAiGenerated,
               onAttach: _extracting ? null : _attachAndExtract,
+              onOpenFileDoor: _isEditing ? null : _openFilePage,
+              landedSignal: _landedSignal,
               // Asks the worker again about the job the screen is holding,
               // without another upload.
               onResumeJob: _extracting ? _resumeStoredJob : null,
@@ -1306,6 +1485,8 @@ class QuizCreatorForm extends StatefulWidget {
     this.aiGenerator,
     this.onAiGenerated,
     this.onAttach,
+    this.onOpenFileDoor,
+    this.landedSignal = 0,
     required this.onAddQuestion,
     this.onAddEssayQuestion,
     required this.onRemoveQuestion,
@@ -1370,6 +1551,15 @@ class QuizCreatorForm extends StatefulWidget {
   final void Function(GeneratedQuizResult result, String sourceLabel)?
       onAiGenerated;
   final Future<void> Function()? onAttach;
+
+  /// Opens the file process on its own full page for the tapped door
+  /// (`literal` / `generate`). Null in a capture, where the doors fall back
+  /// to selecting the mode and attaching in place.
+  final ValueChanged<String>? onOpenFileDoor;
+
+  /// Bumped by the screen when a file job's questions land in the draft;
+  /// the wizard walks to the questions step to review them.
+  final int landedSignal;
   final VoidCallback onAddQuestion;
   final VoidCallback? onAddEssayQuestion;
   final ValueChanged<int> onRemoveQuestion;
@@ -1476,7 +1666,8 @@ class _QuizCreatorFormState extends State<QuizCreatorForm>
     // still on the basics: take them to the questions those land in. Once
     // they have moved on themselves, never yank them back.
     final landed = (!oldWidget.extracting && widget.extracting) ||
-        (oldWidget.aiNote == null && widget.aiNote != null);
+        (oldWidget.aiNote == null && widget.aiNote != null) ||
+        widget.landedSignal != oldWidget.landedSignal;
     if (landed && _step == 0) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _step == 0) _goTo(1);
@@ -2221,7 +2412,8 @@ class _BasicsStep extends StatelessWidget {
       children: [
         // The file comes first: its name at the very top, then the two
         // doors that read it, then the quiz's own name under them.
-        if (!form.editing && form.onAttach != null) ...[
+        if (!form.editing &&
+            (form.onAttach != null || form.onOpenFileDoor != null)) ...[
           QsRise(child: _SourceFileCard(form: form)),
           const SizedBox(height: QsSpace.lg),
         ],
@@ -2322,9 +2514,10 @@ class _BasicsStep extends StatelessWidget {
   }
 }
 
-/// The file door, first thing on the basics step: the file's name at the
-/// top, the two reading doors as organized animated buttons under it, and
-/// the retention promise where the member decides to upload.
+/// The two file doors, first thing on the basics step: the file's name at
+/// the top, then each door as its own full-width button. Tapping a door
+/// opens the whole process on its own page (Youssef, 2026-12-28) — attach,
+/// settings, progress and result live there, not squeezed into this step.
 ///
 /// The doors are separate and labelled by where the answers come from:
 /// extraction takes the questions already in the file with the file's own
@@ -2335,12 +2528,22 @@ class _SourceFileCard extends StatelessWidget {
 
   final QuizCreatorForm form;
 
+  void _openDoor(String mode) {
+    final opener = form.onOpenFileDoor;
+    if (opener != null) {
+      opener(mode);
+      return;
+    }
+    // A capture without the page: selecting the door is all it can show.
+    form.onFileModeChanged?.call(mode);
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
     final generate = form.fileMode == 'generate';
     final fileName = form.sourceFileName.trim();
-    final reduceMotion = qsReduceMotion(context);
+    final running = form.extracting;
     return QsCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2362,91 +2565,35 @@ class _SourceFileCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 3),
                     Text(
-                      fileName.isEmpty
-                          ? 'PDF أو Word أو نص، لحد 12 ميجابايت.'
-                          : 'ده الملف اللي الأسئلة هتيجي منه.',
-                      style: QsType.small(t).copyWith(height: 1.5),
+                      running
+                          ? generate
+                              ? 'بيتم توليد أسئلة جديدة من شرح الملف دلوقتي.'
+                              : 'بيتم استخراج الأسئلة الموجودة في الملف دلوقتي.'
+                          : fileName.isEmpty
+                              ? 'اختار باب، وكل العملية هتتم في صفحته: إرفاق الملف والإعدادات والتقدم والنتيجة.'
+                              : 'ده الملف اللي الأسئلة هتيجي منه. اختار باب عشان تكمّل في صفحته.',
+                      style: QsType.small(t).copyWith(height: 1.55),
                     ),
                   ],
                 ),
               ),
             ],
           ),
-          const SizedBox(height: QsSpace.sm),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: _FileModeButton(
-                  icon: Icons.fact_check_outlined,
-                  title: 'استخراج الأسئلة الموجودة',
-                  subtitle: 'الأسئلة والإجابات من الملف نفسه، من غير توليد.',
-                  selected: !generate,
-                  onTap: form.onFileModeChanged == null
-                      ? null
-                      : () => form.onFileModeChanged!('literal'),
-                ),
-              ),
-              const SizedBox(width: QsSpace.sm),
-              Expanded(
-                child: _FileModeButton(
-                  icon: Icons.auto_awesome_rounded,
-                  title: 'توليد أسئلة جديدة',
-                  subtitle: 'أسئلة جديدة مكتوبة من شرح الملف.',
-                  selected: generate,
-                  onTap: form.onFileModeChanged == null
-                      ? null
-                      : () => form.onFileModeChanged!('generate'),
-                ),
-              ),
-            ],
-          ),
-          AnimatedSize(
-            duration: reduceMotion ? QsMotion.reducedFade : QsMotion.tabSwitch,
-            curve: QsMotion.easeEnter,
-            alignment: AlignmentDirectional.topStart,
-            child: generate
-                ? Padding(
-                    padding: const EdgeInsets.only(top: QsSpace.md),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('عدد الأسئلة الجديدة',
-                            style: QsType.small(t)
-                                .copyWith(fontWeight: FontWeight.w900)),
-                        const SizedBox(height: QsSpace.sm),
-                        Wrap(
-                          spacing: QsSpace.sm,
-                          runSpacing: QsSpace.sm,
-                          children: [
-                            for (final count in const [5, 10, 20, 50])
-                              _FileCountChip(
-                                count: count,
-                                selected: form.fileQuestionCount == count,
-                                onTap: form.onFileQuestionCountChanged == null
-                                    ? null
-                                    : () =>
-                                        form.onFileQuestionCountChanged!(count),
-                              ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  )
-                : const SizedBox.shrink(),
+          const SizedBox(height: QsSpace.md),
+          _FileModeButton(
+            icon: Icons.fact_check_outlined,
+            title: 'استخراج الأسئلة الموجودة',
+            subtitle: 'الأسئلة والإجابات من الملف نفسه، من غير توليد.',
+            selected: !generate,
+            onTap: running ? null : () => _openDoor('literal'),
           ),
           const SizedBox(height: QsSpace.sm),
-          QsGhostButton(
-            height: 46,
-            label: form.extracting
-                ? generate
-                    ? 'بيتم توليد الأسئلة...'
-                    : 'بيتم استخراج الأسئلة...'
-                : generate
-                    ? 'إرفاق ملف وتوليد أسئلة جديدة'
-                    : 'إرفاق ملف واستخراج الأسئلة',
-            icon: form.extracting ? null : Icons.upload_file_rounded,
-            onPressed: form.onAttach == null ? null : () => form.onAttach!(),
+          _FileModeButton(
+            icon: Icons.auto_awesome_rounded,
+            title: 'توليد أسئلة جديدة من ملف',
+            subtitle: 'أسئلة جديدة مكتوبة من شرح الملف، بالعدد اللي تختاره.',
+            selected: generate,
+            onTap: running ? null : () => _openDoor('generate'),
           ),
           const SizedBox(height: QsSpace.sm),
           Text(
@@ -2459,8 +2606,9 @@ class _SourceFileCard extends StatelessWidget {
   }
 }
 
-/// One of the two file doors. Selection animates (colour, border, check)
-/// unless the member asked the system for reduced motion.
+/// One of the two file doors: a full-width row that opens the process page
+/// for its mode. Selection animates (colour, border, check) unless the
+/// member asked the system for reduced motion.
 class _FileModeButton extends StatelessWidget {
   const _FileModeButton({
     required this.icon,
@@ -2498,81 +2646,36 @@ class _FileModeButton extends StatelessWidget {
             width: selected ? 1.6 : 1,
           ),
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        child: Row(
           children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Icon(icon, size: 18, color: selected ? t.accent : t.inkFaint),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
+            QsIconTile(icon: icon, size: 36),
+            const SizedBox(width: QsSpace.sm),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
                     title,
                     style: QsType.small(t).copyWith(
+                      fontSize: 14,
                       fontWeight: FontWeight.w900,
-                      color: selected ? t.ink : t.inkFaint,
-                      height: 1.35,
+                      color: t.ink,
+                      height: 1.4,
                     ),
                   ),
-                ),
-                AnimatedOpacity(
-                  duration:
-                      reduceMotion ? QsMotion.reducedFade : QsMotion.tabSwitch,
-                  opacity: selected ? 1 : 0,
-                  child: Icon(Icons.check_circle_rounded,
-                      size: 16, color: t.accent),
-                ),
-              ],
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    style: QsType.micro(t).copyWith(height: 1.45),
+                  ),
+                ],
+              ),
             ),
-            const SizedBox(height: 4),
-            Text(
-              subtitle,
-              style: QsType.micro(t).copyWith(height: 1.45),
-            ),
+            const SizedBox(width: QsSpace.sm),
+            // Forward in RTL points to the end side: the left.
+            Icon(Icons.arrow_back_rounded,
+                size: 18, color: onTap == null ? t.inkFaint : t.accent),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class _FileCountChip extends StatelessWidget {
-  const _FileCountChip({
-    required this.count,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final int count;
-  final bool selected;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = context.qs;
-    final reduceMotion = qsReduceMotion(context);
-    return QsPressable(
-      borderRadius: QsRadius.chip,
-      onTap: onTap,
-      semanticLabel: '$count سؤال',
-      minHitSize: 40,
-      child: AnimatedContainer(
-        duration: reduceMotion ? QsMotion.reducedFade : QsMotion.tabSwitch,
-        curve: QsMotion.easeEnter,
-        padding:
-            const EdgeInsets.symmetric(horizontal: QsSpace.md, vertical: 7),
-        decoration: BoxDecoration(
-          color: selected ? t.primaryFill : t.paperRaised,
-          borderRadius: BorderRadius.circular(QsRadius.chip),
-          border: Border.all(color: selected ? t.brass : t.lineStrong),
-        ),
-        child: Text(
-          qsIsolate('$count'),
-          style: QsType.small(t).copyWith(
-            fontWeight: FontWeight.w900,
-            color: selected ? t.onPrimary : t.ink,
-          ),
         ),
       ),
     );
@@ -2653,6 +2756,19 @@ class _RunningJobStrip extends StatelessWidget {
   }
 }
 
+/// A file door from either step: the full page when the screen provides
+/// one, otherwise the capture fallback of selecting the mode and attaching
+/// in place.
+void _openFileDoor(QuizCreatorForm form, String mode) {
+  final opener = form.onOpenFileDoor;
+  if (opener != null) {
+    opener(mode);
+    return;
+  }
+  form.onFileModeChanged?.call(mode);
+  form.onAttach?.call();
+}
+
 /// Step 2 — الأسئلة: every door that fills the list (AI topic / paste /
 /// voice, file extraction, typing by hand) over the editable questions.
 class _QuestionsStep extends StatelessWidget {
@@ -2696,33 +2812,38 @@ class _QuestionsStep extends StatelessWidget {
                 Row(
                   children: [
                     Expanded(
-                        child: Text(
-                            form.fileMode == 'generate'
-                                ? 'توليد أسئلة جديدة من ملف'
-                                : 'استخراج الأسئلة الموجودة في ملف',
-                            style: QsType.cardTitle(t))),
+                        child:
+                            Text('الأسئلة من ملف', style: QsType.cardTitle(t))),
                     const QsIconTile(icon: Icons.upload_file_rounded, size: 38),
                   ],
                 ),
                 const SizedBox(height: 6),
                 Text(
                   form.sourceFileName.trim().isEmpty
-                      ? 'PDF أو Word أو نص، لحد 12 ميجابايت. اخترت الباب من خطوة الأساسيات، والأسئلة هترجع هنا تراجعها قبل النشر.'
-                      : '«${form.sourceFileName.trim()}» — ${form.fileMode == 'generate' ? 'أسئلة جديدة هتتكتب من شرح الملف.' : 'الأسئلة والإجابات من الملف نفسه، من غير توليد.'}',
+                      ? 'PDF أو Word أو نص، لحد 12 ميجابايت. اختار باب، وكل العملية هتتم في صفحته، والأسئلة هترجع هنا تراجعها قبل النشر.'
+                      : '«${form.sourceFileName.trim()}» — اختار باب عشان تكمّل في صفحته، والأسئلة هترجع هنا تراجعها قبل النشر.',
                   style: QsType.small(t).copyWith(height: 1.6),
                 ),
                 const SizedBox(height: QsSpace.md),
-                QsGhostButton(
-                  label: form.extracting
-                      ? form.fileMode == 'generate'
-                          ? 'بيتم توليد الأسئلة...'
-                          : 'بيتم استخراج الأسئلة...'
-                      : form.fileMode == 'generate'
-                          ? 'إرفاق ملف وتوليد أسئلة جديدة'
-                          : 'إرفاق ملف واستخراج الأسئلة',
-                  icon: form.extracting ? null : Icons.upload_file_rounded,
-                  onPressed:
-                      form.onAttach == null ? null : () => form.onAttach!(),
+                _FileModeButton(
+                  icon: Icons.fact_check_outlined,
+                  title: 'استخراج الأسئلة الموجودة',
+                  subtitle: 'الأسئلة والإجابات من الملف نفسه، من غير توليد.',
+                  selected: form.fileMode != 'generate',
+                  onTap: form.extracting
+                      ? null
+                      : () => _openFileDoor(form, 'literal'),
+                ),
+                const SizedBox(height: QsSpace.sm),
+                _FileModeButton(
+                  icon: Icons.auto_awesome_rounded,
+                  title: 'توليد أسئلة جديدة من ملف',
+                  subtitle:
+                      'أسئلة جديدة مكتوبة من شرح الملف، بالعدد اللي تختاره.',
+                  selected: form.fileMode == 'generate',
+                  onTap: form.extracting
+                      ? null
+                      : () => _openFileDoor(form, 'generate'),
                 ),
                 if (!form.extracting) ...[
                   const SizedBox(height: QsSpace.sm),

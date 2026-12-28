@@ -16,6 +16,8 @@ import { supabase } from '../lib/supabaseClient';
 import { mergeScannedFigureQuestions } from '../lib/mergeScannedFigureQuestions';
 import { QuestionReviewSummary } from '../components/QuestionReviewSummary';
 import { ScannedFileFallback } from '../components/ScannedFileFallback';
+import FileProcessPageHeader, { type FileProcessResult } from '../components/FileProcessPageHeader';
+import { fileProcessErrorMessage, fileProgressTitle, fileStartLabel, type FileProcessMode } from '../lib/fileProcessCopy';
 import { isQuestionRow } from '../lib/questionRowShape';
 import { answerProvenance, answerIsConfirmed, answerCorrectedByAudit, questionReviewFlags, REVIEW_FLAG_LABELS } from '../lib/questionReviewState';
 import { useQuizGenerator } from '../hooks/useQuizGenerator';
@@ -494,6 +496,33 @@ export default function QuizCreator({
   // quiz name and description, then the questions the run produced.
   const [wizardStep, setWizardStep] = React.useState<1 | 2 | 3>(quizToEdit ? 3 : 1);
   const [sourceKind, setSourceKind] = React.useState<'file' | 'image' | 'manual' | null>(quizToEdit ? 'manual' : null);
+  // The whole file operation lives on its own page, not squeezed into the
+  // create step: choosing a file/image source opens this dedicated view
+  // (file name, mode, upload, count/settings, progress, result/review).
+  // Back/cancel only close the view — the draft (file, name, settings and
+  // any landed questions) is preserved exactly as it was.
+  const [filePageOpen, setFilePageOpen] = React.useState(false);
+  const [fileResult, setFileResult] = React.useState<FileProcessResult | null>(null);
+  // The door the current/last file run actually went through, so progress,
+  // result and error copy can name it honestly even after the picker moves.
+  const fileRunModeRef = React.useRef<FileProcessMode | null>(null);
+  const openFilePage = React.useCallback((kind: 'file' | 'image') => {
+    setSourceKind(kind);
+    if (fileResult) {
+      // A landed result reopens as its review; setup is one explicit
+      // «عملية ملف جديدة» away, and the questions stay put either way.
+      setActiveMode('manual');
+      setWizardStep(3);
+    } else {
+      setActiveMode('ocr');
+      setWizardStep(2);
+    }
+    setFilePageOpen(true);
+  }, [fileResult]);
+  const closeFilePage = React.useCallback(() => {
+    setFilePageOpen(false);
+    setWizardStep(1);
+  }, []);
   // Whether there is anything to come back to, so the deliberate resume link only appears when it
   // leads somewhere. Read once: it must not resurrect a prompt by itself.
   const [hasResumableWork] = React.useState<boolean>(() => {
@@ -513,6 +542,9 @@ export default function QuizCreator({
   // replaces the field only while the field still holds the exact title the run put there: a name he
   // typed, or edited, always wins and the late answer is dropped without a word.
   const fillGenericTitleAfterRun = React.useCallback((titleAtRun: string, rows: Array<{ text?: string }>) => {
+    // A name he typed himself is never overwritten by the AI naming; only a
+    // locked («ولّد الاسم بالذكاء الاصطناعي») or empty/generic name is filled.
+    if (!aiNameLockedRef.current && titleAtRun.trim() && !isGenericExtractionTitle(titleAtRun)) return;
     const summaries = (rows || []).map(row => String(row?.text || '').trim()).filter(Boolean).slice(0, 12);
     if (!summaries.length) return;
     void requestQuizTitle(titleAtRun, summaries)
@@ -524,6 +556,8 @@ export default function QuizCreator({
         // never sees because this title arrives after the run. Same rule here, or the plain title stays.
         if (titleLooksLikeDocumentLine(next)) return;
         setTitle(current => (aiNameLockedRef.current || current === titleAtRun ? next : current));
+        // The AI has named it; unlock so he can adjust the name by hand.
+        if (aiNameLockedRef.current) setAiNameLocked(false);
       })
       .catch(() => {
         // No spinner, no flash, no message: the plain title simply stays.
@@ -575,8 +609,8 @@ export default function QuizCreator({
   const renderUsesIndicator = (usesCount: number) => {
     if (userPlan === 'Gold' || userPlan === 'Diamond') {
       return (
-        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-xs font-black text-emerald-400 shadow-[0_0_15px_rgba(16,185,129,0.25)] animate-pulse">
-          <Star className="w-3 h-3 text-emerald-400 animate-spin" style={{ animationDuration: '3s' }} />
+        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-xs font-black text-emerald-400 shadow-[0_0_15px_rgba(16,185,129,0.25)] motion-safe:animate-pulse">
+          <Star className="w-3 h-3 text-emerald-400 motion-safe:animate-spin" style={{ animationDuration: '3s' }} />
           <span>{isAr ? 'توليد غير محدود' : 'Unlimited Generation'}</span>
         </span>
       );
@@ -587,7 +621,7 @@ export default function QuizCreator({
           ? 'bg-[#007472]/10 dark:bg-[#2AC3BB]/10 border border-[#007472]/30 dark:border-[#2AC3BB]/30 text-[#2AC3BB]'
           : 'bg-rose-500/10 border border-rose-500/30 text-rose-400'
       }`}>
-        <span className={`w-1.5 h-1.5 rounded-full ${usesCount > 0 ? 'bg-[#2AC3BB]' : 'bg-rose-400'} animate-ping`} />
+        <span className={`w-1.5 h-1.5 rounded-full ${usesCount > 0 ? 'bg-[#2AC3BB]' : 'bg-rose-400'} motion-safe:animate-ping`} />
         <span>{isAr ? `متبقي لديك ${usesCount} من المحاولات` : `${usesCount} attempts remaining`}</span>
       </span>
     );
@@ -981,7 +1015,12 @@ export default function QuizCreator({
     let cancelled = false;
 
     const resumePendingExtraction = async () => {
+      // A resumed file job lands back on the dedicated file page, where its
+      // progress and result/review belong.
+      fileRunModeRef.current = null;
       setActiveMode('ocr');
+      setWizardStep(2);
+      setFilePageOpen(true);
       setIsProcessingOcr(true);
       setOcrError(null);
       setOcrProgress({
@@ -1008,7 +1047,7 @@ export default function QuizCreator({
       } catch (error: any) {
         clearRememberedExtractionJobId(jobId);
         if (cancelled) return;
-        setOcrError(error?.message || (isAr ? 'تعذر استئناف مهمة استخراج الملف.' : 'Unable to resume the document extraction job.'));
+        setOcrError(fileProcessErrorMessage(null, error?.message, isAr));
         setIsProcessingOcr(false);
         setOcrProgress(null);
       }
@@ -1504,9 +1543,12 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
     const sourceQuestions = result.quiz.questions || [];
     const sourceTextForLanguage = sourceQuestions.map((question) => [question.text, ...(question.options || []), question.explanation || ''].join(' ')).join(' ');
     const sourceLooksEnglish = /[A-Za-z]{8,}/.test(sourceTextForLanguage) && !/[\u0600-\u06FF]/u.test(sourceTextForLanguage);
-    const effectiveTitle = isGenericExtractionTitle(result.title) || (sourceLooksEnglish && /[\u0600-\u06FF]/u.test(result.title))
+    // A manual name wins over whatever the run produced; only the AI-name
+    // lock (or an empty field) hands the naming to the run.
+    const manualTitle = !aiNameLockedRef.current ? title.trim() : '';
+    const effectiveTitle = manualTitle || (isGenericExtractionTitle(result.title) || (sourceLooksEnglish && /[\u0600-\u06FF]/u.test(result.title))
       ? deriveLocalQuizTitle(sourceName)
-      : result.title.trim();
+      : result.title.trim());
     const effectiveDescription = result.description?.trim() && !(sourceLooksEnglish && /[\u0600-\u06FF]/u.test(result.description))
       ? result.description.trim()
       : sourceLooksEnglish
@@ -1548,7 +1590,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
       setRowsDroppedNotice(null);
     }
     if (draftQuestions.length === 0) {
-      throw new Error('لم يتم العثور على أسئلة قابلة للحل في الملف. تأكد من وضوح المستند ثم أعد المحاولة.');
+      throw new Error(fileProcessErrorMessage(fileRunModeRef.current, null, isAr));
     }
     const attachment = extractedAttachmentRef.current;
     const draftFileType = attachment
@@ -1580,6 +1622,13 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
     });
     lastSolvedQuestionsRef.current = draftQuestions.map(question => ({ ...question, options: [...question.options] }));
     setQuestions(draftQuestions);
+    // The result/review section of the file page: what landed, through which
+    // door, from which file. The editor below it is the review itself.
+    const noteFileResult = (count: number) => setFileResult({
+      mode: fileRunModeRef.current,
+      count,
+      fileName: sourceName || extractedDraftMetaRef.current?.fileName || '',
+    });
     setAiSavedQuizId(null);
     setPostExtractionSolvePending(true);
     setOcrProgress({
@@ -1605,6 +1654,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
         setPostExtractionSolvePending(false);
         setIsProcessingOcr(false);
         setOcrProgress(null);
+        noteFileResult(draftQuestions.length);
         goToEditor();
         return;
       }
@@ -1653,6 +1703,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
       setVerifiedQuestionsCount(solvedQuestions.length);
       setManualSolveOnlyNotice(null);
       setPostExtractionSolvePending(false);
+      noteFileResult(solvedQuestions.length);
       goToEditor();
       // Keep the source preview in its own state so it remains visible after
       // the upload controls are reset for a possible next extraction.
@@ -1689,6 +1740,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
       setPostExtractionSolvePending(false);
       setIsProcessingOcr(false);
       setOcrProgress(null);
+      noteFileResult(preservedQuestions.length);
       goToEditor();
       return;
     }
@@ -1724,7 +1776,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
         },
       });
     } catch (error: any) {
-      setOcrError(error?.message || 'تعذر إعادة مرحلة حل الاختبار بعد الاستخراج.');
+      setOcrError(fileProcessErrorMessage(fileRunModeRef.current, error?.message, isAr));
       setIsProcessingOcr(false);
       setOcrProgress(null);
     }
@@ -1882,6 +1934,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
     setVerifiedQuestionsCount(null);
     setExtractedSourcePreview(null);
     setOcrError(null);
+    setFileResult(null);
     setManualSolveOnlyNotice(null);
     setGenerationCoverage(null);
     window.dispatchEvent(new CustomEvent('quizspace:generation-coverage-clear'));
@@ -1923,6 +1976,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
     const skippedPageNotes: string[] = [];
     const cappedFallbackPages: string[] = [];
     const activeExtractionMode = modeOverride || extractionMode;
+    fileRunModeRef.current = activeExtractionMode;
     if (isGenerating) return;
       const appendFigureQuestions = async (target: any, baseInstruction: string): Promise<GenerationCoverage[]> => {
         // Literal mode extracts the paper's own questions; the figure pass invents two or three new
@@ -1982,16 +2036,17 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
     }
     setIsProcessingOcr(true);
     setOcrError(null);
+    setFileResult(null);
 
-    // Step 1: Uploading and analyzing metadata
+    // Step 1: Uploading and analyzing metadata, named for the chosen door.
     setOcrProgress({
       stage: 'analyzing',
       current: 0,
       total: 1,
       percentage: 0,
-        message: isAr
-        ? 'الخطوة 1: جاري تجهيز النص واستخراج الأسئلة بدقة...'
-        : 'Step 1: Preparing the document text and extracting questions...'
+      message: activeExtractionMode === 'generate'
+        ? (isAr ? 'الخطوة 1: جاري قراءة شرح الملف لتوليد أسئلة جديدة منه...' : 'Step 1: Reading the file to generate new questions from it...')
+        : (isAr ? 'الخطوة 1: جاري تجهيز النص واستخراج الأسئلة الموجودة بدقة...' : 'Step 1: Preparing the document text and extracting its questions...'),
     });
 
     const fallbackInstruction = `${fileCustomPrompt || ''}\n\n${buildQuestionTypeInstruction(preferredQuestionTypes, false)}`;
@@ -2120,7 +2175,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
         [result?.coverage, ...primaryFigureCoverages],
         Array.isArray(result?.questions) ? result.questions.length : 0,
       ));
-      fillGenericTitleAfterRun(title, Array.isArray(result?.questions) ? result.questions : []);
+      fillGenericTitleAfterRun(title, Array.isArray(result?.quiz?.questions) ? result.quiz.questions : []);
       return; // Handled completely
     } catch (err: any) {
       // A cap is not a quiet fallback: the reader is told, in the worker's own words, before the
@@ -2135,9 +2190,9 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
           current: 0,
           total: pdfCount,
           percentage: 45,
-          message: isAr
-            ? 'جاري الانتقال التلقائي: قراءة نص الملف محلياً واستخراج كل الأسئلة الممكنة عبر المحرك الذكي...'
-            : 'Fallback: Reading the file locally and extracting all possible questions via AI...'
+          message: activeExtractionMode === 'generate'
+            ? (isAr ? 'جاري الانتقال التلقائي: قراءة نص الملف محلياً وتوليد الأسئلة منه عبر المحرك الذكي...' : 'Fallback: Reading the file locally and generating questions from it via AI...')
+            : (isAr ? 'جاري الانتقال التلقائي: قراءة نص الملف محلياً واستخراج كل الأسئلة الممكنة عبر المحرك الذكي...' : 'Fallback: Reading the file locally and extracting all possible questions via AI...')
         });
 
         if (uploadedFile && (uploadedFile.type === 'application/pdf' || uploadedFile.name.toLowerCase().endsWith('.pdf'))) {
@@ -2449,11 +2504,15 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
       // so a single later click finishes the job.
       const rawFallbackMessage = String(err?.message || err || '');
       const isTransientGenerationError = /overloaded|rate limit|429|503|busy|timeout|timed out|unavailable|مشغول|الضغط|وقت لاحق/i.test(rawFallbackMessage);
-      if (extractedText && extractedText.length > 30 && isTransientGenerationError) {
+      // The paste handoff is a generation door: an extraction run that hit a
+      // busy engine is told so, never quietly turned into generation.
+      if (activeExtractionMode === 'generate' && extractedText && extractedText.length > 30 && isTransientGenerationError) {
         const busyMessage = isAr
           ? `تمت قراءة الملف بنجاح (${extractedText.length} حرفاً) لكن محرك التوليد مشغول حالياً بسبب الضغط العالي. لصقنا نص الملف تلقائياً في تبويب «لصق نصوص PDF» — عد بعد لحظات واضغط توليد وسيعمل مباشرة.`
           : `The file was read successfully (${extractedText.length} characters), but the AI engine is busy under heavy load. We pasted its text into the “Paste PDF text” tab — come back in a moment and press generate.`;
         setPastedText(extractedText);
+        setFilePageOpen(false);
+        setWizardStep(2);
         setActiveMode('paste');
         refundFreeUse('file');
         setOcrError(busyMessage);
@@ -2468,9 +2527,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
       const isNetworkError = rawMsg.includes('fetch') || rawMsg.includes('network') || rawMsg.includes('Failed to fetch') || rawMsg.includes('NetworkError');
       const isOverloadedError = rawMsg.includes('overloaded') || rawMsg.includes('rate limit') || rawMsg.includes('429') || rawMsg.includes('503') || rawMsg.includes('busy') || rawMsg.includes('مشغول') || rawMsg.includes('الضغط') || rawMsg.includes('وقت لاحق');
 
-      let userFriendlyMessage = err?.message || (isAr
-        ? 'تعذر إكمال استخراج الأسئلة من الملف. تأكد من أن الملف سليم ومفهوم، ثم أعد المحاولة.'
-        : 'Could not complete question extraction. Please make sure the file is valid and retry.');
+      let userFriendlyMessage = err?.message || fileProcessErrorMessage(activeExtractionMode, null, isAr);
 
       if (/lacks a valid text prompt/i.test(rawMsg)) {
         userFriendlyMessage = isAr
@@ -2486,7 +2543,8 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
       }
 
       refundFreeUse('file');
-      setOcrError(userFriendlyMessage);
+      // Honest, mode-specific wording: generation never shows extraction copy.
+      setOcrError(fileProcessErrorMessage(activeExtractionMode, userFriendlyMessage, isAr));
       setIsProcessingOcr(false);
       setOcrProgress(null);
       return;
@@ -3106,15 +3164,18 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
           >
             {/* Pulsating colorful blobs backing */}
             <div className="absolute inset-0 pointer-events-none opacity-60">
-              <div className="absolute top-1/4 left-1/4 w-[300px] sm:w-[450px] h-[300px] sm:h-[450px] bg-blue-400 dark:bg-blue-600/30 rounded-full mix-blend-multiply dark:mix-blend-screen filter blur-[80px] sm:blur-[120px] animate-blob"></div>
-              <div className="absolute top-1/3 right-1/4 w-[350px] sm:w-[500px] h-[350px] sm:h-[500px] bg-[#2AC3BB]/20 dark:bg-[#007472]/30 rounded-full mix-blend-multiply dark:mix-blend-screen filter blur-[80px] sm:blur-[120px] animate-blob animation-delay-2000"></div>
-              <div className="absolute bottom-1/4 left-1/3 w-[280px] sm:w-[400px] h-[280px] sm:h-[400px] bg-pink-300 dark:bg-pink-600/30 rounded-full mix-blend-multiply dark:mix-blend-screen filter blur-[80px] sm:blur-[120px] animate-blob animation-delay-4000"></div>
+              <div className="absolute top-1/4 left-1/4 w-[300px] sm:w-[450px] h-[300px] sm:h-[450px] bg-blue-400 dark:bg-blue-600/30 rounded-full mix-blend-multiply dark:mix-blend-screen filter blur-[80px] sm:blur-[120px] motion-safe:animate-blob"></div>
+              <div className="absolute top-1/3 right-1/4 w-[350px] sm:w-[500px] h-[350px] sm:h-[500px] bg-[#2AC3BB]/20 dark:bg-[#007472]/30 rounded-full mix-blend-multiply dark:mix-blend-screen filter blur-[80px] sm:blur-[120px] motion-safe:animate-blob animation-delay-2000"></div>
+              <div className="absolute bottom-1/4 left-1/3 w-[280px] sm:w-[400px] h-[280px] sm:h-[400px] bg-pink-300 dark:bg-pink-600/30 rounded-full mix-blend-multiply dark:mix-blend-screen filter blur-[80px] sm:blur-[120px] motion-safe:animate-blob animation-delay-4000"></div>
             </div>
 
             <div className="relative z-10 my-auto w-full max-w-lg space-y-8 px-2 text-center sm:px-6">
               {/* Video loader engine — perfectly cropped inside circle with hidden edges */}
               <div className="flex justify-center">
-                <div className="relative w-28 h-28 rounded-full overflow-hidden shadow-[0_0_40px_rgba(0,116,114,0.4)] ring-2 ring-[#2AC3BB]/50 transform-gpu">
+                <div className="relative flex h-28 w-28 items-center justify-center rounded-full bg-gradient-to-br from-[#007472] to-[#2AC3BB] text-white shadow-[0_0_40px_rgba(0,116,114,0.4)] ring-2 ring-[#2AC3BB]/50">
+                  <FileText className="h-10 w-10" aria-hidden="true" />
+                </div>
+                <div className="relative -ms-28 h-28 w-28 overflow-hidden rounded-full shadow-[0_0_40px_rgba(0,116,114,0.4)] ring-2 ring-[#2AC3BB]/50 transform-gpu motion-reduce:hidden">
                   <video
                     autoPlay
                     muted
@@ -3130,14 +3191,50 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
 
               {/* Title & Description */}
               <div className="space-y-3">
-                <h1 className="text-2xl sm:text-4.5xl font-black text-slate-800 dark:text-slate-100 tracking-wide animate-pulse font-display leading-tight">
+                {isProcessingOcr && (uploadedFile?.name || extractedAttachmentRef.current?.name) && (
+                  <p className="mx-auto max-w-md truncate rounded-full border border-[#007472]/25 bg-white/60 px-4 py-1.5 text-xs font-black text-[#007472] dark:bg-slate-900/60 dark:text-[#2AC3BB]" title={uploadedFile?.name || extractedAttachmentRef.current?.name}>
+                    {uploadedFile?.name || extractedAttachmentRef.current?.name}
+                  </p>
+                )}
+                <h1 className="text-2xl sm:text-4.5xl font-black text-slate-800 dark:text-slate-100 tracking-wide motion-safe:animate-pulse font-display leading-tight">
                   {isProcessingOcr
-                    ? (isAr ? 'جاري استخراج وحل الأسئلة...' : 'Extracting and solving questions...')
+                    ? fileProgressTitle(fileRunModeRef.current ?? extractionMode, isAr)
                     : (isAr ? 'جاري صياغة الأسئلة...' : 'Crafting questions...')}
                 </h1>
                 <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 font-medium leading-relaxed max-w-md mx-auto">
                   {safeExtractionProgressMessage(overlayProgress?.message, isAr)}
                 </p>
+                {isProcessingOcr && ocrProgress && (
+                  <ol className="mx-auto flex max-w-md items-center justify-center gap-1.5" aria-label={isAr ? 'مراحل معالجة الملف' : 'File processing stages'}>
+                    {([
+                      { id: 'analyzing', ar: 'فحص الملف', en: 'Inspect' },
+                      { id: (fileRunModeRef.current ?? extractionMode) === 'generate' ? 'generating' : 'extracting', ar: (fileRunModeRef.current ?? extractionMode) === 'generate' ? 'توليد الأسئلة' : 'استخراج الأسئلة', en: (fileRunModeRef.current ?? extractionMode) === 'generate' ? 'Generate' : 'Extract' },
+                      { id: 'solving', ar: 'مراجعة الإجابات', en: 'Review answers' },
+                      { id: 'compiling', ar: 'تجهيز الاختبار', en: 'Prepare quiz' },
+                    ] as const).map((stage, stageIndex, stages) => {
+                      const order = ['analyzing', 'extracting', 'generating', 'solving', 'compiling', 'saving'];
+                      // Structuring extracted rows reports as 'generating' and
+                      // saving as its own stage; fold both onto the shown steps.
+                      const foldedStage = ocrProgress.stage === 'saving'
+                        ? 'compiling'
+                        : ocrProgress.stage === 'generating' && (fileRunModeRef.current ?? extractionMode) === 'literal'
+                          ? 'extracting'
+                          : ocrProgress.stage;
+                      const currentAt = order.indexOf(foldedStage);
+                      const stageAt = order.indexOf(stage.id);
+                      const state = stageAt < currentAt ? 'done' : stageAt === currentAt ? 'current' : 'upcoming';
+                      return (
+                        <li key={stage.id} className="flex items-center gap-1.5" aria-current={state === 'current' ? 'step' : undefined}>
+                          <span className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-black transition-colors duration-300 motion-reduce:transition-none ${state === 'done' ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : state === 'current' ? 'border-[#007472]/40 bg-[#007472]/10 text-[#007472] dark:text-[#2AC3BB]' : 'border-slate-200 bg-white/50 text-slate-400 dark:border-slate-700 dark:bg-slate-900/50'}`}>
+                            <span className={`h-1.5 w-1.5 rounded-full ${state === 'done' ? 'bg-emerald-500' : state === 'current' ? 'bg-[#2AC3BB] motion-safe:animate-ping' : 'bg-slate-300 dark:bg-slate-600'}`} aria-hidden="true" />
+                            {isAr ? stage.ar : stage.en}
+                          </span>
+                          {stageIndex < stages.length - 1 && <span className="h-px w-3 bg-slate-300 dark:bg-slate-600" aria-hidden="true" />}
+                        </li>
+                      );
+                    })}
+                  </ol>
+                )}
               </div>
 
               {/* High-end Progress Bar and Counter */}
@@ -3152,7 +3249,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
                 </div>
                 <div className="w-full bg-slate-200 dark:bg-slate-800 h-2 rounded-full overflow-hidden">
                   <div
-                    className="bg-[#EE8361] h-full transition-all duration-500 ease-out"
+                    className="bg-[#EE8361] h-full transition-[width] duration-500 ease-out motion-reduce:transition-none"
                     style={{
                       width: `${Math.min(100, Math.max(8, (overlayProgress ? (overlayProgress.current / (overlayProgress.total || 1)) * 100 : 0)))}%`
                     }}
@@ -3162,7 +3259,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
                   <ExtractionTerminalLog
                     currentStage={ocrProgress.stage}
                     language={isAr ? 'ar' : 'en'}
-                    mode={extractionMode}
+                    mode={fileRunModeRef.current ?? extractionMode}
                     message={safeExtractionProgressMessage(ocrProgress.message, isAr)}
                     current={ocrProgress.current}
                     total={ocrProgress.total}
@@ -3180,7 +3277,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
 
 
       <div
-        className="max-w-4xl mx-auto space-y-8 pb-16 animate-fade-in text-right bg-transparent"
+        className={`max-w-4xl mx-auto pb-16 motion-safe:animate-fade-in text-right bg-transparent ${filePageOpen && !quizToEdit ? 'flex flex-col gap-6' : 'space-y-8'}`}
         dir="rtl"
         style={{
           // Keep the creator inside the site palette: the glass tokens fall back to
@@ -3199,6 +3296,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
 
       {/* Visual Title Header — starts below the fixed header scrim so the page
           title and its line are never washed out at the top of the screen. */}
+      {!filePageOpen && (
       <div data-guide="create-head" className="flex flex-col gap-4 px-2 pt-16 sm:flex-row sm:items-center sm:justify-between">
         <div className="space-y-1">
           <h2 className="font-display font-black text-2xl sm:text-3xl text-slate-900 dark:text-[#FCF6EE] tracking-tight">
@@ -3219,8 +3317,31 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
           </button>
         )}
       </div>
+      )}
 
-      {!quizToEdit && (
+      {filePageOpen && !quizToEdit && (
+        <div className="order-1 px-0 pt-16">
+          <FileProcessPageHeader
+            isAr={isAr}
+            fileName={uploadedFile?.name || extractedAttachmentRef.current?.name || ''}
+            mode={extractionMode}
+            onModeChange={setExtractionMode}
+            onBack={closeFilePage}
+            onCancel={closeFilePage}
+            isProcessing={isProcessingOcr}
+            result={fileResult}
+            onNewOperation={() => {
+              setFileResult(null);
+              setActiveMode('ocr');
+              setWizardStep(2);
+            }}
+            aiNameLocked={aiNameLocked}
+            onUnlockAiName={() => setAiNameLocked(false)}
+          />
+        </div>
+      )}
+
+      {!quizToEdit && !filePageOpen && (
         <>
         {/* Steps, in his order: source, then the box with the name, then the questions */}
         <div data-guide="create-steps" className="relative z-30 rounded-2xl border border-[#007472]/20 dark:border-[#2AC3BB]/20 bg-white/70 dark:bg-slate-900/50 p-3 backdrop-blur-xl">
@@ -3252,9 +3373,15 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
                     key={card.id}
                     type="button"
                     onClick={() => {
-                      setSourceKind(card.id as 'file' | 'image' | 'manual');
-                      setActiveMode(card.mode);
-                      setWizardStep(2);
+                      if (card.id === 'manual') {
+                        setFilePageOpen(false);
+                        setSourceKind('manual');
+                        setActiveMode(card.mode);
+                        setWizardStep(2);
+                      } else {
+                        // File/image work gets its own page, not the create step.
+                        openFilePage(card.id as 'file' | 'image');
+                      }
                     }}
                     className="flex min-h-11 flex-col items-start gap-2 rounded-2xl border border-slate-200/70 bg-white/80 p-4 text-right transition-[border-color,box-shadow,transform] duration-200 hover:border-[#007472]/50 hover:shadow-md motion-safe:active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#007472]/50 dark:border-slate-700/70 dark:bg-slate-900/60"
                   >
@@ -3272,14 +3399,14 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
               <span className="text-slate-500 dark:text-slate-400">أو:</span>
               <button
                 type="button"
-                onClick={() => { setActiveMode('paste'); setWizardStep(2); }}
+                onClick={() => { setFilePageOpen(false); setActiveMode('paste'); setWizardStep(2); }}
                 className="inline-flex min-h-11 items-center rounded-xl border border-slate-200 px-4 text-xs font-black text-slate-600 transition-[border-color,transform] duration-200 hover:border-[#007472]/50 motion-safe:active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#007472]/50 dark:border-slate-700 dark:text-slate-300"
               >
                 لصق نص
               </button>
               <button
                 type="button"
-                onClick={() => { setActiveMode('ai'); setWizardStep(2); }}
+                onClick={() => { setFilePageOpen(false); setActiveMode('ai'); setWizardStep(2); }}
                 className="inline-flex min-h-11 items-center rounded-xl border border-slate-200 px-4 text-xs font-black text-slate-600 transition-[border-color,transform] duration-200 hover:border-[#007472]/50 motion-safe:active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#007472]/50 dark:border-slate-700 dark:text-slate-300"
               >
                 توليد من موضوع
@@ -3323,6 +3450,9 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
                         // The route the resume already understands: remember THIS job, then ask the page to
                         // resume. Nothing new to learn, and it works for a job another device started.
                         rememberPendingExtractionJob(job);
+                        setActiveMode('ocr');
+                        setWizardStep(2);
+                        setFilePageOpen(true);
                         setSearchParams(prev => {
                           const next = new URLSearchParams(prev);
                           next.set('resume', '1');
@@ -3713,7 +3843,7 @@ A computer is a digital electronic machine...
 
 
 
-            className="glass-card p-6 sm:p-10 rounded-[32px] space-y-6 relative overflow-hidden"
+            className={`glass-card p-6 sm:p-10 rounded-[32px] space-y-6 relative overflow-hidden ${filePageOpen ? 'order-3' : ''}`}
           >
             <div className="absolute top-0 right-0 w-64 h-64 bg-amber-500/10 rounded-full blur-[60px] pointer-events-none" />
 
@@ -3725,16 +3855,18 @@ A computer is a digital electronic machine...
               </div>
               <div className="space-y-1 flex-1 text-right">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <h3 className="font-display font-black text-xl text-slate-800 dark:text-slate-100 tracking-tight">استخراج الأسئلة من صورة أو ملف PDF أو Word دراسي</h3>
+                  <h3 className="font-display font-black text-xl text-slate-800 dark:text-slate-100 tracking-tight">{isAr ? 'ارفع الملف وظبّط الإعدادات' : 'Attach the file and set the options'}</h3>
                   {renderUsesIndicator(fileUses)}
                 </div>
                 <p className="text-xs text-slate-600 dark:text-slate-400 font-medium">
-                  هل لديك صورة لورقة امتحان أو كشكول دراسي أو ملف PDF/Word؟ ارفعه هنا، وسيقوم الذكاء الاصطناعي بقراءة واستخلاص كامل الأسئلة لتسوية مسودتها فوراً.
+                  {extractionMode === 'generate'
+                    ? (isAr ? 'ارفع صورة أو ملف PDF/Word فيه شرح، وهنولّد أسئلة جديدة من محتواه بالعدد والإعدادات اللي تختارها تحت.' : 'Attach an image or PDF/Word file with explanation material, and new questions will be generated from it with the count and settings below.')
+                    : (isAr ? 'ارفع صورة لورقة امتحان أو ملف PDF/Word فيه أسئلة، وهنستخرج الأسئلة الموجودة فيه زي ما هي.' : 'Attach an exam image or a PDF/Word file that contains questions, and the existing questions will be extracted as they are.')}
                 </p>
               </div>
             </div>
 
-            {uploadedFile && (
+            {uploadedFile && !filePageOpen && (
               <div className="relative z-10 rounded-2xl border border-[#007472]/20 bg-[#007472]/5 px-4 py-3 text-right dark:border-[#2AC3BB]/20 dark:bg-[#007472]/15" dir="rtl">
                 <p className="text-xs font-black uppercase tracking-wide text-[#007472] dark:text-[#2AC3BB]">{isAr ? 'مصدر الاختبار' : 'Quiz source'}</p>
                 <p className="mt-1 truncate text-sm font-extrabold text-slate-800 dark:text-slate-100" title={uploadedFile.name}>{uploadedFile.name}</p>
@@ -3879,12 +4011,12 @@ A computer is a digital electronic machine...
             {renderErrorMsg(ocrError)}
 
             {uploadedFile && (fileType === 'pdf' || fileType === 'document') && (
-              <div className="space-y-3 p-4 bg-slate-50/50 dark:bg-slate-900/30 border border-slate-200 dark:border-slate-800 rounded-2xl text-right animate-fade-in">
+              <div className="space-y-3 p-4 bg-slate-50/50 dark:bg-slate-900/30 border border-slate-200 dark:border-slate-800 rounded-2xl text-right motion-safe:animate-fade-in">
                 <div className="flex items-start gap-3 rounded-2xl border border-[#007472]/20 dark:border-[#2AC3BB]/20 bg-[#007472]/5 p-4 dark:border-[#2AC3BB]/20 dark:bg-[#007472]/10 dark:bg-[#2AC3BB]/10" dir="rtl">
                   <Icons8Icon name="sparkles" size={28} />
                   <div>
-                    <p className="text-xs font-black text-[#007472] dark:text-[#2AC3BB]">استخراج شامل بدون حد لعدد الأسئلة</p>
-                    <p className="mt-1 text-xs leading-5 text-slate-600 dark:text-slate-400">سيقرأ النظام الملف بالكامل ويستخرج كل أسئلة MCQ وTrue/False المسموح بها حسب اختيارك، مع إزالة التكرار فقط.</p>
+                    <p className="text-xs font-black text-[#007472] dark:text-[#2AC3BB]">{extractionMode === 'generate' ? 'توليد شامل من محتوى الملف' : 'استخراج شامل بدون حد لعدد الأسئلة'}</p>
+                    <p className="mt-1 text-xs leading-5 text-slate-600 dark:text-slate-400">{extractionMode === 'generate' ? 'سيقرأ النظام شرح الملف بالكامل ويولّد أسئلة جديدة منه بالعدد اللي تختاره تحت، مع إزالة التكرار فقط.' : 'سيقرأ النظام الملف بالكامل ويستخرج كل أسئلة MCQ وTrue/False المسموح بها حسب اختيارك، مع إزالة التكرار فقط.'}</p>
                   </div>
                 </div>
               </div>
@@ -3892,11 +4024,13 @@ A computer is a digital electronic machine...
 
             {/* Question Type Selector UI for Document Upload */}
             {uploadedFile && (
-              <div className="space-y-2 text-right p-4 bg-slate-50/50 dark:bg-slate-900/30 border border-slate-200 dark:border-slate-800 rounded-2xl animate-fade-in" dir="rtl">
+              <div className="space-y-2 text-right p-4 bg-slate-50/50 dark:bg-slate-900/30 border border-slate-200 dark:border-slate-800 rounded-2xl motion-safe:animate-fade-in" dir="rtl">
                   <label className="text-xs font-semibold text-slate-500 dark:text-slate-400 block pb-1">
-                    {isAr ? 'اختر نوعاً أو أكثر من أسئلة الملف:' : 'Choose one or more question types from the file:'}
+                    {extractionMode === 'generate'
+                      ? (isAr ? 'اختر نوعاً أو أكثر للأسئلة اللي هتتولّد:' : 'Choose one or more types for the generated questions:')
+                      : (isAr ? 'اختر نوعاً أو أكثر من أسئلة الملف:' : 'Choose one or more question types from the file:')}
                   </label>
-                  <p className="mb-2 text-xs text-slate-400">{isAr ? 'يمكنك تحديد نوعين معاً. سيحافظ التوليد على لغة الملف ويستخدم الأنواع المحددة فقط.' : 'Select two types together. Generation keeps the file language and uses only selected types.'}</p>
+                  <p className="mb-2 text-xs text-slate-400">{extractionMode === 'generate' ? (isAr ? 'يمكنك تحديد نوعين معاً. سيحافظ التوليد على لغة الملف ويستخدم الأنواع المحددة فقط.' : 'Select two types together. Generation keeps the file language and uses only selected types.') : (isAr ? 'يمكنك تحديد نوعين معاً. الاستخراج بياخد من الملف الأنواع المحددة فقط، من غير ما يولّد غيرها.' : 'Select two types together. Extraction takes only the selected types from the file and generates nothing else.')}</p>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                     {[
                       { id: 'mcq', label: isAr ? 'اختيار من متعدد' : 'Multiple Choice', icon: 'target', desc: isAr ? 'خيارات متعددة 4 إجابات' : '4-Option MCQs' },
@@ -3928,7 +4062,7 @@ A computer is a digital electronic machine...
 
             {/* Chat discussion file prompt box (As requested) */}
             {uploadedFile && (
-              <div className="space-y-3.5 p-5 bg-gradient-to-br from-[#007472]/5 to-[#2AC3BB]/5 border border-[#007472]/15 dark:border-[#2AC3BB]/15 dark:border-slate-800/85 rounded-3xl text-right animate-fade-in shadow-xs">
+              <div className="space-y-3.5 p-5 bg-gradient-to-br from-[#007472]/5 to-[#2AC3BB]/5 border border-[#007472]/15 dark:border-[#2AC3BB]/15 dark:border-slate-800/85 rounded-3xl text-right motion-safe:animate-fade-in shadow-xs">
                 <div className="flex items-center gap-2 justify-end">
                   <span className="text-xs font-extrabold text-[#007472] dark:text-[#2AC3BB]">دردشة توجيهية سريعة مع الملف (اختياري)</span>
                   <div className="p-1 px-1.5 rounded-lg bg-[#007472]/10 dark:bg-[#007472]/20 text-[#007472] dark:text-[#2AC3BB]">
@@ -3974,7 +4108,7 @@ A computer is a digital electronic machine...
                       disabled={isGuidingFile || isProcessingOcr || fileType === 'document' || uploadedFile.size > 10 * 1024 * 1024}
                       className="shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-[#007472] px-3 py-2 text-xs font-black text-white shadow-sm shadow-[#007472]/20 transition hover:bg-[#005e5c] disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      {isGuidingFile ? <span className="h-3 w-3 animate-spin rounded-full border-2 border-white/40 border-t-white" /> : <Star className="h-3.5 w-3.5" />}
+                      {isGuidingFile ? <span className="h-3 w-3 motion-safe:animate-spin rounded-full border-2 border-white/40 border-t-white" /> : <Star className="h-3.5 w-3.5" />}
                       {isGuidingFile ? (isAr ? 'جاري فهم الملف...' : 'Reading file...') : (isAr ? 'اسأل كوزمو عن الملف' : 'Ask Cosmo about file')}
                     </button>
                   </div>
@@ -4031,7 +4165,7 @@ A computer is a digital electronic machine...
                     <ExtractionTerminalLog
                       currentStage={ocrProgress.stage}
                       language={isAr ? 'ar' : 'en'}
-                      mode={extractionMode}
+                      mode={fileRunModeRef.current ?? extractionMode}
                     message={safeExtractionProgressMessage(ocrProgress.message, isAr)}
                       current={ocrProgress.current}
                       total={ocrProgress.total}
@@ -4070,13 +4204,13 @@ A computer is a digital electronic machine...
                     {/* Progress bar */}
                     <div className="w-full h-2.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
                       <div
-                        className={`h-full bg-gradient-to-r from-[#007472] to-[#2AC3BB] transition-all duration-300 ease-out ${ocrProgress.total > 0 ? '' : 'animate-pulse opacity-60'}`}
+                        className={`h-full bg-gradient-to-r from-[#007472] to-[#2AC3BB] transition-all duration-300 ease-out ${ocrProgress.total > 0 ? '' : 'motion-safe:animate-pulse opacity-60'}`}
                         style={{ width: `${ocrProgress.total > 0 ? Math.max(0, Math.min(100, ocrProgress.percentage ?? (ocrProgress.current / Math.max(ocrProgress.total, 1)) * 100)) : 100}%` }}
                       />
                     </div>
 
                     <p className="text-xs font-bold text-slate-700 dark:text-slate-300 leading-relaxed text-right flex items-center justify-end gap-2">
-                      <span className="inline-block w-2.5 h-2.5 rounded-full bg-amber-400 animate-ping" />
+                      <span className="inline-block w-2.5 h-2.5 rounded-full bg-amber-400 motion-safe:animate-ping" />
                       {ocrProgress.message}
                     </p>
                   </>
@@ -4109,7 +4243,7 @@ A computer is a digital electronic machine...
                             <div className="flex items-center gap-2.5">
                               <div className={`w-5 h-5 rounded-full border flex items-center justify-center font-bold text-xs ${
                                 isActive
-                                  ? 'bg-[#007472]/50 text-white border-[#007472] dark:border-[#2AC3BB] animate-pulse'
+                                  ? 'bg-[#007472]/50 text-white border-[#007472] dark:border-[#2AC3BB] motion-safe:animate-pulse'
                                   : batch.status === 'success'
                                   ? 'bg-emerald-500 text-white border-emerald-500 text-xs'
                                   : batch.status === 'error'
@@ -4143,9 +4277,9 @@ A computer is a digital electronic machine...
                               {/* Pulsing/bouncy waiting dots (نقاط تطلع وتنزل بتاعت الانتظار) */}
                               {isActive && (
                                 <div className="flex items-center gap-1 bg-[#007472]/10 dark:bg-[#007472]/20 px-2.5 py-1 rounded-full">
-                                  <span className="w-1.5 h-1.5 rounded-full bg-[#007472] animate-bounce [animation-delay:-0.3s]" />
-                                  <span className="w-1.5 h-1.5 rounded-full bg-[#EE8361] animate-bounce [animation-delay:-0.15s]" />
-                                  <span className="w-1.5 h-1.5 rounded-full bg-pink-600 animate-bounce" />
+                                  <span className="w-1.5 h-1.5 rounded-full bg-[#007472] motion-safe:animate-bounce [animation-delay:-0.3s]" />
+                                  <span className="w-1.5 h-1.5 rounded-full bg-[#EE8361] motion-safe:animate-bounce [animation-delay:-0.15s]" />
+                                  <span className="w-1.5 h-1.5 rounded-full bg-pink-600 motion-safe:animate-bounce" />
                                 </div>
                               )}
                             </div>
@@ -4167,16 +4301,16 @@ A computer is a digital electronic machine...
             {uploadedFile && (
               <div className="space-y-3" dir="rtl">
                 <label className="block text-xs font-black text-slate-600 dark:text-slate-300 border-b border-slate-200/50 dark:border-slate-800 pb-2">
-                   اختار الوضع المناسب لك — وضعان مستقلان تماماً:
+                  {isAr ? 'إعدادات العملية وبدؤها' : 'Process settings and start'}
                 </label>
                 <div className="uipro-glass-surface backdrop-blur-xl border border-cyan-500/30 dark:border-cyan-500/20 bg-gradient-to-br from-cyan-500/10 via-[#007472]/5 to-transparent p-5 rounded-2xl shadow-sm text-right">
                   <label htmlFor="file-question-count" className="block text-xs font-black text-cyan-800 dark:text-cyan-200">
                     {isAr ? 'عدد الأسئلة: تلقائي أو يدوي' : 'Question count: automatic or manual'}
                   </label>
                   <p className="mt-1 text-xs font-bold leading-5 text-cyan-700/80 dark:text-cyan-300/80">
-                    {isAr
-                      ? 'تلقائي = تغطية كل الأسئلة أو النقاط القابلة للسؤال في الملف أو الصورة. اليدوي يحدد العدد الأقصى المطلوب.'
-                      : 'Automatic covers all extractable questions or testable points. Manual sets the maximum number.'}
+                    {extractionMode === 'generate'
+                      ? (isAr ? 'تلقائي = توليد يغطي كل النقاط القابلة للسؤال في الشرح. اليدوي يحدد عدد الأسئلة الجديدة المطلوب.' : 'Automatic generation covers every testable point in the explanation. Manual sets how many new questions to write.')
+                      : (isAr ? 'تلقائي = استخراج كل الأسئلة الموجودة في الملف أو الصورة. اليدوي يحدد العدد الأقصى المستخرج.' : 'Automatic extracts every question in the file or image. Manual sets the maximum number extracted.')}
                   </p>
                   <div className="mt-3">
                     <LiquidGlassSelect
@@ -4196,21 +4330,30 @@ A computer is a digital electronic machine...
                     />
                   </div>
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {/* Mode 1: literal extraction — existing questions only */}
-                  <div className={`flex flex-col p-4 rounded-2xl border text-right transition-all ${
-                    isProcessingOcr && extractionMode === 'literal'
-                      ? 'border-emerald-500 bg-emerald-500/[0.04] shadow-xs'
-                      : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/30'
-                  }`}>
-                    <div className="flex items-center gap-2">
-                      <span className="p-1.5 rounded-lg bg-emerald-500/10 text-base leading-none"></span>
-                      <span className="text-xs font-extrabold text-slate-700 dark:text-slate-200">استخراج الأسئلة الموجودة بالملف</span>
-                    </div>
-                    <p className="text-xs text-slate-400 dark:text-slate-550 leading-relaxed mt-1.5 flex-1">
-                      استخراج حرفي أمين للأسئلة الموجودة بالفعل في مستندك فقط، والإجابات من الملف نفسه فقط — من غير أي توليد أو إجابات مخترعة. مثالي لأوراق الامتحانات والواجبات.
+                {/* Organised actions: one primary start for the chosen door,
+                    one way out that keeps the draft. */}
+                <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/60 p-4 dark:border-slate-800 dark:bg-slate-900/40">
+                  <p className="text-xs font-bold leading-6 text-slate-600 dark:text-slate-300">
+                    {extractionMode === 'generate'
+                      ? (isAr ? `هتولّد أسئلة جديدة من شرح «${uploadedFile.name}»` : `New questions will be generated from “${uploadedFile.name}”`)
+                      : (isAr ? `هتستخرج الأسئلة الموجودة في «${uploadedFile.name}» زي ما هي` : `The existing questions in “${uploadedFile.name}” will be extracted as they are`)}
+                    {pdfCount > 0
+                      ? (isAr ? ` — العدد المطلوب ${pdfCount} سؤال.` : ` — ${pdfCount} questions requested.`)
+                      : (isAr ? ' — العدد تلقائي شامل.' : ' — automatic comprehensive count.')}
+                  </p>
+                  {!aiNameLocked && !title.trim() && (
+                    <p className="text-[11px] font-black text-amber-600 dark:text-amber-400" role="note">
+                      {isAr ? 'اكتب اسم الاختبار فوق، أو فعّل «ولّد الاسم بالذكاء الاصطناعي»، عشان تقدر تبدأ.' : 'Write the quiz name above, or turn on AI naming, to start.'}
                     </p>
-                    {wizardStep >= 3 && (
+                  )}
+                  <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center">
+                    <button
+                      type="button"
+                      onClick={closeFilePage}
+                      className="inline-flex min-h-11 items-center justify-center rounded-xl border border-slate-200 px-5 text-xs font-black text-slate-600 transition-[background-color,transform] duration-200 hover:bg-white motion-safe:active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#007472]/50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                    >
+                      {isAr ? 'إلغاء — المسودة محفوظة' : 'Cancel — draft kept'}
+                    </button>
                     <button
                       type="button"
                       onClick={() => {
@@ -4218,64 +4361,23 @@ A computer is a digital electronic machine...
                           setShowPaywallOcr(true);
                           return;
                         }
-                        setExtractionMode('literal');
-                        handleProcessDocument('literal');
+                        handleProcessDocument(extractionMode);
                       }}
-                      disabled={isProcessingOcr || isGenerating}
-                      className="mt-3 w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-white text-xs font-black transition-all disabled:opacity-50 cursor-pointer shadow-md select-none active:scale-[0.99] bg-emerald-600 hover:bg-emerald-700 shadow-emerald-600/10"
+                      disabled={isProcessingOcr || isGenerating || (!aiNameLocked && !title.trim())}
+                      className={`inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl px-5 text-sm font-black text-white shadow-md transition-[background-color,transform,opacity] duration-200 motion-safe:active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#007472]/50 disabled:cursor-not-allowed disabled:opacity-50 ${extractionMode === 'generate' ? 'bg-[#007472] hover:bg-[#005e5c] shadow-[#007472]/20' : 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-600/20'}`}
                     >
-                      {isProcessingOcr && extractionMode === 'literal' ? (
+                      {isProcessingOcr ? (
                         <>
-                          <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                          <span>جاري الاستخراج الحرفي للأسئلة...</span>
-                        </>
-                      ) : (
-                        <span>استخرج الأسئلة الموجودة فقط</span>
-                      )}
-                    </button>
-                    )}
-                  </div>
-
-                  {/* Mode 2: Generate — AI question generation from the file */}
-                  <div className={`flex flex-col p-4 rounded-2xl border text-right transition-all ${
-                    isProcessingOcr && extractionMode === 'generate'
-                      ? 'border-[#007472] dark:border-[#2AC3BB] bg-[#007472]/50/[0.04] shadow-xs'
-                      : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/30'
-                  }`}>
-                    <div className="flex items-center gap-2">
-                      <span className="p-1.5 rounded-lg bg-[#007472]/10 dark:bg-[#2AC3BB]/10 text-base leading-none"></span>
-                      <span className="text-xs font-extrabold text-slate-700 dark:text-slate-200">Generate — توليد بالذكاء الاصطناعي</span>
-                    </div>
-                    <p className="text-xs text-slate-400 dark:text-slate-550 leading-relaxed mt-1.5 flex-1">
-                      يحلل الـAI محتوى الملف أو الصورة ثم يكتب أسئلة جديدة من الشرح — أسئلة مولّدة، مش منقولة من الملف، ومن غير الحاجة لوجود أسئلة جاهزة داخله.
-                    </p>
-                    {wizardStep >= 3 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (userPlan !== 'Gold' && userPlan !== 'Diamond' && fileUses <= 0) {
-                          setShowPaywallOcr(true);
-                          return;
-                        }
-                        setExtractionMode('generate');
-                        handleProcessDocument('generate');
-                      }}
-                      disabled={isProcessingOcr || isGenerating}
-                      className="mt-3 w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-white text-xs font-black transition-all disabled:opacity-50 cursor-pointer shadow-md select-none active:scale-[0.99] bg-primary hover:bg-primary-hover shadow-primary/10"
-                    >
-                      {isProcessingOcr && extractionMode === 'generate' ? (
-                        <>
-                          <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                          <span>جاري فهم المحتوى وصياغة الأسئلة...</span>
+                          <span className="h-4 w-4 rounded-full border-2 border-white border-t-transparent motion-safe:animate-spin" aria-hidden="true" />
+                          <span>{fileProgressTitle(fileRunModeRef.current ?? extractionMode, isAr)}</span>
                         </>
                       ) : (
                         <>
-                          <Star className="w-4 h-4" />
-                          <span>حلّل الملف وولّد الأسئلة</span>
+                          {extractionMode === 'generate' && <Star className="h-4 w-4" aria-hidden="true" />}
+                          <span>{fileStartLabel(extractionMode, isAr)}</span>
                         </>
                       )}
                     </button>
-                    )}
                   </div>
                 </div>
               </div>
@@ -4285,7 +4387,7 @@ A computer is a digital electronic machine...
 
         {/* Panel 3: Manual Editor/Verifier Form (Active edit modes) */}
         {wizardStep === 2 && !quizToEdit && (
-          <div data-guide="create-step-2" className="space-y-4 rounded-[24px] border border-slate-200/70 bg-white/80 p-5 text-right dark:border-slate-700/70 dark:bg-slate-900/60">
+          <div data-guide="create-step-2" className={`space-y-4 rounded-[24px] border border-slate-200/70 bg-white/80 p-5 text-right dark:border-slate-700/70 dark:bg-slate-900/60 ${filePageOpen ? 'order-2' : ''}`}>
             {activeMode !== 'manual' && (
               <>
                 <div className="space-y-2">
@@ -4307,7 +4409,7 @@ A computer is a digital electronic machine...
                     onChange={(e) => setTitle(e.target.value)}
                     disabled={aiNameLocked}
                     dir="auto"
-                    placeholder={aiNameLocked ? 'الاسم هيتولد بعد الاستخراج من محتوى الأسئلة' : 'مثال: مراجعة الفصل الثالث'}
+                    placeholder={aiNameLocked ? (activeMode === 'ocr' && extractionMode === 'generate' ? 'الاسم هيتولد بعد توليد الأسئلة من محتواها' : 'الاسم هيتولد بعد ما الأسئلة تجهز من محتواها') : 'مثال: مراجعة الفصل الثالث'}
                     className="w-full rounded-[18px] border border-slate-200/80 bg-slate-50/80 px-4 py-3 text-sm font-bold text-slate-800 outline-none transition-[border-color,opacity] duration-200 focus:border-[#007472] disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-800/80 dark:bg-slate-900/50 dark:text-slate-100"
                   />
                 </div>
@@ -4324,17 +4426,27 @@ A computer is a digital electronic machine...
                 </div>
               </>
             )}
-            <button
-              type="button"
-              onClick={() => setWizardStep(3)}
-              disabled={activeMode !== 'manual' && !aiNameLocked && !title.trim()}
-              className="w-full rounded-[18px] bg-gradient-to-l from-[#007472] to-[#2AC3BB] px-4 py-3 text-sm font-black text-white shadow-md transition-all disabled:opacity-40"
-            >
-              التالي
-            </button>
-            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-              {activeMode === 'manual' ? 'اضغط التالي واكتب أسئلتك.' : aiNameLocked ? 'الاسم مقفول وهيتولد بالذكاء الاصطناعي بعد الاستخراج. اضغط التالي.' : 'اختار الملف، اكتب الاسم أو ولّده بالذكاء الاصطناعي، واضغط التالي.'}
-            </p>
+            {activeMode === 'ocr' ? (
+              <p className="text-[11px] font-semibold leading-5 text-slate-500 dark:text-slate-400">
+                {aiNameLocked
+                  ? 'الاسم مقفول وهيتولد بالذكاء الاصطناعي بعد ما الأسئلة تجهز. ارفع الملف تحت، ظبّط العدد والإعدادات، واضغط زر بدء العملية.'
+                  : 'اكتب الاسم أو فعّل توليده بالذكاء الاصطناعي، وبعدين ارفع الملف تحت وظبّط العدد والإعدادات واضغط زر بدء العملية.'}
+              </p>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setWizardStep(3)}
+                  disabled={activeMode !== 'manual' && !aiNameLocked && !title.trim()}
+                  className="min-h-11 w-full rounded-[18px] bg-gradient-to-l from-[#007472] to-[#2AC3BB] px-4 py-3 text-sm font-black text-white shadow-md transition-[transform,opacity] duration-200 motion-safe:active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#007472]/50 disabled:opacity-40"
+                >
+                  التالي
+                </button>
+                <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  {activeMode === 'manual' ? 'اضغط التالي واكتب أسئلتك.' : aiNameLocked ? 'الاسم مقفول وهيتولد بالذكاء الاصطناعي بعد ما الأسئلة تجهز. اضغط التالي.' : 'اكتب الاسم أو ولّده بالذكاء الاصطناعي، واضغط التالي.'}
+                </p>
+              </>
+            )}
           </div>
         )}
 
@@ -4344,7 +4456,7 @@ A computer is a digital electronic machine...
 
 
 
-            className="space-y-8"
+            className={`space-y-8 ${filePageOpen && !quizToEdit ? 'order-3' : ''}`}
           >
             {manualSolveOnlyNotice && (
               <div
