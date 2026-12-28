@@ -591,7 +591,7 @@ export async function providerText(
   _provider: Provider,
   prompt: string,
   env: Env,
-  options: { timeoutMs?: number; reasoning_effort?: 'low' | 'medium' | 'high'; validateResponse?: (text: string) => void } = {},
+  options: { timeoutMs?: number; reasoning_effort?: 'low' | 'medium' | 'high'; validateResponse?: (text: string) => void; arabicFirst?: boolean; maxTokens?: number } = {},
 ): Promise<string> {
   return await callAiWithFallback(
     env,
@@ -599,11 +599,12 @@ export async function providerText(
     AI_TEXT_FALLBACKS,
     undefined,
     {
-      max_tokens: 8_000,
+      max_tokens: options.maxTokens || 8_000,
       temperature: 0.35,
       timeoutMs: options.timeoutMs,
       reasoning_effort: options.reasoning_effort || 'low',
       validateResponse: options.validateResponse,
+      arabicFirst: options.arabicFirst,
     },
   );
 }
@@ -1641,11 +1642,22 @@ export async function handleAiRoutes(
       : [];
     const initialBatchSize = Math.min(body.amount, 25);
     const reasoning_effort = await getAccountReasoningEffort(request, env, userId);
+    const arabicTopic = /[\u0600-\u06FF]/.test(body.topic);
+    // Per-provider cap: measured 2026-12-28, Groq wrote 5 Arabic MCQ in 2.6s while NIM qwen and
+    // ZAI GLM both ran past 75s and NIM ultra 404s. A 60-90s default per provider made one failed
+    // generation take minutes; 30s each keeps the whole chain inside a member's patience.
+    const generationOptions = {
+      reasoning_effort,
+      timeoutMs: 30_000,
+      arabicFirst: arabicTopic,
+      maxTokens: Math.min(8_000, 1_200 + initialBatchSize * 700),
+      validateResponse: (t: string) => validateGeneratedQuizLanguage(body.topic, t),
+    };
     const text = await providerText(
       provider,
       quizPrompt(body.topic, initialBatchSize, baseQuestions),
       env,
-      { reasoning_effort, validateResponse: (t) => validateGeneratedQuizLanguage(body.topic, t) },
+      generationOptions,
     );
     let result = extractJson(text) as any;
     let missing =
@@ -1666,7 +1678,7 @@ export async function handleAiRoutes(
             [...baseQuestions, ...(result?.questions || []).map((q: any) => String(q.text || ''))].slice(-200),
           ),
           env,
-          { reasoning_effort, validateResponse: (t) => validateGeneratedQuizLanguage(body.topic, t) },
+          generationOptions,
         );
         const extra = extractJson(remainder) as any;
         if (Array.isArray(extra?.questions) && extra.questions.length > 0) {

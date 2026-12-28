@@ -28,7 +28,8 @@ describe('Arabic quiz language validation', () => {
     };
     expect(hasUnexpectedForeignLanguage(leaked)).toBe(true);
     const normalized = normalizeArabicGeneratedQuiz(leaked);
-    expect(normalized.questions[0].explanation).toBe('تكوّن النظام الشمسي قبل 4.6 مليار سنة عبر مستمر.');
+    // Non-Latin leakage is stripped; Latin science terms inside Arabic are kept.
+    expect(normalized.questions[0].explanation).toBe('تكوّن النظام الشمسي قبل 4.6 مليار سنة عبر proceso Contains مستمر.');
     expect(hasUnexpectedForeignLanguage(normalized)).toBe(false);
   });
 
@@ -56,6 +57,20 @@ describe('Arabic quiz language validation', () => {
     expect(hasRealContent('.')).toBe(false);
     expect(hasRealContent(',.')).toBe(false);
     expect(hasRealContent('ما وظيفة الكرش؟')).toBe(true);
+  });
+
+  it('allows Latin terms and unit options inside an Arabic quiz', () => {
+    const mixed = {
+      ...arabicQuiz,
+      questions: [{
+        ...arabicQuiz.questions[0],
+        text: 'ما وظيفة الكرش (rumen) في الأبقار؟',
+        options: ['التخمير', '10 meters', 'DNA', 'الامتصاص'],
+        explanation: 'تخمّر الميكروبات الألياف وينتج عنها VFA.',
+      }],
+    };
+    expect(hasUnexpectedForeignLanguage(mixed)).toBe(false);
+    expect(normalizeArabicGeneratedQuiz(mixed).questions[0].text).toContain('rumen');
   });
 
   it('keeps clean Arabic content unchanged', () => {

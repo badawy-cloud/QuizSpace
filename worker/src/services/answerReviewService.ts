@@ -14,6 +14,8 @@ export interface AiRequestOptions {
   expectedAnswerCount?: number;
   allowPartial?: boolean;
   validateResponse?: (text: string, provider: string, model: string) => void;
+  arabicFirst?: boolean;
+  validateResponse?: (text: string, provider: string, model: string) => void;
 }
 
 export type AnswerReviewResult = { text: string; model: string };

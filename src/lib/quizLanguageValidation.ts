@@ -1,8 +1,9 @@
 import { GeneratedQuiz } from '../types';
 
 const ARABIC_LETTER = /[\u0621-\u064A]/u;
-const FOREIGN_SCRIPT = /[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u;
-const FOREIGN_TEXT = /[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]+/gu;
+// Latin terms inside Arabic text are normal science vocabulary (DNA, pH, rumen): only non-Latin
+// foreign scripts are leakage worth stripping.
+const FOREIGN_TEXT = /[\p{Script=Cyrillic}\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]+/gu;
 
 export function requiresArabicGeneration(topic: string): boolean {
   return ARABIC_LETTER.test(topic);
@@ -22,7 +23,15 @@ function contentFields(quiz: GeneratedQuiz): string[] {
 }
 
 export function hasUnexpectedForeignLanguage(quiz: GeneratedQuiz): boolean {
-  return contentFields(quiz).some((value) => FOREIGN_SCRIPT.test(value));
+  // Mixed Arabic + Latin terms is allowed. A field is foreign only when it carries no Arabic and
+  // reads as a foreign sentence (3+ Latin words), or carries a non-Latin foreign script at all.
+  // The old any-Latin-letter rule rejected good Arabic quizzes over one option like "10 meters".
+  return contentFields(quiz).some((value) => {
+    if (/[\p{Script=Cyrillic}\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u.test(value)) return true;
+    if (ARABIC_LETTER.test(value)) return false;
+    const latinWords = value.match(/[A-Za-z]{2,}/g) || [];
+    return latinWords.length >= 3;
+  });
 }
 
 /** True when a field carries real letters/digits, not punctuation alone («.», «,.»). */

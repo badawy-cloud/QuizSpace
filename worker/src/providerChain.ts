@@ -88,6 +88,13 @@ export type ProviderOptions = {
    * providers as the last resort, so a housekeeping job never eats a student's generation quota.
    */
   preferFree?: boolean;
+  /**
+   * Arabic structured generation: Gemini Flash-Lite leads (measured best Arabic reader/writer here,
+   * 500 requests/day), Groq second (measured 2026-12-28: 5 Arabic MCQ in 2.6s, valid JSON, 31/31
+   * Arabic fields). The rest of the chain measured slow or dead that day (NIM ultra 404, NIM qwen
+   * and ZAI GLM both >75s), so Arabic work must not queue behind them.
+   */
+  arabicFirst?: boolean;
 };
 
 export const INCEPTION_MODEL = 'mercury-3';
@@ -739,6 +746,10 @@ function callGeminiVision(env: Env, messages: ProviderMessage[], options: Provid
   return callGemini(env, messages, options, GEMINI_VISION_MODEL);
 }
 
+function callGeminiText(env: Env, messages: ProviderMessage[], options: ProviderOptions) {
+  return callGemini(env, messages, options, GEMINI_VISION_MODEL);
+}
+
 const RATE_LIMIT_COOLDOWN_MS = 60_000;
 const KEY_REJECTED_COOLDOWN_MS = 10 * 60_000;
 
@@ -929,9 +940,10 @@ function visionAttempts(env: Env): Array<[ProviderCall, string, string]> {
  * model, NIM follows as the fallback with no daily cap, then the free tiers, and Workers AI ends the chain because it
  * needs no key at all. A caller that explicitly asks for xKiro (preferXkiro) still gets it first.
  */
-function textAttempts(options: ProviderOptions, now = Date.now()): Array<[ProviderCall, string, string]> {
+function textAttempts(env: Env, options: ProviderOptions, now = Date.now()): Array<[ProviderCall, string, string]> {
   const retired = mercury3Retired(now);
   const chain: Array<[ProviderCall, string, string]> = [];
+  if (options.arabicFirst && env.GEMINI_API_KEY) chain.push([callGeminiText, 'gemini', GEMINI_VISION_MODEL]);
   if (options.preferXkiro) chain.push([callXkiro, 'xkiro', XKIRO_VISION_MODEL]);
   if (retired) chain.push([callGroqText, 'groq', GROQ_TEXT_MODEL]);
   else chain.push([callInception, 'inception', INCEPTION_MODEL]);
@@ -944,7 +956,7 @@ function textAttempts(options: ProviderOptions, now = Date.now()): Array<[Provid
 
 export async function generateWithProviderChain(env: Env, messages: ProviderMessage[], options: ProviderOptions = {}): Promise<ProviderAnswer> {
   const multimodal = isMultimodal(messages);
-  const attempts: Array<[ProviderCall, string, string]> = multimodal ? visionAttempts(env) : textAttempts(options);
+  const attempts: Array<[ProviderCall, string, string]> = multimodal ? visionAttempts(env) : textAttempts(env, options);
   // Free first for housekeeping work. The order only changes, never the set: a deployment without free keys
   // behaves exactly as it did before.
   if (options.preferFree) {
