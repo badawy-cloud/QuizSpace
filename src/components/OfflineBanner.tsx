@@ -1,5 +1,5 @@
 import React from 'react';
-import { Minus, Wifi, WifiOff } from 'lucide-react';
+import { Wifi, WifiOff } from 'lucide-react';
 import { isOnline, startOfflineSync, subscribePendingOffline } from '../lib/offlineQueue';
 
 /**
@@ -14,7 +14,6 @@ export default function OfflineBanner({ lang }: { lang: 'ar' | 'en' }) {
   const ar = lang === 'ar';
   const [online, setOnline] = React.useState<boolean>(() => isOnline());
   const [pending, setPending] = React.useState(0);
-  const [folded, setFolded] = React.useState(false);
   const [showBackOnline, setShowBackOnline] = React.useState(false);
 
   React.useEffect(() => {
@@ -25,7 +24,6 @@ export default function OfflineBanner({ lang }: { lang: 'ar' | 'en' }) {
     };
     const goOffline = () => {
       setOnline(false);
-      setFolded(false);
       setShowBackOnline(false);
     };
     window.addEventListener('online', goOnline);
@@ -55,45 +53,30 @@ export default function OfflineBanner({ lang }: { lang: 'ar' | 'en' }) {
       ? 'رجع الاتصال بالإنترنت — بنزامن نتائجك المحفوظة على الجهاز.'
       : "You're back online — syncing your saved results.";
 
+  // Icon only, pinned at the top (Youssef, Dec 28): the old bottom
+  // banner covered content underneath it. Full text lives in the
+  // tooltip / accessible label.
   return (
     <div
-      className="pointer-events-none fixed inset-x-0 bottom-24 z-[9998] flex justify-center px-4 md:bottom-6"
+      className="pointer-events-none fixed start-3 top-3 z-[9998]"
       dir={ar ? 'rtl' : 'ltr'}
       role="status"
       aria-live="polite"
     >
-      {offline && folded ? (
-        <button
-          type="button"
-          onClick={() => setFolded(false)}
-          className="pointer-events-auto flex items-center gap-2 rounded-full border border-amber-500/60 bg-stone-900 px-3.5 py-2 text-xs font-bold text-amber-50 shadow-[0_4px_0_rgba(0,0,0,0.35)]"
-          aria-label={ar ? 'بدون اتصال — اضغط لعرض التفاصيل' : 'Offline — tap for details'}
-        >
-          <WifiOff className="h-4 w-4 text-amber-400" aria-hidden />
-          {ar ? 'بدون اتصال' : 'Offline'}
-          {pending > 0 ? <span className="rounded-full bg-amber-500 px-1.5 text-[11px] font-black text-stone-950">{pending}</span> : null}
-        </button>
-      ) : (
-        <div className="pointer-events-auto flex max-w-xl items-center gap-3 rounded-2xl border border-amber-500/60 bg-stone-900 px-4 py-3 shadow-[0_4px_0_rgba(0,0,0,0.35)]">
-          {offline ? (
-            <WifiOff className="h-5 w-5 shrink-0 text-amber-400" aria-hidden />
-          ) : (
-            <Wifi className="h-5 w-5 shrink-0 text-amber-400" aria-hidden />
-          )}
-          <p className="text-[13px] font-semibold leading-6 text-amber-50">{message}</p>
-          {offline ? (
-            <button
-              type="button"
-              onClick={() => setFolded(true)}
-              className="shrink-0 rounded-full p-1.5 text-amber-50/80 transition hover:bg-white/10 hover:text-amber-50"
-              aria-label={ar ? 'تصغير التنبيه' : 'Minimize notice'}
-              title={ar ? 'تصغير التنبيه' : 'Minimize notice'}
-            >
-              <Minus className="h-4 w-4" aria-hidden />
-            </button>
-          ) : null}
-        </div>
-      )}
+      <span
+        className="pointer-events-auto relative flex h-9 w-9 items-center justify-center rounded-full border border-amber-500/60 bg-stone-900 shadow-[0_3px_0_rgba(0,0,0,0.35)]"
+        title={message}
+        aria-label={message}
+      >
+        {offline ? (
+          <WifiOff className="h-4.5 w-4.5 text-amber-400" aria-hidden />
+        ) : (
+          <Wifi className="h-4.5 w-4.5 animate-pulse text-amber-400" aria-hidden />
+        )}
+        {pending > 0 ? (
+          <span className="absolute -end-1 -top-1 rounded-full bg-amber-500 px-1 text-[10px] font-black leading-4 text-stone-950">{pending}</span>
+        ) : null}
+      </span>
     </div>
   );
 }

@@ -156,7 +156,7 @@ void main() {
   });
 
   group('OfflineBanner', () {
-    testWidgets('shows the offline notice, folds to a pill, confirms sync',
+    testWidgets('icon only at the top, never a bottom banner',
         (tester) async {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
@@ -178,27 +178,23 @@ void main() {
           ),
         ),
       ));
-      // Nothing shows before the first probe knows.
-      expect(find.textContaining('بدون اتصال بالإنترنت'), findsNothing);
+      expect(find.byIcon(Icons.wifi_off_rounded), findsNothing);
 
       connectivity.reportOffline();
       await tester.pump();
-      expect(find.textContaining('أنت تتجول بدون اتصال بالإنترنت'),
-          findsOneWidget);
-      expect(find.textContaining('لن يُحفظ أي شيء على الموقع'), findsOneWidget);
-      expect(find.textContaining('1 نتيجة محفوظة'), findsOneWidget);
-      // The page underneath stays reachable: the banner is not a gate.
+      // Small wifi-off icon, pending badge, no covering text banner.
+      expect(find.byIcon(Icons.wifi_off_rounded), findsOneWidget);
+      expect(find.textContaining('أنت تتجول'), findsNothing);
+      expect(find.text('1'), findsOneWidget);
       expect(find.text('المحتوى'), findsOneWidget);
-
-      await tester.tap(find.byTooltip('تصغير التنبيه'));
-      await tester.pumpAndSettle();
-      expect(find.text('بدون اتصال'), findsOneWidget);
+      final iconTop = tester.getTopLeft(find.byIcon(Icons.wifi_off_rounded)).dy;
+      expect(iconTop, lessThan(80));
 
       connectivity.reportOnline();
       await tester.pump();
-      expect(find.textContaining('رجع الاتصال بالإنترنت'), findsOneWidget);
+      expect(find.byIcon(Icons.wifi_rounded), findsOneWidget);
       await tester.pump(const Duration(seconds: 5));
-      expect(find.textContaining('رجع الاتصال بالإنترنت'), findsNothing);
+      expect(find.byIcon(Icons.wifi_rounded), findsNothing);
     });
   });
 }
