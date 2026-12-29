@@ -41,7 +41,8 @@ export function buildGenerationPrompt(input: {
     `Write exactly ${input.count} new questions. Allowed types only: ${allowed.join(', ')}.`,
     `Exact type distribution (must match, no more no less): ${allowed.map(t => `${t}=${typeQuota(input.count, allowed)[t]}`).join(', ')}.`,
     '- Every MCQ has exactly 4 options, exactly one correct, correctIndex points to it and correctAnswer is that option text verbatim.',
-    '- True/false: text is one complete declarative statement ending in a period; options ["True", "False"] with the correct one marked.',
+    '- True/false: type MUST be exactly "tf"; text is one complete declarative statement ending in a period; options exactly ["True","False"], correctIndex 0 or 1, correctAnswer exactly "True" or "False".',
+    '- Essay: type MUST be exactly "essay"; options [], correctIndex -1, correctAnswer is the full model answer, explanation at least one sentence.',
     '- Essay: options [], correctAnswer is a model answer grounded in the material.',
     '- Ground every question and answer in the material only. Do not invent facts the material does not support.',
     '- Keep the language of the material for title, description, questions, options and explanations. Honour any difficulty named in the additional instructions.',
@@ -77,7 +78,21 @@ export interface GenerationValidation {
   questions: any[];
   dropped: number;
   grounded: number;
+  rawCount: number;
+  dropReasons: Record<string, number>;
 }
+
+const TYPE_ALIASES: Record<string, GeneratedType> = {
+  mcq:'mcq', multiple_choice:'mcq', multiplechoice:'mcq', choice:'mcq', 'اختياري':'mcq',
+  tf:'tf', true_false:'tf', truefalse:'tf', true_or_false:'tf', boolean:'tf', 'صح_وخطأ':'tf', 'صح/خطأ':'tf',
+  essay:'essay', open:'essay', open_ended:'essay', short_answer:'essay', 'مقالي':'essay',
+};
+export function normalizeGeneratedType(v: unknown): GeneratedType | null {
+  const k=String(v??'').trim().toLowerCase().replace(/[\s-]+/g,'_');
+  return TYPE_ALIASES[k] || null;
+}
+const TF_TRUE=new Set(['true','t','yes','صح','صحيح','صواب']);
+const TF_FALSE=new Set(['false','f','no','خطأ','خاطئ','غلط']);
 
 /**
  * Deterministic validation of generated rows. A row survives only with a
@@ -103,19 +118,32 @@ export function validateGeneratedRows(raw: any, input: {
   const questions: any[] = [];
   let dropped = 0;
   let grounded = 0;
+  const dropReasons: Record<string, number> = {};
+  const drop = (r: string) => { dropped += 1; dropReasons[r] = (dropReasons[r] || 0) + 1; };
   for (const item of list) {
-    const type = String(item?.type || 'mcq') as GeneratedType;
-    const text = String(item?.text || '').trim();
-    const options = Array.isArray(item?.options)
-      ? item.options.map((o: unknown) => String(o ?? '').trim()).filter(Boolean)
+    const type = normalizeGeneratedType(item?.type ?? item?.questionType ?? item?.kind) || 'mcq';
+    const text = String(item?.text ?? item?.question ?? item?.stem ?? '').trim();
+    let options = Array.isArray(item?.options ?? item?.choices)
+      ? (item.options ?? item.choices).map((o: any) => String(o?.text ?? o?.label ?? o ?? '').trim()).filter(Boolean)
       : [];
-    const correctAnswer = String(item?.correctAnswer || '').trim();
-    let correctIndex = Number.isInteger(item?.correctIndex) ? item.correctIndex : -1;
+    if (type === 'tf') {
+      const norm = options.map(o => TF_TRUE.has(o.toLowerCase()) ? 'True' : TF_FALSE.has(o.toLowerCase()) ? 'False' : o);
+      options = norm.length === 2 && norm.includes('True') && norm.includes('False') ? norm : ['True', 'False'];
+    }
+    let correctAnswer = String(item?.correctAnswer ?? item?.answer ?? item?.modelAnswer ?? item?.correct_answer ?? '').trim();
+    if (type === 'tf') {
+      const low = correctAnswer.toLowerCase();
+      if (TF_TRUE.has(low)) correctAnswer = 'True';
+      else if (TF_FALSE.has(low)) correctAnswer = 'False';
+      else if (typeof item?.correctAnswer === 'boolean') correctAnswer = item.correctAnswer ? 'True' : 'False';
+    }
+    const rawIndex = item?.correctIndex ?? item?.correct_index ?? item?.answerIndex;
+    let correctIndex = Number.isInteger(rawIndex) ? rawIndex : Number.isInteger(Number(rawIndex)) && rawIndex !== undefined && rawIndex !== '' ? Number(rawIndex) : -1;
     if (correctIndex < 0 || correctIndex >= options.length
       || signatureOf(options[correctIndex]) !== signatureOf(correctAnswer)) {
       correctIndex = options.findIndex((o: string) => signatureOf(o) === signatureOf(correctAnswer));
     }
-    const explanation = String(item?.explanation || '').trim();
+    const explanation = String(item?.explanation ?? item?.rationale ?? item?.reason ?? '').trim() || (type === 'essay' && correctAnswer.length >= 10 ? correctAnswer : '');
     // Explanation must exist and must not contradict the marked answer:
     // an explanation naming another option as the correct one is a wrong
     // key waiting to happen, so the row is invalid and correction re-asks.
@@ -133,7 +161,18 @@ export function validateGeneratedRows(raw: any, input: {
           : options.length === 2 && correctIndex >= 0
     );
     const stemKey = signatureOf(text).slice(0, 160);
-    if (!shapeOk || !stemKey || seen.has(stemKey) || perType[type] >= quota[type]) { dropped += 1; continue; }
+    if (!shapeOk || !stemKey || seen.has(stemKey) || perType[type] >= quota[type]) {
+      drop(!allowed.has(type) ? 'type_not_allowed'
+        : perType[type] >= quota[type] ? 'quota_full'
+        : seen.has(stemKey) ? 'duplicate'
+        : !isCompleteGeneratedStem(text, type) ? 'incomplete_stem'
+        : explanation.length < 10 ? 'missing_explanation'
+        : explanationContradicts ? 'explanation_contradicts'
+        : type === 'essay' ? 'essay_no_model_answer'
+        : options.length !== (type === 'mcq' ? 4 : 2) ? 'wrong_option_count'
+        : 'correct_answer_unmatched');
+      continue;
+    }
     perType[type] += 1;
     seen.add(stemKey);
     const stemTokens = text.normalize('NFKC').toLocaleLowerCase()
@@ -153,7 +192,7 @@ export function validateGeneratedRows(raw: any, input: {
     });
     if (questions.length >= input.count) break;
   }
-  return { questions, dropped, grounded };
+  return { questions, dropped, grounded, rawCount: list.length, dropReasons };
 }
 
 export interface GatewayGenerationResult {
@@ -163,6 +202,8 @@ export interface GatewayGenerationResult {
   provider: string;
   dropped: number;
   grounded: number;
+  rawCount?: number;
+  dropReasons?: Record<string, number>;
 }
 
 type ModelCall = (prompt: string) => Promise<{ text: string; provider: string }>;
@@ -201,7 +242,6 @@ async function generateChunkOnce(
     timeoutMs: Math.max(15_000, Math.min(30_000, Math.floor((input.deadlineAt ? input.deadlineAt - Date.now() : 180_000) * 0.5))),
     maxAttempts: 5, // groq(429 TPM) -> xkiro -> nim -> zai -> workers-ai; stopping at 3 stranded large TF/essay jobs
     deadlineAt: input.deadlineAt ? Date.now() + Math.floor((input.deadlineAt - Date.now()) * 0.62) : undefined,
-    // Measured 2026-12-29: 10 TF+essay = ~1.7k completion tokens. 700/q inflated Groq TPM accounting (8k/min) and 429'd parallel chunks.
     maxTokens: Math.min(6_000, Math.max(1_500, input.count * 350 + 800)),
     temperature: 0.2,
   };
@@ -249,13 +289,13 @@ async function generateChunkOnce(
         if (have[q.type] + extraQuestions.filter(e => e.type === q.type).length < quota[q.type as GeneratedType]
           && extraQuestions.length < missing) extraQuestions.push(q);
       }
-      const extra = { questions: extraQuestions, dropped: extraAll.dropped, grounded: extraAll.grounded };
+      const extra = { questions: extraQuestions, dropped: extraAll.dropped, grounded: extraAll.grounded, rawCount: extraAll.rawCount, dropReasons: extraAll.dropReasons };
       const seen = new Set(validation.questions.map(q => signatureOf(q.text)));
       const merged = [...validation.questions];
       for (const q of extra.questions) {
         if (!seen.has(signatureOf(q.text)) && merged.length < input.count) merged.push(q);
       }
-      validation = { questions: merged.map((q, i) => ({ ...q, number: i + 1 })), dropped: validation.dropped + extra.dropped, grounded: validation.grounded + extra.grounded };
+      validation = { questions: merged.map((q, i) => ({ ...q, number: i + 1 })), dropped: validation.dropped + extra.dropped, grounded: validation.grounded + extra.grounded, rawCount: validation.rawCount + extra.rawCount, dropReasons: { ...validation.dropReasons, ...Object.fromEntries(Object.entries(extra.dropReasons).map(([k,v])=>[k,(validation.dropReasons[k]||0)+v])) } };
       dropped = validation.dropped;
       provider = second.provider;
     } catch (error) {
@@ -263,7 +303,7 @@ async function generateChunkOnce(
     }
   }
   if (validation.questions.length !== input.count) {
-    throw new Error(`Generation returned ${validation.questions.length} valid questions of ${input.count} requested after correction.`);
+    throw new Error(`Generation returned ${validation.questions.length} valid questions of ${input.count} requested after correction (raw=${validation.rawCount} dropped=${JSON.stringify(validation.dropReasons)}).`);
   }
   return {
     title: String(parsed?.title || ''),
@@ -272,6 +312,8 @@ async function generateChunkOnce(
     provider: `gateway-generation (${provider})`,
     dropped,
     grounded: validation.grounded,
+    rawCount: validation.rawCount,
+    dropReasons: validation.dropReasons,
   };
 }
 
