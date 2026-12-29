@@ -218,8 +218,6 @@ export function handleDirectGenerateStream(
             type: 'complete',
             log: completionLog,
             percentage: 100,
-            ...(input.amount > 0 && result.questions.length < input.amount
-              ? { warning: `اتولد ${result.questions.length} من ${input.amount} سؤال بس.` } : {}),
             quiz: { title: result.title, description: result.description, questions: result.questions },
           });
         } catch (error) {

@@ -859,6 +859,9 @@ export function useQuizGenerator() {
       // drops the book/document reference and produces unrelated questions.
       // The creator page will retry the same uploaded source in generation mode.
       if (type === 'file_direct' && !automaticCount && generationQuestionCount > 0 && accumulatedQuestions.length < generationQuestionCount) {
+        if (extractionMode === 'generate') {
+          throw new Error(`بعد فحص الأسئلة فضل ${accumulatedQuestions.length} من ${generationQuestionCount} مطلوبة (في أسئلة مكررة أو غير مكتملة). جرّب تاني.`);
+        }
         throw new Error(`لم يُخرج المستخرج العدد المطلوب من الملف (${accumulatedQuestions.length}/${generationQuestionCount}). سيتم إعادة بناء الأسئلة من محتوى الملف نفسه دون استخدام نص المستخدم وحده.`);
       }
 

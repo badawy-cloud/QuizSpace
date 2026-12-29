@@ -119,7 +119,9 @@ async function readMaterial(
   }
   if (mime.includes('wordprocessingml') || mime.includes('msword')) {
     const copy = new Uint8Array(source.byteLength); copy.set(source);
-    const result = await mammoth.extractRawText({ arrayBuffer: copy.buffer });
+    // A legacy binary .doc (or a damaged .docx) makes mammoth throw a zip error.
+    const result = await mammoth.extractRawText({ arrayBuffer: copy.buffer })
+      .catch((error: unknown) => { throw unreadableFileError(`word file could not be opened: ${error instanceof Error ? error.message : String(error)}`); });
     return { text: result.value, pages: 0, ocrMs: 0 };
   }
   if (mime.includes('spreadsheetml') || mime.includes('ms-excel')) {

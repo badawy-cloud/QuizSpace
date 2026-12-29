@@ -188,6 +188,19 @@ async function runGatewayFileJobInPool(
     // subrequests (essay corrections died on the isolate ceiling before
     // the terminal row); create+claim remain the isolation ledger.
     const answer = await callModel(input.prompt);
+    // Close the claim: one best-effort reply, no poll. An unanswered claim can
+    // keep occupying a gateway pool slot and make the next chunks wait.
+    if (claimedByUs) {
+      try {
+        await fetchFn(`${base}/v1/assistant/reply`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${env.COSMO_ASSISTANT_TOKEN}` },
+          body: JSON.stringify({ id: gatewayId, claim_token: claimToken, reply: answer.text }),
+        });
+      } catch (error) {
+        console.warn('[gateway] generation claim could not be closed', error);
+      }
+    }
     return {
       canonicalText: answer.text,
       provider: answer.provider,

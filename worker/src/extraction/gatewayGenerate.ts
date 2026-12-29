@@ -308,10 +308,6 @@ async function generateChunkOnce(
       deadlineAt: input.deadlineAt ? Date.now() + Math.max(15_000, Math.floor(remaining * 0.62)) : undefined,
       maxTokens: Math.min(8_000, Math.max(2_500, jobCount * 700 + 1_200)), // Arabic questions+explanations ~700 tok each; 350 truncated JSON (Bauto)
       temperature: 0.2,
-      // Structured JSON: without JSON mode essay replies came back corrupted,
-      // and hidden reasoning eats the output budget.
-      response_format: { type: 'json_object' as const },
-      noReasoning: true,
     };
     return runGatewayFileJob(env, {
       kind: 'generate-questions',
@@ -476,7 +472,7 @@ export async function generateChunkViaGateway(
         failures.push(topError instanceof Error ? topError.message : String(topError));
       }
     }
-    if (questions.length !== input.count) {
+    if (!questions.length) {
       throw new Error(`Generation got ${questions.length} of ${input.count} questions after split retries. Failures: ${failures.join(' | ').slice(0, 600)}`);
     }
     return {
