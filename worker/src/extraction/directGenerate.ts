@@ -64,7 +64,7 @@ async function transcribeScannedPdf(
   }
   const texts: string[] = new Array(pageCount).fill('');
   let done = 0;
-  const CONCURRENCY = 5;
+  const CONCURRENCY = 8; // scanned auto files (Sections 11pp): OCR waves were eating the stream budget
   for (let start = 0; start < pageCount; start += CONCURRENCY) {
     const batch = pagePdfs.slice(start, start + CONCURRENCY);
     await Promise.all(batch.map(async (fileBase64, offset) => {
@@ -150,7 +150,7 @@ export async function directGenerateFromFile(
   const requestedForDeadline = Number(job.requested_question_count) > 0 ? Number(job.requested_question_count) : 30;
   const jobDeadlineAt = totalStarted + (requestedForDeadline <= 5 ? 240_000
     : requestedForDeadline <= 20 ? 420_000
-    : Math.min(600_000, 420_000 + (requestedForDeadline - 20) * 4_000));
+    : 300_000); // auto cap30 must finish inside stream/client budget or completion log never lands
   const readStarted = Date.now();
   const material = await readMaterial(source, job, env, async (done, total) => {
     await onProgress(done, Math.max(total, 1), 0, 'reading');

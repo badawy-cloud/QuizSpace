@@ -76,7 +76,8 @@ export function handleDirectGenerateStream(
           // to press retry for a short agent reply. Every attempt logs.
           let result: Awaited<ReturnType<GenerateFn>> | undefined;
           let lastError: unknown;
-          for (let attempt = 1; attempt <= 3 && !result; attempt += 1) {
+          const maxAttempts = (input.amount === 0 || input.amount > 20) ? 1 : 3; // auto-30: internal chunk top-up already retries; whole-file x3 outlived stream, no completion log
+          for (let attempt = 1; attempt <= maxAttempts && !result; attempt += 1) {
             try {
               result = await generate(bytes, job, env as any, async (done, total, _q, phase) => {
                 if (phase === 'reading') {
@@ -93,7 +94,7 @@ export function handleDirectGenerateStream(
                 error_message: `request_id=${input.requestId || 'none'} attempt ${attempt}: ${safeAiErrorMessage(attemptError)}`.slice(0, 500),
               }).catch(() => undefined);
               const msg = attemptError instanceof Error ? attemptError.message : String(attemptError);
-              if (attempt >= 3 || !/generation_failed|valid questions of|returned .* of .* requested|incomplete/i.test(msg)) throw attemptError;
+              if (attempt >= maxAttempts || !/generation_failed|valid questions of|returned .* of .* requested|incomplete/i.test(msg)) throw attemptError;
             }
           }
           if (!result) throw lastError;

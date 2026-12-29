@@ -364,7 +364,7 @@ export async function generateQuestionsFromText(
 
   // Text extraction uses one provider. Serializing sections avoids sending a
   // burst of large JSON requests that the provider rejects as overloaded.
-  const concurrency = 2; // 4 parallel chunks 429'd Groq TPM (measured); 2 keeps speed without the burst
+  const concurrency = requestedCount > 20 ? 3 : 2; // Gemini-first text chain (2026-12-29): auto-30 in 6 chunks of 5 needs 2 waves, not 3, or the stream dies before completion log
   for (let start = 0; start < sourceChunks.length; start += concurrency) {
     const batch = sourceChunks.slice(start, start + concurrency).filter((_, offset) => (chunkTargets[start + offset] || 0) > 0);
     const results = await Promise.all(batch.map(async (sourceChunk) => {
