@@ -22,13 +22,14 @@ function jsonResponse(body: unknown, ok = true) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('the stalled extraction sweep', () => {
-  it('asks for the two classes separately, and takes a processing job with no lease at all', async () => {
+  it('asks for the classes separately, and takes a processing job with no lease at all', async () => {
     const send = vi.fn(async () => undefined);
     const calls: string[] = [];
     const fetchMock = vi.fn(async (url: string) => {
       calls.push(String(url));
       if (calls.length === 1) return jsonResponse([{ id: 'job-pending', status: 'pending', user_id: 'u1' }]);
       if (calls.length === 2) return jsonResponse([{ id: 'job-dead', status: 'processing', user_id: 'u1' }]);
+      if (calls.length === 3) return jsonResponse([]);
       return jsonResponse([{ id: 'revived' }]);
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -44,9 +45,10 @@ describe('the stalled extraction sweep', () => {
     expect(calls[1]).toContain('processing_lease_expires_at.lt.');
     expect(calls[1]).toContain('processing_lease_expires_at.is.null');
     // Each revival repeats its own class's condition, so a job a live worker renewed no longer matches.
-    expect(calls[2]).toContain('status=eq.pending&updated_at=lt.');
-    expect(calls[3]).toContain('status=eq.processing&updated_at=lt.');
-    expect(calls[3]).toContain('processing_lease_expires_at.is.null');
+    expect(calls[2]).toContain('extraction_mode=eq.generate');
+    expect(calls[3]).toContain('status=eq.pending&updated_at=lt.');
+    expect(calls[4]).toContain('status=eq.processing&updated_at=lt.');
+    expect(calls[4]).toContain('processing_lease_expires_at.is.null');
     expect(send).toHaveBeenCalledTimes(2);
   });
 
