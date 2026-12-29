@@ -157,3 +157,28 @@ export async function logAiRefusal(
 export async function logGuestAiRefusal(env: Env, path: string, ip: string): Promise<void> {
   await logAiRefusal(env, { kind: 'account_required', path, ip });
 }
+
+/** Stream-start evidence row, written before origin/auth/quota gates so a
+ * request that dies at any gate still leaves an admin-visible trace tied to
+ * the client-visible request id. Operation is distinct so generate counts
+ * and success rates are not inflated. */
+export async function logGenerateStreamStart(env: Env, requestId: string, origin: string): Promise<void> {
+  const key = env.SUPABASE_SERVICE_ROLE_KEY;
+  console.log(JSON.stringify({ event: 'generate_stream_start', requestId, origin }));
+  if (!key || env.SUPABASE_URL.includes('placeholder')) return;
+  try {
+    await fetchWithTimeout(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/ai_performance_logs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', apikey: key, Authorization: `Bearer ${key}` },
+      body: JSON.stringify({
+        user_id: 'pending',
+        operation: 'generate_stream_start',
+        provider: 'cosmo-gateway',
+        model: 'agent-pool',
+        status: 'started',
+        latency_ms: 0,
+        error_message: `request_id=${requestId} origin=${origin || 'none'}`.slice(0, 200),
+      }),
+    }, 5_000);
+  } catch (e) { console.error('generate stream start log failed', e); }
+}

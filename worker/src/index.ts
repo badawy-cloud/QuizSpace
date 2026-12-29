@@ -18,6 +18,7 @@ import {
   AiProviderError,
   logAiPerformance,
   logGuestAiRefusal,
+  logGenerateStreamStart,
   safeAiErrorCategory,
   safeAiErrorMessage,
   describeAiFailure,
@@ -206,8 +207,16 @@ function getCleanQuizShareUrl(requestUrl: URL): string {
 }
 
 async function handler(request: Request, env: Env, _ctx: WorkerExecutionContext): Promise<Response> {
-  const headers = cors(request, env);
+  const headers = cors(request, env) as Record<string, string>;
   const path = routePath(request);
+  // Evidence first: a generate stream that dies at origin/rate/body/auth/quota
+  // gates used to leave no admin row at all (C20, 2026-12-29). Log the start
+  // with the client-visible request id before any gate can return.
+  if (request.method === 'POST' && path === '/api/ai/generate-file/stream') {
+    const requestId = (request.headers.get('X-QS-Request-Id') || crypto.randomUUID()).slice(0, 64);
+    headers['X-QS-Request-Id'] = requestId;
+    await logGenerateStreamStart(env, requestId, request.headers.get('Origin') || '');
+  }
 
   if (path === '/healthz' || path === '/health') {
     return json({ status: 'healthy', timestamp: new Date().toISOString(), build: SWEEP_BUILD, features: WORKER_FEATURES }, 200, { ...headers, 'X-QS-Worker-Build': SWEEP_BUILD });
