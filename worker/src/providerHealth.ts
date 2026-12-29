@@ -258,19 +258,25 @@ export class ProviderHealth {
     if (url.pathname.endsWith('/report')) {
       let body: any = null;
       try { body = await request.json(); } catch { return json({ error: 'invalid body' }, 400); }
-      const provider = typeof body?.provider === 'string' ? body.provider : '';
-      if (!provider) return json({ error: 'provider required' }, 400);
+      const reports = Array.isArray(body?.reports) ? body.reports : [body];
       const map = await this.load();
-      map[provider] = {
-        ...applyOutcome(map[provider], {
-          ok: Boolean(body.ok),
-          latencyMs: typeof body.latencyMs === 'number' ? body.latencyMs : undefined,
-          error: body.ok ? undefined : (body.error || { message: 'attempt failed' }),
-        }),
-        provider,
-      };
+      let last = '';
+      for (const entry of reports) {
+        const provider = typeof entry?.provider === 'string' ? entry.provider : '';
+        if (!provider) continue;
+        last = provider;
+        map[provider] = {
+          ...applyOutcome(map[provider], {
+            ok: Boolean(entry.ok),
+            latencyMs: typeof entry.latencyMs === 'number' ? entry.latencyMs : undefined,
+            error: entry.ok ? undefined : (entry.error || { message: 'attempt failed' }),
+          }),
+          provider,
+        };
+      }
+      if (!last) return json({ error: 'provider required' }, 400);
       await this.save(map);
-      return json({ ok: true, provider, status: map[provider].status, nextProbeAt: map[provider].nextProbeAt });
+      return json({ ok: true, provider: last, status: map[last].status, nextProbeAt: map[last].nextProbeAt });
     }
 
     return json({ error: 'not found' }, 404);

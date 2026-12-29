@@ -34,17 +34,19 @@ export async function readProviderHealth(env: Env, options: { fresh?: boolean } 
   }
 }
 
-/** Fire-and-forget: a health report must never add latency to, or fail, a student's request. */
+/** Batched + deduped: latest outcome per provider, one DO write per flush.
+ * Per-attempt reports (x2 keys) burned the subrequest ceiling mid-generation. */
+const reportBuffer = new Map<string, AttemptOutcome>();
+let reportEnv: Env | null = null;
+let reportTimer: ReturnType<typeof setTimeout> | null = null;
+
 export function reportProviderOutcome(env: Env, provider: string, outcome: AttemptOutcome): void {
-  const stub = healthStub(env);
-  if (!stub) return;
-  const write = stub.fetch('https://provider-health/report', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ provider, ...outcome }),
-  }).then(response => response.text()).then(() => { cache = null; }).catch(() => {});
-  pending.add(write);
-  void write.finally(() => { pending.delete(write); });
+  if (!healthStub(env)) return;
+  reportBuffer.set(provider, outcome);
+  reportEnv = env;
+  if (!reportTimer) {
+    reportTimer = setTimeout(() => { reportTimer = null; void flushProviderHealth(); }, 1500);
+  }
 }
 
 /**
@@ -78,8 +80,21 @@ export async function forceProbeNow(env: Env): Promise<ProviderHealthMap> {
 }
 
 export async function flushProviderHealth(): Promise<void> {
-  if (!pending.size) return;
-  await Promise.allSettled([...pending]);
+  if (reportTimer) { clearTimeout(reportTimer); reportTimer = null; }
+  if (reportBuffer.size && reportEnv) {
+    const stub = healthStub(reportEnv);
+    const reports = [...reportBuffer].map(([provider, outcome]) => ({ provider, ...outcome }));
+    reportBuffer.clear();
+    if (stub) {
+      const write = stub.fetch('https://provider-health/report', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reports }),
+      }).then(r => r.text()).then(() => { cache = null; }).catch(() => {});
+      pending.add(write);
+      void write.finally(() => { pending.delete(write); });
+    }
+  }
+  if (pending.size) await Promise.allSettled([...pending]);
 }
 
 /** Test hook: the cache outlives a request, so a test starts from a clean slate. */

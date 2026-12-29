@@ -113,7 +113,7 @@ export function buildAttemptRow(input: AiAttemptInput): Record<string, unknown> 
   };
 }
 
-async function postAttempt(env: Env, row: Record<string, unknown>) {
+async function postAttempts(env: Env, rows: Record<string, unknown>[]) {
   const url = typeof env.SUPABASE_URL === 'string' ? env.SUPABASE_URL.replace(/\/$/, '') : '';
   const key = env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !key || url.includes('placeholder')) return;
@@ -125,7 +125,7 @@ async function postAttempt(env: Env, row: Record<string, unknown>) {
       'Content-Type': 'application/json',
       Prefer: 'return=minimal',
     },
-    body: JSON.stringify(row),
+    body: JSON.stringify(rows),
   });
   if (!response.ok) {
     const detail = await response.text().catch(() => '');
@@ -134,24 +134,36 @@ async function postAttempt(env: Env, row: Record<string, unknown>) {
 }
 
 const pending = new Set<Promise<unknown>>();
+let buffered: Record<string, unknown>[] = [];
+let bufferedEnv: Env | null = null;
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
-/** Records one provider attempt. Never throws and never blocks the request. */
-export function recordAiAttempt(env: Env, input: AiAttemptInput): void {
-  let row: Record<string, unknown>;
-  try {
-    row = buildAttemptRow(input);
-  } catch {
-    return;
-  }
-  const write = postAttempt(env, row).catch(() => {});
-  pending.add(write);
-  void write.finally(() => { pending.delete(write); });
+/**
+ * Batched: one Supabase insert for many attempts. Per-attempt inserts burned
+ * the free-plan subrequest ceiling (50/invocation) mid-generation, killing
+ * top-up and the terminal log row with it.
+ */
+function scheduleFlush() {
+  if (flushTimer) return;
+  flushTimer = setTimeout(() => { flushTimer = null; void flushAiModelTelemetry(); }, 1500);
 }
 
-/** Lets the worker keep the recording alive after the response is sent (ctx.waitUntil). */
+export function recordAiAttempt(env: Env, input: AiAttemptInput): void {
+  try { buffered.push(buildAttemptRow(input)); } catch { return; }
+  bufferedEnv = env;
+  if (buffered.length >= 25) void flushAiModelTelemetry();
+  else scheduleFlush();
+}
+
 export async function flushAiModelTelemetry(): Promise<void> {
-  if (!pending.size) return;
-  await Promise.allSettled([...pending]);
+  if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+  if (buffered.length && bufferedEnv) {
+    const rows = buffered; buffered = [];
+    const write = postAttempts(bufferedEnv, rows).catch(() => {});
+    pending.add(write);
+    void write.finally(() => { pending.delete(write); });
+  }
+  if (pending.size) await Promise.allSettled([...pending]);
 }
 
 export type ModelInfo = {
