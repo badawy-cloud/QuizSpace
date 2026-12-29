@@ -722,10 +722,15 @@ export async function generateQuizFromFileStreaming(
   sourceFileName?: string,
   fileStoragePath?: string,
 ): Promise<GeneratedQuiz> {
+  const requestId = crypto.randomUUID();
+  const streamUrl = getApiUrl('/api/ai/generate-file/stream');
+  // Network evidence in console: exact host+path and the id the server logs.
+  console.info('[generate-file] request', requestId, streamUrl);
+  onProgress?.({ type: 'init', percentage: 2, message: `جارٍ إرسال الملف للايجنت… (رقم الطلب: ${requestId.slice(0, 8)})` });
   try {
-    const response = await fetchWithAuth(getApiUrl('/api/ai/generate-file/stream'), {
+    const response = await fetchWithAuth(streamUrl, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-QS-Request-Id': requestId },
       body: JSON.stringify({
         fileBase64,
         mimeType,
@@ -739,7 +744,7 @@ export async function generateQuizFromFileStreaming(
 
     if (!response.ok) {
       const payload = await response.json().catch(() => ({})) as WorkerError;
-      throw new Error(payload.error || `AI service failed (${response.status}).`);
+      throw new Error(`${payload.error || `AI service failed (${response.status}).`} (رقم الطلب: ${requestId.slice(0, 8)})`);
     }
 
     if (!response.body) {
