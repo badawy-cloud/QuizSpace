@@ -271,7 +271,8 @@ async function generateChunkOnce(
   // the first provider; count/type mismatch gets ONE correction job that
   // asks only for the missing questions, instead of rejecting everything
   // and re-asking every provider.
-  const modelOptions: { timeoutMs: number; maxAttempts: number; maxTokens: number; temperature: number; deadlineAt?: number } = {
+  const modelOptions: { timeoutMs: number; maxAttempts: number; maxTokens: number; temperature: number; deadlineAt?: number; forceGeminiFirst: boolean } = {
+    forceGeminiFirst: true, // ignore any UI/account model selection for generate-file
     timeoutMs: Math.max(12_000, Math.min(22_000, Math.floor((input.deadlineAt ? input.deadlineAt - Date.now() : 180_000) * 0.5))),
     maxAttempts: 3, // Gemini-first measured 2.9s/chunk; 5 attempts x 6 auto chunks outlived the stream
     deadlineAt: input.deadlineAt ? Date.now() + Math.floor((input.deadlineAt - Date.now()) * 0.62) : undefined,

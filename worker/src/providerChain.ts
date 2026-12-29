@@ -88,6 +88,8 @@ export type ProviderOptions = {
    * providers as the last resort, so a housekeeping job never eats a student's generation quota.
    */
   preferFree?: boolean;
+  /** Generate-from-file: Gemini leads no matter what model/effort any UI or account setting selected; preferFree/preferXkiro ordering and Gemini cooldown/parked state are ignored for the first attempt. */
+  forceGeminiFirst?: boolean;
   /** Hard cap on providers tried (latency-bound agent jobs). */
   maxAttempts?: number;
   /** Absolute job deadline: attempts stop and per-call timeouts shrink to fit. */
@@ -941,10 +943,10 @@ function textAttempts(options: ProviderOptions, now = Date.now()): Array<[Provid
   // Measured 2026-12-29 representative 5 TF+essay chunk: Gemini Flash-Lite exact 5 in 2.9s;
   // NIM ultra 404, NIM qwen >90s. Gemini was vision-only, so text generation fell to slow chain.
   chain.push([callGeminiVision, 'gemini', GEMINI_VISION_MODEL]);
-  if (options.preferXkiro) chain.push([callXkiro, 'xkiro', XKIRO_VISION_MODEL]);
+  if (options.preferXkiro && !options.forceGeminiFirst) chain.push([callXkiro, 'xkiro', XKIRO_VISION_MODEL]);
   if (retired) chain.push([callGroqText, 'groq', GROQ_TEXT_MODEL]);
   else chain.push([callInception, 'inception', INCEPTION_MODEL]);
-  if (!options.preferXkiro) chain.push([callXkiro, 'xkiro', XKIRO_VISION_MODEL]);
+  if (!options.preferXkiro || options.forceGeminiFirst) chain.push([callXkiro, 'xkiro', XKIRO_VISION_MODEL]);
   chain.push([callNimText, 'nim', NIM_TEXT_MODEL]);
   if (!retired) chain.push([callGroqText, 'groq', GROQ_TEXT_MODEL]);
   chain.push([callZaiText, 'zai', ZAI_TEXT_MODEL], [callWorkersAiText, 'workers-ai-text', WORKERS_AI_TEXT_MODEL]);
@@ -956,7 +958,7 @@ export async function generateWithProviderChain(env: Env, messages: ProviderMess
   const attempts: Array<[ProviderCall, string, string]> = multimodal ? visionAttempts(env) : textAttempts(options);
   // Free first for housekeeping work. The order only changes, never the set: a deployment without free keys
   // behaves exactly as it did before.
-  if (options.preferFree) {
+  if (options.preferFree && !options.forceGeminiFirst) {
     const freeOrder = ['nim', 'groq', 'zai', 'workers-ai-text', 'xkiro', 'inception'];
     const rank = (provider: string) => {
       const index = freeOrder.indexOf(provider);
@@ -975,7 +977,7 @@ export async function generateWithProviderChain(env: Env, messages: ProviderMess
     .some(key => sharedHealth?.[key]?.status === 'parked');
   // Skip a provider that just answered 429 or rejected its key; if that would leave nothing, ignore the cooldown
   // rather than fail the turn on a guess about the future.
-  const warm = configured.filter(([, provider]) => !isCoolingDown(provider) && !isParked(provider));
+  const warm = configured.filter(([, provider]) => (options.forceGeminiFirst && provider === 'gemini') || (!isCoolingDown(provider) && !isParked(provider)));
   const usableAll = warm.length ? warm : configured;
   const usable = options.maxAttempts ? usableAll.slice(0, Math.max(1, options.maxAttempts)) : usableAll;
   if (!usable.length) {

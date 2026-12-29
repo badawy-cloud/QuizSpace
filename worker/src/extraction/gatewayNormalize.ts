@@ -63,7 +63,7 @@ export type GatewayJobKind = 'extract-normalize' | 'generate-questions';
 
 export async function runGatewayFileJob(
   env: GatewayNormalizeEnv,
-  input: { kind: GatewayJobKind; requestId: string; uid: string; chunkIndex: number; chunkTotal: number; prompt: string; validateResponse?: (text: string) => void; modelOptions?: { timeoutMs?: number; maxTokens?: number; maxAttempts?: number; temperature?: number; deadlineAt?: number }; deadlineAt?: number },
+  input: { kind: GatewayJobKind; requestId: string; uid: string; chunkIndex: number; chunkTotal: number; prompt: string; validateResponse?: (text: string) => void; modelOptions?: { timeoutMs?: number; maxTokens?: number; maxAttempts?: number; temperature?: number; deadlineAt?: number; forceGeminiFirst?: boolean }; deadlineAt?: number },
   deps: { fetchFn?: FetchFn; callModel?: ModelCall; sleepFn?: (ms: number) => Promise<unknown>; nowFn?: () => number } = {},
 ): Promise<GatewayChunkResult> {
   // Bounded parallel isolation: at most AGENT_POOL_CONCURRENCY agent jobs
@@ -86,7 +86,7 @@ export async function runGatewayFileJob(
 
 async function runGatewayFileJobInPool(
   env: GatewayNormalizeEnv,
-  input: { kind: GatewayJobKind; requestId: string; uid: string; chunkIndex: number; chunkTotal: number; prompt: string; validateResponse?: (text: string) => void; modelOptions?: { timeoutMs?: number; maxTokens?: number; maxAttempts?: number; temperature?: number; deadlineAt?: number }; deadlineAt?: number },
+  input: { kind: GatewayJobKind; requestId: string; uid: string; chunkIndex: number; chunkTotal: number; prompt: string; validateResponse?: (text: string) => void; modelOptions?: { timeoutMs?: number; maxTokens?: number; maxAttempts?: number; temperature?: number; deadlineAt?: number; forceGeminiFirst?: boolean }; deadlineAt?: number },
   deps: { fetchFn?: FetchFn; callModel?: ModelCall; sleepFn?: (ms: number) => Promise<unknown>; nowFn?: () => number } = {},
 ): Promise<GatewayChunkResult> {
   if (!gatewayNormalizeConfigured(env)) {
@@ -166,6 +166,7 @@ async function runGatewayFileJobInPool(
       reasoning_effort: 'low',
       timeoutMs: Math.max(3_000, Math.min(input.modelOptions?.timeoutMs ?? 60_000, deadline - Date.now() - 3_000)),
       maxAttempts: input.modelOptions?.maxAttempts,
+      forceGeminiFirst: input.kind === 'generate-questions' ? true : input.modelOptions?.forceGeminiFirst,
       deadlineAt: Math.min(input.modelOptions?.deadlineAt ?? deadline, deadline - 2_000),
       validateResponse: input.validateResponse || (text => {
         if (!parseCanonicalText(text).rows.length) {
@@ -176,6 +177,21 @@ async function runGatewayFileJobInPool(
     return { text: result.text, provider: `${result.provider}/${result.model}` };
   });
   let provider = 'gateway-agent';
+  if (!claimedByUs && input.kind === 'generate-questions') {
+    // An outside assistant claimed this job first (its UI may have a bad
+    // model selected, e.g. gpt-5.6-sol, and Bauto failed on its reply).
+    // Generate-from-file ignores that selection entirely: the isolated
+    // server agent runs the Gemini-first chain itself and returns its own
+    // answer; the external claim/reply is never polled or used.
+    const answer = await callModel(input.prompt);
+    return {
+      canonicalText: answer.text,
+      provider: answer.provider,
+      requestId: input.requestId,
+      gatewayId,
+      uid: input.uid,
+    };
+  }
   if (claimedByUs) {
     const answer = await callModel(input.prompt);
     provider = answer.provider;

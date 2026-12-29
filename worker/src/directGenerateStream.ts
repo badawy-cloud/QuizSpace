@@ -69,7 +69,7 @@ export function handleDirectGenerateStream(
             extraction_mode: 'generate',
             file_mime_type: input.mimeType,
             source_file_name: (input.sourceFileName || 'source-document').slice(0, 255),
-            custom_instruction: typeof input.customInstruction === 'string' ? input.customInstruction.slice(0, 4_000) : null,
+            custom_instruction: typeof input.customInstruction === 'string' ? input.customInstruction.replace(/\b(?:gpt-[\w.-]+|model\s*[:=]\s*\S+)/gi, '').slice(0, 4_000) : null, // model selection from any UI is ignored for generate-file
             requested_question_count: input.amount > 0 ? input.amount : null,
           } as any;
           // Incomplete count is retried server-side: the member never has
@@ -113,7 +113,7 @@ export function handleDirectGenerateStream(
             kept: result.questions.length,
             status: 'success',
             latency_ms: Date.now() - started,
-            error_message: `request_id=${input.requestId || 'none'} raw=${result.rawCount ?? result.questions.length} dropped=${JSON.stringify(result.dropReasons || {})}`.slice(0, 500),
+            error_message: `request_id=${input.requestId || 'none'} chain=gemini-first raw=${result.rawCount ?? result.questions.length} dropped=${JSON.stringify(result.dropReasons || {})}`.slice(0, 500),
           }).catch((e: unknown) => ({ ok: false, details: safeAiErrorMessage(e) }));
           send({
             type: 'complete',
@@ -133,7 +133,7 @@ export function handleDirectGenerateStream(
             model: 'agent-pool',
             status: 'error',
             latency_ms: Date.now() - started,
-            error_message: `request_id=${input.requestId || 'none'} ${detail}`.slice(0, 500),
+            error_message: `request_id=${input.requestId || 'none'} chain=gemini-first ${detail}`.slice(0, 500),
           }).catch((e: unknown) => ({ ok: false, details: safeAiErrorMessage(e) }));
           send({
             type: 'error',
