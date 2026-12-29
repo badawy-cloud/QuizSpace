@@ -1,0 +1,130 @@
+/**
+ * Synchronous streaming generate-from-file (2026-12-29): upload -> server
+ * reads -> gateway agent -> questions return in the SAME response as SSE
+ * progress + a final complete event. No extraction_jobs row, no polling,
+ * no resume — that architecture stalled at 55% with no admin log entry.
+ * Extraction jobs remain for literal extraction only.
+ * Every attempt writes one ai_performance_logs row (success or error).
+ */
+import { directGenerateFromFile } from './extraction/directGenerate';
+import { FileJobError } from './extraction/fileJobErrors';
+import { logAiPerformance, safeAiErrorMessage } from './services/aiLogger';
+import type { Env } from './platform';
+
+export interface DirectGenerateStreamInput {
+  fileBase64: string;
+  mimeType: string;
+  amount: number;
+  customInstruction?: string;
+  sourceFileName?: string;
+}
+
+type GenerateFn = typeof directGenerateFromFile;
+type LogFn = typeof logAiPerformance;
+
+export function handleDirectGenerateStream(
+  input: DirectGenerateStreamInput,
+  env: Env,
+  userId: string,
+  authHeader: string,
+  origin: string,
+  deps: { generate?: GenerateFn; log?: LogFn } = {},
+): Response {
+  const generate = deps.generate || directGenerateFromFile;
+  const log = deps.log || logAiPerformance;
+  const started = Date.now();
+  const encoder = new TextEncoder();
+  let percentage = 5;
+  let closed = false;
+
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const send = (event: Record<string, unknown>) => {
+        if (closed) return;
+        try { controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`)); } catch { closed = true; }
+      };
+      const progress = (pct: number, message: string) => {
+        percentage = Math.max(percentage, Math.min(95, Math.round(pct)));
+        send({ type: 'progress', percentage, message });
+      };
+      // Heartbeat: the bar moves and the connection stays provably alive
+      // while the agent thinks — never a silent 55% again.
+      const heartbeat = setInterval(() => {
+        progress(Math.min(94, percentage + 2), 'الايجنت بيحلّل الملف وبيعمل الأسئلة…');
+      }, 8_000);
+
+      void (async () => {
+        try {
+          send({ type: 'init', percentage, message: 'وصل الملف، جارٍ قراءته…' });
+          const bytes = Uint8Array.from(atob(input.fileBase64), c => c.charCodeAt(0));
+          const job = {
+            id: crypto.randomUUID(),
+            user_id: userId,
+            extraction_mode: 'generate',
+            file_mime_type: input.mimeType,
+            source_file_name: (input.sourceFileName || 'source-document').slice(0, 255),
+            custom_instruction: typeof input.customInstruction === 'string' ? input.customInstruction.slice(0, 4_000) : null,
+            requested_question_count: input.amount > 0 ? input.amount : null,
+          } as any;
+          const result = await generate(bytes, job, env as any, async (done, total, _q, phase) => {
+            if (phase === 'reading') {
+              progress(10 + (total > 0 ? (done / total) * 35 : 0), `جارٍ قراءة شرح الملف (${done} من ${total})…`);
+            } else {
+              progress(50 + (total > 0 ? (done / total) * 45 : 0), 'الايجنت بيولّد الأسئلة من شرح الملف…');
+            }
+          });
+          await log(env, authHeader, {
+            user_id: userId,
+            operation: 'generate_questions',
+            provider: 'cosmo-gateway',
+            model: 'agent-pool',
+            chunk_count: result.chunks,
+            total_pages: result.timings.pages || undefined,
+            transcript_chars: result.timings.materialChars,
+            kept: result.questions.length,
+            status: 'success',
+            latency_ms: Date.now() - started,
+          });
+          send({
+            type: 'complete',
+            percentage: 100,
+            quiz: { title: result.title, description: result.description, questions: result.questions },
+          });
+        } catch (error) {
+          const detail = safeAiErrorMessage(error);
+          await log(env, authHeader, {
+            user_id: userId,
+            operation: 'generate_questions',
+            provider: 'cosmo-gateway',
+            model: 'agent-pool',
+            status: 'error',
+            latency_ms: Date.now() - started,
+            error_message: detail,
+          }).catch(() => undefined);
+          send({
+            type: 'error',
+            message: error instanceof FileJobError
+              ? error.memberMessage
+              : 'تعذّر توليد الأسئلة من الملف دلوقتي. مفيش حاجة اتخصمت منك، جرّب تاني بعد شوية.',
+          });
+        } finally {
+          clearInterval(heartbeat);
+          closed = true;
+          try { controller.close(); } catch { /* already closed */ }
+        }
+      })();
+    },
+    cancel() { closed = true; },
+  });
+
+  return new Response(stream, {
+    headers: {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'Access-Control-Allow-Origin': origin || '*',
+      'Access-Control-Allow-Credentials': 'true',
+      Vary: 'Origin',
+    },
+  });
+}

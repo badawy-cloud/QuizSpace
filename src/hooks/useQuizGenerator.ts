@@ -8,7 +8,7 @@ import { Question, Quiz, GeneratedQuiz } from '../types';
 import type { GenerationCoverage } from '../types';
 import { generateQuizWithFallback, validateAndCleanQuiz } from './useQuizzes';
 import { ocrAttachment } from '../lib/cosmoOcr';
-import { createExtractionJob, getExtractionJob, generateQuizFromTranscription } from '../services/aiWorkerClient';
+import { createExtractionJob, getExtractionJob, generateQuizFromTranscription, generateQuizFromFileStreaming } from '../services/aiWorkerClient';
 import { recordScanPage, scanRunKey } from '../lib/scanPageLedger';
 import { withPageTimeout } from '../lib/pageRequestTimeout';
 import { mergeGenerationCoverage, publishGenerationCoverage } from '../lib/generationCoverage';
@@ -615,6 +615,47 @@ export function useQuizGenerator() {
         lastGenerationError = generated.lastError;
       } else if (type === 'file_direct' && scanPdfPages) {
         await runScannedPdfPipeline();
+      } else if (type === 'file_direct' && extractionMode === 'generate' && !existingJobId) {
+        // Direct synchronous stream: file -> agent -> questions in one
+        // response. No extraction_jobs polling/resume for generation.
+        let fileForStream = sourceFile;
+        if (!fileForStream && fileUri) {
+          const dataUrl = fileUri.startsWith('data:') ? fileUri : `data:${mimeType || 'application/pdf'};base64,${fileUri}`;
+          const blob = await (await fetch(dataUrl)).blob();
+          fileForStream = new File([blob], fileUploadName || 'source-document', { type: mimeType || 'application/pdf' });
+        }
+        if (!fileForStream) throw new Error('لم يتم العثور على محتوى المستند.');
+        const buffer = new Uint8Array(await fileForStream.arrayBuffer());
+        let binary = '';
+        for (let i = 0; i < buffer.length; i += 0x8000) {
+          binary += String.fromCharCode(...buffer.subarray(i, i + 0x8000));
+        }
+        const streamed = await generateQuizFromFileStreaming(
+          btoa(binary),
+          mimeType || fileForStream.type || 'application/pdf',
+          customInstruction,
+          event => setProgress({
+            current: 0,
+            total: 1,
+            percentage: event.percentage ?? 5,
+            stage: (event.percentage ?? 0) >= 50 ? 'generating' : 'analyzing',
+            message: event.message || 'جارٍ توليد الأسئلة من شرح الملف…',
+          }),
+          'generate',
+          totalQuestions || 0,
+          fileUploadName || fileForStream.name,
+        );
+        const fileQuestions = filterValidGeneratedQuestions(streamed.questions || []);
+        const cleaned = persist
+          ? validateAndCleanQuiz({ title: streamed.title, description: streamed.description, questions: fileQuestions })
+          : {
+              title: streamed.title?.trim() || 'اختبار مخصص جديد',
+              description: streamed.description?.trim() || 'أسئلة مولدة من محتوى الملف',
+              questions: draftQuestionsFromJob(fileQuestions),
+            };
+        if (!finalTitle && cleaned.title) finalTitle = cleaned.title;
+        if (!finalDescription && cleaned.description) finalDescription = cleaned.description;
+        accumulatedQuestions = cleaned.questions;
       } else if (type === 'file_direct') {
         setProgress({
           current: 0,

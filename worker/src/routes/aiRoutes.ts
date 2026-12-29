@@ -1,6 +1,7 @@
 import * as mammoth from 'mammoth';
 import { stripEmoji } from '../cosmoText';
 import { handleStreamingExtraction } from '../streaming';
+import { handleDirectGenerateStream } from '../directGenerateStream';
 import { LessonStepScanner } from '../lessonStream';
 import { extractPdfTextContent, extractQuestionsFromText } from '../documentExtraction';
 import { transcribeAudio, transcribeWithGemini } from '../audioTranscribe';
@@ -2210,6 +2211,22 @@ export async function handleAiRoutes(
     const streamQuota = await checkAiDailyCap(env, userId, 'generation', { failClosed: true });
     if (!streamQuota.ok) {
       return json({ error: streamQuota.message, code: streamQuota.code }, streamQuota.status ?? 429, headers);
+    }
+    // Generation is a direct synchronous stream: file -> agent -> questions
+    // in this same response. No extraction_jobs polling/resume (that path
+    // stalled at 55% unlogged); jobs remain for literal extraction only.
+    if (body.extractionMode === 'generate') {
+      const amount = Number.isInteger(body.amount) && body.amount >= 0 && body.amount <= 500 ? body.amount : 0;
+      return handleDirectGenerateStream(
+        {
+          fileBase64: body.fileBase64,
+          mimeType: body.mimeType,
+          amount,
+          customInstruction: typeof body.customInstruction === 'string' ? body.customInstruction : undefined,
+          sourceFileName: typeof body.sourceFileName === 'string' ? body.sourceFileName : undefined,
+        },
+        env, userId, authHeader, request.headers.get('Origin') || '',
+      );
     }
     return handleStreamingExtraction(
       body.fileBase64,

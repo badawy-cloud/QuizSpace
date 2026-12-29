@@ -702,6 +702,8 @@ export async function generateQuizFromFileStreaming(
   customInstruction?: string,
   onProgress?: (progress: StreamProgress) => void,
   extractionMode: 'literal' | 'generate' = 'literal',
+  amount = 0,
+  sourceFileName?: string,
 ): Promise<GeneratedQuiz> {
   try {
     const response = await fetchWithAuth(getApiUrl('/api/ai/generate-file/stream'), {
@@ -712,6 +714,8 @@ export async function generateQuizFromFileStreaming(
         mimeType,
         customInstruction,
         extractionMode,
+        amount,
+        sourceFileName,
       }),
     });
 
@@ -751,7 +755,12 @@ export async function generateQuizFromFileStreaming(
           if (parsed.type === 'complete' && parsed.quiz) {
             finalQuiz = parsed.quiz;
           }
+          if (parsed.type === 'error') {
+            throw new Error(parsed.message || 'تعذّر توليد الأسئلة من الملف.');
+          }
         } catch (e) {
+          // A server error event is the answer, not a parse failure.
+          if (e instanceof Error && /تعذّر|مفيش|رفضت|مقدرناش|الملف اتقرا|قرينا مادة/.test(e.message)) throw e;
           console.warn('Failed to parse SSE message:', e);
         }
       }
