@@ -367,7 +367,7 @@ export async function generateQuestionsFromText(
 
   // Text extraction uses one provider. Serializing sections avoids sending a
   // burst of large JSON requests that the provider rejects as overloaded.
-  const concurrency = requestedCount > 20 ? 3 : 2; // Gemini-first text chain (2026-12-29): auto-30 in 6 chunks of 5 needs 2 waves, not 3, or the stream dies before completion log
+  const concurrency = requestedCount >= 20 ? 4 : 2; // manual-20: 4 chunks one wave (2 waves starved top-up deadline); auto-30: 6 chunks, 2 waves of 3 // Gemini-first text chain (2026-12-29): auto-30 in 6 chunks of 5 needs 2 waves, not 3, or the stream dies before completion log
   for (let start = 0; start < sourceChunks.length; start += concurrency) {
     const batch = sourceChunks.slice(start, start + concurrency)
       .map((sourceChunk, offset) => ({ sourceChunk, chunkIndex: start + offset }))
@@ -503,7 +503,7 @@ export async function generateQuestionsFromText(
       if (keptPerType[t] > (fullQuota as any)[t]) allQuestions.splice(i, 1);
     }
   }
-  for (let topUpRound = 0; topUpRound < 4 && allQuestions.length < requestedCount && deadlineAt - Date.now() > 20_000; topUpRound += 1) {
+  for (let topUpRound = 0; topUpRound < 8 && allQuestions.length < requestedCount && deadlineAt - Date.now() > 15_000; topUpRound += 1) {
     try {
       const missing = Math.min(5, requestedCount - allQuestions.length);
       const fullQuota = typeQuota(requestedCount, allowedTypes as any);
@@ -513,15 +513,24 @@ export async function generateQuestionsFromText(
       // Scale needed quota down to this round's missing cap, keeping types.
       let quotaSum = neededQuota.mcq + neededQuota.tf + neededQuota.essay;
       while (quotaSum > missing) { const t = (['essay','tf','mcq'] as const).find(k => neededQuota[k] > 0)!; neededQuota[t] -= 1; quotaSum -= 1; }
+      // 29/30: asking for exactly 1 repeatedly returned a duplicate stem
+      // that dedupe rejected. Ask for extra candidates of the needed types
+      // and merge only the shortfall.
+      const candidateCount = missing <= 3 ? Math.min(5, missing + 2) : missing;
+      const candidateQuota = { mcq: neededQuota.mcq, tf: neededQuota.tf, essay: neededQuota.essay };
+      { let sum = candidateQuota.mcq + candidateQuota.tf + candidateQuota.essay;
+        const order = (['essay','tf','mcq'] as const).filter(k => neededQuota[k] > 0);
+        let i = 0; while (sum < candidateCount && order.length) { candidateQuota[order[i % order.length]] += 1; sum += 1; i += 1; } }
+      const rotateAt = text.length > 8_000 ? Math.floor((topUpRound * 2_667) % Math.max(1, text.length - 8_000)) : 0;
       const gateway = await generateChunkViaGateway(env as any, {
-        material: stripInternalMarkers(sampleMaterial(text, 8_000)),
-        count: missing,
-        exactQuota: neededQuota,
+        material: stripInternalMarkers(text.length > 8_000 ? text.slice(rotateAt, rotateAt + 8_000) : sampleMaterial(text, 8_000)),
+        count: candidateCount,
+        exactQuota: candidateQuota,
         uid: await anonymousUid(env, job.user_id),
-        chunkIndex: sourceChunks.length,
+        chunkIndex: sourceChunks.length + topUpRound,
         chunkTotal: sourceChunks.length + 1,
         allowedTypes,
-        customInstruction: `${job.custom_instruction || ''}\nDo not repeat these stems: ${allQuestions.map(q => q.text).join(' | ').slice(0, 1500)}`,
+        customInstruction: `${job.custom_instruction || ''}\nDo not repeat these stems: ${allQuestions.map(q => q.text).join(' | ').slice(0, 4000)}`,
         deadlineAt,
       });
       providers.add(gateway.provider);

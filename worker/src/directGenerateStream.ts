@@ -35,7 +35,18 @@ export function handleDirectGenerateStream(
   deps: { generate?: GenerateFn; log?: LogFn; download?: typeof downloadSourceFile; remove?: typeof deleteSourceFile; executionCtx?: { waitUntil(p: Promise<unknown>): void } } = {},
 ): Response {
   const generate = deps.generate || directGenerateFromFile;
-  const log = deps.log || logAiPerformance;
+  const rawLog = deps.log || logAiPerformance;
+  // Terminal row must land: one silent insert failure left admin with only
+  // START (manual-20). Retry the write itself before giving up.
+  const log: LogFn = async (...args: any[]) => {
+    let last: any;
+    for (let i = 0; i < 3; i += 1) {
+      try { last = await (rawLog as any)(...args); if (!last || last.ok !== false) return last; }
+      catch (e) { last = { ok: false, details: safeAiErrorMessage(e) }; }
+      if (i < 2) await new Promise(r => setTimeout(r, 400 * (i + 1)));
+    }
+    return last;
+  };
   const started = Date.now();
   const encoder = new TextEncoder();
   let percentage = 5;
