@@ -35,6 +35,20 @@ describe('Cosmo mobile tap + glow contract (owner 2026-12-28)', () => {
     expect(hero).not.toContain('m-auto w-full');
   });
 
+  it('plus/attach tap never opens keyboard, and image attach is its own row', () => {
+    const plus = promptBar.slice(promptBar.indexOf('aria-label={labels.addSources}'));
+    const handler = plus.slice(0, plus.indexOf('</button>'));
+    expect(handler).toContain('e.stopPropagation()');
+    expect(handler).toContain('inputRef.current?.blur()');
+    expect(handler).not.toContain('focusInput()');
+    expect(promptBar).toContain('if (!row.attach) focusInput()');
+    expect(promptBar).toContain('onAttach?.(row.attach)');
+    expect(aiChat).toContain("attach: 'image'");
+    expect(aiChat).toContain("attach: 'file'");
+    expect(aiChat).toContain("kind === 'image') imageInputRef.current?.click()");
+    expect(aiChat).toContain('data:${selectedAttachment.mimeType};base64,');
+  });
+
   it('composer has no green glow/sparkles', () => {
     expect(promptBar).not.toContain('prompt-bar__sparks');
     expect(promptCss).not.toContain('.prompt-bar__sparks');

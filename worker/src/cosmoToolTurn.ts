@@ -18,6 +18,7 @@
  */
 import {
   COSMO_MAX_TOOL_ROUNDS,
+  buildCosmoImagePrompt,
   decideCosmoDeterministicRoute,
   detectFileIntent,
   detectImageIntent,
@@ -114,6 +115,9 @@ export async function runCosmoToolTurn(args: CosmoToolTurnArgs): Promise<CosmoTo
   const requestTextForEarly = () => work.filter((message: any) => message.role === 'user').slice(-6)
     .map((message: any) => (typeof message.content === 'string' ? message.content : ''))
     .join('\n');
+  const imagePromptFromContext = () => buildCosmoImagePrompt(prompt, work
+    .filter((message: any) => (message.role === 'user' || message.role === 'assistant') && typeof message.content === 'string')
+    .map((message: any) => ({ role: message.role, text: message.content })));
 
   // Deterministic routing BEFORE any model reply: a clear Arabic image or
   // designed-question-pages request invokes its tool directly. The live
@@ -123,7 +127,7 @@ export async function runCosmoToolTurn(args: CosmoToolTurnArgs): Promise<CosmoTo
   if (deterministicRoute === 'generate_image') {
     emit({ cosmo_tool: { name: 'generate_image', status: 'running' } });
     const outcome = await runCosmoTool(
-      { name: 'generate_image', args: { prompt: prompt.slice(0, 1000), caption: prompt.slice(0, 80) } },
+      { name: 'generate_image', args: { prompt: imagePromptFromContext(), caption: prompt.slice(0, 80) } },
       { ...ctx, requestText: requestTextForEarly(), state },
     );
     emit({ cosmo_tool: { name: 'generate_image', status: outcome.ok ? 'done' : 'error', label: outcome.label } });
@@ -255,7 +259,7 @@ export async function runCosmoToolTurn(args: CosmoToolTurnArgs): Promise<CosmoTo
   if (!actionsRun.includes('image') && detectImageIntent(prompt)) {
     emit({ cosmo_tool: { name: 'generate_image', status: 'running' } });
     const outcome = await runCosmoTool(
-      { name: 'generate_image', args: { prompt: prompt.slice(0, 1000), caption: prompt.slice(0, 80) } },
+      { name: 'generate_image', args: { prompt: imagePromptFromContext(), caption: prompt.slice(0, 80) } },
       { ...ctx, requestText: requestTextFor(), state },
     );
     emit({ cosmo_tool: { name: 'generate_image', status: outcome.ok ? 'done' : 'error', label: outcome.label } });

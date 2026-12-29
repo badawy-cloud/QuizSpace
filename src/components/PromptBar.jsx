@@ -413,7 +413,7 @@ export default function PromptBar({
     const head = token ? draft.slice(0, token.start) : draft;
     if (row.attach) {
       setDraft(head);
-      Promise.resolve(latest.current.onAttach?.()).then(files => {
+      Promise.resolve(latest.current.onAttach?.(row.attach)).then(files => {
         if (!files) return;
         setAttachments(a => [...a, ...(Array.isArray(files) ? files : [files])]);
       });
@@ -424,7 +424,10 @@ export default function PromptBar({
     }
     setPlusOpen(false);
     setDismissed(false);
-    focusInput();
+    // Attaching must never focus the field: on mobile that opened the keyboard
+    // over the file picker. Only a text-inserting pick returns focus.
+    if (!row.attach) focusInput();
+    else inputRef.current?.blur();
   };
 
   const send = () => {
@@ -676,6 +679,7 @@ export default function PromptBar({
               setModelOpen(false);
               setEffortOpen(false);
               setActive(0);
+              inputRef.current?.blur();
               setPlusOpen(v => !v);
             }}
           >

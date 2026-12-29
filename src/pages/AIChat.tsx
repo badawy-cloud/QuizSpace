@@ -38,6 +38,7 @@ import {
   Check,
   Copy,
   Paperclip,
+  ImagePlus,
   Globe,
   X,
 } from 'lucide-react';
@@ -464,6 +465,7 @@ export default function AIChat({
 
   const [quickSuggestions, setQuickSuggestions] = useState<QuickSuggestion[]>([]);
   const retryAttachmentRef = useRef<ChatAttachment | null>(null);
+  const sendingRef = useRef(false);
   const [activityState, setActivityState] = useState<OrbState>('working');
 
   // Sidebar & Conversations
@@ -719,7 +721,8 @@ export default function AIChat({
     const attachmentForRequest = attachmentOverride || selectedAttachment || selectedAttachmentRef.current;
     const extraAttachmentForRequest = extraAttachmentRef.current;
     if (!trimmed && !attachmentForRequest) return;
-    if (isAnalyzing) return;
+    if (isAnalyzing || sendingRef.current) return;
+    sendingRef.current = true;
 
     retryAttachmentRef.current = attachmentForRequest;
     const displayText = trimmed || (isAr ? 'مرفق: ' + (attachmentForRequest?.name || 'ملف') : 'Attachment: ' + (attachmentForRequest?.name || 'file'));
@@ -1049,6 +1052,7 @@ export default function AIChat({
       setStreamingText('');
     } finally {
       setIsAnalyzing(false);
+      sendingRef.current = false;
       setStreamingText('');
       streamAbortRef.current = null;
     }
@@ -1069,11 +1073,15 @@ export default function AIChat({
       }]);
     }
     setIsAnalyzing(false);
+      sendingRef.current = false;
     setStreamingText('');
   };
 
-  const handlePromptAttach = () => {
-    fileInputRef.current?.click();
+  const handlePromptAttach = (kind?: string) => {
+    // Images have their own picker; the file picker accepts documents only,
+    // so routing every attach there made pictures unattachable.
+    if (kind === 'image') imageInputRef.current?.click();
+    else fileInputRef.current?.click();
   };
 
   const handlePromptDictate = (): Promise<string> => {
@@ -1333,6 +1341,7 @@ export default function AIChat({
     setActiveConversationId(null);
     setMessages([]);
     setIsAnalyzing(false);
+      sendingRef.current = false;
     setStreamingText('');
     setLastError(null);
     setQuickSuggestions([]);
@@ -1803,7 +1812,7 @@ export default function AIChat({
                 style={{ background: theme.SURFACE, borderColor: 'rgba(42,195,187,0.3)' }}
               >
                 {selectedAttachment.kind === 'image' ? (
-                  <img src={selectedAttachment.data} alt="Preview" className="h-12 w-12 rounded-lg object-cover border" style={{ borderColor: theme.BORDER }} />
+                  <img src={`data:${selectedAttachment.mimeType};base64,${selectedAttachment.data}`} alt="Preview" className="h-12 w-12 rounded-lg object-cover border" style={{ borderColor: theme.BORDER }} />
                 ) : (
                   <div className="w-10 h-10 rounded-lg flex items-center justify-center bg-[#007472]/15 text-[#007472] dark:bg-[#2AC3BB]/15 dark:text-[#2AC3BB]">
                     <FileText className="w-5 h-5" />
@@ -1920,7 +1929,8 @@ export default function AIChat({
                     : (isAr ? `اسأل ${ASSISTANT_NAME_AR} أي سؤال دراسي، أو اطلب تلخيص ملف، أو ابحث في اختباراتك...` : `Ask ${ASSISTANT_NAME_EN} anything, request a summary, or search your quizzes...`)
                 }
                 sources={[
-                  { key: 'files', name: isAr ? 'ملفات وصور' : 'Photos & files', description: isAr ? 'ارفع من جهازك' : 'Upload from this device', icon: Paperclip, attach: true },
+                  { key: 'image', name: isAr ? 'صورة' : 'Image', description: isAr ? 'ارفع صورة وكوزمو يقراها ويشرحها' : 'Upload an image for Cosmo to read', icon: ImagePlus, attach: 'image' },
+                  { key: 'files', name: isAr ? 'ملف' : 'File', description: isAr ? 'PDF أو Word أو غيره من جهازك' : 'PDF, Word and more from this device', icon: Paperclip, attach: 'file' },
                   { key: 'web', name: isAr ? 'بحث في الويب' : 'Web search', description: isAr ? 'نتائج مباشرة' : 'Live results', icon: Globe },
                 ]}
                 commands={[

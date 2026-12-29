@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decideCosmoDeterministicRoute, detectImageIntent, detectQuestionPagesIntent, detectQuizIntent, imagePromptBlocked, parseQuestionsFromText, parseToolCall, runCosmoTool } from './cosmoTools';
+import { buildCosmoImagePrompt, decideCosmoDeterministicRoute, detectImageIntent, detectQuestionPagesIntent, detectQuizIntent, imagePromptBlocked, parseQuestionsFromText, parseToolCall, runCosmoTool } from './cosmoTools';
 import { COSMO_FILE_DONE_TEXT, COSMO_FILE_PREPARING_TEXT, fileDeliveryText, COSMO_TOOL_INSTRUCTION, COSMO_FILE_NUDGE } from './cosmoTools';
 
 describe('cosmo tool calls', () => {
@@ -178,6 +178,15 @@ describe('Cosmo image generation tool (owner 2026-12-28)', () => {
     expect(parsed).toHaveLength(2);
     expect(parsed[0].options).toEqual(['التخمر', 'التنفس']);
     expect(parsed[0].answer).toContain('التخمر');
+  });
+  it('regression: deictic image request carries conversation subject, never a generic robot', () => {
+    const prompt = buildCosmoImagePrompt('لا أنا عاوزك تعملي صوره توضح ده', [
+      { role: 'user', text: 'اشرحلي الحب من ناحية نفسية واجتماعية' },
+      { role: 'assistant', text: 'الحب مرتبط بالمخ والهرمونات: الدوبامين للمكافأة، والأوكسيتوسين للارتباط، والسيروتونين للمزاج، مع عوامل نفسية واجتماعية.' },
+    ]);
+    for (const term of ['dopamine', 'oxytocin', 'serotonin', 'human brain', 'hearts']) expect(prompt).toContain(term);
+    expect(prompt).toContain('no robot');
+    expect(prompt).not.toMatch(/female robot|robot woman/i);
   });
   it('parseToolCall accepts generate_image', () => {
     const call = parseToolCall('<tool_call>{"name":"generate_image","args":{"prompt":"a cow","caption":"بقرة"}}</tool_call>');

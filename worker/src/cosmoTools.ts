@@ -322,6 +322,49 @@ export function decideCosmoDeterministicRoute(prompt: string): CosmoDeterministi
   return null;
 }
 
+const IMAGE_ELEMENT_TERMS: Array<[RegExp, string]> = [
+  [/دوبامين|dopamine/i, 'dopamine'],
+  [/أوكسيتوسين|اوكسيتوسين|oxytocin/i, 'oxytocin'],
+  [/سيروتونين|serotonin/i, 'serotonin'],
+  [/أدرينالين|ادرينالين|adrenaline/i, 'adrenaline'],
+  [/كورتيزول|cortisol/i, 'cortisol'],
+  [/المخ|الدماغ|brain/i, 'human brain'],
+  [/القلب|قلوب|heart/i, 'hearts'],
+  [/الحب|love/i, 'love and hearts'],
+  [/نفسي|psycholog/i, 'psychological factors'],
+  [/اجتماعي|social/i, 'social factors'],
+  [/هرمون|hormone/i, 'hormones'],
+  [/كرش|rumen/i, 'cow rumen'],
+  [/بقرة|بقر|cow/i, 'cow'],
+];
+
+/**
+ * The image prompt for a deterministic image turn. The user's own words are often deictic
+ * («اعملي صورة توضح ده» — "make a picture explaining THIS"), and sending only those words to
+ * the image model produced a generic female robot unrelated to a conversation about love,
+ * dopamine, oxytocin and serotonin. The prompt therefore carries the recent conversation
+ * subject and the explicit elements named in it, and forbids the generic robot/AI cliché
+ * unless the member actually asked for a robot.
+ */
+export function buildCosmoImagePrompt(prompt: string, history: Array<{ role: string; text: string }>): string {
+  const request = String(prompt || '').trim();
+  const recent = history.filter(m => m.text && m.text.trim() !== request).slice(-6);
+  const lastAssistant = [...recent].reverse().find(m => m.role === 'assistant')?.text || '';
+  const contextText = recent.map(m => m.text).join('\n');
+  const elements = IMAGE_ELEMENT_TERMS.filter(([re]) => re.test(contextText) || re.test(request)).map(([, en]) => en);
+  const wantsRobot = /روبوت|robot|android/i.test(request);
+  const subject = (lastAssistant || contextText).replace(/\s+/g, ' ').trim().slice(0, 700);
+  const parts = [
+    'Educational infographic illustration, clean flat vector style, clearly about the exact subject below.',
+    subject ? `Subject from the conversation: ${subject}` : '',
+    elements.length ? `Must explicitly show and label: ${[...new Set(elements)].join(', ')}.` : '',
+    `User request: ${request}`,
+    'Short English labels only, large and legible. No unrelated characters or objects.',
+    wantsRobot ? '' : 'Strictly no robot, no android, no generic AI assistant character, no futuristic woman.',
+  ].filter(Boolean);
+  return parts.join(' ').slice(0, 1000);
+}
+
 export interface ParsedQuestionPage { text: string; options?: string[]; answer?: string }
 
 /**
