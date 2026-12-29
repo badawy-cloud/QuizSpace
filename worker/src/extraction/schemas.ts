@@ -497,9 +497,17 @@ export function repairGeneratedQuestions(questions: any[]): any[] {
 }
 
 export function isCompleteGeneratedStem(text: unknown, type?: string): boolean {
-  const stem = String(text || '').trim();
+  // Strip a leading enumeration ("1. ", "سؤال 2:") models sometimes add.
+  const stem = String(text || '').trim().replace(/^(?:سؤال\s*)?\d+\s*[.):\-]\s*/, '');
   const words = stem.split(/\s+/).filter(Boolean);
-  if (words.length < 3 && !/^(explain|describe|discuss|اشرح|صف|ناقش)\b/i.test(stem)) return false;
+  // NOTE: \b is ASCII-only in JS, so /^(اشرح|ناقش)\b/ NEVER matches Arabic
+  // (Arabic letter + space is not a word boundary). That silently dropped
+  // every Arabic essay task stem without ؟ ("اشرح دور الكلى...") while MCQ
+  // (ends ؟) and TF (declarative branch) passed — essay-only/pairs/auto
+  // returned 0 in production while the English direct test passed
+  // (2026-12-29). Arabic starters need a whitespace/punctuation lookahead.
+  if (words.length < 3 && !/^(?:explain|describe|discuss)\b/i.test(stem)
+    && !/^(?:اشرح|صف|ناقش)(?=\s|$)/.test(stem)) return false;
   // A generated stem must read as a whole question/task, never a lecture
   // fragment such as "Production in economy refers to" or "into outputs".
   if (/[?؟]$/.test(stem) || /_{2,}|\.{3}|…/.test(stem)) return true;
@@ -512,7 +520,7 @@ export function isCompleteGeneratedStem(text: unknown, type?: string): boolean {
     && !/(?:إلى|في|من|على|عن|مع|و|أو|هو|هي)$/.test(stem.replace(/[.!؟?]+$/, ''))) return true;
   if (/:$/.test(stem) && words.length >= 4) return true;
   return /^(which|what|why|how|when|where|who|explain|describe|discuss|define|compare|list|state|identify|calculate|choose|select|true or false)\b/i.test(stem)
-    || /^(ما|ماذا|لماذا|كيف|متى|أين|من|اشرح|صف|ناقش|عرّف|قارن|اذكر|حدد|احسب|اختر)\b/.test(stem);
+    || /^(?:ما|ماذا|لماذا|كيف|متى|أين|من|اشرح|صف|ناقش|عرّف|قارن|اذكر|حدد|احسب|اختر|وضّح|وضح|بيّن|بين|علّل|علل|فسّر|فسر|لخّص|لخص|اكتب|تحدث|تناول|أعد|عدد|صنّف|صنف)(?=\s|$|[؟?.:،])/.test(stem);
 }
 
 export function validateGeneratedQuestions(questions: any[]): any[] {

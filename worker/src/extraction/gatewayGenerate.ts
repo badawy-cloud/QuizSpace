@@ -85,7 +85,7 @@ export function buildGenerationPrompt(input: {
     '- Keep the language of the material for title, description, questions, options and explanations. Honour any difficulty named in the additional instructions.',
     '- The explanation must justify the marked correct answer specifically and must never name a different option as correct. Before returning, re-check every correctIndex against its explanation.',
     '- No duplicate or near-duplicate questions. Keep the language of the material.',
-    '- MCQ/essay stems are complete questions/tasks ending in ?; TF stems are complete declarative statements ending in a period, never ?. Never return a lecture fragment.',
+    '- MCQ stems are complete questions ending in ? or ؟; essay stems are complete questions ending in ? or ؟ OR imperative tasks (Explain/Discuss/اشرح/ناقش/قارن...); TF stems are complete declarative statements ending in a period, never ?. Never return a lecture fragment.',
     '- Description is newly written by you about this generated quiz; never copy a sentence from the material as the description.',
     '- Output JSON only, no markdown fences: {"title":"","description":"","questions":[{"number":1,"text":"","type":"mcq","options":["","","",""],"correctIndex":0,"correctAnswer":"","explanation":""}]}',
     ...(input.customInstruction?.trim()
@@ -328,7 +328,7 @@ async function generateChunkOnce(
       buildGenerationPrompt({ ...input, count: missing, allowedTypes: needed.length ? needed : input.allowedTypes, exactQuota: neededQuota }),
       '',
       `CORRECTION: a previous attempt returned only ${validation.questions.length} valid questions of ${input.count} requested. Write exactly ${missing} MORE complete questions now, with this exact type distribution: ${needed.map(t => `${t}=${quota[t] - have[t]}`).join(', ')}.`,
-      'MCQ/essay stems are complete questions ending in ?; true/false stems are complete declarative statements ending in a period (never ?). No lecture fragments. MCQ: exactly 4 options, correctIndex valid, correctAnswer verbatim one option. Essay: model answer in correctAnswer. True/false: type tf, options exactly [True, False].',
+      'MCQ stems are complete questions ending in ? or ؟; essay stems are questions ending in ? or ؟ or imperative tasks (اشرح/ناقش/قارن); true/false stems are complete declarative statements ending in a period (never ?). No lecture fragments. MCQ: exactly 4 options, correctIndex valid, correctAnswer verbatim one option. Essay: model answer in correctAnswer. True/false: type tf, options exactly [True, False].',
       validation.questions.length
         ? `Do not repeat these stems: ${validation.questions.map(q => q.text).join(' | ').slice(0, 1200)}`
         : 'The previous reply had no usable question; write the full set from the material above.',

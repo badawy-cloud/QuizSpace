@@ -16,6 +16,7 @@ import {
   sourceFileBaseName,
   validateGeneratedQuestions,
   validateStrictQuizPayload,
+  isCompleteGeneratedStem,
 } from './schemas';
 import { extractBalancedJson, parseJson } from './aiPipeline';
 
@@ -503,5 +504,22 @@ describe('a row answered with the index alone', () => {
     }]);
     expect(rows[0].correctIndex).toBe(-1);
     expect(rows[0].correctAnswer).toBe('');
+  });
+});
+
+describe('Arabic essay stems (production essay=0, 2026-12-29)', () => {
+  it('accepts Arabic imperative essay tasks without a question mark', () => {
+    // \b never matches after an Arabic word in JS; these all returned false
+    // and validation dropped every Arabic essay row as incomplete_stem.
+    expect(isCompleteGeneratedStem('اشرح دور الكلى في تكوين البول بالتفصيل', 'essay')).toBe(true);
+    expect(isCompleteGeneratedStem('ناقش تقسيمات السائل خارج الخلايا', 'essay')).toBe(true);
+    expect(isCompleteGeneratedStem('قارن بين السائل داخل الخلايا وخارجها من حيث التركيب', 'essay')).toBe(true);
+    expect(isCompleteGeneratedStem('اشرح دور الكلى في تكوين البول.', 'essay')).toBe(true);
+    expect(isCompleteGeneratedStem('ما أهمية سوائل الجسم في التشخيص؟', 'essay')).toBe(true);
+    expect(isCompleteGeneratedStem('1. اشرح آلية ترشيح البول في الكبيبة', 'essay')).toBe(true);
+  });
+  it('still rejects lecture fragments', () => {
+    expect(isCompleteGeneratedStem('السائل داخل الخلايا يوجد داخل', 'essay')).toBe(false);
+    expect(isCompleteGeneratedStem('into outputs', 'essay')).toBe(false);
   });
 });
