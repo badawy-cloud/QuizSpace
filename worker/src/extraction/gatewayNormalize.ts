@@ -164,6 +164,8 @@ async function runGatewayFileJobInPool(
       max_tokens: input.modelOptions?.maxTokens ?? 12_000,
       temperature: input.modelOptions?.temperature ?? 0.1,
       reasoning_effort: 'low',
+      // Arabic chunk measured 2026-12-29: hidden reasoning ate 1756/2550 tokens, JSON truncated/empty on every provider, Bauto auto-30 returned 0 in <60s. Structured generation needs the budget for questions, not thinking.
+      noReasoning: input.kind === 'generate-questions',
       timeoutMs: Math.max(3_000, Math.min(input.modelOptions?.timeoutMs ?? 60_000, deadline - Date.now() - 3_000)),
       maxAttempts: input.modelOptions?.maxAttempts,
       forceGeminiFirst: input.kind === 'generate-questions' ? true : input.modelOptions?.forceGeminiFirst,
