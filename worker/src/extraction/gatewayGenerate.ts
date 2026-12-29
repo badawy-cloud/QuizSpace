@@ -273,7 +273,7 @@ async function generateChunkOnce(
       buildGenerationPrompt({ ...input, count: missing, allowedTypes: needed.length ? needed : input.allowedTypes }),
       '',
       `CORRECTION: a previous attempt returned only ${validation.questions.length} valid questions of ${input.count} requested. Write exactly ${missing} MORE complete questions now, with this exact type distribution: ${needed.map(t => `${t}=${quota[t] - have[t]}`).join(', ')}.`,
-      'Every stem must be a complete question ending in ? — no lecture fragments. MCQ: exactly 4 options, correctIndex valid, correctAnswer verbatim one option. Essay: model answer in correctAnswer. True/false: exactly 2 options.',
+      'MCQ/essay stems are complete questions ending in ?; true/false stems are complete declarative statements ending in a period (never ?). No lecture fragments. MCQ: exactly 4 options, correctIndex valid, correctAnswer verbatim one option. Essay: model answer in correctAnswer. True/false: type tf, options exactly [True, False].',
       validation.questions.length
         ? `Do not repeat these stems: ${validation.questions.map(q => q.text).join(' | ').slice(0, 1200)}`
         : 'The previous reply had no usable question; write the full set from the material above.',

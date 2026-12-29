@@ -31,4 +31,23 @@ describe('logAiPerformance insert', () => {
     expect(calls[0].init.headers.Authorization).toBe('Bearer svc');
     expect(JSON.parse(calls[0].init.body).candidates_in).toBe(20);
   });
+
+  it('falls back to a minimal base-column row when telemetry columns are rejected', async () => {
+    const calls: any[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: any) => {
+      calls.push({ url, init });
+      return calls.length === 1
+        ? new Response(JSON.stringify({ code: 'PGRST204', message: "Could not find the 'kept' column" }), { status: 400 })
+        : new Response('[]', { status: 201 });
+    }));
+    const result = await logAiPerformance({ SUPABASE_URL: 'https://x.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'svc', SUPABASE_ANON_KEY: 'anon' } as any, 'Bearer firebase',
+      { user_id: 'u1', operation: 'generate_questions', provider: 'cosmo-gateway', model: 'agent-pool', status: 'success', latency_ms: 5, kept: 20, transcript_chars: 9000, error_message: 'request_id=r1 raw=20' });
+    expect(result).toMatchObject({ ok: true, fallback: true });
+    expect(calls).toHaveLength(2);
+    const minimal = JSON.parse(calls[1].init.body);
+    expect(minimal.kept).toBeUndefined();
+    expect(minimal.transcript_chars).toBeUndefined();
+    expect(minimal.error_message).toContain('log_insert_http=400');
+    expect(minimal.error_message).toContain('kept=20');
+  });
 });

@@ -57,6 +57,17 @@ export function describeAiFailure(error: unknown): string {
   return safeAiErrorMessage(error);
 }
 
+export interface AiLogResult { ok: boolean; status?: number; details?: string; fallback?: boolean }
+
+/** Columns guaranteed by the baseline schema. Telemetry columns
+ * (transcript_*, candidates_in, kept, dropped_*, error_category) came in
+ * later migrations; if one is not live, PostgREST rejects the WHOLE row
+ * (PGRST204) and only start rows (base columns) ever appeared in admin.
+ * On rejection we retry a minimal base-column row, folding the telemetry
+ * and the insert error into error_message, and RETURN the outcome so
+ * callers can surface it instead of console-only silence. */
+const BASE_LOG_COLUMNS = ['user_id','operation','provider','model','chunk_count','total_pages','status','latency_ms','error_message'] as const;
+
 export async function logAiPerformance(env: Env, authHeader: string, data: {
   user_id: string;
   operation: string;
@@ -74,41 +85,32 @@ export async function logAiPerformance(env: Env, authHeader: string, data: {
   kept?: number;
   dropped_grounding?: number;
   dropped_dedup?: number;
-}) : Promise<{ ok: boolean; status?: number; detail?: string }> {
-  if (env.SUPABASE_URL.includes('placeholder')) return { ok: false, detail: 'placeholder supabase url' };
-  // The caller is already authenticated and their uid is in `data.user_id`. Their token is not a
-  // PostgREST credential (a phone signs in with a Firebase token), so forwarding it meant every
-  // mobile request went unrecorded. The worker's own credential writes the row.
+}): Promise<AiLogResult> {
+  if (env.SUPABASE_URL.includes('placeholder')) return { ok: false, details: 'placeholder supabase url' };
   const bearer = env.SUPABASE_SERVICE_ROLE_KEY ? `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` : authHeader;
-  const post = (row: Record<string, unknown>) => fetchWithTimeout(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/ai_performance_logs`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'apikey': env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_ANON_KEY,
-        'Authorization': bearer,
-      },
-      body: JSON.stringify(row),
-    }, 5_000);
+  const post = (body: Record<string, unknown>) => fetchWithTimeout(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/ai_performance_logs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'apikey': env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_ANON_KEY, 'Authorization': bearer },
+    body: JSON.stringify(body),
+  }, 5_000);
   try {
     const response = await post(data as Record<string, unknown>);
     if (response.ok) return { ok: true, status: response.status };
     const details = (await response.text()).slice(0, 280);
     console.error('AI performance logging rejected; retrying minimal row', response.status, details);
-    // Minimal row: optional telemetry columns/RLS shape can never silently
-    // swallow the attempt again — the admin log must show every run.
-    const minimal = {
-      user_id: data.user_id, operation: data.operation, provider: data.provider,
-      model: data.model ?? null, status: data.status, latency_ms: data.latency_ms,
-      error_message: data.error_message ?? null,
-    };
+    const minimal: Record<string, unknown> = {};
+    for (const col of BASE_LOG_COLUMNS) if ((data as any)[col] !== undefined) minimal[col] = (data as any)[col];
+    const extras = Object.entries(data).filter(([k, v]) => !(BASE_LOG_COLUMNS as readonly string[]).includes(k) && v !== undefined)
+      .map(([k, v]) => `${k}=${v}`).join(' ');
+    minimal.error_message = `${data.error_message || ''} [log_insert_http=${response.status} ${details.slice(0, 120)}${extras ? ` ${extras}` : ''}]`.trim().slice(0, 900);
     const retry = await post(minimal);
-    if (retry.ok) return { ok: true, status: retry.status, detail: `minimal row after ${response.status}: ${details}` };
+    if (retry.ok) return { ok: true, status: retry.status, fallback: true, details };
     const retryDetails = (await retry.text()).slice(0, 280);
-    console.error('AI performance logging rejected after minimal retry', retry.status, retryDetails);
-    return { ok: false, status: retry.status, detail: retryDetails };
+    console.error('AI performance minimal logging rejected', retry.status, retryDetails);
+    return { ok: false, status: retry.status, fallback: true, details: retryDetails };
   } catch (e) {
     console.error('Logging failed', e);
-    return { ok: false, detail: e instanceof Error ? e.message : String(e) };
+    return { ok: false, details: safeAiErrorMessage(e).slice(0, 280) };
   }
 }
 

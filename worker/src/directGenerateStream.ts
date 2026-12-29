@@ -97,11 +97,11 @@ export function handleDirectGenerateStream(
             }
           }
           if (!result) throw lastError;
-          // Completion log is AWAITED BEFORE complete is sent: a prior
-          // request reached the server, generation was incomplete in <1m
+          // Completion log is AWAITED BEFORE complete is sent: request
+          // 976872bb reached the server, generation was incomplete in <1m
           // and no completion row ever appeared — fire-after-send lost it
           // when the stream closed. Raw/drop evidence rides in the row.
-          await log(env, authHeader, {
+          const completionLog = await log(env, authHeader, {
             user_id: userId,
             operation: 'generate_questions',
             provider: 'cosmo-gateway',
@@ -113,17 +113,19 @@ export function handleDirectGenerateStream(
             status: 'success',
             latency_ms: Date.now() - started,
             error_message: `request_id=${input.requestId || 'none'} raw=${result.rawCount ?? result.questions.length} dropped=${JSON.stringify(result.dropReasons || {})}`.slice(0, 500),
-          }).catch(() => undefined);
+          }).catch((e: unknown) => ({ ok: false, details: safeAiErrorMessage(e) }));
           send({
             type: 'complete',
+            log: completionLog,
             percentage: 100,
             quiz: { title: result.title, description: result.description, questions: result.questions },
           });
         } catch (error) {
           const detail = safeAiErrorMessage(error);
-          // Log BEFORE the error reaches the member, and surface the log
-          // outcome in the event: an unlogged failure must be visible, not silent.
-          const logResult = await log(env, authHeader, {
+          // Log BEFORE sending the error: after send the client closes and
+          // the worker can be torn down before the row lands (C20/Bauto
+          // left only start rows). Insert outcome rides in the event.
+          const errorLog = await log(env, authHeader, {
             user_id: userId,
             operation: 'generate_questions',
             provider: 'cosmo-gateway',
@@ -131,15 +133,13 @@ export function handleDirectGenerateStream(
             status: 'error',
             latency_ms: Date.now() - started,
             error_message: `request_id=${input.requestId || 'none'} ${detail}`.slice(0, 500),
-          }).catch((logError: unknown) => ({ ok: false, detail: String(logError) }));
+          }).catch((e: unknown) => ({ ok: false, details: safeAiErrorMessage(e) }));
           send({
             type: 'error',
+            log: errorLog,
             message: error instanceof FileJobError
               ? error.memberMessage
               : 'تعذّر توليد الأسئلة من الملف دلوقتي. مفيش حاجة اتخصمت منك، جرّب تاني بعد شوية.',
-            detail,
-            logOk: (logResult as any)?.ok === true,
-            logDetail: (logResult as any)?.ok === true ? undefined : String((logResult as any)?.detail || 'log failed'),
           });
         } finally {
           // Temp storage: the uploaded file is deleted as soon as the agent
