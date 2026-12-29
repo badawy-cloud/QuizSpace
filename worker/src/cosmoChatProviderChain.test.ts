@@ -16,11 +16,11 @@ describe('Cosmo chat provider wiring', () => {
   });
 
   it('routes multimodal messages through Xkiro, with a Workers AI fallback for a rate limit', () => {
-    expect(providerSource).toContain('const multimodal = isMultimodal(messages)');
+    expect(providerSource).toContain("const multimodal = kind !== 'text'");
     expect(providerSource).toContain("[callXkiro, 'xkiro', XKIRO_VISION_MODEL],");
     // A 429 from the primary reader used to end the turn: the vision chain had exactly one entry.
     expect(providerSource).toContain('callWorkersAiVision');
-    expect(providerSource).toContain('isMultimodal(messages)');
+    expect(providerSource).toContain('payloadKind(messages)');
   });
 
   it('uses the Worker chat routes from the client', () => {

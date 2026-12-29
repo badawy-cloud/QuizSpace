@@ -76,10 +76,11 @@ describe('NVIDIA NIM in the provider chain', () => {
     expect(bodyOf(calls[2]).temperature).toBeUndefined();
   });
 
-  it('reads an image right after Gemini, ahead of the rest of the vision chain', async () => {
+  it('reads an image after Gemini and the free readers, NIM vision last', async () => {
     const calls = stubProviderFetch((url) => {
       if (url.includes('generativelanguage.googleapis.com')) return jsonResponse({ error: 'quota' }, 429);
       if (url.includes('api.nvidia.com')) return textResponse('النص المنسوخ من الصفحة');
+      if (url.includes('api.cerebras.ai') || url.includes('api.groq.com')) return jsonResponse({ error: 'rate limited' }, 429);
       throw new Error(`Unexpected provider request: ${url}`);
     });
     const env = {
@@ -94,8 +95,8 @@ describe('NVIDIA NIM in the provider chain', () => {
 
     expect(result.provider).toBe('nim');
     expect(result.model).toBe(NIM_VISION_MODEL);
-    expect(calls.map((call) => new URL(call.url).hostname)).toEqual(['generativelanguage.googleapis.com', 'integrate.api.nvidia.com']);
-    expect(bodyOf(calls[1]).messages[0].content).toContainEqual({
+    expect(calls.map((call) => new URL(call.url).hostname)).toEqual(['generativelanguage.googleapis.com', 'api.cerebras.ai', 'api.groq.com', 'integrate.api.nvidia.com']);
+    expect(bodyOf(calls[3]).messages[0].content).toContainEqual({
       type: 'image_url',
       image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' },
     });

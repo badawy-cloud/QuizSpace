@@ -85,16 +85,17 @@ describe('a capability that is down does not take the provider with it', () => {
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes('api.nvidia.com')) return new Response(JSON.stringify({ error: { message: 'content safety screening is temporarily unavailable' } }), { status: 503 });
-      if (url.includes('api.cerebras.ai')) return new Response(JSON.stringify({ choices: [{ message: { content: 'النص المنسوخ' } }] }), { status: 200 });
+      if (url.includes('api.cerebras.ai')) return new Response(JSON.stringify({ error: 'x' }), { status: 429 });
       return new Response(JSON.stringify({ error: 'x' }), { status: 429 });
     }));
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const env = { ...baseEnv, NVIDIA_NIM_API_KEY: 'nvapi-key', CEREBRAS_API_KEY: 'cerebras-key', PROVIDER_HEALTH: health.namespace } as unknown as Env;
 
-    await generateWithProviderChain(env, IMAGE);
+    await expect(generateWithProviderChain(env, IMAGE)).rejects.toThrow();
 
     const failed = health.reported.filter(entry => !entry.ok);
-    expect(failed.map(entry => entry.provider)).toEqual(['nim:vision']);
+    expect(failed.map(entry => entry.provider)).toContain('nim:vision');
+    expect(failed.map(entry => entry.provider)).not.toContain('nim');
   });
 });
 
