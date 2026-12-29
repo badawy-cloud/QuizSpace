@@ -88,7 +88,9 @@ export function handleDirectGenerateStream(
               });
             } catch (attemptError) {
               lastError = attemptError;
-              await log(env, authHeader, {
+              // Final attempt's completion/error row below is the record;
+              // a duplicate attempt row floods the admin log limit and hid it.
+              if (attempt < maxAttempts) await log(env, authHeader, {
                 user_id: userId, operation: 'generate_questions', provider: 'cosmo-gateway', model: 'agent-pool',
                 status: 'error', latency_ms: Date.now() - started,
                 error_message: `request_id=${input.requestId || 'none'} attempt ${attempt}: ${safeAiErrorMessage(attemptError)}`.slice(0, 500),
