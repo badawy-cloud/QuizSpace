@@ -99,7 +99,7 @@ async function runGatewayFileJobInPool(
   const sleepFn = deps.sleepFn ?? sleep;
   const nowFn = deps.nowFn ?? Date.now;
   const base = String(env.COSMO_GATEWAY_URL || DEFAULT_GATEWAY_URL).replace(/\/$/, '');
-  const deadline = Math.min(nowFn() + GATEWAY_CHUNK_TIMEOUT_MS, input.deadlineAt ?? Number.POSITIVE_INFINITY);
+  const deadline = Math.min(nowFn() + Math.max(GATEWAY_CHUNK_TIMEOUT_MS, 150_000), input.deadlineAt ?? Number.POSITIVE_INFINITY);
   const envelope = JSON.stringify({
     kind: input.kind,
     request_id: input.requestId,

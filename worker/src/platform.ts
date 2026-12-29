@@ -128,6 +128,8 @@ export function publicExtractionJob(job: ExtractionJobRow) {
     // there was nothing to say, so a client never has to tell "no warnings" from "no column".
     warnings: Array.isArray(job.warnings) ? job.warnings : [],
     sourceFileName: job.source_file_name,
+    extractionMode: job.extraction_mode,
+    requestedQuestionCount: job.requested_question_count ?? null,
     extractedQuestions: questions.length,
     completedQuestions: job.status === 'complete' ? questions.length : 0,
     reviewRequiredQuestions,

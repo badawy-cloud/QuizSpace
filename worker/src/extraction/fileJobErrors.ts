@@ -89,7 +89,7 @@ export function fileJobErrorMessage(value: unknown, mode: FileJobMode): string |
     if (isProviderRefusal(text)) return MESSAGES.provider_refusal;
     // Generation producing nothing valid is a generation failure, never
     // evidence that the file lacked existing questions.
-    if (/refused|Generation got|after split retries|deadline exceeded/i.test(text)) return /refused/i.test(text) ? MESSAGES.provider_refusal : MESSAGES.generation_failed;
+    if (/Generation got|after split retries|deadline exceeded|Generation failed after/i.test(text)) return MESSAGES.generation_failed;
     if (/no valid questions|did not contain any valid|no parseable|invalid JSON/i.test(text)) {
       return MESSAGES.generation_failed;
     }

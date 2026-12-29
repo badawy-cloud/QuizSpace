@@ -196,7 +196,7 @@ async function generateChunkOnce(
   // asks only for the missing questions, instead of rejecting everything
   // and re-asking every provider.
   const modelOptions: { timeoutMs: number; maxAttempts: number; maxTokens: number; temperature: number; deadlineAt?: number } = {
-    timeoutMs: Math.max(8_000, Math.min(25_000, Math.floor((input.deadlineAt ? input.deadlineAt - Date.now() : 120_000) * 0.55 / 3))),
+    timeoutMs: Math.max(15_000, Math.min(45_000, Math.floor((input.deadlineAt ? input.deadlineAt - Date.now() : 180_000) * 0.5))),
     maxAttempts: 3,
     deadlineAt: input.deadlineAt ? Date.now() + Math.floor((input.deadlineAt - Date.now()) * 0.62) : undefined,
     maxTokens: Math.min(12_000, Math.max(1_500, input.count * 700 + 1_000)),
@@ -299,8 +299,8 @@ export async function generateChunkViaGateway(
     return await generateChunkOnce(env, input, deps);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (depth >= 1 || input.count <= 1 || (input.deadlineAt && input.deadlineAt - Date.now() < 45_000)) {
-      throw new Error(`Generation refused/failed after ${depth + 1} attempt level(s) with smaller chunks: ${message}`);
+    if (depth >= 2 || input.count <= 1 || (input.deadlineAt && input.deadlineAt - Date.now() < 30_000)) {
+      throw new Error(`Generation failed after ${depth + 1} attempt level(s) with smaller chunks: ${message}`);
     }
     console.warn('[generate] chunk failed; splitting into smaller chunks', { count: input.count, depth, message });
     const half = Math.ceil(input.count / 2);

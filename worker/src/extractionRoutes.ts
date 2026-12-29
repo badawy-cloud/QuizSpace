@@ -74,6 +74,14 @@ export async function handleExtractionRoutes(context: RouteContext): Promise<Rou
     const jobId = path.split('/')[4] || '';
     let job = await getExtractionJob(context.env, dbAuthHeader, jobId, context.userId);
     if (!job) return json({ error: 'Extraction job not found' }, 404, context.headers);
+    // Resume must revive, not just report: a job whose worker died (lease
+    // expired at 95%) showed the member nothing on resume because GET never
+    // restarted it. Revive + reschedule here, same as the create path.
+    job = await restartExpiredJob(context.env, dbAuthHeader, job);
+    if (job.status === 'pending') {
+      const scheduled = await scheduleExtractionJob(context.env, dbAuthHeader, job.id);
+      if (!scheduled) startPendingExtraction(context, dbAuthHeader, job.id);
+    }
     return json(publicExtractionJob(job), 200, context.headers);
   }
 

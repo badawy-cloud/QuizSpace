@@ -54,7 +54,7 @@ export async function sweepStalledExtractionJobs(env: Env): Promise<StalledJobSw
   // to get wrong, and a filter it rejects fails the whole sweep silently. A processing job is taken when
   // its lease has expired OR it has none at all - `lt` never matches NULL, and a worker that died between
   // clearing the lease and writing the next state leaves exactly that, `processing` and untouched for ever.
-  const generateDeadlineBefore = new Date(Date.now() - 6 * 60 * 1000).toISOString();
+  const generateDeadlineBefore = new Date(Date.now() - 12 * 60 * 1000).toISOString();
   const classes = [
     `status=eq.pending&updated_at=lt.${encodeURIComponent(staleBefore)}`,
     `status=eq.processing&updated_at=lt.${encodeURIComponent(staleBefore)}&or=(processing_lease_expires_at.lt.${encodeURIComponent(now)},processing_lease_expires_at.is.null)`,

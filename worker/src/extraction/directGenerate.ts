@@ -146,9 +146,9 @@ export async function directGenerateFromFile(
 ): Promise<DirectGenerateResult> {
   const totalStarted = Date.now();
   const requestedForDeadline = Number(job.requested_question_count) > 0 ? Number(job.requested_question_count) : 30;
-  const jobDeadlineAt = totalStarted + (requestedForDeadline <= 5 ? 110_000
-    : requestedForDeadline <= 20 ? 280_000
-    : Math.min(540_000, 280_000 + (requestedForDeadline - 20) * 4_000));
+  const jobDeadlineAt = totalStarted + (requestedForDeadline <= 5 ? 240_000
+    : requestedForDeadline <= 20 ? 420_000
+    : Math.min(600_000, 420_000 + (requestedForDeadline - 20) * 4_000));
   const readStarted = Date.now();
   const material = await readMaterial(source, job, env, async (done, total) => {
     await onProgress(done, Math.max(total, 1), 0, 'reading');

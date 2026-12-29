@@ -645,8 +645,13 @@ export function useQuizGenerator() {
         }
         let data: GeneratedQuiz | null = null;
         let usedScanFallback = false;
-        const pollBudgetMs = extractionMode === 'generate'
-          ? ((totalQuestions || 20) <= 5 ? 150_000 : (totalQuestions || 20) <= 20 ? 330_000 : 600_000)
+        // Resume inherits the job's own mode/count, not whatever the
+        // create screen currently shows (pdfCount default made a resumed
+        // generate job poll as literal/auto and show nothing).
+        const effectiveMode = existingJobId ? (job.extractionMode || extractionMode) : extractionMode;
+        const effectiveTotal = existingJobId ? (job.requestedQuestionCount || totalQuestions || 30) : (totalQuestions || 30);
+        const pollBudgetMs = effectiveMode === 'generate'
+          ? (effectiveTotal <= 5 ? 300_000 : effectiveTotal <= 20 ? 480_000 : 660_000)
           : 45 * 60 * 1000;
         const pollDeadline = Date.now() + pollBudgetMs;
         let pollDelayMs = 2_500;

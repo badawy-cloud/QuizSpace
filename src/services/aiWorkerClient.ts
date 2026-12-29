@@ -134,6 +134,8 @@ export interface ExtractionJob {
   /** What the worker wants the member to know about how the file was read. */
   warnings?: string[];
   sourceFileName?: string | null;
+  extractionMode?: 'literal' | 'generate';
+  requestedQuestionCount?: number | null;
   extractedQuestions?: number;
   completedQuestions?: number;
   reviewRequiredQuestions?: number;

@@ -264,6 +264,15 @@ export async function auditGeneratedSection(
   }
 }
 
+/** Spread sample of a long material capped at maxChars (head/middle/tail),
+ * so a top-up prompt never re-sends a whole 40-80k file to one agent job. */
+export function sampleMaterial(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const third = Math.floor(maxChars / 3);
+  const mid = Math.floor(text.length / 2 - third / 2);
+  return [text.slice(0, third), text.slice(mid, mid + third), text.slice(text.length - third)].join('\n...\n');
+}
+
 export async function generateQuestionsFromText(
   text: string,
   job: ExtractionJobRow,
@@ -271,7 +280,7 @@ export async function generateQuestionsFromText(
   onProgress: (processed: number, total: number, questionCount: number) => Promise<void>,
   options: { deadlineAt?: number } = {},
 ): Promise<{ title: string; description: string; questions: any[]; provider: string; chunks: number; sourceQuestionCount?: number; duplicateQuestions?: string[] }> {
-  const deadlineAt = options.deadlineAt ?? (Date.now() + ((Number(job.requested_question_count) || 30) <= 5 ? 110_000 : (Number(job.requested_question_count) || 30) <= 20 ? 280_000 : 540_000));
+  const deadlineAt = options.deadlineAt ?? (Date.now() + ((Number(job.requested_question_count) || 30) <= 5 ? 240_000 : (Number(job.requested_question_count) || 30) <= 20 ? 420_000 : 540_000));
   // Generation is separated from extraction (2026-12-28): this pipeline only
   // WRITES new questions from the material. A numbered question bank in
   // generate mode is material to write from, never a set to copy out — copying
@@ -292,7 +301,13 @@ export async function generateQuestionsFromText(
   const sourceChunks: string[] = [];
   // Small exact requests read the whole material in one agent call: chunking
   // a lecture for 5 questions produced per-chunk fragments and overshoot.
-  const singleCall = requestedCount <= 20 && text.length <= 40_000;
+  // One agent job gets at most ~12k chars of material. A 33k-char lecture
+  // sent whole for 5 TF questions (2026-12-29 retest) timed out at 95% and
+  // a large Sections file was refused outright: prompt size, not the file,
+  // was the failure. Chunking by material as well as count keeps every
+  // prompt inside what providers accept quickly.
+  const MATERIAL_PER_JOB = 12_000;
+  const singleCall = requestedCount <= 10 && text.length <= MATERIAL_PER_JOB;
   // Keep bank sections small enough for a complete JSON response. The overlap
   // protects questions whose options/answer appear at a section boundary;
   // the merge fingerprint below removes the repeated copy.
@@ -303,8 +318,8 @@ export async function generateQuestionsFromText(
   // split the material into enough sections that no chunk target exceeds
   // 10, instead of one oversized reply that truncates and fails the file.
   const chunksForCount = Math.ceil(requestedCount / 10);
-  const chunksForMaterial = Math.ceil(text.length / automaticChunkSize);
-  const chunkCount = singleCall ? 1 : Math.max(chunksForCount, Math.min(chunksForMaterial, chunksForCount * 3));
+  const chunksForMaterial = Math.ceil(text.length / MATERIAL_PER_JOB);
+  const chunkCount = singleCall ? 1 : Math.max(chunksForCount, chunksForMaterial);
   if (chunkCount <= 1) {
     sourceChunks.push(text);
   } else {
@@ -465,7 +480,7 @@ export async function generateQuestionsFromText(
     try {
       const missing = Math.min(10, requestedCount - allQuestions.length);
       const gateway = await generateChunkViaGateway(env as any, {
-        material: stripInternalMarkers(text.slice(0, 40_000)),
+        material: stripInternalMarkers(sampleMaterial(text, 12_000)),
         count: missing,
         uid: await anonymousUid(env, job.user_id),
         chunkIndex: sourceChunks.length,
