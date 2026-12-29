@@ -107,6 +107,15 @@ export async function logAiPerformance(env: Env, authHeader: string, data: {
     if (retry.ok) return { ok: true, status: retry.status, fallback: true, details };
     const retryDetails = (await retry.text()).slice(0, 280);
     console.error('AI performance minimal logging rejected', retry.status, retryDetails);
+    // Last resort: the exact row shape stream-start rows land with
+    // (user_id pending, base columns only). A completion/error record must
+    // exist even if the real user_id row is rejected (Bauto left only START).
+    const lastResort = await post({
+      user_id: 'pending', operation: data.operation, provider: data.provider,
+      model: data.model || 'agent-pool', status: data.status, latency_ms: data.latency_ms,
+      error_message: `${data.error_message || ''} [log_user_row_rejected http=${retry.status} ${retryDetails.slice(0, 100)}]`.trim().slice(0, 900),
+    }).catch(() => null);
+    if (lastResort?.ok) return { ok: true, status: lastResort.status, fallback: true, details: retryDetails };
     return { ok: false, status: retry.status, fallback: true, details: retryDetails };
   } catch (e) {
     console.error('Logging failed', e);
