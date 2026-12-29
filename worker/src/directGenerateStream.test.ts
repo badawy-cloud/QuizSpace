@@ -60,6 +60,21 @@ describe('direct generate stream (no extraction_jobs)', () => {
     expect(log).toHaveBeenCalledWith(env, 'Bearer x', expect.objectContaining({ status: 'success', kept: 20 }));
   });
 
+  it('temp storage: downloads the uploaded file, sends it to the agent, deletes it after', async () => {
+    const log = vi.fn(async () => undefined);
+    const download = vi.fn(async () => new Uint8Array([37, 80, 68, 70]));
+    const remove = vi.fn(async () => undefined);
+    const generate = vi.fn(async (bytes: any) => { expect(bytes).toEqual(new Uint8Array([37, 80, 68, 70])); return fakeResult(5, ['tf']); });
+    const response = handleDirectGenerateStream(
+      { fileStoragePath: 'user-1/abc/Sections.pdf', mimeType: 'application/pdf', amount: 5 },
+      env, 'user-1', 'Bearer x', '', { generate: generate as any, log: log as any, download: download as any, remove: remove as any },
+    );
+    const events = await readEvents(response);
+    expect(events.find(e => e.type === 'complete').quiz.questions).toHaveLength(5);
+    expect(download).toHaveBeenCalledWith(env, 'Bearer x', 'user-1/abc/Sections.pdf', 'user-1');
+    expect(remove).toHaveBeenCalledWith(env, 'Bearer x', 'user-1/abc/Sections.pdf');
+  });
+
   it('failure: Arabic error event and an admin log row, never silent', async () => {
     const log = vi.fn(async () => undefined);
     const generate = vi.fn(async () => { throw generationFailedError('agent returned 0 of 5'); });

@@ -696,6 +696,22 @@ export interface StreamProgress {
   warning?: string;
 }
 
+/** Owner design: the file is stored temporarily, then sent to the agent. */
+export async function uploadTempGenerateFile(file: File): Promise<string> {
+  if (!file || file.size <= 0 || file.size > MAX_EXTRACTION_FILE_BYTES) {
+    throw new Error('حجم الملف يجب أن يكون أقل من 12 ميجابايت.');
+  }
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+  const user = sessionData.session?.user;
+  if (sessionError || !user) throw new Error('سجّل الدخول أولاً لرفع الملف ومعالجته بأمان.');
+  const storagePath = `${user.id}/${crypto.randomUUID()}/${safeFileName(file.name)}`;
+  const { error } = await supabase.storage.from(EXTRACTION_UPLOAD_BUCKET).upload(storagePath, file, {
+    contentType: file.type || 'application/octet-stream', upsert: false,
+  });
+  if (error) throw new Error('تعذر رفع الملف للتخزين المؤقت. أعد المحاولة بعد التأكد من الاتصال.');
+  return storagePath;
+}
+
 export async function generateQuizFromFileStreaming(
   fileBase64: string,
   mimeType: string,
@@ -704,6 +720,7 @@ export async function generateQuizFromFileStreaming(
   extractionMode: 'literal' | 'generate' = 'literal',
   amount = 0,
   sourceFileName?: string,
+  fileStoragePath?: string,
 ): Promise<GeneratedQuiz> {
   try {
     const response = await fetchWithAuth(getApiUrl('/api/ai/generate-file/stream'), {
@@ -716,6 +733,7 @@ export async function generateQuizFromFileStreaming(
         extractionMode,
         amount,
         sourceFileName,
+        fileStoragePath,
       }),
     });
 

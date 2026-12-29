@@ -8,7 +8,7 @@ import { Question, Quiz, GeneratedQuiz } from '../types';
 import type { GenerationCoverage } from '../types';
 import { generateQuizWithFallback, validateAndCleanQuiz } from './useQuizzes';
 import { ocrAttachment } from '../lib/cosmoOcr';
-import { createExtractionJob, getExtractionJob, generateQuizFromTranscription, generateQuizFromFileStreaming } from '../services/aiWorkerClient';
+import { createExtractionJob, getExtractionJob, generateQuizFromTranscription, generateQuizFromFileStreaming, uploadTempGenerateFile } from '../services/aiWorkerClient';
 import { recordScanPage, scanRunKey } from '../lib/scanPageLedger';
 import { withPageTimeout } from '../lib/pageRequestTimeout';
 import { mergeGenerationCoverage, publishGenerationCoverage } from '../lib/generationCoverage';
@@ -625,13 +625,12 @@ export function useQuizGenerator() {
           fileForStream = new File([blob], fileUploadName || 'source-document', { type: mimeType || 'application/pdf' });
         }
         if (!fileForStream) throw new Error('لم يتم العثور على محتوى المستند.');
-        const buffer = new Uint8Array(await fileForStream.arrayBuffer());
-        let binary = '';
-        for (let i = 0; i < buffer.length; i += 0x8000) {
-          binary += String.fromCharCode(...buffer.subarray(i, i + 0x8000));
-        }
+        // Temp storage first, then the file goes to the agent with the
+        // generation instructions (count/types in customInstruction).
+        setProgress({ current: 0, total: 1, percentage: 3, stage: 'analyzing', message: 'جارٍ رفع الملف للتخزين المؤقت…' });
+        const tempPath = await uploadTempGenerateFile(fileForStream);
         const streamed = await generateQuizFromFileStreaming(
-          btoa(binary),
+          '',
           mimeType || fileForStream.type || 'application/pdf',
           customInstruction,
           event => setProgress({
@@ -644,6 +643,7 @@ export function useQuizGenerator() {
           'generate',
           totalQuestions || 0,
           fileUploadName || fileForStream.name,
+          tempPath,
         );
         const fileQuestions = filterValidGeneratedQuestions(streamed.questions || []);
         const cleaned = persist

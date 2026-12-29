@@ -2200,10 +2200,9 @@ export async function handleAiRoutes(
   const isLiteral = body.extractionMode !== 'generate';
   const reasoning_effort = await getAccountReasoningEffort(request, env, userId);
   if (path === '/api/ai/generate-file/stream') {
+    const hasTempFile = typeof body.fileStoragePath === 'string' && body.fileStoragePath.length > 0 && body.fileStoragePath.length < 512;
     if (
-      typeof body.fileBase64 !== 'string' ||
-      body.fileBase64.length === 0 ||
-      body.fileBase64.length > 40_000_000 ||
+      (!hasTempFile && (typeof body.fileBase64 !== 'string' || body.fileBase64.length === 0 || body.fileBase64.length > 40_000_000)) ||
       typeof body.mimeType !== 'string'
     ) {
       return json({ error: 'Invalid file generation request' }, 400, headers);
@@ -2219,7 +2218,8 @@ export async function handleAiRoutes(
       const amount = Number.isInteger(body.amount) && body.amount >= 0 && body.amount <= 500 ? body.amount : 0;
       return handleDirectGenerateStream(
         {
-          fileBase64: body.fileBase64,
+          fileStoragePath: hasTempFile ? body.fileStoragePath : undefined,
+          fileBase64: typeof body.fileBase64 === 'string' ? body.fileBase64 : undefined,
           mimeType: body.mimeType,
           amount,
           customInstruction: typeof body.customInstruction === 'string' ? body.customInstruction : undefined,

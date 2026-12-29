@@ -9,10 +9,13 @@
 import { directGenerateFromFile } from './extraction/directGenerate';
 import { FileJobError } from './extraction/fileJobErrors';
 import { logAiPerformance, safeAiErrorMessage } from './services/aiLogger';
+import { downloadSourceFile, deleteSourceFile } from './extraction/storage';
 import type { Env } from './platform';
 
 export interface DirectGenerateStreamInput {
-  fileBase64: string;
+  /** Temp-storage path of the uploaded file (owner design); base64 only for tests/legacy. */
+  fileStoragePath?: string;
+  fileBase64?: string;
   mimeType: string;
   amount: number;
   customInstruction?: string;
@@ -28,7 +31,7 @@ export function handleDirectGenerateStream(
   userId: string,
   authHeader: string,
   origin: string,
-  deps: { generate?: GenerateFn; log?: LogFn } = {},
+  deps: { generate?: GenerateFn; log?: LogFn; download?: typeof downloadSourceFile; remove?: typeof deleteSourceFile } = {},
 ): Response {
   const generate = deps.generate || directGenerateFromFile;
   const log = deps.log || logAiPerformance;
@@ -55,8 +58,10 @@ export function handleDirectGenerateStream(
 
       void (async () => {
         try {
-          send({ type: 'init', percentage, message: 'وصل الملف، جارٍ قراءته…' });
-          const bytes = Uint8Array.from(atob(input.fileBase64), c => c.charCodeAt(0));
+          send({ type: 'init', percentage, message: 'وصل الملف للتخزين المؤقت، جارٍ إرساله للايجنت…' });
+          const bytes = input.fileStoragePath
+            ? await (deps.download || downloadSourceFile)(env as any, authHeader, input.fileStoragePath, userId)
+            : Uint8Array.from(atob(input.fileBase64 || ''), c => c.charCodeAt(0));
           const job = {
             id: crypto.randomUUID(),
             user_id: userId,
@@ -108,6 +113,11 @@ export function handleDirectGenerateStream(
               : 'تعذّر توليد الأسئلة من الملف دلوقتي. مفيش حاجة اتخصمت منك، جرّب تاني بعد شوية.',
           });
         } finally {
+          // Temp storage: the uploaded file is deleted as soon as the agent
+          // has answered (3-hour sweep is only the abandoned-upload backstop).
+          if (input.fileStoragePath) {
+            await (deps.remove || deleteSourceFile)(env as any, authHeader, input.fileStoragePath).catch(() => undefined);
+          }
           clearInterval(heartbeat);
           closed = true;
           try { controller.close(); } catch { /* already closed */ }
