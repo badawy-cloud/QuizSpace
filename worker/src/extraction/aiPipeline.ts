@@ -172,7 +172,7 @@ export async function extractPdfVision(
     const batch = chunks.slice(start, start + concurrency);
     const results = await Promise.all(batch.map(async (fileBase64, offset) => {
       const cacheKey = `${fileBase64.length}:${fileBase64.slice(0, 64)}:${fileBase64.slice(-64)}`;
-      const cached = cache.get(cacheKey);
+      const cached = job.extraction_mode === 'generate' ? cache.get(cacheKey) : undefined;
       if (cached) return { model: 'vision-cache', text: cached };
       const request = await callAiWithFallback(env, [{
         role: 'user',
@@ -183,7 +183,7 @@ export async function extractPdfVision(
       }], AI_VISION_FALLBACKS, { timeoutMs: job.extraction_mode === 'generate' ? 30_000 : undefined, maxAttempts: job.extraction_mode === 'generate' ? 2 : undefined, validateResponse: text => {
         if (!String(text || '').trim()) throw new Error('The vision reader returned no text for these pages.');
       } });
-      if (String(request.text || '').trim()) cache.set(cacheKey, String(request.text || ''));
+      if (job.extraction_mode === 'generate' && String(request.text || '').trim()) cache.set(cacheKey, String(request.text || ''));
       return { model: request.model, text: String(request.text || '') };
     }));
     for (const result of results) {
