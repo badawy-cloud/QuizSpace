@@ -54,12 +54,15 @@ export function summariseGatewayRequests(rows: GatewayRequestRow[]) {
   let success = 0, failure = 0, gateway = 0, fallback = 0;
   const latencies: number[] = [];
   for (const row of rows) {
+    // Start rows are evidence a request arrived, not a completed request:
+    // keep them visible in the table without inflating counts/failures.
+    if (row.status === 'started' || row.operation === 'generate_stream_start') continue;
     kinds[gatewayKind(row.operation || '')] += 1;
     if (row.status === 'success') success += 1; else failure += 1;
     if (isGatewaySource(row.provider || '')) gateway += 1; else fallback += 1;
     if (typeof row.latency_ms === 'number' && row.latency_ms > 0) latencies.push(row.latency_ms);
   }
-  const total = rows.length;
+  const total = success + failure;
   return {
     total,
     kinds,
@@ -81,13 +84,15 @@ export function presentGatewayRequest(row: GatewayRequestRow) {
     createdAt: row.created_at || '',
     kind: gatewayKind(row.operation || ''),
     operation: row.operation || 'unknown',
-    status: row.status === 'success' ? 'success' : 'error',
+    status: row.status === 'success' ? 'success' : row.status === 'started' ? 'started' : 'error',
     durationMs: typeof row.latency_ms === 'number' ? row.latency_ms : null,
     source: isGatewaySource(provider) ? 'agent-pool' : 'fallback',
     provider,
     model: row.model || null,
     errorCategory: row.error_category || null,
-    error: row.status === 'success' ? null : (row.error_message || null)?.slice(0, 240) ?? null,
+    // Completion rows carry request_id/raw/dropped evidence in error_message;
+    // hiding it on success made the start row findable and completion invisible.
+    error: (row.error_message || null)?.slice(0, 240) ?? null,
     uid: trunc(row.user_id),
   };
 }

@@ -66,6 +66,9 @@ async function fetchGatewayRows(env: Env, sinceIso: string, limit = 1000): Promi
   if (!url || !key || url.includes('placeholder')) return [];
   const query = new URLSearchParams({
     select: 'operation,provider,model,status,latency_ms,error_category,error_message,created_at,user_id',
+    // Exclude attempt rows in the query itself: filtering after limit=1000
+    // let provider-attempt noise push completion rows out of the window.
+    operation: `neq.${AI_ATTEMPT_OPERATION}`,
     created_at: `gte.${sinceIso}`,
     order: 'created_at.desc',
     limit: String(limit),

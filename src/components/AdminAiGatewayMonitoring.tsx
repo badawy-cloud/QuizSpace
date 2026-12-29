@@ -58,7 +58,7 @@ export default function AdminAiGatewayMonitoring({ lang, showLog = true }: { lan
   const requests = (snapshot?.requests || []).filter(r =>
     (kindFilter === 'all' || r.kind === kindFilter) &&
     (statusFilter === 'all' || r.status === statusFilter) &&
-    (!search || `${r.operation} ${r.provider} ${r.model || ''} ${r.uid || ''}`.toLowerCase().includes(search.toLowerCase())),
+    (!search || `${r.operation} ${r.provider} ${r.model || ''} ${r.uid || ''} ${r.error || ''}`.toLowerCase().includes(search.toLowerCase())),
   );
   const s = snapshot?.summary;
   const card = 'p-5 rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900/60';
@@ -129,6 +129,7 @@ export default function AdminAiGatewayMonitoring({ lang, showLog = true }: { lan
                   <option value="all">{isAr ? 'كل الحالات' : 'All statuses'}</option>
                   <option value="success">{isAr ? 'ناجح' : 'Success'}</option>
                   <option value="error">{isAr ? 'فاشل' : 'Error'}</option>
+                  <option value="started">{isAr ? 'بدأ' : 'Started'}</option>
                 </select>
                 <input value={search} onChange={e => setSearch(e.target.value)} placeholder={isAr ? 'ابحث برقم/عملية/مزود…' : 'Search id/operation/provider…'}
                   className="text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent px-2 py-1 min-w-40" />
@@ -156,7 +157,7 @@ export default function AdminAiGatewayMonitoring({ lang, showLog = true }: { lan
                         </td>
                         <td className="px-4 py-3 font-bold text-slate-900 dark:text-white">{KIND_LABELS[r.kind]?.[isAr ? 0 : 1] || r.kind}<span className="block text-[11px] font-semibold text-slate-500">{r.operation}</span></td>
                         <td className="px-4 py-3 text-slate-600 dark:text-slate-300">{r.source === 'agent-pool' ? (isAr ? 'ايجنت البوابة' : 'Agent pool') : `${r.provider}${r.model ? ` · ${r.model}` : ''}`}</td>
-                        <td className="px-4 py-3"><span className={`px-2 py-0.5 rounded text-xs font-black ${r.status === 'success' ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'}`}>{r.status === 'success' ? 'OK' : 'ERR'}</span></td>
+                        <td className="px-4 py-3"><span className={`px-2 py-0.5 rounded text-xs font-black ${r.status === 'success' ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'}`}>{r.status === 'success' ? 'OK' : r.status === 'started' ? 'START' : 'ERR'}</span></td>
                         <td className="px-4 py-3 font-mono text-slate-600 dark:text-slate-400 tabular-nums">{fmtDuration(r.durationMs)}</td>
                         <td className="px-4 py-3 font-mono text-slate-500">{r.uid || '—'}</td>
                         <td className="px-4 py-3 text-rose-600 dark:text-rose-300 max-w-56 truncate" title={r.error || ''}>{r.errorCategory || r.error || '—'}</td>
