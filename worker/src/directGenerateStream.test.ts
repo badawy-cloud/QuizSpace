@@ -132,7 +132,7 @@ describe('direct generate stream (no extraction_jobs)', () => {
   it('client disconnect: grace expiry writes exactly one terminal row', async () => {
     vi.useFakeTimers();
     try {
-      const log = vi.fn(async () => ({ ok: true }));
+      const log = vi.fn(async (..._args: any[]) => ({ ok: true }));
       const generate = vi.fn(() => new Promise(() => undefined));
       const waits: Promise<unknown>[] = [];
       const response = handleDirectGenerateStream(
@@ -145,8 +145,8 @@ describe('direct generate stream (no extraction_jobs)', () => {
       await Promise.allSettled(waits.slice(1)); // waits[0] is the never-resolving work
       const terminal = log.mock.calls.filter((c: any[]) => c[2].operation === 'generate_stream_terminal');
       expect(terminal).toHaveLength(1);
-      expect(terminal[0][2].error_message).toContain('request_id=req-disc');
-      expect(terminal[0][2].error_message).toContain('client_disconnected_grace_expired');
+      expect(terminal[0]![2].error_message).toContain('request_id=req-disc');
+      expect(terminal[0]![2].error_message).toContain('client_disconnected_grace_expired');
     } finally {
       vi.useRealTimers();
     }
