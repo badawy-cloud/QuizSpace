@@ -117,13 +117,9 @@ export function handleDirectGenerateStream(
           });
         } catch (error) {
           const detail = safeAiErrorMessage(error);
-          send({
-            type: 'error',
-            message: error instanceof FileJobError
-              ? error.memberMessage
-              : 'تعذّر توليد الأسئلة من الملف دلوقتي. مفيش حاجة اتخصمت منك، جرّب تاني بعد شوية.',
-          });
-          await log(env, authHeader, {
+          // Log BEFORE the error reaches the member, and surface the log
+          // outcome in the event: an unlogged failure must be visible, not silent.
+          const logResult = await log(env, authHeader, {
             user_id: userId,
             operation: 'generate_questions',
             provider: 'cosmo-gateway',
@@ -131,7 +127,16 @@ export function handleDirectGenerateStream(
             status: 'error',
             latency_ms: Date.now() - started,
             error_message: detail,
-          }).catch(() => undefined);
+          }).catch((logError: unknown) => ({ ok: false, detail: String(logError) }));
+          send({
+            type: 'error',
+            message: error instanceof FileJobError
+              ? error.memberMessage
+              : 'تعذّر توليد الأسئلة من الملف دلوقتي. مفيش حاجة اتخصمت منك، جرّب تاني بعد شوية.',
+            detail,
+            logOk: (logResult as any)?.ok === true,
+            logDetail: (logResult as any)?.ok === true ? undefined : String((logResult as any)?.detail || 'log failed'),
+          });
         } finally {
           // Temp storage: the uploaded file is deleted as soon as the agent
           // has answered (3-hour sweep is only the abandoned-upload backstop).

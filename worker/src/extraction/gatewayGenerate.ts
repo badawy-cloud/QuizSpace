@@ -198,10 +198,11 @@ async function generateChunkOnce(
   // asks only for the missing questions, instead of rejecting everything
   // and re-asking every provider.
   const modelOptions: { timeoutMs: number; maxAttempts: number; maxTokens: number; temperature: number; deadlineAt?: number } = {
-    timeoutMs: Math.max(15_000, Math.min(45_000, Math.floor((input.deadlineAt ? input.deadlineAt - Date.now() : 180_000) * 0.5))),
-    maxAttempts: 3,
+    timeoutMs: Math.max(15_000, Math.min(30_000, Math.floor((input.deadlineAt ? input.deadlineAt - Date.now() : 180_000) * 0.5))),
+    maxAttempts: 5, // groq(429 TPM) -> xkiro -> nim -> zai -> workers-ai; stopping at 3 stranded large TF/essay jobs
     deadlineAt: input.deadlineAt ? Date.now() + Math.floor((input.deadlineAt - Date.now()) * 0.62) : undefined,
-    maxTokens: Math.min(12_000, Math.max(1_500, input.count * 700 + 1_000)),
+    // Measured 2026-12-29: 10 TF+essay = ~1.7k completion tokens. 700/q inflated Groq TPM accounting (8k/min) and 429'd parallel chunks.
+    maxTokens: Math.min(6_000, Math.max(1_500, input.count * 350 + 800)),
     temperature: 0.2,
   };
   const runJob = async (prompt: string, suffix: string) => runGatewayFileJob(env, {

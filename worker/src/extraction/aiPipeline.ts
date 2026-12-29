@@ -306,7 +306,7 @@ export async function generateQuestionsFromText(
   // a large Sections file was refused outright: prompt size, not the file,
   // was the failure. Chunking by material as well as count keeps every
   // prompt inside what providers accept quickly.
-  const MATERIAL_PER_JOB = 12_000;
+  const MATERIAL_PER_JOB = 8_000; // ~2.5k prompt tokens: parallel chunks stay under Groq 8k TPM
   const singleCall = requestedCount <= 10 && text.length <= MATERIAL_PER_JOB;
   // Keep bank sections small enough for a complete JSON response. The overlap
   // protects questions whose options/answer appear at a section boundary;
@@ -361,7 +361,7 @@ export async function generateQuestionsFromText(
 
   // Text extraction uses one provider. Serializing sections avoids sending a
   // burst of large JSON requests that the provider rejects as overloaded.
-  const concurrency = 4; // segments in parallel through the pool; deadline bounds total work
+  const concurrency = 2; // 4 parallel chunks 429'd Groq TPM (measured); 2 keeps speed without the burst
   for (let start = 0; start < sourceChunks.length; start += concurrency) {
     const batch = sourceChunks.slice(start, start + concurrency).filter((_, offset) => (chunkTargets[start + offset] || 0) > 0);
     const results = await Promise.all(batch.map(async (sourceChunk) => {
@@ -487,7 +487,7 @@ export async function generateQuestionsFromText(
       let quotaSum = neededQuota.mcq + neededQuota.tf + neededQuota.essay;
       while (quotaSum > missing) { const t = (['essay','tf','mcq'] as const).find(k => neededQuota[k] > 0)!; neededQuota[t] -= 1; quotaSum -= 1; }
       const gateway = await generateChunkViaGateway(env as any, {
-        material: stripInternalMarkers(sampleMaterial(text, 12_000)),
+        material: stripInternalMarkers(sampleMaterial(text, 8_000)),
         count: missing,
         exactQuota: neededQuota,
         uid: await anonymousUid(env, job.user_id),

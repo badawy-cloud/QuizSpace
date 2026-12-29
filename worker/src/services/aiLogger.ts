@@ -74,37 +74,41 @@ export async function logAiPerformance(env: Env, authHeader: string, data: {
   kept?: number;
   dropped_grounding?: number;
   dropped_dedup?: number;
-}) {
-  if (env.SUPABASE_URL.includes('placeholder')) return;
+}) : Promise<{ ok: boolean; status?: number; detail?: string }> {
+  if (env.SUPABASE_URL.includes('placeholder')) return { ok: false, detail: 'placeholder supabase url' };
   // The caller is already authenticated and their uid is in `data.user_id`. Their token is not a
   // PostgREST credential (a phone signs in with a Firebase token), so forwarding it meant every
   // mobile request went unrecorded. The worker's own credential writes the row.
   const bearer = env.SUPABASE_SERVICE_ROLE_KEY ? `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` : authHeader;
-  try {
-    // Awaited before the answer (and before the 502 on failure): a hung log
-    // write must not hold either hostage.
-    const response = await fetchWithTimeout(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/ai_performance_logs`, {
+  const post = (row: Record<string, unknown>) => fetchWithTimeout(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/ai_performance_logs`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        // Same credential in both headers, or PostgREST treats the write as anon and RLS drops it.
         'apikey': env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_ANON_KEY,
         'Authorization': bearer,
       },
-      body: JSON.stringify(data),
+      body: JSON.stringify(row),
     }, 5_000);
-    if (!response.ok) {
-      const details = (await response.text()).slice(0, 280);
-      console.error('AI performance logging rejected; retrying once', response.status, details);
-      const retry = await fetchWithTimeout(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/ai_performance_logs`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'apikey': env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_ANON_KEY, 'Authorization': bearer },
-        body: JSON.stringify(data),
-      }, 5_000);
-      if (!retry.ok) console.error('AI performance logging rejected after retry', retry.status, (await retry.text()).slice(0, 280));
-    }
+  try {
+    const response = await post(data as Record<string, unknown>);
+    if (response.ok) return { ok: true, status: response.status };
+    const details = (await response.text()).slice(0, 280);
+    console.error('AI performance logging rejected; retrying minimal row', response.status, details);
+    // Minimal row: optional telemetry columns/RLS shape can never silently
+    // swallow the attempt again — the admin log must show every run.
+    const minimal = {
+      user_id: data.user_id, operation: data.operation, provider: data.provider,
+      model: data.model ?? null, status: data.status, latency_ms: data.latency_ms,
+      error_message: data.error_message ?? null,
+    };
+    const retry = await post(minimal);
+    if (retry.ok) return { ok: true, status: retry.status, detail: `minimal row after ${response.status}: ${details}` };
+    const retryDetails = (await retry.text()).slice(0, 280);
+    console.error('AI performance logging rejected after minimal retry', retry.status, retryDetails);
+    return { ok: false, status: retry.status, detail: retryDetails };
   } catch (e) {
     console.error('Logging failed', e);
+    return { ok: false, detail: e instanceof Error ? e.message : String(e) };
   }
 }
 
