@@ -252,6 +252,44 @@ function isMultimodal(messages: ProviderMessage[]) {
   return messages.some(message => Array.isArray(message.content));
 }
 
+/**
+ * Root cause of the 2026-12-29 matrix failure: the agent sent OpenAI `file`
+ * content parts to every vision provider. Cerebras/Groq answer 400 (unknown
+ * `file` tag), NIM vision answers 422 (content screening), so a scanned page
+ * burned the whole chain fast and surfaced as provider_refusal. Payloads are
+ * now shaped per provider capability:
+ * - document (`file`) parts: only Gemini (inlineData) and xKiro accept them;
+ *   every other provider is skipped for that request, never sent the tag.
+ * - image parts: text + image_url only, file parts stripped.
+ * - text-only parts: flattened to a plain string for every text provider.
+ */
+export type PayloadKind = 'text' | 'image' | 'document';
+export function payloadKind(messages: ProviderMessage[]): PayloadKind {
+  let kind: PayloadKind = 'text';
+  for (const message of messages) {
+    if (!Array.isArray(message.content)) continue;
+    for (const part of message.content as Array<Record<string, any>>) {
+      if (part?.type === 'file') return 'document';
+      if (part?.type === 'image_url') kind = 'image';
+    }
+  }
+  return kind;
+}
+const DOCUMENT_PROVIDERS = new Set(['gemini', 'xkiro']);
+export function providerAcceptsPayload(provider: string, kind: PayloadKind): boolean {
+  return kind !== 'document' || DOCUMENT_PROVIDERS.has(provider);
+}
+export function normalizeMessagesFor(provider: string, messages: ProviderMessage[]): ProviderMessage[] {
+  const kind = payloadKind(messages);
+  if (kind === 'text') {
+    return messages.map(m => ({ role: m.role, content: contentText(m.content) }));
+  }
+  if (kind === 'document') return messages; // only DOCUMENT_PROVIDERS reach here
+  return messages.map(m => Array.isArray(m.content)
+    ? { role: m.role, content: (m.content as Array<Record<string, any>>).filter(part => part?.type === 'text' || part?.type === 'image_url') }
+    : m);
+}
+
 function contentText(value: unknown): string {
   if (typeof value === 'string') return value;
   if (Array.isArray(value)) return value.map(contentText).join('');
@@ -680,7 +718,7 @@ function geminiParts(content: unknown): Array<Record<string, unknown>> {
     if (record.type === 'image_url') {
       const url = String(record.image_url?.url || '');
       const match = /^data:([^;,]+);base64,([\s\S]+)$/.exec(url);
-      if (match) parts.push({ inline_data: { mime_type: match[1], data: match[2] } });
+      if (match) parts.push({ inlineData: { mimeType: match[1], data: match[2] } });
       continue;
     }
     // A document part, which the extraction pipeline sends for a PDF whose pages have to be read as
@@ -692,7 +730,7 @@ function geminiParts(content: unknown): Array<Record<string, unknown>> {
       const url = String(record.file?.file_data || record.file?.file_url || '');
       const match = /^data:([^;,]+);base64,([\s\S]+)$/.exec(url);
       if (!match) throw new Error('A document part reached the provider without a base64 data URL; refusing to send the prompt alone.');
-      parts.push({ inline_data: { mime_type: match[1], data: match[2] } });
+      parts.push({ inlineData: { mimeType: match[1], data: match[2] } });
       continue;
     }
     if (typeof record.text === 'string') parts.push({ text: record.text });
@@ -718,8 +756,13 @@ async function callGemini(env: Env, messages: ProviderMessage[], options: Provid
     generationConfig: {
       maxOutputTokens: options.max_tokens || 8_000,
       // Gemini counts thinking inside maxOutputTokens; structured JSON jobs
-      // (generate-questions) starved/truncated with default thinking on Arabic material.
-      ...(options.noReasoning ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+      // starved on Arabic material. Measured 2026-12-29 direct: gemini-3.x
+      // rejects thinkingBudget:0 with 400 INVALID_ARGUMENT (that was every
+      // generate-questions call); thinkingLevel:'minimal' is accepted.
+      // thinkingBudget belongs to gemini-2.5 only.
+      ...(options.noReasoning
+        ? { thinkingConfig: /^gemini-2\.5/.test(model) ? { thinkingBudget: 0 } : { thinkingLevel: 'minimal' } }
+        : {}),
       ...(options.temperature != null ? { temperature: options.temperature } : {}),
     },
     ...(systemText ? { systemInstruction: { parts: [{ text: systemText }] } } : {}),
@@ -916,17 +959,21 @@ function visionAttempts(env: Env): Array<[ProviderCall, string, string]> {
   // The order below keeps the chain that was already there and puts NIM second, as the owner asked. The old chain
   // was not the same in both cases - with a Gemini key the free readers sat ahead of xKiro, and without one xKiro
   // led - so the two shapes are written out rather than forced into one.
+  // NIM vision last among keyed readers: measured 422 content-screening on
+  // document parts and 503s on images; it must not burn attempts ahead of
+  // the free readers that actually answer. Document payloads skip it (and
+  // cerebras/groq/zai) entirely via providerAcceptsPayload.
   const chain: Array<[ProviderCall, string, string]> = env.GEMINI_API_KEY
     ? [
         [callGeminiVision, 'gemini', GEMINI_VISION_MODEL],
-        [callNimVision, 'nim', NIM_VISION_MODEL],
         ...free,
         [callXkiro, 'xkiro', XKIRO_VISION_MODEL],
+        [callNimVision, 'nim', NIM_VISION_MODEL],
       ]
     : [
         [callXkiro, 'xkiro', XKIRO_VISION_MODEL],
-        [callNimVision, 'nim', NIM_VISION_MODEL],
         ...free,
+        [callNimVision, 'nim', NIM_VISION_MODEL],
       ];
   if (env.AI) chain.push([callWorkersAiVision, 'workers-ai', WORKERS_AI_VISION_MODEL]);
   return chain;
@@ -950,6 +997,7 @@ function textAttempts(options: ProviderOptions, now = Date.now()): Array<[Provid
   if (retired) chain.push([callGroqText, 'groq', GROQ_TEXT_MODEL]);
   else chain.push([callInception, 'inception', INCEPTION_MODEL]);
   if (!options.preferXkiro || options.forceGeminiFirst) chain.push([callXkiro, 'xkiro', XKIRO_VISION_MODEL]);
+  chain.push([callCerebrasText, 'cerebras', 'gpt-oss-120b']);
   chain.push([callNimText, 'nim', NIM_TEXT_MODEL]);
   if (!retired) chain.push([callGroqText, 'groq', GROQ_TEXT_MODEL]);
   chain.push([callZaiText, 'zai', ZAI_TEXT_MODEL], [callWorkersAiText, 'workers-ai-text', WORKERS_AI_TEXT_MODEL]);
@@ -957,7 +1005,8 @@ function textAttempts(options: ProviderOptions, now = Date.now()): Array<[Provid
 }
 
 export async function generateWithProviderChain(env: Env, messages: ProviderMessage[], options: ProviderOptions = {}): Promise<ProviderAnswer> {
-  const multimodal = isMultimodal(messages);
+  const kind = payloadKind(messages);
+  const multimodal = kind !== 'text';
   const attempts: Array<[ProviderCall, string, string]> = multimodal ? visionAttempts(env) : textAttempts(options);
   // Free first for housekeeping work. The order only changes, never the set: a deployment without free keys
   // behaves exactly as it did before.
@@ -971,6 +1020,7 @@ export async function generateWithProviderChain(env: Env, messages: ProviderMess
   }
   // Skip providers that have no key, so a missing one is not reported as a failure.
   const configured = attempts
+    .filter(([, provider]) => providerAcceptsPayload(provider, kind))
     .filter(([, provider]) => hasCredentials(env, provider))
     // The declared floor is not negotiable: a provider below it is not asked at all.
     .filter(([, provider]) => providerMeetsTier(env, provider, options.minTier));
@@ -1007,7 +1057,7 @@ export async function generateWithProviderChain(env: Env, messages: ProviderMess
     // provider once with less reasoning before giving up on it.
     for (let tryNumber = 0; tryNumber < 2; tryNumber++) {
       try {
-        const output = await call(env, messages, attemptOptions);
+        const output = await call(env, normalizeMessagesFor(provider, messages), attemptOptions);
         const text = typeof output === 'string' ? output : output.text;
         const keyIndex = typeof output === 'string' ? undefined : output.keyIndex;
         // A provider with a model fallback (xKiro) can answer with its second model, and every diagnostic
@@ -1073,6 +1123,7 @@ export async function streamProviderText(
   onDelta: (text: string) => void,
   provider: StreamProvider = 'xkiro',
 ): Promise<{ provider: string; model: string; keyIndex?: number }> {
+  messages = normalizeMessagesFor(provider, messages);
   const isX = provider === 'xkiro';
   const pool = providerKeyPool(env, provider);
   if (!pool.length) throw new Error(`${provider} is unavailable for this request`);

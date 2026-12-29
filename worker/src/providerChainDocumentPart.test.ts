@@ -56,7 +56,7 @@ describe('a document part reaches the provider', () => {
 
     expect(bodies).toHaveLength(1);
     const parts = bodies[0].contents[0].parts;
-    expect(parts).toContainEqual({ inline_data: { mime_type: 'application/pdf', data: 'JVBERi0xLjQK' } });
+    expect(parts).toContainEqual({ inlineData: { mimeType: 'application/pdf', data: 'JVBERi0xLjQK' } });
   });
 
   it('keeps an image part working the way it did', async () => {
@@ -71,7 +71,7 @@ describe('a document part reaches the provider', () => {
       ],
     }], {});
 
-    expect(bodies[0].contents[0].parts).toContainEqual({ inline_data: { mime_type: 'image/png', data: 'AAAA' } });
+    expect(bodies[0].contents[0].parts).toContainEqual({ inlineData: { mimeType: 'image/png', data: 'AAAA' } });
   });
 
   it('fails loudly when a document part carries no base64 data URL', async () => {
