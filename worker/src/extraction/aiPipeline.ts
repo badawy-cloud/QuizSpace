@@ -343,7 +343,7 @@ export async function generateQuestionsFromText(
 
   // Text extraction uses one provider. Serializing sections avoids sending a
   // burst of large JSON requests that the provider rejects as overloaded.
-  const concurrency = 4;
+  const concurrency = 2; // backpressure: parallel member jobs queue in pool, not burst providers
   for (let start = 0; start < sourceChunks.length; start += concurrency) {
     const batch = sourceChunks.slice(start, start + concurrency).filter((_, offset) => (chunkTargets[start + offset] || 0) > 0);
     const results = await Promise.all(batch.map(async (sourceChunk) => {

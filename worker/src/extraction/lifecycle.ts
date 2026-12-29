@@ -631,14 +631,24 @@ export async function processExtractionJob(
         progress_percentage: 10,
         progress_message: 'جارٍ قراءة الملف وإرساله للايجنت لتوليد الأسئلة بالعدد والنوع المحددين...',
       });
-      const direct = await directGenerateFromFile(source, job, env, async (done, total) => {
+      const heartbeatStarted = Date.now();
+      const heartbeat = setInterval(() => {
+        const elapsed = Math.round((Date.now() - heartbeatStarted) / 1000);
+        void updateClaimedJob(env, authHeader, job.id, token, {
+          progress_message: `الايجنت شغال على توليد الأسئلة من الملف... (${elapsed} ثانية)`,
+        }).catch(() => undefined);
+      }, 15_000);
+      let direct;
+      try {
+        direct = await directGenerateFromFile(source, job, env, async (done, total) => {
         await updateClaimedJob(env, authHeader, job.id, token, {
           processed_chunks: done,
           total_chunks: total,
           progress_percentage: Math.max(10, Math.min(90, Math.round(10 + (done / Math.max(total, 1)) * 60))),
           progress_message: `جارٍ قراءة صفحات الملف (${done}/${total}) قبل إرسالها للايجنت...`,
         });
-      });
+        });
+      } finally { clearInterval(heartbeat); }
       provider = direct.provider;
       chunks = 1;
       await updateClaimedJob(env, authHeader, job.id, token, {

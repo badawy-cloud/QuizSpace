@@ -171,7 +171,7 @@ type ModelCall = (prompt: string) => Promise<{ text: string; provider: string }>
  * is not configured or validation yields nothing, so the caller can fall
  * back honestly and never charge for a refusal.
  */
-export async function generateChunkViaGateway(
+async function generateChunkOnce(
   env: GatewayNormalizeEnv,
   input: {
     material: string;
@@ -196,7 +196,7 @@ export async function generateChunkViaGateway(
   // and re-asking every provider.
   const modelOptions = {
     timeoutMs: input.count > 10 ? 45_000 : 25_000,
-    maxAttempts: 2,
+    maxAttempts: 4,
     maxTokens: Math.min(12_000, Math.max(1_500, input.count * 700 + 1_000)),
     temperature: 0.2,
   };
@@ -267,4 +267,85 @@ export async function generateChunkViaGateway(
     dropped,
     grounded: validation.grounded,
   };
+}
+
+/**
+ * Reliability wrapper: a provider/agent refusal (or timeout/parse failure)
+ * never kills the whole job on first contact. The request is split into
+ * smaller material/count chunks and retried through the pool (different
+ * provider/model each time via the chain), recursively to depth 2, and
+ * partial successes are merged. Only when every smaller chunk also fails
+ * does the job fail — with the attempts named in the error.
+ */
+export async function generateChunkViaGateway(
+  env: GatewayNormalizeEnv,
+  input: {
+    material: string;
+    count: number;
+    uid: string;
+    chunkIndex: number;
+    chunkTotal: number;
+    allowedTypes?: GeneratedType[];
+    customInstruction?: string | null;
+  },
+  deps: { fetchFn?: typeof fetch; callModel?: ModelCall } = {},
+  depth = 0,
+): Promise<GatewayGenerationResult> {
+  try {
+    return await generateChunkOnce(env, input, deps);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (depth >= 2 || input.count <= 1) {
+      throw new Error(`Generation refused/failed after ${depth + 1} attempt level(s) with smaller chunks: ${message}`);
+    }
+    console.warn('[generate] chunk failed; splitting into smaller chunks', { count: input.count, depth, message });
+    const half = Math.ceil(input.count / 2);
+    const mid = Math.floor(input.material.length / 2);
+    const parts = [
+      { material: input.material.slice(0, Math.max(mid, 1)), count: half },
+      { material: input.material.slice(mid) || input.material, count: input.count - half },
+    ].filter(part => part.count > 0);
+    const questions: any[] = [];
+    const seen = new Set<string>();
+    let title = ''; let description = ''; let provider = ''; let dropped = 0; let grounded = 0;
+    const failures: string[] = [];
+    for (const [index, part] of parts.entries()) {
+      try {
+        const result = await generateChunkViaGateway(env, {
+          ...input, material: part.material, count: part.count,
+          chunkIndex: input.chunkIndex * 2 + index, chunkTotal: input.chunkTotal * 2,
+        }, deps, depth + 1);
+        title ||= result.title; description ||= result.description; provider = result.provider;
+        dropped += result.dropped; grounded += result.grounded;
+        for (const q of result.questions) {
+          const key = signatureOf(q.text);
+          if (!seen.has(key) && questions.length < input.count) { seen.add(key); questions.push(q); }
+        }
+      } catch (partError) {
+        failures.push(partError instanceof Error ? partError.message : String(partError));
+      }
+    }
+    if (questions.length < input.count && questions.length > 0) {
+      // Top up the shortfall from the whole material once, smaller count.
+      try {
+        const topUp = await generateChunkOnce(env, { ...input, count: input.count - questions.length }, deps);
+        for (const q of topUp.questions) {
+          const key = signatureOf(q.text);
+          if (!seen.has(key) && questions.length < input.count) { seen.add(key); questions.push(q); }
+        }
+        provider = topUp.provider;
+      } catch (topError) {
+        failures.push(topError instanceof Error ? topError.message : String(topError));
+      }
+    }
+    if (questions.length !== input.count) {
+      throw new Error(`Generation got ${questions.length} of ${input.count} questions after split retries. Failures: ${failures.join(' | ').slice(0, 600)}`);
+    }
+    return {
+      title, description,
+      questions: questions.map((q, i) => ({ ...q, number: i + 1 })),
+      provider: provider || 'gateway-generation (split-retry)',
+      dropped, grounded,
+    };
+  }
 }

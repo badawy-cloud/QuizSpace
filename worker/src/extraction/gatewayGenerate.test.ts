@@ -165,3 +165,25 @@ describe('generated fragment rejection (Economics lecture regression)', () => {
     expect(out.questions[0].reviewRequired).toBe(false);
   });
 });
+
+describe('refusal split-retry reliability', () => {
+  it('a refusal on the whole chunk retries smaller chunks and still returns exact count', async () => {
+    const fetchFn = fakeGateway();
+    let calls = 0;
+    const material = 'Rabbits are herbivores and eat plants. '.repeat(20) + 'Adult female rabbits are does. '.repeat(20);
+    const result = await generateChunkViaGateway(
+      { COSMO_CLIENT_TOKEN: 'c', COSMO_ASSISTANT_TOKEN: 'a' } as any,
+      { material, count: 2, uid: 'm-anon', chunkIndex: 0, chunkTotal: 1, allowedTypes: ['mcq'] },
+      { fetchFn: fetchFn as any, callModel: async () => {
+        calls += 1;
+        if (calls === 1) throw new Error('provider content policy refusal');
+        const n = calls;
+        return { text: JSON.stringify({ title: 'R', description: 'D', questions: [
+          { text: `What do rabbits eat in part ${n}?`, type: 'mcq', options: ['Meat', 'Plants', 'Fish', 'Insects'], correctIndex: 1, correctAnswer: 'Plants', explanation: 'Rabbits are herbivores that eat plants.' },
+        ] }), provider: 'mock/model' };
+      } },
+    );
+    expect(result.questions).toHaveLength(2);
+    expect(calls).toBeGreaterThan(1);
+  });
+});

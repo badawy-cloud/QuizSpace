@@ -58,20 +58,37 @@ export async function sweepStalledExtractionJobs(env: Env): Promise<StalledJobSw
     `status=eq.pending&updated_at=lt.${encodeURIComponent(staleBefore)}`,
     `status=eq.processing&updated_at=lt.${encodeURIComponent(staleBefore)}&or=(processing_lease_expires_at.lt.${encodeURIComponent(now)},processing_lease_expires_at.is.null)`,
   ];
-  const candidates: Array<{ id: string; status: string; user_id: string; condition: string }> = [];
+  const candidates: Array<{ id: string; status: string; user_id: string; extraction_mode?: string; created_at?: string; condition: string }> = [];
   for (const filter of classes) {
     const response = await fetch(
-      apiUrl(env, `/rest/v1/extraction_jobs?${filter}&select=id,status,user_id&order=updated_at.asc&limit=${STALLED_JOB_SWEEP_LIMIT}`),
+      apiUrl(env, `/rest/v1/extraction_jobs?${filter}&select=id,status,user_id,extraction_mode,created_at&order=updated_at.asc&limit=${STALLED_JOB_SWEEP_LIMIT}`),
       { headers: databaseHeaders(env, authHeader) },
     );
     if (!response.ok) throw new Error(await apiFailureFrom('Stalled extraction job read failed', response));
-    const rows = await response.json() as Array<{ id: string; status: string; user_id: string }>;
+    const rows = await response.json() as Array<{ id: string; status: string; user_id: string; extraction_mode?: string; created_at?: string }>;
     for (const row of rows) candidates.push({ ...row, condition: filter });
   }
   if (!candidates.length) return { candidates: 0, requeued: 0 };
 
   let requeued = 0;
   for (const job of candidates) {
+    // Per-job deadline: a generation job older than 10 minutes is ended
+    // honestly (refunded) instead of reviving/restating forever at 10%.
+    if (job.extraction_mode === 'generate' && job.created_at
+      && Date.now() - Date.parse(job.created_at) > 10 * 60 * 1000) {
+      await fetch(apiUrl(env, `/rest/v1/extraction_jobs?id=eq.${encodeURIComponent(job.id)}&${job.condition}`), {
+        method: 'PATCH',
+        headers: databaseHeaders(env, authHeader, { 'Content-Type': 'application/json', Prefer: 'return=minimal' }),
+        body: JSON.stringify({
+          status: 'error',
+          progress_message: 'توليد الأسئلة من الملف خد وقت أطول من المسموح فوقفناه بدل ما يفضل معلّق. جرّب تاني، ولو الملف كبير قسّمه أو قلّل العدد. مفيش حاجة اتخصمت منك.',
+          error_message: 'توليد الأسئلة من الملف خد وقت أطول من المسموح فوقفناه بدل ما يفضل معلّق. جرّب تاني، ولو الملف كبير قسّمه أو قلّل العدد. مفيش حاجة اتخصمت منك.',
+          processing_token: null,
+          processing_lease_expires_at: null,
+        }),
+      }).catch(() => undefined);
+      continue;
+    }
     // The same condition the query used, now as the thing that decides who wins: a job whose lease was
     // renewed, or whose enqueue landed a moment ago, no longer matches and is left alone.
     const revive = await fetch(apiUrl(env, `/rest/v1/extraction_jobs?id=eq.${encodeURIComponent(job.id)}&${job.condition}`), {

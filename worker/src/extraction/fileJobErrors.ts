@@ -27,9 +27,9 @@ const MESSAGES: Record<FileJobErrorKind, string> = {
   no_material:
     'الملف اتقرا، بس مفيهوش مادة أو شرح كفاية نولّد منه أسئلة جديدة. ارفع ملف فيه المحتوى نفسه. مفيش حاجة اتخصمت منك.',
   provider_refusal:
-    'خدمة توليد الأسئلة رفضت تولّد من الملف ده المرة دي، فمفيش أسئلة اتعملت. جرّب تاني أو قسّم الملف لأجزاء أصغر. مفيش حاجة اتخصمت منك.',
+    'خدمة توليد الأسئلة رفضت الطلب، وجرّبنا مزوّدين تانيين وأجزاء أصغر من الملف وبرضو ما كملتش. جرّب تاني بعد شوية أو قلّل عدد الأسئلة. مفيش حاجة اتخصمت منك.',
   generation_failed:
-    'قرينا مادة الملف، بس توليد أسئلة جديدة منها ما كملش المرة دي. جرّب تاني. مفيش حاجة اتخصمت منك.',
+    'قرينا مادة الملف، بس توليد العدد المطلوب كامل ما كملش رغم إعادة المحاولة بأجزاء أصغر. قلّل العدد أو جرّب تاني. مفيش حاجة اتخصمت منك.',
 };
 
 export class FileJobError extends Error {
@@ -89,7 +89,8 @@ export function fileJobErrorMessage(value: unknown, mode: FileJobMode): string |
     if (isProviderRefusal(text)) return MESSAGES.provider_refusal;
     // Generation producing nothing valid is a generation failure, never
     // evidence that the file lacked existing questions.
-    if (/no valid questions|did not contain any valid|no parseable|invalid JSON|valid questions of \d+ requested|returned \d+ of \d+ requested|timed out|gateway .* (failed|refused|expired)|all .* providers failed/i.test(text)) {
+    if (/refused|Generation got|after split retries|deadline exceeded/i.test(text)) return /refused/i.test(text) ? MESSAGES.provider_refusal : MESSAGES.generation_failed;
+    if (/no valid questions|did not contain any valid|no parseable|invalid JSON/i.test(text)) {
       return MESSAGES.generation_failed;
     }
     if (/no extractable text|no text|unreadable|empty transcription/i.test(text)) {

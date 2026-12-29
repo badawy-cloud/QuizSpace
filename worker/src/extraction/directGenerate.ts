@@ -62,7 +62,7 @@ async function transcribeScannedPdf(
   }
   const texts: string[] = new Array(pageCount).fill('');
   let done = 0;
-  const CONCURRENCY = 8;
+  const CONCURRENCY = 3;
   for (let start = 0; start < pageCount; start += CONCURRENCY) {
     const batch = pagePdfs.slice(start, start + CONCURRENCY);
     await Promise.all(batch.map(async (fileBase64, offset) => {
