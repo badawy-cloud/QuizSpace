@@ -596,7 +596,7 @@ async function handler(request: Request, env: Env, ctx: WorkerExecutionContext):
         status: response.status < 400 ? 'success' : 'error',
         latencyMs: Date.now() - started,
         detail: `gate_or_route_http_${response.status}`,
-      }).catch((e: unknown) => ({ ok: false, details: safeAiErrorMessage(e) }));
+      }).catch((e: unknown) => ({ ok: false, details: safeAiErrorMessage(e) } as { ok: boolean; status?: number; fallback?: boolean; details?: string }));
       // Direct-endpoint proof the terminal row landed (or the exact
       // rejection): admin-only visibility hid insert failures for a day.
       const withProof = new Response(response.body, response);
