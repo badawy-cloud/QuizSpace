@@ -94,23 +94,21 @@ describe('direct generate stream (no extraction_jobs)', () => {
     }));
   });
 
-  it('incomplete count retries server-side and logs every attempt', async () => {
+  it('incomplete count fails honestly in ONE attempt (whole-file retry killed the isolate on subrequests)', async () => {
     const log = vi.fn(async () => undefined);
     let calls = 0;
     const generate = vi.fn(async () => {
       calls += 1;
-      if (calls === 1) throw generationFailedError('generation returned 3 valid questions of 5 requested after top-up');
-      return fakeResult(5, ['tf']);
+      throw generationFailedError('generation returned 3 valid questions of 5 requested after top-up');
     });
     const response = handleDirectGenerateStream(
       { fileBase64: b64, mimeType: 'application/pdf', amount: 5 },
-      env, 'user-1', 'Bearer x', '', { generate: generate as any, log: log as any },
+      env, 'user-1', 'Bearer test-token', '', { generate: generate as any, log: log as any },
     );
     const events = await readEvents(response);
-    expect(events.find(e => e.type === 'complete').quiz.questions).toHaveLength(5);
-    expect(calls).toBe(2);
-    expect(log).toHaveBeenCalledWith(env, 'Bearer x', expect.objectContaining({ status: 'error', error_message: expect.stringContaining('attempt 1') }));
-    expect(log).toHaveBeenCalledWith(env, 'Bearer x', expect.objectContaining({ status: 'success', kept: 5 }));
+    expect(events.find(e => e.type === 'error')).toBeTruthy();
+    expect(calls).toBe(1);
+    expect(log).toHaveBeenCalledWith(env, 'Bearer test-token', expect.objectContaining({ status: 'error', error_message: expect.stringContaining('3 valid questions of 5') }));
   });
 
   it('failure: Arabic error event and an admin log row, never silent', async () => {

@@ -80,7 +80,7 @@ export function buildGenerationPrompt(input: {
     `Exact type distribution (must match, no more no less): ${allowed.map(t => `${t}=${quota[t]}`).join(', ')}.`,
     '- Every MCQ has exactly 4 options, exactly one correct, correctIndex points to it and correctAnswer is that option text verbatim.',
     '- True/false: type MUST be exactly "tf"; text is one complete declarative statement ending in a period; options exactly ["True","False"], correctIndex 0 or 1, correctAnswer exactly "True" or "False".',
-    '- Essay: type MUST be exactly "essay"; options [], correctIndex -1, correctAnswer is the model answer in at most 70 words, explanation one short sentence (at most 25 words) that does not repeat the model answer.',
+    '- Essay: type MUST be exactly "essay"; Arabic essay stems MUST start with اشرح or ناقش or قارن or اذكر or ما and end with ؟; options [], correctIndex -1, correctAnswer is the model answer in at most 70 words, explanation one short sentence (at most 25 words) that does not repeat the model answer.',
     '- Ground every question and answer in the material only. Do not invent facts the material does not support.',
     '- Keep the language of the material for title, description, questions, options and explanations. Honour any difficulty named in the additional instructions.',
     '- The explanation must justify the marked correct answer specifically and must never name a different option as correct. Before returning, re-check every correctIndex against its explanation.',
@@ -293,7 +293,7 @@ async function generateChunkOnce(
     const modelOptions = {
       forceGeminiFirst: true, // ignore any UI/account model selection for generate-file
       timeoutMs: Math.max(12_000, Math.min(30_000, Math.floor(remaining * 0.5))),
-      maxAttempts: 5, // Gemini-first measured 2.9s/chunk; 5 attempts x 6 auto chunks outlived the stream
+      maxAttempts: 3, // each attempt is a subrequest; essay corrections x5 attempts x chunks hit the isolate subrequest ceiling and killed the stream before its terminal row (2026-12-29)
       deadlineAt: input.deadlineAt ? Date.now() + Math.max(15_000, Math.floor(remaining * 0.62)) : undefined,
       maxTokens: Math.min(8_000, Math.max(2_500, jobCount * 700 + 1_200)), // Arabic questions+explanations ~700 tok each; 350 truncated JSON (Bauto)
       temperature: 0.2,
@@ -317,7 +317,7 @@ async function generateChunkOnce(
   let provider = first.provider;
   let dropped = validation.dropped;
 
-  for (let attempt = 0; attempt < 3 && validation.questions.length < input.count; attempt += 1) {
+  for (let attempt = 0; attempt < 1 && validation.questions.length < input.count; attempt += 1) { // ONE correction: 3 corrections x gateway round-trips burned the subrequest budget on Arabic essay
     const missing = input.count - validation.questions.length;
     const quota = input.exactQuota || typeQuota(input.count, input.allowedTypes);
     const have: Record<string, number> = { mcq: 0, tf: 0, essay: 0 };
@@ -357,9 +357,12 @@ async function generateChunkOnce(
       console.warn('Generation correction job failed; keeping valid questions from first job.', error);
     }
   }
-  if (validation.questions.length !== input.count) {
-    throw new Error(`Generation returned ${validation.questions.length} valid questions of ${input.count} requested after correction (raw=${validation.rawCount} dropped=${JSON.stringify(validation.dropReasons)}).`);
+  if (!validation.questions.length) {
+    throw new Error(`Generation returned 0 valid questions of ${input.count} requested after correction (raw=${validation.rawCount} dropped=${JSON.stringify(validation.dropReasons)}).`);
   }
+  // Partial chunk returns as-is: throwing here triggered split recursion
+  // (2x jobs, each with corrections) and the isolate died on subrequests
+  // before any terminal row. The pipeline top-up fills the shortfall.
   return {
     title: String(parsed?.title || ''),
     description: String(parsed?.description || ''),
@@ -400,7 +403,7 @@ export async function generateChunkViaGateway(
     return await generateChunkOnce(env, input, deps);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (depth >= 2 || input.count <= 1 || (input.deadlineAt && input.deadlineAt - Date.now() < 30_000)) {
+    if (depth >= 1 || input.count <= 1 || (input.deadlineAt && input.deadlineAt - Date.now() < 30_000)) {
       throw new Error(`Generation failed after ${depth + 1} attempt level(s) with smaller chunks: ${message}`);
     }
     console.warn('[generate] chunk failed; splitting into smaller chunks', { count: input.count, depth, message });

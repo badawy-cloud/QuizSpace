@@ -134,6 +134,17 @@ export async function logAiPerformance(env: Env, authHeader: string, data: {
     return { ok: false, status: retry.status, fallback: true, details: retryDetails };
   } catch (e) {
     console.error('Logging failed', e);
+    // A thrown insert (timeout/network) used to skip every fallback below
+    // the HTTP-rejection path, so one slow log write left only the START
+    // row. Retry once in the exact start-row shape that demonstrably lands.
+    if (data.operation.startsWith('generate')) {
+      const startShape = await post({
+        user_id: 'pending', operation: 'generate_stream_start', provider: 'cosmo-gateway',
+        model: 'agent-pool', status: 'started', latency_ms: data.latency_ms,
+        error_message: `${data.error_message || ''} [terminal_fallback operation=${data.operation} status=${data.status} log_threw ${safeAiErrorMessage(e).slice(0, 100)}]`.trim().slice(0, 900),
+      }).catch(() => null);
+      if (startShape?.ok) return { ok: true, status: startShape.status, fallback: true, details: 'start-shape fallback after log throw' };
+    }
     return { ok: false, details: safeAiErrorMessage(e).slice(0, 280) };
   }
 }
@@ -256,7 +267,7 @@ export async function sweepOrphanGenerateStarts(env: Env, nowMs = Date.now()): P
   };
   const starts = await read(new URLSearchParams({
     select: 'error_message,created_at', operation: 'eq.generate_stream_start',
-    created_at: `gte.${since}`, order: 'created_at.asc', limit: '200',
+    created_at: `gte.${since}`, order: 'created_at.desc', limit: '1000', // asc+200 hid today's orphans behind the oldest starts
   }).toString());
   const staleStarts = starts.filter(row => row.created_at && row.created_at < staleBefore);
   if (!staleStarts.length) return { starts: 0, orphans: 0, written: 0 };

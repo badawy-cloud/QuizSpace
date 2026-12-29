@@ -54,7 +54,7 @@ import { classifyPendingQuizzes, recordSweepRun } from './quizClassification';
 
 // Stamped into /healthz so the running worker can be identified from outside, without
 // trusting a deploy log: bump this when the sweep behaviour changes.
-const SWEEP_BUILD = 'generate-terminal-row-2026-12-29';
+const SWEEP_BUILD = 'generate-essay-subrequest-2026-12-29b';
 export const WORKER_FEATURES = { directGenerateStream: true, generateFileStreamPath: '/api/ai/generate-file/stream' } as const;
 import { handleQueueBatch } from './queueHandler';
 import { handleAdminAiRoutes } from './routes/adminAiRoutes';
@@ -665,6 +665,12 @@ export default {
       ctx.waitUntil(deleteExpiredDeferredFiles(env)
         .then(result => { if (result.deleted) console.log('Deferred files deleted', JSON.stringify(result)); })
         .catch(error => console.error('Deferred file sweep failed', error)));
+      // Orphan terminal sweep on the minute tick too: on the 5-minute tick
+      // alone a killed stream stayed pending-only long after the member
+      // saw the error (watchdog "not firing" live, 2026-12-29).
+      ctx.waitUntil(sweepOrphanGenerateStarts(env)
+        .then(result => { if (result.written) console.log('Orphan generate starts swept', JSON.stringify(result)); })
+        .catch(error => console.error('Orphan generate sweep failed', error)));
       return;
     }
     if (String((event as { cron?: string } | null)?.cron || '') === EXTRACTION_SWEEP_CRON) {

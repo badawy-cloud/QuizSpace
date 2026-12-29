@@ -64,7 +64,26 @@ export function handleDirectGenerateStream(
       // Heartbeat: the bar moves and the connection stays provably alive
       // while the agent thinks — never a silent 55% again.
       let disconnectTerminalArmed = false;
+      // Hard watchdog: generation deadlines are per-attempt and corrections
+      // recompute slices, so work can outlive every budget while heartbeat
+      // keeps the client idle timer alive — no terminal row ever. Past the
+      // hard cap, write the terminal row and close with an honest error.
+      const hardCapMs = input.amount > 0 && input.amount <= 5 ? 300_000
+        : input.amount > 0 && input.amount <= 20 ? 480_000 : 570_000;
+      let watchdogFired = false;
       const heartbeat = setInterval(() => {
+        if (!watchdogFired && Date.now() - started > hardCapMs && claimTerminal()) {
+          watchdogFired = true;
+          void log(env, authHeader, {
+            user_id: userId, operation: 'generate_stream_terminal', provider: 'cosmo-gateway', model: 'agent-pool',
+            status: 'error', latency_ms: Date.now() - started,
+            error_message: `request_id=${input.requestId || 'none'} terminal watchdog_hard_cap_${hardCapMs}ms`.slice(0, 500),
+          }).catch(() => undefined).finally(() => {
+            send({ type: 'error', message: 'تعذّر توليد الأسئلة من الملف دلوقتي. مفيش حاجة اتخصمت منك، جرّب تاني بعد شوية.' });
+            closed = true;
+            try { controller.close(); } catch { /* already closed */ }
+          });
+        }
         progress(Math.min(94, percentage + 2), 'الايجنت بيحلّل الملف وبيعمل الأسئلة…');
         // Stream death without cancel(): enqueue threw (client gone) but
         // Cloudflare may never call cancel, and waitUntil expires ~30s
@@ -73,7 +92,7 @@ export function handleDirectGenerateStream(
         // the cancel path uses, from here.
         if (enqueueFailed && !disconnectTerminalArmed) {
           disconnectTerminalArmed = true;
-          const grace = new Promise<void>(resolve => setTimeout(resolve, 15_000)).then(async () => {
+          const grace = new Promise<void>(resolve => setTimeout(resolve, 5_000)).then(async () => {
             if (!claimTerminal()) return;
             await log(env, authHeader, {
               user_id: userId, operation: 'generate_stream_terminal', provider: 'cosmo-gateway', model: 'agent-pool',
@@ -127,7 +146,7 @@ export function handleDirectGenerateStream(
           // to press retry for a short agent reply. Every attempt logs.
           let result: Awaited<ReturnType<GenerateFn>> | undefined;
           let lastError: unknown;
-          const maxAttempts = (input.amount === 0 || input.amount > 20) ? 1 : 3; // auto-30: internal chunk top-up already retries; whole-file x3 outlived stream, no completion log
+          const maxAttempts = 1; // whole-file retry repeats OCR+generation inside ONE request: subrequests accumulate and the isolate dies before the terminal row. Internal correction/top-up already retries.
           for (let attempt = 1; attempt <= maxAttempts && !result; attempt += 1) {
             try {
               result = await generate(bytes, job, env as any, async (done, total, _q, phase) => {
@@ -219,7 +238,7 @@ export function handleDirectGenerateStream(
       // before its catch writes the terminal row (admin left with only a
       // START row). Give the work a short grace to finish and log itself;
       // after that, write the terminal row here while the isolate lives.
-      const grace = new Promise<void>(resolve => setTimeout(resolve, 20_000)).then(async () => {
+      const grace = new Promise<void>(resolve => setTimeout(resolve, 5_000)).then(async () => {
         if (!claimTerminal()) return;
         await log(env, authHeader, {
           user_id: userId, operation: 'generate_stream_terminal', provider: 'cosmo-gateway', model: 'agent-pool',

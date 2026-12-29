@@ -181,12 +181,12 @@ async function runGatewayFileJobInPool(
     return { text: result.text, provider: `${result.provider}/${result.model}` };
   });
   let provider = 'gateway-agent';
-  if (!claimedByUs && input.kind === 'generate-questions') {
-    // An outside assistant claimed this job first (its UI may have a bad
-    // model selected, e.g. gpt-5.6-sol, and Bauto failed on its reply).
-    // Generate-from-file ignores that selection entirely: the isolated
-    // server agent runs the Gemini-first chain itself and returns its own
-    // answer; the external claim/reply is never polled or used.
+  if (input.kind === 'generate-questions') {
+    // Generate-from-file ignores any outside claim/model selection: the
+    // isolated server agent runs the Gemini-first chain itself and returns
+    // its own answer directly. Reply+poll round-trips per chunk burned
+    // subrequests (essay corrections died on the isolate ceiling before
+    // the terminal row); create+claim remain the isolation ledger.
     const answer = await callModel(input.prompt);
     return {
       canonicalText: answer.text,
