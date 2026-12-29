@@ -28,6 +28,39 @@ export function typeQuota(count: number, allowedTypes?: GeneratedType[]): Record
   return quota;
 }
 
+/** Split a full exact quota across part counts so parts sum to the full quota
+ * (20 TF+essay in 5-question parts -> 3/2,2/3,3/2,2/3 = 10/10, never 12/8). */
+export function distributeQuota(full: Record<GeneratedType, number>, partCounts: number[]): Array<Record<GeneratedType, number>> {
+  const total = partCounts.reduce((a, b) => a + b, 0) || 1;
+  const types = Object.keys(full) as GeneratedType[];
+  const assigned: Record<GeneratedType, number> = { mcq: 0, tf: 0, essay: 0 };
+  let done = 0;
+  return partCounts.map((count, index) => {
+    done += count;
+    const quota: Record<GeneratedType, number> = { mcq: 0, tf: 0, essay: 0 };
+    if (index === partCounts.length - 1) {
+      types.forEach(t => { quota[t] = full[t] - assigned[t]; });
+    } else {
+      // Cumulative rounding per type, then fix the part sum by moving one
+      // unit between types with the largest rounding error.
+      const exact = types.map(t => full[t] * done / total - assigned[t]);
+      types.forEach((t, i) => { quota[t] = Math.max(0, Math.round(exact[i])); });
+      let sum = types.reduce((a, t) => a + quota[t], 0);
+      while (sum > count) {
+        const t = types.filter(t => quota[t] > 0).sort((a, b) => (quota[b] - exact[types.indexOf(b)]) - (quota[a] - exact[types.indexOf(a)]))[0];
+        quota[t] -= 1; sum -= 1;
+      }
+      while (sum < count) {
+        const t = types.filter(t => assigned[t] + quota[t] < full[t]).sort((a, b) => (exact[types.indexOf(b)] - quota[b]) - (exact[types.indexOf(a)] - quota[a]))[0];
+        if (!t) break;
+        quota[t] += 1; sum += 1;
+      }
+    }
+    types.forEach(t => { assigned[t] += quota[t]; });
+    return quota;
+  });
+}
+
 export function buildGenerationPrompt(input: {
   material: string;
   count: number;
@@ -48,7 +81,7 @@ export function buildGenerationPrompt(input: {
     '- Keep the language of the material for title, description, questions, options and explanations. Honour any difficulty named in the additional instructions.',
     '- The explanation must justify the marked correct answer specifically and must never name a different option as correct. Before returning, re-check every correctIndex against its explanation.',
     '- No duplicate or near-duplicate questions. Keep the language of the material.',
-    '- Every stem is a complete standalone question ending in ? (or a complete task). Never return a lecture fragment, half sentence, heading, or phrase such as "refers to" with no question.',
+    '- MCQ/essay stems are complete questions/tasks ending in ?; TF stems are complete declarative statements ending in a period, never ?. Never return a lecture fragment.',
     '- Description is newly written by you about this generated quiz; never copy a sentence from the material as the description.',
     '- Output JSON only, no markdown fences: {"title":"","description":"","questions":[{"number":1,"text":"","type":"mcq","options":["","","",""],"correctIndex":0,"correctAnswer":"","explanation":""}]}',
     ...(input.customInstruction?.trim()
@@ -362,7 +395,7 @@ export async function generateChunkViaGateway(
     const settledParts = await Promise.allSettled(parts.map((part, index) =>
       generateChunkViaGateway(env, {
         ...input, material: part.material, count: part.count,
-        exactQuota: input.exactQuota ? typeQuota(part.count, (Object.keys(input.exactQuota) as GeneratedType[]).filter(t => input.exactQuota![t] > 0)) : undefined,
+        exactQuota: distributeQuota(input.exactQuota || typeQuota(input.count, input.allowedTypes), parts.map(p => p.count))[index],
         chunkIndex: input.chunkIndex * 2 + index, chunkTotal: input.chunkTotal * 2,
       }, deps, depth + 1)));
     for (const settled of settledParts) {
@@ -382,7 +415,10 @@ export async function generateChunkViaGateway(
     if (questions.length < input.count && questions.length > 0 && (!input.deadlineAt || input.deadlineAt - Date.now() > 30_000)) {
       // Top up the shortfall from the whole material once, smaller count.
       try {
-        const topUp = await generateChunkOnce(env, { ...input, count: input.count - questions.length }, deps);
+        const fullQuota = input.exactQuota || typeQuota(input.count, input.allowedTypes);
+        const haveTop: Record<GeneratedType, number> = { mcq: 0, tf: 0, essay: 0 };
+        questions.forEach(q => { haveTop[q.type as GeneratedType] += 1; });
+        const topUp = await generateChunkOnce(env, { ...input, count: input.count - questions.length, exactQuota: { mcq: Math.max(0, fullQuota.mcq - haveTop.mcq), tf: Math.max(0, fullQuota.tf - haveTop.tf), essay: Math.max(0, fullQuota.essay - haveTop.essay) } }, deps);
         for (const q of topUp.questions) {
           const key = signatureOf(q.text);
           if (!seen.has(key) && questions.length < input.count) { seen.add(key); questions.push(q); }

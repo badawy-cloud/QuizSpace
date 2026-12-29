@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { generateChunkViaGateway, typeQuota, type GeneratedType } from './gatewayGenerate';
+import { distributeQuota, generateChunkViaGateway, typeQuota, type GeneratedType } from './gatewayGenerate';
 import { generatedQuestionTarget } from './generatedTarget';
 
 // Full settings matrix for generate-from-file (owner order 2026-12-29):
@@ -140,5 +140,12 @@ describe('generation settings matrix', () => {
     expect(seenPrompt).toContain('Difficulty: hard');
     expect(seenPrompt).toContain('Language: Arabic');
     expect(seenPrompt).toContain('mcq=5');
+  });
+
+  it('distributeQuota: 20 TF+essay in 5-question parts sums to exactly 10/10', () => {
+    const parts = distributeQuota({ mcq: 0, tf: 10, essay: 10 }, [5, 5, 5, 5]);
+    expect(parts.reduce((a, q) => a + q.tf, 0)).toBe(10);
+    expect(parts.reduce((a, q) => a + q.essay, 0)).toBe(10);
+    parts.forEach(q => expect(q.tf + q.essay).toBe(5));
   });
 });

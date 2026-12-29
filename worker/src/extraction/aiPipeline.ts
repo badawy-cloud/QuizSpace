@@ -9,7 +9,7 @@ import { attachPdfFigures } from './pdfFigures';
 import { applyMarkedAnswers } from './markedAnswers';
 import { readPdfTextLayer as readPdfEvidenceLayer } from './pdfTextLayer';
 import type { EvidenceLine } from './canonicalNormalize';
-import { generateChunkViaGateway, typeQuota } from './gatewayGenerate';
+import { distributeQuota, generateChunkViaGateway, typeQuota } from './gatewayGenerate';
 import { gatewayNormalizeConfigured } from './gatewayNormalize';
 import {
   FileJobError,
@@ -317,7 +317,7 @@ export async function generateQuestionsFromText(
   // explanations; larger requests (manual 20/50/100/500, auto up to 30)
   // split the material into enough sections that no chunk target exceeds
   // 10, instead of one oversized reply that truncates and fails the file.
-  const chunksForCount = Math.ceil(requestedCount / 10);
+  const chunksForCount = Math.ceil(requestedCount / 5); // 5/chunk measured reliable; 7-10 TF+essay timed out
   const chunksForMaterial = Math.ceil(text.length / MATERIAL_PER_JOB);
   const chunkCount = singleCall ? 1 : Math.max(chunksForCount, chunksForMaterial);
   if (chunkCount <= 1) {
@@ -344,6 +344,9 @@ export async function generateQuestionsFromText(
     }
     return targets;
   })();
+  const chunkQuotas = requestedCount
+    ? distributeQuota(typeQuota(requestedCount, (/\[QUESTION_TYPES_ALLOWED:/i.test(String(job.custom_instruction || '')) ? parseAllowedQuestionTypes(job.custom_instruction) : ['mcq' as const]) as any), chunkTargets.map(t => t || 0))
+    : chunkTargets.map(() => undefined);
   const messages = [{
     role: 'system',
     content: 'أنت محرك توليد أسئلة جديدة من مادة مصدرية. اكتب أسئلة جديدة من المعلومات الموجودة في المادة فقط؛ لا تنسخ أسئلة موجودة أصلًا في الملف ولا تدّعِ أن سؤالًا مولّدًا جاء من الملف. لا تعتمد على كلام المستخدم خارج المصدر ولا على اسم الملف. أعد JSON فقط دون مقدمة أو Markdown، مع رقم السؤال ثم نصه ثم الاختيارات ثم الإجابة الصحيحة ثم الشرح.',
@@ -386,6 +389,7 @@ export async function generateQuestionsFromText(
             chunkIndex,
             chunkTotal: sourceChunks.length,
             allowedTypes,
+            exactQuota: chunkQuotas[chunkIndex],
             customInstruction: job.custom_instruction,
             deadlineAt,
           });
@@ -476,6 +480,17 @@ export async function generateQuestionsFromText(
   // already produced. Still short after that is an honest failure below
   // only when nothing valid exists; a partial set is returned as-is rather
   // than padded with fragments.
+  // Enforce exact type quota before top-up: drop surplus-type rows so the
+  // top-up fills the missing types (20 TF+essay must end 10/10, not 12/8).
+  {
+    const fullQuota = typeQuota(requestedCount, allowedTypes as any);
+    const keptPerType: Record<string, number> = { mcq: 0, tf: 0, essay: 0 };
+    for (let i = allQuestions.length - 1; i >= 0; i -= 1) {
+      const t = allQuestions[i].type;
+      keptPerType[t] = (keptPerType[t] || 0) + 1;
+      if (keptPerType[t] > (fullQuota as any)[t]) allQuestions.splice(i, 1);
+    }
+  }
   for (let topUpRound = 0; topUpRound < 4 && allQuestions.length < requestedCount && deadlineAt - Date.now() > 20_000; topUpRound += 1) {
     try {
       const missing = Math.min(5, requestedCount - allQuestions.length);

@@ -938,6 +938,9 @@ function visionAttempts(env: Env): Array<[ProviderCall, string, string]> {
 function textAttempts(options: ProviderOptions, now = Date.now()): Array<[ProviderCall, string, string]> {
   const retired = mercury3Retired(now);
   const chain: Array<[ProviderCall, string, string]> = [];
+  // Measured 2026-12-29 representative 5 TF+essay chunk: Gemini Flash-Lite exact 5 in 2.9s;
+  // NIM ultra 404, NIM qwen >90s. Gemini was vision-only, so text generation fell to slow chain.
+  chain.push([callGeminiVision, 'gemini', GEMINI_VISION_MODEL]);
   if (options.preferXkiro) chain.push([callXkiro, 'xkiro', XKIRO_VISION_MODEL]);
   if (retired) chain.push([callGroqText, 'groq', GROQ_TEXT_MODEL]);
   else chain.push([callInception, 'inception', INCEPTION_MODEL]);
