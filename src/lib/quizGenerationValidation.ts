@@ -9,7 +9,8 @@ export function filterValidGeneratedQuestions<T extends { text?: unknown; type?:
     if (!Array.isArray(question?.options)) return false;
     const distinct = new Set(
       question.options
-        .map((option) => normalizeQuestionText(option))
+        // Options are compared as written: a decimal or a sign carries meaning.
+        .map((option) => String(option ?? '').replace(/[\u064B-\u0652\u0670\u0640]/g, '').replace(/[\u0623\u0625\u0622]/g, '\u0627').replace(/\s+/g, ' ').replace(/[.\u060C,\u061B;]+$/u, '').trim().toLowerCase())
         .filter((option) => option.length > 0),
     );
     return distinct.size >= 2;
@@ -35,7 +36,7 @@ export function filterGeneratedQuestionsByType<T extends { type?: unknown }>(
  * twenty-one questions where the paper has twelve. Stripping the label before the comparison is the part of
  * that fix that does not depend on which reader produced the row.
  */
-const LEADING_QUESTION_LABEL = /^\s*(?:\(\s*(?:\d{1,3}|[\u0660-\u0669\u06F0-\u06F9]{1,3}|[ivxlcdm]{1,6}|[A-Za-z\u0621-\u064A])\s*\)|(?:\d{1,3}|[\u0660-\u0669\u06F0-\u06F9]{1,3}|[ivxlcdm]{1,6})\s*[).:\-\u2013\u2014])\s*/iu;
+const LEADING_QUESTION_LABEL = /^\s*(?:\(\s*(?:\d{1,3}|[\u0660-\u0669\u06F0-\u06F9]{1,3}|[ivxlcdm]{1,6}|[A-Za-z\u0621-\u064A])\s*\)|(?:\d{1,3}|[\u0660-\u0669\u06F0-\u06F9]{1,3}|[ivxlcdm]{1,6})\s*[).:\-\u2013\u2014](?![\d\u0660-\u0669\u06F0-\u06F9]))\s*/iu;
 
 export function stripLeadingQuestionLabel(text: unknown): string {
   return String(text ?? '').replace(LEADING_QUESTION_LABEL, '');

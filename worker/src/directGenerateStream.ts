@@ -33,6 +33,14 @@ export function memberReason(detail: string): string {
   return 'تعذّر توليد الأسئلة من الملف دلوقتي.';
 }
 
+/** " اتولد 17 من 20." from the admin detail, plus the cause when the provider was the problem. */
+export function shortfall(detail: string): string {
+  const counts = /(?:returned|got) (\d+)(?: valid questions)? of (\d+)/i.exec(detail);
+  if (!counts) return '';
+  const cause = /\b429\b|rate limit|too many requests|quota|timed? ?out|timeout|deadline|aborted/i.test(detail) ? ` ${memberReason(detail.replace(/valid questions/gi, ''))}` : '';
+  return ` اللي اتولد ${counts[1]} من ${counts[2]}.${cause}`;
+}
+
 type GenerateFn = typeof directGenerateFromFile;
 type LogFn = typeof logAiPerformance;
 
@@ -238,7 +246,7 @@ export function handleDirectGenerateStream(
             type: 'error',
             log: errorLog,
             message: error instanceof FileJobError
-              ? error.memberMessage
+              ? `${error.memberMessage}${shortfall(detail)} (رقم الطلب: ${(input.requestId || '').slice(0, 8)})`
               : `${memberReason(detail)} مفيش حاجة اتخصمت منك. (رقم الطلب: ${(input.requestId || '').slice(0, 8)})`,
           });
         } finally {

@@ -89,7 +89,7 @@ export function buildGenerationPrompt(input: {
     '- Description is newly written by you about this generated quiz; never copy a sentence from the material as the description.',
     '- Output JSON only, no markdown fences: {"title":"","description":"","questions":[{"number":1,"text":"","type":"mcq","options":["","","",""],"correctIndex":0,"correctAnswer":"","explanation":""}]}',
     ...(input.customInstruction?.trim()
-      ? [`Additional instructions: ${input.customInstruction.trim().slice(0, 2000)}`]
+      ? [`Additional instructions: ${input.customInstruction.trim().slice(0, 7000)}`]
       : []),
     '',
     '--- MATERIAL ---',

@@ -282,6 +282,20 @@ export function sampleMaterial(text: string, maxChars: number): string {
   return [text.slice(0, third), text.slice(mid, mid + third), text.slice(text.length - third)].join('\n...\n');
 }
 
+/** Same repeat rule as the browser (normalizeQuestionText). A looser key here lets two stems through that the
+ * browser then merges, leaving the set one short and failing the whole run after the server said success. */
+export function stemDedupeKey(text: unknown): string {
+  return String(text ?? '')
+    .replace(/^\s*(?:\(\s*(?:\d{1,3}|[\u0660-\u0669\u06F0-\u06F9]{1,3}|[ivxlcdm]{1,6}|[A-Za-z\u0621-\u064A])\s*\)|(?:\d{1,3}|[\u0660-\u0669\u06F0-\u06F9]{1,3}|[ivxlcdm]{1,6})\s*[).:\-\u2013\u2014](?![\d\u0660-\u0669\u06F0-\u06F9]))\s*/iu, '')
+    .replace(/[\u064B-\u0652\u0670\u0640]/g, '')
+    .replace(/[\u0623\u0625\u0622]/g, '\u0627')
+    .replace(/\u0649/g, '\u064A')
+    .replace(/\u0629/g, '\u0647')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+    .toLowerCase();
+}
+
 export async function generateQuestionsFromText(
   text: string,
   job: ExtractionJobRow,
@@ -343,7 +357,9 @@ export async function generateQuestionsFromText(
   // Even targets: chunks are equal slices (plus overlap), so proportional
   // targets only encoded the overlap and produced 4/5/5/5/5/6 for auto-30.
   const chunkTargets: Array<number | null> = sourceChunks.map((_, index) =>
-    Math.floor(requestedCount / sourceChunks.length) + (index < requestedCount % sourceChunks.length ? 1 : 0));
+    requestedCount < sourceChunks.length
+      ? Math.floor((index + 1) * requestedCount / sourceChunks.length) - Math.floor(index * requestedCount / sourceChunks.length)
+      : Math.floor(requestedCount / sourceChunks.length) + (index < requestedCount % sourceChunks.length ? 1 : 0));
   const chunkQuotas = requestedCount
     ? distributeQuota(typeQuota(requestedCount, parseAllowedQuestionTypes(job.custom_instruction) as any), chunkTargets.map(t => t || 0))
     : chunkTargets.map(() => undefined);
@@ -448,7 +464,7 @@ export async function generateQuestionsFromText(
       }
     }).map(promise => promise.catch(error => ({ error }))));
 
-    for (const result of results) {
+    for (const [resultIndex, result] of results.entries()) {
       if ('error' in result) {
         lastError = result.error;
       } else {
@@ -459,7 +475,7 @@ export async function generateQuestionsFromText(
         if (typeof result.quiz?.description === 'string' && result.quiz.description.trim()
           && result.quiz.description.trim().length <= 240
           && !text.includes(result.quiz.description.trim())) description = result.quiz.description.trim();
-        const sourceSectionId = `source-section-${(batch[0]?.chunkIndex ?? 0) + 1}`;
+        const sourceSectionId = `source-section-${(batch[resultIndex]?.chunkIndex ?? 0) + 1}`;
         for (const question of result.questions) {
           const sourceGroundedQuestion = {
             ...question,
@@ -467,7 +483,7 @@ export async function generateQuestionsFromText(
             reviewRequired: question.reviewRequired === true ? true : false,
             coverageId: question.coverageId || sourceSectionId,
           };
-          const key = normalizeAnswerText(sourceGroundedQuestion.text || '');
+          const key = stemDedupeKey(sourceGroundedQuestion.text);
           if (key && !seen.has(key)) {
             seen.add(key);
             allQuestions.push(sourceGroundedQuestion);
@@ -537,18 +553,19 @@ export async function generateQuestionsFromText(
       rawCount += gateway.rawCount || gateway.questions.length;
       for (const [k, v] of Object.entries(gateway.dropReasons || {})) dropReasons[k] = (dropReasons[k] || 0) + v;
       for (const question of gateway.questions) {
-        const key = normalizeAnswerText(question.text || '');
+        const key = stemDedupeKey(question.text);
         if (key && !seen.has(key) && allQuestions.length < requestedCount) {
           seen.add(key);
           allQuestions.push({ ...question, answerSource: question.answerSource || 'generated', reviewRequired: false });
         }
       }
     } catch (topUpError) {
+      lastError = topUpError;
       console.warn('Generation top-up round failed; retrying smaller.', topUpError);
     }
   }
   if (allQuestions.length < requestedCount) {
-    throw generationFailedError(`generation returned ${allQuestions.length} valid questions of ${requestedCount} requested after top-up`);
+    throw generationFailedError(`generation returned ${allQuestions.length} valid questions of ${requestedCount} requested after top-up${lastError instanceof Error ? `; last error: ${lastError.message.slice(0, 250)}` : ''}`);
   }
   const finalQuestions = allQuestions.slice(0, requestedCount)
     .map((question, index) => ({ ...question, number: index + 1 }));
