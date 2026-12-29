@@ -23,6 +23,11 @@ export function rateLimitClass(path: string): keyof typeof RATE_LIMIT_POLICIES {
 
 export function requestBodyLimit(path: string): number {
   if (path === '/api/ai/cosmo-file') return 9 * 1024 * 1024;
+  // OCR batches carry rendered page images as base64: five 1700px JPEG pages from an ordinary
+  // 0.66 MB lecture PDF already pass the old 2 MB default, so generation died with
+  // "Request body is too large" before reading a page. The client now also byte-budgets its
+  // batches (~6 MB), and this ceiling leaves headroom for one dense page on its own.
+  if (path === '/api/ai/cosmo-ocr') return 8 * 1024 * 1024;
   if (path === '/api/ai/generate-from-transcription') return 12 * 1024 * 1024;
   return path === '/api/ai/generate-file' || path === '/api/ai/generate-file/stream'
     ? MAX_JSON_BODY_BYTES

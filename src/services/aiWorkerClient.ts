@@ -38,7 +38,11 @@ async function workerRequest<T>(path: string, body: unknown, timeoutMs = AI_REQU
       return response.json() as Promise<T>;
     }
     const payload = await response.json().catch(() => ({})) as WorkerError;
-    const error = new Error(payload.error || `AI service failed (${response.status}).`);
+    // A member never sees the raw English body-limit refusal: name the real limit in Arabic.
+    const message = response.status === 413
+      ? 'الملف أو محتواه أكبر من الحد المسموح للمعالجة مرة واحدة. جرّب ملف أصغر أو قسّمه (الحد الأقصى 50 صفحة في الملف الواحد).'
+      : payload.error || `AI service failed (${response.status}).`;
+    const error = new Error(message);
     (error as Error & { status?: number }).status = response.status;
     throw error;
   } catch (err: any) {

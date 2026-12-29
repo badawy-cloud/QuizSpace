@@ -33,6 +33,31 @@ export interface OcrOutcome { text: string; pages: number; textPages: number[]; 
 const bytesOf = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 const OCR_IMAGE_MIME = 'image/jpeg';
 const OCR_BATCH_PAGES = 5;
+/**
+ * Byte budget for one OCR request body. Five rendered pages from a small lecture PDF can pass
+ * several megabytes of base64 even when the PDF itself is 0.66 MB, and a fixed page-count batch
+ * hit the worker's body limit ("Request body is too large") before any page was read. Batches
+ * therefore close on whichever comes first: the page count or this budget (the worker allows
+ * 8 MB for this path, so one dense page alone still fits).
+ */
+export const OCR_BATCH_MAX_B64_CHARS = 6_000_000;
+
+export function ocrBatches<T extends { data: string }>(images: T[]): T[][] {
+  const batches: T[][] = [];
+  let batch: T[] = [];
+  let chars = 0;
+  for (const image of images) {
+    if (batch.length && (batch.length >= OCR_BATCH_PAGES || chars + image.data.length > OCR_BATCH_MAX_B64_CHARS)) {
+      batches.push(batch);
+      batch = [];
+      chars = 0;
+    }
+    batch.push(image);
+    chars += image.data.length;
+  }
+  if (batch.length) batches.push(batch);
+  return batches;
+}
 
 export function textLayerItems(items: Array<Record<string, unknown>>): string {
   return pdfItemsToText(items.map(item => ({
@@ -157,9 +182,8 @@ export async function ocrAttachment(att: OcrSource): Promise<OcrOutcome> {
   const pageReaders: OcrPageReader[] = [];
   if (images.length) {
     const [{ fetchWithAuth }, { getApiUrl }] = await Promise.all([import('./authFetch'), import('./origin')]);
-    for (let start = 0; start < images.length; start += OCR_BATCH_PAGES) {
+    for (const batch of ocrBatches(images)) {
       await pacer.beforeRequest();
-      const batch = images.slice(start, start + OCR_BATCH_PAGES);
       const res = await fetchWithAuth(getApiUrl('/api/ai/cosmo-ocr'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -167,6 +191,9 @@ export async function ocrAttachment(att: OcrSource): Promise<OcrOutcome> {
       });
       if (!res.ok) {
         const payload = await res.json().catch(() => ({})) as { error?: string };
+        if (res.status === 413) {
+          throw new Error('صفحات الملف تقيلة على القراءة مرة واحدة. جرّب ملف أصغر أو قسّمه، والحد الأقصى 50 صفحة في الملف الواحد.');
+        }
         throw new Error(payload.error || `OCR failed (${res.status})`);
       }
       const data = await res.json() as { pages?: Array<{ page: number; text: string; failed?: boolean; provider?: string; model?: string }>; failed?: number[]; provider?: string; model?: string; wallMs?: number; failures?: OcrProviderFailure[] };
