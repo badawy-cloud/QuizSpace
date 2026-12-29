@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Pause, Play, Volume2 } from 'lucide-react';
+import { Download, Loader2, Pause, Play, Volume2 } from 'lucide-react';
+import { downloadUrlAsFile, fileExtension, safeFileName } from '../../lib/cosmoFile';
 import { CosmoPalette } from './CosmoPalette';
 import { formatAudioTime } from '../../lib/cosmoAudio';
 
@@ -16,6 +17,7 @@ export function CosmoAudioPlayer({ src, theme, onUnplayable }: { src: string; th
   const [current, setCurrent] = useState(0);
   const [duration, setDuration] = useState(0);
   const [failed, setFailed] = useState(false);
+  const [downloading, setDownloading] = useState(false);
 
   useEffect(() => {
     setPlaying(false);
@@ -101,6 +103,17 @@ export function CosmoAudioPlayer({ src, theme, onUnplayable }: { src: string; th
           }}
         />
       </span>
+
+      <button
+        type="button"
+        disabled={downloading}
+        onClick={() => { setDownloading(true); void downloadUrlAsFile(src, safeFileName('رسالة صوتية', fileExtension(src, 'mp3'))).finally(() => setDownloading(false)); }}
+        aria-label="تنزيل الرسالة الصوتية"
+        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border transition-transform duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2AC3BB] disabled:opacity-60"
+        style={{ borderColor: theme.BORDER_SOFT, color: theme.FG }}
+      >
+        {downloading ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
+      </button>
 
       {/* The times read left to right even in a right-to-left row: bidi would otherwise print 0:21 / 0:00. */}
       <span className="shrink-0 text-[11px] tabular-nums" style={{ color: theme.SUBTLE_TEXT }} dir="ltr">

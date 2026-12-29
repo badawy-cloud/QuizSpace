@@ -195,9 +195,11 @@ describe('a PDF link and the daily limit in a reply', () => {
     expect(card?.textContent).toContain('cell summary');
     expect(container.textContent || '').not.toContain('sig=secret');
     expect(container.textContent || '').not.toContain(url);
-    const links = Array.from(card?.querySelectorAll('a') || []);
-    expect(links.map(a => a.textContent?.trim())).toEqual(['فتح', 'تنزيل']);
-    expect(links[0].getAttribute('href')).toBe(url);
+    // Open/download are buttons acting through blob URLs: no anchor carries the signed link.
+    expect(card?.querySelectorAll('a')).toHaveLength(0);
+    const buttons = Array.from(card?.querySelectorAll('button') || []);
+    expect(buttons.map(b => b.textContent?.trim())).toEqual(['فتح', 'تنزيل']);
+    expect(container.innerHTML).not.toContain('sig=secret');
   });
 
   it('uses the markdown label as the PDF title', () => {

@@ -48,9 +48,12 @@ export async function handleCosmoRoutes(context: RouteContext): Promise<RouteRes
     if (context.userId === 'guest' || context.userId === 'placeholder-user') return json({ error: 'Authentication required' }, 401, context.headers);
     if (!cosmoFilesConfigured(context.env)) return json({ error: 'File storage is not configured.' }, 503, context.headers);
     const format = new URL(context.request.url).searchParams.get('format') || '';
-    if (!['pdf', 'txt', 'md', 'csv'].includes(format)) return json({ error: 'Unsupported format' }, 400, context.headers);
+    // A generated image's compressed chat preview is stored beside its original (same 3-day window):
+    // the chat shows the small copy, the download button delivers the untouched original.
+    const isPreview = new URL(context.request.url).searchParams.get('preview') === '1';
+    if (isPreview ? !['webp', 'jpg', 'png'].includes(format) : !['pdf', 'txt', 'md', 'csv'].includes(format)) return json({ error: 'Unsupported format' }, 400, context.headers);
     const raw = await context.request.arrayBuffer();
-    if (!raw.byteLength || raw.byteLength > COSMO_FILE_MAX_BYTES) return json({ error: 'File is empty or too large.' }, 413, context.headers);
+    if (!raw.byteLength || raw.byteLength > (isPreview ? 2 * 1024 * 1024 : COSMO_FILE_MAX_BYTES)) return json({ error: 'File is empty or too large.' }, 413, context.headers);
     // A PDF the browser drew with jsPDF carries Arabic as presentation forms; rewriting the font's ToUnicode map is
     // what makes a copied sentence paste as letters. Only that kind of upload asks for it.
     let bytes = raw;
@@ -63,11 +66,14 @@ export async function handleCosmoRoutes(context: RouteContext): Promise<RouteRes
         console.warn('cosmo ToUnicode rewrite failed', error);
       }
     }
-    const quota = await checkCosmoQuota(context.env, context.userId, 'file', emailFromAuthHeader(context.authHeader));
-    if (!quota.ok) return json({ error: COSMO_LIMIT_FILES_TEXT, code: quota.code }, quota.status, context.headers);
+    // A preview is part of the image the member already paid quota for, not a new file.
+    if (!isPreview) {
+      const quota = await checkCosmoQuota(context.env, context.userId, 'file', emailFromAuthHeader(context.authHeader));
+      if (!quota.ok) return json({ error: COSMO_LIMIT_FILES_TEXT, code: quota.code }, quota.status, context.headers);
+    }
     try {
       const stored = await storeCosmoFile(context.env, context.userId, format, bytes);
-      await logCosmoFileGenerated(context.env, context.authHeader, context.userId);
+      if (!isPreview) await logCosmoFileGenerated(context.env, context.authHeader, context.userId);
       return json(stored, 200, context.headers);
     } catch (error) {
       console.error('cosmo file store failed', error);

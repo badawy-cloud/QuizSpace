@@ -1,7 +1,7 @@
 import React from 'react';
 import { Download, FileText, Check, Loader2, AlertCircle, ArrowUpLeft } from 'lucide-react';
 import type { CosmoPalette } from './CosmoPalette';
-import { downloadCosmoFile, downloadFromLink, isLinkLive, safeFileName, uploadCosmoFile, type CosmoFileLink } from '../../lib/cosmoFile';
+import { downloadCosmoFile, downloadFromLink, downloadUrlAsFile, fileExtension, isLinkLive, makeImagePreview, safeFileName, uploadCosmoFile, uploadCosmoPreview, type CosmoFileLink } from '../../lib/cosmoFile';
 import type { CosmoChartSpec } from '../../lib/cosmoChart';
 import { RUNNING_LABELS_AR } from './cosmoToolLabels';
 
@@ -154,11 +154,58 @@ function CosmoFileCard({ file, theme, isAr }: { file: Extract<CosmoUiAction, { t
 }
 
 
-/** Generated image card: polls the job, then shows the picture itself (raw link hidden), caption + download. */
+/** Generated image card: polls the job, shows a compressed preview, downloads the original. */
 function CosmoImageCard({ image, theme, isAr }: { image: Extract<CosmoUiAction, { type: 'image' }>; theme: CosmoPalette; isAr: boolean }) {
-  const [state, setState] = React.useState<'processing' | 'succeeded' | 'failed' | 'blocked'>(image.link || image.url ? 'succeeded' : 'processing');
-  const [src, setSrc] = React.useState<string | undefined>(image.link?.url || image.url);
+  const cacheKey = `cosmo-image-preview:${image.jobId}`;
+  const cached = React.useMemo(() => {
+    try {
+      const raw = window.localStorage.getItem(cacheKey);
+      const parsed = raw ? JSON.parse(raw) as { preview?: CosmoFileLink; original?: CosmoFileLink } : null;
+      return parsed && isLinkLive(parsed.preview) && isLinkLive(parsed.original) ? parsed : null;
+    } catch { return null; }
+  }, [cacheKey]);
+  const [state, setState] = React.useState<'processing' | 'succeeded' | 'failed' | 'blocked'>(image.link || image.url || cached ? 'succeeded' : 'processing');
+  // The chat shows the compressed preview; the untouched original is only fetched by the download button.
+  const [previewSrc, setPreviewSrc] = React.useState<string | undefined>(cached?.preview?.url);
+  const [originalUrl, setOriginalUrl] = React.useState<string | undefined>(cached?.original?.url || image.link?.url || image.url);
   const [error, setError] = React.useState('');
+  const [downloading, setDownloading] = React.useState(false);
+  const [downloadFailed, setDownloadFailed] = React.useState(false);
+  const previewStarted = React.useRef(false);
+
+  // First sight of the finished image: fetch the original once, derive the small preview, store it
+  // beside the original for the same 3-day window, and show the preview from then on.
+  React.useEffect(() => {
+    if (state !== 'succeeded' || !originalUrl || previewSrc || previewStarted.current) return;
+    previewStarted.current = true;
+    let alive = true;
+    let objectUrl = '';
+    (async () => {
+      try {
+        const res = await fetch(originalUrl);
+        if (!res.ok) throw new Error('original fetch failed');
+        const original = await res.blob();
+        const preview = await makeImagePreview(original);
+        if (!alive) return;
+        if (!preview) { setPreviewSrc(originalUrl); return; }
+        objectUrl = URL.createObjectURL(preview);
+        setPreviewSrc(objectUrl);
+        const stored = await uploadCosmoPreview(preview);
+        if (stored) {
+          try {
+            window.localStorage.setItem(cacheKey, JSON.stringify({
+              preview: stored,
+              original: { url: originalUrl, path: image.link?.path || '', expiresAt: stored.expiresAt },
+            }));
+          } catch { /* preview still shows this session */ }
+        }
+      } catch {
+        if (alive) setPreviewSrc(originalUrl);
+      }
+    })();
+    return () => { alive = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [state, originalUrl, previewSrc, cacheKey, image.link?.path]);
+
   React.useEffect(() => {
     if (state !== 'processing') return undefined;
     let alive = true;
@@ -174,7 +221,7 @@ function CosmoImageCard({ image, theme, isAr }: { image: Extract<CosmoUiAction, 
         const data = await res.json().catch(() => ({})) as { status?: string; url?: string; link?: CosmoFileLink; error?: string };
         if (!alive) return;
         if (data.status === 'succeeded' && (data.link?.url || data.url)) {
-          setSrc(data.link?.url || data.url); setState('succeeded'); return;
+          setOriginalUrl(data.link?.url || data.url); setState('succeeded'); return;
         }
         if (data.status === 'failed' || data.status === 'blocked') {
           setError(data.error || ''); setState(data.status); return;
@@ -186,6 +233,16 @@ function CosmoImageCard({ image, theme, isAr }: { image: Extract<CosmoUiAction, 
     let timer = window.setTimeout(poll, 3000);
     return () => { alive = false; window.clearTimeout(timer); };
   }, [state, image.jobId, image.keyIndex]);
+
+  const onDownload = async () => {
+    if (!originalUrl || downloading) return;
+    setDownloading(true);
+    setDownloadFailed(false);
+    const ok = await downloadUrlAsFile(originalUrl, safeFileName(image.caption || 'cosmo-image', fileExtension(originalUrl, 'png')));
+    if (!ok) setDownloadFailed(true);
+    setDownloading(false);
+  };
+
   return (
     <figure className="w-full max-w-md overflow-hidden rounded-2xl border" style={{ borderColor: '#2AC3BB40', background: '#2AC3BB12', color: theme.FG }} data-testid="cosmo-image-card">
       {state === 'processing' && (
@@ -194,7 +251,12 @@ function CosmoImageCard({ image, theme, isAr }: { image: Extract<CosmoUiAction, 
           {isAr ? 'بجهّز الصورة دلوقتي... ممكن تاخد دقيقة' : 'Generating your image...'}
         </div>
       )}
-      {state === 'succeeded' && src && <img src={src} alt={image.caption} className="block w-full" loading="lazy" />}
+      {state === 'succeeded' && previewSrc && <img src={previewSrc} alt={image.caption} className="block w-full" loading="lazy" />}
+      {state === 'succeeded' && !previewSrc && (
+        <div className="flex min-h-48 items-center justify-center p-6" aria-busy="true">
+          <Loader2 className="h-6 w-6 animate-spin" aria-hidden="true" />
+        </div>
+      )}
       {(state === 'failed' || state === 'blocked') && (
         <div className="flex min-h-32 items-center justify-center gap-2 p-6 text-sm font-semibold">
           <AlertCircle className="h-5 w-5" aria-hidden="true" />
@@ -206,10 +268,11 @@ function CosmoImageCard({ image, theme, isAr }: { image: Extract<CosmoUiAction, 
       )}
       <figcaption className="flex items-center gap-2 p-3">
         <span className="min-w-0 flex-1 truncate text-sm font-bold" dir="auto">{image.caption}</span>
-        {state === 'succeeded' && src && (
-          <a href={src} download target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold text-white" style={{ background: '#f97316' }}>
-            <Download className="h-3.5 w-3.5" aria-hidden="true" />{isAr ? 'تنزيل' : 'Download'}
-          </a>
+        {downloadFailed && <span className="text-xs font-semibold text-red-500">{isAr ? 'تعذر التنزيل، جرّب تاني' : 'Download failed'}</span>}
+        {state === 'succeeded' && originalUrl && (
+          <button type="button" onClick={() => void onDownload()} disabled={downloading} className="inline-flex min-h-11 items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold text-white disabled:opacity-60" style={{ background: '#f97316' }}>
+            {downloading ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Download className="h-3.5 w-3.5" aria-hidden="true" />}{isAr ? 'تنزيل' : 'Download'}
+          </button>
         )}
       </figcaption>
     </figure>

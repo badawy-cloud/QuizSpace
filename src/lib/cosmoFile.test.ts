@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { parseDocument, safeFileName } from './cosmoFile';
+// @vitest-environment jsdom
+import { describe, expect, it, vi } from 'vitest';
+import { downloadUrlAsFile, fileExtension, parseDocument, safeFileName } from './cosmoFile';
 
 describe('cosmo file helpers', () => {
   it('parses headings, bullets, numbered items and paragraphs', () => {
@@ -100,5 +101,38 @@ describe('cosmo file helpers', () => {
   it('makes a safe file name', () => {
     expect(safeFileName('ملخص: الخلية/النواة?', 'pdf')).toBe('ملخص الخلية النواة .pdf'.replace(' .', '.'));
     expect(safeFileName('   ', 'txt')).toBe('cosmo.txt');
+  });
+});
+
+describe('downloadUrlAsFile', () => {
+  it('saves the fetched bytes through a blob URL with the given filename, never navigating to the signed link', async () => {
+    const blob = new Blob(['png-bytes'], { type: 'image/png' });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(blob, { status: 200 })));
+    const createObjectURL = vi.fn(() => 'blob:preview');
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL, revokeObjectURL }));
+    const clicked: Array<{ href: string; download: string }> = [];
+    const realCreate = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
+      const el = realCreate(tag) as HTMLAnchorElement;
+      if (tag === 'a') el.click = () => clicked.push({ href: el.href, download: el.download });
+      return el;
+    }) as typeof document.createElement);
+    const ok = await downloadUrlAsFile('https://x.supabase.co/storage/v1/object/sign/cosmo-generated-files/u/a.png?token=secret', 'صورة الحب.png');
+    expect(ok).toBe(true);
+    expect(clicked).toEqual([{ href: 'blob:preview', download: 'صورة الحب.png' }]);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('reports a dead link instead of navigating to it', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('gone', { status: 404 })));
+    expect(await downloadUrlAsFile('https://x.supabase.co/a.png?token=secret', 'a.png')).toBe(false);
+    vi.unstubAllGlobals();
+  });
+
+  it('reads the original extension off a signed URL', () => {
+    expect(fileExtension('https://x.supabase.co/storage/v1/object/sign/b/u/a.PNG?token=t', 'bin')).toBe('png');
+    expect(fileExtension('https://x.supabase.co/noext?token=t', 'mp3')).toBe('mp3');
   });
 });

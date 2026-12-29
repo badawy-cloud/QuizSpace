@@ -1052,8 +1052,104 @@ async function uploadBlob(blob: Blob, format: string, textPdf = false): Promise<
 /** Downloads the stored copy. Returns false when the link is dead (expired or already deleted). */
 export async function downloadFromLink(spec: { title: string; format: string; link?: CosmoFileLink }): Promise<boolean> {
   if (!isLinkLive(spec.link)) return false;
-  const res = await fetch((spec.link as CosmoFileLink).url);
-  if (!res.ok) return false;
-  saveBlob(await res.blob(), safeFileName(spec.title, spec.format));
-  return true;
+  return downloadUrlAsFile((spec.link as CosmoFileLink).url, safeFileName(spec.title, spec.format));
+}
+
+/**
+ * Downloads a stored file without ever navigating to its signed URL: the bytes are fetched and saved
+ * through a blob object URL with a real filename, so a phone saves the file instead of opening the
+ * raw Supabase link in the address bar. Returns false when the fetch fails (dead link).
+ */
+export async function downloadUrlAsFile(url: string, filename: string): Promise<boolean> {
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return false;
+    saveBlob(await res.blob(), filename);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Opens a stored file in a new tab through a blob URL, never the signed URL itself. */
+export async function openUrlAsBlob(url: string): Promise<boolean> {
+  const win = window.open('', '_blank');
+  try {
+    const res = await fetch(url);
+    if (!res.ok) { win?.close(); return false; }
+    const objectUrl = URL.createObjectURL(await res.blob());
+    if (win) {
+      win.location.href = objectUrl;
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+    } else {
+      // Popup blocked: fall back to saving the file rather than exposing the signed link.
+      const a = document.createElement('a');
+      a.href = objectUrl;
+      a.download = '';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 4000);
+    }
+    return true;
+  } catch {
+    win?.close();
+    return false;
+  }
+}
+
+/** Extension of a stored file URL/path, for naming the downloaded original. */
+export function fileExtension(urlOrPath: string, fallback = 'bin'): string {
+  try {
+    const path = new URL(urlOrPath, 'https://quiz-space.live').pathname;
+    const ext = path.split('.').pop()?.toLowerCase() || '';
+    return /^[a-z0-9]{2,5}$/.test(ext) ? ext : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * A compressed preview of a generated image for the chat: at most 800px wide, WebP (JPEG where WebP
+ * encoding is missing). The original stays stored untouched and is what the download button delivers.
+ * Returns null when the original is already small or cannot be decoded here.
+ */
+export async function makeImagePreview(original: Blob): Promise<Blob | null> {
+  if (original.size < 150_000) return null;
+  try {
+    const bitmap = await createImageBitmap(original);
+    const scale = Math.min(1, 800 / bitmap.width);
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    bitmap.close?.();
+    const webp = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/webp', 0.72));
+    const preview = webp && webp.type === 'image/webp'
+      ? webp
+      : await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.75));
+    return preview && preview.size < original.size ? preview : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Stores a chat image preview beside the original (same 3-day window, no file quota). */
+export async function uploadCosmoPreview(blob: Blob): Promise<CosmoFileLink | null> {
+  try {
+    const format = blob.type.includes('webp') ? 'webp' : 'jpg';
+    const [{ fetchWithAuth }, { getApiUrl }] = await Promise.all([import('./authFetch'), import('./origin')]);
+    const res = await fetchWithAuth(getApiUrl(`/api/ai/cosmo-file?format=${format}&preview=1`), {
+      method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: blob,
+    });
+    if (!res.ok) return null;
+    const data = await res.json() as Partial<CosmoFileLink>;
+    return data.url && data.path && data.expiresAt ? { url: data.url, path: data.path, expiresAt: data.expiresAt } : null;
+  } catch {
+    return null;
+  }
 }

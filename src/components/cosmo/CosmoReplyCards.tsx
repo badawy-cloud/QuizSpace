@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Clock3, Download, ExternalLink, FileText } from 'lucide-react';
+import { Clock3, Download, ExternalLink, FileText, Loader2 } from 'lucide-react';
+import { downloadUrlAsFile, openUrlAsBlob, safeFileName } from '../../lib/cosmoFile';
 import type { CosmoPalette } from './CosmoPalette';
 
 /** A PDF Cosmo linked to: a card the member can open/download, never the raw signed URL as text. */
@@ -24,6 +25,18 @@ function pdfTitle(href: string, label: string): string {
 
 export function CosmoPdfCard({ href, label, theme }: { href: string; label: string; theme: CosmoPalette }) {
   const accent = theme.IS_DARK ? '#2AC3BB' : '#007472';
+  const [busy, setBusy] = useState<'open' | 'download' | null>(null);
+  const [failed, setFailed] = useState(false);
+  const title = pdfTitle(href, label);
+  // Open/download go through blob URLs: the signed link never appears in the address bar or the page.
+  const act = async (kind: 'open' | 'download') => {
+    if (busy) return;
+    setBusy(kind);
+    setFailed(false);
+    const ok = kind === 'open' ? await openUrlAsBlob(href) : await downloadUrlAsFile(href, safeFileName(title, 'pdf'));
+    if (!ok) setFailed(true);
+    setBusy(null);
+  };
   return (
     <span
       data-testid="cosmo-pdf-card"
@@ -35,20 +48,20 @@ export function CosmoPdfCard({ href, label, theme }: { href: string; label: stri
         <FileText size={20} aria-hidden />
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-sm font-bold" dir="auto">{pdfTitle(href, label)}</span>
-        <span className="block text-xs" style={{ color: theme.MUTED }}>ملف PDF جاهز</span>
+        <span className="block truncate text-sm font-bold" dir="auto">{title}</span>
+        <span className="block text-xs" style={{ color: theme.MUTED }}>{failed ? 'تعذر فتح الملف، جرّب تاني' : 'ملف PDF جاهز'}</span>
       </span>
       <span className="flex shrink-0 gap-1.5">
-        <a href={href} target="_blank" rel="noreferrer noopener" aria-label="فتح ملف PDF"
-          className="inline-flex min-h-11 items-center gap-1 rounded-full px-3 text-xs font-bold text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2AC3BB]"
+        <button type="button" onClick={() => void act('open')} disabled={busy !== null} aria-label="فتح ملف PDF"
+          className="inline-flex min-h-11 items-center gap-1 rounded-full px-3 text-xs font-bold text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2AC3BB] disabled:opacity-60"
           style={{ background: accent }}>
-          <ExternalLink size={14} aria-hidden /> فتح
-        </a>
-        <a href={href} download target="_blank" rel="noreferrer noopener" aria-label="تنزيل ملف PDF"
-          className="inline-flex min-h-11 items-center gap-1 rounded-full border px-3 text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2AC3BB]"
+          {busy === 'open' ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <ExternalLink size={14} aria-hidden />} فتح
+        </button>
+        <button type="button" onClick={() => void act('download')} disabled={busy !== null} aria-label="تنزيل ملف PDF"
+          className="inline-flex min-h-11 items-center gap-1 rounded-full border px-3 text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2AC3BB] disabled:opacity-60"
           style={{ borderColor: theme.BORDER_SOFT, color: theme.FG }}>
-          <Download size={14} aria-hidden /> تنزيل
-        </a>
+          {busy === 'download' ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <Download size={14} aria-hidden />} تنزيل
+        </button>
       </span>
     </span>
   );

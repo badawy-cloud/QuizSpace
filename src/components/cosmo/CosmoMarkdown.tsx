@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Check, Copy } from 'lucide-react';
+import { Check, Copy, Download } from 'lucide-react';
+import { downloadUrlAsFile, fileExtension, safeFileName } from '../../lib/cosmoFile';
 import { CosmoPalette } from './CosmoPalette';
 import { CosmoAudioPlayer } from './CosmoAudioPlayer';
 import { isAudioUrl } from '../../lib/cosmoAudio';
@@ -52,7 +53,14 @@ function CosmoLink({ href, label, theme }: { href: string; label: string; theme:
 /** A player for a sound file, and the plain link when the file will not play. */
 function CosmoAudioLink({ href, label, theme }: { href: string; label: string; theme: CosmoPalette }) {
   const [unplayable, setUnplayable] = React.useState(false);
-  if (unplayable) return <CosmoLink href={href} label={label} theme={theme} />;
+  // Even unplayable, the signed link itself is never printed: the member gets a download button.
+  if (unplayable) return (
+    <button type="button" onClick={() => void downloadUrlAsFile(href, safeFileName(label && !/^https?:\/\//i.test(label) ? label : 'رسالة صوتية', fileExtension(href, 'mp3')))}
+      className="inline-flex min-h-11 items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold text-white"
+      style={{ background: theme.IS_DARK ? '#2AC3BB' : '#007472' }}>
+      <Download size={14} aria-hidden /> تنزيل الرسالة الصوتية
+    </button>
+  );
   return <CosmoAudioPlayer src={href} theme={theme} onUnplayable={() => setUnplayable(true)} />;
 }
 
