@@ -32,6 +32,32 @@ const MATERIAL = [
   'Good reports use short sentences, define abbreviations at first use and keep units consistent throughout.',
 ].join('\n');
 
+function modelQuizForPrompt(messages: unknown): string {
+  // A real model follows the exact type distribution in the prompt; the mock
+  // must too, or quota validation rightly drops surplus-type rows.
+  const prompt = JSON.stringify(messages);
+  const dist = prompt.match(/mcq=(\d+), tf=(\d+), essay=(\d+)/);
+  const [, mcq, tf, essay] = dist ? dist.map(Number) : [0, 2, 2, 1]; // fallback prompt: default all types, 5 = 2/2/1
+  const questions: any[] = [];
+  for (let i = 0; i < mcq; i += 1) questions.push({
+    number: questions.length + 1, text: `Which statement about report writing is correct in part ${i + 1} of the material?`, type: 'mcq',
+    options: ['The introduction states the purpose of the report', 'References are listed before the title', 'Results should hide unexpected values', 'Units may change from page to page'],
+    correctIndex: 0, correctAnswer: 'The introduction states the purpose of the report',
+    explanation: 'The material says the introduction states the purpose.',
+  });
+  for (let i = 0; i < tf; i += 1) questions.push({
+    number: questions.length + 1, text: `The introduction of a report states its purpose clearly in section ${i + 1}.`, type: 'tf',
+    options: ['True', 'False'], correctIndex: 0, correctAnswer: 'True',
+    explanation: 'The material says the introduction states the purpose.',
+  });
+  for (let i = 0; i < essay; i += 1) questions.push({
+    number: questions.length + 1, text: `Explain the role of report section ${i + 1} in the material?`, type: 'essay',
+    options: [], correctIndex: -1, correctAnswer: 'It presents the findings and purpose in order.',
+    explanation: 'The material describes each section and its role.',
+  });
+  return JSON.stringify({ title: 'Report Writing', description: 'Generated from the material.', questions });
+}
+
 function modelQuiz(count: number): string {
   return JSON.stringify({
     title: 'Report Writing',
@@ -72,7 +98,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe('generation from material with zero existing questions', () => {
   it('writes new questions from a material-only text file', async () => {
-    modelCall.mockResolvedValue({ text: modelQuiz(5), provider: 'mock', model: 'mock-model' });
+    modelCall.mockImplementation(async (messages: unknown) => ({ text: modelQuizForPrompt(messages), provider: 'mock', model: 'mock-model' }));
 
     const result = await extractJobQuiz(
       new TextEncoder().encode(MATERIAL),
@@ -110,7 +136,7 @@ describe('generation from material with zero existing questions', () => {
     }
     const bytes = new Uint8Array(await pdf.save());
 
-    modelCall.mockResolvedValue({ text: modelQuiz(5), provider: 'mock', model: 'mock-model' });
+    modelCall.mockImplementation(async (messages: unknown) => ({ text: modelQuizForPrompt(messages), provider: 'mock', model: 'mock-model' }));
 
     const patches: Array<Record<string, unknown>> = [];
     const row = job({
