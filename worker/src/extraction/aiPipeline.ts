@@ -295,16 +295,21 @@ export async function generateQuestionsFromText(
   // the merge fingerprint below removes the repeated copy.
   const automaticChunkSize = 7_000;
   const automaticOverlap = 800;
-  if (singleCall || text.length <= automaticChunkSize) {
+  // One agent job reliably returns at most ~10 complete questions with
+  // explanations; larger requests (manual 20/50/100/500, auto up to 30)
+  // split the material into enough sections that no chunk target exceeds
+  // 10, instead of one oversized reply that truncates and fails the file.
+  const chunksForCount = Math.ceil(requestedCount / 10);
+  const chunksForMaterial = Math.ceil(text.length / automaticChunkSize);
+  const chunkCount = singleCall ? 1 : Math.max(chunksForCount, Math.min(chunksForMaterial, chunksForCount * 3));
+  if (chunkCount <= 1) {
     sourceChunks.push(text);
   } else {
-    for (let start = 0; start < text.length; ) {
-      const targetEnd = Math.min(start + automaticChunkSize, text.length);
-      const boundary = targetEnd < text.length ? text.lastIndexOf('\n', targetEnd) : targetEnd;
-      const end = boundary > start + 6_000 ? boundary : targetEnd;
-      sourceChunks.push(text.slice(start, end));
-      if (end >= text.length) break;
-      start = Math.max(start + 1, end - automaticOverlap);
+    const sliceSize = Math.ceil(text.length / chunkCount);
+    for (let i = 0; i < chunkCount; i += 1) {
+      const start = Math.max(0, i * sliceSize - (i ? automaticOverlap : 0));
+      const end = Math.min(text.length, (i + 1) * sliceSize);
+      if (end > start) sourceChunks.push(text.slice(start, end));
     }
   }
   const totalChunks = Math.max(1, sourceChunks.length);
@@ -338,7 +343,7 @@ export async function generateQuestionsFromText(
 
   // Text extraction uses one provider. Serializing sections avoids sending a
   // burst of large JSON requests that the provider rejects as overloaded.
-  const concurrency = 2;
+  const concurrency = 4;
   for (let start = 0; start < sourceChunks.length; start += concurrency) {
     const batch = sourceChunks.slice(start, start + concurrency).filter((_, offset) => (chunkTargets[start + offset] || 0) > 0);
     const results = await Promise.all(batch.map(async (sourceChunk) => {
@@ -449,9 +454,9 @@ export async function generateQuestionsFromText(
   // already produced. Still short after that is an honest failure below
   // only when nothing valid exists; a partial set is returned as-is rather
   // than padded with fragments.
-  if (allQuestions.length < requestedCount) {
+  for (let topUpRound = 0; topUpRound < 3 && allQuestions.length < requestedCount; topUpRound += 1) {
     try {
-      const missing = requestedCount - allQuestions.length;
+      const missing = Math.min(10, requestedCount - allQuestions.length);
       const gateway = await generateChunkViaGateway(env as any, {
         material: stripInternalMarkers(text.slice(0, 40_000)),
         count: missing,
@@ -470,8 +475,12 @@ export async function generateQuestionsFromText(
         }
       }
     } catch (topUpError) {
-      console.warn('Generation top-up failed; returning the valid partial set.', topUpError);
+      console.warn('Generation top-up failed.', topUpError);
+      break;
     }
+  }
+  if (allQuestions.length < requestedCount) {
+    throw generationFailedError(`generation returned ${allQuestions.length} valid questions of ${requestedCount} requested after top-up`);
   }
   const finalQuestions = allQuestions.slice(0, requestedCount)
     .map((question, index) => ({ ...question, number: index + 1 }));

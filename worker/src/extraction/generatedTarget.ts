@@ -9,9 +9,9 @@
  *
  * Lives on its own with no imports so the rule can be tested without a provider or a database.
  */
-export const CHARS_PER_GENERATED_QUESTION = 350;
-export const MAX_GENERATED_QUESTIONS = 1_200;
+export const CHARS_PER_GENERATED_QUESTION = 600;
+export const MAX_GENERATED_QUESTIONS = 30;
 
 export function generatedQuestionTarget(textLength: number): number {
-  return Math.min(MAX_GENERATED_QUESTIONS, Math.max(3, Math.ceil(Math.max(0, textLength) / CHARS_PER_GENERATED_QUESTION)));
+  return Math.min(MAX_GENERATED_QUESTIONS, Math.max(5, Math.ceil(Math.max(0, textLength) / CHARS_PER_GENERATED_QUESTION)));
 }

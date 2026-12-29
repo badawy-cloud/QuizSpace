@@ -1,26 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { generatedQuestionTarget } from './generatedTarget';
 
-describe('generatedQuestionTarget', () => {
-  it('follows the size of the material', () => {
-    expect(generatedQuestionTarget(3_500)).toBe(10);
-    expect(generatedQuestionTarget(35_000)).toBe(100);
-    expect(generatedQuestionTarget(100_000)).toBe(286);
-    expect(generatedQuestionTarget(300_000)).toBe(858);
+describe('generatedQuestionTarget (auto count)', () => {
+  it('follows material size within a reliable auto range', () => {
+    expect(generatedQuestionTarget(3_000)).toBe(5);
+    expect(generatedQuestionTarget(6_000)).toBe(10);
+    expect(generatedQuestionTarget(12_000)).toBe(20);
+    expect(generatedQuestionTarget(18_000)).toBe(30);
   });
-
-  it('does not flatten at the old 120-question ceiling past 42,000 characters', () => {
-    const atFortyTwoThousand = generatedQuestionTarget(42_000);
-    expect(atFortyTwoThousand).toBe(120);
-    // the old constant made every one of these the same number
-    expect(generatedQuestionTarget(100_000)).toBeGreaterThan(atFortyTwoThousand);
-    expect(generatedQuestionTarget(200_000)).toBeGreaterThan(generatedQuestionTarget(100_000));
-    expect(generatedQuestionTarget(400_000)).toBeGreaterThan(generatedQuestionTarget(200_000));
-  });
-
-  it('keeps a small floor and a runaway guard', () => {
-    expect(generatedQuestionTarget(0)).toBe(3);
-    expect(generatedQuestionTarget(200)).toBe(3);
-    expect(generatedQuestionTarget(10_000_000)).toBe(1_200);
+  it('caps auto so one run finishes instead of asking for hundreds', () => {
+    // SECTION 9 regression: auto asked for ~1 question per 350 chars with no
+    // practical cap, chunk targets exceeded one agent reply and the whole
+    // generation failed. Manual counts still go to 500 via chunking.
+    expect(generatedQuestionTarget(100_000)).toBe(30);
+    expect(generatedQuestionTarget(10_000_000)).toBe(30);
+    expect(generatedQuestionTarget(0)).toBe(5);
   });
 });

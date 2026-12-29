@@ -15,10 +15,9 @@ import mammoth from 'mammoth';
 import { PDFDocument } from 'pdf-lib';
 import { readPdfTextLayer } from '../documentExtraction';
 import { generateWithProviderChain } from '../providerChain';
-import { anonymousUid } from './aiPipeline';
-import { generateChunkViaGateway, type GeneratedType } from './gatewayGenerate';
+import { generateQuestionsFromText } from './aiPipeline';
 import { generatedQuestionTarget } from './generatedTarget';
-import { parseAllowedQuestionTypes, documentVisionPrompt } from './prompts';
+import { documentVisionPrompt } from './prompts';
 import { sourceFileBaseName } from './schemas';
 import { base64FromBytes, extractExcelText, extractPowerPointText } from './visionChunking';
 import { generationFailedError, noMaterialError, unreadableFileError } from './fileJobErrors';
@@ -63,20 +62,28 @@ async function transcribeScannedPdf(
   }
   const texts: string[] = new Array(pageCount).fill('');
   let done = 0;
-  const CONCURRENCY = 5;
+  const CONCURRENCY = 8;
   for (let start = 0; start < pageCount; start += CONCURRENCY) {
     const batch = pagePdfs.slice(start, start + CONCURRENCY);
     await Promise.all(batch.map(async (fileBase64, offset) => {
+     try {
       const result = await generateWithProviderChain(env as any, [{
         role: 'user',
         content: [
           { type: 'text', text: documentVisionPrompt(job) },
           { type: 'file', file: { filename: `page-${start + offset + 1}.pdf`, file_data: `data:application/pdf;base64,${fileBase64}` } },
         ],
-      }], { timeoutMs: 20_000, maxAttempts: 2, reasoning_effort: 'low', validateResponse: text => {
+      }], { timeoutMs: 30_000, maxAttempts: 2, reasoning_effort: 'low', validateResponse: text => {
         if (!String(text || '').trim()) throw new Error('Vision reader returned no text for this page.');
       } });
       texts[start + offset] = String(result.text || '').trim();
+     } catch (pageError) {
+      // One unreadable page must not kill the whole file (SECTION 9 case):
+      // keep the pages that read; generation proceeds from them and only a
+      // file where most pages failed is unreadable.
+      console.warn('[direct-generate] page transcription failed; continuing with read pages', { page: start + offset + 1, pageError });
+      texts[start + offset] = '';
+     }
       done += 1;
       await onProgress(done, pageCount);
     }));
@@ -147,25 +154,17 @@ export async function directGenerateFromFile(
   if (text.length < 120) throw noMaterialError(`only ${text.length} characters read from the file`);
 
   const count = Number(job.requested_question_count) > 0
-    ? Math.min(200, Number(job.requested_question_count))
-    : Math.min(20, generatedQuestionTarget(text.length));
-  const hasTypeMarker = /\[QUESTION_TYPES_ALLOWED:/i.test(String(job.custom_instruction || ''));
-  const allowedTypes = (hasTypeMarker ? parseAllowedQuestionTypes(job.custom_instruction) : ['mcq']) as GeneratedType[];
-
+    ? Math.min(500, Number(job.requested_question_count))
+    : Math.min(30, generatedQuestionTarget(text.length));
   await onProgress(material.pages || 1, Math.max(material.pages, 1), 0);
   const agentStarted = Date.now();
-  // ONE agent job for the whole file. No fallback to the legacy composer:
-  // if the agent cannot return exactly the requested set, the job fails
-  // honestly (and is refunded) instead of silently becoming extraction.
-  const generated = await generateChunkViaGateway(env as any, {
-    material: text.slice(0, 60_000),
-    count,
-    uid: await anonymousUid(env, job.user_id),
-    chunkIndex: 0,
-    chunkTotal: 1,
-    allowedTypes,
-    customInstruction: job.custom_instruction,
-  });
+  // Unified agent generation: exact count/types, balanced type quotas,
+  // material split so no agent job exceeds ~10 questions (manual 20/50/100
+  // and auto all take the same path), correction + top-up, honest failure.
+  const generated = await generateQuestionsFromText(text, {
+    ...job,
+    requested_question_count: count,
+  } as ExtractionJobRow, env, async () => undefined);
   const agentMs = Date.now() - agentStarted;
   if (generated.questions.length !== count) {
     throw generationFailedError(`agent returned ${generated.questions.length} of ${count} requested questions`);
@@ -186,8 +185,8 @@ export async function directGenerateFromFile(
     questions: generated.questions.map((q, i) => ({
       ...q, number: i + 1, answerSource: 'generated', reviewRequired: false,
     })),
-    provider: `cosmo-gateway/agent-pool (${generated.provider})`,
-    chunks: 1,
+    provider: generated.provider.includes('gateway-generation') ? `cosmo-gateway/agent-pool (${generated.provider})` : generated.provider,
+    chunks: generated.chunks || 1,
     timings,
   };
 }
