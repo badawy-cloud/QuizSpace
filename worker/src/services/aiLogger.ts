@@ -193,3 +193,79 @@ export async function logGenerateStreamStart(env: Env, requestId: string, origin
     }, 5_000);
   } catch (e) { console.error('generate stream start log failed', e); }
 }
+
+/** Terminal evidence for a generate-file request that never reached the
+ * stream's own completion row (gate refusal, invalid body, quota, thrown
+ * handler, client disconnect, isolate death found by the sweep). Distinct
+ * operation so it never double-counts the daily generation cap, which
+ * counts generate_questions; admin kind is still "generate". */
+export async function logGenerateTerminal(env: Env, input: {
+  requestId: string;
+  userId?: string;
+  status: 'success' | 'error';
+  latencyMs: number;
+  detail: string;
+}): Promise<AiLogResult> {
+  return logAiPerformance(env, '', {
+    user_id: input.userId || 'pending',
+    operation: 'generate_stream_terminal',
+    provider: 'cosmo-gateway',
+    model: 'agent-pool',
+    status: input.status,
+    latency_ms: Math.max(0, Math.round(input.latencyMs)),
+    error_message: `request_id=${input.requestId} terminal ${input.detail}`.slice(0, 500),
+  });
+}
+
+const TERMINAL_OPERATIONS = ['generate_questions', 'generate_stream_terminal', 'extraction_streaming', 'extraction_text_streaming'];
+
+/** A stream whose isolate is killed (CPU/subrequest limit, waitUntil expiry
+ * after disconnect) runs no catch and writes no terminal row — the start row
+ * was the only evidence and admin showed it pending forever. This sweep is
+ * the backstop: starts older than the longest generation deadline (540s +
+ * log write, so 12 min) with no terminal row carrying their request_id get
+ * one written for them. Idempotent: the written row is itself a terminal
+ * row, so the next sweep skips that request. */
+export async function sweepOrphanGenerateStarts(env: Env, nowMs = Date.now()): Promise<{ starts: number; orphans: number; written: number }> {
+  const key = env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!key || !env.SUPABASE_URL || env.SUPABASE_URL.includes('placeholder')) return { starts: 0, orphans: 0, written: 0 };
+  const base = env.SUPABASE_URL.replace(/\/$/, '');
+  const headers = { apikey: key, Authorization: `Bearer ${key}` };
+  const since = new Date(nowMs - 3 * 60 * 60 * 1000).toISOString();
+  const staleBefore = new Date(nowMs - 12 * 60 * 1000).toISOString();
+  const read = async (query: string) => {
+    const response = await fetchWithTimeout(`${base}/rest/v1/ai_performance_logs?${query}`, { headers }, 10_000);
+    if (!response.ok) throw new Error(`orphan sweep read ${response.status}`);
+    const rows = await response.json().catch(() => []);
+    return Array.isArray(rows) ? rows as Array<{ error_message?: string | null; created_at?: string | null }> : [];
+  };
+  const starts = await read(new URLSearchParams({
+    select: 'error_message,created_at', operation: 'eq.generate_stream_start',
+    created_at: `gte.${since}`, order: 'created_at.asc', limit: '200',
+  }).toString());
+  const staleStarts = starts.filter(row => row.created_at && row.created_at < staleBefore);
+  if (!staleStarts.length) return { starts: 0, orphans: 0, written: 0 };
+  const terminals = await read(new URLSearchParams({
+    select: 'error_message', operation: `in.(${TERMINAL_OPERATIONS.join(',')})`,
+    created_at: `gte.${since}`, order: 'created_at.desc', limit: '1000',
+  }).toString());
+  const finished = new Set<string>();
+  for (const row of terminals) {
+    const match = /request_id=([^\s]+)/.exec(row.error_message || '');
+    if (match) finished.add(match[1]);
+  }
+  let orphans = 0;
+  let written = 0;
+  for (const row of staleStarts) {
+    const match = /request_id=([^\s]+)/.exec(row.error_message || '');
+    if (!match || finished.has(match[1])) continue;
+    orphans += 1;
+    const ageMs = row.created_at ? nowMs - Date.parse(row.created_at) : 0;
+    const result = await logGenerateTerminal(env, {
+      requestId: match[1], status: 'error', latencyMs: ageMs,
+      detail: 'sweep stream_died_no_terminal_row',
+    });
+    if (result.ok) written += 1;
+  }
+  return { starts: staleStarts.length, orphans, written };
+}

@@ -51,3 +51,39 @@ describe('logAiPerformance insert', () => {
     expect(minimal.error_message).toContain('kept=20');
   });
 });
+
+import { logGenerateTerminal, sweepOrphanGenerateStarts } from './aiLogger';
+describe('generate terminal rows', () => {
+  const env = { SUPABASE_URL: 'https://x.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'svc', SUPABASE_ANON_KEY: 'anon' } as any;
+  it('gate death writes a distinct terminal row tied to the request id', async () => {
+    const calls: any[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: any) => { calls.push({ url, init }); return new Response('[]', { status: 201 }); }));
+    const result = await logGenerateTerminal(env, { requestId: 'req-gate', status: 'error', latencyMs: 12, detail: 'gate_or_route_http_401' });
+    expect(result.ok).toBe(true);
+    const body = JSON.parse(calls[0].init.body);
+    expect(body.operation).toBe('generate_stream_terminal');
+    expect(body.user_id).toBe('pending');
+    expect(body.error_message).toContain('request_id=req-gate');
+    expect(body.error_message).toContain('gate_or_route_http_401');
+  });
+
+  it('sweep writes a terminal row only for stale starts with no terminal row', async () => {
+    const now = Date.parse('2026-12-29T18:00:00Z');
+    const posts: any[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: any) => {
+      if (init?.method === 'POST') { posts.push(JSON.parse(init.body)); return new Response('[]', { status: 201 }); }
+      if (url.includes('generate_stream_start')) return Response.json([
+        { error_message: 'request_id=orphan-1 origin=x', created_at: '2026-12-29T17:30:00Z' },
+        { error_message: 'request_id=finished-1 origin=x', created_at: '2026-12-29T17:30:00Z' },
+        { error_message: 'request_id=fresh-1 origin=x', created_at: '2026-12-29T17:55:00Z' },
+      ]);
+      return Response.json([{ error_message: 'request_id=finished-1 chain=gemini-first raw=5' }]);
+    }));
+    const result = await sweepOrphanGenerateStarts(env, now);
+    expect(result).toEqual({ starts: 2, orphans: 1, written: 1 });
+    expect(posts).toHaveLength(1);
+    expect(posts[0].operation).toBe('generate_stream_terminal');
+    expect(posts[0].error_message).toContain('request_id=orphan-1');
+    expect(posts[0].error_message).toContain('stream_died_no_terminal_row');
+  });
+});

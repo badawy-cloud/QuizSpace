@@ -40,6 +40,15 @@ export function handleDirectGenerateStream(
   const encoder = new TextEncoder();
   let percentage = 5;
   let closed = false;
+  // Exactly one terminal row per request, whoever gets there first: the
+  // work's own completion/error row, or the disconnect grace below. A
+  // second row would double-count the cap and confuse the admin log.
+  let terminalWritten = false;
+  const claimTerminal = () => {
+    if (terminalWritten) return false;
+    terminalWritten = true;
+    return true;
+  };
 
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -127,7 +136,7 @@ export function handleDirectGenerateStream(
           // 976872bb reached the server, generation was incomplete in <1m
           // and no completion row ever appeared — fire-after-send lost it
           // when the stream closed. Raw/drop evidence rides in the row.
-          const completionLog = await log(env, authHeader, {
+          const completionLog = claimTerminal() ? await log(env, authHeader, {
             user_id: userId,
             operation: 'generate_questions',
             provider: 'cosmo-gateway',
@@ -139,7 +148,7 @@ export function handleDirectGenerateStream(
             status: 'success',
             latency_ms: Date.now() - started,
             error_message: `request_id=${input.requestId || 'none'} chain=gemini-first source=${sourceNote} material_chars=${result.timings.materialChars} raw=${result.rawCount ?? result.questions.length} dropped=${JSON.stringify(result.dropReasons || {})}`.slice(0, 500),
-          }).catch((e: unknown) => ({ ok: false, details: safeAiErrorMessage(e) }));
+          }).catch((e: unknown) => ({ ok: false, details: safeAiErrorMessage(e) })) : { ok: true, details: 'terminal_already_written' };
           send({
             type: 'complete',
             log: completionLog,
@@ -151,7 +160,7 @@ export function handleDirectGenerateStream(
           // Log BEFORE sending the error: after send the client closes and
           // the worker can be torn down before the row lands (C20/Bauto
           // left only start rows). Insert outcome rides in the event.
-          const errorLog = await log(env, authHeader, {
+          const errorLog = claimTerminal() ? await log(env, authHeader, {
             user_id: userId,
             operation: 'generate_questions',
             provider: 'cosmo-gateway',
@@ -159,7 +168,7 @@ export function handleDirectGenerateStream(
             status: 'error',
             latency_ms: Date.now() - started,
             error_message: `request_id=${input.requestId || 'none'} chain=gemini-first ${detail}`.slice(0, 500),
-          }).catch((e: unknown) => ({ ok: false, details: safeAiErrorMessage(e) }));
+          }).catch((e: unknown) => ({ ok: false, details: safeAiErrorMessage(e) })) : { ok: true, details: 'terminal_already_written' };
           send({
             type: 'error',
             log: errorLog,
@@ -184,7 +193,23 @@ export function handleDirectGenerateStream(
       // the generation + log alive past disconnect.
       deps.executionCtx?.waitUntil(work);
     },
-    cancel() { closed = true; },
+    cancel() {
+      closed = true;
+      // Client gone: waitUntil only extends the isolate ~30s past
+      // disconnect, but generation may run 540s — the work can be killed
+      // before its catch writes the terminal row (admin left with only a
+      // START row). Give the work a short grace to finish and log itself;
+      // after that, write the terminal row here while the isolate lives.
+      const grace = new Promise<void>(resolve => setTimeout(resolve, 20_000)).then(async () => {
+        if (!claimTerminal()) return;
+        await log(env, authHeader, {
+          user_id: userId, operation: 'generate_stream_terminal', provider: 'cosmo-gateway', model: 'agent-pool',
+          status: 'error', latency_ms: Date.now() - started,
+          error_message: `request_id=${input.requestId || 'none'} terminal client_disconnected_grace_expired`.slice(0, 500),
+        }).catch(() => undefined);
+      });
+      deps.executionCtx?.waitUntil(grace);
+    },
   });
 
   return new Response(stream, {

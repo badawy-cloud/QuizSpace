@@ -2251,6 +2251,10 @@ export async function handleAiRoutes(
       authHeader,
       startTime,
       request.headers.get('Origin') || '',
+      {
+        requestId: (request.headers.get('X-QS-Request-Id') || '').slice(0, 64) || undefined,
+        executionCtx: context.executionCtx,
+      },
     );
   }
 

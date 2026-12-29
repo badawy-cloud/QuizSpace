@@ -3,37 +3,7 @@ import { extractPdfTextContent, extractQuestionsFromText } from './documentExtra
 import { selectVisionChunkPlan } from './extractionJobs';
 import { generateWithProviderChain } from './providerChain';
 import { extractJson } from './services/aiJsonParser';
-import { fetchWithTimeout } from './services/fetchTimeout';
-
-async function logAiPerformance(env: Env, authHeader: string, data: {
-  user_id: string,
-  operation: string,
-  provider: string,
-  model?: string,
-  chunk_count?: number,
-  total_pages?: number,
-  status: 'success' | 'error',
-  latency_ms: number,
-  error_message?: string
-}) {
-  if (env.SUPABASE_URL.includes('placeholder')) return;
-  // Same rule as services/aiLogger: the uid is already verified, the worker's own credential
-  // writes the row, and a phone's Firebase token never reaches PostgREST.
-  const bearer = env.SUPABASE_SERVICE_ROLE_KEY ? `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` : authHeader;
-  try {
-    await fetchWithTimeout(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/ai_performance_logs`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'apikey': env.SUPABASE_ANON_KEY,
-        'Authorization': bearer
-      },
-      body: JSON.stringify(data)
-    }, 5_000);
-  } catch (e) {
-    console.error('Logging failed', e);
-  }
-}
+import { logAiPerformance } from './services/aiLogger';
 
 export interface Env {
   INCEPTION_API_KEY?: string;
@@ -54,7 +24,8 @@ export async function handleStreamingExtraction(
   userId: string,
   authHeader: string,
   startTime: number,
-  requestOrigin: string
+  requestOrigin: string,
+  options: { requestId?: string; executionCtx?: { waitUntil(p: Promise<unknown>): void } } = {}
 ): Promise<Response> {
   const encoder = new TextEncoder();
   const isPdf = mimeType === 'application/pdf';
@@ -94,7 +65,8 @@ Rules:
 ${customInstruction ? `Additional instructions: ${customInstruction.slice(0, 1000)}` : ''}`;
 
   const stream = new ReadableStream({
-    async start(controller) {
+    start(controller) {
+      const work = (async () => {
       const enqueue = (payload: unknown) => {
         try { controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`)); } catch { /* client gone */ }
       };
@@ -123,8 +95,7 @@ ${customInstruction ? `Additional instructions: ${customInstruction.slice(0, 100
               });
             });
             enqueue({ type: 'progress', processed: result.chunks, total: result.chunks, questionsExtracted: result.questions.length, percentage: 100 });
-            enqueue({ type: 'complete', quiz: { title: result.title, description: result.description, questions: result.questions } });
-            await logAiPerformance(env, authHeader, {
+            await logAiPerformance(env as any, authHeader, {
               user_id: userId,
               operation: 'extraction_text_streaming',
               provider: result.provider,
@@ -132,7 +103,9 @@ ${customInstruction ? `Additional instructions: ${customInstruction.slice(0, 100
               total_pages: pageCount,
               status: 'success',
               latency_ms: Date.now() - startTime,
+              error_message: `request_id=${options.requestId || 'none'}`,
             });
+            enqueue({ type: 'complete', quiz: { title: result.title, description: result.description, questions: result.questions } });
             close();
             return;
           }
@@ -228,14 +201,7 @@ ${customInstruction ? `Additional instructions: ${customInstruction.slice(0, 100
           description: '',
           questions: allQuestions,
         };
-        enqueue({
-          type: 'complete',
-          quiz: finalQuiz,
-          ...(failedChunks ? { warning: `${failedChunks} of ${chunks.length} parts could not be read; some questions may be missing.` } : {}),
-        });
-
-        // Log performance
-        await logAiPerformance(env, authHeader, {
+        await logAiPerformance(env as any, authHeader, {
           user_id: userId,
           operation: 'extraction_streaming',
           provider: 'xkiro',
@@ -243,24 +209,30 @@ ${customInstruction ? `Additional instructions: ${customInstruction.slice(0, 100
           total_pages: pageCount,
           status: failedChunks ? 'error' : 'success',
           latency_ms: Date.now() - startTime,
-          ...(failedChunks ? { error_message: `${failedChunks} of ${chunks.length} vision chunks failed` } : {}),
+          error_message: `request_id=${options.requestId || 'none'}${failedChunks ? ` ${failedChunks} of ${chunks.length} vision chunks failed` : ''}`,
+        });
+        enqueue({
+          type: 'complete',
+          quiz: finalQuiz,
+          ...(failedChunks ? { warning: `${failedChunks} of ${chunks.length} parts could not be read; some questions may be missing.` } : {}),
         });
 
         close();
       } catch (error) {
-        enqueue({ type: 'error', message: error instanceof Error ? error.message : String(error) });
-        
-        await logAiPerformance(env, authHeader, {
+        await logAiPerformance(env as any, authHeader, {
           user_id: userId,
           operation: 'extraction_streaming',
           provider: 'xkiro',
           status: 'error',
           latency_ms: Date.now() - startTime,
-          error_message: String(error)
+          error_message: `request_id=${options.requestId || 'none'} ${String(error)}`.slice(0, 500),
         });
+        enqueue({ type: 'error', message: error instanceof Error ? error.message : String(error) });
 
         close();
       }
+      })();
+      options.executionCtx?.waitUntil(work);
     },
   });
 

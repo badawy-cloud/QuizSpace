@@ -19,6 +19,8 @@ import {
   logAiPerformance,
   logGuestAiRefusal,
   logGenerateStreamStart,
+  logGenerateTerminal,
+  sweepOrphanGenerateStarts,
   safeAiErrorCategory,
   safeAiErrorMessage,
   describeAiFailure,
@@ -52,7 +54,7 @@ import { classifyPendingQuizzes, recordSweepRun } from './quizClassification';
 
 // Stamped into /healthz so the running worker can be identified from outside, without
 // trusting a deploy log: bump this when the sweep behaviour changes.
-const SWEEP_BUILD = 'direct-generate-stream-2026-12-29';
+const SWEEP_BUILD = 'generate-terminal-row-2026-12-29';
 export const WORKER_FEATURES = { directGenerateStream: true, generateFileStreamPath: '/api/ai/generate-file/stream' } as const;
 import { handleQueueBatch } from './queueHandler';
 import { handleAdminAiRoutes } from './routes/adminAiRoutes';
@@ -206,7 +208,7 @@ function getCleanQuizShareUrl(requestUrl: URL): string {
   return `${CLEAN_SHARE_ORIGIN}/share/quiz?${query.toString()}`;
 }
 
-async function handler(request: Request, env: Env, _ctx: WorkerExecutionContext): Promise<Response> {
+async function handlerCore(request: Request, env: Env, _ctx: WorkerExecutionContext): Promise<Response> {
   const headers = cors(request, env) as Record<string, string>;
   const path = routePath(request);
   // Evidence first: a generate stream that dies at origin/rate/body/auth/quota
@@ -573,6 +575,39 @@ async function handler(request: Request, env: Env, _ctx: WorkerExecutionContext)
   }
 }
 
+/** Every generate-file request ends with a terminal admin row. The stream
+ * writes its own on completion/error; every other exit (origin, rate, body,
+ * auth, paid, quota, invalid count/mode, thrown handler) used to return JSON
+ * leaving only the START row pending forever. Non-SSE responses and throws
+ * on this path get their terminal row here, before the response returns. */
+async function handler(request: Request, env: Env, ctx: WorkerExecutionContext): Promise<Response> {
+  const path = routePath(request);
+  const isGenerateFile = request.method === 'POST'
+    && (path === '/api/ai/generate-file/stream' || path === '/api/ai/generate-file');
+  if (!isGenerateFile) return handlerCore(request, env, ctx);
+  const requestId = (request.headers.get('X-QS-Request-Id') || '').slice(0, 64) || 'unknown';
+  const started = Date.now();
+  try {
+    const response = await handlerCore(request, env, ctx);
+    const contentType = response.headers.get('Content-Type') || '';
+    if (!contentType.includes('text/event-stream')) {
+      await logGenerateTerminal(env, {
+        requestId: response.headers.get('X-QS-Request-Id') || requestId,
+        status: response.status < 400 ? 'success' : 'error',
+        latencyMs: Date.now() - started,
+        detail: `gate_or_route_http_${response.status}`,
+      }).catch(() => undefined);
+    }
+    return response;
+  } catch (error) {
+    await logGenerateTerminal(env, {
+      requestId, status: 'error', latencyMs: Date.now() - started,
+      detail: `handler_threw ${safeAiErrorMessage(error).slice(0, 200)}`,
+    }).catch(() => undefined);
+    throw error;
+  }
+}
+
 /** Scheduled account deletions whose grace week ended. No-op until the
  * shared secret is set here and in the Edge Function's secrets. */
 async function processDueAccountDeletions(env: Env): Promise<void> {
@@ -629,6 +664,11 @@ export default {
       ctx.waitUntil(sweepStalledExtractionJobs(env)
         .then(result => { if (result.requeued) console.log('Stalled extraction sweep', JSON.stringify(result)); })
         .catch(error => console.error('Stalled extraction sweep failed', error)));
+      // Backstop for streams whose isolate died before writing a terminal
+      // row: their START rows get one here instead of pending forever.
+      ctx.waitUntil(sweepOrphanGenerateStarts(env)
+        .then(result => { if (result.written) console.log('Orphan generate starts swept', JSON.stringify(result)); })
+        .catch(error => console.error('Orphan generate sweep failed', error)));
       return;
     }
     // A heartbeat before anything else: if the cron stops firing, or the isolate is killed
