@@ -85,7 +85,12 @@ export default function ExtractionTerminalLog({
   const followsLatestRef = React.useRef(true);
 
   React.useEffect(() => {
-    const detail = String(message || '').replace(/\s+/g, ' ').trim();
+    let detail = String(message || '').replace(/\s+/g, ' ').trim();
+    if (mode === 'generate') {
+      detail = detail
+        .replace(/جارٍ استخراج أسئلة الصفحة (\d+) من (\d+)\.\.\./g, 'جارٍ قراءة شرح الصفحة $1 من $2...')
+        .replace(/تعذر استخراج أسئلة الصفحة (\d+)/g, 'تعذرت قراءة شرح الصفحة $1');
+    }
     if (!detail) return;
 
     const signature = JSON.stringify([currentStage, current, total, percentage, detail]);
@@ -208,8 +213,8 @@ export default function ExtractionTerminalLog({
             <div key={entry.id} className="flex items-start gap-2.5">
               <span className="shrink-0 text-slate-600">[{entry.time}]</span>
               <span className="shrink-0 font-bold text-emerald-300">[{entry.tag}]</span>
-              <span className="min-w-0 flex-1 break-words text-slate-200" dir="auto">{entry.message}</span>
-              {entry.progress && <span className="shrink-0 text-cyan-300">{entry.progress}</span>}
+              <span className="min-w-0 flex-1 break-words text-slate-200" dir={isArabic ? 'rtl' : 'auto'} style={isArabic ? { textAlign: 'right' } : undefined}>{entry.message}</span>
+              {entry.progress && <span className="shrink-0 text-cyan-300" dir="ltr">{entry.progress}</span>}
               {entry.updates > 1 && (
                 <span
                   className="shrink-0 rounded bg-white/[0.06] px-1.5 text-xs text-slate-400"

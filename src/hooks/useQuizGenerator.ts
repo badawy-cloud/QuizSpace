@@ -274,7 +274,16 @@ export function useQuizGenerator() {
         const textLayerDominant = Boolean(ocr.lines && ocr.lines.length) && textPages >= Math.ceil(pageCount * 0.5);
         const textLayerLines = textLayerDominant ? ocr.lines : null;
         let result: GeneratedQuiz & { warnings?: string[]; coverage?: any };
-        if (textLayerLines) {
+        if (extractionMode === 'generate') {
+          // OCR only reads the lecture; generation itself goes to the gateway
+          // agent pool (generate-questions) with the whole material at once.
+          setProgress({ current: 0, total: pageCount, stage: 'generating', message: 'قرأنا شرح الملف، جارٍ توليد أسئلة جديدة عند الايجنت...' });
+          result = await generateQuizFromTranscription({
+            transcription: ocr.text, pageCount, customInstruction,
+            extractionMode: 'generate', requestedQuestionCount: totalQuestions,
+            sourceFileName: file.name,
+          }) as GeneratedQuiz & { warnings?: string[]; coverage?: any };
+        } else if (textLayerLines) {
           // A file with its own text is read whole: the analyser needs every line at once to pair a
           // stem with its own options, and that path is the one that reads a paper completely.
           result = await generateQuizFromTranscription({ transcription: ocr.text, pageCount, customInstruction, lines: textLayerLines }) as GeneratedQuiz & { warnings?: string[]; coverage?: any };

@@ -36,7 +36,7 @@ import { startFlowJob, finishFlowJob, reportFlowJobProgress } from '../extractio
 import type { FlowJobInput } from '../extractionFlowJob';
 import { capRowsToPaperNumbering, dropFailedOptionRows } from '../extraction/scanRowLimits';
 import { readQuestionNumber } from '../extraction/questionPaperAnalyser';
-import { auditGeneratedSection, anonymousUid } from '../extraction/aiPipeline';
+import { auditGeneratedSection, anonymousUid, generateQuestionsFromText } from '../extraction/aiPipeline';
 import { getAccountReasoningEffort, getCosmoAccountContext, hasGoldOrDiamondAccess, hasPaidCosmoAccess } from '../auth';
 import type { Env } from '../platform';
 import { extractAttachmentText, formatSourceForModel } from '../attachmentPipeline';
@@ -693,6 +693,30 @@ export async function handleAiRoutes(
     const transcriptionQuota = await checkAiDailyCap(env, userId, 'generation', { failClosed: true });
     if (!transcriptionQuota.ok) {
       return json({ error: transcriptionQuota.message, code: transcriptionQuota.code }, transcriptionQuota.status ?? 429, headers);
+    }
+    if (body.extractionMode === 'generate') {
+      // Generation from a scanned file: OCR read the lecture, the gateway
+      // agent pool writes the questions (generate-questions, request_id +
+      // gateway_id + anonymous UID). Never the literal extraction path.
+      const material = transcription.replace(/^--- صفحة \d+ ---$/gm, '').trim();
+      const generated = await generateQuestionsFromText(material, {
+        user_id: userId,
+        extraction_mode: 'generate',
+        requested_question_count: Number(body.requestedQuestionCount) > 0 ? Number(body.requestedQuestionCount) : null,
+        custom_instruction: customInstruction || null,
+        source_file_name: typeof body.sourceFileName === 'string' ? body.sourceFileName : 'lecture.pdf',
+      } as any, env as any, async () => undefined);
+      const viaAgent = generated.provider.includes('gateway-generation');
+      meta.setAiOperation('generate_questions');
+      meta.setAiProvider(viaAgent ? 'cosmo-gateway' : generated.provider);
+      meta.setAiModel(viaAgent ? 'agent-pool' : undefined);
+      await logAiPerformance(env, authHeader, {
+        user_id: userId, operation: 'generate_questions',
+        provider: viaAgent ? 'cosmo-gateway' : generated.provider,
+        model: viaAgent ? 'agent-pool' : generated.provider,
+        status: 'success', latency_ms: Date.now() - startTime,
+      });
+      return json({ title: generated.title, description: generated.description, questions: generated.questions, provider: generated.provider }, 200, headers);
     }
     let flowJobId: string | null = null;
     let flowJobInput: FlowJobInput | null = null;

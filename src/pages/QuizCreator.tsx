@@ -2216,7 +2216,9 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
           creatorName,
           category: 'عام',
           persist: false,
-          scanPdfPages: inferredMimeType === 'application/pdf' || uploadedFile.name.toLowerCase().endsWith('.pdf'),
+          // Generation goes through the server job -> gateway agent pool; only literal
+          // extraction uses the browser scanned-page pipeline.
+          scanPdfPages: activeExtractionMode === 'literal' && (inferredMimeType === 'application/pdf' || uploadedFile.name.toLowerCase().endsWith('.pdf')),
         });
       } catch (extractionError: any) {
         if (activeExtractionMode !== 'literal') throw extractionError;
