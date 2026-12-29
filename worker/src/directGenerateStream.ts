@@ -32,7 +32,7 @@ export function handleDirectGenerateStream(
   userId: string,
   authHeader: string,
   origin: string,
-  deps: { generate?: GenerateFn; log?: LogFn; download?: typeof downloadSourceFile; remove?: typeof deleteSourceFile } = {},
+  deps: { generate?: GenerateFn; log?: LogFn; download?: typeof downloadSourceFile; remove?: typeof deleteSourceFile; executionCtx?: { waitUntil(p: Promise<unknown>): void } } = {},
 ): Response {
   const generate = deps.generate || directGenerateFromFile;
   const log = deps.log || logAiPerformance;
@@ -57,7 +57,7 @@ export function handleDirectGenerateStream(
         progress(Math.min(94, percentage + 2), 'الايجنت بيحلّل الملف وبيعمل الأسئلة…');
       }, 8_000);
 
-      void (async () => {
+      const work = (async () => {
         try {
           send({ type: 'init', percentage, message: 'وصل الملف للتخزين المؤقت، جارٍ إرساله للايجنت…' });
           const bytes = input.fileStoragePath
@@ -152,6 +152,11 @@ export function handleDirectGenerateStream(
           try { controller.close(); } catch { /* already closed */ }
         }
       })();
+      // Completion rows were absent live: when the client disconnects or
+      // times out, the stream is cancelled and the worker may be torn
+      // down before the awaited completion log lands. waitUntil keeps
+      // the generation + log alive past disconnect.
+      deps.executionCtx?.waitUntil(work);
     },
     cancel() { closed = true; },
   });
