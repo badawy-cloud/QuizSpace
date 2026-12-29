@@ -365,7 +365,8 @@ export async function generateQuestionsFromText(
     const batch = sourceChunks.slice(start, start + concurrency)
       .map((sourceChunk, offset) => ({ sourceChunk, chunkIndex: start + offset }))
       .filter(({ chunkIndex }) => (chunkTargets[chunkIndex] || 0) > 0);
-    const results = await Promise.all(batch.map(async ({ sourceChunk, chunkIndex }) => {
+    const results = await Promise.all(batch.map(async ({ sourceChunk, chunkIndex }, batchOffset) => {
+      if (batchOffset) await new Promise(r => setTimeout(r, batchOffset * 600)); // stagger burst
       const chunkTarget = chunkTargets[chunkIndex] || null;
       const chunkMessages = [
         messages[0],
@@ -413,7 +414,7 @@ export async function generateQuestionsFromText(
           // 0 as "unset". Only a composing run, which writes its own questions, keeps 0.2.
           temperature: job.extraction_mode === 'generate' ? 0.2 : 0.1,
           timeoutMs: 25_000,
-          maxAttempts: 3,
+          maxAttempts: 5,
           deadlineAt,
           forceGeminiFirst: true,
           noReasoning: true,
