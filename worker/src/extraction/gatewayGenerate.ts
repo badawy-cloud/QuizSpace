@@ -285,7 +285,7 @@ async function generateChunkOnce(
     const modelOptions = {
       forceGeminiFirst: true, // ignore any UI/account model selection for generate-file
       timeoutMs: Math.max(12_000, Math.min(30_000, Math.floor(remaining * 0.5))),
-      maxAttempts: 3, // Gemini-first measured 2.9s/chunk; 5 attempts x 6 auto chunks outlived the stream
+      maxAttempts: 5, // Gemini-first measured 2.9s/chunk; 5 attempts x 6 auto chunks outlived the stream
       deadlineAt: input.deadlineAt ? Date.now() + Math.max(15_000, Math.floor(remaining * 0.62)) : undefined,
       maxTokens: Math.min(8_000, Math.max(2_500, jobCount * 700 + 1_200)), // Arabic questions+explanations ~700 tok each; 350 truncated JSON (Bauto)
       temperature: 0.2,
