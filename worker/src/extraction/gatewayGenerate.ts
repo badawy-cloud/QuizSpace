@@ -14,6 +14,7 @@
  * owner's personal assistant.
  */
 import { runGatewayFileJob, gatewayNormalizeConfigured, type GatewayNormalizeEnv } from './gatewayNormalize';
+import { isCompleteGeneratedStem } from './schemas';
 
 export type GeneratedType = 'mcq' | 'tf' | 'essay';
 
@@ -33,6 +34,8 @@ export function buildGenerationPrompt(input: {
     '- Essay: options [], correctAnswer is a model answer grounded in the material.',
     '- Ground every question and answer in the material only. Do not invent facts the material does not support.',
     '- No duplicate or near-duplicate questions. Keep the language of the material.',
+    '- Every stem is a complete standalone question ending in ? (or a complete task). Never return a lecture fragment, half sentence, heading, or phrase such as "refers to" with no question.',
+    '- Description is newly written by you about this generated quiz; never copy a sentence from the material as the description.',
     '- Output JSON only, no markdown fences: {"title":"","description":"","questions":[{"number":1,"text":"","type":"mcq","options":["","","",""],"correctIndex":0,"correctAnswer":"","explanation":""}]}',
     ...(input.customInstruction?.trim()
       ? [`Additional instructions: ${input.customInstruction.trim().slice(0, 2000)}`]
@@ -96,7 +99,7 @@ export function validateGeneratedRows(raw: any, input: {
       || signatureOf(options[correctIndex]) !== signatureOf(correctAnswer)) {
       correctIndex = options.findIndex((o: string) => signatureOf(o) === signatureOf(correctAnswer));
     }
-    const shapeOk = /[\p{L}\p{N}]/u.test(text) && allowed.has(type) && (
+    const shapeOk = isCompleteGeneratedStem(text) && allowed.has(type) && (
       type === 'essay'
         ? /[\p{L}\p{N}]/u.test(correctAnswer)
         : type === 'mcq'

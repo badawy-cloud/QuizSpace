@@ -278,12 +278,15 @@ export async function generateQuestionsFromText(
   // the whole job fail, so split the source and assign a proportional target
   // to every section.
   const sourceChunks: string[] = [];
+  // Small exact requests read the whole material in one agent call: chunking
+  // a lecture for 5 questions produced per-chunk fragments and overshoot.
+  const singleCall = requestedCount <= 20 && text.length <= 40_000;
   // Keep bank sections small enough for a complete JSON response. The overlap
   // protects questions whose options/answer appear at a section boundary;
   // the merge fingerprint below removes the repeated copy.
   const automaticChunkSize = 7_000;
   const automaticOverlap = 800;
-  if (text.length <= automaticChunkSize) {
+  if (singleCall || text.length <= automaticChunkSize) {
     sourceChunks.push(text);
   } else {
     for (let start = 0; start < text.length; ) {
@@ -296,24 +299,27 @@ export async function generateQuestionsFromText(
     }
   }
   const totalChunks = Math.max(1, sourceChunks.length);
-  const chunkTargets: Array<number | null> = requestedCount
-    ? sourceChunks.map((chunk, index) => {
-        if (index === sourceChunks.length - 1) {
-          const assignedBeforeLast = sourceChunks.slice(0, -1).reduce(
-            (sum, current) => sum + Math.max(1, Math.round(requestedCount * current.length / Math.max(1, text.length))),
-            0,
-          );
-          return Math.max(1, requestedCount - assignedBeforeLast);
-        }
-        return Math.max(1, Math.round(requestedCount * chunk.length / Math.max(1, text.length)));
-      })
-    : sourceChunks.map(() => null);
+  const chunkTargets: Array<number | null> = (() => {
+    if (!requestedCount) return sourceChunks.map(() => null);
+    const raw = sourceChunks.map(chunk => requestedCount * chunk.length / Math.max(1, text.length));
+    const targets = raw.map(value => Math.floor(value));
+    let remainder = requestedCount - targets.reduce((a, b) => a + b, 0);
+    const order = raw.map((value, index) => ({ index, frac: value - Math.floor(value) }))
+      .sort((a, b) => b.frac - a.frac);
+    for (const { index } of order) {
+      if (remainder <= 0) break;
+      targets[index] += 1; remainder -= 1;
+    }
+    return targets;
+  })();
   const messages = [{
     role: 'system',
     content: 'أنت محرك توليد أسئلة جديدة من مادة مصدرية. اكتب أسئلة جديدة من المعلومات الموجودة في المادة فقط؛ لا تنسخ أسئلة موجودة أصلًا في الملف ولا تدّعِ أن سؤالًا مولّدًا جاء من الملف. لا تعتمد على كلام المستخدم خارج المصدر ولا على اسم الملف. أعد JSON فقط دون مقدمة أو Markdown، مع رقم السؤال ثم نصه ثم الاختيارات ثم الإجابة الصحيحة ثم الشرح.',
   }];
   let lastError: unknown;
-  const allowedTypes = parseAllowedQuestionTypes(job.custom_instruction);
+  const allowedTypes = /\[QUESTION_TYPES_ALLOWED:/i.test(String(job.custom_instruction || ''))
+    ? parseAllowedQuestionTypes(job.custom_instruction)
+    : ['mcq' as const];
   const allQuestions: any[] = [];
   const seen = new Set<string>();
   const providers = new Set<string>();
@@ -325,7 +331,7 @@ export async function generateQuestionsFromText(
   // burst of large JSON requests that the provider rejects as overloaded.
   const concurrency = 2;
   for (let start = 0; start < sourceChunks.length; start += concurrency) {
-    const batch = sourceChunks.slice(start, start + concurrency);
+    const batch = sourceChunks.slice(start, start + concurrency).filter((_, offset) => (chunkTargets[start + offset] || 0) > 0);
     const results = await Promise.all(batch.map(async (sourceChunk) => {
       const chunkIndex = sourceChunks.indexOf(sourceChunk, start);
       const chunkTarget = chunkTargets[chunkIndex] || null;
@@ -394,11 +400,15 @@ export async function generateQuestionsFromText(
       } else {
         providers.add(result.response.model);
         title = chooseQuizTitle(result.quiz?.title, job.source_file_name, text);
-        if (typeof result.quiz?.description === 'string' && result.quiz.description.trim()) description = result.quiz.description.trim();
+        if (typeof result.quiz?.description === 'string' && result.quiz.description.trim()
+          && result.quiz.description.trim().length <= 240
+          && !text.includes(result.quiz.description.trim())) description = result.quiz.description.trim();
         const sourceSectionId = `source-section-${sourceChunks.indexOf(batch[0] || '', 0) + 1}`;
         for (const question of result.questions) {
           const sourceGroundedQuestion = {
             ...question,
+            answerSource: question.answerSource || 'generated',
+            reviewRequired: question.reviewRequired === true ? true : false,
             coverageId: question.coverageId || sourceSectionId,
           };
           const key = normalizeAnswerText(sourceGroundedQuestion.text || '');
@@ -422,7 +432,36 @@ export async function generateQuestionsFromText(
     }
     throw generationFailedError(lastError instanceof Error ? lastError.message : 'no section produced a valid question');
   }
-  const finalQuestions = allQuestions.slice(0, requestedCount);
+  // Exact count: one top-up agent call for any shortfall, avoiding stems
+  // already produced. Still short after that is an honest failure below
+  // only when nothing valid exists; a partial set is returned as-is rather
+  // than padded with fragments.
+  if (allQuestions.length < requestedCount) {
+    try {
+      const missing = requestedCount - allQuestions.length;
+      const gateway = await generateChunkViaGateway(env as any, {
+        material: stripInternalMarkers(text.slice(0, 40_000)),
+        count: missing,
+        uid: await anonymousUid(env, job.user_id),
+        chunkIndex: sourceChunks.length,
+        chunkTotal: sourceChunks.length + 1,
+        allowedTypes,
+        customInstruction: `${job.custom_instruction || ''}\nDo not repeat these stems: ${allQuestions.map(q => q.text).join(' | ').slice(0, 1500)}`,
+      });
+      providers.add(gateway.provider);
+      for (const question of gateway.questions) {
+        const key = normalizeAnswerText(question.text || '');
+        if (key && !seen.has(key) && allQuestions.length < requestedCount) {
+          seen.add(key);
+          allQuestions.push({ ...question, answerSource: question.answerSource || 'generated', reviewRequired: false });
+        }
+      }
+    } catch (topUpError) {
+      console.warn('Generation top-up failed; returning the valid partial set.', topUpError);
+    }
+  }
+  const finalQuestions = allQuestions.slice(0, requestedCount)
+    .map((question, index) => ({ ...question, number: index + 1 }));
   return {
     title,
     description,

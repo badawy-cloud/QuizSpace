@@ -435,7 +435,37 @@ export async function reconcileVisionParentJob(
   }
 
   const allowedTypes = parseAllowedQuestionTypes(parent.custom_instruction);
-  const questions = normalizeQuestions(completed.flatMap(chunk => normalizeQuestions(chunk.questions_json, allowedTypes)), allowedTypes);
+  let questions = normalizeQuestions(completed.flatMap(chunk => normalizeQuestions(chunk.questions_json, allowedTypes)), allowedTypes);
+  let generatedTitle = '';
+  let generatedDescription = '';
+  let generatedProvider = '';
+  if (parent.extraction_mode === 'generate') {
+    const transcriptions = completed
+      .flatMap(chunk => (Array.isArray(chunk.questions_json) ? chunk.questions_json : []))
+      .map((row: any) => String(row?.__transcription || '').trim())
+      .filter(Boolean);
+    if (transcriptions.length) {
+      const generated = await generateQuestionsFromText(
+        transcriptions.join('\n\n'),
+        parent,
+        env,
+        async () => undefined,
+      );
+      questions = generated.questions;
+      generatedTitle = generated.title || '';
+      generatedDescription = generated.description || '';
+      generatedProvider = generated.provider || '';
+    } else if (parent.requested_question_count) {
+      // Legacy chunks that already generated per chunk: exact count still holds.
+      questions = questions.slice(0, parent.requested_question_count);
+    }
+    questions = questions.map((question: any, index: number) => ({
+      ...question,
+      number: index + 1,
+      answerSource: question.answerSource || 'generated',
+      reviewRequired: question.reviewRequired === true,
+    }));
+  }
   // Generation ending with nothing is a failure, not an answer: the material
   // was there to write from, so the job errors (and is refunded) with the
   // generation sentence instead of completing empty as if the file simply
@@ -474,7 +504,7 @@ export async function reconcileVisionParentJob(
     return;
   }
 
-  const providers = [...new Set(completed.map(chunk => chunk.provider).filter(Boolean))].join(', ') || 'xkiro';
+  const providers = [...new Set([...completed.map(chunk => chunk.provider).filter(Boolean), generatedProvider].filter(Boolean))].join(', ') || 'xkiro';
   const isGenerate = parent.extraction_mode === 'generate';
   // The verdict rides on the job so a suspicious extraction is countable, and so the page-level pass
   // has one place to hang off when it lands. It judges an extraction against
@@ -488,7 +518,7 @@ export async function reconcileVisionParentJob(
         completed.map(chunk => String((chunk as { source_text?: unknown }).source_text || '')).join('\n'),
       );
   const quizDescription = isGenerate
-    ? `أسئلة مولدة من محتوى ${sourceFileBaseName(parent.source_file_name) || 'الملف الممسوح ضوئيًا'}.`
+    ? (generatedDescription || `أسئلة جديدة مولدة من محتوى ${sourceFileBaseName(parent.source_file_name) || 'الملف الممسوح ضوئيًا'}.`)
     : `أسئلة مستخرجة من محتوى ${sourceFileBaseName(parent.source_file_name) || 'الملف الممسوح ضوئيًا'}.`;
   await updateClaimedJob(env, authHeader, parent.id, parentToken, {
     status: 'complete',
@@ -499,7 +529,7 @@ export async function reconcileVisionParentJob(
       ? `اكتمل توليد ${questions.length} سؤالاً جديداً من مادة الملف.`
       : `اكتمل الاستخراج: ${questions.length} سؤالاً جاهزاً للمراجعة.`,
     questions_json: questions,
-    quiz_title: deriveQuizTitle(parent.source_file_name),
+    quiz_title: generatedTitle || deriveQuizTitle(parent.source_file_name),
     quiz_description: quizDescription,
     provider: providers,
     warnings: verdict?.suspicious
@@ -513,7 +543,7 @@ export async function reconcileVisionParentJob(
   await persistCosmoQuizForJob(env as unknown as Env, {
     ...parent,
     questions_json: questions,
-    quiz_title: deriveQuizTitle(parent.source_file_name),
+    quiz_title: generatedTitle || deriveQuizTitle(parent.source_file_name),
     quiz_description: quizDescription,
   });
   if (isSafeStoragePath(parent.file_storage_path, parent.user_id)) {
@@ -867,16 +897,15 @@ export async function processExtractionJobChunk(
       });
       const transcription = String(transcriptionRequest.text || '').trim();
       if (!transcription) throw unreadableFileError('scanned chunk transcription was empty');
-      // The requested count is for the whole file; each chunk writes in
-      // proportion to its own material instead of the full count per chunk.
-      const generated = await generateQuestionsFromText(
-        transcription,
-        { ...parent, requested_question_count: null },
-        env,
-        async () => undefined,
-      );
-      request = { text: '', model: `${transcriptionRequest.model}, ${generated.provider}` };
-      questions = generated.questions;
+      // Transcribe only here. Generation happens ONCE in reconcile over the
+      // whole lecture with the member's exact requested count through the
+      // agent pool; per-chunk generation overshot the count (5 became 28)
+      // and wrote fragments from partial context.
+      request = { text: '', model: transcriptionRequest.model };
+      questions = [{ __transcription: transcription, sourcePages: Array.from(
+        { length: chunk.page_end - chunk.page_start + 1 },
+        (_, offset) => chunk.page_start + offset,
+      ) }] as any[];
     } else {
       request = await callAiWithFallback(env, [{
         role: 'user',
@@ -890,7 +919,7 @@ export async function processExtractionJobChunk(
     }
     questions = questions.map((question) => ({
       ...question,
-      fingerprint: questionFingerprint(question),
+      ...((question as any).__transcription ? {} : { fingerprint: questionFingerprint(question) }),
       sourceDocumentId: parent.id,
       sourceChunkId: chunk.id,
       sourcePages: Array.from({ length: chunk.page_end - chunk.page_start + 1 }, (_, offset) => chunk.page_start + offset),

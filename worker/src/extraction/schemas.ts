@@ -348,7 +348,8 @@ export function normalizeQuestions(value: unknown, allowedTypes: AllowedQuestion
       // Where the key came from and whether a person still has to look at it. The editor needs both
       // to tell "72 with every answer marked" from "72, three of them unchecked".
       ...((raw as any).answerSource ? { answerSource: (raw as any).answerSource } : {}),
-      ...((raw as any).reviewRequired === true ? { reviewRequired: true } : {}),
+      ...((raw as any).generatedBy ? { generatedBy: (raw as any).generatedBy } : {}),
+      ...(typeof (raw as any).reviewRequired === 'boolean' ? { reviewRequired: (raw as any).reviewRequired } : {}),
     });
   }
   return questions;
@@ -495,9 +496,22 @@ export function repairGeneratedQuestions(questions: any[]): any[] {
   return repairGeneratedQuestionsDetailed(questions).questions;
 }
 
+export function isCompleteGeneratedStem(text: unknown): boolean {
+  const stem = String(text || '').trim();
+  const words = stem.split(/\s+/).filter(Boolean);
+  if (words.length < 3 && !/^(explain|describe|discuss|اشرح|صف|ناقش)\b/i.test(stem)) return false;
+  // A generated stem must read as a whole question/task, never a lecture
+  // fragment such as "Production in economy refers to" or "into outputs".
+  if (/[?؟]$/.test(stem) || /_{2,}|\.{3}|…/.test(stem)) return true;
+  if (/:$/.test(stem) && words.length >= 4) return true;
+  return /^(which|what|why|how|when|where|who|explain|describe|discuss|define|compare|list|state|identify|calculate|choose|select|true or false)\b/i.test(stem)
+    || /^(ما|ماذا|لماذا|كيف|متى|أين|من|اشرح|صف|ناقش|عرّف|قارن|اذكر|حدد|احسب|اختر)\b/.test(stem);
+}
+
 export function validateGeneratedQuestions(questions: any[]): any[] {
   return questions.filter((question) => {
-    if (!question?.text || question.type === 'essay') return Boolean(question?.text);
+    if (!isCompleteGeneratedStem(question?.text)) return false;
+    if (question.type === 'essay') return true;
     if (!Array.isArray(question.options) || question.options.length < 2) return false;
     if (!Number.isInteger(question.correctIndex) || question.correctIndex < 0 || question.correctIndex >= question.options.length) return false;
     const answer = normalizeAnswerText(question.correctAnswer);
@@ -520,8 +534,8 @@ export function applyRequestedQuestionCount(
   extractionMode: 'literal' | 'generate',
   requestedCount: number | null | undefined,
 ): any[] {
-  // File generation is comprehensive; never discard source questions because
-  // a legacy client sent a small UI count.
-  if (extractionMode !== 'generate' || !requestedCount) return questions;
-  return questions;
+  // The member's requested count is exact for generation: 5 means 5.
+  // Extraction keeps every question in the file regardless of any UI count.
+  if (extractionMode !== 'generate' || !requestedCount || requestedCount < 1) return questions;
+  return questions.slice(0, Math.floor(requestedCount));
 }

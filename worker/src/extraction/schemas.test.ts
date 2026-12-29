@@ -337,10 +337,11 @@ describe('worker/src/extraction/schemas: Normalization & Parsing', () => {
   });
 
   describe('applyRequestedQuestionCount', () => {
-    it('does not truncate questions for generate mode or literal mode', () => {
+    it('generation count is exact; extraction keeps every question', () => {
       const questions = [{ text: 'Q1' }, { text: 'Q2' }, { text: 'Q3' }];
       expect(applyRequestedQuestionCount(questions, 'literal', 1)).toHaveLength(3);
-      expect(applyRequestedQuestionCount(questions, 'generate', 1)).toHaveLength(3);
+      expect(applyRequestedQuestionCount(questions, 'generate', 1)).toHaveLength(1);
+      expect(applyRequestedQuestionCount(questions, 'generate', 5)).toHaveLength(3);
     });
   });
 });

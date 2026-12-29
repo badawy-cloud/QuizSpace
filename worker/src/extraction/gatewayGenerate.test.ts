@@ -145,3 +145,16 @@ describe('five simultaneous file jobs through the pool', () => {
     expect(new Set(results.map(r => r.gatewayId)).size).toBe(5);
   });
 });
+
+describe('generated fragment rejection (Economics lecture regression)', () => {
+  it('drops lecture fragments, keeps complete MCQ', () => {
+    const out = validateGeneratedRows({ questions: [
+      { text: 'Production in economy refers to', type: 'essay', options: [], correctAnswer: 'into outputs' },
+      { text: 'into outputs', type: 'tf', options: ['True','False'], correctIndex: 0, correctAnswer: 'True' },
+      { text: 'What does production in an economy refer to?', type: 'mcq', options: ['Creating goods and services','Only printing money','Only importing goods','Reducing all resources'], correctIndex: 0, correctAnswer: 'Creating goods and services' },
+    ] }, { count: 5, allowedTypes: ['mcq'] });
+    expect(out.questions).toHaveLength(1);
+    expect(out.questions[0].type).toBe('mcq');
+    expect(out.questions[0].reviewRequired).toBe(false);
+  });
+});
