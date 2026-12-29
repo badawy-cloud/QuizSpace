@@ -36,7 +36,7 @@ const OPERATIONS_BY_KIND: Record<AiCapKind, string[]> = {
   // extraction_job is deliberately absent: those jobs are counted from extraction_jobs itself (see
   // the header), and the streaming extraction operations are here because the stream route logs
   // under its own names while spending the same generation allowance.
-  generation: ['generation', 'extraction_text', 'extraction_text_streaming', 'extraction_streaming'],
+  generation: ['generation', 'generate_questions', 'extraction_text', 'extraction_text_streaming', 'extraction_streaming'],
   explain: ['explain'],
   essay_grade: ['essay_grade'],
   answer_review: ['answer_review'],

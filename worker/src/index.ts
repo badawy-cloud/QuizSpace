@@ -51,7 +51,8 @@ import { classifyPendingQuizzes, recordSweepRun } from './quizClassification';
 
 // Stamped into /healthz so the running worker can be identified from outside, without
 // trusting a deploy log: bump this when the sweep behaviour changes.
-const SWEEP_BUILD = 'frost-plans-70b76b3-2026-12-26T0853Z';
+const SWEEP_BUILD = 'direct-generate-stream-2026-12-29';
+export const WORKER_FEATURES = { directGenerateStream: true, generateFileStreamPath: '/api/ai/generate-file/stream' } as const;
 import { handleQueueBatch } from './queueHandler';
 import { handleAdminAiRoutes } from './routes/adminAiRoutes';
 import { handleAdminProviderEvalRoute } from './routes/adminProviderEvalRoute';
@@ -122,6 +123,7 @@ function requestBodyLimit(path: string): number {
 /** The operation a failure is recorded under when the route never declared one. */
 function operationForPath(path: string): string {
   if (path === '/api/ai/generate-from-transcription') return 'generation';
+  if (path.startsWith('/api/ai/generate-file')) return 'generate_questions';
   if (path.startsWith('/api/ai/cosmo-ocr')) return 'cosmo_ocr';
   if (path.startsWith('/api/ai/cosmo')) return 'cosmo_chat';
   if (path.startsWith('/api/ai/extraction')) return 'extraction_job';
@@ -208,7 +210,7 @@ async function handler(request: Request, env: Env, _ctx: WorkerExecutionContext)
   const path = routePath(request);
 
   if (path === '/healthz' || path === '/health') {
-    return json({ status: 'healthy', timestamp: new Date().toISOString(), build: SWEEP_BUILD }, 200, headers);
+    return json({ status: 'healthy', timestamp: new Date().toISOString(), build: SWEEP_BUILD, features: WORKER_FEATURES }, 200, { ...headers, 'X-QS-Worker-Build': SWEEP_BUILD });
   }
   if (path === '/unsubscribe') return handleUnsubscribe(request, env);
   if (!isAllowedOrigin(request, env)) {

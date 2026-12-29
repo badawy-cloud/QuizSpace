@@ -56,7 +56,7 @@ describe('checkAiDailyCap', () => {
     expect(verdict.code).toBe('generation_daily_limit');
     const logUrl = decodeURIComponent(urls.find(url => url.includes('ai_performance_logs')) || '');
     // The extraction_job log operation is not counted: the job row itself is the count.
-    expect(logUrl).toContain('operation=in.(generation,extraction_text,extraction_text_streaming,extraction_streaming)');
+    expect(logUrl).toContain('operation=in.(generation,generate_questions,extraction_text,extraction_text_streaming,extraction_streaming)');
     expect(urls.some(url => url.includes('/rest/v1/extraction_jobs?'))).toBe(true);
   });
 

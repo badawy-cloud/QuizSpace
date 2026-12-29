@@ -2200,6 +2200,7 @@ export async function handleAiRoutes(
   const isLiteral = body.extractionMode !== 'generate';
   const reasoning_effort = await getAccountReasoningEffort(request, env, userId);
   if (path === '/api/ai/generate-file/stream') {
+    meta.setAiOperation(body.extractionMode === 'generate' ? 'generate_questions' : 'extraction_streaming');
     const hasTempFile = typeof body.fileStoragePath === 'string' && body.fileStoragePath.length > 0 && body.fileStoragePath.length < 512;
     if (
       (!hasTempFile && (typeof body.fileBase64 !== 'string' || body.fileBase64.length === 0 || body.fileBase64.length > 40_000_000)) ||
