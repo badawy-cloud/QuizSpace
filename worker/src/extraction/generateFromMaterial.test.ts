@@ -140,7 +140,9 @@ describe('generation from material with zero existing questions', () => {
       }
       if (method === 'PATCH') {
         patches.push(JSON.parse(String(init?.body || '{}')));
-        return new Response('[]', { status: 200 });
+        // Claimed-job updates ask for representation: a patched row comes
+        // back, zero rows would mean the lease was lost.
+        return new Response(JSON.stringify([row]), { status: 200 });
       }
       return new Response('[]', { status: 200 });
     });
