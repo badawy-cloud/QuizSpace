@@ -11,9 +11,9 @@ const GENERATED = JSON.stringify({
   title: 'Rabbits',
   description: 'Generated from the material',
   questions: [
-    { number: 1, text: 'What is an adult female rabbit called?', type: 'mcq', options: ['Buck', 'Doe', 'Kit', 'Colony'], correctIndex: 1, correctAnswer: 'Doe', explanation: '' },
-    { number: 2, text: 'What do rabbits eat?', type: 'mcq', options: ['Meat', 'Plants', 'Fish', 'Insects'], correctIndex: 1, correctAnswer: 'Plants', explanation: '' },
-    { number: 2, text: 'What do rabbits eat?', type: 'mcq', options: ['Meat', 'Plants', 'Fish', 'Insects'], correctIndex: 1, correctAnswer: 'Plants', explanation: '' },
+    { number: 1, text: 'What is an adult female rabbit called?', type: 'mcq', options: ['Buck', 'Doe', 'Kit', 'Colony'], correctIndex: 1, correctAnswer: 'Doe', explanation: 'A doe is an adult female rabbit.' },
+    { number: 2, text: 'What do rabbits eat?', type: 'mcq', options: ['Meat', 'Plants', 'Fish', 'Insects'], correctIndex: 1, correctAnswer: 'Plants', explanation: 'A doe is an adult female rabbit.' },
+    { number: 2, text: 'What do rabbits eat?', type: 'mcq', options: ['Meat', 'Plants', 'Fish', 'Insects'], correctIndex: 1, correctAnswer: 'Plants', explanation: 'Rabbits are herbivores that eat plants.' },
     { number: 3, text: 'Broken row?', type: 'mcq', options: ['Only', 'Two'], correctIndex: 0, correctAnswer: 'Only', explanation: '' },
   ],
 });
@@ -52,6 +52,13 @@ describe('generation through the gateway', () => {
     expect(create.user_ref).toBe('m-anonymous-uid');
     expect(create.request_id).toBeTruthy();
     expect(create.message).not.toContain('@');
+  });
+
+  it('validation refuses an explanation that names a different option as correct', () => {
+    const validation = validateGeneratedRows({ questions: [
+      { text: 'What do rabbits eat?', type: 'mcq', options: ['Meat', 'Plants', 'Fish', 'Insects'], correctIndex: 1, correctAnswer: 'Plants', explanation: 'The correct answer is Meat because rabbits hunt.' },
+    ] }, { count: 1, material: MATERIAL });
+    expect(validation.questions).toHaveLength(0);
   });
 
   it('validation refuses rows without one marked correct answer', () => {
@@ -151,7 +158,7 @@ describe('generated fragment rejection (Economics lecture regression)', () => {
     const out = validateGeneratedRows({ questions: [
       { text: 'Production in economy refers to', type: 'essay', options: [], correctAnswer: 'into outputs' },
       { text: 'into outputs', type: 'tf', options: ['True','False'], correctIndex: 0, correctAnswer: 'True' },
-      { text: 'What does production in an economy refer to?', type: 'mcq', options: ['Creating goods and services','Only printing money','Only importing goods','Reducing all resources'], correctIndex: 0, correctAnswer: 'Creating goods and services' },
+      { text: 'What does production in an economy refer to?', type: 'mcq', options: ['Creating goods and services','Only printing money','Only importing goods','Reducing all resources'], correctIndex: 0, correctAnswer: 'Creating goods and services', explanation: 'Production creates goods and services from resources.' },
     ] }, { count: 5, allowedTypes: ['mcq'] });
     expect(out.questions).toHaveLength(1);
     expect(out.questions[0].type).toBe('mcq');

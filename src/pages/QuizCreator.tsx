@@ -1637,16 +1637,23 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
     const effectiveTitle = manualTitle || (isGenericExtractionTitle(result.title) || (sourceLooksEnglish && /[\u0600-\u06FF]/u.test(result.title))
       ? deriveLocalQuizTitle(sourceName)
       : result.title.trim());
+    const isGenerateRun = fileRunModeRef.current === 'generate';
     const effectiveDescription = result.description?.trim() && !(sourceLooksEnglish && /[\u0600-\u06FF]/u.test(result.description))
       ? result.description.trim()
-      : sourceLooksEnglish
-        ? `Questions extracted from ${deriveLocalQuizTitle(sourceName)}.`
-        : `أسئلة مستخرجة من محتوى ${deriveLocalQuizTitle(sourceName)}.`;
+      : isGenerateRun
+        ? (sourceLooksEnglish
+          ? `New questions generated from ${deriveLocalQuizTitle(sourceName)}.`
+          : `أسئلة جديدة مولدة من محتوى ${deriveLocalQuizTitle(sourceName)}.`)
+        : sourceLooksEnglish
+          ? `Questions extracted from ${deriveLocalQuizTitle(sourceName)}.`
+          : `أسئلة مستخرجة من محتوى ${deriveLocalQuizTitle(sourceName)}.`;
     setTitle(effectiveTitle);
     setDescription(effectiveDescription);
     // If a narrowing removed rows the model actually returned, say so: a shorter quiz with no
     // explanation is the complaint this whole rebuild started from.
-    const typeFiltered = filterGeneratedQuestionsByType(sourceQuestions, preferredQuestionTypes);
+    const typeFiltered = fileRunModeRef.current === 'generate'
+      ? sourceQuestions
+      : filterGeneratedQuestionsByType(sourceQuestions, preferredQuestionTypes);
     const removedByTypeNarrowing = Math.max(0, sourceQuestions.length - typeFiltered.length);
     if (removedByTypeNarrowing > 0) {
       setDedupStatus(`اتشال ${removedByTypeNarrowing} سؤال لأن نوعه مش من الأنواع اللي اخترتها. فعّل النوع من الفلاتر لو عايزه.`);
@@ -1731,6 +1738,15 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
       // If the document has no explicit answer key, preserve the extracted
       // questions and let the creator solve them manually instead of leaving
       // the card stuck at 100% while another provider tries to guess answers.
+      if (fileRunModeRef.current === 'generate') {
+        setManualSolveOnlyNotice(null);
+        setPostExtractionSolvePending(false);
+        setIsProcessingOcr(false);
+        setOcrProgress(null);
+        noteFileResult(draftQuestions.length);
+        goToEditor();
+        return;
+      }
       const unresolvedObjectiveCount = draftQuestions.filter(question =>
         question.type !== 'essay' && (question.correctIndex < 0 || question.correctIndex >= question.options.length)
       ).length;
@@ -2250,9 +2266,8 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
         && extractedQuestionCount > 0
         && extractedQuestionCount < 10;
       const lowCoverageGeneratedResult = activeExtractionMode === 'generate'
-        && !isImageUpload
-        && uploadedFile.size >= 30_000
-        && extractedQuestionCount < 10;
+        && pdfCount > 0
+        && extractedQuestionCount < pdfCount;
       if (activeExtractionMode === 'literal' && !hasUsableQuestions) {
         throw new Error(isAr
           ? 'لم نجد أسئلة موجودة قابلة للاستخراج في هذا الملف. لم يتم توليد أسئلة بدلًا منها؛ اختر «توليد أسئلة جديدة» بنفسك لو عايز أسئلة من شرح الملف.'
@@ -2273,9 +2288,12 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
         throw new Error('The document generation returned too few usable questions; retrying with the full extracted text.');
       }
 
-      const primaryFigureCoverages = await appendFigureQuestions(result, effectiveInstruction);
-
-      // Step 3: Extraction is complete; now solve and verify answers as a separate phase.
+      // Direct agent generation is final: exact count/types, answers already
+      // marked. No figure-question append (would break the count) and no
+      // post-generation solve pass (slow, and it re-judged correct answers).
+      const primaryFigureCoverages = activeExtractionMode === 'generate'
+        ? []
+        : await appendFigureQuestions(result, effectiveInstruction);
       await prepareAndSolveExtractedQuiz(result);
       // Published here, after the figure pass, so the banner counts the questions the editor holds.
       publishGenerationCoverage(mergeGenerationCoverage(
@@ -2285,8 +2303,17 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
       fillGenericTitleAfterRun(title, Array.isArray(result?.quiz?.questions) ? result.quiz.questions : []);
       return; // Handled completely
     } catch (err: any) {
-      // A cap is not a quiet fallback: the reader is told, in the worker's own words, before the
-      // fallback path spends anything else.
+      // Generation has ONE path: the direct agent job. A failure there is
+      // reported honestly; it never falls into the legacy page-by-page
+      // section composer that took minutes and dropped most questions.
+      if (activeExtractionMode === 'generate') {
+        surfaceDailyCap(err);
+        refundFreeUse('file');
+        setOcrError(fileProcessErrorMessage('generate', err?.message, isAr));
+        setIsProcessingOcr(false);
+        setOcrProgress(null);
+        return;
+      }
       surfaceDailyCap(err);
       console.warn('Direct worker file extraction fallback triggered:', err);
       // Fallback path: extract text locally and generate the exact requested question count via client fallback AI

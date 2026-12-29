@@ -44,6 +44,8 @@ import {
   parseJson,
 } from './aiPipeline';
 import { PDF_TEXT_LAYER_REJECTED, PdfTextLayerRejectedError, extractPdfTextContent } from '../documentExtraction';
+import { directGenerateFromFile } from './directGenerate';
+import { logAiPerformance } from '../services/aiLogger';
 import { apiFailureFrom, formatApiFailure, readApiFailureDetail } from '../apiFailure';
 
 export const LEASE_MS = 5 * 60 * 1000;
@@ -620,6 +622,54 @@ export async function processExtractionJob(
       progress_percentage: 5,
       progress_message: `تم فتح ${job.source_file_name || 'المصدر'}، جارٍ فحص النوع واللغة والأدوات المناسبة للقراءة.`,
     });
+    // Direct generate-from-file agent job (2026-12-29): generation never
+    // enters the legacy extraction pipeline (vision chunks -> reconcile ->
+    // section composer -> grounding/type filters). One agent job receives
+    // the file material + exact count/types and returns exactly N.
+    if ((job.extraction_mode as string) === 'generate') {
+      await updateClaimedJob(env, authHeader, job.id, token, {
+        progress_percentage: 10,
+        progress_message: 'جارٍ قراءة الملف وإرساله للايجنت لتوليد الأسئلة بالعدد والنوع المحددين...',
+      });
+      const direct = await directGenerateFromFile(source, job, env, async (done, total) => {
+        await updateClaimedJob(env, authHeader, job.id, token, {
+          processed_chunks: done,
+          total_chunks: total,
+          progress_percentage: Math.max(10, Math.min(90, Math.round(10 + (done / Math.max(total, 1)) * 60))),
+          progress_message: `جارٍ قراءة صفحات الملف (${done}/${total}) قبل إرسالها للايجنت...`,
+        });
+      });
+      provider = direct.provider;
+      chunks = 1;
+      await updateClaimedJob(env, authHeader, job.id, token, {
+        status: 'complete',
+        progress_percentage: 100,
+        processed_chunks: 1,
+        total_chunks: 1,
+        progress_message: `اكتمل توليد ${direct.questions.length} سؤالاً جديداً عند الايجنت من مادة الملف.`,
+        questions_json: direct.questions,
+        quiz_title: direct.title,
+        quiz_description: direct.description,
+        provider: direct.provider,
+        warnings: null,
+        completed_at: new Date().toISOString(),
+        processing_token: null,
+        processing_lease_expires_at: null,
+      });
+      await logAiPerformance(env as any, authHeader, {
+        user_id: job.user_id, operation: 'generate_questions',
+        provider: 'cosmo-gateway', model: 'agent-pool',
+        status: 'success', latency_ms: Date.now() - startedAt,
+      });
+      await persistCosmoQuizForJob(env as unknown as Env, {
+        ...job, questions_json: direct.questions,
+        quiz_title: direct.title, quiz_description: direct.description,
+      });
+      if (isSafeStoragePath(job.file_storage_path, job.user_id)) {
+        await deleteSourceFile(env, authHeader, job.file_storage_path);
+      }
+      return;
+    }
     const scannedPageCount = await getScannedPdfPageCount(source, job);
     if (scannedPageCount) {
       await restartExpiredVisionChunks(env, authHeader, job.id);
@@ -640,7 +690,7 @@ export async function processExtractionJob(
     }
     await updateClaimedJob(env, authHeader, job.id, token, {
       progress_percentage: 8,
-      progress_message: job.extraction_mode === 'generate'
+      progress_message: (job.extraction_mode as string) === 'generate'
         ? 'تم فحص المصدر؛ جارٍ قراءة النص والجداول والرسوم ثم بناء أسئلة من كل جزء.'
         : 'تم فحص المصدر؛ جارٍ قراءة النص والأسئلة والجداول كما وردت في الملف.',
     });
@@ -651,7 +701,7 @@ export async function processExtractionJob(
         processed_chunks: processed,
         total_chunks: total,
         progress_percentage: percentage,
-        progress_message: job.extraction_mode === 'generate'
+        progress_message: (job.extraction_mode as string) === 'generate'
           ? `قراءة وتحليل الجزء ${processed}/${total} من المصدر ثم بناء ${questionCount} سؤالاً موثقاً منه.`
           : `قراءة الجزء ${processed}/${total} واستخراج ${questionCount} سؤالاً كما ورد في المصدر.`,
       });
@@ -680,7 +730,7 @@ export async function processExtractionJob(
     // completed empty job: completing empty is what told the member "no
     // questions were read from this file" about a run that was supposed to
     // write new ones from the material.
-    if (!result.questions.length && job.extraction_mode === 'generate') {
+    if (!result.questions.length && (job.extraction_mode as string) === 'generate') {
       throw generationFailedError('generation pipeline returned no questions');
     }
     // Same rule as the chunked path: a readable file with no questions in it is an answer, not a fault.
@@ -713,7 +763,7 @@ export async function processExtractionJob(
     // Generated answers are already held to their own evidence bar inside
     // the generation pipeline (marked answer matching an option, grounding,
     // optional audit); they are never re-judged as an extraction.
-    const isGenerate = job.extraction_mode === 'generate';
+    const isGenerate = (job.extraction_mode as string) === 'generate';
     let sourceText = '';
     if (!isGenerate) {
       try {
@@ -789,7 +839,7 @@ export async function processExtractionJob(
       progress_percentage: 100,
       processed_chunks: result.chunks,
       total_chunks: result.chunks,
-      progress_message: job.extraction_mode === 'generate'
+      progress_message: (job.extraction_mode as string) === 'generate'
         ? `اكتمل تحليل المصدر وبناء ${result.questions.length} سؤالاً مرتبة بالإجابة والشرح.${extractionCountSuffix(result)}`
         : `اكتمل استخراج ${result.questions.length} سؤالاً جاهزاً للمراجعة.${extractionCountSuffix(result)}`,
       questions_json: result.questions,
@@ -825,7 +875,7 @@ export async function processExtractionJob(
         status: 'error',
         progress_message: sourceExpired
           ? 'الملف الأصلي مش متاح خلاص.'
-          : job.extraction_mode === 'generate'
+          : (job.extraction_mode as string) === 'generate'
             ? 'توقفت المهمة قبل اكتمال توليد الأسئلة.'
             : 'توقفت المهمة قبل اكتمال الاستخراج.',
         error_message: sourceExpired

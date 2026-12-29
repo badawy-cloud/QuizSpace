@@ -118,8 +118,20 @@ describe('generation from material with zero existing questions', () => {
       file_storage_path: 'user-1/jobs/Report_Writing_Question_Bank.pdf',
       source_file_name: 'Report_Writing_Question_Bank.pdf',
     });
+    const gatewayStore = new Map<string, any>();
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
       const method = init?.method ?? 'GET';
+      if (url.includes('cosmo-gateway') || url.includes('/v1/messages') || url.includes('/v1/assistant/')) {
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        if (url.endsWith('/v1/messages') && method === 'POST') {
+          gatewayStore.set('gw-1', { ...body, status: 'pending', reply: null });
+          return new Response(JSON.stringify({ id: 'gw-1', gateway_id: 'gw-1', request_id: body.request_id, uid: body.user_ref, read_token: 'r' }), { status: 201 });
+        }
+        if (url.endsWith('/v1/assistant/claim')) return new Response(JSON.stringify({ claim_token: 'c' }), { status: 200 });
+        if (url.endsWith('/v1/assistant/reply')) { const m = gatewayStore.get('gw-1'); m.status = 'done'; m.reply = body.reply; return new Response('{}', { status: 200 }); }
+        const m = gatewayStore.get('gw-1');
+        return new Response(JSON.stringify({ request_id: m.request_id, uid: m.user_ref, status: m.status, reply: m.reply }), { status: 200 });
+      }
       if (url.includes('/storage/v1/object/authenticated/')) {
         return new Response(bytes as BodyInit, { status: 200 });
       }
@@ -137,6 +149,8 @@ describe('generation from material with zero existing questions', () => {
       SUPABASE_URL: 'https://project.supabase.co',
       SUPABASE_ANON_KEY: 'anon-key',
       SUPABASE_SERVICE_ROLE_KEY: 'service-key',
+      COSMO_CLIENT_TOKEN: 'client-token',
+      COSMO_ASSISTANT_TOKEN: 'assistant-token',
     } as any;
     await processExtractionJob(env, 'Bearer service-key', row.id, async () => undefined);
 

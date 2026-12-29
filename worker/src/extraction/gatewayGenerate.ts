@@ -33,6 +33,8 @@ export function buildGenerationPrompt(input: {
     '- True/false: options ["True", "False"] (or the material language equivalent) with the correct one marked.',
     '- Essay: options [], correctAnswer is a model answer grounded in the material.',
     '- Ground every question and answer in the material only. Do not invent facts the material does not support.',
+    '- Keep the language of the material for title, description, questions, options and explanations. Honour any difficulty named in the additional instructions.',
+    '- The explanation must justify the marked correct answer specifically and must never name a different option as correct. Before returning, re-check every correctIndex against its explanation.',
     '- No duplicate or near-duplicate questions. Keep the language of the material.',
     '- Every stem is a complete standalone question ending in ? (or a complete task). Never return a lecture fragment, half sentence, heading, or phrase such as "refers to" with no question.',
     '- Description is newly written by you about this generated quiz; never copy a sentence from the material as the description.',
@@ -99,7 +101,17 @@ export function validateGeneratedRows(raw: any, input: {
       || signatureOf(options[correctIndex]) !== signatureOf(correctAnswer)) {
       correctIndex = options.findIndex((o: string) => signatureOf(o) === signatureOf(correctAnswer));
     }
-    const shapeOk = isCompleteGeneratedStem(text) && allowed.has(type) && (
+    const explanation = String(item?.explanation || '').trim();
+    // Explanation must exist and must not contradict the marked answer:
+    // an explanation naming another option as the correct one is a wrong
+    // key waiting to happen, so the row is invalid and correction re-asks.
+    const explanationContradicts = type !== 'essay' && correctIndex >= 0 && options.some((option: string, index: number) => {
+      if (index === correctIndex || option.length < 3) return false;
+      const sig = signatureOf(option);
+      const explSig = signatureOf(explanation);
+      return /(correctanswer|theansweris|الإجابةالصحيحة|الجوابالصحيح)/.test(explSig) && explSig.includes(sig) && !explSig.includes(signatureOf(options[correctIndex]));
+    });
+    const shapeOk = isCompleteGeneratedStem(text) && allowed.has(type) && explanation.length >= 10 && !explanationContradicts && (
       type === 'essay'
         ? /[\p{L}\p{N}]/u.test(correctAnswer)
         : type === 'mcq'
@@ -119,7 +131,7 @@ export function validateGeneratedRows(raw: any, input: {
       options: type === 'essay' ? [] : options,
       correctIndex: type === 'essay' ? -1 : correctIndex,
       correctAnswer: type === 'essay' ? correctAnswer : options[correctIndex],
-      explanation: String(item?.explanation || ''),
+      explanation,
       generatedBy: 'gateway-generation',
       answerSource: 'generated',
       reviewRequired: false,
@@ -217,7 +229,9 @@ export async function generateChunkViaGateway(
       console.warn('Generation correction job failed; keeping valid questions from first job.', error);
     }
   }
-  if (!validation.questions.length) throw new Error('Generation returned no valid questions.');
+  if (validation.questions.length !== input.count) {
+    throw new Error(`Generation returned ${validation.questions.length} valid questions of ${input.count} requested after correction.`);
+  }
   return {
     title: String(parsed?.title || ''),
     description: String(parsed?.description || ''),
