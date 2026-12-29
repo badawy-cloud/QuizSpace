@@ -161,30 +161,69 @@ export async function generateChunkViaGateway(
   if (!gatewayNormalizeConfigured(env)) {
     throw new Error('Gateway generation is not configured on this worker.');
   }
-  const prompt = buildGenerationPrompt(input);
-  const result = await runGatewayFileJob(env, {
+  // One agent job for the whole file/material: analyse + write exactly the
+  // selected count/types + return. Latency-bound: short per-provider timeout,
+  // at most two providers, token budget sized to the request — never a 98s
+  // walk down the whole fallback chain. A parseable reply is accepted from
+  // the first provider; count/type mismatch gets ONE correction job that
+  // asks only for the missing questions, instead of rejecting everything
+  // and re-asking every provider.
+  const modelOptions = {
+    timeoutMs: 25_000,
+    maxAttempts: 2,
+    maxTokens: Math.min(6_000, Math.max(1_500, input.count * 450 + 800)),
+    temperature: 0.2,
+  };
+  const runJob = async (prompt: string, suffix: string) => runGatewayFileJob(env, {
     kind: 'generate-questions',
     requestId: crypto.randomUUID(),
     uid: input.uid,
     chunkIndex: input.chunkIndex,
     chunkTotal: input.chunkTotal,
     prompt,
-    validateResponse: text => {
-      const validation = validateGeneratedRows(parseGeneratedJson(text), input);
-      if (!validation.questions.length) {
-        throw new Error('Generation returned no valid questions.');
-      }
-    },
+    modelOptions,
+    validateResponse: text => { parseGeneratedJson(text); },
   }, deps);
-  const parsed = parseGeneratedJson(result.canonicalText);
-  const validation = validateGeneratedRows(parsed, input);
+
+  const first = await runJob(buildGenerationPrompt(input), 'first');
+  const parsed = parseGeneratedJson(first.canonicalText);
+  let validation = validateGeneratedRows(parsed, input);
+  let provider = first.provider;
+  let dropped = validation.dropped;
+
+  if (validation.questions.length < input.count) {
+    const missing = input.count - validation.questions.length;
+    const correctionPrompt = [
+      buildGenerationPrompt({ ...input, count: missing }),
+      '',
+      `CORRECTION: a previous attempt returned only ${validation.questions.length} valid questions of ${input.count} requested. Write exactly ${missing} MORE complete questions now.`,
+      'Every stem must be a complete question ending in ? — no lecture fragments. MCQ: exactly 4 options, correctIndex valid, correctAnswer verbatim one option.',
+      validation.questions.length
+        ? `Do not repeat these stems: ${validation.questions.map(q => q.text).join(' | ').slice(0, 1200)}`
+        : 'The previous reply had no usable question; write the full set from the material above.',
+    ].join('\n');
+    try {
+      const second = await runJob(correctionPrompt, 'correction');
+      const extra = validateGeneratedRows(parseGeneratedJson(second.canonicalText), { ...input, count: missing });
+      const seen = new Set(validation.questions.map(q => signatureOf(q.text)));
+      const merged = [...validation.questions];
+      for (const q of extra.questions) {
+        if (!seen.has(signatureOf(q.text)) && merged.length < input.count) merged.push(q);
+      }
+      validation = { questions: merged.map((q, i) => ({ ...q, number: i + 1 })), dropped: validation.dropped + extra.dropped, grounded: validation.grounded + extra.grounded };
+      dropped = validation.dropped;
+      provider = second.provider;
+    } catch (error) {
+      console.warn('Generation correction job failed; keeping valid questions from first job.', error);
+    }
+  }
   if (!validation.questions.length) throw new Error('Generation returned no valid questions.');
   return {
     title: String(parsed?.title || ''),
     description: String(parsed?.description || ''),
     questions: validation.questions,
-    provider: `gateway-generation (${result.provider})`,
-    dropped: validation.dropped,
+    provider: `gateway-generation (${provider})`,
+    dropped,
     grounded: validation.grounded,
   };
 }

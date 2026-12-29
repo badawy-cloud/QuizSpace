@@ -63,7 +63,7 @@ export type GatewayJobKind = 'extract-normalize' | 'generate-questions';
 
 export async function runGatewayFileJob(
   env: GatewayNormalizeEnv,
-  input: { kind: GatewayJobKind; requestId: string; uid: string; chunkIndex: number; chunkTotal: number; prompt: string; validateResponse?: (text: string) => void },
+  input: { kind: GatewayJobKind; requestId: string; uid: string; chunkIndex: number; chunkTotal: number; prompt: string; validateResponse?: (text: string) => void; modelOptions?: { timeoutMs?: number; maxTokens?: number; maxAttempts?: number; temperature?: number } },
   deps: { fetchFn?: FetchFn; callModel?: ModelCall; sleepFn?: (ms: number) => Promise<unknown>; nowFn?: () => number } = {},
 ): Promise<GatewayChunkResult> {
   // Bounded parallel isolation: at most AGENT_POOL_CONCURRENCY agent jobs
@@ -85,7 +85,7 @@ export async function runGatewayFileJob(
 
 async function runGatewayFileJobInPool(
   env: GatewayNormalizeEnv,
-  input: { kind: GatewayJobKind; requestId: string; uid: string; chunkIndex: number; chunkTotal: number; prompt: string; validateResponse?: (text: string) => void },
+  input: { kind: GatewayJobKind; requestId: string; uid: string; chunkIndex: number; chunkTotal: number; prompt: string; validateResponse?: (text: string) => void; modelOptions?: { timeoutMs?: number; maxTokens?: number; maxAttempts?: number; temperature?: number } },
   deps: { fetchFn?: FetchFn; callModel?: ModelCall; sleepFn?: (ms: number) => Promise<unknown>; nowFn?: () => number } = {},
 ): Promise<GatewayChunkResult> {
   if (!gatewayNormalizeConfigured(env)) {
@@ -159,10 +159,11 @@ async function runGatewayFileJobInPool(
 
   const callModel: ModelCall = deps.callModel || (async prompt => {
     const result = await generateWithProviderChain(env as any, [{ role: 'user', content: prompt }], {
-      max_tokens: 12_000,
-      temperature: 0.1,
+      max_tokens: input.modelOptions?.maxTokens ?? 12_000,
+      temperature: input.modelOptions?.temperature ?? 0.1,
       reasoning_effort: 'low',
-      timeoutMs: 60_000,
+      timeoutMs: input.modelOptions?.timeoutMs ?? 60_000,
+      maxAttempts: input.modelOptions?.maxAttempts,
       validateResponse: input.validateResponse || (text => {
         if (!parseCanonicalText(text).rows.length) {
           throw new Error('Normalization returned no parseable questions.');

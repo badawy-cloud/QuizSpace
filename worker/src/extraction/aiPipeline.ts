@@ -10,6 +10,7 @@ import { applyMarkedAnswers } from './markedAnswers';
 import { readPdfTextLayer as readPdfEvidenceLayer } from './pdfTextLayer';
 import type { EvidenceLine } from './canonicalNormalize';
 import { generateChunkViaGateway } from './gatewayGenerate';
+import { gatewayNormalizeConfigured } from './gatewayNormalize';
 import {
   FileJobError,
   generationFailedError,
@@ -110,12 +111,13 @@ export async function callAiWithFallback(
   env: ExtractionJobEnv,
   messages: any[],
   _models: string[],
-  options?: { maxTokens?: number; temperature?: number; validateResponse?: (text: string) => void },
+  options?: { maxTokens?: number; temperature?: number; timeoutMs?: number; maxAttempts?: number; validateResponse?: (text: string) => void },
 ): Promise<{ text: string; model: string }> {
   const requestOptions = {
     max_tokens: options?.maxTokens,
     temperature: options?.temperature,
-    timeoutMs: VISION_MODEL_TIMEOUT_MS,
+    timeoutMs: options?.timeoutMs ?? VISION_MODEL_TIMEOUT_MS,
+    maxAttempts: options?.maxAttempts,
     reasoning_effort: 'low' as const,
     preferInception: true,
     validateResponse: options?.validateResponse ?? (text => { parseJson(text); }),
@@ -160,21 +162,28 @@ export async function extractPdfVision(
   // so every provider answered with text the JSON check refused and the whole vision path could not
   // succeed. The transcription is then read by the same text path a .txt or a .docx goes through.
   const transcriptions: string[] = [];
+  // Transcription cache by content hash (isolate-local, within retention):
+  // re-running the same file never re-reads its pages.
+  const cache = (globalThis as any).__visionTranscriptionCache ||= new Map<string, string>();
   const providers = new Set<string>();
-  const concurrency = plan.concurrency;
+  const concurrency = job.extraction_mode === 'generate' ? Math.min(5, Math.max(plan.concurrency, chunks.length)) : plan.concurrency;
   let processed = 0;
   for (let start = 0; start < chunks.length; start += concurrency) {
     const batch = chunks.slice(start, start + concurrency);
     const results = await Promise.all(batch.map(async (fileBase64, offset) => {
+      const cacheKey = `${fileBase64.length}:${fileBase64.slice(0, 64)}:${fileBase64.slice(-64)}`;
+      const cached = cache.get(cacheKey);
+      if (cached) return { model: 'vision-cache', text: cached };
       const request = await callAiWithFallback(env, [{
         role: 'user',
         content: [
           { type: 'text', text: documentVisionPrompt(job) },
           { type: 'file', file: { filename: `pages-${start + offset + 1}.pdf`, file_data: `data:application/pdf;base64,${fileBase64}` } },
         ],
-      }], AI_VISION_FALLBACKS, { validateResponse: text => {
+      }], AI_VISION_FALLBACKS, { timeoutMs: job.extraction_mode === 'generate' ? 30_000 : undefined, maxAttempts: job.extraction_mode === 'generate' ? 2 : undefined, validateResponse: text => {
         if (!String(text || '').trim()) throw new Error('The vision reader returned no text for these pages.');
       } });
+      cache.set(cacheKey, String(request.text || ''));
       return { model: request.model, text: String(request.text || '') };
     }));
     for (const result of results) {
@@ -364,6 +373,10 @@ export async function generateQuestionsFromText(
             };
           }
         } catch (gatewayError) {
+          // Small exact file job: the agent already had its job + correction.
+          // Walking the direct chain here is what made members wait ~98s and
+          // still get zero; fail honestly and fast instead.
+          if (singleCall && gatewayNormalizeConfigured(env as any)) throw gatewayError;
           console.warn('Gateway generation failed; falling back to the direct provider chain.', gatewayError);
         }
         const response = await callAiWithFallback(env, chunkMessages, AI_TEXT_FALLBACKS, {
