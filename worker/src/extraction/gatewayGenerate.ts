@@ -195,7 +195,7 @@ async function generateChunkOnce(
   // the first provider; count/type mismatch gets ONE correction job that
   // asks only for the missing questions, instead of rejecting everything
   // and re-asking every provider.
-  const modelOptions = {
+  const modelOptions: { timeoutMs: number; maxAttempts: number; maxTokens: number; temperature: number; deadlineAt?: number } = {
     timeoutMs: input.count > 10 ? 45_000 : 25_000,
     maxAttempts: 4,
     maxTokens: Math.min(12_000, Math.max(1_500, input.count * 700 + 1_000)),
