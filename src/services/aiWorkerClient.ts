@@ -436,17 +436,9 @@ export async function generateQuizFromFile(
   customInstruction?: string,
   extractionMode?: 'literal' | 'generate',
 ): Promise<GeneratedQuiz> {
-  try {
-    return await workerRequest<GeneratedQuiz>('/api/ai/generate-file', {
-      fileBase64,
-      mimeType,
-      amount,
-      customInstruction,
-      extractionMode,
-    });
-  } catch (err) {
-    throw err;
-  }
+  // Unified 2026-12-29: no legacy non-stream route. Generate mode goes
+  // file -> agent over the direct SSE stream, same as the create page.
+  return generateQuizFromFileStreaming(fileBase64, mimeType, customInstruction, undefined, extractionMode ?? 'generate', amount);
 }
 
 export interface FileQuizGenerationResult {
@@ -472,25 +464,8 @@ export async function generateQuizFromFileWithFallback(
   customInstruction?: string,
   extractionMode?: 'literal' | 'generate',
 ): Promise<GeneratedQuiz> {
-  const request = {
-    provider: 'inception',
-    fileBase64,
-    mimeType,
-    amount,
-    customInstruction,
-    extractionMode,
-  };
-  let lastError: unknown;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    try {
-      return await workerRequest<GeneratedQuiz>('/api/ai/generate-file', request);
-    } catch (error) {
-      lastError = error;
-      if (!isTransientAiError(error) || attempt === 2) throw error;
-      await sleep([2_000, 5_000, 10_000][attempt]);
-    }
-  }
-  throw lastError instanceof Error ? lastError : new Error('AI provider request failed.');
+  // Same direct agent stream; retries live server-side in the stream.
+  return generateQuizFromFile(fileBase64, mimeType, amount, customInstruction, extractionMode);
 }
 
 export interface AiChatAttachment {

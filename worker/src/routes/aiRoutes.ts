@@ -3,7 +3,6 @@ import { stripEmoji } from '../cosmoText';
 import { handleStreamingExtraction } from '../streaming';
 import { handleDirectGenerateStream } from '../directGenerateStream';
 import { LessonStepScanner } from '../lessonStream';
-import { extractPdfTextContent, extractQuestionsFromText } from '../documentExtraction';
 import { transcribeAudio, transcribeWithGemini } from '../audioTranscribe';
 import { extractExcelText } from '../extractionJobs';
 import { parseAllowedQuestionTypes } from '../extraction/prompts';
@@ -21,7 +20,6 @@ import { enforceOptionProvenance } from '../extraction/optionProvenance';
 import { filterUntraceableStems } from '../extraction/stemTraceability';
 import { repairLeadingDashNumbering, analyseQuestionPaper, analyserToPipelineQuestions } from '../extraction/questionPaperAnalyser';
 import { normalizeQuestionsWithModel, normalizationEnabled } from '../extraction/canonicalNormalize';
-import { readPdfTextLayer as readPdfEvidenceLayer } from '../extraction/pdfTextLayer';
 import { buildTranscriptionQuizPrompt } from '../transcriptionQuizPrompt';
 import { isGenericQuizTitle, normalizeQuestions, repairGeneratedQuestionsDetailed, validateStrictQuizPayload } from '../extraction/schemas';
 import { chooseTitleWithModelFallback } from '../extraction/titleFallback';
@@ -2197,9 +2195,14 @@ export async function handleAiRoutes(
     return json(explanation, 200, headers);
   }
 
-  const isLiteral = body.extractionMode !== 'generate';
   const reasoning_effort = await getAccountReasoningEffort(request, env, userId);
-  if (path === '/api/ai/generate-file/stream') {
+  // Legacy non-stream path unified into the direct agent stream
+  // (2026-12-29): an old bundle hitting /generate-file in generate mode
+  // used providerText directly (admin model gemini-3-flash-preview, no
+  // agent). Both paths now serve the same SSE agent stream; the legacy
+  // JSON handler below was removed.
+  if (path === '/api/ai/generate-file/stream' || path === '/api/ai/generate-file') {
+    meta.setAiOperation(body.extractionMode === 'generate' ? 'generate_questions' : 'extraction_streaming');
     const hasTempFile = typeof body.fileStoragePath === 'string' && body.fileStoragePath.length > 0 && body.fileStoragePath.length < 512;
     if (
       (!hasTempFile && (typeof body.fileBase64 !== 'string' || body.fileBase64.length === 0 || body.fileBase64.length > 40_000_000)) ||
@@ -2239,195 +2242,6 @@ export async function handleAiRoutes(
       authHeader,
       startTime,
       request.headers.get('Origin') || '',
-    );
-  }
-
-  if (path === '/api/ai/generate-file') {
-    if (
-      typeof body.fileBase64 !== 'string' ||
-      body.fileBase64.length === 0 ||
-      body.fileBase64.length > 40_000_000 ||
-      typeof body.mimeType !== 'string' ||
-      !Number.isInteger(body.amount) ||
-      body.amount < 0 ||
-      body.amount > 500
-    ) {
-      return json({ error: 'Invalid file generation request' }, 400, headers);
-    }
-    const fileQuota = await checkAiDailyCap(env, userId, 'generation', { failClosed: true });
-    if (!fileQuota.ok) {
-      return json({ error: fileQuota.message, code: fileQuota.code }, fileQuota.status ?? 429, headers);
-    }
-
-    const isPdf = body.mimeType === 'application/pdf';
-    const isLiteral = body.extractionMode !== 'generate';
-    const extraInstruction =
-      typeof body.customInstruction === 'string'
-        ? ` تعليمات إضافية: ${body.customInstruction.slice(0, 1000)}`
-        : '';
-
-    const losslessPrompt = `You are a lossless document extraction engine.
-Extract EVERY question exactly as written.
-
-Rules:
-- Do not summarize or rewrite.
-- Do not skip any question, including multiple choice, true/false, and essay/short answer questions.
-- Preserve numbering and options (A/B/C/D) exactly.
-- If a question starts on one page and continues on the next, merge it into one complete question.
-- For Essay/Short answer questions, use type "essay" and leave options as an empty array [].
-- Return JSON only in the following format:
-{
-  "title": "Quiz Title",
-  "description": "Quiz Description",
-  "questions": [
-    {
-      "number": 1,
-      "text": "Question text...",
-      "type": "mcq", // "mcq" | "tf" | "essay"
-      "options": ["Option 1", "Option 2", ...], // empty array for essay
-      "correctIndex": 0, // index of correct option, 0 for essay
-      "correctAnswer": "The correct answer text",
-      "explanation": "Brief explanation"
-    }
-  ]
-}
-${extraInstruction}`;
-
-    // The per-chunk reason used to go to console.error only, so a failed extraction reached the
-    // client as "could not extract content" with no cause. Carry the first real reason into the
-    // final message instead; the user cannot act on a failure they are not told about.
-    let literalFailure = '';
-    if (isLiteral) {
-      try {
-        let textContent = '';
-        const fileData = Uint8Array.from(atob(body.fileBase64), (c) => c.charCodeAt(0));
-
-        if (isPdf) {
-          // Lines with bold/red, not plain text alone: a bold option may be the
-          // only place the paper states its key.
-          const evidenceLayer = await readPdfEvidenceLayer(fileData).catch(() => null);
-          const pdfText = evidenceLayer?.text || await extractPdfTextContent(fileData);
-          if (pdfText.trim().length > 40) {
-            const result = await extractQuestionsFromText(pdfText, env, body.customInstruction, undefined, {
-              uid: await anonymousUid(env, userId),
-              evidenceLines: evidenceLayer?.lines,
-            });
-            await logAiPerformance(env, authHeader, {
-              user_id: userId,
-              operation: 'extraction_text',
-              provider: result.provider,
-              chunk_count: result.chunks,
-              status: 'success',
-              latency_ms: Date.now() - startTime,
-            });
-            return json(
-              { title: result.title, description: result.description, questions: result.questions },
-              200,
-              headers,
-            );
-          }
-          throw new Error('هذا PDF لا يحتوي على طبقة نص قابلة للاستخراج محليًا. شغّل OCR محليًا ثم أعد الرفع.');
-        } else if (body.mimeType.includes('wordprocessingml') || body.mimeType.includes('msword')) {
-          const result = await mammoth.extractRawText({ arrayBuffer: fileData.buffer });
-          textContent = result.value;
-        } else if (body.mimeType.includes('spreadsheetml') || body.mimeType.includes('excel')) {
-          textContent = await extractExcelText(fileData);
-        } else if (body.mimeType.includes('presentationml') || body.mimeType.includes('powerpoint')) {
-          const slideText = await extractPowerPointText(fileData);
-          if (!slideText.trim()) throw new Error('لم يتم العثور على نص قابل للاستخراج محليًا داخل العرض.');
-          textContent = slideText;
-        }
-
-        if (textContent.trim()) {
-          const result = await extractQuestionsFromText(textContent, env, body.customInstruction, undefined, { uid: await anonymousUid(env, userId) });
-          await logAiPerformance(env, authHeader, {
-            user_id: userId,
-            operation: 'extraction_text',
-            provider: result.provider,
-            chunk_count: result.chunks,
-            status: 'success',
-            latency_ms: Date.now() - startTime,
-          });
-          return json(
-            { title: result.title, description: result.description, questions: result.questions },
-            200,
-            headers,
-          );
-        }
-      } catch (err) {
-        console.error('Extraction failed:', err);
-        literalFailure = err instanceof Error ? err.message : String(err || '');
-      }
-    }
-
-    if (isPdf && !isLiteral) {
-      throw new Error('Scanned-PDF quiz generation must use the per-page transcription route.');
-    }
-
-    {
-      const generatedPrompt = quizPrompt('the attached source document', body.amount, []);
-      try {
-        const fileData = Uint8Array.from(atob(body.fileBase64), (c) => c.charCodeAt(0));
-        const isPowerPoint =
-          body.mimeType.includes('presentationml') || body.mimeType.includes('powerpoint');
-        if (isPdf) {
-          const pdfText = await extractPdfTextContent(fileData);
-          if (pdfText.trim().length > 40) {
-            const text = await providerText(
-              'inception',
-              `${generatedPrompt}\n\nمحتوى الملف المصدر:\n${pdfText.slice(0, 500_000)}`,
-              env,
-              { timeoutMs: 60_000, reasoning_effort },
-            );
-            return json(extractJson(text), 200, headers);
-          }
-        }
-        if (isPowerPoint) {
-          const slideText = await extractPowerPointText(fileData);
-          if (!slideText.trim()) throw new Error('PowerPoint contains no readable slide text');
-          const text = await providerText(
-            'inception',
-            `${generatedPrompt}\n\nمحتوى الشرائح:\n${slideText.slice(0, 120000)}`,
-            env,
-            { timeoutMs: 45_000, reasoning_effort },
-          );
-          return json(extractJson(text), 200, headers);
-        }
-        const isWord = body.mimeType.includes('wordprocessingml') || body.mimeType.includes('msword');
-        const isSpreadsheet = body.mimeType.includes('spreadsheetml') || body.mimeType.includes('excel');
-        if (isWord || isSpreadsheet) {
-          const documentText = isWord
-            ? (await mammoth.extractRawText({ arrayBuffer: fileData.buffer })).value
-            : await extractExcelText(fileData);
-          if (!documentText.trim()) throw new Error('Document contains no readable text');
-          const text = await providerText(
-            'inception',
-            `${generatedPrompt}\n\nReadable content from the attached document (use this representative excerpt; do not invent content outside it):\n${documentText.slice(0, 120_000)}`,
-            env,
-            { timeoutMs: 45_000, reasoning_effort },
-          );
-          return json(extractJson(text), 200, headers);
-        }
-        const visualAnalysis = await analyzeVisualAttachment(
-          env,
-          body.fileBase64,
-          body.mimeType,
-          typeof body.fileName === 'string' ? body.fileName : 'uploaded-attachment',
-          isLiteral ? losslessPrompt : 'Transcribe visible content only; do not compose questions, explanations, or a quiz. Return the text and visible facts faithfully, preserving source language.',
-        );
-        const text = await providerText(
-          'inception',
-          `${isLiteral ? losslessPrompt : generatedPrompt}\n\nتحليل بصري مستخرج من الملف، استخدمه كمصدر وحيد ولا تخمّن خارجه:\n${visualAnalysis}`,
-          env,
-          { timeoutMs: 60_000, reasoning_effort },
-        );
-        return json(extractJson(text), 200, headers);
-      } catch (generationError) {
-        console.warn('Local extraction or visual analysis failed:', generationError);
-      }
-    }
-    throw new Error(
-      `تعذر استخراج محتوى الملف أو تحليل الجزء البصري منه.${literalFailure ? ` (السبب: ${literalFailure.slice(0, 300)})` : ''}`,
     );
   }
 

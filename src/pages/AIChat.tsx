@@ -5,8 +5,6 @@ import {
   searchCosmoWeb,
   createExtractionJob,
   getExtractionJob,
-  generateQuizFromFileStreaming,
-  generateQuizFromFileWithFallback,
 } from '../services/aiWorkerClient';
 import { useQuizGenerator } from '../hooks/useQuizGenerator';
 import { GeneratedQuiz } from '../types';
