@@ -714,9 +714,11 @@ export async function generateQuizFromFileStreaming(
       headers: { 'Content-Type': 'application/json', 'X-QS-Request-Id': requestId },
       signal: controller.signal,
       body: JSON.stringify({
-        // Temp-storage path OR base64, never both: sending both duplicated
-        // the whole file in the body and hit body limits on large files.
-        fileBase64: fileStoragePath ? undefined : fileBase64,
+        // Temp-storage path is primary; base64 rides along as the backup
+        // copy (caller only fills it for files small enough for the body).
+        // Path-only regressed 2026-12-29: a failed/empty temp download
+        // left the agent with no material at all (A/B auto + A MCQ5 = 0).
+        fileBase64: fileBase64 || undefined,
         mimeType,
         customInstruction,
         extractionMode,

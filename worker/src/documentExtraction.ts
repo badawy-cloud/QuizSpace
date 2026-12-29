@@ -1011,7 +1011,11 @@ export async function readPdfTextLayer(data: Uint8Array): Promise<PdfTextLayerRe
     console.warn(
       `[extraction] PDF text layer is not readable (${unreadablePages} of ${judged.length} pages, ${text.length} characters read via ${reader}); reading the pages as images instead.`,
     );
-    return { text: '', reader, chars: text.length, rejected: true };
+    // Keep the read text for callers that gate on `rejected` themselves:
+    // generation can fall back to it when page OCR returns nothing
+    // (Sections: 18,760 chars rejected over 1 of 9 pages, then OCR empty
+    // reported 'no material' for a file full of material).
+    return { text, reader, chars: text.length, rejected: true };
   }
   return { text, reader, chars: text.length, rejected: false };
 }

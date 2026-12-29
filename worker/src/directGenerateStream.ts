@@ -60,9 +60,32 @@ export function handleDirectGenerateStream(
       const work = (async () => {
         try {
           send({ type: 'init', percentage, message: 'وصل الملف للتخزين المؤقت، جارٍ إرساله للايجنت…' });
-          const bytes = input.fileStoragePath
-            ? await (deps.download || downloadSourceFile)(env as any, authHeader, input.fileStoragePath, userId)
-            : Uint8Array.from(atob(input.fileBase64 || ''), c => c.charCodeAt(0));
+          const decodeBackup = () => input.fileBase64
+            ? Uint8Array.from(atob(input.fileBase64), c => c.charCodeAt(0))
+            : null;
+          let bytes: Uint8Array | null = null;
+          let sourceNote = 'base64';
+          if (input.fileStoragePath) {
+            try {
+              bytes = await (deps.download || downloadSourceFile)(env as any, authHeader, input.fileStoragePath, userId);
+              sourceNote = `temp:${bytes.byteLength}B`;
+              // A storage error body or truncated object is not the file:
+              // PDFs must start with %PDF, anything tiny is not material.
+              const looksPdf = bytes.byteLength >= 5 && String.fromCharCode(...bytes.subarray(0, 5)) === '%PDF-';
+              if (bytes.byteLength < 100 || (input.mimeType === 'application/pdf' && !looksPdf)) {
+                const backup = decodeBackup();
+                if (backup && backup.byteLength > bytes.byteLength) { bytes = backup; sourceNote += '+base64-fallback'; }
+              }
+            } catch (downloadError) {
+              const backup = decodeBackup();
+              if (!backup) throw downloadError;
+              bytes = backup;
+              sourceNote = `base64-fallback:${backup.byteLength}B`;
+              console.warn('[generate-file] temp download failed, using backup copy', { requestId: input.requestId, downloadError });
+            }
+          }
+          if (!bytes) bytes = decodeBackup() || new Uint8Array(0);
+          console.info('[generate-file] source bytes', { requestId: input.requestId, sourceNote, bytes: bytes.byteLength, mimeType: input.mimeType });
           const job = {
             id: crypto.randomUUID(),
             user_id: userId,
@@ -115,7 +138,7 @@ export function handleDirectGenerateStream(
             kept: result.questions.length,
             status: 'success',
             latency_ms: Date.now() - started,
-            error_message: `request_id=${input.requestId || 'none'} chain=gemini-first raw=${result.rawCount ?? result.questions.length} dropped=${JSON.stringify(result.dropReasons || {})}`.slice(0, 500),
+            error_message: `request_id=${input.requestId || 'none'} chain=gemini-first source=${sourceNote} material_chars=${result.timings.materialChars} raw=${result.rawCount ?? result.questions.length} dropped=${JSON.stringify(result.dropReasons || {})}`.slice(0, 500),
           }).catch((e: unknown) => ({ ok: false, details: safeAiErrorMessage(e) }));
           send({
             type: 'complete',

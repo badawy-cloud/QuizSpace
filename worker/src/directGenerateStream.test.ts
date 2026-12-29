@@ -75,6 +75,25 @@ describe('direct generate stream (no extraction_jobs)', () => {
     expect(remove).toHaveBeenCalledWith(env, 'Bearer x', 'user-1/abc/Sections.pdf');
   });
 
+  it('temp download failure falls back to the backup base64 copy in the same request', async () => {
+    const log = vi.fn(async () => undefined);
+    const download = vi.fn(async () => { throw new Error('Source download failed: 400'); });
+    const remove = vi.fn(async () => undefined);
+    const generate = vi.fn(async (bytes: any) => {
+      expect(String.fromCharCode(...bytes.subarray(0, 5))).toBe('%PDF-');
+      return fakeResult(5, ['mcq']);
+    });
+    const response = handleDirectGenerateStream(
+      { fileStoragePath: 'user-1/abc/Economics.pdf', fileBase64: b64, mimeType: 'application/pdf', amount: 5 },
+      env, 'user-1', 'Bearer <redacted>', '', { generate: generate as any, log: log as any, download: download as any, remove: remove as any },
+    );
+    const events = await readEvents(response);
+    expect(events.find(e => e.type === 'complete').quiz.questions).toHaveLength(5);
+    expect(log).toHaveBeenCalledWith(env, 'Bearer <redacted>', expect.objectContaining({
+      status: 'success', error_message: expect.stringContaining('base64-fallback'),
+    }));
+  });
+
   it('incomplete count retries server-side and logs every attempt', async () => {
     const log = vi.fn(async () => undefined);
     let calls = 0;

@@ -64,7 +64,7 @@ async function transcribeScannedPdf(
   }
   const texts: string[] = new Array(pageCount).fill('');
   let done = 0;
-  const CONCURRENCY = 8; // scanned auto files (Sections 11pp): OCR waves were eating the stream budget
+  const CONCURRENCY = 4; // 8 parallel page reads burst provider quotas and pages came back empty
   for (let start = 0; start < pageCount; start += CONCURRENCY) {
     const batch = pagePdfs.slice(start, start + CONCURRENCY);
     await Promise.all(batch.map(async (fileBase64, offset) => {
@@ -75,7 +75,7 @@ async function transcribeScannedPdf(
           { type: 'text', text: documentVisionPrompt(job) },
           { type: 'file', file: { filename: `page-${start + offset + 1}.pdf`, file_data: `data:application/pdf;base64,${fileBase64}` } },
         ],
-      }], { timeoutMs: 30_000, maxAttempts: 2, reasoning_effort: 'low', noReasoning: true, validateResponse: text => {
+      }], { timeoutMs: 30_000, maxAttempts: 6, reasoning_effort: 'low', validateResponse: text => {
         if (!String(text || '').trim()) throw new Error('Vision reader returned no text for this page.');
       } });
       texts[start + offset] = String(result.text || '').trim();
@@ -110,7 +110,12 @@ async function readMaterial(
     if (layer && !layer.rejected && layer.text.trim().length > 200) {
       return { text: layer.text, pages: 0, ocrMs: 0 };
     }
-    return transcribeScannedPdf(source, job, env, onProgress);
+    const scanned = await transcribeScannedPdf(source, job, env, onProgress);
+    if (scanned.text.trim().length < 120 && layer && layer.text.trim().length >= 120) {
+      console.warn('[direct-generate] page OCR empty; falling back to rejected text layer', { layerChars: layer.chars, ocrChars: scanned.text.trim().length });
+      return { text: layer.text, pages: scanned.pages, ocrMs: scanned.ocrMs };
+    }
+    return scanned;
   }
   if (mime.includes('wordprocessingml') || mime.includes('msword')) {
     const copy = new Uint8Array(source.byteLength); copy.set(source);
@@ -134,7 +139,7 @@ async function readMaterial(
         { type: 'text', text: documentVisionPrompt(job) },
         { type: 'image_url', image_url: { url: `data:${mime};base64,${base64FromBytes(source)}` } },
       ],
-    }], { timeoutMs: 20_000, maxAttempts: 2, reasoning_effort: 'low', noReasoning: true });
+    }], { timeoutMs: 20_000, maxAttempts: 6, reasoning_effort: 'low' });
     return { text: String(result.text || ''), pages: 1, ocrMs: Date.now() - started };
   }
   throw unreadableFileError(`unsupported generate-from-file type ${mime}`);
@@ -160,7 +165,7 @@ export async function directGenerateFromFile(
   });
   const readMs = Date.now() - readStarted;
   const text = material.text.trim();
-  if (text.length < 120) throw noMaterialError(`only ${text.length} characters read from the file`);
+  if (text.length < 120) throw noMaterialError(`only ${text.length} characters read from ${source.byteLength} source bytes, ${material.pages} pages, mime=${job.file_mime_type}`);
 
   const count = Number(job.requested_question_count) > 0
     ? Math.min(500, Number(job.requested_question_count))

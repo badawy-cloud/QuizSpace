@@ -103,8 +103,11 @@ export async function downloadSourceFile(
   if (userId && !isSafeStoragePath(path, userId)) {
     throw new Error('Invalid file storage path.');
   }
+  // The worker's own service credential reads the temp upload; the
+  // caller's token may be a Firebase ID token, which Supabase storage
+  // rejects — ownership was already checked against userId above.
   const response = await fetch(apiUrl(env, `/storage/v1/object/authenticated/${BUCKET}/${encodeStoragePath(path)}`), {
-    headers: databaseHeaders(env, authHeader),
+    headers: databaseHeaders(env, serviceAuthHeader(env) || authHeader),
   });
   if (!response.ok) throw new Error(response.status === 404 ? 'Source upload is no longer available.' : `Source download failed: ${response.status}`);
   const arrayBuffer = await response.arrayBuffer();
@@ -116,7 +119,7 @@ export async function deleteSourceFile(env: ExtractionJobEnv, authHeader: string
   try {
     const response = await fetch(apiUrl(env, `/storage/v1/object/${BUCKET}/${encodeStoragePath(path)}`), {
       method: 'DELETE',
-      headers: databaseHeaders(env, authHeader),
+      headers: databaseHeaders(env, serviceAuthHeader(env) || authHeader),
     });
     // A refused delete used to look exactly like a successful one, which is how sources piled up.
     if (!response.ok && response.status !== 404) {

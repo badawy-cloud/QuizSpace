@@ -629,8 +629,20 @@ export function useQuizGenerator() {
         // generation instructions (count/types in customInstruction).
         setProgress({ current: 0, total: 1, percentage: 3, stage: 'analyzing', message: 'جارٍ رفع الملف للتخزين المؤقت…' });
         const tempPath = await uploadTempGenerateFile(fileForStream);
+        // Backup copy in the same request for files that fit the body:
+        // if the temp-storage download fails or returns non-file bytes,
+        // the server generates from this instead of reporting no material.
+        let backupBase64 = '';
+        if (fileForStream.size <= 6 * 1024 * 1024) {
+          const bytes = new Uint8Array(await fileForStream.arrayBuffer());
+          let binary = '';
+          for (let i = 0; i < bytes.length; i += 0x8000) {
+            binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+          }
+          backupBase64 = btoa(binary);
+        }
         const streamed = await generateQuizFromFileStreaming(
-          '',
+          backupBase64,
           mimeType || fileForStream.type || 'application/pdf',
           customInstruction,
           event => setProgress({
