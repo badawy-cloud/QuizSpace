@@ -79,3 +79,47 @@ describe('createOrGetExtractionJob when the insert is refused', () => {
     await expect(createOrGetExtractionJob(env, 'Bearer t', 'uid-1', input)).rejects.toThrow(/no job with that idempotency key exists/);
   });
 });
+
+describe('generate heartbeat + lease persistence (stuck at 55%)', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it('55% is agent start and the heartbeat walks it forward, never backward', async () => {
+    const { generateHeartbeatPercentage, generateJobBudgetMs } = await import('./lifecycle');
+    expect(generateHeartbeatPercentage(55, 'agent', 0, 170_000)).toBe(55);
+    expect(generateHeartbeatPercentage(55, 'agent', 85_000, 170_000)).toBeGreaterThan(55);
+    expect(generateHeartbeatPercentage(90, 'agent', 1_000, 170_000)).toBe(90);
+    expect(generateHeartbeatPercentage(55, 'agent', 999_000, 170_000)).toBe(94);
+    expect(generateJobBudgetMs(5)).toBe(170_000);
+    expect(generateJobBudgetMs(20)).toBe(340_000);
+  });
+  it('updateClaimedJob reports zero-row token mismatch as lease lost', async () => {
+    const { updateClaimedJob } = await import('./lifecycle');
+    const env = { SUPABASE_URL: 'https://project.supabase.co', SUPABASE_ANON_KEY: 'anon', SUPABASE_SERVICE_ROLE_KEY: 'svc' } as never;
+    vi.stubGlobal('fetch', async () => new Response('[]', { status: 200 }));
+    await expect(updateClaimedJob(env, 'Bearer x', 'job-1', 'tok', { status: 'complete' })).resolves.toBe(false);
+    vi.stubGlobal('fetch', async () => new Response('[{"id":"job-1"}]', { status: 200 }));
+    await expect(updateClaimedJob(env, 'Bearer x', 'job-1', 'tok', { status: 'complete' })).resolves.toBe(true);
+  });
+});
+
+describe('B5TF: five true/false from material validate exactly', () => {
+  it('accepts 5 declarative TF statements with marked answers', async () => {
+    const { validateGeneratedRows } = await import('./gatewayGenerate');
+    const material = 'Fiscal policy uses government spending and taxation. Expansionary policy raises aggregate demand. Contractionary policy curbs inflation. Deficit spending can crowd out private investment. Monetary policy controls money supply.';
+    const rows = [
+      ['Fiscal policy uses government spending and taxation.', 'True'],
+      ['Expansionary fiscal policy reduces aggregate demand.', 'False'],
+      ['Contractionary fiscal policy can curb inflation.', 'True'],
+      ['Deficit spending never affects private investment.', 'False'],
+      ['Monetary policy controls the money supply.', 'True'],
+    ].map(([text, correctAnswer], i) => ({
+      number: i + 1, text, type: 'tf', options: ['True', 'False'],
+      correctIndex: correctAnswer === 'True' ? 0 : 1, correctAnswer,
+      explanation: `The material supports this marked answer for statement ${i + 1} directly.`,
+    }));
+    const result = validateGeneratedRows({ title: 'Fiscal', description: 'Generated', questions: rows },
+      { count: 5, allowedTypes: ['tf'], material });
+    expect(result.questions).toHaveLength(5);
+    expect(result.questions.every(q => q.type === 'tf' && q.options.length === 2)).toBe(true);
+    expect(result.dropped).toBe(0);
+  });
+});

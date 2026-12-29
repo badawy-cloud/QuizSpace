@@ -230,7 +230,7 @@ export async function updateClaimedJob(
 ): Promise<boolean> {
   const response = await fetch(apiUrl(env, `/rest/v1/extraction_jobs?id=eq.${encodeURIComponent(jobId)}&processing_token=eq.${encodeURIComponent(token)}`), {
     method: 'PATCH',
-    headers: databaseHeaders(env, authHeader, { 'Content-Type': 'application/json', Prefer: 'return=minimal' }),
+    headers: databaseHeaders(env, authHeader, { 'Content-Type': 'application/json', Prefer: 'return=representation' }),
     body: JSON.stringify({
       ...payload,
       processing_lease_expires_at: payload.status === 'complete' || payload.status === 'error'
@@ -239,7 +239,36 @@ export async function updateClaimedJob(
     }),
   });
   if (!response.ok) throw new Error(await apiFailureFrom('Job update failed', response));
-  return true;
+  // A token mismatch (lease swept/revived under us) patches zero rows and
+  // PostgREST still answers 200. Returning true there silently discarded
+  // finished results and deleted the source file. Zero rows = lease lost.
+  const rows = await response.json().catch(() => []) as unknown[];
+  return Array.isArray(rows) && rows.length > 0;
+}
+
+/**
+ * Heartbeat progress for a generate job. 55% is exactly "reading done,
+ * agent segment 0/N" — with no segment completing, the bar sat at 55 for
+ * the whole agent call (minutes on TF/essay retries) and read as stuck.
+ * The heartbeat now walks the bar toward 94% by elapsed budget; real
+ * segment completions still jump it forward and never move it backward.
+ */
+export function generateHeartbeatPercentage(
+  lastPercentage: number,
+  stage: 'reading' | 'agent',
+  elapsedMs: number,
+  budgetMs: number,
+): number {
+  const floor = stage === 'agent' ? 55 : 10;
+  const ceiling = stage === 'agent' ? 94 : 54;
+  const byElapsed = floor + Math.round((ceiling - floor) * Math.min(1, Math.max(0, elapsedMs / Math.max(budgetMs, 1))));
+  return Math.max(lastPercentage, Math.min(ceiling, byElapsed));
+}
+
+/** Outer wall for one direct generate job, above its internal deadline. */
+export function generateJobBudgetMs(requestedCount: number | null | undefined): number {
+  const count = Number(requestedCount) > 0 ? Number(requestedCount) : 20;
+  return count <= 5 ? 170_000 : count <= 20 ? 340_000 : 600_000;
 }
 
 export function startJobLeaseHeartbeat(
@@ -631,36 +660,66 @@ export async function processExtractionJob(
         progress_percentage: 10,
         progress_message: 'جارٍ قراءة الملف وإرساله للايجنت لتوليد الأسئلة بالعدد والنوع المحددين...',
       });
-      // Progress heartbeat: while the agent works, the member sees elapsed
-      // time moving instead of a silent 10% for minutes.
+      // Progress heartbeat: while the agent works, the member sees the bar
+      // and elapsed time moving instead of a silent 55% for minutes. The
+      // heartbeat also proves the lease is still ours; a lost lease is
+      // recorded and stops this run from saving over the revived job.
       const heartbeatStarted = Date.now();
+      const budgetMs = generateJobBudgetMs(job.requested_question_count);
+      let stage: 'reading' | 'agent' = 'reading';
+      let lastPercentage = 10;
+      let leaseLost = false;
       const heartbeat = setInterval(() => {
-        const elapsed = Math.round((Date.now() - heartbeatStarted) / 1000);
+        const elapsedMs = Date.now() - heartbeatStarted;
+        const percentage = generateHeartbeatPercentage(lastPercentage, stage, elapsedMs, budgetMs);
+        lastPercentage = percentage;
         void updateClaimedJob(env, authHeader, job.id, token, {
-          progress_message: `الايجنت شغال على توليد الأسئلة من الملف... (${elapsed} ثانية)`,
-        }).catch(() => undefined);
-      }, 15_000);
+          progress_percentage: percentage,
+          progress_message: stage === 'agent'
+            ? `الايجنت شغال على توليد الأسئلة من الملف... (${Math.round(elapsedMs / 1000)} ثانية)`
+            : `جارٍ قراءة الملف قبل إرساله للايجنت... (${Math.round(elapsedMs / 1000)} ثانية)`,
+        }).then(saved => { if (!saved) leaseLost = true; }).catch(() => undefined);
+      }, 10_000);
       let direct;
       try {
-        direct = await directGenerateFromFile(source, job, env, async (done, total, _q, phase) => {
-        const agentPhase = phase === 'agent';
-        await updateClaimedJob(env, authHeader, job.id, token, {
-          processed_chunks: done,
-          total_chunks: total,
-          // Reading occupies 10-55%, the agent 55-95%: segment completion
-          // visibly advances instead of sitting at a flat 70% for minutes.
-          progress_percentage: agentPhase
-            ? Math.round(55 + (done / Math.max(total, 1)) * 40)
-            : Math.max(10, Math.min(55, Math.round(10 + (done / Math.max(total, 1)) * 45))),
-          progress_message: agentPhase
-            ? `الايجنت بيولّد الأسئلة من الملف (${done}/${total} جزء خلص)...`
-            : `جارٍ قراءة صفحات الملف (${done}/${total}) قبل إرسالها للايجنت...`,
+        // Outer wall: internal provider/gateway deadlines should end the
+        // job first, but a hung await must never hold the row at 55% until
+        // the 5-minute sweep notices. Timing out here persists an honest
+        // error + admin log row instead of a silent stall.
+        let budgetTimer: ReturnType<typeof setTimeout> | undefined;
+        const budgetExceeded = new Promise<never>((_resolve, reject) => {
+          budgetTimer = setTimeout(() => reject(new Error(
+            `generate job exceeded ${Math.round(budgetMs / 1000)}s budget at stage=${stage} progress=${lastPercentage}%`,
+          )), budgetMs);
         });
-        });
+        try {
+          direct = await Promise.race([
+            directGenerateFromFile(source, job, env, async (done, total, _q, phase) => {
+              const agentPhase = phase === 'agent';
+              stage = agentPhase ? 'agent' : 'reading';
+              const percentage = agentPhase
+                ? Math.round(55 + (done / Math.max(total, 1)) * 40)
+                : Math.max(10, Math.min(55, Math.round(10 + (done / Math.max(total, 1)) * 45)));
+              lastPercentage = Math.max(lastPercentage, percentage);
+              const saved = await updateClaimedJob(env, authHeader, job.id, token, {
+                processed_chunks: done,
+                total_chunks: total,
+                // Reading occupies 10-55%, the agent 55-95%.
+                progress_percentage: lastPercentage,
+                progress_message: agentPhase
+                  ? `الايجنت بيولّد الأسئلة من الملف (${done}/${total} جزء خلص)...`
+                  : `جارٍ قراءة صفحات الملف (${done}/${total}) قبل إرسالها للايجنت...`,
+              });
+              if (!saved) throw new Error('generate job lease lost during progress update');
+            }),
+            budgetExceeded,
+          ]);
+        } finally { if (budgetTimer) clearTimeout(budgetTimer); }
       } finally { clearInterval(heartbeat); }
+      if (leaseLost) throw new Error('generate job lease lost before result persistence');
       provider = direct.provider;
-      chunks = 1;
-      await updateClaimedJob(env, authHeader, job.id, token, {
+      chunks = direct.chunks || 1;
+      const resultSaved = await updateClaimedJob(env, authHeader, job.id, token, {
         status: 'complete',
         progress_percentage: 100,
         processed_chunks: 1,
@@ -675,10 +734,23 @@ export async function processExtractionJob(
         processing_token: null,
         processing_lease_expires_at: null,
       });
+      if (!resultSaved) {
+        // Zero rows patched: the lease was swept/revived while the agent
+        // ran. Do not log success, persist a quiz, or delete the source —
+        // the revived job still needs the file.
+        throw new Error('generate result persistence lost the job lease (0 rows updated)');
+      }
       await logAiPerformance(env as any, authHeader, {
         user_id: job.user_id, operation: 'generate_questions',
         provider: 'cosmo-gateway', model: 'agent-pool',
         status: 'success', latency_ms: Date.now() - startedAt,
+        chunk_count: direct.chunks || 1,
+        total_pages: direct.timings?.pages || undefined,
+        transcript_chars: direct.timings?.materialChars || undefined,
+        kept: direct.questions.length,
+        error_message: direct.timings
+          ? `stage=complete readMs=${direct.timings.readMs} ocrMs=${direct.timings.ocrMs} agentMs=${direct.timings.agentMs} totalMs=${direct.timings.totalMs}`
+          : undefined,
       });
       await persistCosmoQuizForJob(env as unknown as Env, {
         ...job, questions_json: direct.questions,
@@ -906,7 +978,19 @@ export async function processExtractionJob(
     } catch (updateError) {
       console.error('Extraction job error state update failed.', { jobId: job.id, updateError });
     }
-    await logExtractionPerformance(env, authHeader, job, provider, 'error', Date.now() - startedAt, chunks, error);
+    if ((job.extraction_mode as string) === 'generate') {
+      // Admin request log must show the failure as generation from the
+      // agent pool with its stage, not a generic extraction_job row.
+      await logAiPerformance(env as any, authHeader, {
+        user_id: job.user_id, operation: 'generate_questions',
+        provider: 'cosmo-gateway', model: 'agent-pool',
+        status: 'error', latency_ms: Date.now() - startedAt,
+        chunk_count: chunks || undefined,
+        error_message: technicalErrorMessage(error),
+      });
+    } else {
+      await logExtractionPerformance(env, authHeader, job, provider, 'error', Date.now() - startedAt, chunks, error);
+    }
   } finally {
     stopLeaseHeartbeat();
   }
