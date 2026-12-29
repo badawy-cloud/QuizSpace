@@ -517,14 +517,14 @@ export function isCompleteGeneratedStem(text: unknown, type?: string): boolean {
   // still rejecting lecture fragments ending in a dangling connector.
   if (type === 'tf' && words.length >= 4
     && !/\b(?:to|of|in|on|at|for|with|from|by|and|or|the|a|an|is|are|was|were|refers|into)$/i.test(stem.replace(/[.!؟?]+$/, ''))
-    && !/(?:إلى|في|من|على|عن|مع|و|أو|هو|هي)$/.test(stem.replace(/[.!؟?]+$/, ''))) return true;
+    && !/(?:^|\s)(?:إلى|في|من|على|عن|مع|و|أو|هو|هي)$/.test(stem.replace(/[.!؟?]+$/, ''))) return true;
   if (/:$/.test(stem) && words.length >= 4) return true;
   // Arabic essay tasks often arrive as a full instruction without ؟ and
   // without a listed starter ("دور الكلى في تنظيم ضغط الدم مع التفسير").
   // Dropping them forced correction rounds that killed the stream; a
   // complete multi-word essay instruction is a task, not a fragment.
   if (type === 'essay' && words.length >= 5
-    && !/(?:إلى|في|من|على|عن|مع|و|أو|هو|هي|أن|إن|داخل|بين|عند|لدى|نحو|حول|تحت|فوق|بعد|قبل|حتى|لأن|إذا|عندما)$/.test(stem.replace(/[.!؟?]+$/, ''))) return true;
+    && !/(?:^|\s)(?:إلى|في|من|على|عن|مع|و|أو|هو|هي|أن|إن|داخل|بين|عند|لدى|نحو|حول|تحت|فوق|بعد|قبل|حتى|لأن|إذا|عندما)$/.test(stem.replace(/[.!؟?]+$/, ''))) return true;
   return /^(which|what|why|how|when|where|who|explain|describe|discuss|define|compare|list|state|identify|calculate|choose|select|true or false)\b/i.test(stem)
     || /^(?:ما|ماذا|لماذا|كيف|متى|أين|من|اشرح|صف|ناقش|عرّف|قارن|اذكر|حدد|احسب|اختر|وضّح|وضح|بيّن|بين|علّل|علل|فسّر|فسر|لخّص|لخص|اكتب|تحدث|تناول|أعد|عدد|صنّف|صنف)(?=\s|$|[؟?.:،])/.test(stem);
 }

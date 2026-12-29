@@ -1131,7 +1131,8 @@ export async function generateWithProviderChain(env: Env, messages: ProviderMess
   }
   // With a fallback chain, say what every provider did so a failure is diagnosable.
   if (failureDetails.length) throw new ProviderChainError(failureDetails);
-  throw lastError instanceof Error ? lastError : new Error('Configured AI provider failed');
+  // No provider was even tried (deadline already spent): say that, not a generic failure.
+  throw lastError instanceof Error ? lastError : new Error(failures.join(' | ') || 'Configured AI provider failed');
 }
 
 /**

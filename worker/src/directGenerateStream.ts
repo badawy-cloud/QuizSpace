@@ -23,6 +23,16 @@ export interface DirectGenerateStreamInput {
   requestId?: string;
 }
 
+/** The member gets the real category of failure; the raw detail stays in the admin log. */
+export function memberReason(detail: string): string {
+  if (/valid questions|questions after split/i.test(detail)) return 'الأسئلة اللي رجعت من الايجنت ما عدّتش الفحص (ناقصة أو غير مطابقة للمطلوب).';
+  if (/\b429\b|rate limit|too many requests|quota/i.test(detail)) return 'خدمة الذكاء الاصطناعي عليها ضغط دلوقتي. استنى دقيقة وجرّب تاني.';
+  if (/timed? ?out|timeout|deadline|aborted/i.test(detail)) return 'الايجنت اتأخر عن الوقت المسموح. جرّب عدد أقل أو ملف أصغر.';
+  if (/JSON|Unexpected (token|end)|Unterminated/i.test(detail)) return 'رد الايجنت وصل ناقص أو بصيغة غلط. جرّب عدد أقل.';
+  if (/not configured|no AI provider/i.test(detail)) return 'خدمة التوليد مش متظبطة على السيرفر. بلّغ الإدارة.';
+  return 'تعذّر توليد الأسئلة من الملف دلوقتي.';
+}
+
 type GenerateFn = typeof directGenerateFromFile;
 type LogFn = typeof logAiPerformance;
 
@@ -87,8 +97,7 @@ export function handleDirectGenerateStream(
       // recompute slices, so work can outlive every budget while heartbeat
       // keeps the client idle timer alive — no terminal row ever. Past the
       // hard cap, write the terminal row and close with an honest error.
-      const hardCapMs = input.amount > 0 && input.amount <= 5 ? 300_000
-        : input.amount > 0 && input.amount <= 20 ? 480_000 : 570_000;
+      const hardCapMs = input.amount > 0 && input.amount <= 5 ? 300_000 : 570_000;
       let watchdogFired = false;
       const heartbeat = setInterval(() => {
         if (!watchdogFired && Date.now() - started > hardCapMs && claimTerminal()) {
@@ -98,7 +107,7 @@ export function handleDirectGenerateStream(
             status: 'error', latency_ms: Date.now() - started,
             error_message: `request_id=${input.requestId || 'none'} terminal watchdog_hard_cap_${hardCapMs}ms`.slice(0, 500),
           }).catch(() => undefined).finally(() => {
-            send({ type: 'error', message: 'تعذّر توليد الأسئلة من الملف دلوقتي. مفيش حاجة اتخصمت منك، جرّب تاني بعد شوية.' });
+            send({ type: 'error', message: `التوليد أخد وقت أطول من المسموح. مفيش حاجة اتخصمت منك. (رقم الطلب: ${(input.requestId || '').slice(0, 8)})` });
             closed = true;
             try { controller.close(); } catch { /* already closed */ }
           });
@@ -203,12 +212,14 @@ export function handleDirectGenerateStream(
             kept: result.questions.length,
             status: 'success',
             latency_ms: Date.now() - started,
-            error_message: `request_id=${input.requestId || 'none'} chain=gemini-first source=${sourceNote} material_chars=${result.timings.materialChars} raw=${result.rawCount ?? result.questions.length} dropped=${JSON.stringify(result.dropReasons || {})}`.slice(0, 500),
+            error_message: `request_id=${input.requestId || 'none'} chain=gemini-first requested=${input.amount || 'auto'} source=${sourceNote} material_chars=${result.timings.materialChars} raw=${result.rawCount ?? result.questions.length} dropped=${JSON.stringify(result.dropReasons || {})}`.slice(0, 500),
           }).catch((e: unknown) => ({ ok: false, details: safeAiErrorMessage(e) })) : { ok: true, details: 'terminal_already_written' };
           send({
             type: 'complete',
             log: completionLog,
             percentage: 100,
+            ...(input.amount > 0 && result.questions.length < input.amount
+              ? { warning: `اتولد ${result.questions.length} من ${input.amount} سؤال بس.` } : {}),
             quiz: { title: result.title, description: result.description, questions: result.questions },
           });
         } catch (error) {
@@ -230,7 +241,7 @@ export function handleDirectGenerateStream(
             log: errorLog,
             message: error instanceof FileJobError
               ? error.memberMessage
-              : 'تعذّر توليد الأسئلة من الملف دلوقتي. مفيش حاجة اتخصمت منك، جرّب تاني بعد شوية.',
+              : `${memberReason(detail)} مفيش حاجة اتخصمت منك. (رقم الطلب: ${(input.requestId || '').slice(0, 8)})`,
           });
         } finally {
           // Temp storage: the uploaded file is deleted as soon as the agent

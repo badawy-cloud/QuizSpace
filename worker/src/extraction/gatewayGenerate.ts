@@ -14,7 +14,7 @@
  * owner's personal assistant.
  */
 import { runGatewayFileJob, gatewayNormalizeConfigured, type GatewayNormalizeEnv } from './gatewayNormalize';
-import { isCompleteGeneratedStem } from './schemas';
+import { isCompleteGeneratedStem, normalizeAnswerText } from './schemas';
 
 export type GeneratedType = 'mcq' | 'tf' | 'essay';
 
@@ -185,10 +185,20 @@ export function validateGeneratedRows(raw: any, input: {
     }
     const rawIndex = item?.correctIndex ?? item?.correct_index ?? item?.answerIndex;
     let correctIndex = Number.isInteger(rawIndex) ? rawIndex : Number.isInteger(Number(rawIndex)) && rawIndex !== undefined && rawIndex !== '' ? Number(rawIndex) : -1;
-    if (correctIndex < 0 || correctIndex >= options.length
-      || signatureOf(options[correctIndex]) !== signatureOf(correctAnswer)) {
-      correctIndex = options.findIndex((o: string) => signatureOf(o) === signatureOf(correctAnswer));
+    // Match the answer TEXT with a normalizer that keeps decimals and signs:
+    // signatureOf turns "3.5 mg" and "35 mg" into the same key.
+    const wanted = normalizeAnswerText(correctAnswer);
+    const inRange = correctIndex >= 0 && correctIndex < options.length;
+    if (!inRange || normalizeAnswerText(options[correctIndex]) !== wanted) {
+      const byText = wanted ? options.findIndex((o: string) => normalizeAnswerText(o) === wanted) : -1;
+      // No text match: trust the index only when the answer is empty or is the
+      // letter of that same option. Anything else is a contradictory row.
+      const letters: Record<string, number> = { a: 0, b: 1, c: 2, d: 3, 'ا': 0, 'ب': 1, 'ج': 2, 'د': 3 };
+      const byIndex = byText < 0 && inRange && type !== 'essay' && (!wanted || letters[wanted] === correctIndex);
+      correctIndex = byText >= 0 ? byText : byIndex ? correctIndex : -1;
+      if (byIndex) correctAnswer = options[correctIndex];
     }
+    const duplicateOptions = type === 'mcq' && new Set(options.map(normalizeAnswerText)).size !== options.length;
     const explanation = String(item?.explanation ?? item?.rationale ?? item?.reason ?? '').trim() || (type === 'essay' && correctAnswer.length >= 10 ? correctAnswer : '');
     // Explanation must exist and must not contradict the marked answer:
     // an explanation naming another option as the correct one is a wrong
@@ -199,7 +209,7 @@ export function validateGeneratedRows(raw: any, input: {
       const explSig = signatureOf(explanation);
       return /(correctanswer|theansweris|الإجابةالصحيحة|الجوابالصحيح)/.test(explSig) && explSig.includes(sig) && !explSig.includes(signatureOf(options[correctIndex]));
     });
-    const shapeOk = isCompleteGeneratedStem(text, type) && allowed.has(type) && explanation.length >= 10 && !explanationContradicts && (
+    const shapeOk = isCompleteGeneratedStem(text, type) && allowed.has(type) && explanation.length >= 10 && !explanationContradicts && !duplicateOptions && (
       type === 'essay'
         ? /[\p{L}\p{N}]/u.test(correctAnswer)
         : type === 'mcq'
@@ -214,6 +224,7 @@ export function validateGeneratedRows(raw: any, input: {
         : !isCompleteGeneratedStem(text, type) ? 'incomplete_stem'
         : explanation.length < 10 ? 'missing_explanation'
         : explanationContradicts ? 'explanation_contradicts'
+        : duplicateOptions ? 'duplicate_options'
         : type === 'essay' ? 'essay_no_model_answer'
         : options.length !== (type === 'mcq' ? 4 : 2) ? 'wrong_option_count'
         : 'correct_answer_unmatched');
@@ -297,6 +308,10 @@ async function generateChunkOnce(
       deadlineAt: input.deadlineAt ? Date.now() + Math.max(15_000, Math.floor(remaining * 0.62)) : undefined,
       maxTokens: Math.min(8_000, Math.max(2_500, jobCount * 700 + 1_200)), // Arabic questions+explanations ~700 tok each; 350 truncated JSON (Bauto)
       temperature: 0.2,
+      // Structured JSON: without JSON mode essay replies came back corrupted,
+      // and hidden reasoning eats the output budget.
+      response_format: { type: 'json_object' as const },
+      noReasoning: true,
     };
     return runGatewayFileJob(env, {
       kind: 'generate-questions',
@@ -324,24 +339,31 @@ async function generateChunkOnce(
     validation.questions.forEach(q => { have[q.type] += 1; });
     const needed = (Object.keys(quota) as GeneratedType[]).filter(t => quota[t] > have[t]);
     const neededQuota: Record<GeneratedType, number> = { mcq: Math.max(0, quota.mcq - have.mcq), tf: Math.max(0, quota.tf - have.tf), essay: Math.max(0, quota.essay - have.essay) };
+    // Ask for one spare per missing type: a single rejected or duplicate row
+    // must not leave the set short. Validation still caps at neededQuota.
+    const askQuota: Record<GeneratedType, number> = { ...neededQuota };
+    needed.forEach(t => { askQuota[t] += 1; });
+    const askCount = askQuota.mcq + askQuota.tf + askQuota.essay;
     const correctionPrompt = [
-      buildGenerationPrompt({ ...input, count: missing, allowedTypes: needed.length ? needed : input.allowedTypes, exactQuota: neededQuota }),
+      buildGenerationPrompt({ ...input, count: askCount, allowedTypes: needed.length ? needed : input.allowedTypes, exactQuota: askQuota }),
       '',
-      `CORRECTION: a previous attempt returned only ${validation.questions.length} valid questions of ${input.count} requested. Write exactly ${missing} MORE complete questions now, with this exact type distribution: ${needed.map(t => `${t}=${quota[t] - have[t]}`).join(', ')}.`,
+      `CORRECTION: a previous attempt returned only ${validation.questions.length} valid questions of ${input.count} requested. Write exactly ${askCount} MORE complete questions now, with this exact type distribution: ${needed.map(t => `${t}=${askQuota[t]}`).join(', ')}.`,
       'MCQ stems are complete questions ending in ? or ؟; essay stems are questions ending in ? or ؟ or imperative tasks (اشرح/ناقش/قارن); true/false stems are complete declarative statements ending in a period (never ?). No lecture fragments. MCQ: exactly 4 options, correctIndex valid, correctAnswer verbatim one option. Essay: model answer in correctAnswer. True/false: type tf, options exactly [True, False].',
       validation.questions.length
-        ? `Do not repeat these stems: ${validation.questions.map(q => q.text).join(' | ').slice(0, 1200)}`
+        ? `Do not repeat these stems: ${validation.questions.map(q => q.text).join(' | ').slice(0, 6000)}`
         : 'The previous reply had no usable question; write the full set from the material above.',
     ].join('\n');
     try {
-      const second = await runJob(correctionPrompt, 'correction', missing);
+      const second = await runJob(correctionPrompt, 'correction', askCount);
       // Validate correction rows against the still-missing per-type quota,
       // not a fresh balanced quota of the missing count.
       const extraRaw = parseGeneratedJson(second.canonicalText);
-      const extraAll = validateGeneratedRows(extraRaw, { ...input, count: missing, exactQuota: neededQuota });
+      const extraAll = validateGeneratedRows(extraRaw, { ...input, count: askCount, exactQuota: askQuota });
       const extraQuestions: any[] = [];
+      const firstStems = new Set(validation.questions.map(q => signatureOf(q.text)));
       for (const q of extraAll.questions) {
-        if (have[q.type] + extraQuestions.filter(e => e.type === q.type).length < quota[q.type as GeneratedType]
+        if (!firstStems.has(signatureOf(q.text))
+          && have[q.type] + extraQuestions.filter(e => e.type === q.type).length < quota[q.type as GeneratedType]
           && extraQuestions.length < missing) extraQuestions.push(q);
       }
       const extra = { questions: extraQuestions, dropped: extraAll.dropped, grounded: extraAll.grounded, rawCount: extraAll.rawCount, dropReasons: extraAll.dropReasons };
@@ -355,6 +377,7 @@ async function generateChunkOnce(
       provider = second.provider;
     } catch (error) {
       console.warn('Generation correction job failed; keeping valid questions from first job.', error);
+      validation.dropReasons = { ...validation.dropReasons, correction_failed: 1 };
     }
   }
   if (!validation.questions.length) {

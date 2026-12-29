@@ -55,6 +55,9 @@ async function workerRequest<T>(path: string, body: unknown, timeoutMs = AI_REQU
       message: err?.message,
     });
 
+    if (err?.name === 'AbortError') throw new Error('الطلب أخد وقت أطول من المسموح. جرّب تاني.');
+    if (err instanceof TypeError) throw new Error('تعذّر الوصول لخدمة الذكاء الاصطناعي. راجع الاتصال وجرّب تاني.');
+
     // Re-throw the original error message from the worker (payload.error) if available
     if (err?.message && !err.message.includes("Unable to reach")) {
       throw err;
@@ -807,6 +810,10 @@ export async function generateQuizFromFileStreaming(
     console.error('Streaming generation failed:', err);
     if (err?.name === 'AbortError') {
       throw new Error(`انقطع الاتصال أثناء توليد الأسئلة من الملف. مفيش حاجة اتخصمت منك، جرّب تاني. (رقم الطلب: ${requestId.slice(0, 8)})`);
+    }
+    // fetch/reader network failures are TypeErrors with English browser text.
+    if (err instanceof TypeError) {
+      throw new Error(`الشبكة قطعت أثناء توليد الأسئلة من الملف. راجع الاتصال وجرّب تاني. (رقم الطلب: ${requestId.slice(0, 8)})`);
     }
     throw err;
   } finally {
