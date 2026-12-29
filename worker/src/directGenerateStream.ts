@@ -71,12 +71,37 @@ export function handleDirectGenerateStream(
             custom_instruction: typeof input.customInstruction === 'string' ? input.customInstruction.slice(0, 4_000) : null,
             requested_question_count: input.amount > 0 ? input.amount : null,
           } as any;
-          const result = await generate(bytes, job, env as any, async (done, total, _q, phase) => {
-            if (phase === 'reading') {
-              progress(10 + (total > 0 ? (done / total) * 35 : 0), `جارٍ قراءة شرح الملف (${done} من ${total})…`);
-            } else {
-              progress(50 + (total > 0 ? (done / total) * 45 : 0), 'الايجنت بيولّد الأسئلة من شرح الملف…');
+          // Incomplete count is retried server-side: the member never has
+          // to press retry for a short agent reply. Every attempt logs.
+          let result: Awaited<ReturnType<GenerateFn>> | undefined;
+          let lastError: unknown;
+          for (let attempt = 1; attempt <= 3 && !result; attempt += 1) {
+            try {
+              result = await generate(bytes, job, env as any, async (done, total, _q, phase) => {
+                if (phase === 'reading') {
+                  progress(10 + (total > 0 ? (done / total) * 35 : 0), `جارٍ قراءة شرح الملف (${done} من ${total})…`);
+                } else {
+                  progress(50 + (total > 0 ? (done / total) * 45 : 0), attempt > 1 ? 'العدد ما كملش، الايجنت بيكمّل الأسئلة…' : 'الايجنت بيولّد الأسئلة من شرح الملف…');
+                }
+              });
+            } catch (attemptError) {
+              lastError = attemptError;
+              await log(env, authHeader, {
+                user_id: userId, operation: 'generate_questions', provider: 'cosmo-gateway', model: 'agent-pool',
+                status: 'error', latency_ms: Date.now() - started,
+                error_message: `attempt ${attempt}: ${safeAiErrorMessage(attemptError)}`,
+              }).catch(() => undefined);
+              const msg = attemptError instanceof Error ? attemptError.message : String(attemptError);
+              if (attempt >= 3 || !/generation_failed|valid questions of|returned .* of .* requested|incomplete/i.test(msg)) throw attemptError;
             }
+          }
+          if (!result) throw lastError;
+          // Complete reaches the member first; the log write is still
+          // awaited before the response ends (finally closes the stream).
+          send({
+            type: 'complete',
+            percentage: 100,
+            quiz: { title: result.title, description: result.description, questions: result.questions },
           });
           await log(env, authHeader, {
             user_id: userId,
@@ -90,13 +115,14 @@ export function handleDirectGenerateStream(
             status: 'success',
             latency_ms: Date.now() - started,
           });
-          send({
-            type: 'complete',
-            percentage: 100,
-            quiz: { title: result.title, description: result.description, questions: result.questions },
-          });
         } catch (error) {
           const detail = safeAiErrorMessage(error);
+          send({
+            type: 'error',
+            message: error instanceof FileJobError
+              ? error.memberMessage
+              : 'تعذّر توليد الأسئلة من الملف دلوقتي. مفيش حاجة اتخصمت منك، جرّب تاني بعد شوية.',
+          });
           await log(env, authHeader, {
             user_id: userId,
             operation: 'generate_questions',
@@ -106,12 +132,6 @@ export function handleDirectGenerateStream(
             latency_ms: Date.now() - started,
             error_message: detail,
           }).catch(() => undefined);
-          send({
-            type: 'error',
-            message: error instanceof FileJobError
-              ? error.memberMessage
-              : 'تعذّر توليد الأسئلة من الملف دلوقتي. مفيش حاجة اتخصمت منك، جرّب تاني بعد شوية.',
-          });
         } finally {
           // Temp storage: the uploaded file is deleted as soon as the agent
           // has answered (3-hour sweep is only the abandoned-upload backstop).

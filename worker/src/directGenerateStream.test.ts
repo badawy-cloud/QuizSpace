@@ -75,6 +75,25 @@ describe('direct generate stream (no extraction_jobs)', () => {
     expect(remove).toHaveBeenCalledWith(env, 'Bearer x', 'user-1/abc/Sections.pdf');
   });
 
+  it('incomplete count retries server-side and logs every attempt', async () => {
+    const log = vi.fn(async () => undefined);
+    let calls = 0;
+    const generate = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) throw generationFailedError('generation returned 3 valid questions of 5 requested after top-up');
+      return fakeResult(5, ['tf']);
+    });
+    const response = handleDirectGenerateStream(
+      { fileBase64: b64, mimeType: 'application/pdf', amount: 5 },
+      env, 'user-1', 'Bearer x', '', { generate: generate as any, log: log as any },
+    );
+    const events = await readEvents(response);
+    expect(events.find(e => e.type === 'complete').quiz.questions).toHaveLength(5);
+    expect(calls).toBe(2);
+    expect(log).toHaveBeenCalledWith(env, 'Bearer x', expect.objectContaining({ status: 'error', error_message: expect.stringContaining('attempt 1') }));
+    expect(log).toHaveBeenCalledWith(env, 'Bearer x', expect.objectContaining({ status: 'success', kept: 5 }));
+  });
+
   it('failure: Arabic error event and an admin log row, never silent', async () => {
     const log = vi.fn(async () => undefined);
     const generate = vi.fn(async () => { throw generationFailedError('agent returned 0 of 5'); });

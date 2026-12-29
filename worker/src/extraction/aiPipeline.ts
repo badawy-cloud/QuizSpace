@@ -9,7 +9,7 @@ import { attachPdfFigures } from './pdfFigures';
 import { applyMarkedAnswers } from './markedAnswers';
 import { readPdfTextLayer as readPdfEvidenceLayer } from './pdfTextLayer';
 import type { EvidenceLine } from './canonicalNormalize';
-import { generateChunkViaGateway } from './gatewayGenerate';
+import { generateChunkViaGateway, typeQuota } from './gatewayGenerate';
 import { gatewayNormalizeConfigured } from './gatewayNormalize';
 import {
   FileJobError,
@@ -476,12 +476,20 @@ export async function generateQuestionsFromText(
   // already produced. Still short after that is an honest failure below
   // only when nothing valid exists; a partial set is returned as-is rather
   // than padded with fragments.
-  for (let topUpRound = 0; topUpRound < 2 && allQuestions.length < requestedCount && deadlineAt - Date.now() > 35_000; topUpRound += 1) {
+  for (let topUpRound = 0; topUpRound < 4 && allQuestions.length < requestedCount && deadlineAt - Date.now() > 20_000; topUpRound += 1) {
     try {
       const missing = Math.min(10, requestedCount - allQuestions.length);
+      const fullQuota = typeQuota(requestedCount, allowedTypes as any);
+      const have: Record<string, number> = { mcq: 0, tf: 0, essay: 0 };
+      allQuestions.forEach(q => { have[q.type] = (have[q.type] || 0) + 1; });
+      const neededQuota = { mcq: Math.max(0, fullQuota.mcq - have.mcq), tf: Math.max(0, fullQuota.tf - have.tf), essay: Math.max(0, fullQuota.essay - have.essay) };
+      // Scale needed quota down to this round's missing cap, keeping types.
+      let quotaSum = neededQuota.mcq + neededQuota.tf + neededQuota.essay;
+      while (quotaSum > missing) { const t = (['essay','tf','mcq'] as const).find(k => neededQuota[k] > 0)!; neededQuota[t] -= 1; quotaSum -= 1; }
       const gateway = await generateChunkViaGateway(env as any, {
         material: stripInternalMarkers(sampleMaterial(text, 12_000)),
         count: missing,
+        exactQuota: neededQuota,
         uid: await anonymousUid(env, job.user_id),
         chunkIndex: sourceChunks.length,
         chunkTotal: sourceChunks.length + 1,
@@ -498,8 +506,7 @@ export async function generateQuestionsFromText(
         }
       }
     } catch (topUpError) {
-      console.warn('Generation top-up failed.', topUpError);
-      break;
+      console.warn('Generation top-up round failed; retrying smaller.', topUpError);
     }
   }
   if (allQuestions.length < requestedCount) {

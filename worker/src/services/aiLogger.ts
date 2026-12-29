@@ -95,7 +95,13 @@ export async function logAiPerformance(env: Env, authHeader: string, data: {
     }, 5_000);
     if (!response.ok) {
       const details = (await response.text()).slice(0, 280);
-      console.error('AI performance logging rejected', response.status, details);
+      console.error('AI performance logging rejected; retrying once', response.status, details);
+      const retry = await fetchWithTimeout(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/ai_performance_logs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'apikey': env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_ANON_KEY, 'Authorization': bearer },
+        body: JSON.stringify(data),
+      }, 5_000);
+      if (!retry.ok) console.error('AI performance logging rejected after retry', retry.status, (await retry.text()).slice(0, 280));
     }
   } catch (e) {
     console.error('Logging failed', e);

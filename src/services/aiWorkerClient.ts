@@ -751,20 +751,13 @@ export async function generateQuizFromFileStreaming(
     let buffer = '';
     let finalQuiz: GeneratedQuiz | null = null;
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() || '';
-
-      for (const line of lines) {
+    let streamError: Error | null = null;
+    const handleLine = (line: string) => {
         const trimmed = line.trim();
-        if (!trimmed.startsWith('data:')) continue;
+        if (!trimmed.startsWith('data:')) return;
 
         const dataStr = trimmed.slice(5).trim();
-        if (!dataStr) continue;
+        if (!dataStr) return;
 
         try {
           const parsed = JSON.parse(dataStr) as StreamProgress;
@@ -774,18 +767,25 @@ export async function generateQuizFromFileStreaming(
             finalQuiz = parsed.quiz;
           }
           if (parsed.type === 'error') {
-            throw new Error(parsed.message || 'تعذّر توليد الأسئلة من الملف.');
+            streamError = new Error(parsed.message || 'تعذّر توليد الأسئلة من الملف. مفيش حاجة اتخصمت منك، جرّب تاني.');
           }
         } catch (e) {
-          // A server error event is the answer, not a parse failure.
-          if (e instanceof Error && /تعذّر|مفيش|رفضت|مقدرناش|الملف اتقرا|قرينا مادة/.test(e.message)) throw e;
           console.warn('Failed to parse SSE message:', e);
         }
-      }
+    };
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || '';
+      for (const line of lines) handleLine(line);
     }
-
+    buffer += decoder.decode();
+    if (buffer.trim()) handleLine(buffer);
+    if (streamError) throw streamError;
     if (!finalQuiz) {
-      throw new Error('No quiz data received from streaming endpoint');
+      throw new Error('تعذّر توليد الأسئلة من الملف دلوقتي. مفيش حاجة اتخصمت منك، جرّب تاني بعد شوية.');
     }
 
     return finalQuiz;

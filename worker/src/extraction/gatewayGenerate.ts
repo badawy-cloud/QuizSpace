@@ -90,6 +90,7 @@ export function validateGeneratedRows(raw: any, input: {
   count: number;
   allowedTypes?: GeneratedType[];
   material?: string;
+  exactQuota?: Record<GeneratedType, number>;
 }): GenerationValidation {
   const allowed = new Set(input.allowedTypes?.length ? input.allowedTypes : ['mcq', 'tf', 'essay']);
   const list = Array.isArray(raw?.questions) ? raw.questions : Array.isArray(raw) ? raw : [];
@@ -97,7 +98,7 @@ export function validateGeneratedRows(raw: any, input: {
     ? String(input.material || '').normalize('NFKC').toLocaleLowerCase().split(/[^\p{L}\p{N}]+/u).filter(t => t.length >= 3)
     : []);
   const seen = new Set<string>();
-  const quota = typeQuota(input.count, [...allowed] as GeneratedType[]);
+  const quota = input.exactQuota || typeQuota(input.count, [...allowed] as GeneratedType[]);
   const perType: Record<string, number> = { mcq: 0, tf: 0, essay: 0 };
   const questions: any[] = [];
   let dropped = 0;
@@ -182,6 +183,7 @@ async function generateChunkOnce(
     allowedTypes?: GeneratedType[];
     customInstruction?: string | null;
     deadlineAt?: number;
+    exactQuota?: Record<GeneratedType, number>;
   },
   deps: { fetchFn?: typeof fetch; callModel?: ModelCall } = {},
 ): Promise<GatewayGenerationResult> {
@@ -220,9 +222,9 @@ async function generateChunkOnce(
   let provider = first.provider;
   let dropped = validation.dropped;
 
-  for (let attempt = 0; attempt < 2 && validation.questions.length < input.count; attempt += 1) {
+  for (let attempt = 0; attempt < 3 && validation.questions.length < input.count; attempt += 1) {
     const missing = input.count - validation.questions.length;
-    const quota = typeQuota(input.count, input.allowedTypes);
+    const quota = input.exactQuota || typeQuota(input.count, input.allowedTypes);
     const have: Record<string, number> = { mcq: 0, tf: 0, essay: 0 };
     validation.questions.forEach(q => { have[q.type] += 1; });
     const needed = (Object.keys(quota) as GeneratedType[]).filter(t => quota[t] > have[t]);
@@ -291,6 +293,7 @@ export async function generateChunkViaGateway(
     allowedTypes?: GeneratedType[];
     customInstruction?: string | null;
     deadlineAt?: number;
+    exactQuota?: Record<GeneratedType, number>;
   },
   deps: { fetchFn?: typeof fetch; callModel?: ModelCall } = {},
   depth = 0,
@@ -316,6 +319,7 @@ export async function generateChunkViaGateway(
     const settledParts = await Promise.allSettled(parts.map((part, index) =>
       generateChunkViaGateway(env, {
         ...input, material: part.material, count: part.count,
+        exactQuota: input.exactQuota ? typeQuota(part.count, (Object.keys(input.exactQuota) as GeneratedType[]).filter(t => input.exactQuota![t] > 0)) : undefined,
         chunkIndex: input.chunkIndex * 2 + index, chunkTotal: input.chunkTotal * 2,
       }, deps, depth + 1)));
     for (const settled of settledParts) {
