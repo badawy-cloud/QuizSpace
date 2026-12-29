@@ -1031,7 +1031,10 @@ export async function generateWithProviderChain(env: Env, messages: ProviderMess
   // Skip a provider that just answered 429 or rejected its key; if that would leave nothing, ignore the cooldown
   // rather than fail the turn on a guess about the future.
   const warm = configured.filter(([, provider]) => (options.forceGeminiFirst && provider === 'gemini') || (!isCoolingDown(provider) && !isParked(provider)));
-  const usableAll = warm.length ? warm : configured;
+  // Cooling providers go last, never vanish: slicing only warm ones left a
+  // sequential matrix with a single forced provider once the rest cooled.
+  const cooling = configured.filter(entry => !warm.includes(entry));
+  const usableAll = [...warm, ...cooling];
   const usable = options.maxAttempts ? usableAll.slice(0, Math.max(1, options.maxAttempts)) : usableAll;
   if (!usable.length) {
     throw new Error(options.minTier
@@ -1041,7 +1044,13 @@ export async function generateWithProviderChain(env: Env, messages: ProviderMess
   let lastError: unknown;
   const failures: string[] = [];
   const failureDetails: Array<{ provider: string; model: string; message: string }> = [];
-  for (const [call, provider, requestedModel] of usable) {
+  // Rate limits are pace, not failure: up to 3 passes with backoff, rotating
+  // the tail each pass so sequential calls do not hammer one provider.
+  for (let pass = 0; pass < 3; pass++) {
+   const passProviders = pass === 0 ? usable
+     : usable.map((_, i) => usable[(i + pass) % usable.length]);
+   const passStartFailures = failureDetails.length;
+   for (const [call, provider, requestedModel] of passProviders) {
     if (options.deadlineAt && options.deadlineAt - Date.now() < 3_000) {
       failures.push('Provider chain deadline exceeded.');
       break;
@@ -1105,6 +1114,13 @@ export async function generateWithProviderChain(env: Env, messages: ProviderMess
         break;
       }
     }
+  }
+   const passFailures = failureDetails.slice(passStartFailures);
+   const busy = passFailures.length > 0 && passFailures.every(f => isProviderBusy(new Error(f.message)));
+   if (!busy || pass === 2) break;
+   const wait = Math.min(8_000, 1_500 * 2 ** pass);
+   if (options.deadlineAt && options.deadlineAt - Date.now() < wait + 5_000) break;
+   await new Promise(resolve => setTimeout(resolve, wait));
   }
   // With a fallback chain, say what every provider did so a failure is diagnosable.
   if (failureDetails.length) throw new ProviderChainError(failureDetails);
