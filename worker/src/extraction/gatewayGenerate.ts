@@ -127,7 +127,7 @@ export function validateGeneratedRows(raw: any, input: {
       ? (item.options ?? item.choices).map((o: any) => String(o?.text ?? o?.label ?? o ?? '').trim()).filter(Boolean)
       : [];
     if (type === 'tf') {
-      const norm = options.map(o => TF_TRUE.has(o.toLowerCase()) ? 'True' : TF_FALSE.has(o.toLowerCase()) ? 'False' : o);
+      const norm = options.map((o: string) => TF_TRUE.has(o.toLowerCase()) ? 'True' : TF_FALSE.has(o.toLowerCase()) ? 'False' : o);
       options = norm.length === 2 && norm.includes('True') && norm.includes('False') ? norm : ['True', 'False'];
     }
     let correctAnswer = String(item?.correctAnswer ?? item?.answer ?? item?.modelAnswer ?? item?.correct_answer ?? '').trim();
