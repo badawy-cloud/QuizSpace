@@ -101,7 +101,13 @@ export function parseJson(text: string): any {
       const embedded = extractBalancedJson(candidate, start);
       if (!embedded) continue;
       try { return JSON.parse(embedded); } catch { /* try a trailing-comma repair */ }
-      try { return JSON.parse(embedded.replace(/,\s*([}\]])/g, '$1')); } catch { /* continue */ }
+      try { return JSON.parse(embedded.replace(/,\s*([}\]])/g, '$1')); } catch { /* try essay key repair */ }
+      try {
+        return JSON.parse(embedded
+          .replace(/([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)"\s*:/g, '$1"$2":')
+          .replace(/"number"\s*:\s*(\d+)[A-Za-z]+(?=\s*[,}])/g, '"number":$1')
+          .replace(/,\s*([}\]])/g, '$1'));
+      } catch { /* continue */ }
     }
   }
   throw new Error('AI returned invalid JSON.');
@@ -111,7 +117,7 @@ export async function callAiWithFallback(
   env: ExtractionJobEnv,
   messages: any[],
   _models: string[],
-  options?: { maxTokens?: number; temperature?: number; timeoutMs?: number; maxAttempts?: number; deadlineAt?: number; validateResponse?: (text: string) => void; forceGeminiFirst?: boolean; noReasoning?: boolean },
+  options?: { maxTokens?: number; temperature?: number; timeoutMs?: number; maxAttempts?: number; deadlineAt?: number; validateResponse?: (text: string) => void; forceGeminiFirst?: boolean; noReasoning?: boolean; jsonMode?: boolean },
 ): Promise<{ text: string; model: string }> {
   const requestOptions = {
     max_tokens: options?.maxTokens,
@@ -123,6 +129,7 @@ export async function callAiWithFallback(
     preferInception: true,
     forceGeminiFirst: options?.forceGeminiFirst,
     noReasoning: options?.noReasoning,
+    ...(options?.jsonMode ? { response_format: { type: 'json_object' as const } } : {}),
     validateResponse: options?.validateResponse ?? (text => { parseJson(text); }),
   };
   let lastError: unknown;
@@ -418,6 +425,7 @@ export async function generateQuestionsFromText(
           deadlineAt,
           forceGeminiFirst: true,
           noReasoning: true,
+          jsonMode: true,
           validateResponse: text => {
             const quiz = parseJson(text);
             const questions = validateGeneratedQuestions(normalizeQuestions(quiz, allowedTypes));
@@ -706,7 +714,7 @@ async function extractJobQuizInner(
     [{ role: 'user', content }],
     AI_VISION_FALLBACKS,
     // Reading a file is a copy job: 0.1 keeps the model literal to the page. A composing run keeps 0.2.
-    { maxTokens: job.extraction_mode === 'generate' && job.requested_question_count ? 8_000 : 12_000, temperature: job.extraction_mode === 'generate' ? 0.2 : 0.1 },
+    { maxTokens: job.extraction_mode === 'generate' && job.requested_question_count ? 8_000 : 12_000, temperature: job.extraction_mode === 'generate' ? 0.2 : 0.1, jsonMode: true, noReasoning: job.extraction_mode === 'generate' },
   );
   const quiz = parseJson(response.text);
   const rawQuestions = normalizeQuestions(quiz, parseAllowedQuestionTypes(job.custom_instruction));

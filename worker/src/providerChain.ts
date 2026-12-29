@@ -764,6 +764,11 @@ async function callGemini(env: Env, messages: ProviderMessage[], options: Provid
         ? { thinkingConfig: /^gemini-2\.5/.test(model) ? { thinkingBudget: 0 } : { thinkingLevel: 'minimal' } }
         : {}),
       ...(options.temperature != null ? { temperature: options.temperature } : {}),
+      // Structured JSON jobs MUST ask Gemini for JSON mode: without it,
+      // essay generation corrupted a key after the first long model answer
+      // (`"number":2,text":`) in 4/4 measured runs, killing the whole chunk;
+      // with responseMimeType it was valid 3/3 (2026-12-29 essay5 direct).
+      ...(options.response_format ? { responseMimeType: 'application/json' } : {}),
     },
     ...(systemText ? { systemInstruction: { parts: [{ text: systemText }] } } : {}),
   };

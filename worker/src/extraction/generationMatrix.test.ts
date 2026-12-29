@@ -149,3 +149,11 @@ describe('generation settings matrix', () => {
     parts.forEach(q => expect(q.tf + q.essay).toBe(5));
   });
 });
+
+import { parseGeneratedJson } from './gatewayGenerate';
+describe('essay JSON corruption repair (measured 2026-12-29)', () => {
+  it('repairs dropped key quote and stray letter after number', () => {
+    const bad = '{"title":"t","description":"d","questions":[{"number":1,"text":"Explain x?","type":"essay","options":[],"correctIndex":-1,"correctAnswer":"a long model answer here","explanation":"because."},{"number":2,text":"Explain y?","type":"essay","options":[],"correctIndex":-1,"correctAnswer":"another model answer","explanation":"because."},{"number":3s,"text":"Explain z?","type":"essay","options":[],"correctIndex":-1,"correctAnswer":"third model answer","explanation":"because."}]}';
+    expect(parseGeneratedJson(bad).questions).toHaveLength(3);
+  });
+});

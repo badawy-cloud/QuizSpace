@@ -80,8 +80,7 @@ export function buildGenerationPrompt(input: {
     `Exact type distribution (must match, no more no less): ${allowed.map(t => `${t}=${quota[t]}`).join(', ')}.`,
     '- Every MCQ has exactly 4 options, exactly one correct, correctIndex points to it and correctAnswer is that option text verbatim.',
     '- True/false: type MUST be exactly "tf"; text is one complete declarative statement ending in a period; options exactly ["True","False"], correctIndex 0 or 1, correctAnswer exactly "True" or "False".',
-    '- Essay: type MUST be exactly "essay"; options [], correctIndex -1, correctAnswer is the full model answer, explanation at least one sentence.',
-    '- Essay: options [], correctAnswer is a model answer grounded in the material.',
+    '- Essay: type MUST be exactly "essay"; options [], correctIndex -1, correctAnswer is the model answer in at most 70 words, explanation one short sentence (at most 25 words) that does not repeat the model answer.',
     '- Ground every question and answer in the material only. Do not invent facts the material does not support.',
     '- Keep the language of the material for title, description, questions, options and explanations. Honour any difficulty named in the additional instructions.',
     '- The explanation must justify the marked correct answer specifically and must never name a different option as correct. Before returning, re-check every correctIndex against its explanation.',
@@ -103,13 +102,22 @@ const signatureOf = (value: unknown) => String(value ?? '')
   .replace(/[^\p{L}\p{N}]+/gu, '')
   .toLocaleLowerCase();
 
-function parseGeneratedJson(text: string): any {
+export function parseGeneratedJson(text: string): any {
   const cleaned = String(text || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '');
-  try { return JSON.parse(cleaned); } catch { /* find the object */ }
+  try { return JSON.parse(cleaned); } catch { /* repair below */ }
   const start = cleaned.indexOf('{');
   const end = cleaned.lastIndexOf('}');
-  if (start >= 0 && end > start) return JSON.parse(cleaned.slice(start, end + 1));
-  throw new Error('Generation returned no parseable JSON.');
+  const body = start >= 0 && end > start ? cleaned.slice(start, end + 1) : cleaned;
+  try { return JSON.parse(body); } catch { /* repair below */ }
+  // Measured essay corruption (2026-12-29, 4/4 without JSON mode): after a
+  // long model answer the model drops a key's opening quote
+  // (`"number":2,text":`) or appends a stray letter (`"number":3s,`).
+  // One corrupted key must not kill the whole chunk.
+  const repaired = body
+    .replace(/([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)"\s*:/g, '$1"$2":')
+    .replace(/"number"\s*:\s*(\d+)[A-Za-z]+(?=\s*[,}])/g, '"number":$1')
+    .replace(/,\s*([}\]])/g, '$1');
+  return JSON.parse(repaired);
 }
 
 export interface GenerationValidation {
