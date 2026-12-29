@@ -20,6 +20,7 @@ export interface DirectGenerateStreamInput {
   amount: number;
   customInstruction?: string;
   sourceFileName?: string;
+  requestId?: string;
 }
 
 type GenerateFn = typeof directGenerateFromFile;
@@ -89,20 +90,17 @@ export function handleDirectGenerateStream(
               await log(env, authHeader, {
                 user_id: userId, operation: 'generate_questions', provider: 'cosmo-gateway', model: 'agent-pool',
                 status: 'error', latency_ms: Date.now() - started,
-                error_message: `attempt ${attempt}: ${safeAiErrorMessage(attemptError)}`,
+                error_message: `request_id=${input.requestId || 'none'} attempt ${attempt}: ${safeAiErrorMessage(attemptError)}`.slice(0, 500),
               }).catch(() => undefined);
               const msg = attemptError instanceof Error ? attemptError.message : String(attemptError);
               if (attempt >= 3 || !/generation_failed|valid questions of|returned .* of .* requested|incomplete/i.test(msg)) throw attemptError;
             }
           }
           if (!result) throw lastError;
-          // Complete reaches the member first; the log write is still
-          // awaited before the response ends (finally closes the stream).
-          send({
-            type: 'complete',
-            percentage: 100,
-            quiz: { title: result.title, description: result.description, questions: result.questions },
-          });
+          // Completion log is AWAITED BEFORE complete is sent: a prior
+          // request reached the server, generation was incomplete in <1m
+          // and no completion row ever appeared — fire-after-send lost it
+          // when the stream closed. Raw/drop evidence rides in the row.
           await log(env, authHeader, {
             user_id: userId,
             operation: 'generate_questions',
@@ -114,6 +112,12 @@ export function handleDirectGenerateStream(
             kept: result.questions.length,
             status: 'success',
             latency_ms: Date.now() - started,
+            error_message: `request_id=${input.requestId || 'none'} raw=${result.rawCount ?? result.questions.length} dropped=${JSON.stringify(result.dropReasons || {})}`.slice(0, 500),
+          }).catch(() => undefined);
+          send({
+            type: 'complete',
+            percentage: 100,
+            quiz: { title: result.title, description: result.description, questions: result.questions },
           });
         } catch (error) {
           const detail = safeAiErrorMessage(error);
@@ -126,7 +130,7 @@ export function handleDirectGenerateStream(
             model: 'agent-pool',
             status: 'error',
             latency_ms: Date.now() - started,
-            error_message: detail,
+            error_message: `request_id=${input.requestId || 'none'} ${detail}`.slice(0, 500),
           }).catch((logError: unknown) => ({ ok: false, detail: String(logError) }));
           send({
             type: 'error',

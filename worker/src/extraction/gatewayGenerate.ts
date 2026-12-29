@@ -357,7 +357,7 @@ export async function generateChunkViaGateway(
     ].filter(part => part.count > 0);
     const questions: any[] = [];
     const seen = new Set<string>();
-    let title = ''; let description = ''; let provider = ''; let dropped = 0; let grounded = 0;
+    let title = ''; let description = ''; let provider = ''; let dropped = 0; let grounded = 0; let rawCount = 0; const dropReasons: Record<string, number> = {};
     const failures: string[] = [];
     const settledParts = await Promise.allSettled(parts.map((part, index) =>
       generateChunkViaGateway(env, {
@@ -370,7 +370,7 @@ export async function generateChunkViaGateway(
         if (settled.status === 'rejected') throw settled.reason;
         const result = settled.value;
         title ||= result.title; description ||= result.description; provider = result.provider;
-        dropped += result.dropped; grounded += result.grounded;
+        dropped += result.dropped; grounded += result.grounded; rawCount += result.rawCount || result.questions.length; for (const [k,v] of Object.entries(result.dropReasons || {})) dropReasons[k]=(dropReasons[k]||0)+v;
         for (const q of result.questions) {
           const key = signatureOf(q.text);
           if (!seen.has(key) && questions.length < input.count) { seen.add(key); questions.push(q); }
@@ -387,7 +387,7 @@ export async function generateChunkViaGateway(
           const key = signatureOf(q.text);
           if (!seen.has(key) && questions.length < input.count) { seen.add(key); questions.push(q); }
         }
-        provider = topUp.provider;
+        provider = topUp.provider; rawCount += topUp.rawCount || topUp.questions.length; for (const [k,v] of Object.entries(topUp.dropReasons || {})) dropReasons[k]=(dropReasons[k]||0)+v;
       } catch (topError) {
         failures.push(topError instanceof Error ? topError.message : String(topError));
       }
@@ -399,7 +399,7 @@ export async function generateChunkViaGateway(
       title, description,
       questions: questions.map((q, i) => ({ ...q, number: i + 1 })),
       provider: provider || 'gateway-generation (split-retry)',
-      dropped, grounded,
+      dropped, grounded, rawCount, dropReasons,
     };
   }
 }

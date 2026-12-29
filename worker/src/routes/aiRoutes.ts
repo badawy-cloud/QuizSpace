@@ -2225,6 +2225,7 @@ export async function handleAiRoutes(
           amount,
           customInstruction: typeof body.customInstruction === 'string' ? body.customInstruction : undefined,
           sourceFileName: typeof body.sourceFileName === 'string' ? body.sourceFileName : undefined,
+          requestId: (request.headers.get('X-QS-Request-Id') || '').slice(0, 64) || undefined,
         },
         env, userId, authHeader, request.headers.get('Origin') || '',
       );

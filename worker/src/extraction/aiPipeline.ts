@@ -478,7 +478,7 @@ export async function generateQuestionsFromText(
   // than padded with fragments.
   for (let topUpRound = 0; topUpRound < 4 && allQuestions.length < requestedCount && deadlineAt - Date.now() > 20_000; topUpRound += 1) {
     try {
-      const missing = Math.min(10, requestedCount - allQuestions.length);
+      const missing = Math.min(5, requestedCount - allQuestions.length);
       const fullQuota = typeQuota(requestedCount, allowedTypes as any);
       const have: Record<string, number> = { mcq: 0, tf: 0, essay: 0 };
       allQuestions.forEach(q => { have[q.type] = (have[q.type] || 0) + 1; });

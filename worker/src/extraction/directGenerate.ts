@@ -29,6 +29,8 @@ export interface DirectGenerateResult {
   questions: any[];
   provider: string;
   chunks: number;
+  rawCount?: number;
+  dropReasons?: Record<string, number>;
   timings: { readMs: number; ocrMs: number; agentMs: number; totalMs: number; pages: number; materialChars: number };
 }
 
@@ -193,6 +195,8 @@ export async function directGenerateFromFile(
     })),
     provider: generated.provider.includes('gateway-generation') ? `cosmo-gateway/agent-pool (${generated.provider})` : generated.provider,
     chunks: generated.chunks || 1,
+    rawCount: (generated as any).rawCount,
+    dropReasons: (generated as any).dropReasons,
     timings,
   };
 }
