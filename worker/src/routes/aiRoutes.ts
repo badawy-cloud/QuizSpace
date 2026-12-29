@@ -1,4 +1,5 @@
 import * as mammoth from 'mammoth';
+import { extractPdfTextContent } from '../documentExtraction';
 import { stripEmoji } from '../cosmoText';
 import { handleStreamingExtraction } from '../streaming';
 import { handleDirectGenerateStream } from '../directGenerateStream';
