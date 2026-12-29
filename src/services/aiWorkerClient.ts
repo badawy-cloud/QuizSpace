@@ -728,13 +728,23 @@ export async function generateQuizFromFileStreaming(
       }),
     });
 
-    if (!response.ok) {
-      const payload = await response.json().catch(() => ({})) as WorkerError;
-      throw new Error(`${payload.error || `AI service failed (${response.status}).`} (رقم الطلب: ${requestId.slice(0, 8)})`);
+    const contentType = response.headers.get('content-type') || '';
+    if (!response.ok || !contentType.includes('text/event-stream')) {
+      // First-bytes contract: a gate refusal is JSON, a misrouted request
+      // is the SPA's HTML — neither is SSE. Parsing either as a stream
+      // produced an instant generic error with the real cause swallowed.
+      const raw = await response.text().catch(() => '');
+      let payload: WorkerError = {};
+      try { payload = JSON.parse(raw) as WorkerError; } catch { /* HTML/text body */ }
+      const detail = payload.error
+        || (contentType.includes('text/html')
+          ? 'وصل رد صفحة بدل خدمة التوليد — مسار الخدمة مش واصل للسيرفر.'
+          : raw.trim().slice(0, 160));
+      throw new Error(`${detail || `AI service failed (${response.status}).`} (رقم الطلب: ${requestId.slice(0, 8)})`);
     }
 
     if (!response.body) {
-      throw new Error('No response body from streaming endpoint');
+      throw new Error(`انقطع الاتصال قبل ما يوصل أي رد من خدمة التوليد. مفيش حاجة اتخصمت منك، جرّب تاني. (رقم الطلب: ${requestId.slice(0, 8)})`);
     }
 
     const reader = response.body.getReader();
@@ -743,41 +753,53 @@ export async function generateQuizFromFileStreaming(
     let finalQuiz: GeneratedQuiz | null = null;
 
     let streamError: Error | null = null;
-    const handleLine = (line: string) => {
-        const trimmed = line.trim();
-        if (!trimmed.startsWith('data:')) return;
-
-        const dataStr = trimmed.slice(5).trim();
+    let eventsSeen = 0;
+    let firstByteAt = 0;
+    const handleBlock = (block: string) => {
+        // SSE blocks: comment keepalives (': ...') and multi-line data.
+        const dataStr = block.split(/\r?\n/)
+          .filter(line => line.startsWith('data:'))
+          .map(line => line.slice(5).trim())
+          .join('');
         if (!dataStr) return;
-
         try {
           const parsed = JSON.parse(dataStr) as StreamProgress;
-          onProgress?.(parsed);
-
-          if (parsed.type === 'complete' && parsed.quiz) {
-            finalQuiz = parsed.quiz;
-          }
+          eventsSeen += 1;
           if (parsed.type === 'error') {
             streamError = new Error(parsed.message || 'تعذّر توليد الأسئلة من الملف. مفيش حاجة اتخصمت منك، جرّب تاني.');
+            return;
           }
+          onProgress?.(parsed);
+          if (parsed.type === 'complete' && parsed.quiz) finalQuiz = parsed.quiz;
         } catch (e) {
-          console.warn('Failed to parse SSE message:', e);
+          console.warn('Failed to parse SSE message:', e, dataStr.slice(0, 120));
         }
     };
     while (true) {
       const { done, value } = await reader.read();
       pokeIdle();
       if (done) break;
+      if (value?.byteLength && !firstByteAt) {
+        firstByteAt = Date.now();
+        console.info('[generate-file] first byte', requestId, value.byteLength);
+      }
       buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() || '';
-      for (const line of lines) handleLine(line);
+      let cut: number;
+      while ((cut = buffer.indexOf('\n\n')) >= 0 || (cut = buffer.indexOf('\r\n\r\n')) >= 0) {
+        const sep = buffer.startsWith('\r\n\r\n', cut) ? 4 : 2;
+        handleBlock(buffer.slice(0, cut));
+        buffer = buffer.slice(cut + sep);
+        if (streamError || finalQuiz) break;
+      }
+      if (streamError || finalQuiz) { await reader.cancel().catch(() => undefined); break; }
     }
     buffer += decoder.decode();
-    if (buffer.trim()) handleLine(buffer);
+    if (buffer.trim() && !streamError && !finalQuiz) handleBlock(buffer);
     if (streamError) throw streamError;
     if (!finalQuiz || !Array.isArray(finalQuiz.questions) || !finalQuiz.questions.length) {
-      throw new Error('تعذّر توليد الأسئلة من الملف دلوقتي. مفيش حاجة اتخصمت منك، جرّب تاني بعد شوية.');
+      throw new Error(eventsSeen === 0
+        ? `انقطع الاتصال قبل ما يوصل أي حدث من خدمة التوليد. مفيش حاجة اتخصمت منك، جرّب تاني. (رقم الطلب: ${requestId.slice(0, 8)})`
+        : 'تعذّر توليد الأسئلة من الملف دلوقتي. مفيش حاجة اتخصمت منك، جرّب تاني بعد شوية.');
     }
 
     return finalQuiz;

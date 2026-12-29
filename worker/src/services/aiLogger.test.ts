@@ -76,11 +76,13 @@ describe('generate terminal rows', () => {
         { error_message: 'request_id=orphan-1 origin=x', created_at: '2026-12-29T17:30:00Z' },
         { error_message: 'request_id=finished-1 origin=x', created_at: '2026-12-29T17:30:00Z' },
         { error_message: 'request_id=fresh-1 origin=x', created_at: '2026-12-29T17:55:00Z' },
+        { error_message: 'request_id=fallback-1 terminal_fallback operation=generate_questions status=error', created_at: '2026-12-29T17:30:00Z' },
+        { error_message: 'request_id=orphan-1 origin=x', created_at: '2026-12-29T17:31:00Z' },
       ]);
       return Response.json([{ error_message: 'request_id=finished-1 chain=gemini-first raw=5' }]);
     }));
     const result = await sweepOrphanGenerateStarts(env, now);
-    expect(result).toEqual({ starts: 2, orphans: 1, written: 1 });
+    expect(result).toEqual({ starts: 4, orphans: 1, written: 1 });
     expect(posts).toHaveLength(1);
     expect(posts[0].operation).toBe('generate_stream_terminal');
     expect(posts[0].error_message).toContain('request_id=orphan-1');

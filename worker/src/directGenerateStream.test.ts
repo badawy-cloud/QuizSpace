@@ -150,3 +150,23 @@ describe('direct generate stream (no extraction_jobs)', () => {
     }
   });
 });
+
+describe('direct generate stream first bytes', () => {
+  it('sends comment + init before generation resolves', async () => {
+    const generate = vi.fn(() => new Promise(() => undefined));
+    const response = handleDirectGenerateStream(
+      { fileBase64: b64, mimeType: 'application/pdf', amount: 5, requestId: 'req-first' },
+      env, 'user-1', 'Bearer x', 'https://www.quiz-space.live',
+      { generate: generate as any, log: vi.fn(async () => undefined) as any },
+    );
+    expect(response.headers.get('content-type')).toContain('text/event-stream');
+    expect(response.headers.get('x-accel-buffering')).toBe('no');
+    const reader = response.body!.getReader();
+    const first = await reader.read();
+    const second = await reader.read();
+    const text = new TextDecoder().decode(first.value) + new TextDecoder().decode(second.value);
+    expect(text).toContain(': generate-file req-first');
+    expect(text).toContain('"type":"init"');
+    await reader.cancel();
+  });
+});

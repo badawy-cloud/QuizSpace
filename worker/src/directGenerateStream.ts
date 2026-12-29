@@ -52,6 +52,14 @@ export function handleDirectGenerateStream(
 
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
+      // First bytes immediately: a comment + init before any await, so
+      // proxies/browsers see a live SSE response instead of buffering
+      // headers until the first progress tick (UI read that as an
+      // instant failure while the server kept working).
+      try {
+        controller.enqueue(encoder.encode(`: generate-file ${input.requestId || 'stream'}\n\n`));
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'init', percentage: 5, message: 'وصل الملف، جارٍ إرساله للايجنت…' })}\n\n`));
+      } catch { closed = true; }
       let enqueueFailed = false;
       const send = (event: Record<string, unknown>) => {
         if (closed) return;
@@ -106,7 +114,6 @@ export function handleDirectGenerateStream(
 
       const work = (async () => {
         try {
-          send({ type: 'init', percentage, message: 'وصل الملف للتخزين المؤقت، جارٍ إرساله للايجنت…' });
           const decodeBackup = () => input.fileBase64
             ? Uint8Array.from(atob(input.fileBase64), c => c.charCodeAt(0))
             : null;
@@ -254,6 +261,8 @@ export function handleDirectGenerateStream(
     headers: {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-cache, no-transform',
+      'X-Accel-Buffering': 'no',
+      'X-QS-Request-Id': input.requestId || '',
       Connection: 'keep-alive',
       'Access-Control-Allow-Origin': origin || '*',
       'Access-Control-Allow-Credentials': 'true',

@@ -2196,7 +2196,11 @@ export async function handleAiRoutes(
     return json(explanation, 200, headers);
   }
 
-  const reasoning_effort = await getAccountReasoningEffort(request, env, userId);
+  // Generate-file never uses reasoning_effort; looking it up first only
+  // delayed first bytes and could fail the stream before it opened.
+  const reasoning_effort = path === '/api/ai/generate-file/stream' || path === '/api/ai/generate-file'
+    ? 'low' as const
+    : await getAccountReasoningEffort(request, env, userId);
   // Legacy non-stream path unified into the direct agent stream
   // (2026-12-29): an old bundle hitting /generate-file in generate mode
   // used providerText directly (admin model gemini-3-flash-preview, no

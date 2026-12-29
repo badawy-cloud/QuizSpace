@@ -67,3 +67,47 @@ describe('askAIStream deadlines', () => {
     await expect(pending).resolves.toEqual({ text: 'الإجابة' });
   });
 });
+
+import { generateQuizFromFileStreaming } from './aiWorkerClient';
+
+describe('generateQuizFromFileStreaming first bytes', () => {
+  beforeEach(() => { vi.useRealTimers(); mocks.fetchWithAuth.mockReset(); });
+
+  it('surfaces a misrouted HTML response instead of an instant generic error', async () => {
+    mocks.fetchWithAuth.mockResolvedValue(new Response('<!doctype html><html></html>', {
+      status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' },
+    }));
+    await expect(generateQuizFromFileStreaming('AA==', 'application/pdf', undefined, undefined, 'generate', 5))
+      .rejects.toThrow(/مسار الخدمة مش واصل/);
+  });
+
+  it('surfaces the JSON gate refusal verbatim', async () => {
+    mocks.fetchWithAuth.mockResolvedValue(Response.json(
+      { error: 'وصلت للحد اليومي لإنشاء الاختبارات.' }, { status: 429 },
+    ));
+    await expect(generateQuizFromFileStreaming('AA==', 'application/pdf', undefined, undefined, 'generate', 5))
+      .rejects.toThrow(/للحد اليومي/);
+  });
+
+  it('parses events split across chunks with CRLF and comment keepalives', async () => {
+    const quiz = { title: 'T', description: 'D', questions: [{ text: 'Q' }] };
+    const wire = `: generate-file x\r\n\r\ndata: {"type":"init","percentage":5}\r\n\r\ndata: ${JSON.stringify({ type: 'complete', percentage: 100, quiz })}\r\n\r\n`;
+    const bytes = encoder.encode(wire);
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes.subarray(0, 17));
+        controller.enqueue(bytes.subarray(17, 61));
+        controller.enqueue(bytes.subarray(61));
+        controller.close();
+      },
+    });
+    mocks.fetchWithAuth.mockResolvedValue(new Response(body, {
+      status: 200, headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+    }));
+    const progress: string[] = [];
+    const result = await generateQuizFromFileStreaming('AA==', 'application/pdf', undefined,
+      e => progress.push(e.type), 'generate', 5);
+    expect(result.questions).toHaveLength(1);
+    expect(progress).toEqual(['init', 'init', 'complete']); // client init + server init
+  });
+});

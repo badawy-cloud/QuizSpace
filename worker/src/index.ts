@@ -54,7 +54,7 @@ import { classifyPendingQuizzes, recordSweepRun } from './quizClassification';
 
 // Stamped into /healthz so the running worker can be identified from outside, without
 // trusting a deploy log: bump this when the sweep behaviour changes.
-const SWEEP_BUILD = 'generate-essay-subrequest-2026-12-29b';
+const SWEEP_BUILD = 'generate-first-bytes-2026-12-29c';
 export const WORKER_FEATURES = { directGenerateStream: true, generateFileStreamPath: '/api/ai/generate-file/stream' } as const;
 import { handleQueueBatch } from './queueHandler';
 import { handleAdminAiRoutes } from './routes/adminAiRoutes';
@@ -217,7 +217,9 @@ async function handlerCore(request: Request, env: Env, _ctx: WorkerExecutionCont
   if (request.method === 'POST' && (path === '/api/ai/generate-file/stream' || path === '/api/ai/generate-file')) {
     const requestId = (request.headers.get('X-QS-Request-Id') || crypto.randomUUID()).slice(0, 64);
     headers['X-QS-Request-Id'] = requestId;
-    await logGenerateStreamStart(env, requestId, request.headers.get('Origin') || '');
+    // Evidence, not a gate: awaiting this insert delayed first bytes by
+    // up to its 5s timeout before origin/auth/quota even ran.
+    _ctx.waitUntil(logGenerateStreamStart(env, requestId, request.headers.get('Origin') || ''));
   }
 
   if (path === '/healthz' || path === '/health') {
@@ -611,7 +613,11 @@ async function handler(request: Request, env: Env, ctx: WorkerExecutionContext):
       requestId, status: 'error', latencyMs: Date.now() - started,
       detail: `handler_threw ${safeAiErrorMessage(error).slice(0, 200)}`,
     }).catch(() => undefined);
-    throw error;
+    // JSON, not a rethrown 500 HTML page: the client stream parser can
+    // only surface a cause it can read.
+    return json({ error: 'تعذّر توليد الأسئلة من الملف دلوقتي. مفيش حاجة اتخصمت منك، جرّب تاني بعد شوية.' }, 502, {
+      ...cors(request, env), 'X-QS-Request-Id': requestId,
+    });
   }
 }
 

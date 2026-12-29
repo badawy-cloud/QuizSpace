@@ -280,11 +280,21 @@ export async function sweepOrphanGenerateStarts(env: Env, nowMs = Date.now()): P
     const match = /request_id=([^\s]+)/.exec(row.error_message || '');
     if (match) finished.add(match[1]);
   }
+  // Terminal fallbacks land in the start-row shape (operation
+  // generate_stream_start, status started) when every other insert was
+  // rejected; without this the sweep re-closed those requests at 12 min
+  // as if nothing had ever been written.
+  for (const row of starts) {
+    if (!(row.error_message || '').includes('terminal_fallback')) continue;
+    const match = /request_id=([^\s]+)/.exec(row.error_message || '');
+    if (match) finished.add(match[1]);
+  }
   let orphans = 0;
   let written = 0;
   for (const row of staleStarts) {
     const match = /request_id=([^\s]+)/.exec(row.error_message || '');
     if (!match || finished.has(match[1])) continue;
+    finished.add(match[1]); // duplicate start rows for one request close once
     orphans += 1;
     const ageMs = row.created_at ? nowMs - Date.parse(row.created_at) : 0;
     const result = await logGenerateTerminal(env, {
