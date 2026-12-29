@@ -276,7 +276,7 @@ async function generateChunkOnce(
     timeoutMs: Math.max(12_000, Math.min(22_000, Math.floor((input.deadlineAt ? input.deadlineAt - Date.now() : 180_000) * 0.5))),
     maxAttempts: 3, // Gemini-first measured 2.9s/chunk; 5 attempts x 6 auto chunks outlived the stream
     deadlineAt: input.deadlineAt ? Date.now() + Math.floor((input.deadlineAt - Date.now()) * 0.62) : undefined,
-    maxTokens: Math.min(6_000, Math.max(1_500, input.count * 350 + 800)),
+    maxTokens: Math.min(8_000, Math.max(2_500, input.count * 700 + 1_200)), // Arabic questions+explanations ~700 tok each; 350 truncated JSON (Bauto)
     temperature: 0.2,
   };
   const runJob = async (prompt: string, suffix: string) => runGatewayFileJob(env, {
