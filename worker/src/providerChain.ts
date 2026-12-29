@@ -717,6 +717,9 @@ async function callGemini(env: Env, messages: ProviderMessage[], options: Provid
     contents,
     generationConfig: {
       maxOutputTokens: options.max_tokens || 8_000,
+      // Gemini counts thinking inside maxOutputTokens; structured JSON jobs
+      // (generate-questions) starved/truncated with default thinking on Arabic material.
+      ...(options.noReasoning ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
       ...(options.temperature != null ? { temperature: options.temperature } : {}),
     },
     ...(systemText ? { systemInstruction: { parts: [{ text: systemText }] } } : {}),
