@@ -1121,7 +1121,9 @@ export async function generateWithProviderChain(env: Env, messages: ProviderMess
     }
   }
    const passFailures = failureDetails.slice(passStartFailures);
-   const busy = passFailures.length > 0 && passFailures.every(f => isProviderBusy(new Error(f.message)));
+   // Backoff passes rotate a multi-provider chain; a single configured
+   // provider with a spent key (429) must fail at once, not retry itself.
+   const busy = usable.length > 1 && passFailures.length > 0 && passFailures.every(f => isProviderBusy(new Error(f.message)));
    if (!busy || pass === 2) break;
    const wait = Math.min(8_000, 1_500 * 2 ** pass);
    if (options.deadlineAt && options.deadlineAt - Date.now() < wait + 5_000) break;
