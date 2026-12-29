@@ -183,7 +183,7 @@ export async function extractPdfVision(
       }], AI_VISION_FALLBACKS, { timeoutMs: job.extraction_mode === 'generate' ? 30_000 : undefined, maxAttempts: job.extraction_mode === 'generate' ? 2 : undefined, validateResponse: text => {
         if (!String(text || '').trim()) throw new Error('The vision reader returned no text for these pages.');
       } });
-      cache.set(cacheKey, String(request.text || ''));
+      if (String(request.text || '').trim()) cache.set(cacheKey, String(request.text || ''));
       return { model: request.model, text: String(request.text || '') };
     }));
     for (const result of results) {
