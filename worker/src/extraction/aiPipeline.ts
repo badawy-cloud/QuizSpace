@@ -111,7 +111,7 @@ export async function callAiWithFallback(
   env: ExtractionJobEnv,
   messages: any[],
   _models: string[],
-  options?: { maxTokens?: number; temperature?: number; timeoutMs?: number; maxAttempts?: number; deadlineAt?: number; validateResponse?: (text: string) => void },
+  options?: { maxTokens?: number; temperature?: number; timeoutMs?: number; maxAttempts?: number; deadlineAt?: number; validateResponse?: (text: string) => void; forceGeminiFirst?: boolean; noReasoning?: boolean },
 ): Promise<{ text: string; model: string }> {
   const requestOptions = {
     max_tokens: options?.maxTokens,
@@ -121,6 +121,8 @@ export async function callAiWithFallback(
     deadlineAt: options?.deadlineAt,
     reasoning_effort: 'low' as const,
     preferInception: true,
+    forceGeminiFirst: options?.forceGeminiFirst,
+    noReasoning: options?.noReasoning,
     validateResponse: options?.validateResponse ?? (text => { parseJson(text); }),
   };
   let lastError: unknown;
@@ -279,7 +281,7 @@ export async function generateQuestionsFromText(
   env: ExtractionJobEnv,
   onProgress: (processed: number, total: number, questionCount: number) => Promise<void>,
   options: { deadlineAt?: number } = {},
-): Promise<{ title: string; description: string; questions: any[]; provider: string; chunks: number; sourceQuestionCount?: number; duplicateQuestions?: string[] }> {
+): Promise<{ title: string; description: string; questions: any[]; provider: string; chunks: number; sourceQuestionCount?: number; duplicateQuestions?: string[]; rawCount?: number; dropReasons?: Record<string, number> }> {
   const deadlineAt = options.deadlineAt ?? (Date.now() + ((Number(job.requested_question_count) || 30) <= 5 ? 240_000 : (Number(job.requested_question_count) || 30) <= 20 ? 420_000 : 540_000));
   // Generation is separated from extraction (2026-12-28): this pipeline only
   // WRITES new questions from the material. A numbered question bank in
@@ -331,31 +333,25 @@ export async function generateQuestionsFromText(
     }
   }
   const totalChunks = Math.max(1, sourceChunks.length);
-  const chunkTargets: Array<number | null> = (() => {
-    if (!requestedCount) return sourceChunks.map(() => null);
-    const raw = sourceChunks.map(chunk => requestedCount * chunk.length / Math.max(1, text.length));
-    const targets = raw.map(value => Math.floor(value));
-    let remainder = requestedCount - targets.reduce((a, b) => a + b, 0);
-    const order = raw.map((value, index) => ({ index, frac: value - Math.floor(value) }))
-      .sort((a, b) => b.frac - a.frac);
-    for (const { index } of order) {
-      if (remainder <= 0) break;
-      targets[index] += 1; remainder -= 1;
-    }
-    return targets;
-  })();
+  // Even targets: chunks are equal slices (plus overlap), so proportional
+  // targets only encoded the overlap and produced 4/5/5/5/5/6 for auto-30.
+  const chunkTargets: Array<number | null> = sourceChunks.map((_, index) =>
+    Math.floor(requestedCount / sourceChunks.length) + (index < requestedCount % sourceChunks.length ? 1 : 0));
   const chunkQuotas = requestedCount
-    ? distributeQuota(typeQuota(requestedCount, (/\[QUESTION_TYPES_ALLOWED:/i.test(String(job.custom_instruction || '')) ? parseAllowedQuestionTypes(job.custom_instruction) : ['mcq' as const]) as any), chunkTargets.map(t => t || 0))
+    ? distributeQuota(typeQuota(requestedCount, parseAllowedQuestionTypes(job.custom_instruction) as any), chunkTargets.map(t => t || 0))
     : chunkTargets.map(() => undefined);
   const messages = [{
     role: 'system',
     content: 'أنت محرك توليد أسئلة جديدة من مادة مصدرية. اكتب أسئلة جديدة من المعلومات الموجودة في المادة فقط؛ لا تنسخ أسئلة موجودة أصلًا في الملف ولا تدّعِ أن سؤالًا مولّدًا جاء من الملف. لا تعتمد على كلام المستخدم خارج المصدر ولا على اسم الملف. أعد JSON فقط دون مقدمة أو Markdown، مع رقم السؤال ثم نصه ثم الاختيارات ثم الإجابة الصحيحة ثم الشرح.',
   }];
   let lastError: unknown;
-  const allowedTypes = /\[QUESTION_TYPES_ALLOWED:/i.test(String(job.custom_instruction || ''))
-    ? parseAllowedQuestionTypes(job.custom_instruction)
-    : ['mcq' as const];
+  // No marker = all three types (parseAllowedQuestionTypes' own default).
+  // Defaulting to mcq-only here silently rewrote a member's type selection
+  // whenever any client forgot the marker (root audit 2026-12-29).
+  const allowedTypes = parseAllowedQuestionTypes(job.custom_instruction);
   const allQuestions: any[] = [];
+  let rawCount = 0;
+  const dropReasons: Record<string, number> = {};
   const seen = new Set<string>();
   const providers = new Set<string>();
   // The choke point for every title this pipeline produces: a line of the paper is never a title.
@@ -366,9 +362,10 @@ export async function generateQuestionsFromText(
   // burst of large JSON requests that the provider rejects as overloaded.
   const concurrency = requestedCount > 20 ? 3 : 2; // Gemini-first text chain (2026-12-29): auto-30 in 6 chunks of 5 needs 2 waves, not 3, or the stream dies before completion log
   for (let start = 0; start < sourceChunks.length; start += concurrency) {
-    const batch = sourceChunks.slice(start, start + concurrency).filter((_, offset) => (chunkTargets[start + offset] || 0) > 0);
-    const results = await Promise.all(batch.map(async (sourceChunk) => {
-      const chunkIndex = sourceChunks.indexOf(sourceChunk, start);
+    const batch = sourceChunks.slice(start, start + concurrency)
+      .map((sourceChunk, offset) => ({ sourceChunk, chunkIndex: start + offset }))
+      .filter(({ chunkIndex }) => (chunkTargets[chunkIndex] || 0) > 0);
+    const results = await Promise.all(batch.map(async ({ sourceChunk, chunkIndex }) => {
       const chunkTarget = chunkTargets[chunkIndex] || null;
       const chunkMessages = [
         messages[0],
@@ -398,6 +395,8 @@ export async function generateQuestionsFromText(
               response: { model: gateway.provider },
               quiz: { title: gateway.title, description: gateway.description },
               questions: gateway.questions,
+              rawCount: gateway.rawCount || gateway.questions.length,
+              dropReasons: gateway.dropReasons || {},
             };
           }
         } catch (gatewayError) {
@@ -416,6 +415,8 @@ export async function generateQuestionsFromText(
           timeoutMs: 25_000,
           maxAttempts: 3,
           deadlineAt,
+          forceGeminiFirst: true,
+          noReasoning: true,
           validateResponse: text => {
             const quiz = parseJson(text);
             const questions = validateGeneratedQuestions(normalizeQuestions(quiz, allowedTypes));
@@ -430,7 +431,7 @@ export async function generateQuestionsFromText(
           if (audit.ran && audit.questions.length) verifiedQuestions = audit.questions;
         }
         if (!verifiedQuestions.length) throw new Error('The document section did not contain valid generated questions.');
-        return { response, quiz, questions: verifiedQuestions };
+        return { response, quiz, questions: verifiedQuestions, rawCount: verifiedQuestions.length, dropReasons: {} as Record<string, number> };
       } catch (error) {
         chunkError = error;
         console.warn('Text generation section failed after all configured providers were tried.', error);
@@ -442,12 +443,14 @@ export async function generateQuestionsFromText(
       if ('error' in result) {
         lastError = result.error;
       } else {
+        rawCount += result.rawCount || result.questions.length;
+        for (const [k, v] of Object.entries(result.dropReasons || {})) dropReasons[k] = (dropReasons[k] || 0) + v;
         providers.add(result.response.model);
         title = chooseQuizTitle(result.quiz?.title, job.source_file_name, text);
         if (typeof result.quiz?.description === 'string' && result.quiz.description.trim()
           && result.quiz.description.trim().length <= 240
           && !text.includes(result.quiz.description.trim())) description = result.quiz.description.trim();
-        const sourceSectionId = `source-section-${sourceChunks.indexOf(batch[0] || '', 0) + 1}`;
+        const sourceSectionId = `source-section-${(batch[0]?.chunkIndex ?? 0) + 1}`;
         for (const question of result.questions) {
           const sourceGroundedQuestion = {
             ...question,
@@ -513,6 +516,8 @@ export async function generateQuestionsFromText(
         deadlineAt,
       });
       providers.add(gateway.provider);
+      rawCount += gateway.rawCount || gateway.questions.length;
+      for (const [k, v] of Object.entries(gateway.dropReasons || {})) dropReasons[k] = (dropReasons[k] || 0) + v;
       for (const question of gateway.questions) {
         const key = normalizeAnswerText(question.text || '');
         if (key && !seen.has(key) && allQuestions.length < requestedCount) {
@@ -535,6 +540,8 @@ export async function generateQuestionsFromText(
     questions: finalQuestions,
     provider: [...providers].join(', ') || 'ai-provider',
     chunks: totalChunks,
+    rawCount,
+    dropReasons,
     // Sections overlap, so a question seen twice here is often just the overlap. No file total is
     // stated from this path; only the kept count is reported.
   };

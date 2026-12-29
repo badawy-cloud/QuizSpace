@@ -2218,8 +2218,16 @@ export async function handleAiRoutes(
     // Generation is a direct synchronous stream: file -> agent -> questions
     // in this same response. No extraction_jobs polling/resume (that path
     // stalled at 55% unlogged); jobs remain for literal extraction only.
+    if (body.extractionMode !== 'generate' && body.extractionMode !== 'literal') {
+      return json({ error: 'Invalid extraction mode' }, 400, headers);
+    }
     if (body.extractionMode === 'generate') {
-      const amount = Number.isInteger(body.amount) && body.amount >= 0 && body.amount <= 500 ? body.amount : 0;
+      // Invalid amount must not silently become auto (0): the member asked
+      // for a count and would get a different quiz with no explanation.
+      if (!Number.isInteger(body.amount) || body.amount < 0 || body.amount > 500) {
+        return json({ error: 'Invalid question count' }, 400, headers);
+      }
+      const amount = body.amount;
       return handleDirectGenerateStream(
         {
           fileStoragePath: hasTempFile ? body.fileStoragePath : undefined,

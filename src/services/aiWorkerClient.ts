@@ -702,12 +702,21 @@ export async function generateQuizFromFileStreaming(
   // Network evidence in console: exact host+path and the id the server logs.
   console.info('[generate-file] request', requestId, streamUrl);
   onProgress?.({ type: 'init', percentage: 2, message: `جارٍ إرسال الملف للايجنت… (رقم الطلب: ${requestId.slice(0, 8)})` });
+  // One budget contract: heartbeat every 8s, idle abort 60s, total cap
+  // 600s — matching the worker job deadline (max 540s) + log write.
+  const controller = new AbortController();
+  let idleTimer = globalThis.setTimeout(() => controller.abort(), AI_STREAM_TIMEOUT_MS);
+  const totalTimer = globalThis.setTimeout(() => controller.abort(), AI_STREAM_TOTAL_CAP_MS);
+  const pokeIdle = () => { globalThis.clearTimeout(idleTimer); idleTimer = globalThis.setTimeout(() => controller.abort(), AI_STREAM_TIMEOUT_MS); };
   try {
     const response = await fetchWithAuth(streamUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-QS-Request-Id': requestId },
+      signal: controller.signal,
       body: JSON.stringify({
-        fileBase64,
+        // Temp-storage path OR base64, never both: sending both duplicated
+        // the whole file in the body and hit body limits on large files.
+        fileBase64: fileStoragePath ? undefined : fileBase64,
         mimeType,
         customInstruction,
         extractionMode,
@@ -755,6 +764,7 @@ export async function generateQuizFromFileStreaming(
     };
     while (true) {
       const { done, value } = await reader.read();
+      pokeIdle();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split('\n');
@@ -764,14 +774,20 @@ export async function generateQuizFromFileStreaming(
     buffer += decoder.decode();
     if (buffer.trim()) handleLine(buffer);
     if (streamError) throw streamError;
-    if (!finalQuiz) {
+    if (!finalQuiz || !Array.isArray(finalQuiz.questions) || !finalQuiz.questions.length) {
       throw new Error('تعذّر توليد الأسئلة من الملف دلوقتي. مفيش حاجة اتخصمت منك، جرّب تاني بعد شوية.');
     }
 
     return finalQuiz;
   } catch (err: any) {
     console.error('Streaming generation failed:', err);
+    if (err?.name === 'AbortError') {
+      throw new Error(`انقطع الاتصال أثناء توليد الأسئلة من الملف. مفيش حاجة اتخصمت منك، جرّب تاني. (رقم الطلب: ${requestId.slice(0, 8)})`);
+    }
     throw err;
+  } finally {
+    globalThis.clearTimeout(idleTimer);
+    globalThis.clearTimeout(totalTimer);
   }
 }
 

@@ -75,7 +75,7 @@ async function transcribeScannedPdf(
           { type: 'text', text: documentVisionPrompt(job) },
           { type: 'file', file: { filename: `page-${start + offset + 1}.pdf`, file_data: `data:application/pdf;base64,${fileBase64}` } },
         ],
-      }], { timeoutMs: 30_000, maxAttempts: 2, reasoning_effort: 'low', validateResponse: text => {
+      }], { timeoutMs: 30_000, maxAttempts: 2, reasoning_effort: 'low', noReasoning: true, validateResponse: text => {
         if (!String(text || '').trim()) throw new Error('Vision reader returned no text for this page.');
       } });
       texts[start + offset] = String(result.text || '').trim();
@@ -134,7 +134,7 @@ async function readMaterial(
         { type: 'text', text: documentVisionPrompt(job) },
         { type: 'image_url', image_url: { url: `data:${mime};base64,${base64FromBytes(source)}` } },
       ],
-    }], { timeoutMs: 20_000, maxAttempts: 2, reasoning_effort: 'low' });
+    }], { timeoutMs: 20_000, maxAttempts: 2, reasoning_effort: 'low', noReasoning: true });
     return { text: String(result.text || ''), pages: 1, ocrMs: Date.now() - started };
   }
   throw unreadableFileError(`unsupported generate-from-file type ${mime}`);
@@ -148,9 +148,12 @@ export async function directGenerateFromFile(
 ): Promise<DirectGenerateResult> {
   const totalStarted = Date.now();
   const requestedForDeadline = Number(job.requested_question_count) > 0 ? Number(job.requested_question_count) : 30;
+  // One budget contract end to end: client idle-abort 60s (heartbeat 8s) and
+  // total cap 600s; the job deadline must fit inside it for EVERY count —
+  // auto-30 at 300s starved corrections, manual 100-500 had no chance at all.
   const jobDeadlineAt = totalStarted + (requestedForDeadline <= 5 ? 240_000
     : requestedForDeadline <= 20 ? 420_000
-    : 300_000); // auto cap30 must finish inside stream/client budget or completion log never lands
+    : Math.min(540_000, 300_000 + requestedForDeadline * 2_000));
   const readStarted = Date.now();
   const material = await readMaterial(source, job, env, async (done, total) => {
     await onProgress(done, Math.max(total, 1), 0, 'reading');
