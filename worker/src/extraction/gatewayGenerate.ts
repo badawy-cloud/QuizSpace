@@ -196,8 +196,9 @@ async function generateChunkOnce(
   // asks only for the missing questions, instead of rejecting everything
   // and re-asking every provider.
   const modelOptions: { timeoutMs: number; maxAttempts: number; maxTokens: number; temperature: number; deadlineAt?: number } = {
-    timeoutMs: input.count > 10 ? 45_000 : 25_000,
-    maxAttempts: 4,
+    timeoutMs: Math.max(8_000, Math.min(25_000, Math.floor((input.deadlineAt ? input.deadlineAt - Date.now() : 120_000) * 0.55 / 3))),
+    maxAttempts: 3,
+    deadlineAt: input.deadlineAt ? Date.now() + Math.floor((input.deadlineAt - Date.now()) * 0.62) : undefined,
     maxTokens: Math.min(12_000, Math.max(1_500, input.count * 700 + 1_000)),
     temperature: 0.2,
   };
