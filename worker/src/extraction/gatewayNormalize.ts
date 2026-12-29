@@ -63,7 +63,7 @@ export type GatewayJobKind = 'extract-normalize' | 'generate-questions';
 
 export async function runGatewayFileJob(
   env: GatewayNormalizeEnv,
-  input: { kind: GatewayJobKind; requestId: string; uid: string; chunkIndex: number; chunkTotal: number; prompt: string; validateResponse?: (text: string) => void; modelOptions?: { timeoutMs?: number; maxTokens?: number; maxAttempts?: number; temperature?: number } },
+  input: { kind: GatewayJobKind; requestId: string; uid: string; chunkIndex: number; chunkTotal: number; prompt: string; validateResponse?: (text: string) => void; modelOptions?: { timeoutMs?: number; maxTokens?: number; maxAttempts?: number; temperature?: number; deadlineAt?: number }; deadlineAt?: number },
   deps: { fetchFn?: FetchFn; callModel?: ModelCall; sleepFn?: (ms: number) => Promise<unknown>; nowFn?: () => number } = {},
 ): Promise<GatewayChunkResult> {
   // Bounded parallel isolation: at most AGENT_POOL_CONCURRENCY agent jobs
@@ -71,6 +71,7 @@ export async function runGatewayFileJob(
   // the rest queue; the gateway enforces the same bound on claims globally.
   // One chunk is one isolation key, so the same chunk can never run twice
   // at once and a result can only return to its own request/uid/chunk.
+  const poolBudgetMs = input.deadlineAt ? Math.max(1_000, input.deadlineAt - Date.now()) : GATEWAY_CHUNK_TIMEOUT_MS + 30_000;
   return runInAgentPool(env, {
     kind: input.kind,
     requestId: input.requestId,
@@ -78,14 +79,14 @@ export async function runGatewayFileJob(
     conversationId: input.requestId,
     isolationKey: `${input.kind}:${input.requestId}:${input.chunkIndex}`,
   }, () => runGatewayFileJobInPool(env, input, deps), {
-    timeoutMs: GATEWAY_CHUNK_TIMEOUT_MS + 30_000,
-    queueTimeoutMs: GATEWAY_CHUNK_TIMEOUT_MS,
+    timeoutMs: poolBudgetMs,
+    queueTimeoutMs: Math.min(GATEWAY_CHUNK_TIMEOUT_MS, poolBudgetMs),
   });
 }
 
 async function runGatewayFileJobInPool(
   env: GatewayNormalizeEnv,
-  input: { kind: GatewayJobKind; requestId: string; uid: string; chunkIndex: number; chunkTotal: number; prompt: string; validateResponse?: (text: string) => void; modelOptions?: { timeoutMs?: number; maxTokens?: number; maxAttempts?: number; temperature?: number } },
+  input: { kind: GatewayJobKind; requestId: string; uid: string; chunkIndex: number; chunkTotal: number; prompt: string; validateResponse?: (text: string) => void; modelOptions?: { timeoutMs?: number; maxTokens?: number; maxAttempts?: number; temperature?: number; deadlineAt?: number }; deadlineAt?: number },
   deps: { fetchFn?: FetchFn; callModel?: ModelCall; sleepFn?: (ms: number) => Promise<unknown>; nowFn?: () => number } = {},
 ): Promise<GatewayChunkResult> {
   if (!gatewayNormalizeConfigured(env)) {
@@ -98,7 +99,7 @@ async function runGatewayFileJobInPool(
   const sleepFn = deps.sleepFn ?? sleep;
   const nowFn = deps.nowFn ?? Date.now;
   const base = String(env.COSMO_GATEWAY_URL || DEFAULT_GATEWAY_URL).replace(/\/$/, '');
-  const deadline = nowFn() + GATEWAY_CHUNK_TIMEOUT_MS;
+  const deadline = Math.min(nowFn() + GATEWAY_CHUNK_TIMEOUT_MS, input.deadlineAt ?? Number.POSITIVE_INFINITY);
   const envelope = JSON.stringify({
     kind: input.kind,
     request_id: input.requestId,
@@ -138,6 +139,7 @@ async function runGatewayFileJobInPool(
   let claimToken = '';
   let claimedByUs = false;
   while (true) {
+    if (nowFn() >= deadline) throw new Error('Gateway job deadline exceeded while waiting to claim.');
     const claimed = await fetchFn(`${base}/v1/assistant/claim`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${env.COSMO_ASSISTANT_TOKEN}` },
@@ -162,8 +164,9 @@ async function runGatewayFileJobInPool(
       max_tokens: input.modelOptions?.maxTokens ?? 12_000,
       temperature: input.modelOptions?.temperature ?? 0.1,
       reasoning_effort: 'low',
-      timeoutMs: input.modelOptions?.timeoutMs ?? 60_000,
+      timeoutMs: Math.max(3_000, Math.min(input.modelOptions?.timeoutMs ?? 60_000, deadline - Date.now() - 3_000)),
       maxAttempts: input.modelOptions?.maxAttempts,
+      deadlineAt: Math.min(input.modelOptions?.deadlineAt ?? deadline, deadline - 2_000),
       validateResponse: input.validateResponse || (text => {
         if (!parseCanonicalText(text).rows.length) {
           throw new Error('Normalization returned no parseable questions.');

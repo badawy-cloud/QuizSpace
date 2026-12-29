@@ -631,6 +631,8 @@ export async function processExtractionJob(
         progress_percentage: 10,
         progress_message: 'جارٍ قراءة الملف وإرساله للايجنت لتوليد الأسئلة بالعدد والنوع المحددين...',
       });
+      // Progress heartbeat: while the agent works, the member sees elapsed
+      // time moving instead of a silent 10% for minutes.
       const heartbeatStarted = Date.now();
       const heartbeat = setInterval(() => {
         const elapsed = Math.round((Date.now() - heartbeatStarted) / 1000);
@@ -640,12 +642,19 @@ export async function processExtractionJob(
       }, 15_000);
       let direct;
       try {
-        direct = await directGenerateFromFile(source, job, env, async (done, total) => {
+        direct = await directGenerateFromFile(source, job, env, async (done, total, _q, phase) => {
+        const agentPhase = phase === 'agent';
         await updateClaimedJob(env, authHeader, job.id, token, {
           processed_chunks: done,
           total_chunks: total,
-          progress_percentage: Math.max(10, Math.min(90, Math.round(10 + (done / Math.max(total, 1)) * 60))),
-          progress_message: `جارٍ قراءة صفحات الملف (${done}/${total}) قبل إرسالها للايجنت...`,
+          // Reading occupies 10-55%, the agent 55-95%: segment completion
+          // visibly advances instead of sitting at a flat 70% for minutes.
+          progress_percentage: agentPhase
+            ? Math.round(55 + (done / Math.max(total, 1)) * 40)
+            : Math.max(10, Math.min(55, Math.round(10 + (done / Math.max(total, 1)) * 45))),
+          progress_message: agentPhase
+            ? `الايجنت بيولّد الأسئلة من الملف (${done}/${total} جزء خلص)...`
+            : `جارٍ قراءة صفحات الملف (${done}/${total}) قبل إرسالها للايجنت...`,
         });
         });
       } finally { clearInterval(heartbeat); }

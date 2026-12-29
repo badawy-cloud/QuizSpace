@@ -62,7 +62,7 @@ async function transcribeScannedPdf(
   }
   const texts: string[] = new Array(pageCount).fill('');
   let done = 0;
-  const CONCURRENCY = 3;
+  const CONCURRENCY = 5;
   for (let start = 0; start < pageCount; start += CONCURRENCY) {
     const batch = pagePdfs.slice(start, start + CONCURRENCY);
     await Promise.all(batch.map(async (fileBase64, offset) => {
@@ -142,12 +142,16 @@ export async function directGenerateFromFile(
   source: Uint8Array,
   job: ExtractionJobRow,
   env: ExtractionJobEnv,
-  onProgress: (processed: number, total: number, questionCount: number) => Promise<void>,
+  onProgress: (processed: number, total: number, questionCount: number, phase?: 'reading' | 'agent') => Promise<void>,
 ): Promise<DirectGenerateResult> {
   const totalStarted = Date.now();
+  const requestedForDeadline = Number(job.requested_question_count) > 0 ? Number(job.requested_question_count) : 30;
+  const jobDeadlineAt = totalStarted + (requestedForDeadline <= 5 ? 110_000
+    : requestedForDeadline <= 20 ? 280_000
+    : Math.min(540_000, 280_000 + (requestedForDeadline - 20) * 4_000));
   const readStarted = Date.now();
   const material = await readMaterial(source, job, env, async (done, total) => {
-    await onProgress(done, Math.max(total, 1), 0);
+    await onProgress(done, Math.max(total, 1), 0, 'reading');
   });
   const readMs = Date.now() - readStarted;
   const text = material.text.trim();
@@ -156,7 +160,7 @@ export async function directGenerateFromFile(
   const count = Number(job.requested_question_count) > 0
     ? Math.min(500, Number(job.requested_question_count))
     : Math.min(30, generatedQuestionTarget(text.length));
-  await onProgress(material.pages || 1, Math.max(material.pages, 1), 0);
+  await onProgress(0, 1, 0, 'agent');
   const agentStarted = Date.now();
   // Unified agent generation: exact count/types, balanced type quotas,
   // material split so no agent job exceeds ~10 questions (manual 20/50/100
@@ -164,7 +168,9 @@ export async function directGenerateFromFile(
   const generated = await generateQuestionsFromText(text, {
     ...job,
     requested_question_count: count,
-  } as ExtractionJobRow, env, async () => undefined);
+  } as ExtractionJobRow, env, async (done, total, q) => {
+    await onProgress(done, total, q, 'agent');
+  }, { deadlineAt: jobDeadlineAt });
   const agentMs = Date.now() - agentStarted;
   if (generated.questions.length !== count) {
     throw generationFailedError(`agent returned ${generated.questions.length} of ${count} requested questions`);

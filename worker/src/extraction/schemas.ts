@@ -496,13 +496,20 @@ export function repairGeneratedQuestions(questions: any[]): any[] {
   return repairGeneratedQuestionsDetailed(questions).questions;
 }
 
-export function isCompleteGeneratedStem(text: unknown): boolean {
+export function isCompleteGeneratedStem(text: unknown, type?: string): boolean {
   const stem = String(text || '').trim();
   const words = stem.split(/\s+/).filter(Boolean);
   if (words.length < 3 && !/^(explain|describe|discuss|اشرح|صف|ناقش)\b/i.test(stem)) return false;
   // A generated stem must read as a whole question/task, never a lecture
   // fragment such as "Production in economy refers to" or "into outputs".
   if (/[?؟]$/.test(stem) || /_{2,}|\.{3}|…/.test(stem)) return true;
+  // A true/false stem is naturally a declarative statement, not a question:
+  // requiring '?' dropped every valid TF row and sent generation into
+  // correction/split retries until it stalled. Accept a complete statement,
+  // still rejecting lecture fragments ending in a dangling connector.
+  if (type === 'tf' && words.length >= 4
+    && !/\b(?:to|of|in|on|at|for|with|from|by|and|or|the|a|an|is|are|was|were|refers|into)$/i.test(stem.replace(/[.!؟?]+$/, ''))
+    && !/(?:إلى|في|من|على|عن|مع|و|أو|هو|هي)$/.test(stem.replace(/[.!؟?]+$/, ''))) return true;
   if (/:$/.test(stem) && words.length >= 4) return true;
   return /^(which|what|why|how|when|where|who|explain|describe|discuss|define|compare|list|state|identify|calculate|choose|select|true or false)\b/i.test(stem)
     || /^(ما|ماذا|لماذا|كيف|متى|أين|من|اشرح|صف|ناقش|عرّف|قارن|اذكر|حدد|احسب|اختر)\b/.test(stem);
@@ -510,7 +517,7 @@ export function isCompleteGeneratedStem(text: unknown): boolean {
 
 export function validateGeneratedQuestions(questions: any[]): any[] {
   return questions.filter((question) => {
-    if (!isCompleteGeneratedStem(question?.text)) return false;
+    if (!isCompleteGeneratedStem(question?.text, question?.type)) return false;
     if (question.type === 'essay') return true;
     if (!Array.isArray(question.options) || question.options.length < 2) return false;
     if (!Number.isInteger(question.correctIndex) || question.correctIndex < 0 || question.correctIndex >= question.options.length) return false;

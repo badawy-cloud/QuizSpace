@@ -90,6 +90,8 @@ export type ProviderOptions = {
   preferFree?: boolean;
   /** Hard cap on providers tried (latency-bound agent jobs). */
   maxAttempts?: number;
+  /** Absolute job deadline: attempts stop and per-call timeouts shrink to fit. */
+  deadlineAt?: number;
 };
 
 export const INCEPTION_MODEL = 'mercury-3';
@@ -363,13 +365,14 @@ async function callXkiroModel(
   const tried: number[] = [];
   let lastError: unknown;
   for (const entry of plan.attempt) {
+    if (options.deadlineAt && options.deadlineAt - Date.now() < 3_000) break;
     tried.push(entry.index);
     try {
       const text = await requestJson(XKIRO_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${entry.key}` },
         body: JSON.stringify(xkiroChatBody(model, messages, options)),
-      }, 'xkiro', model, options.timeoutMs || 90_000);
+      }, 'xkiro', model, Math.max(3_000, Math.min(options.timeoutMs || 90_000, options.deadlineAt ? options.deadlineAt - Date.now() : Number.POSITIVE_INFINITY)));
       releaseKey('xkiro', entry.index);
       return { text, model, keyIndex: entry.index, poolSize: pool.length };
     } catch (rawError) {
@@ -591,6 +594,7 @@ async function callNim(env: Env, messages: ProviderMessage[], options: ProviderO
   const tried: number[] = [];
   let lastError: unknown;
   for (const entry of plan.attempt) {
+    if (options.deadlineAt && options.deadlineAt - Date.now() < 3_000) break;
     tried.push(entry.index);
     try {
       const text = await requestJson(NIM_URL, {
@@ -980,9 +984,15 @@ export async function generateWithProviderChain(env: Env, messages: ProviderMess
   const failures: string[] = [];
   const failureDetails: Array<{ provider: string; model: string; message: string }> = [];
   for (const [call, provider, requestedModel] of usable) {
+    if (options.deadlineAt && options.deadlineAt - Date.now() < 3_000) {
+      failures.push('Provider chain deadline exceeded.');
+      break;
+    }
     // The model the chain asked for, replaced by the one that answered when a provider has a model fallback.
     let model = requestedModel;
-    let attemptOptions = options;
+    let attemptOptions = options.deadlineAt
+      ? { ...options, timeoutMs: Math.max(3_000, Math.min(options.timeoutMs || 60_000, options.deadlineAt - Date.now())) }
+      : options;
     const attemptStart = Date.now();
     // An empty completion is usually transient (Inception) or the whole token
     // budget spent on hidden reasoning (xKiro finish: length). Retry the same
@@ -1009,7 +1019,7 @@ export async function generateWithProviderChain(env: Env, messages: ProviderMess
         const message = error instanceof Error ? error.message : String(error);
         console.warn(`${provider} failed`, error);
         if (tryNumber === 0 && /returned an empty response/.test(message) && !/finish: length/.test(message)) {
-          attemptOptions = lowerReasoning(options);
+          attemptOptions = lowerReasoning(attemptOptions);
           continue;
         }
         failures.push(message);

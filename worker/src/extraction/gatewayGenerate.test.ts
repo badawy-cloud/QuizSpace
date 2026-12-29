@@ -187,3 +187,25 @@ describe('refusal split-retry reliability', () => {
     expect(calls).toBeGreaterThan(1);
   });
 });
+
+describe('true/false declarative stems (stuck-at-70 regression)', () => {
+  it('keeps complete TF statements, drops fragments', () => {
+    const out = validateGeneratedRows({ questions: [
+      { text: 'Rabbits are herbivores that eat plants.', type: 'tf', options: ['True', 'False'], correctIndex: 0, correctAnswer: 'True', explanation: 'The material states rabbits eat plants.' },
+      { text: 'Production in economy refers to', type: 'tf', options: ['True', 'False'], correctIndex: 0, correctAnswer: 'True', explanation: 'Fragment explanation here.' },
+    ] }, { count: 2, allowedTypes: ['tf'] });
+    expect(out.questions).toHaveLength(1);
+    expect(out.questions[0].type).toBe('tf');
+  });
+
+  it('fails fast instead of split-retrying past the job deadline', async () => {
+    const fetchFn = fakeGateway();
+    let calls = 0;
+    await expect(generateChunkViaGateway(
+      { COSMO_CLIENT_TOKEN: 'client', COSMO_ASSISTANT_TOKEN: 'assistant' } as any,
+      { material: 'Rabbits eat plants. '.repeat(30), count: 5, uid: 'm-anon', chunkIndex: 0, chunkTotal: 1, allowedTypes: ['tf'], deadlineAt: Date.now() + 20_000 },
+      { fetchFn: fetchFn as any, callModel: async () => { calls += 1; throw new Error('provider timeout'); } },
+    )).rejects.toThrow();
+    expect(calls).toBe(1);
+  });
+});

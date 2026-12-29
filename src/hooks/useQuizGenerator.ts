@@ -645,7 +645,10 @@ export function useQuizGenerator() {
         }
         let data: GeneratedQuiz | null = null;
         let usedScanFallback = false;
-        const pollDeadline = Date.now() + 45 * 60 * 1000;
+        const pollBudgetMs = extractionMode === 'generate'
+          ? ((totalQuestions || 20) <= 5 ? 150_000 : (totalQuestions || 20) <= 20 ? 330_000 : 600_000)
+          : 45 * 60 * 1000;
+        const pollDeadline = Date.now() + pollBudgetMs;
         let pollDelayMs = 2_500;
         while (Date.now() < pollDeadline) {
           if (job.status === 'complete' && job.quiz) {

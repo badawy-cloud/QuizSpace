@@ -111,13 +111,14 @@ export async function callAiWithFallback(
   env: ExtractionJobEnv,
   messages: any[],
   _models: string[],
-  options?: { maxTokens?: number; temperature?: number; timeoutMs?: number; maxAttempts?: number; validateResponse?: (text: string) => void },
+  options?: { maxTokens?: number; temperature?: number; timeoutMs?: number; maxAttempts?: number; deadlineAt?: number; validateResponse?: (text: string) => void },
 ): Promise<{ text: string; model: string }> {
   const requestOptions = {
     max_tokens: options?.maxTokens,
     temperature: options?.temperature,
     timeoutMs: options?.timeoutMs ?? VISION_MODEL_TIMEOUT_MS,
     maxAttempts: options?.maxAttempts,
+    deadlineAt: options?.deadlineAt,
     reasoning_effort: 'low' as const,
     preferInception: true,
     validateResponse: options?.validateResponse ?? (text => { parseJson(text); }),
@@ -131,7 +132,7 @@ export async function callAiWithFallback(
       lastError = error;
       const message = String(error instanceof Error ? error.message : error);
       const transient = /429|503|502|504|overload|rate limit|busy|timeout|timed out|unavailable/i.test(message);
-      if (!transient || attempt === 1) throw error;
+      if (!transient || attempt === 1 || (options?.deadlineAt && options.deadlineAt - Date.now() < 20_000)) throw error;
       await new Promise(resolve => setTimeout(resolve, 5_000));
     }
   }
@@ -268,7 +269,9 @@ export async function generateQuestionsFromText(
   job: ExtractionJobRow,
   env: ExtractionJobEnv,
   onProgress: (processed: number, total: number, questionCount: number) => Promise<void>,
+  options: { deadlineAt?: number } = {},
 ): Promise<{ title: string; description: string; questions: any[]; provider: string; chunks: number; sourceQuestionCount?: number; duplicateQuestions?: string[] }> {
+  const deadlineAt = options.deadlineAt ?? (Date.now() + ((Number(job.requested_question_count) || 30) <= 5 ? 110_000 : (Number(job.requested_question_count) || 30) <= 20 ? 280_000 : 540_000));
   // Generation is separated from extraction (2026-12-28): this pipeline only
   // WRITES new questions from the material. A numbered question bank in
   // generate mode is material to write from, never a set to copy out — copying
@@ -343,7 +346,7 @@ export async function generateQuestionsFromText(
 
   // Text extraction uses one provider. Serializing sections avoids sending a
   // burst of large JSON requests that the provider rejects as overloaded.
-  const concurrency = 2; // backpressure: parallel member jobs queue in pool, not burst providers
+  const concurrency = 4; // segments in parallel through the pool; deadline bounds total work
   for (let start = 0; start < sourceChunks.length; start += concurrency) {
     const batch = sourceChunks.slice(start, start + concurrency).filter((_, offset) => (chunkTargets[start + offset] || 0) > 0);
     const results = await Promise.all(batch.map(async (sourceChunk) => {
@@ -369,6 +372,7 @@ export async function generateQuestionsFromText(
             chunkTotal: sourceChunks.length,
             allowedTypes,
             customInstruction: job.custom_instruction,
+            deadlineAt,
           });
           if (gateway.questions.length) {
             return {
@@ -390,6 +394,9 @@ export async function generateQuestionsFromText(
           // A copy job wants the least imagination the provider will allow: 0.1, not 0, because some providers treat
           // 0 as "unset". Only a composing run, which writes its own questions, keeps 0.2.
           temperature: job.extraction_mode === 'generate' ? 0.2 : 0.1,
+          timeoutMs: 25_000,
+          maxAttempts: 3,
+          deadlineAt,
           validateResponse: text => {
             const quiz = parseJson(text);
             const questions = validateGeneratedQuestions(normalizeQuestions(quiz, allowedTypes));
@@ -454,7 +461,7 @@ export async function generateQuestionsFromText(
   // already produced. Still short after that is an honest failure below
   // only when nothing valid exists; a partial set is returned as-is rather
   // than padded with fragments.
-  for (let topUpRound = 0; topUpRound < 3 && allQuestions.length < requestedCount; topUpRound += 1) {
+  for (let topUpRound = 0; topUpRound < 2 && allQuestions.length < requestedCount && deadlineAt - Date.now() > 35_000; topUpRound += 1) {
     try {
       const missing = Math.min(10, requestedCount - allQuestions.length);
       const gateway = await generateChunkViaGateway(env as any, {
@@ -465,6 +472,7 @@ export async function generateQuestionsFromText(
         chunkTotal: sourceChunks.length + 1,
         allowedTypes,
         customInstruction: `${job.custom_instruction || ''}\nDo not repeat these stems: ${allQuestions.map(q => q.text).join(' | ').slice(0, 1500)}`,
+        deadlineAt,
       });
       providers.add(gateway.provider);
       for (const question of gateway.questions) {

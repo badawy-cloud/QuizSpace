@@ -54,19 +54,24 @@ export async function sweepStalledExtractionJobs(env: Env): Promise<StalledJobSw
   // to get wrong, and a filter it rejects fails the whole sweep silently. A processing job is taken when
   // its lease has expired OR it has none at all - `lt` never matches NULL, and a worker that died between
   // clearing the lease and writing the next state leaves exactly that, `processing` and untouched for ever.
+  const generateDeadlineBefore = new Date(Date.now() - 6 * 60 * 1000).toISOString();
   const classes = [
     `status=eq.pending&updated_at=lt.${encodeURIComponent(staleBefore)}`,
     `status=eq.processing&updated_at=lt.${encodeURIComponent(staleBefore)}&or=(processing_lease_expires_at.lt.${encodeURIComponent(now)},processing_lease_expires_at.is.null)`,
+    // A generate job past its hard deadline is ended even if its lease
+    // heartbeat is still renewing: heartbeat proves a worker exists, not
+    // that the job is advancing (the stuck-at-70% failure).
+    `status=eq.processing&extraction_mode=eq.generate&created_at=lt.${encodeURIComponent(generateDeadlineBefore)}`,
   ];
-  const candidates: Array<{ id: string; status: string; user_id: string; extraction_mode?: string; created_at?: string; condition: string }> = [];
+  const candidates: Array<{ id: string; status: string; user_id: string; extraction_mode?: string; created_at?: string; requested_question_count?: number; condition: string }> = [];
   for (const filter of classes) {
     const response = await fetch(
-      apiUrl(env, `/rest/v1/extraction_jobs?${filter}&select=id,status,user_id,extraction_mode,created_at&order=updated_at.asc&limit=${STALLED_JOB_SWEEP_LIMIT}`),
+      apiUrl(env, `/rest/v1/extraction_jobs?${filter}&select=id,status,user_id,extraction_mode,created_at,requested_question_count&order=updated_at.asc&limit=${STALLED_JOB_SWEEP_LIMIT}`),
       { headers: databaseHeaders(env, authHeader) },
     );
     if (!response.ok) throw new Error(await apiFailureFrom('Stalled extraction job read failed', response));
-    const rows = await response.json() as Array<{ id: string; status: string; user_id: string; extraction_mode?: string; created_at?: string }>;
-    for (const row of rows) candidates.push({ ...row, condition: filter });
+    const rows = await response.json() as Array<{ id: string; status: string; user_id: string; extraction_mode?: string; created_at?: string; requested_question_count?: number }>;
+    for (const row of rows) if (!candidates.some(c => c.id === row.id)) candidates.push({ ...row, condition: filter });
   }
   if (!candidates.length) return { candidates: 0, requeued: 0 };
 
@@ -74,8 +79,10 @@ export async function sweepStalledExtractionJobs(env: Env): Promise<StalledJobSw
   for (const job of candidates) {
     // Per-job deadline: a generation job older than 10 minutes is ended
     // honestly (refunded) instead of reviving/restating forever at 10%.
+    const generateLimitMs = (job.requested_question_count || 20) <= 5 ? 3 * 60 * 1000
+      : (job.requested_question_count || 20) <= 20 ? 6 * 60 * 1000 : 12 * 60 * 1000;
     if (job.extraction_mode === 'generate' && job.created_at
-      && Date.now() - Date.parse(job.created_at) > 10 * 60 * 1000) {
+      && Date.now() - Date.parse(job.created_at) > generateLimitMs) {
       await fetch(apiUrl(env, `/rest/v1/extraction_jobs?id=eq.${encodeURIComponent(job.id)}&${job.condition}`), {
         method: 'PATCH',
         headers: databaseHeaders(env, authHeader, { 'Content-Type': 'application/json', Prefer: 'return=minimal' }),
