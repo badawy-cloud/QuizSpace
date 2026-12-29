@@ -52,9 +52,10 @@ export function handleDirectGenerateStream(
 
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
+      let enqueueFailed = false;
       const send = (event: Record<string, unknown>) => {
         if (closed) return;
-        try { controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`)); } catch { closed = true; }
+        try { controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`)); } catch { closed = true; enqueueFailed = true; }
       };
       const progress = (pct: number, message: string) => {
         percentage = Math.max(percentage, Math.min(95, Math.round(pct)));
@@ -62,8 +63,26 @@ export function handleDirectGenerateStream(
       };
       // Heartbeat: the bar moves and the connection stays provably alive
       // while the agent thinks — never a silent 55% again.
+      let disconnectTerminalArmed = false;
       const heartbeat = setInterval(() => {
         progress(Math.min(94, percentage + 2), 'الايجنت بيحلّل الملف وبيعمل الأسئلة…');
+        // Stream death without cancel(): enqueue threw (client gone) but
+        // Cloudflare may never call cancel, and waitUntil expires ~30s
+        // after disconnect — generation (28-43s errors) died with its
+        // catch unrun and no terminal row. Arm the same grace terminal
+        // the cancel path uses, from here.
+        if (enqueueFailed && !disconnectTerminalArmed) {
+          disconnectTerminalArmed = true;
+          const grace = new Promise<void>(resolve => setTimeout(resolve, 15_000)).then(async () => {
+            if (!claimTerminal()) return;
+            await log(env, authHeader, {
+              user_id: userId, operation: 'generate_stream_terminal', provider: 'cosmo-gateway', model: 'agent-pool',
+              status: 'error', latency_ms: Date.now() - started,
+              error_message: `request_id=${input.requestId || 'none'} terminal stream_enqueue_failed_grace_expired`.slice(0, 500),
+            }).catch(() => undefined);
+          });
+          deps.executionCtx?.waitUntil(grace);
+        }
       }, 8_000);
 
       const work = (async () => {

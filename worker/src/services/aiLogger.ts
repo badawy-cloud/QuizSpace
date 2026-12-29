@@ -116,6 +116,21 @@ export async function logAiPerformance(env: Env, authHeader: string, data: {
       error_message: `${data.error_message || ''} [log_user_row_rejected http=${retry.status} ${retryDetails.slice(0, 100)}]`.trim().slice(0, 900),
     }).catch(() => null);
     if (lastResort?.ok) return { ok: true, status: lastResort.status, fallback: true, details: retryDetails };
+    // Final fallback: the EXACT shape/operation of the stream-start row,
+    // which demonstrably lands (admin showed START rows while every
+    // terminal row was absent, 28-43s errors 2026-12-29). If a CHECK
+    // constraint whitelists operations/statuses, generate_stream_terminal
+    // or generate_questions+error can be rejected while
+    // generate_stream_start+started passes; this row carries the terminal
+    // outcome in error_message so the request is never left pending-only.
+    if (data.operation.startsWith('generate')) {
+      const startShape = await post({
+        user_id: 'pending', operation: 'generate_stream_start', provider: 'cosmo-gateway',
+        model: 'agent-pool', status: 'started', latency_ms: data.latency_ms,
+        error_message: `${data.error_message || ''} [terminal_fallback operation=${data.operation} status=${data.status} log_rejected http=${retry.status}]`.trim().slice(0, 900),
+      }).catch(() => null);
+      if (startShape?.ok) return { ok: true, status: startShape.status, fallback: true, details: `start-shape fallback after ${retryDetails.slice(0, 120)}` };
+    }
     return { ok: false, status: retry.status, fallback: true, details: retryDetails };
   } catch (e) {
     console.error('Logging failed', e);

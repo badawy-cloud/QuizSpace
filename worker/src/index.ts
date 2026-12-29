@@ -591,12 +591,19 @@ async function handler(request: Request, env: Env, ctx: WorkerExecutionContext):
     const response = await handlerCore(request, env, ctx);
     const contentType = response.headers.get('Content-Type') || '';
     if (!contentType.includes('text/event-stream')) {
-      await logGenerateTerminal(env, {
+      const terminalLog = await logGenerateTerminal(env, {
         requestId: response.headers.get('X-QS-Request-Id') || requestId,
         status: response.status < 400 ? 'success' : 'error',
         latencyMs: Date.now() - started,
         detail: `gate_or_route_http_${response.status}`,
-      }).catch(() => undefined);
+      }).catch((e: unknown) => ({ ok: false, details: safeAiErrorMessage(e) }));
+      // Direct-endpoint proof the terminal row landed (or the exact
+      // rejection): admin-only visibility hid insert failures for a day.
+      const withProof = new Response(response.body, response);
+      withProof.headers.set('X-QS-Terminal-Log', terminalLog.ok
+        ? `ok${terminalLog.fallback ? '-fallback' : ''}-${terminalLog.status || 201}`
+        : `rejected-${terminalLog.status || 0}`);
+      return withProof;
     }
     return response;
   } catch (error) {
