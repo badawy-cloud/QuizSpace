@@ -33,7 +33,9 @@ COSMO_UNMETERED_EMAILS = "qa.agent.test.20260903@gmail.com"
 # Plain Cosmo text turns go to Youssef's assistant gateway first; current models remain the fallback.
 COSMO_GATEWAY_ENABLED = "1"
 COSMO_GATEWAY_URL = "https://cosmo-gateway.yo01009950871.workers.dev"
-COSMO_GATEWAY_WAIT_MS = "45000"
+COSMO_GATEWAY_WAIT_MS = "240000"
+# Youssef original design: personal Muse claims gateway jobs himself, no provider model.
+PERSONAL_MUSE_GATEWAY_MODE = "1"
 # Isolated agent pool: at most 4 extraction/generation/Cosmo agent jobs run at
 # once (the gateway enforces the same bound globally on claims); the rest queue.
 AGENT_POOL_CONCURRENCY = "16"
