@@ -58,6 +58,10 @@ const DAILY_LIMIT_PER_USER = 50; // no-plan fallback; env override DAILY_LIMIT
 // server-side from the member's row by the QuizSpace worker, never sent by the member.
 const PLAN_DAILY_LIMITS = { free: 10, silver: 50, gold: 150, diamond: 300 };
 const DELAY_NOTICE_AFTER_MS = 60 * 1000;
+// Long poll: GET /v1/messages/:id?wait=N holds the request until the job is
+// done or N seconds pass, so a waiting caller spends one call per N seconds.
+const MAX_LONG_POLL_S = 25;
+const LONG_POLL_TICK_MS = 1000;
 // Isolated agent pool (2026-12-28): extraction, generation and Cosmo jobs
 // run in bounded parallel slots, enforced HERE on claims because this
 // Durable Object is the one place every isolate and assistant shares — a
@@ -355,7 +359,7 @@ export async function handle(req, env = {}) {
   if (statusMatch) {
     if (req.method !== 'GET') return json({ error: 'method_not_allowed' }, 405);
     if (await rateLimited(env, `poll:${ip}`, 300)) return json({ error: 'rate_limited' }, 429);
-    const m = await storeGet(env, `msg:${statusMatch[1]}`);
+    let m = await storeGet(env, `msg:${statusMatch[1]}`);
     if (!m) return json({ error: 'not_found' }, 404);
     // When the client presents a read token it must match; enforcement is
     // switched on with ENFORCE_READ_TOKEN=1 once the client sends it.
@@ -364,6 +368,14 @@ export async function handle(req, env = {}) {
       if (!presented || (await sha256Hex(presented)) !== m.read_token_hash) {
         return json({ error: 'unauthorized' }, 401);
       }
+    }
+    // Hold only after the token check, and count one rate-limit hit per request.
+    const waitS = Math.min(MAX_LONG_POLL_S, Math.max(0, Number(url.searchParams.get('wait')) || 0));
+    const holdUntil = now() + waitS * 1000;
+    while (m.status !== 'done' && now() <= m.expires_at && now() < holdUntil) {
+      await new Promise(r => setTimeout(r, Math.min(LONG_POLL_TICK_MS, holdUntil - now())));
+      m = await storeGet(env, `msg:${statusMatch[1]}`);
+      if (!m) return json({ error: 'not_found' }, 404);
     }
     if (m.status !== 'done' && now() > m.expires_at + 60000) await storeDelete(env, `msg:${m.id}`);
     const all = (await storeList(env, 'msg:')).map(([, v]) => v);

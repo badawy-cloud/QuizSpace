@@ -10,7 +10,7 @@ import { applyMarkedAnswers } from './markedAnswers';
 import { readPdfTextLayer as readPdfEvidenceLayer } from './pdfTextLayer';
 import type { EvidenceLine } from './canonicalNormalize';
 import { distributeQuota, generateChunkViaGateway, typeQuota } from './gatewayGenerate';
-import { gatewayNormalizeConfigured, personalMuseMode } from './gatewayNormalize';
+import { gatewayNormalizeConfigured, isPlatformLimit, personalMuseMode } from './gatewayNormalize';
 import {
   FileJobError,
   generationFailedError,
@@ -524,7 +524,7 @@ export async function generateQuestionsFromText(
       if (keptPerType[t] > (fullQuota as any)[t]) allQuestions.splice(i, 1);
     }
   }
-  for (let topUpRound = 0; topUpRound < (personal ? 1 : 8) && allQuestions.length < requestedCount && deadlineAt - Date.now() > (personal ? 120_000 : 15_000); topUpRound += 1) {
+  for (let topUpRound = 0; topUpRound < (personal ? 1 : 8) && allQuestions.length < requestedCount && !isPlatformLimit(lastError) && deadlineAt - Date.now() > (personal ? 120_000 : 15_000); topUpRound += 1) {
     try {
       const missing = Math.min(5, requestedCount - allQuestions.length);
       const fullQuota = typeQuota(requestedCount, allowedTypes as any);

@@ -58,7 +58,8 @@ type ModelCall = (prompt: string) => Promise<{ text: string; provider?: string }
 const DEFAULT_GATEWAY_URL = 'https://cosmo-gateway.yo01009950871.workers.dev';
 const DEFAULT_WORKER_ORIGIN = 'https://quiz-space-ai.yo01009950871.workers.dev';
 const DEFAULT_WAIT_MS = 45_000;
-const POLL_MS = 1_000;
+// Service Binding calls are capped at 32 per request: never poll every second.
+const CLAIM_RETRY_MS = 5_000;
 /** The gateway's authenticated Cosmo message ceiling; compose stays under it. */
 export const MAX_GATEWAY_MESSAGE = 28_000;
 const MAX_HISTORY_TURNS = 12;
@@ -176,7 +177,9 @@ export async function tryCosmoGateway(
   const nowFn = deps.nowFn ?? Date.now;
   const base = (env.COSMO_GATEWAY_URL || DEFAULT_GATEWAY_URL).replace(/\/$/, '');
   const configuredWait = Number(env.COSMO_GATEWAY_WAIT_MS);
-  const waitMs = Number.isFinite(configuredWait) && configuredWait >= 0 ? Math.min(configuredWait, DEFAULT_WAIT_MS) : DEFAULT_WAIT_MS;
+  const personalMuse = env.PERSONAL_MUSE_GATEWAY_MODE === '1' || env.PERSONAL_MUSE_GATEWAY_MODE === 'true';
+  const maxWaitMs = personalMuse ? 240_000 : DEFAULT_WAIT_MS;
+  const waitMs = Number.isFinite(configuredWait) && configuredWait >= 0 ? Math.min(configuredWait, maxWaitMs) : DEFAULT_WAIT_MS;
   const requestId = crypto.randomUUID();
   try {
     const conversationRef = await anonymousConversationRef(input.userId, input.conversationId);
@@ -263,7 +266,7 @@ export async function tryCosmoGateway(
         if (!claimed) break;
         if (claimed.status === 409) break; // external agent / earlier turn of this chat
         if (claimed.status === 429) {
-          await sleepFn(Math.min(POLL_MS, Math.max(0, deadline - nowFn())));
+          await sleepFn(Math.min(CLAIM_RETRY_MS, Math.max(0, deadline - nowFn())));
           continue;
         }
         if (!claimed.ok) break;
@@ -282,9 +285,12 @@ export async function tryCosmoGateway(
       }
       void answeredByPool;
 
+      const cycleMs = waitMs > DEFAULT_WAIT_MS ? 25_000 : 3_000;
       while (true) {
+        const asked = nowFn();
+        const holdS = Math.max(0, Math.ceil(Math.min(cycleMs, deadline - asked) / 1000));
         const status = await gatewayFetch(
-          `/v1/messages/${encodeURIComponent(gatewayId)}`,
+          `/v1/messages/${encodeURIComponent(gatewayId)}?wait=${holdS}`,
           readToken ? { headers: { 'x-read-token': readToken } } : undefined,
         ).catch(() => null);
         if (status?.ok) {
@@ -297,7 +303,8 @@ export async function tryCosmoGateway(
           if (body?.fallback || body?.status === 'expired') return null;
         }
         if (nowFn() >= deadline) return null;
-        await sleepFn(Math.min(POLL_MS, Math.max(0, deadline - nowFn())));
+        const rest = Math.min(cycleMs - (nowFn() - asked), deadline - nowFn());
+        if (rest > 500) await sleepFn(rest);
       }
     }, { timeoutMs: waitMs + 15_000, queueTimeoutMs: waitMs });
   } catch (error) {

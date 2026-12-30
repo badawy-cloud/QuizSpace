@@ -427,7 +427,8 @@ export async function generateChunkViaGateway(
     // Personal Muse: never split into 3+2 jobs — each split is another wake
     // cycle and the member saw incomplete counts. One job, exact count,
     // honest failure.
-    if (personalMuseMode(env) || depth >= 1 || input.count <= 1 || (input.deadlineAt && input.deadlineAt - Date.now() < 30_000)) {
+    if (personalMuseMode(env)) throw new Error(`Personal Muse generation failed: ${message}`);
+    if (depth >= 1 || input.count <= 1 || (input.deadlineAt && input.deadlineAt - Date.now() < 30_000)) {
       throw new Error(`Generation failed after ${depth + 1} attempt level(s) with smaller chunks: ${message}`);
     }
     console.warn('[generate] chunk failed; splitting into smaller chunks', { count: input.count, depth, message });

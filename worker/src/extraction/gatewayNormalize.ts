@@ -22,7 +22,18 @@ import { buildNormalizationPrompt, parseCanonicalText } from './canonicalNormali
 
 const DEFAULT_GATEWAY_URL = 'https://cosmo-gateway.yo01009950871.workers.dev';
 export const GATEWAY_CHUNK_TIMEOUT_MS = 90_000;
-const POLL_MS = 1_500;
+// Poll sparingly: each poll is a Worker subrequest, and 1.5s polling hit
+// the ~50-subrequest ceiling at ~75s, killing personal-Muse jobs before
+// Muse could reply. 15s keeps a 570s wait at ~38 polls.
+const POLL_MS = 15_000;
+// Personal Muse waits minutes, and a single request may make at most 32
+// Service Binding calls. Long poll 25s: a 570s wait is about 23 calls.
+export const LONG_POLL_MS = 25_000;
+export const PLATFORM_LIMIT_MARK = 'PLATFORM_CALL_LIMIT';
+const PLATFORM_LIMIT = /PLATFORM_CALL_LIMIT|too many (subrequests|worker invocations)|subrequest (depth )?limit/i;
+export function isPlatformLimit(error: unknown): boolean {
+  return PLATFORM_LIMIT.test(error instanceof Error ? error.message : String(error));
+}
 
 export interface GatewayNormalizeEnv {
   COSMO_GATEWAY_URL?: string;
@@ -161,9 +172,17 @@ async function runGatewayFileJobInPool(
   // substitution the owner explicitly removed.
   if (personalMuseMode(env)) {
     while (true) {
-      const status = await fetchFn(`${base}/v1/messages/${encodeURIComponent(gatewayId)}`, {
-        headers: readToken ? { 'x-read-token': readToken } : undefined,
-      });
+      const asked = nowFn();
+      const holdS = Math.max(0, Math.ceil(Math.min(LONG_POLL_MS, deadline - asked) / 1000));
+      let status: Response;
+      try {
+        status = await fetchFn(`${base}/v1/messages/${encodeURIComponent(gatewayId)}?wait=${holdS}`, {
+          headers: readToken ? { 'x-read-token': readToken } : undefined,
+        });
+      } catch (error) {
+        if (isPlatformLimit(error)) throw new Error(`${PLATFORM_LIMIT_MARK}: ${(error as Error).message}`);
+        throw error;
+      }
       if (status.ok) {
         const body: any = await status.json().catch(() => null);
         if (body?.status === 'done' && typeof body.reply === 'string' && body.reply.trim()) {
@@ -184,7 +203,9 @@ async function runGatewayFileJobInPool(
         }
       }
       if (nowFn() >= deadline) throw new Error('Personal Muse gateway job timed out waiting for a reply.');
-      await sleepFn(Math.min(POLL_MS, Math.max(0, deadline - nowFn())));
+      // A gateway without long poll answers at once: pace the calls here too.
+      const rest = Math.min(LONG_POLL_MS - (nowFn() - asked), deadline - nowFn());
+      if (rest > 500) await sleepFn(rest);
     }
   }
 

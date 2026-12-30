@@ -10,6 +10,7 @@ import { directGenerateFromFile } from './extraction/directGenerate';
 import { FileJobError } from './extraction/fileJobErrors';
 import { logAiPerformance, safeAiErrorMessage } from './services/aiLogger';
 import { downloadSourceFile, deleteSourceFile } from './extraction/storage';
+import { isPlatformLimit } from './extraction/gatewayNormalize';
 import type { Env } from './platform';
 
 export interface DirectGenerateStreamInput {
@@ -25,6 +26,8 @@ export interface DirectGenerateStreamInput {
 
 /** The member gets the real category of failure; the raw detail stays in the admin log. */
 export function memberReason(detail: string): string {
+  if (isPlatformLimit(detail)) return 'السيرفر وصل لأقصى عدد اتصالات مسموح في الطلب الواحد قبل ما الرد يوصل.';
+  if (/Personal Muse gateway job (timed out|expired)/i.test(detail)) return 'الرد ما وصلش من الايجنت في الوقت المسموح.';
   if (/valid questions|questions after split/i.test(detail)) return 'الأسئلة اللي رجعت من الايجنت ما عدّتش الفحص (ناقصة أو غير مطابقة للمطلوب).';
   if (/\b429\b|rate limit|too many requests|quota/i.test(detail)) return 'خدمة الذكاء الاصطناعي عليها ضغط دلوقتي. استنى دقيقة وجرّب تاني.';
   if (/timed? ?out|timeout|deadline|aborted/i.test(detail)) return 'الايجنت اتأخر عن الوقت المسموح. جرّب عدد أقل أو ملف أصغر.';
@@ -114,7 +117,7 @@ export function handleDirectGenerateStream(
       // Personal Muse replies take minutes at every count; the 300s small-
       // count cap killed the stream before a 570s-deadline reply could land.
       const personalMode = (env as any).PERSONAL_MUSE_GATEWAY_MODE === '1' || (env as any).PERSONAL_MUSE_GATEWAY_MODE === 'true';
-      const hardCapMs = !personalMode && input.amount > 0 && input.amount <= 5 ? 300_000 : 570_000;
+      const hardCapMs = personalMode ? 585_000 : input.amount > 0 && input.amount <= 5 ? 300_000 : 570_000;
       let watchdogFired = false;
       const heartbeat = setInterval(() => {
         if (!watchdogFired && Date.now() - started > hardCapMs && claimTerminal()) {
@@ -254,7 +257,8 @@ export function handleDirectGenerateStream(
           send({
             type: 'error',
             log: errorLog,
-            message: error instanceof FileJobError
+            // The wrapped pipeline error claims a retry that never ran; name the real cause.
+            message: error instanceof FileJobError && !isPlatformLimit(detail) && !/Personal Muse gateway job (timed out|expired)/i.test(detail)
               ? `${error.memberMessage}${shortfall(detail)} (رقم الطلب: ${(input.requestId || '').slice(0, 8)})`
               : `${memberReason(detail)} مفيش حاجة اتخصمت منك. (رقم الطلب: ${(input.requestId || '').slice(0, 8)})`,
           });
