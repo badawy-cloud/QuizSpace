@@ -87,17 +87,23 @@ export function handleDirectGenerateStream(
       // instant failure while the server kept working).
       try {
         controller.enqueue(encoder.encode(`: generate-file ${input.requestId || 'stream'}\n\n`));
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'init', percentage: 5, message: 'وصل الملف، جارٍ إرساله للايجنت…' })}\n\n`));
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'init', percentage: 5, stage: 'preparing', message: 'بيتم تجهيز الملف…' })}\n\n`));
       } catch { closed = true; }
       let enqueueFailed = false;
       const send = (event: Record<string, unknown>) => {
         if (closed) return;
         try { controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`)); } catch { closed = true; enqueueFailed = true; }
       };
-      const progress = (pct: number, message: string) => {
+      const progress = (pct: number, message: string, stage: 'preparing' | 'checking' | 'generating' = 'generating') => {
         percentage = Math.max(percentage, Math.min(95, Math.round(pct)));
-        send({ type: 'progress', percentage, message });
+        send({ type: 'progress', percentage, stage, message });
       };
+      const waitStages = [
+        ['preparing', 'بيتم تجهيز الملف…'],
+        ['checking', 'بيتم فحص الملف…'],
+        ['generating', 'بيتم تجهيز الأسئلة…'],
+      ] as const;
+      let waitStage = 0;
       // Heartbeat: the bar moves and the connection stays provably alive
       // while the agent thinks — never a silent 55% again.
       let disconnectTerminalArmed = false;
@@ -120,7 +126,7 @@ export function handleDirectGenerateStream(
             try { controller.close(); } catch { /* already closed */ }
           });
         }
-        progress(Math.min(94, percentage + 2), 'الايجنت بيحلّل الملف وبيعمل الأسئلة…');
+        const [stage, message] = waitStages[waitStage++ % waitStages.length]!; progress(Math.min(94, percentage + 2), message, stage);
         // Stream death without cancel(): enqueue threw (client gone) but
         // Cloudflare may never call cancel, and waitUntil expires ~30s
         // after disconnect — generation (28-43s errors) died with its
@@ -186,9 +192,9 @@ export function handleDirectGenerateStream(
             try {
               result = await generate(bytes, job, env as any, async (done, total, _q, phase) => {
                 if (phase === 'reading') {
-                  progress(10 + (total > 0 ? (done / total) * 35 : 0), `جارٍ قراءة شرح الملف (${done} من ${total})…`);
+                  progress(10 + (total > 0 ? (done / total) * 35 : 0), `بيتم فحص الملف (${done} من ${total})…`, 'checking');
                 } else {
-                  progress(50 + (total > 0 ? (done / total) * 45 : 0), attempt > 1 ? 'العدد ما كملش، الايجنت بيكمّل الأسئلة…' : 'الايجنت بيولّد الأسئلة من شرح الملف…');
+                  progress(50 + (total > 0 ? (done / total) * 45 : 0), attempt > 1 ? 'بيتم استكمال الأسئلة…' : 'بيتم تجهيز الأسئلة…', 'generating');
                 }
               });
             } catch (attemptError) {
