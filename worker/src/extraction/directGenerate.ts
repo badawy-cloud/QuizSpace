@@ -158,7 +158,11 @@ export async function directGenerateFromFile(
   // One budget contract end to end: client idle-abort 60s (heartbeat 8s) and
   // total cap 600s; the job deadline must fit inside it for EVERY count —
   // auto-30 at 300s starved corrections, manual 100-500 had no chance at all.
-  const jobDeadlineAt = totalStarted + (requestedForDeadline <= 5 ? 240_000
+  // Personal Muse: wake+read+write is minutes; give the one job nearly the
+  // whole 600s stream cap instead of the 240s provider budget.
+  const personalDeadline = (env as any).PERSONAL_MUSE_GATEWAY_MODE === '1' || (env as any).PERSONAL_MUSE_GATEWAY_MODE === 'true';
+  const jobDeadlineAt = totalStarted + (personalDeadline ? 570_000
+    : requestedForDeadline <= 5 ? 240_000
     : requestedForDeadline <= 20 ? 420_000
     : Math.min(540_000, 300_000 + requestedForDeadline * 2_000));
   const readStarted = Date.now();

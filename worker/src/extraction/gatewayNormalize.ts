@@ -41,6 +41,10 @@ export interface GatewayNormalizeEnv {
   [key: string]: unknown;
 }
 
+export function personalMuseMode(env: GatewayNormalizeEnv): boolean {
+  return env.PERSONAL_MUSE_GATEWAY_MODE === '1' || env.PERSONAL_MUSE_GATEWAY_MODE === 'true';
+}
+
 export function gatewayNormalizeConfigured(env: GatewayNormalizeEnv): boolean {
   return Boolean(String(env.COSMO_CLIENT_TOKEN || '').trim()
     && String(env.COSMO_ASSISTANT_TOKEN || '').trim());
@@ -105,7 +109,12 @@ async function runGatewayFileJobInPool(
   const sleepFn = deps.sleepFn ?? sleep;
   const nowFn = deps.nowFn ?? Date.now;
   const base = String(env.COSMO_GATEWAY_URL || DEFAULT_GATEWAY_URL).replace(/\/$/, '');
-  const deadline = Math.min(nowFn() + Math.max(GATEWAY_CHUNK_TIMEOUT_MS, 150_000), input.deadlineAt ?? Number.POSITIVE_INFINITY);
+  // Personal Muse: wake + read + write takes minutes, so the job gets the
+  // caller's full deadline (stream cap ~600s), never the 150s provider cap
+  // that killed manual-5 replies before they landed (2026-12-30).
+  const deadline = personalMuseMode(env)
+    ? (input.deadlineAt ?? nowFn() + 570_000)
+    : Math.min(nowFn() + Math.max(GATEWAY_CHUNK_TIMEOUT_MS, 150_000), input.deadlineAt ?? Number.POSITIVE_INFINITY);
   const envelope = JSON.stringify({
     kind: input.kind,
     request_id: input.requestId,
@@ -144,8 +153,7 @@ async function runGatewayFileJobInPool(
   // same gateway_id below. No claim, no provider call, no fallback model:
   // on deadline the member gets an honest timeout, never a silent Gemini
   // substitution the owner explicitly removed.
-  const personalMuseMode = env.PERSONAL_MUSE_GATEWAY_MODE === '1' || env.PERSONAL_MUSE_GATEWAY_MODE === 'true';
-  if (personalMuseMode) {
+  if (personalMuseMode(env)) {
     while (true) {
       const status = await fetchFn(`${base}/v1/messages/${encodeURIComponent(gatewayId)}`, {
         headers: readToken ? { 'x-read-token': readToken } : undefined,

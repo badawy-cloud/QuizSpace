@@ -13,7 +13,7 @@
  * grounding in the uploaded material. Members' material never reaches the
  * owner's personal assistant.
  */
-import { runGatewayFileJob, gatewayNormalizeConfigured, type GatewayNormalizeEnv } from './gatewayNormalize';
+import { runGatewayFileJob, gatewayNormalizeConfigured, personalMuseMode, type GatewayNormalizeEnv } from './gatewayNormalize';
 import { isCompleteGeneratedStem, normalizeAnswerText } from './schemas';
 
 export type GeneratedType = 'mcq' | 'tf' | 'essay';
@@ -305,7 +305,9 @@ async function generateChunkOnce(
       forceGeminiFirst: true, // ignore any UI/account model selection for generate-file
       timeoutMs: Math.max(12_000, Math.min(30_000, Math.floor(remaining * 0.5))),
       maxAttempts: 3, // each attempt is a subrequest; essay corrections x5 attempts x chunks hit the isolate subrequest ceiling and killed the stream before its terminal row (2026-12-29)
-      deadlineAt: input.deadlineAt ? Date.now() + Math.max(15_000, Math.floor(remaining * 0.62)) : undefined,
+      // Personal Muse gets the FULL remaining deadline for its one job; the
+      // 62% slice was sized for fast providers and expired mid-reply.
+      deadlineAt: personalMuseMode(env) ? input.deadlineAt : input.deadlineAt ? Date.now() + Math.max(15_000, Math.floor(remaining * 0.62)) : undefined,
       maxTokens: Math.min(8_000, Math.max(2_500, jobCount * 700 + 1_200)), // Arabic questions+explanations ~700 tok each; 350 truncated JSON (Bauto)
       temperature: 0.2,
     };
@@ -422,7 +424,10 @@ export async function generateChunkViaGateway(
     return await generateChunkOnce(env, input, deps);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (depth >= 1 || input.count <= 1 || (input.deadlineAt && input.deadlineAt - Date.now() < 30_000)) {
+    // Personal Muse: never split into 3+2 jobs — each split is another wake
+    // cycle and the member saw incomplete counts. One job, exact count,
+    // honest failure.
+    if (personalMuseMode(env) || depth >= 1 || input.count <= 1 || (input.deadlineAt && input.deadlineAt - Date.now() < 30_000)) {
       throw new Error(`Generation failed after ${depth + 1} attempt level(s) with smaller chunks: ${message}`);
     }
     console.warn('[generate] chunk failed; splitting into smaller chunks', { count: input.count, depth, message });

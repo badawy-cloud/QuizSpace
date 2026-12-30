@@ -10,7 +10,7 @@ import { applyMarkedAnswers } from './markedAnswers';
 import { readPdfTextLayer as readPdfEvidenceLayer } from './pdfTextLayer';
 import type { EvidenceLine } from './canonicalNormalize';
 import { distributeQuota, generateChunkViaGateway, typeQuota } from './gatewayGenerate';
-import { gatewayNormalizeConfigured } from './gatewayNormalize';
+import { gatewayNormalizeConfigured, personalMuseMode } from './gatewayNormalize';
 import {
   FileJobError,
   generationFailedError,
@@ -303,7 +303,8 @@ export async function generateQuestionsFromText(
   onProgress: (processed: number, total: number, questionCount: number) => Promise<void>,
   options: { deadlineAt?: number } = {},
 ): Promise<{ title: string; description: string; questions: any[]; provider: string; chunks: number; sourceQuestionCount?: number; duplicateQuestions?: string[]; rawCount?: number; dropReasons?: Record<string, number> }> {
-  const deadlineAt = options.deadlineAt ?? (Date.now() + ((Number(job.requested_question_count) || 30) <= 5 ? 240_000 : (Number(job.requested_question_count) || 30) <= 20 ? 420_000 : 540_000));
+  const personal = personalMuseMode(env as any);
+  const deadlineAt = options.deadlineAt ?? (Date.now() + (personal ? 570_000 : (Number(job.requested_question_count) || 30) <= 5 ? 240_000 : (Number(job.requested_question_count) || 30) <= 20 ? 420_000 : 540_000));
   // Generation is separated from extraction (2026-12-28): this pipeline only
   // WRITES new questions from the material. A numbered question bank in
   // generate mode is material to write from, never a set to copy out — copying
@@ -330,7 +331,11 @@ export async function generateQuestionsFromText(
   // was the failure. Chunking by material as well as count keeps every
   // prompt inside what providers accept quickly.
   const MATERIAL_PER_JOB = 8_000; // ~2.5k prompt tokens: parallel chunks stay under Groq 8k TPM
-  const singleCall = requestedCount <= 10 && text.length <= MATERIAL_PER_JOB;
+  // Personal Muse reads the whole material itself: ONE gateway job with the
+  // exact requested count (manual 5 was split 3+2 by material size, each
+  // split another wake cycle, and the UI failed incomplete). Material is
+  // spread-sampled across the file, capped well inside Muse's context.
+  const singleCall = personal ? requestedCount <= 30 : requestedCount <= 10 && text.length <= MATERIAL_PER_JOB;
   // Keep bank sections small enough for a complete JSON response. The overlap
   // protects questions whose options/answer appear at a section boundary;
   // the merge fingerprint below removes the repeated copy.
@@ -344,7 +349,7 @@ export async function generateQuestionsFromText(
   const chunksForMaterial = Math.ceil(text.length / MATERIAL_PER_JOB);
   const chunkCount = singleCall ? 1 : Math.max(chunksForCount, chunksForMaterial);
   if (chunkCount <= 1) {
-    sourceChunks.push(text);
+    sourceChunks.push(personal ? sampleMaterial(text, 48_000) : text);
   } else {
     const sliceSize = Math.ceil(text.length / chunkCount);
     for (let i = 0; i < chunkCount; i += 1) {
@@ -427,7 +432,7 @@ export async function generateQuestionsFromText(
           // Small exact file job: the agent already had its job + correction.
           // Walking the direct chain here is what made members wait ~98s and
           // still get zero; fail honestly and fast instead.
-          if (singleCall && gatewayNormalizeConfigured(env as any)) throw gatewayError;
+          if ((personal || singleCall) && gatewayNormalizeConfigured(env as any)) throw gatewayError;
           console.warn('Gateway generation failed; falling back to the direct provider chain.', gatewayError);
         }
         const response = await callAiWithFallback(env, chunkMessages, AI_TEXT_FALLBACKS, {
@@ -519,7 +524,7 @@ export async function generateQuestionsFromText(
       if (keptPerType[t] > (fullQuota as any)[t]) allQuestions.splice(i, 1);
     }
   }
-  for (let topUpRound = 0; topUpRound < 8 && allQuestions.length < requestedCount && deadlineAt - Date.now() > 15_000; topUpRound += 1) {
+  for (let topUpRound = 0; topUpRound < (personal ? 1 : 8) && allQuestions.length < requestedCount && deadlineAt - Date.now() > (personal ? 120_000 : 15_000); topUpRound += 1) {
     try {
       const missing = Math.min(5, requestedCount - allQuestions.length);
       const fullQuota = typeQuota(requestedCount, allowedTypes as any);
