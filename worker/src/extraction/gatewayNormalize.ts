@@ -139,7 +139,13 @@ async function runGatewayFileJobInPool(
       message: envelope,
     }),
   });
-  if (!created.ok) throw new Error(`Gateway refused the normalization job (${created.status}).`);
+  if (!created.ok) {
+    // Name the gateway's own error code; never say "refused" here — that word
+    // maps to the provider-refusal member line and hid a 400 size rejection
+    // behind "providers tried smaller parts" (2026-12-30).
+    const errBody: any = await created.json().catch(() => null);
+    throw new Error(`Gateway create failed for ${input.kind} job (${created.status}: ${String(errBody?.error || 'unknown')}, envelope ${envelope.length} chars).`);
+  }
   const createdBody: any = await created.json().catch(() => null);
   const gatewayId = String(createdBody?.gateway_id || createdBody?.id || '');
   const readToken = typeof createdBody?.read_token === 'string' ? createdBody.read_token : '';

@@ -111,7 +111,10 @@ export function handleDirectGenerateStream(
       // recompute slices, so work can outlive every budget while heartbeat
       // keeps the client idle timer alive — no terminal row ever. Past the
       // hard cap, write the terminal row and close with an honest error.
-      const hardCapMs = input.amount > 0 && input.amount <= 5 ? 300_000 : 570_000;
+      // Personal Muse replies take minutes at every count; the 300s small-
+      // count cap killed the stream before a 570s-deadline reply could land.
+      const personalMode = (env as any).PERSONAL_MUSE_GATEWAY_MODE === '1' || (env as any).PERSONAL_MUSE_GATEWAY_MODE === 'true';
+      const hardCapMs = !personalMode && input.amount > 0 && input.amount <= 5 ? 300_000 : 570_000;
       let watchdogFired = false;
       const heartbeat = setInterval(() => {
         if (!watchdogFired && Date.now() - started > hardCapMs && claimTerminal()) {

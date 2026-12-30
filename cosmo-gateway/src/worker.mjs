@@ -40,9 +40,13 @@ const EXTRACT_KIND = 'extract-normalize';
 // separate daily counter: extraction and generation never share a budget.
 const GENERATE_KIND = 'generate-questions';
 const FILE_KINDS = new Set([EXTRACT_KIND, GENERATE_KIND]);
-const MAX_EXTRACT_MESSAGE = 16000;
-const MAX_EXTRACT_REPLY = 20000;
-const MAX_EXTRACT_BODY_BYTES = 65536;
+// Personal-Muse single job (2026-12-30): one job carries the whole prompt +
+// spread-sampled material (48k) + custom instruction, so the old 16k cap
+// rejected every large-file job at create (400) before it ever queued —
+// the member saw a provider-refusal line in <1min despite the 570s deadline.
+const MAX_EXTRACT_MESSAGE = 64000;
+const MAX_EXTRACT_REPLY = 60000; // 30 Arabic questions as JSON can pass 20k chars
+const MAX_EXTRACT_BODY_BYTES = 131072;
 const MAX_PENDING_EXTRACT_PER_USER = 12;
 const EXTRACT_DAILY_LIMIT = 600;
 const MAX_PENDING_GLOBAL = 200;
@@ -65,7 +69,7 @@ const DEFAULT_POOL_CONCURRENCY = 4;
 // up to ~28k chars). That size is honoured only from the authenticated
 // QuizSpace worker; an unauthenticated create keeps the small chat limit.
 const MAX_COSMO_MESSAGE = 32000;
-const MAX_BODY_BYTES_AUTHENTICATED = 131072;
+const MAX_BODY_BYTES_AUTHENTICATED = 262144; // 64k Arabic chars ~= 128k UTF-8 bytes + envelope
 
 function poolConcurrency(env) {
   const parsed = Number(env?.AGENT_POOL_CONCURRENCY);

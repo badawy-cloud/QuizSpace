@@ -290,6 +290,25 @@ const env = makeEnv({ CLIENT_TOKEN: 'client-secret-not-real' });
   assert(r.status === 200 && (await r.json()).claimed_until > claim.claimed_until - 1000, 'heartbeat extends the claim lease');
 }
 
+// --- personal-Muse single job size (2026-12-30 live failure) ---
+{
+  const env = makeEnv({ CLIENT_TOKEN: 'client-secret-not-real' });
+  // 48k sampled material + prompt + custom instruction ~= 55k chars, Arabic
+  // (2 UTF-8 bytes each): the old 16k message cap rejected this at create.
+  const big = JSON.stringify({ instruction: 'generate exactly 5 ' + 'مادة '.repeat(11000) });
+  let r = await call(env, 'POST', '/v1/messages',
+    { kind: 'generate-questions', request_id: 'req-big', user_ref: 'u_big', conversation_id: 'req-big', message: big },
+    auth('client-secret-not-real'));
+  assert(r.status === 201, 'large personal-Muse file job (55k chars) queued, not size-rejected');
+  const created = await r.json();
+  r = await call(env, 'POST', '/v1/assistant/claim', { id: created.id }, auth(env.ASSISTANT_TOKEN));
+  const claim = await r.json();
+  r = await call(env, 'POST', '/v1/assistant/reply',
+    { id: created.id, claim_token: claim.claim_token, reply: '{"questions":[' + 'سؤال '.repeat(6000) + ']}' },
+    auth(env.ASSISTANT_TOKEN));
+  assert(r.status === 200, 'large reply (30k chars) accepted');
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);
 console.log('ALL TESTS PASSED');
