@@ -16,6 +16,7 @@ import { printQuizPdfPro, quizPdfProBranding } from '../lib/quizPdfPro';
 import { QuizPdfExportDialog } from '../components/QuizPdfExportDialog';
 import ShinyText from '../components/ShinyText';
 import ElectricBorder from '../components/ElectricBorder';
+import BidiText from '../components/BidiText';
 import { QuizCardRow } from '../components/QuizCardRow';
 import { QuizHoldDeleteButton } from '../components/QuizHoldDeleteButton';
 
@@ -337,11 +338,11 @@ export function MyQuizzes({
                   </div>
 
                   <h3 onClick={() => onStartQuiz(quiz.id)} className="font-display font-black text-base sm:text-lg text-slate-900 dark:text-white line-clamp-2 leading-snug group-hover:text-sky-500 dark:group-hover:text-sky-400 transition-colors cursor-pointer">
-                    {quiz.title}
+                    <BidiText className="text-start">{quiz.title}</BidiText>
                   </h3>
-                  <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 line-clamp-2 leading-relaxed font-medium">
+                  <BidiText as="p" className="mt-1.5 text-start text-xs text-slate-500 dark:text-slate-400 line-clamp-2 leading-relaxed font-medium">
                     {quiz.description || (isAr ? 'اختبار تفاعلي شيق لقياس مستواك المعرفي.' : 'Interactive comprehension quiz.')}
-                  </p>
+                  </BidiText>
                   <div className="flex items-center gap-1.5 text-xs text-slate-400 dark:text-slate-500 font-semibold mt-3">
                     <Clock className="w-3 h-3 text-sky-400" />
                     <span>{isAr ? `الزمن المقدر: ~${estMinutes} دقائق` : `Est. time: ~${estMinutes} mins`}</span>

@@ -29,8 +29,15 @@ describe('app route shell contract', () => {
 
   it('covers the dynamic route prefixes the router reads from the pathname', () => {
     const prefixes = setMembers(worker, 'APP_ROUTE_PREFIXES');
-    for (const prefix of ['dashboard', 'quiz', 'profile', 'legal', 'offer', 'join']) {
+    for (const prefix of ['dashboard', 'quiz', 'quizzes', 'profile', 'creators', 'legal', 'offer', 'join', 'play', 'create']) {
       expect(prefixes).toContain(prefix);
+    }
+  });
+
+  it('serves clean public aliases without depending on the Accept header', () => {
+    const tabs = setMembers(worker, 'APP_ROUTE_TABS');
+    for (const tab of ['quizzes', 'pricing', 'help']) {
+      expect(tabs).toContain(tab);
     }
   });
 });

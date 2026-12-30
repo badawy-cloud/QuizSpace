@@ -57,11 +57,15 @@ const PAGES = {
 // Routes the app itself renders. A direct hit on one of these (for example /dashboard/billing, which used to
 // fall through to the 404 page and show an empty redirect screen) must return the app shell so the router can
 // read the tab from the pathname. Anything else still gets the real 404 page.
-const APP_ROUTE_PREFIXES = new Set(['dashboard', 'quiz', 'profile', 'legal', 'offer', 'join', 'main-content', 'apps']);
+const APP_ROUTE_PREFIXES = new Set([
+  'dashboard', 'quiz', 'quizzes', 'profile', 'creators', 'legal', 'offer', 'join', 'play',
+  'create', 'main-content', 'apps',
+]);
 const APP_ROUTE_TABS = new Set([
-  'landing', 'explore', 'categories', 'community', 'classrooms', 'bookmarks', 'achievements', 'leaderboard',
-  'analytics', 'billing', 'notifications', 'create', 'customization', 'aichat', 'whiteboard', 'my-quizzes', 'settings',
-  'support', 'admin', 'store', 'rewards', 'offers',
+  'landing', 'explore', 'quizzes', 'categories', 'community', 'classrooms', 'bookmarks', 'achievements', 'leaderboard',
+  'analytics', 'billing', 'pricing', 'notifications', 'create', 'customization', 'aichat', 'whiteboard', 'my-quizzes', 'settings',
+  'support', 'help', 'admin', 'store', 'rewards', 'offers',
+  'auth', 'login', 'signin', 'sign-in', 'register', 'signup',
 ]);
 
 function isAppRoute(path) {

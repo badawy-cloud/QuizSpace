@@ -262,10 +262,11 @@ export function ExploreSection({ quizzes, onStartQuiz, lang, onViewProfile, isPr
         <div data-guide="explore-search" className="relative w-full shrink-0 sm:w-72">
           <input
             type="text"
+            dir={isAr ? 'rtl' : 'ltr'}
             placeholder={isAr ? 'ابحث باسم الاختبار أو مجاله...' : 'Search quizzes by title or topic...'}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="w-full bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl py-3 px-4 pr-11 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 shadow-sm transition-all"
+            className="w-full bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl py-3 px-4 pr-11 text-start text-xs text-slate-900 dark:text-white focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 shadow-sm transition-all"
           />
           <Search className="w-4.5 h-4.5 text-slate-400 absolute top-3.5 right-3.5 pointer-events-none" />
           {search && (

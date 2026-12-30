@@ -170,11 +170,13 @@ function CategoryDriftRow({
   direction,
   drift,
   gridClassName,
+  cardDirection,
 }: {
   cards: React.ReactNode[];
   direction: 1 | -1;
   drift: boolean;
   gridClassName: string;
+  cardDirection: 'rtl' | 'ltr';
 }) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
@@ -230,8 +232,13 @@ function CategoryDriftRow({
   }
 
   return (
+    // The drift geometry is physical (a w-max track translated on x). In an RTL
+    // page the track anchors to the right and overflows to the left, so the
+    // same transform clipped the row at the left edge instead of looping it.
+    // Keep the track LTR and restore the reading direction inside each card.
     <div
       ref={viewportRef}
+      dir="ltr"
       className="overflow-hidden"
       onMouseEnter={pause}
       onMouseLeave={resume}
@@ -247,7 +254,7 @@ function CategoryDriftRow({
             style={copyIndex > 0 ? { pointerEvents: 'none' } : undefined}
           >
             {cards.map((card, cardIndex) => (
-              <div key={`${copyIndex}-${cardIndex}`} className={`${CATEGORY_CARD_WIDTH} shrink-0`}>
+              <div key={`${copyIndex}-${cardIndex}`} dir={cardDirection} className={`${CATEGORY_CARD_WIDTH} shrink-0`}>
                 {card}
               </div>
             ))}
@@ -359,10 +366,10 @@ export function CategoriesSection({ quizzes, onStartQuiz, lang, onViewProfile }:
           </span>
           <span>{isAr ? 'الفئات والمسارات الأكاديمية' : 'Academic Classifications'}</span>
         </h2>
-        <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1.5 font-medium">
+        <p dir={isAr ? 'rtl' : 'ltr'} className="text-start text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1.5 font-medium">
           {isAr ? 'تصفح مسارات علمية حية ومنتقاة بعناية لزيادة تحصيلك المعرفي والتفوق الأكاديمي.' : 'Browse selective knowledge paths targeted to maximize scientific achievements.'}
         </p>
-        <p className="text-xs text-slate-400 dark:text-slate-500 mt-1">
+        <p dir={isAr ? 'rtl' : 'ltr'} className="text-start text-xs text-slate-400 dark:text-slate-500 mt-1">
           {isAr
             ? 'كل اختبار بيتحط في مسار واحد حسب مادته، والذكاء الاصطناعي هو اللي بيحدده وقت الإنشاء أو الاستخراج. اضغط على مسار تشوف اختباراته.'
             : 'Each quiz is filed under one subject, chosen by the AI when the quiz is created or extracted. Tap a track to see its quizzes.'}
@@ -376,6 +383,7 @@ export function CategoriesSection({ quizzes, onStartQuiz, lang, onViewProfile }:
             key={`category-row-${rowIndex}`}
             direction={rowIndex % 2 === 0 ? 1 : -1}
             drift={isWide}
+            cardDirection={isAr ? 'rtl' : 'ltr'}
             gridClassName="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4"
             cards={row.map((cat, idx) => renderCategoryCard(cat, rowIndex * 5 + idx))}
           />

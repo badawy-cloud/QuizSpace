@@ -131,6 +131,8 @@ export function InteractiveQuizCard({
   // True while a PDF or print copy is being prepared, so the buttons say so instead of looking dead.
   const [pdfBusy, setPdfBusy] = useState(false);
   const [pdfSettingsOpen, setPdfSettingsOpen] = useState(false);
+  const [quizPreviewOpen, setQuizPreviewOpen] = useState(false);
+  const [quizPreviewLoading, setQuizPreviewLoading] = useState(false);
 
   // The catalog list no longer ships the questions array (it is the whole
   // payload), so a card loads its own questions the moment a panel needs them:
@@ -178,6 +180,17 @@ export function InteractiveQuizCard({
     setPdfExamDate(new Date().toLocaleDateString(isAr ? 'ar-EG-u-nu-latn' : 'en-US'));
     setPdfScore('');
     setPdfSettingsOpen(true);
+  };
+
+  // Preview means looking at the quiz itself. It used to open the export
+  // setup, so the button promised one thing and delivered another; PDF and
+  // print keep their own buttons and their own dialog.
+  const openQuizPreview = (event?: React.MouseEvent) => {
+    event?.stopPropagation();
+    setExportMenuOpen(false);
+    setQuizPreviewOpen(true);
+    setQuizPreviewLoading(true);
+    void ensureQuestions().finally(() => setQuizPreviewLoading(false));
   };
 
   const downloadPdf = async (variant: QuizPdfVariant) => {
@@ -437,6 +450,68 @@ export function InteractiveQuizCard({
     document.body,
   ) : null;
 
+  const quizPreviewPanel = quizPreviewOpen && typeof document !== 'undefined' ? createPortal(
+    <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-slate-950/70 p-3 backdrop-blur-md" onClick={() => setQuizPreviewOpen(false)} role="dialog" aria-modal="true" aria-labelledby={`quiz-preview-title-${quiz.id}`}>
+      <div className="uipro-glass-surface flex max-h-[94vh] w-full max-w-2xl flex-col overflow-hidden rounded-[28px] border border-[#007472]/20 shadow-2xl dark:border-[#2AC3BB]/20" onClick={(event) => event.stopPropagation()} dir={isAr ? 'rtl' : 'ltr'}>
+        <div className="flex items-start justify-between gap-3 border-b border-slate-200/80 bg-gradient-to-r from-[#007472]/10 via-[#2AC3BB]/5 to-transparent px-5 py-4 dark:border-slate-800/80">
+          <div className="min-w-0">
+            <h3 id={`quiz-preview-title-${quiz.id}`} className="flex items-center gap-2 text-base font-black text-slate-900 dark:text-white">
+              <Eye className="h-5 w-5 shrink-0 text-[#007472] dark:text-[#2AC3BB]" />
+              <BidiText className="text-start">{quiz.title}</BidiText>
+            </h3>
+            {quiz.description && (
+              <BidiText as="p" className="mt-1 text-start text-xs font-bold leading-5 text-slate-500 dark:text-slate-400">{quiz.description}</BidiText>
+            )}
+            <p className="mt-1 text-xs font-bold text-slate-400">
+              {quizQuestionCount(quiz)} {isAr ? 'سؤال' : 'questions'}
+              {quiz.category ? ` · ${quiz.category}` : ''}
+            </p>
+          </div>
+          <button type="button" onClick={() => setQuizPreviewOpen(false)} className="rounded-xl p-2 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800" aria-label={isAr ? 'إغلاق' : 'Close'}><X className="h-4 w-4" /></button>
+        </div>
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4 sm:p-5">
+          {quizPreviewLoading && questions.length === 0 ? (
+            <div className="flex items-center justify-center gap-2 py-10 text-xs font-black text-slate-500 dark:text-slate-400">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              {isAr ? 'جارٍ تحميل أسئلة المعاينة...' : 'Loading preview questions...'}
+            </div>
+          ) : questions.length === 0 ? (
+            <p className="py-10 text-center text-xs font-bold leading-6 text-slate-500 dark:text-slate-400">
+              {isAr ? 'تعذر تحميل أسئلة المعاينة حالياً. افتح الاختبار مباشرة أو حاول مرة أخرى.' : 'Preview questions could not be loaded right now. Open the quiz directly or try again.'}
+            </p>
+          ) : questions.map((question, questionIndex) => (
+            <section key={question.id || questionIndex} className="rounded-2xl border border-slate-200/80 bg-white/70 p-4 dark:border-slate-800 dark:bg-slate-900/60">
+              <div className="flex items-start gap-2">
+                <span className="shrink-0 rounded-lg bg-[#007472]/10 px-2 py-1 text-xs font-black text-[#007472] dark:text-[#2AC3BB]">{questionIndex + 1}</span>
+                <BidiText as="h4" className="min-w-0 flex-1 text-start text-sm font-black leading-6 text-slate-900 dark:text-white">{question.text}</BidiText>
+              </div>
+              {question.options?.length > 0 && (
+                <ul className="mt-3 space-y-1.5">
+                  {question.options.map((option, optionIndex) => (
+                    <li key={optionIndex} className="rounded-xl bg-slate-50 px-3 py-2 dark:bg-slate-800/70">
+                      <BidiText className="text-start text-xs font-bold leading-5 text-slate-600 dark:text-slate-300">{option}</BidiText>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          ))}
+        </div>
+        <div className="border-t border-slate-200/80 p-4 dark:border-slate-800/80">
+          <button
+            type="button"
+            onClick={() => { setQuizPreviewOpen(false); onStartQuiz(quiz.id); }}
+            className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#EE8361] px-4 py-3 text-xs font-black text-[#14100c] shadow-md shadow-[#EE8361]/25 transition hover:brightness-110"
+          >
+            <Play className="h-4 w-4 fill-current" />
+            {t?.startPlayBtn || (isAr ? 'ابدأ الاختبار' : 'Start quiz')}
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  ) : null;
+
   const pdfSettingsPanel = pdfSettingsOpen && typeof document !== 'undefined' ? createPortal(
     <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-slate-950/70 p-3 backdrop-blur-md" onClick={() => setPdfSettingsOpen(false)} role="dialog" aria-modal="true" aria-labelledby={`pdf-settings-title-${quiz.id}`}>
       <div className="uipro-glass-surface flex max-h-[94vh] w-full max-w-3xl flex-col overflow-hidden rounded-[28px] border border-[#007472]/20 shadow-2xl dark:border-[#2AC3BB]/20" onClick={(event) => event.stopPropagation()} dir={isAr ? 'rtl' : 'ltr'}>
@@ -507,7 +582,7 @@ export function InteractiveQuizCard({
             <h4 className="font-display font-black text-base text-slate-800 dark:text-slate-100 group-hover:text-primary transition-colors duration-200">
               {quiz.title}
             </h4>
-            <BidiText as="p" className="text-xs text-slate-500 dark:text-slate-400 leading-normal line-clamp-1">
+            <BidiText as="p" className="text-start text-xs text-slate-500 dark:text-slate-400 leading-normal line-clamp-1">
               {quiz.description || (isAr ? 'لم يتم كتابة وصف.' : 'No description.')}
             </BidiText>
             <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-400 font-bold justify-end md:justify-start">
@@ -550,7 +625,7 @@ export function InteractiveQuizCard({
           </button>
           {exportMenuOpen && (
             <div ref={exportMenuRef} data-card-action="export" className="absolute end-0 bottom-full mb-2 z-[90] w-44 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-2xl dark:border-slate-700 dark:bg-slate-900" dir={isAr ? 'rtl' : 'ltr'}>
-              <button type="button" onClick={openPdfSettings} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-black text-slate-700 hover:bg-[#007472]/5 dark:text-slate-200 dark:hover:bg-[#007472]/20"><Eye className="h-4 w-4 text-[#007472] dark:text-[#2AC3BB]" />{isAr ? 'معاينة الاختبار' : 'Preview quiz'}</button>
+              <button type="button" onClick={openQuizPreview} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-black text-slate-700 hover:bg-[#007472]/5 dark:text-slate-200 dark:hover:bg-[#007472]/20"><Eye className="h-4 w-4 text-[#007472] dark:text-[#2AC3BB]" />{isAr ? 'معاينة الاختبار' : 'Preview quiz'}</button>
               <button type="button" onClick={openPdfSettings} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-black text-slate-700 hover:bg-[#007472]/5 dark:text-slate-200 dark:hover:bg-[#007472]/20"><Download className="h-4 w-4 text-[#007472] dark:text-[#2AC3BB]" />{isAr ? 'تصدير PDF احترافي' : 'Export professional PDF'}</button>
               <button type="button" onClick={openPdfSettings} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-black text-slate-700 hover:bg-[#007472]/5 dark:text-slate-200 dark:hover:bg-[#007472]/20"><Printer className="h-4 w-4 text-[#007472] dark:text-[#2AC3BB]" />{isAr ? 'طباعة' : 'Print'}</button>
             </div>
@@ -612,6 +687,7 @@ export function InteractiveQuizCard({
         </div>
       </ParallaxTiltCard>
       {attemptsPanel}
+    {quizPreviewPanel}
     {pdfSettingsPanel}
       </>
     );
@@ -662,7 +738,7 @@ export function InteractiveQuizCard({
           <h4 className="font-display font-black text-lg text-slate-900 dark:text-slate-100 group-hover:text-primary transition-colors duration-200 leading-snug line-clamp-2 min-h-[3.5rem]">
             {quiz.title}
           </h4>
-          <BidiText as="p" className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed line-clamp-2 min-h-8 font-medium">
+          <BidiText as="p" className="text-start text-xs text-slate-500 dark:text-slate-400 leading-relaxed line-clamp-2 min-h-8 font-medium">
             {quiz.description || (isAr ? 'اختبار تفاعلي مميز لقياس مهاراتك ومعارفك في هذا المجال.' : 'An interactive knowledge challenge to test your skills.')}
           </BidiText>
 
@@ -792,14 +868,15 @@ export function InteractiveQuizCard({
           </button>
           {exportMenuOpen && (
             <div ref={exportMenuRef} data-card-action="export" className="absolute end-0 bottom-full mb-2 z-[90] w-48 rounded-2xl border border-slate-200/80 bg-white/95 p-1.5 shadow-2xl backdrop-blur-xl dark:border-slate-700 dark:bg-slate-900/95" dir={isAr ? 'rtl' : 'ltr'}>
-              <button type="button" onClick={openPdfSettings} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-black text-slate-700 dark:text-slate-200 hover:bg-primary/10 hover:text-primary transition-colors"><Eye className="h-4 w-4 text-primary" />{isAr ? 'معاينة الاختبار' : 'Preview quiz'}</button>
+              <button type="button" onClick={openQuizPreview} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-black text-slate-700 dark:text-slate-200 hover:bg-primary/10 hover:text-primary transition-colors"><Eye className="h-4 w-4 text-primary" />{isAr ? 'معاينة الاختبار' : 'Preview quiz'}</button>
               <button type="button" onClick={openPdfSettings} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-black text-slate-700 dark:text-slate-200 hover:bg-primary/10 hover:text-primary transition-colors"><Download className="h-4 w-4 text-primary" />{isAr ? 'تصدير PDF احترافي' : 'Export professional PDF'}</button>
               <button type="button" onClick={openPdfSettings} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-black text-slate-700 dark:text-slate-200 hover:bg-primary/10 hover:text-primary transition-colors"><Printer className="h-4 w-4 text-primary" />{isAr ? 'طباعة' : 'Print'}</button>
             </div>
           )}
           <button
             type="button"
-            onClick={openPdfSettings}
+            data-card-action="preview"
+            onClick={openQuizPreview}
             className="flex shrink-0 whitespace-nowrap items-center justify-center gap-1.5 px-3 h-10 rounded-xl border border-slate-200/80 bg-transparent hover:bg-slate-100/80 dark:border-white/15 dark:hover:bg-white/10 text-slate-700 dark:text-slate-100 font-bold text-xs transition-all cursor-pointer"
           >
             <Eye className="w-4 h-4" />
@@ -820,6 +897,7 @@ export function InteractiveQuizCard({
       </div>
     </ParallaxTiltCard>
     {attemptsPanel}
+    {quizPreviewPanel}
     {pdfSettingsPanel}
     {essayReviewOpen && (
       <React.Suspense fallback={null}>

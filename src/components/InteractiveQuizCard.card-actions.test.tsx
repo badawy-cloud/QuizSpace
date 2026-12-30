@@ -21,7 +21,7 @@ const quiz = {
   description: 'مراجعة',
   creatorId: 'maker-1',
   creatorName: 'Maker',
-  questions: [],
+  questions: [{ id: 'q1', type: 'mcq', text: 'ما وظيفة الكبد؟', options: ['إنتاج الصفراء', 'ضخ الدم'], correctIndex: 0 }],
   totalPlays: 3,
   rating: 4.5,
   createdAt: new Date().toISOString(),
@@ -73,6 +73,16 @@ describe('who sees the card actions', () => {
     expect(container.querySelector('[data-card-action="edit"]')).not.toBeNull();
     expect(container.querySelector('[data-card-action="delete"]')).not.toBeNull();
     expect((container.querySelector('[data-card-action="attempts"]') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('opens a quiz preview, not the export setup, from Preview', () => {
+    const { container } = view({ currentUserId: 'someone-else' });
+    const preview = container.querySelector('[data-card-action="preview"]') as HTMLButtonElement;
+    expect(preview).not.toBeNull();
+    fireEvent.click(preview);
+    expect(document.body.textContent).toContain('ما وظيفة الكبد؟');
+    expect(document.body.textContent).toContain('إنتاج الصفراء');
+    expect(document.body.textContent).not.toContain('معاينة وتجهيز التصدير');
   });
 
   it('gives a plain account none of them', () => {

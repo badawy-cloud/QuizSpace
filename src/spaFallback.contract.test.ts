@@ -23,7 +23,7 @@ describe('spa fallback contract', () => {
     expect(notFound).toContain(
       "if (!/(^|\\.)github\\.io$/i.test(location.hostname) && (location.pathname !== '/' || location.search)) {",
     );
-    expect(notFound).toContain("location.replace('https://www.quiz-space.live/' + location.hash);");
+    expect(notFound).toContain("location.replace('https://www.quiz-space.live/#' + location.pathname + location.search + location.hash);");
   });
 
   it('keeps the old Pages host redirecting to the canonical host', () => {

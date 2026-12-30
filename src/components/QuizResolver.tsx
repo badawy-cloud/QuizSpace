@@ -37,6 +37,7 @@ import { quizResultHeadline } from '../lib/quizResultHeading';
 import { CosmoMascot } from './mascot/CosmoMascot';
 import { QuizCompanion, useAnswerCompanion, type CompanionOutcome } from './mascot/QuizCompanion';
 import { QuizCompanionRail, QuizProgressRail } from './QuizDesktopRails';
+import BidiText from './BidiText';
 
 import { translations } from '../lib/i18n';
 import { CountUp, ShinyText } from './reactbits';
@@ -1829,6 +1830,19 @@ export default function QuizResolver({
           </div>
         )}
       </div>
+
+      {!isQuizCompleted && (
+        <div className="print:hidden">
+          <h1 className="font-display text-xl font-black leading-snug text-slate-900 dark:text-white sm:text-2xl">
+            <BidiText className="text-start">{quiz.title}</BidiText>
+          </h1>
+          {quiz.description && (
+            <BidiText as="p" className="mt-1 line-clamp-2 text-start text-xs font-medium leading-6 text-slate-500 dark:text-slate-400 sm:text-sm">
+              {quiz.description}
+            </BidiText>
+          )}
+        </div>
+      )}
 
       {/* Solving Phase layout */}
       {!isQuizCompleted ? (
