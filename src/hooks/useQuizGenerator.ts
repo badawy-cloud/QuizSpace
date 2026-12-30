@@ -627,7 +627,7 @@ export function useQuizGenerator() {
         if (!fileForStream) throw new Error('لم يتم العثور على محتوى المستند.');
         // Temp storage first, then the file goes to the agent with the
         // generation instructions (count/types in customInstruction).
-        setProgress({ current: 0, total: 1, percentage: 3, stage: 'analyzing', message: 'جارٍ رفع الملف للتخزين المؤقت…' });
+        setProgress({ current: 0, total: 1, percentage: 3, stage: 'analyzing', message: 'بيتم تجهيز الملف…' });
         const tempPath = await uploadTempGenerateFile(fileForStream);
         // Backup copy in the same request for files that fit the body:
         // if the temp-storage download fails or returns non-file bytes,
@@ -649,7 +649,7 @@ export function useQuizGenerator() {
             current: 0,
             total: 1,
             percentage: event.percentage ?? 5,
-            stage: (event.percentage ?? 0) >= 50 ? 'generating' : 'analyzing',
+            stage: event.stage === 'generating' ? 'generating' : event.stage === 'checking' ? 'scanning' : 'analyzing',
             message: event.message || 'جارٍ توليد الأسئلة من شرح الملف…',
           }),
           'generate',
