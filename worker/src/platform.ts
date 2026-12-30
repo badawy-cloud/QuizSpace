@@ -72,6 +72,9 @@ export interface Env {
   COSMO_USERREF_SECRET?: string;
   COSMO_CLIENT_TOKEN?: string;
   COSMO_ASSISTANT_TOKEN?: string;
+  /** '1': owner's personal Muse claims gateway jobs and does the work
+   * itself; this worker queues + polls only, no provider-model converter. */
+  PERSONAL_MUSE_GATEWAY_MODE?: string;
   /** Isolated agent pool bound (extraction/generation/Cosmo). Default 4, clamped 1..16. */
   AGENT_POOL_CONCURRENCY?: string;
   /** How many agent jobs may queue when every pool slot is busy. Default 64. */

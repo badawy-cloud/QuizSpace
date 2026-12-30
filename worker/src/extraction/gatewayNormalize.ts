@@ -30,6 +30,12 @@ export interface GatewayNormalizeEnv {
   COSMO_GATEWAY?: { fetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> };
   COSMO_CLIENT_TOKEN?: string;
   COSMO_ASSISTANT_TOKEN?: string;
+  /** Owner's original design (2026-12-30): his personal Muse receives the
+   * gateway job (file material + prompt) and does the work itself, replying
+   * through the gateway. When '1', this worker only queues and polls — it
+   * never claims the job and never calls a provider model (no Gemini
+   * converter). Default off: the isolated pool agent runs as before. */
+  PERSONAL_MUSE_GATEWAY_MODE?: string;
   AGENT_POOL_CONCURRENCY?: string;
   AGENT_POOL_MAX_QUEUE?: string;
   [key: string]: unknown;
@@ -130,6 +136,42 @@ async function runGatewayFileJobInPool(
   const readToken = typeof createdBody?.read_token === 'string' ? createdBody.read_token : '';
   if (!gatewayId || createdBody?.request_id !== input.requestId || createdBody?.uid !== input.uid) {
     throw new Error('Gateway reply did not carry this request_id/uid.');
+  }
+
+  // Personal-Muse mode: the job stays pending for the owner's Muse, which
+  // is woken by a hook on the gateway queue, claims it, does the work from
+  // the prompt+material envelope, and replies. This worker only polls the
+  // same gateway_id below. No claim, no provider call, no fallback model:
+  // on deadline the member gets an honest timeout, never a silent Gemini
+  // substitution the owner explicitly removed.
+  const personalMuseMode = env.PERSONAL_MUSE_GATEWAY_MODE === '1' || env.PERSONAL_MUSE_GATEWAY_MODE === 'true';
+  if (personalMuseMode) {
+    while (true) {
+      const status = await fetchFn(`${base}/v1/messages/${encodeURIComponent(gatewayId)}`, {
+        headers: readToken ? { 'x-read-token': readToken } : undefined,
+      });
+      if (status.ok) {
+        const body: any = await status.json().catch(() => null);
+        if (body?.status === 'done' && typeof body.reply === 'string' && body.reply.trim()) {
+          if (body.request_id !== input.requestId || body.uid !== input.uid) {
+            throw new Error('Gateway result did not carry this request_id/uid.');
+          }
+          if (input.validateResponse) input.validateResponse(body.reply);
+          return {
+            canonicalText: body.reply,
+            provider: 'personal-muse',
+            requestId: input.requestId,
+            gatewayId,
+            uid: input.uid,
+          };
+        }
+        if (body?.fallback || body?.status === 'expired') {
+          throw new Error('Personal Muse gateway job expired before a reply.');
+        }
+      }
+      if (nowFn() >= deadline) throw new Error('Personal Muse gateway job timed out waiting for a reply.');
+      await sleepFn(Math.min(POLL_MS, Math.max(0, deadline - nowFn())));
+    }
   }
 
   // Claim as the isolated pool agent, then run the model. Pool-busy is

@@ -19,6 +19,9 @@
 // - Idempotency-Key on create prevents duplicate queue entries on retries.
 
 const TTL_MS = 10 * 60 * 1000;
+// File jobs in personal-Muse mode wait for a hook wake + agent spawn, so
+// they get a longer queue life; still bounded and swept after expiry.
+const FILE_TTL_MS = 30 * 60 * 1000;
 const CLAIM_LEASE_MS = 2 * 60 * 1000;
 const DONE_RETENTION_MS = 30 * 60 * 1000;
 const MAX_MESSAGE = 4000;
@@ -236,6 +239,23 @@ export async function handle(req, env = {}) {
     return json({ ok: true, service: 'cosmo-gateway', version: '2.3.0-agent-pool', pool_concurrency: poolConcurrency(env) });
   }
 
+  // Wake signal for the owner's Muse hook: counts only, never ids or
+  // content, so the polling hook needs no secret. Claiming/replying still
+  // require ASSISTANT_TOKEN.
+  if (path === '/v1/assistant/pending-count') {
+    if (req.method !== 'GET') return json({ error: 'method_not_allowed' }, 405);
+    if (await rateLimited(env, `pendingcount:${ip}`, 120)) return json({ error: 'rate_limited' }, 429);
+    const all = (await storeList(env, 'msg:')).map(([, v]) => v);
+    const pending = all.filter(m => m.status === 'pending' && now() <= m.expires_at);
+    const oldest = pending.reduce((a, m) => Math.min(a, m.created_at), Number.POSITIVE_INFINITY);
+    return json({
+      pending: pending.length,
+      file_pending: pending.filter(m => FILE_KINDS.has(m.kind)).length,
+      oldest_age_ms: pending.length ? now() - oldest : 0,
+      pool: poolStats(env, all),
+    });
+  }
+
   // 1) Client creates a message
   if (path === '/v1/messages') {
     if (req.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
@@ -319,7 +339,7 @@ export async function handle(req, env = {}) {
       user_ref: userRef, conversation_id: conversationId,
       status: 'pending', reply: null, claimed_until: null, claim_token_hash: null,
       read_token_hash: await sha256Hex(readToken),
-      created_at: now(), expires_at: now() + TTL_MS,
+      created_at: now(), expires_at: now() + (FILE_KINDS.has(kind) ? FILE_TTL_MS : TTL_MS),
     };
     await storePut(env, `msg:${m.id}`, m);
     if (idemKey) await storePut(env, `idem:${idemKey}`, { id: m.id, read_token: readToken, expires_at: m.expires_at });
@@ -379,7 +399,7 @@ export async function handle(req, env = {}) {
       return json({ messages, pool });
     }
 
-    if (path === '/v1/assistant/claim' || path === '/v1/assistant/reply') {
+    if (path === '/v1/assistant/claim' || path === '/v1/assistant/reply' || path === '/v1/assistant/heartbeat') {
       if (req.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
       const { body, error, status } = await readJson(req, MAX_EXTRACT_BODY_BYTES);
       if (error) return json({ error }, status || 400);
@@ -408,6 +428,17 @@ export async function handle(req, env = {}) {
         m.claim_token_hash = await sha256Hex(claimToken);
         await storePut(env, `msg:${m.id}`, m);
         return json({ id: m.id, status: 'claimed', claimed_until: m.claimed_until, claim_token: claimToken });
+      }
+      if (path.endsWith('/heartbeat')) {
+        // Personal Muse processing can outlive the 2-minute lease; only the
+        // claim holder may extend it, bounded by the job expiry.
+        const presented = typeof body.claim_token === 'string' ? body.claim_token : null;
+        if (!presented || !m.claim_token_hash || (await sha256Hex(presented)) !== m.claim_token_hash) {
+          return json({ error: 'bad_claim_token' }, 403);
+        }
+        m.claimed_until = Math.min(now() + CLAIM_LEASE_MS, m.expires_at);
+        await storePut(env, `msg:${m.id}`, m);
+        return json({ id: m.id, status: 'claimed', claimed_until: m.claimed_until });
       }
       // Reply: if a claim token was issued, the replier must present it
       // (when presented it must match; ENFORCE_CLAIM_TOKEN=1 makes it required).

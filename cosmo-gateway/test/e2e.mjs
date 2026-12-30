@@ -269,6 +269,27 @@ const auth = t => ({ authorization: `Bearer ${t}` });
   assert(body.pool && body.pool.concurrency === 4, 'status reports the default pool bound of 4');
 }
 
+// --- personal-Muse wake signal + heartbeat (2026-12-30) ---
+{
+const env = makeEnv({ CLIENT_TOKEN: 'client-secret-not-real' });
+  let r = await call(env, 'POST', '/v1/messages',
+    { kind: 'generate-questions', request_id: 'req-pm', user_ref: 'u_pm', conversation_id: 'req-pm', message: '{"instruction":"generate 5"}' },
+    auth('client-secret-not-real'));
+  assert(r.status === 201, 'personal-muse file job queued');
+  const created = await r.json();
+  assert(created.expires_at - created.created_at === 30 * 60 * 1000, 'file job TTL is 30 minutes');
+  r = await call(env, 'GET', '/v1/assistant/pending-count');
+  const counts = await r.json();
+  assert(r.status === 200 && counts.pending === 1 && counts.file_pending === 1 && !('messages' in counts),
+    'pending-count wakes the hook with counts only, no ids or content');
+  r = await call(env, 'POST', '/v1/assistant/claim', { id: created.id }, auth(env.ASSISTANT_TOKEN));
+  const claim = await r.json();
+  r = await call(env, 'POST', '/v1/assistant/heartbeat', { id: created.id, claim_token: 'forged' }, auth(env.ASSISTANT_TOKEN));
+  assert(r.status === 403, 'heartbeat with forged claim token refused');
+  r = await call(env, 'POST', '/v1/assistant/heartbeat', { id: created.id, claim_token: claim.claim_token }, auth(env.ASSISTANT_TOKEN));
+  assert(r.status === 200 && (await r.json()).claimed_until > claim.claimed_until - 1000, 'heartbeat extends the claim lease');
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);
 console.log('ALL TESTS PASSED');

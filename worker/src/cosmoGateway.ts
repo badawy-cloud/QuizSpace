@@ -253,7 +253,8 @@ export async function tryCosmoGateway(
       // it and we only poll. Without the assistant token there is no
       // self-claim and the turn waits for an external agent, as before.
       let answeredByPool = false;
-      while (env.COSMO_ASSISTANT_TOKEN && nowFn() < deadline) {
+      const personalMuseMode = env.PERSONAL_MUSE_GATEWAY_MODE === '1' || env.PERSONAL_MUSE_GATEWAY_MODE === 'true';
+      while (!personalMuseMode && env.COSMO_ASSISTANT_TOKEN && nowFn() < deadline) {
         const claimed = await gatewayFetch('/v1/assistant/claim', {
           method: 'POST',
           headers: { 'content-type': 'application/json', authorization: `Bearer ${env.COSMO_ASSISTANT_TOKEN}` },
