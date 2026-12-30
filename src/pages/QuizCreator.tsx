@@ -3386,6 +3386,12 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
                 <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 font-medium leading-relaxed max-w-md mx-auto">
                   {safeExtractionProgressMessage(overlayProgress?.message, isAr)}
                 </p>
+                {isProcessingOcr && (fileRunModeRef.current ?? extractionMode) === 'generate' && (() => {
+                  const sizeMb = uploadedFile ? uploadedFile.size / (1024 * 1024) : 0;
+                  const low = Math.max(1, Math.round(1 + targetCount / 12 + sizeMb));
+                  const high = low + 2;
+                  return <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 font-bold leading-relaxed max-w-md mx-auto">{isAr ? `كل ما الملف كان أكبر، أخد وقت أطول — فمتقلقش. الوقت التقريبي من ${low} لـ${high} دقائق.` : `Larger files take longer — don't worry. Estimated time: ${low}–${high} minutes.`}</p>;
+                })()}
                 {isProcessingOcr && ocrProgress && (
                   <ol className="mx-auto flex max-w-md items-center justify-center gap-1.5" aria-label={isAr ? 'مراحل معالجة الملف' : 'File processing stages'}>
                     {([
