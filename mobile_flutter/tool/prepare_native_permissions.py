@@ -11,6 +11,9 @@ import android.app.DownloadManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.AlarmManager
+import android.os.Process
+import android.os.SystemClock
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.content.ComponentName
@@ -104,6 +107,7 @@ class MainActivity : FlutterActivity() {
                 "enqueue" -> enqueueUpdate(call, result)
                 "clear" -> clearUpdate(call.argument<String>("version"), result)
                 "verifyApk" -> result.success(verifyApk(call.argument<String>("path") ?: ""))
+                "restartApp" -> { result.success(null); restartApp() }
                 else -> result.notImplemented()
             }
         }
@@ -164,6 +168,17 @@ class MainActivity : FlutterActivity() {
      * manager rather than from anything the app carries, so a repackaged APK
      * reports the repackager's certificate and not ours.
      */
+    private fun restartApp() {
+        val launch = packageManager.getLaunchIntentForPackage(packageName) ?: return
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val pending = PendingIntent.getActivity(this, 4103, launch,
+            PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        (getSystemService(Context.ALARM_SERVICE) as AlarmManager).set(
+            AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime() + 250, pending)
+        finishAffinity()
+        Process.killProcess(Process.myPid())
+    }
+
     private fun signingIdentity(): Map<String, Any?> {
         val digests = mutableListOf<String>()
         var subject = ""

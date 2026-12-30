@@ -8,6 +8,7 @@ import '../services/app_update_service.dart';
 import '../services/native_release_policy.dart';
 import '../services/background_download_service.dart';
 import '../services/permissions_service.dart';
+import '../services/shorebird_patch_service.dart';
 import '../design/qs_splash.dart';
 import '../design/qs_tokens.dart';
 import '../design/qs_widgets.dart';
@@ -40,12 +41,16 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
   bool _optionalExpanded = false;
   int? _dismissedRun;
   String? _error;
+  final _patch = ShorebirdPatchService();
+  bool _patchReady = false;
+  bool _patchDismissed = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _checkForUpdate();
+    _checkPatch();
   }
 
   @override
@@ -67,6 +72,33 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
     final last = _lastCheck;
     if (last != null && DateTime.now().difference(last) < _recheckAfter) return;
     _checkForUpdate();
+    _checkPatch();
+    _checkPatch();
+  }
+
+  Future<void> _checkPatch() async {
+    try {
+      final ready = await _patch.checkAndDownload();
+      if (mounted && ready) setState(() => _patchReady = true);
+    } catch (_) {}
+  }
+
+  Widget _withPatchBanner(Widget child) {
+    if (!_patchReady || _patchDismissed) return child;
+    return Column(children: [
+      MaterialBanner(
+        content: const Text('نزل تحديث سريع، أعد فتح التطبيق عشان يشتغل'),
+        actions: [
+          TextButton(
+              onPressed: () => setState(() => _patchDismissed = true),
+              child: const Text('بعدين')),
+          FilledButton(
+              onPressed: () => _patch.restartApp(),
+              child: const Text('أعد الفتح')),
+        ],
+      ),
+      Expanded(child: child),
+    ]);
   }
 
   Future<void> _checkForUpdate() async {
@@ -250,12 +282,12 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
       return const QsSplashView();
     }
     final update = _update;
-    if (update == null) return widget.child;
+    if (update == null) return _withPatchBanner(widget.child);
     final optional = !update.mandatory;
     if (optional &&
         (_optionalDismissed && _dismissedRun == update.buildNumber) &&
         !_optionalExpanded) {
-      return widget.child;
+      return _withPatchBanner(widget.child);
     }
     if (optional && !_optionalExpanded) {
       return Stack(

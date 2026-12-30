@@ -125,18 +125,21 @@ class _ConnectivityIcon extends StatelessWidget {
           label: label,
           child: Tooltip(
             message: label,
+            // Same pill as the selected «الرئيسية» bottom-nav item
+            // (Youssef, Dec 30): accent fill, ink icon, in the header.
             child: Material(
-              color: t.ink,
-              shape: const CircleBorder(),
+              color: t.brass,
+              shape: const StadiumBorder(),
               child: Padding(
-                padding: const EdgeInsets.all(8),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                 child: Badge(
                   isLabelVisible: pending > 0,
                   label: Text('$pending'),
                   child: Icon(
                     offline ? Icons.wifi_off_rounded : Icons.wifi_rounded,
                     size: 18,
-                    color: t.brassBright,
+                    color: t.ink,
                   ),
                 ),
               ),

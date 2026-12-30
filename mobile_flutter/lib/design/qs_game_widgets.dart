@@ -495,7 +495,8 @@ class _QsOdometerState extends State<QsOdometer>
   int get _value => math.max(0, widget.value);
 
   List<int> _digitsOf(int value, int length) {
-    final text = value.toString().padLeft(length, '0');
+    final padded = value.toString().padLeft(length, '0');
+    final text = padded.substring(padded.length - length);
     return [for (final unit in text.codeUnits) unit - 0x30];
   }
 
@@ -520,10 +521,9 @@ class _QsOdometerState extends State<QsOdometer>
     if (oldWidget.style != widget.style) _measure();
     if (oldWidget.value == widget.value) return;
     final oldValue = math.max(0, oldWidget.value);
-    final length = math.max(
-      oldValue.toString().length,
-      _value.toString().length,
-    );
+    // Never keep leading-zero columns from a longer previous value:
+    // 3740 → 91 must read «91», not «0091» (Youssef, Dec 30).
+    final length = _value.toString().length;
     final fromDigits = _digitsOf(oldValue, length);
     final toDigits = _digitsOf(_value, length);
     final rising = _value >= oldValue;
