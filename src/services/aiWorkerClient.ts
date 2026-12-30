@@ -669,6 +669,7 @@ export interface StreamProgress {
   total?: number;
   questionsExtracted?: number;
   percentage?: number;
+  stage?: 'preparing' | 'checking' | 'generating';
   quiz?: GeneratedQuiz;
   message?: string;
   warning?: string;
@@ -704,7 +705,7 @@ export async function generateQuizFromFileStreaming(
   const streamUrl = getApiUrl('/api/ai/generate-file/stream');
   // Network evidence in console: exact host+path and the id the server logs.
   console.info('[generate-file] request', requestId, streamUrl);
-  onProgress?.({ type: 'init', percentage: 2, message: `جارٍ إرسال الملف للايجنت… (رقم الطلب: ${requestId.slice(0, 8)})` });
+  onProgress?.({ type: 'init', percentage: 2, stage: 'preparing', message: 'بيتم تجهيز الملف…' });
   // One budget contract: heartbeat every 8s, idle abort 60s, total cap
   // 600s — matching the worker job deadline (max 540s) + log write.
   const controller = new AbortController();
