@@ -58,7 +58,7 @@ echo "########## 3. behaviour (rolled back)"
 sqlq "functional" "do \$\$
 declare
   v_a text; v_b text; v_c text; v_admin text; v_name text;
-  v_entry jsonb; v_pack jsonb; v_check jsonb; v_submit jsonb; v_review jsonb;
+  v_entry jsonb; v_pack jsonb; v_check jsonb; v_submit record; v_review jsonb;
   v_mock jsonb; v_n int; v_public_quiz text;
   v_questions jsonb := '[{\"id\":\"tq1\",\"type\":\"mcq\",\"text\":\"q1\",\"options\":[\"a\",\"b\",\"c\"],\"correctIndex\":1,\"explanation\":\"why\"},{\"id\":\"tq2\",\"type\":\"tf\",\"text\":\"q2\",\"options\":[\"true\",\"false\"],\"correctIndex\":0},{\"id\":\"tq3\",\"type\":\"essay\",\"text\":\"q3\",\"options\":[],\"correctAnswer\":\"model\"}]'::jsonb;
 begin
@@ -199,10 +199,10 @@ begin
       p_feedback := '',
       p_essay_answers := '{\"2\":\"my essay\"}'::jsonb,
       p_client_attempt_key := 'test-answers-attempt-1');
-    if (v_submit->>'score')::int <> 2 then
-      raise exception 'submit_score_wrong %', v_submit;
+    if v_submit.score <> 2 then
+      raise exception 'submit_score_wrong %', v_submit.score;
     end if;
-    v_review := public.get_quiz_answer_review('test-answers-quiz', v_submit->>'id');
+    v_review := public.get_quiz_answer_review('test-answers-quiz', v_submit.id);
     if jsonb_array_length(coalesce(v_review->'answers','[]'::jsonb)) = 0 then
       raise exception 'review_empty %', v_review;
     end if;
