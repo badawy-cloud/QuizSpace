@@ -16,3 +16,10 @@ class_name = "CosmoQueue"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["CosmoQueue"]
+
+# The assistant upload door: POST /v1/assistant/upload forwards the file to the AI
+# worker through this binding, presenting ASSISTANT_UPLOAD_KEY (a Worker secret on
+# both workers). A plain fetch to its workers.dev host is refused (error 1042).
+[[services]]
+binding = "QUIZ_WORKER"
+service = "quiz-space-ai"

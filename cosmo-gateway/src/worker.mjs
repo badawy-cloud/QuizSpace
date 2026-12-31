@@ -402,6 +402,46 @@ export async function handle(req, env = {}) {
     }
     if (await rateLimited(env, `assistant:${ip}`, 240)) return json({ error: 'rate_limited' }, 429);
 
+    // The assistant's file door. The upload key itself never leaves the two
+    // workers: the assistant authenticates here with ASSISTANT_TOKEN (as for
+    // claim/reply) and this worker presents ASSISTANT_UPLOAD_KEY to the AI
+    // worker, which stores the file and returns its signed link. Rotating
+    // the key is changing the GitHub secret and redeploying; no client holds it.
+    if (path === '/v1/assistant/upload') {
+      if (req.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
+      const uploadKey = env.ASSISTANT_UPLOAD_KEY || '';
+      const quizWorker = env.QUIZ_WORKER;
+      if (!uploadKey || !quizWorker || typeof quizWorker.fetch !== 'function') {
+        return json({ error: 'upload_not_configured' }, 503);
+      }
+      const declared = Number(req.headers.get('content-length') || 0);
+      if (declared > 10 * 1024 * 1024) return json({ error: 'too_large', limit: 10 * 1024 * 1024 }, 413);
+      const bytes = await req.arrayBuffer();
+      if (!bytes.byteLength) return json({ error: 'empty' }, 400);
+      if (bytes.byteLength > 10 * 1024 * 1024) return json({ error: 'too_large', limit: 10 * 1024 * 1024 }, 413);
+      // The AI worker builds the signed link from the request origin, so the
+      // forwarded URL must carry its real origin even over the binding.
+      const origin = String(env.QUIZ_WORKER_ORIGIN || 'https://quiz-space-ai.yo01009950871.workers.dev').replace(/\/$/, '');
+      let upstream;
+      try {
+        upstream = await quizWorker.fetch(`${origin}/api/ai/assistant/upload`, {
+          method: 'POST',
+          headers: {
+            'content-type': req.headers.get('content-type') || 'application/octet-stream',
+            'x-assistant-key': uploadKey,
+          },
+          body: bytes,
+        });
+      } catch {
+        return json({ error: 'upload_upstream_failed' }, 502);
+      }
+      const text = await upstream.text();
+      return new Response(text, {
+        status: upstream.status,
+        headers: { 'content-type': upstream.headers.get('content-type') || 'application/json', 'cache-control': 'no-store' },
+      });
+    }
+
     if (path === '/v1/assistant/pending') {
       if (req.method !== 'GET') return json({ error: 'method_not_allowed' }, 405);
       await sweep(env);

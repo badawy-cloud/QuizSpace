@@ -317,6 +317,37 @@ const env = makeEnv({ CLIENT_TOKEN: 'client-secret-not-real' });
   assert(r.status === 200, 'large reply (30k chars) accepted');
 }
 
+// --- assistant upload door: key stays between the two workers ---
+{
+  let seen = null;
+  const env = makeEnv({
+    ASSISTANT_UPLOAD_KEY: 'test-upload-key-not-real',
+    QUIZ_WORKER: { fetch: async (url, init) => {
+      seen = { url, key: init.headers['x-assistant-key'], type: init.headers['content-type'], bytes: init.body.byteLength };
+      return new Response(JSON.stringify({ url: 'https://quiz.example/file', bytes: init.body.byteLength }),
+        { status: 201, headers: { 'content-type': 'application/json' } });
+    } },
+  });
+  const up = (headers, body) => handle(new Request('http://local/v1/assistant/upload', {
+    method: 'POST', headers: { 'content-type': 'text/plain', ...headers }, body,
+  }), env);
+  let r = await up({}, 'hello');
+  assert(r.status === 401, 'upload without assistant token 401');
+  assert(seen === null, 'unauthenticated upload never reaches the AI worker');
+  r = await up(auth(env.ASSISTANT_TOKEN), 'hello');
+  assert(r.status === 201, 'upload with assistant token forwards 201');
+  assert(seen && seen.key === 'test-upload-key-not-real', 'gateway presents the upload key itself');
+  assert(seen && seen.url.endsWith('/api/ai/assistant/upload') && seen.type === 'text/plain' && seen.bytes === 5,
+    'upload forwards raw bytes and type to the AI worker door');
+  r = await up(auth(env.ASSISTANT_TOKEN), '');
+  assert(r.status === 400, 'empty upload refused before forwarding');
+  const bare = makeEnv();
+  r = await handle(new Request('http://local/v1/assistant/upload', {
+    method: 'POST', headers: { 'content-type': 'text/plain', ...auth(bare.ASSISTANT_TOKEN) }, body: 'x',
+  }), bare);
+  assert(r.status === 503, 'upload without configured key/binding fails closed 503');
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);
 console.log('ALL TESTS PASSED');

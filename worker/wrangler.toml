@@ -40,8 +40,9 @@ PERSONAL_MUSE_GATEWAY_MODE = "1"
 # once (the gateway enforces the same bound globally on claims); the rest queue.
 AGENT_POOL_CONCURRENCY = "16"
 AGENT_POOL_MAX_QUEUE = "64"
-# The key the assistant uses to hand us a file it made. Rotate it here; nothing else reads it.
-ASSISTANT_UPLOAD_KEY = "araUtqGbgL5-vyOwzSIgJs5_yhX-c8qmES1CSKOsi9M"
+# ASSISTANT_UPLOAD_KEY is a Worker secret (synced from the GitHub secret of the same
+# name by deploy.yml and cosmo-gateway.yml); never put its value here. The assistant
+# uploads through the gateway (POST /v1/assistant/upload), which presents the key.
 
 [triggers]
 # Two ticks. The quarter hour carries everything that sweeps, mails and expires. The five-minute tick

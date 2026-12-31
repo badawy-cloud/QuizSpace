@@ -41,6 +41,7 @@ keep their separate three-hour window.
 
 ## Safety built in
 - Assistant endpoints require `ASSISTANT_TOKEN` (constant-time compare); wrong token = 401.
+- `POST /v1/assistant/upload` (raw bytes, file content-type) is the assistant file door: the gateway forwards to the AI worker over the `QUIZ_WORKER` service binding, presenting `ASSISTANT_UPLOAD_KEY` itself. That key is a Worker secret on both workers, synced from the GitHub secret of the same name; no client holds it and it never appears in the repo. Rotate it by replacing the GitHub secret and redeploying both workflows.
 - Messages expire after 10 minutes; expired status returns `fallback: true` so Cosmo
   answers with its current models instead of leaving the user waiting.
 - Claim lease 2 minutes; double-claim blocked (409); already-done reply blocked.

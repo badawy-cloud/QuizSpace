@@ -366,6 +366,7 @@ jobs:
           NVIDIA_NIM_API_KEY: ${{ secrets.NVIDIA_NIM_API_KEY }}
           TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          ASSISTANT_UPLOAD_KEY: ${{ secrets.ASSISTANT_UPLOAD_KEY }}
         run: |
           set -euo pipefail
           sync_secret() {
@@ -383,3 +384,4 @@ jobs:
           sync_secret NVIDIA_NIM_API_KEY
           sync_secret TAVILY_API_KEY
           sync_secret SUPABASE_SERVICE_ROLE_KEY
+          sync_secret ASSISTANT_UPLOAD_KEY
