@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:quizspace_mobile/services/app_update_service.dart';
 import 'package:quizspace_mobile/services/background_download_service.dart';
+import 'package:quizspace_mobile/services/native_release_policy.dart';
 
 void main() {
   group('AppUpdateInfo (native channel)', () {
@@ -84,6 +85,58 @@ void main() {
       expect(state.isActive, isFalse);
       expect(state.isReady, isTrue);
       expect(state.progress, 1.0);
+    });
+  });
+
+  group('update check honesty', () {
+    test('reason mapping names offline, timeout, refusal and server', () {
+      expect(updateCheckReasonAr(offline: true), contains('مفيش اتصال'));
+      expect(updateCheckReasonAr(timedOut: true), contains('وقت طويل'));
+      expect(updateCheckReasonAr(statusCode: 403), contains('403'));
+      expect(updateCheckReasonAr(statusCode: 503), contains('503'));
+    });
+
+    test('a fallback answer never clears a cached mandatory update', () {
+      expect(
+          shouldClearCachedMandatory(
+              authoritative: false, kind: UpdateKind.optional),
+          isFalse);
+      expect(
+          shouldClearCachedMandatory(
+              authoritative: false, kind: UpdateKind.none),
+          isFalse);
+      expect(
+          shouldClearCachedMandatory(
+              authoritative: true, kind: UpdateKind.optional),
+          isTrue);
+      expect(
+          shouldClearCachedMandatory(
+              authoritative: true, kind: UpdateKind.mandatory),
+          isFalse);
+    });
+
+    test('checksum fetch failure keeps the file; mismatch condemns it', () {
+      expect(updateInstallErrorAr('CHECKSUM_FETCH_FAILED'),
+          contains('لسه موجود'));
+      expect(updateInstallErrorAr('CHECKSUM_MISMATCH'), contains('اتمسح'));
+      expect(updateInstallErrorAr('APK_IDENTITY_FAILED'), contains('اتمسح'));
+    });
+
+    test('paused and failed downloads explain themselves in Arabic', () {
+      const paused = CachedUpdateDownload(
+          version: '1',
+          status: CachedUpdateDownloadStatus.paused,
+          received: 0,
+          total: 10,
+          reason: 2);
+      expect(paused.reasonAr, contains('الشبكة'));
+      const failed = CachedUpdateDownload(
+          version: '1',
+          status: CachedUpdateDownloadStatus.failed,
+          received: 0,
+          total: 10,
+          reason: 1006);
+      expect(failed.reasonAr, contains('مساحة التخزين'));
     });
   });
 }

@@ -141,35 +141,43 @@ class AppIconService {
     } catch (_) {
       return false;
     }
+    // The variant is remembered only after Android accepted the switch,
+    // and a failed write is reported, not dressed up as success.
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_variantKey, variant.id);
+      return await prefs.setString(_variantKey, variant.id);
     } catch (_) {
-      // The icon switched; only remembering it failed.
+      return false;
     }
-    return true;
   }
 
   /// A manual pick: applies [variant] and turns automatic mode off.
+  /// Both halves must land; an icon that switched while automatic mode
+  /// stayed on would be overridden on the next launch.
   Future<bool> selectManually(AppIconVariant variant) async {
-    final ok = await _apply(variant);
-    if (ok) await _setAuto(false);
-    return ok;
+    if (!await _apply(variant)) return false;
+    return _setAuto(false);
   }
 
   /// Turns automatic mode on or off. Turning it on applies today's icon
-  /// immediately; turning it off leaves the current icon where it is.
+  /// first and only then persists the mode, so a refused switch never
+  /// leaves automatic mode claiming to be on; turning it off leaves the
+  /// current icon where it is.
   Future<bool> setAuto(bool enabled, {DateTime? today}) async {
-    await _setAuto(enabled);
-    if (!enabled) return true;
-    return _apply(AppIconSchedule.variantForDate(today ?? DateTime.now()));
+    if (!enabled) return _setAuto(false);
+    if (!await _apply(AppIconSchedule.variantForDate(today ?? DateTime.now()))) {
+      return false;
+    }
+    return _setAuto(true);
   }
 
-  Future<void> _setAuto(bool enabled) async {
+  Future<bool> _setAuto(bool enabled) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool(_autoKey, enabled);
-    } catch (_) {}
+      return await prefs.setBool(_autoKey, enabled);
+    } catch (_) {
+      return false;
+    }
   }
 
   /// On launch: if automatic mode is on and the season or occasion has
@@ -188,7 +196,9 @@ class AppIconService {
       if (!await autoEnabled()) return;
       final wanted = AppIconSchedule.variantForDate(today ?? DateTime.now());
       if (wanted == await currentVariant()) return;
-      await _channel.invokeMethod<bool>('setAutoIcon', {'variant': wanted.id});
+      final accepted =
+          await _channel.invokeMethod<bool>('setAutoIcon', {'variant': wanted.id});
+      if (accepted != true) return;
       try {
         final prefs = await SharedPreferences.getInstance();
         await prefs.setString(_variantKey, wanted.id);

@@ -28,7 +28,12 @@ class _StubService extends AppUpdateService {
   final Future<AppUpdateInfo?>? pending;
 
   @override
-  Future<AppUpdateInfo?> checkForUpdate() async => pending == null ? info : await pending!;
+  Future<UpdateCheckResult> checkForUpdateDetailed() async {
+    final resolved = pending == null ? info : await pending!;
+    return resolved == null
+        ? const UpdateCheckResult.upToDate()
+        : UpdateCheckResult.update(resolved);
+  }
 
   @override
   Future<CachedUpdateDownload?> cachedDownload(AppUpdateInfo update) async => null;

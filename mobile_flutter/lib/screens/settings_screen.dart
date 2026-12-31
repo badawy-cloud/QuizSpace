@@ -31,6 +31,7 @@ import '../design/qs_tokens.dart';
 import '../design/qs_widgets.dart';
 import '../design/theme_pref.dart';
 import '../services/account_security_service.dart';
+import '../services/app_update_service.dart';
 import '../services/onboarding_store.dart';
 import '../services/shorebird_patch_service.dart';
 import '../widgets/app_icon_picker.dart';
@@ -43,11 +44,50 @@ import 'referral_screen.dart';
 String settingsVersionLabel(String version, String buildNumber) =>
     'إصدار التطبيق $version ($buildNumber)';
 
-/// The quick-update line under the version: which Shorebird patch this boot
-/// is running. Null means the base release itself, no patch applied yet.
-String settingsPatchLabel(int? patchNumber) => patchNumber == null
-    ? 'التحديث السريع: لسه مفيش باتش شغال'
-    : 'باتش رقم $patchNumber شغال';
+/// The quick-update line under the version: which Shorebird patch this
+/// boot is running. «None» is only claimed once Shorebird actually
+/// answered; before that, and when it cannot answer, the line says so
+/// instead of inventing a base release.
+enum SettingsPatchState { loading, unknown, none, running }
+
+String settingsPatchLabelFor(SettingsPatchState state, int? patchNumber) =>
+    switch (state) {
+      SettingsPatchState.loading => 'التحديث السريع: جاري التحقق...',
+      SettingsPatchState.unknown =>
+        'التحديث السريع: معرفناش نقرأ حالة الباتش على الجهاز ده',
+      SettingsPatchState.none => 'التحديث السريع: لسه مفيش باتش شغال',
+      SettingsPatchState.running => 'باتش رقم $patchNumber شغال',
+    };
+
+String settingsPatchLabel(int? patchNumber) => settingsPatchLabelFor(
+    patchNumber == null ? SettingsPatchState.none : SettingsPatchState.running,
+    patchNumber);
+
+/// The Arabic cause of a settings save failure, from what actually
+/// failed — offline, a timeout, an expired session, a refused request —
+/// instead of one generic line for everything.
+String settingsSaveErrorAr(Object error) {
+  final text = error.toString();
+  if (text.contains('TimeoutException') || text.contains('timed out')) {
+    return 'الحفظ خد وقت طويل ووقف. التعديلات لسه قدامك، جرّب تاني.';
+  }
+  if (text.contains('SocketException') ||
+      text.contains('Failed host lookup') ||
+      text.contains('offline') ||
+      text.contains('network')) {
+    return 'مفيش اتصال بالإنترنت، فالتعديلات ما اتحفظتش على الحساب. هي لسه قدامك، جرّب لما النت يرجع.';
+  }
+  if (text.contains('401') ||
+      text.contains('403') ||
+      text.contains('session') ||
+      text.contains('unauthorized')) {
+    return 'جلستك محتاجة تتجدد، فالحفظ اترفض. سجّل دخولك تاني وجرّب.';
+  }
+  if (RegExp(r'\b5\d\d\b').hasMatch(text)) {
+    return 'السيرفر مش بيرد دلوقتي، فالتعديلات ما اتحفظتش. هي لسه قدامك، جرّب بعد شوية.';
+  }
+  return 'تعذر حفظ التعديلات على الحساب دلوقتي. التعديلات لسه قدامك، جرّب تاني.';
+}
 
 String _themeModeLabel(ThemeMode mode) => switch (mode) {
       ThemeMode.light => 'فاتح',
@@ -112,6 +152,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
   // line is dropped rather than left sitting on a "reading..." placeholder.
   String? _versionLabel;
   int? _patchNumber;
+  SettingsPatchState _patchState = SettingsPatchState.loading;
+  bool _checkingUpdates = false;
+  bool _signingOut = false;
+
+  /// False while the account's notification preferences are unknown (the
+  /// remote read failed and no local cache exists): the switches stay
+  /// disabled rather than showing invented values a save would write.
+  bool _prefsKnown = false;
+  bool _prefsLoadFailed = false;
+
+  /// Switches the member already flipped; a late remote answer must not
+  /// overwrite their hand.
+  final _touched = <String>{};
+
+  /// The preview to drop when this screen goes away unsaved.
+  ThemePref? _lastPref;
 
   @override
   void initState() {
@@ -119,45 +175,186 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _load();
   }
 
+  @override
+  void dispose() {
+    // Leaving with an unsaved preview must not leak it into the rest of
+    // the app (or the next account on this device).
+    _lastPref?.discardPreview();
+    super.dispose();
+  }
+
+  static const _prefKeys = <String, String>{
+    'notifications': 'native_notifications_enabled',
+    'email': 'native_email_alerts_enabled',
+    'rank': 'native_rank_updates_enabled',
+    'weekly': 'native_weekly_summary_enabled',
+  };
+
   Future<void> _load() async {
     _applyPendingOnboardingName();
-    // Neither the local store nor the package metadata is allowed to break
-    // the page: a switch that cannot read its cached value falls back to
-    // the account's value, and the version line stays as it was.
+    // Version and patch answer immediately, on their own: they used to
+    // wait behind the remote preferences read.
+    _loadVersionAndPatch();
     SharedPreferences? prefs;
     try {
       prefs = await SharedPreferences.getInstance();
     } catch (_) {}
-    String? versionLabel = _versionLabel;
-    try {
-      final info = await PackageInfo.fromPlatform();
-      versionLabel = settingsVersionLabel(info.version, info.buildNumber);
-    } catch (_) {}
-    final patchNumber = await ShorebirdPatchService().currentPatchNumber();
+    // All four switches have a local cache; show it while the account
+    // copy is on its way.
+    final cached = <String, bool?>{
+      for (final entry in _prefKeys.entries)
+        entry.key: prefs?.getBool(entry.value),
+    };
+    if (mounted && cached.values.every((value) => value != null)) {
+      setState(() {
+        _applyPrefs(cached['notifications']!, cached['email']!,
+            cached['rank']!, cached['weekly']!);
+        _prefsKnown = true;
+      });
+    }
     NotificationPreferences? remote;
     try {
       remote = await widget.repository.loadNotificationPreferences();
     } catch (_) {
-      // Keep locally cached values when the account bridge is temporarily
-      // unavailable.
+      remote = null;
     }
     if (!mounted) return;
+    if (remote == null) {
+      // Unknown stays unknown: no invented baseline for a later save to
+      // write over the account. Cached values (when they exist) remain,
+      // with a retry door either way.
+      setState(() => _prefsLoadFailed = true);
+      return;
+    }
+    final values = <String, bool>{
+      'notifications': remote.pushEnabled,
+      'email': remote.emailAlerts,
+      'rank': remote.rankUpdates,
+      'weekly': remote.weeklyReports,
+    };
     setState(() {
-      _notifications = remote?.pushEnabled ??
-          prefs?.getBool('native_notifications_enabled') ??
-          true;
-      _emailAlerts = remote?.emailAlerts ?? true;
-      _rankUpdates = remote?.rankUpdates ?? true;
-      _weeklySummary = remote?.weeklyReports ??
-          prefs?.getBool('native_weekly_summary_enabled') ??
-          false;
-      _savedNotifications = _notifications;
-      _savedEmailAlerts = _emailAlerts;
-      _savedRankUpdates = _rankUpdates;
-      _savedWeeklySummary = _weeklySummary;
-      _versionLabel = versionLabel;
-      _patchNumber = patchNumber;
+      _savedNotifications = values['notifications']!;
+      _savedEmailAlerts = values['email']!;
+      _savedRankUpdates = values['rank']!;
+      _savedWeeklySummary = values['weekly']!;
+      // A switch already flipped by hand keeps the member's value; the
+      // remote answer only becomes its baseline.
+      if (!_touched.contains('notifications')) {
+        _notifications = values['notifications']!;
+      }
+      if (!_touched.contains('email')) _emailAlerts = values['email']!;
+      if (!_touched.contains('rank')) _rankUpdates = values['rank']!;
+      if (!_touched.contains('weekly')) _weeklySummary = values['weekly']!;
+      _prefsKnown = true;
+      _prefsLoadFailed = false;
     });
+    await _cachePrefs(values);
+  }
+
+  void _applyPrefs(bool notifications, bool email, bool rank, bool weekly) {
+    _notifications = notifications;
+    _emailAlerts = email;
+    _rankUpdates = rank;
+    _weeklySummary = weekly;
+    _savedNotifications = notifications;
+    _savedEmailAlerts = email;
+    _savedRankUpdates = rank;
+    _savedWeeklySummary = weekly;
+  }
+
+  Future<bool> _cachePrefs(Map<String, bool> values) async {
+    var ok = true;
+    for (final entry in values.entries) {
+      ok = await _setPreference(_prefKeys[entry.key]!, entry.value) && ok;
+    }
+    return ok;
+  }
+
+  Future<void> _loadVersionAndPatch() async {
+    try {
+      final info = await PackageInfo.fromPlatform();
+      if (mounted) {
+        setState(() =>
+            _versionLabel = settingsVersionLabel(info.version, info.buildNumber));
+      }
+    } catch (_) {}
+    final patch = await ShorebirdPatchService().currentPatch();
+    if (!mounted) return;
+    setState(() {
+      _patchNumber = patch.number;
+      _patchState = !patch.known
+          ? SettingsPatchState.unknown
+          : patch.number == null
+              ? SettingsPatchState.none
+              : SettingsPatchState.running;
+    });
+  }
+
+  /// The manual door in «عن التطبيق»: checks for an app update and a
+  /// quick patch, and reports the real outcome — including why a check
+  /// could not answer.
+  Future<void> _checkUpdatesManually() async {
+    if (_checkingUpdates) return;
+    setState(() => _checkingUpdates = true);
+    String message;
+    try {
+      final patchService = ShorebirdPatchService();
+      final result = await AppUpdateService().checkForUpdateDetailed();
+      final patchReady = await patchService.checkAndDownload();
+      message = switch (result.kind) {
+        UpdateCheckKind.upToDate => patchReady
+            ? 'نزل تحديث سريع، اقفل التطبيق وافتحه عشان يشتغل.'
+            : 'إنت على أحدث نسخة، ومفيش تحديثات جديدة.',
+        UpdateCheckKind.update => result.info!.mandatory
+            ? 'في تحديث مهم (${result.info!.version}) لازم يتثبت.'
+            : 'في تحديث جديد متاح (${result.info!.version}).',
+        UpdateCheckKind.unknown => result.reasonAr ??
+            'تعذر التحقق من التحديثات دلوقتي. جرّب تاني.',
+      };
+    } catch (_) {
+      message = 'تعذر التحقق من التحديثات دلوقتي. جرّب تاني.';
+    }
+    await _loadVersionAndPatch();
+    if (!mounted) return;
+    setState(() => _checkingUpdates = false);
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  /// Sign-out asks first, cannot double-fire, drops any unsaved preview,
+  /// and says why when it fails.
+  Future<void> _signOut(ThemePref? pref) async {
+    if (_signingOut) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('تسجيل الخروج؟'),
+        content: const Text('هتخرج من حسابك على الجهاز ده.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('تسجيل الخروج'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    pref?.discardPreview();
+    setState(() => _signingOut = true);
+    try {
+      await widget.repository.signOut();
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('تعذر تسجيل الخروج دلوقتي. جرّب تاني.')));
+      }
+    } finally {
+      if (mounted) setState(() => _signingOut = false);
+    }
   }
 
   /// If the onboarding sheet captured a display name before the email
@@ -244,10 +441,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (_savingDraft) return;
     setState(() => _savingDraft = true);
     var savedNotifications = false;
+    var localCacheOk = true;
     try {
       if (_notificationsDirty) {
-        await _setPreference('native_notifications_enabled', _notifications);
-        await _setPreference('native_weekly_summary_enabled', _weeklySummary);
+        // The account copy goes first: local flags written before a
+        // failed account save used to claim a choice the account never
+        // accepted.
         final saved = await widget.repository
             .saveNotificationPreferences(NotificationPreferences(
           emailAlerts: _emailAlerts,
@@ -267,33 +466,43 @@ class _SettingsScreenState extends State<SettingsScreen> {
           _savedEmailAlerts = saved.emailAlerts;
           _savedRankUpdates = saved.rankUpdates;
           _savedWeeklySummary = saved.weeklyReports;
+          _touched.clear();
         });
         savedNotifications = true;
+        localCacheOk = await _cachePrefs({
+          'notifications': saved.pushEnabled,
+          'email': saved.emailAlerts,
+          'rank': saved.rankUpdates,
+          'weekly': saved.weeklyReports,
+        });
       }
-      await pref?.commitPreview();
+      final themeOk = await pref?.commitPreview() ?? true;
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(savedNotifications
-            ? 'اتحفظت تفضيلات الإشعارات على حسابك.'
-            : 'اتحفظت التعديلات.'),
+        content: Text(!themeOk
+            ? 'اتحفظت التعديلات، بس المظهر ما اتثبتش على الجهاز وممكن يرجع بعد إعادة الفتح.'
+            : !localCacheOk
+                ? 'اتحفظت تفضيلات الإشعارات على حسابك، بس نسخة الجهاز ما اتحدثتش.'
+                : savedNotifications
+                    ? 'اتحفظت تفضيلات الإشعارات على حسابك.'
+                    : 'اتحفظت التعديلات.'),
       ));
-    } catch (_) {
+    } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text(
-                'تعذر حفظ التعديلات على الحساب دلوقتي. التعديلات لسه قدامك، جرّب تاني.')));
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(settingsSaveErrorAr(error))));
       }
     } finally {
       if (mounted) setState(() => _savingDraft = false);
     }
   }
 
-  Future<void> _setPreference(String key, bool value) async {
+  Future<bool> _setPreference(String key, bool value) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool(key, value);
+      return await prefs.setBool(key, value);
     } catch (_) {
-      // The account copy is still saved by _applyDraft().
+      return false;
     }
   }
 
@@ -318,6 +527,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Widget _buildSheet(BuildContext context, ThemePref? pref) {
+    _lastPref = pref;
     final t = context.qs;
     final canPop = Navigator.of(context).canPop();
     final changes = _draftChanges(pref);
@@ -371,6 +581,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 subtitle: 'اختار اللي يوصلك من QuizSpace، وبعدين راجع واحفظ.',
               )),
               const SizedBox(height: QsSpace.sm),
+              if (_prefsLoadFailed) ...[
+                rise(QsCard(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: QsSpace.md, vertical: QsSpace.sm),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _prefsKnown
+                              ? 'معرفناش نحدّث تفضيلات الإشعارات من حسابك، واللي ظاهر نسخة الجهاز.'
+                              : 'معرفناش نقرأ تفضيلات الإشعارات من حسابك، فالمفاتيح مقفولة لحد ما نعرفها.',
+                          style: QsType.small(t).copyWith(height: 1.45),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: _load,
+                        child: const Text('حاول تاني'),
+                      ),
+                    ],
+                  ),
+                )),
+                const SizedBox(height: QsSpace.sm),
+              ],
               rise(
                 QsCard(
                   padding: EdgeInsets.zero,
@@ -379,8 +612,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       _SettingSwitch(
                         value: _notifications,
                         changed: _notifications != _savedNotifications,
-                        onChanged: (value) =>
-                            setState(() => _notifications = value),
+                        onChanged: _prefsKnown
+                            ? (value) => setState(() {
+                                  _notifications = value;
+                                  _touched.add('notifications');
+                                })
+                            : null,
                         title: 'تنبيهات QuizSpace',
                         subtitle: 'تفعيل أو إيقاف التنبيهات من داخل التطبيق',
                         icon: Icons.notifications_active_outlined,
@@ -389,8 +626,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       _SettingSwitch(
                         value: _emailAlerts,
                         changed: _emailAlerts != _savedEmailAlerts,
-                        onChanged: (value) =>
-                            setState(() => _emailAlerts = value),
+                        onChanged: _prefsKnown
+                            ? (value) => setState(() {
+                                  _emailAlerts = value;
+                                  _touched.add('email');
+                                })
+                            : null,
                         title: 'تنبيهات البريد',
                         subtitle: 'رسائل عند إنشاء أو تحديث اختبار',
                         icon: Icons.mail_outline_rounded,
@@ -399,8 +640,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       _SettingSwitch(
                         value: _rankUpdates,
                         changed: _rankUpdates != _savedRankUpdates,
-                        onChanged: (value) =>
-                            setState(() => _rankUpdates = value),
+                        onChanged: _prefsKnown
+                            ? (value) => setState(() {
+                                  _rankUpdates = value;
+                                  _touched.add('rank');
+                                })
+                            : null,
                         title: 'تحديثات الترتيب',
                         subtitle: 'تنبيهات تغيّر ترتيبك في المتصدرين',
                         icon: Icons.emoji_events_outlined,
@@ -409,8 +654,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       _SettingSwitch(
                         value: _weeklySummary,
                         changed: _weeklySummary != _savedWeeklySummary,
-                        onChanged: (value) =>
-                            setState(() => _weeklySummary = value),
+                        onChanged: _prefsKnown
+                            ? (value) => setState(() {
+                                  _weeklySummary = value;
+                                  _touched.add('weekly');
+                                })
+                            : null,
                         title: 'ملخص أسبوعي',
                         subtitle: 'تذكير اختياري بنشاطك التعليمي',
                         icon: Icons.insights_outlined,
@@ -420,7 +669,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
               ),
               const SizedBox(height: QsSpace.xl),
-              rise(QsSecuritySection(service: widget.securityService, onSignOut: widget.repository.signOut)),
+              rise(QsSecuritySection(service: widget.securityService, onSignOut: () => _signOut(pref))),
               const SizedBox(height: QsSpace.xl),
               rise(const _GroupHeader(
                 icon: Icons.admin_panel_settings_outlined,
@@ -552,7 +801,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                       .copyWith(color: t.ink, fontSize: 12.5)),
                             Text('ده رقم النسخة المثبتة على جهازك دلوقتي.',
                                 style: QsType.micro(t)),
-                            QsBidiText(settingsPatchLabel(_patchNumber),
+                            QsBidiText(settingsPatchLabelFor(_patchState, _patchNumber),
                                 style: QsType.micro(t)
                                     .copyWith(color: t.ink, fontSize: 12.5)),
                           ],
@@ -562,12 +811,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
               ),
+              const SizedBox(height: QsSpace.sm),
+              rise(
+                QsCard(
+                  padding: EdgeInsets.zero,
+                  child: _DoorRow(
+                    icon: Icons.system_update_alt_rounded,
+                    title: 'التحقق من التحديثات',
+                    subtitle: _checkingUpdates
+                        ? 'جاري التحقق من تحديث التطبيق والتحديث السريع...'
+                        : 'تحديث التطبيق والتحديث السريع، دلوقتي.',
+                    onTap: _checkingUpdates ? () {} : _checkUpdatesManually,
+                  ),
+                ),
+              ),
               const SizedBox(height: QsSpace.xl),
               rise(
                 OutlinedButton.icon(
-                  onPressed: widget.repository.signOut,
+                  onPressed: _signingOut ? null : () => _signOut(pref),
                   icon: const Icon(Icons.logout_rounded, size: 19),
-                  label: const Text('تسجيل الخروج'),
+                  label: Text(_signingOut ? 'جاري تسجيل الخروج...' : 'تسجيل الخروج'),
                   style: OutlinedButton.styleFrom(
                     minimumSize: const Size.fromHeight(52),
                     foregroundColor: t.brick,
@@ -1214,7 +1477,10 @@ class _SettingSwitch extends StatelessWidget {
 
   final bool value;
   final bool changed;
-  final ValueChanged<bool> onChanged;
+
+  /// Null while the saved value is unknown: the row shows but cannot be
+  /// flipped into a guess.
+  final ValueChanged<bool>? onChanged;
   final String title;
   final String subtitle;
   final IconData icon;
@@ -1226,7 +1492,7 @@ class _SettingSwitch extends StatelessWidget {
       borderRadius: QsRadius.tile,
       squashX: 1.005,
       squashY: 0.985,
-      onTap: () => onChanged(!value),
+      onTap: onChanged == null ? null : () => onChanged!(!value),
       child: Container(
         constraints: const BoxConstraints(minHeight: 64),
         padding: const EdgeInsets.symmetric(

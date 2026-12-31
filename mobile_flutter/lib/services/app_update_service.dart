@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -127,6 +128,70 @@ class AppUpdateInfo {
   }
 }
 
+enum UpdateCheckKind { upToDate, update, unknown }
+
+/// What a check actually learned. «No update» and «could not check» used to
+/// be the same null, so a dead network read exactly like being current.
+/// [reasonAr] names the real cause when the answer is unknown.
+class UpdateCheckResult {
+  const UpdateCheckResult._(this.kind, {this.info, this.reasonAr});
+
+  const UpdateCheckResult.upToDate() : this._(UpdateCheckKind.upToDate);
+  const UpdateCheckResult.update(AppUpdateInfo info)
+      : this._(UpdateCheckKind.update, info: info);
+  const UpdateCheckResult.unknown(String reasonAr)
+      : this._(UpdateCheckKind.unknown, reasonAr: reasonAr);
+
+  final UpdateCheckKind kind;
+  final AppUpdateInfo? info;
+  final String? reasonAr;
+}
+
+/// The Arabic cause of a failed check, from what actually failed: offline,
+/// a timeout, a refused request (403), or the server's own status.
+String updateCheckReasonAr({int? statusCode, bool timedOut = false, bool offline = false}) {
+  if (offline) return 'مفيش اتصال بالإنترنت، فمعرفناش نتحقق من التحديثات.';
+  if (timedOut) return 'التحقق من التحديثات خد وقت طويل ووقف. جرّب تاني.';
+  if (statusCode == 401 || statusCode == 403) {
+    return 'السيرفر رفض طلب التحقق من التحديثات ($statusCode). جرّب تاني بعد شوية.';
+  }
+  if (statusCode != null && statusCode >= 500) {
+    return 'سيرفر التحديثات مش بيرد دلوقتي ($statusCode). جرّب تاني بعد شوية.';
+  }
+  if (statusCode != null) {
+    return 'تعذر التحقق من التحديثات (رد السيرفر $statusCode). جرّب تاني.';
+  }
+  return 'تعذر التحقق من التحديثات دلوقتي. جرّب تاني.';
+}
+
+/// Whether finishing a check may delete the cached mandatory update. Only
+/// the release table is authoritative about mandatory state; a GitHub
+/// fallback answer (optional, or nothing newer) must never clear a
+/// mandatory update this device already knows about.
+bool shouldClearCachedMandatory({required bool authoritative, required UpdateKind kind}) =>
+    authoritative && kind != UpdateKind.mandatory;
+
+/// The Arabic line for an install failure code. A checksum that could not
+/// be *fetched* keeps the downloaded file and says so; only a file that
+/// failed verification is deleted, and the line says it must re-download.
+String updateInstallErrorAr(String code) => switch (code) {
+      'INSTALL_PERMISSION_REQUIRED' =>
+        'السماح بالتثبيت مطلوب من إعدادات Android. فعّله ثم اضغط تثبيت مرة أخرى.',
+      'UPDATE_DOWNLOAD_NOT_READY' =>
+        'التحديث لسه بيتنزّل. اقفل التطبيق عادي، ولما تفتحه هتلاقيه جاهز أو اضغط تحديث الحالة.',
+      'CHECKSUM_FETCH_FAILED' =>
+        'تعذر جلب بصمة التحقق من ملف التحديث. الملف اللي اتنزّل لسه موجود، اتأكد من الإنترنت واضغط تثبيت تاني.',
+      'CHECKSUM_INVALID' =>
+        'بصمة التحقق اللي وصلت مش سليمة. الملف اللي اتنزّل لسه موجود، اضغط تثبيت تاني.',
+      'CHECKSUM_MISMATCH' =>
+        'ملف التحديث اللي اتنزّل مش مطابق لبصمة التحقق، فاتمسح للحماية. نزّله من جديد.',
+      'APK_IDENTITY_FAILED' =>
+        'ملف التحديث مش هو نسخة QuizSpace المتوقعة، فاتمسح للحماية. نزّله من جديد.',
+      'UNTRUSTED_UPDATE_URL' =>
+        'رابط التحديث غير موثوق. نزّل النسخة من صفحة التحميل في المتصفح.',
+      _ => 'تعذر بدء تثبيت التحديث. جرّب تاني.',
+    };
+
 class AppUpdateService {
   // Native channel only: tags native-uat-<run>. The web wrapper's channel (mobile-vX.Y.Z)
   // is never consulted, and its releases are never offered to this app.
@@ -160,16 +225,37 @@ class AppUpdateService {
   ///    app opens: no source has said an update is waiting.
   /// Returns null only when a source positively says nothing newer exists, or when
   /// no source answered and no forced update is known.
-  Future<AppUpdateInfo?> checkForUpdate() async {
-    if (!Platform.isAndroid) return null;
+  Future<AppUpdateInfo?> checkForUpdate() async =>
+      (await checkForUpdateDetailed()).info;
+
+  /// The same check, keeping «up to date» apart from «could not check».
+  /// The whole check is capped: a hung source answers unknown instead of
+  /// holding the splash (or the settings row) forever, and a mandatory
+  /// update already cached on this device still blocks.
+  Future<UpdateCheckResult> checkForUpdateDetailed() async {
+    if (!Platform.isAndroid) return const UpdateCheckResult.upToDate();
     final current = await currentVersionCode();
-    if (current < 3000000) return null; // a dev build has no channel
+    if (current < 3000000) return const UpdateCheckResult.upToDate();
+    try {
+      return await _checkNow(current).timeout(const Duration(seconds: 12));
+    } on TimeoutException {
+      final cached = await _cachedMandatory(current);
+      if (cached != null) return UpdateCheckResult.update(cached);
+      return UpdateCheckResult.unknown(updateCheckReasonAr(timedOut: true));
+    }
+  }
+
+  Future<UpdateCheckResult> _checkNow(int current) async {
     final channel = channelOfVersionCode(current);
 
-    final rows = await _readReleaseTable();
-    if (rows != null) {
-      final decision = decideUpdate(installedVersionCode: current, releases: rows);
-      return _finish(decision.latest, decision.kind, current, behind: decision.behind);
+    final table = await _readReleaseTable();
+    if (table.rows != null) {
+      final decision = decideUpdate(installedVersionCode: current, releases: table.rows!);
+      final info = await _finish(decision.latest, decision.kind, current,
+          behind: decision.behind, authoritative: true);
+      return info == null
+          ? const UpdateCheckResult.upToDate()
+          : UpdateCheckResult.update(info);
     }
 
     // The table could not be read, so a release's stored state is unknown. That
@@ -177,32 +263,48 @@ class AppUpdateService {
     // into a blocking card with no way past it. Unknown is offered as a normal
     // update now, and only a mandatory update already cached on this device can
     // still force one.
-    final fromGithub = await _readGithubReleases(channel, current);
-    if (fromGithub != null) {
-      if (fromGithub.isEmpty) return _finish(null, UpdateKind.none, current);
+    final github = await _readGithubReleases(channel, current);
+    if (github.rows != null) {
+      if (github.rows!.isEmpty) {
+        // GitHub seeing nothing newer is not proof the cached mandatory
+        // update went away; only the table can clear it.
+        final cached = await _cachedMandatory(current);
+        return cached == null
+            ? const UpdateCheckResult.upToDate()
+            : UpdateCheckResult.update(cached);
+      }
       final decision = decideFallbackUpdate(
         installedVersionCode: current,
-        releases: fromGithub,
+        releases: github.rows!,
         cachedMandatory: await _cachedMandatoryRow(current),
       );
-      return _finish(decision.latest, decision.kind, current, behind: decision.behind);
+      final info = await _finish(decision.latest, decision.kind, current,
+          behind: decision.behind, authoritative: false);
+      return info == null
+          ? const UpdateCheckResult.upToDate()
+          : UpdateCheckResult.update(info);
     }
 
-    return _cachedMandatory(current);
+    final cached = await _cachedMandatory(current);
+    if (cached != null) return UpdateCheckResult.update(cached);
+    return UpdateCheckResult.unknown(
+        github.reasonAr ?? table.reasonAr ?? updateCheckReasonAr());
   }
 
   Future<AppUpdateInfo?> _finish(NativeReleaseRow? latest, UpdateKind kind, int current,
-      {int behind = 0}) async {
+      {int behind = 0, required bool authoritative}) async {
     final prefs = await SharedPreferences.getInstance();
     if (latest == null || kind == UpdateKind.none) {
-      await prefs.remove(_cacheKey);
+      if (shouldClearCachedMandatory(authoritative: authoritative, kind: kind)) {
+        await prefs.remove(_cacheKey);
+      }
       return null;
     }
     final info = AppUpdateInfo.fromRow(latest,
         mandatory: kind == UpdateKind.mandatory, releasesBehind: behind);
     if (info.mandatory) {
       await prefs.setString(_cacheKey, jsonEncode(info.toCacheJson()));
-    } else {
+    } else if (shouldClearCachedMandatory(authoritative: authoritative, kind: kind)) {
       await prefs.remove(_cacheKey);
     }
     return info;
@@ -232,7 +334,7 @@ class AppUpdateService {
   /// Asks the sync function to register any release GitHub has that the table
   /// lacks (best effort, a failure only means the table may be a little behind),
   /// then reads the table. Null means the table could not be read.
-  Future<List<NativeReleaseRow>?> _readReleaseTable() async {
+  Future<({List<NativeReleaseRow>? rows, String? reasonAr})> _readReleaseTable() async {
     try {
       final client = Supabase.instance.client;
       try {
@@ -252,75 +354,123 @@ class AppUpdateService {
           continue;
         }
       }
-      return rows;
-    } catch (_) {
-      return null;
+      return (rows: rows, reasonAr: null);
+    } catch (error) {
+      return (rows: null, reasonAr: _reasonOf(error));
     }
+  }
+
+  /// The Arabic cause behind a thrown read: a socket failure is offline, a
+  /// timeout is a timeout, a Postgrest/HTTP status keeps its number.
+  static String _reasonOf(Object error) {
+    if (error is TimeoutException) return updateCheckReasonAr(timedOut: true);
+    if (error is SocketException) return updateCheckReasonAr(offline: true);
+    final text = error.toString();
+    final status = RegExp(r'\b(401|403|404|429|5\d\d)\b').firstMatch(text)?.group(1);
+    if (status != null) return updateCheckReasonAr(statusCode: int.parse(status));
+    if (text.contains('SocketException') || text.contains('Failed host lookup')) {
+      return updateCheckReasonAr(offline: true);
+    }
+    return updateCheckReasonAr();
   }
 
   /// GitHub fallback for the installed build's own channel. Uses the tag list, not
   /// the releases list: that list is newest-first by date and the web wrapper's
   /// releases push every other release off its first page. Returns the releases
   /// newer than the install, or null when GitHub cannot be read.
-  Future<List<NativeReleaseRow>?> _readGithubReleases(ReleaseChannel channel, int current) async {
+  Future<({List<NativeReleaseRow>? rows, String? reasonAr})> _readGithubReleases(
+      ReleaseChannel channel, int current) async {
     try {
       final prefix = channel == ReleaseChannel.flutter ? 'flutter-v' : 'native-uat-';
-      final refs = await _getJsonList('https://api.github.com/repos/badawy-cloud/QuizSpace/git/matching-refs/tags/$prefix');
-      if (refs == null) return null;
+      final refs = await _getJsonList(
+          'https://api.github.com/repos/badawy-cloud/QuizSpace/git/matching-refs/tags/$prefix');
+      if (refs.data == null) {
+        return (rows: null, reasonAr: refs.reasonAr ?? updateCheckReasonAr());
+      }
       final installedName = (await PackageInfo.fromPlatform()).version;
-      final out = <NativeReleaseRow>[];
-      for (final ref in refs) {
+      // Only tags newer than the install are fetched, and they are fetched
+      // together: one slow release used to hold every tag behind it.
+      final tags = <String>[];
+      for (final ref in refs.data!) {
         if (ref is! Map<String, dynamic>) continue;
         final tag = (ref['ref'] as String? ?? '').replaceFirst('refs/tags/', '');
-        NativeReleaseRow? row;
         if (channel == ReleaseChannel.native) {
           final run = AppUpdateInfo.parseRunFromTag(tag);
           if (run == null || run <= current - 3000000) continue;
-          final release = await _getJsonObject('https://api.github.com/repos/badawy-cloud/QuizSpace/releases/tags/$tag');
-          if (release == null || release['draft'] == true) continue;
-          try {
-            final info = AppUpdateInfo.fromNativeRelease(release);
-            row = NativeReleaseRow(run: run, tag: tag, seq: 0, mandatory: true, apkUrl: info.apkUrl, checksumUrl: info.checksumUrl, releaseUrl: info.releaseUrl, notes: info.notes);
-          } on FormatException {
-            continue;
-          }
         } else {
           final name = RegExp(r'^flutter-v(\d+\.\d+\.\d+)$').firstMatch(tag)?.group(1);
           if (name == null || compareVersions(name, installedName) <= 0) continue;
-          final release = await _getJsonObject('https://api.github.com/repos/badawy-cloud/QuizSpace/releases/tags/$tag');
-          if (release == null || release['draft'] == true) continue;
-          final assets = (release['assets'] as List<dynamic>? ?? const []).whereType<Map<String, dynamic>>();
-          String? asset(String n) {
-            for (final a in assets) {
-              if (a['name'] == n && a['browser_download_url'] is String) return a['browser_download_url'] as String;
-            }
-            return null;
-          }
-          final apk = asset('quizspace-flutter.apk');
-          final sum = asset('quizspace-flutter.apk.sha256');
-          if (apk == null || sum == null) continue;
-          final marker = RegExp(r'versionCode:\s*(\d{7})').firstMatch(release['body'] as String? ?? '');
-          // The version name decided it is newer; the code only has to sort above the install.
-          final code = int.tryParse(marker?.group(1) ?? '') ?? current + 1;
-          row = NativeReleaseRow(
-            run: code - 3000000,
+        }
+        tags.add(tag);
+      }
+      final fetched = await Future.wait(
+          tags.map((tag) => _githubReleaseRow(channel, current, tag)));
+      return (
+        rows: fetched.whereType<NativeReleaseRow>().toList(growable: false),
+        reasonAr: null
+      );
+    } catch (error) {
+      return (rows: null, reasonAr: _reasonOf(error));
+    }
+  }
+
+  /// One GitHub release as a row, or null when it cannot be offered (draft,
+  /// missing assets, untrusted URLs, a failed read of that one tag).
+  Future<NativeReleaseRow?> _githubReleaseRow(
+      ReleaseChannel channel, int current, String tag) async {
+    final release = await _getJsonObject(
+        'https://api.github.com/repos/badawy-cloud/QuizSpace/releases/tags/$tag');
+    if (release.data == null || release.data!['draft'] == true) return null;
+    final json = release.data!;
+    if (channel == ReleaseChannel.native) {
+      final run = AppUpdateInfo.parseRunFromTag(tag);
+      if (run == null) return null;
+      try {
+        final info = AppUpdateInfo.fromNativeRelease(json);
+        return NativeReleaseRow(
+            run: run,
             tag: tag,
             seq: 0,
             mandatory: true,
-            apkUrl: apk,
-            checksumUrl: sum,
-            releaseUrl: release['html_url'] as String? ?? '',
-            notes: release['body'] as String? ?? '',
-            channel: ReleaseChannel.flutter,
-            versionCode: code > current ? code : current + 1,
-          );
-        }
-        out.add(row);
+            apkUrl: info.apkUrl,
+            checksumUrl: info.checksumUrl,
+            releaseUrl: info.releaseUrl,
+            notes: info.notes);
+      } on FormatException {
+        return null;
       }
-      return out;
-    } catch (_) {
+    }
+    final assets = (json['assets'] as List<dynamic>? ?? const [])
+        .whereType<Map<String, dynamic>>();
+    String? asset(String n) {
+      for (final a in assets) {
+        if (a['name'] == n && a['browser_download_url'] is String) {
+          return a['browser_download_url'] as String;
+        }
+      }
       return null;
     }
+
+    final apk = asset('quizspace-flutter.apk');
+    final sum = asset('quizspace-flutter.apk.sha256');
+    if (apk == null || sum == null) return null;
+    if (!isTrustedUpdateUrl(apk) || !isTrustedUpdateUrl(sum)) return null;
+    final marker =
+        RegExp(r'versionCode:\s*(\d{7})').firstMatch(json['body'] as String? ?? '');
+    // The version name decided it is newer; the code only has to sort above the install.
+    final code = int.tryParse(marker?.group(1) ?? '') ?? current + 1;
+    return NativeReleaseRow(
+      run: code - 3000000,
+      tag: tag,
+      seq: 0,
+      mandatory: true,
+      apkUrl: apk,
+      checksumUrl: sum,
+      releaseUrl: json['html_url'] as String? ?? '',
+      notes: json['body'] as String? ?? '',
+      channel: ReleaseChannel.flutter,
+      versionCode: code > current ? code : current + 1,
+    );
   }
 
   Future<CachedUpdateDownload?> cachedDownload(AppUpdateInfo update) {
@@ -359,7 +509,7 @@ class AppUpdateService {
     final actual = (await sha256.bind(apkFile.openRead()).last).toString().toLowerCase();
     if (actual != expected) {
       await _background.clear(update);
-      throw const FormatException('APK checksum mismatch');
+      throw StateError('CHECKSUM_MISMATCH');
     }
 
     await _verifyApkIdentity(update, apkFile);
@@ -383,19 +533,36 @@ class AppUpdateService {
     await installCachedUpdate(update);
   }
 
+  /// Fetches the expected checksum. A fetch that fails (offline, a server
+  /// error, a timeout) is NOT a bad file: it throws CHECKSUM_FETCH_FAILED
+  /// and the caller keeps the downloaded APK for a retry. Only a fetched
+  /// checksum that does not match condemns the file.
   Future<String> _fetchExpectedChecksum(String url) async {
     final httpClient = createPinnedHttpClient(userAgent: 'QuizSpace-Mobile-Updater');
     try {
-      final request = await httpClient.getUrl(Uri.parse(url));
+      final request = await httpClient
+          .getUrl(Uri.parse(url))
+          .timeout(const Duration(seconds: 10));
       request.headers.set(HttpHeaders.acceptHeader, 'text/plain');
-      final response = await request.close();
+      final response =
+          await request.close().timeout(const Duration(seconds: 10));
       if (response.statusCode != HttpStatus.ok) {
-        throw const FormatException('Checksum download failed');
+        throw StateError('CHECKSUM_FETCH_FAILED');
       }
-      final checksumText = await response.transform(utf8.decoder).join();
-      final expected = RegExp(r'\b[a-fA-F0-9]{64}\b').firstMatch(checksumText)?.group(0)?.toLowerCase();
-      if (expected == null) throw const FormatException('Checksum format is invalid');
+      final checksumText = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 10));
+      final expected = RegExp(r'\b[a-fA-F0-9]{64}\b')
+          .firstMatch(checksumText)
+          ?.group(0)
+          ?.toLowerCase();
+      if (expected == null) throw StateError('CHECKSUM_INVALID');
       return expected;
+    } on StateError {
+      rethrow;
+    } catch (_) {
+      throw StateError('CHECKSUM_FETCH_FAILED');
     } finally {
       httpClient.close(force: true);
     }
@@ -403,7 +570,7 @@ class AppUpdateService {
 
   void _validateDownloadUrl(String rawUrl) {
     if (!isTrustedUpdateUrl(rawUrl)) {
-      throw const FormatException('Update URL is not trusted');
+      throw StateError('UNTRUSTED_UPDATE_URL');
     }
   }
 
@@ -435,35 +602,66 @@ class AppUpdateService {
         );
     if (!acceptable) {
       await _background.clear(update);
-      throw const FormatException('APK identity verification failed');
+      throw StateError('APK_IDENTITY_FAILED');
     }
   }
 
-  Future<Map<String, dynamic>?> _getJsonObject(String url) async {
+  Future<({Map<String, dynamic>? data, String? reasonAr})> _getJsonObject(
+      String url) async {
     final httpClient = createPinnedHttpClient(userAgent: 'QuizSpace-Mobile-Updater');
     try {
-      final request = await httpClient.getUrl(Uri.parse(url));
+      final request = await httpClient
+          .getUrl(Uri.parse(url))
+          .timeout(const Duration(seconds: 5));
       request.headers.set(HttpHeaders.acceptHeader, 'application/vnd.github+json');
-      final response = await request.close();
-      if (response.statusCode != HttpStatus.ok) return null;
-      final decoded = jsonDecode(await response.transform(utf8.decoder).join());
-      return decoded is Map<String, dynamic> ? decoded : null;
+      final response =
+          await request.close().timeout(const Duration(seconds: 5));
+      if (response.statusCode != HttpStatus.ok) {
+        return (
+          data: null,
+          reasonAr: updateCheckReasonAr(statusCode: response.statusCode)
+        );
+      }
+      final decoded = jsonDecode(await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 5)));
+      return (
+        data: decoded is Map<String, dynamic> ? decoded : null,
+        reasonAr: null
+      );
+    } catch (error) {
+      return (data: null, reasonAr: _reasonOf(error));
     } finally {
       httpClient.close(force: true);
     }
   }
 
-  Future<List<dynamic>?> _getJsonList(String url) async {
+  Future<({List<dynamic>? data, String? reasonAr})> _getJsonList(
+      String url) async {
     final httpClient = createPinnedHttpClient(userAgent: 'QuizSpace-Mobile-Updater');
     try {
-      final request = await httpClient.getUrl(Uri.parse(url));
+      final request = await httpClient
+          .getUrl(Uri.parse(url))
+          .timeout(const Duration(seconds: 5));
       request.headers.set(HttpHeaders.acceptHeader, 'application/vnd.github+json');
       request.headers.set('X-GitHub-Api-Version', '2022-11-28');
-      final response = await request.close();
-      if (response.statusCode != HttpStatus.ok) return null;
-      final body = await response.transform(utf8.decoder).join();
+      final response =
+          await request.close().timeout(const Duration(seconds: 5));
+      if (response.statusCode != HttpStatus.ok) {
+        return (
+          data: null,
+          reasonAr: updateCheckReasonAr(statusCode: response.statusCode)
+        );
+      }
+      final body = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 5));
       final decoded = jsonDecode(body);
-      return decoded is List<dynamic> ? decoded : null;
+      return (data: decoded is List<dynamic> ? decoded : null, reasonAr: null);
+    } catch (error) {
+      return (data: null, reasonAr: _reasonOf(error));
     } finally {
       httpClient.close(force: true);
     }

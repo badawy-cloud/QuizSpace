@@ -121,14 +121,17 @@ class ThemePref extends ChangeNotifier {
   }
 
   /// Saves the previewed mode and accent. A no-op without a preview.
-  Future<void> commitPreview() async {
-    if (!hasPreview) return;
+  /// Returns whether the choice was actually written to the device, so
+  /// the caller can say so instead of claiming a save that will not
+  /// survive a restart.
+  Future<bool> commitPreview() async {
+    if (!hasPreview) return true;
     _committedMode = mode;
     _committedAccent = accent;
     _previewMode = null;
     _previewAccent = null;
     notifyListeners();
-    await _persist(mode: true, accent: true);
+    return _persist(mode: true, accent: true);
   }
 
   /// Drops the preview; the committed sheet comes back on screen.
@@ -204,16 +207,20 @@ class ThemePref extends ChangeNotifier {
     await _persist(accent: true);
   }
 
-  Future<void> _persist({bool mode = false, bool accent = false}) async {
-    if (!persists) return;
+  /// Writes the committed choice; false when the device refused, so the
+  /// failure is the caller's to surface, never silently swallowed.
+  Future<bool> _persist({bool mode = false, bool accent = false}) async {
+    if (!persists) return true;
     try {
       final prefs = await SharedPreferences.getInstance();
-      if (mode) await prefs.setString(_key, storeValue(_committedMode));
+      var ok = true;
+      if (mode) ok = await prefs.setString(_key, storeValue(_committedMode)) && ok;
       if (accent) {
-        await prefs.setString(_accentKey, _committedAccent.storageValue);
+        ok = await prefs.setString(_accentKey, _committedAccent.storageValue) && ok;
       }
+      return ok;
     } catch (_) {
-      // The switch still applied on screen; only remembering it failed.
+      return false;
     }
   }
 }

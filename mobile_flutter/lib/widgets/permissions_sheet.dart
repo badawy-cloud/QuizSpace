@@ -18,7 +18,8 @@ class PermissionsSheet extends StatefulWidget {
   State<PermissionsSheet> createState() => _PermissionsSheetState();
 }
 
-class _PermissionsSheetState extends State<PermissionsSheet> {
+class _PermissionsSheetState extends State<PermissionsSheet>
+    with WidgetsBindingObserver {
   final _service = AppPermissionsService();
   NativePermissionType? _loading;
   final _statuses = <NativePermissionType, bool>{};
@@ -26,7 +27,21 @@ class _PermissionsSheetState extends State<PermissionsSheet> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _refreshStatuses();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  /// Coming back from the system settings page must re-read the truth:
+  /// the sheet used to keep showing the state from before the trip.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _refreshStatuses();
   }
 
   Future<void> _refreshStatuses() async {
@@ -42,14 +57,44 @@ class _PermissionsSheetState extends State<PermissionsSheet> {
 
   Future<void> _request(
       NativePermissionType permission, Future<bool> Function() action) async {
+    if (_loading != null) return;
     setState(() => _loading = permission);
     try {
       final granted = await action();
       if (mounted) setState(() => _statuses[permission] = granted);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text(
+                'تعذر طلب الصلاحية من نظام الهاتف. افتح «الإعدادات» وفعّلها من هناك.')));
+      }
     } finally {
       if (mounted) setState(() => _loading = null);
     }
   }
+
+  /// A granted row is not a dead end: it opens the app's system settings,
+  /// where the permission can be reviewed or turned off.
+  Future<void> _openSettings(NativePermissionType permission) async {
+    if (_loading != null) return;
+    setState(() => _loading = permission);
+    try {
+      await _service.openAppSettings();
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('تعذر فتح إعدادات التطبيق في نظام الهاتف.')));
+      }
+    } finally {
+      if (mounted) setState(() => _loading = null);
+    }
+  }
+
+  VoidCallback _rowAction(NativePermissionType permission,
+          Future<bool> Function() request) =>
+      _statuses[permission] == true
+          ? () => _openSettings(permission)
+          : () => _request(permission, request);
 
   @override
   Widget build(BuildContext context) {
@@ -85,7 +130,7 @@ class _PermissionsSheetState extends State<PermissionsSheet> {
                 subtitle: 'لتنبيهات التحديث والأحداث المهمة',
                 granted: _statuses[NativePermissionType.notifications],
                 loading: _loading == NativePermissionType.notifications,
-                onPressed: () => _request(NativePermissionType.notifications,
+                onPressed: _rowAction(NativePermissionType.notifications,
                     () => _service.requestNotificationsFromSheet()),
               )),
               rise(_PermissionRow(
@@ -94,7 +139,7 @@ class _PermissionsSheetState extends State<PermissionsSheet> {
                 subtitle: 'لما تستخدم تصوير أو رفع صورة',
                 granted: _statuses[NativePermissionType.camera],
                 loading: _loading == NativePermissionType.camera,
-                onPressed: () => _request(
+                onPressed: _rowAction(
                     NativePermissionType.camera, _service.requestCamera),
               )),
               rise(_PermissionRow(
@@ -103,7 +148,7 @@ class _PermissionsSheetState extends State<PermissionsSheet> {
                 subtitle: 'لاختيار صورة من معرض الهاتف',
                 granted: _statuses[NativePermissionType.photos],
                 loading: _loading == NativePermissionType.photos,
-                onPressed: () => _request(
+                onPressed: _rowAction(
                     NativePermissionType.photos, _service.requestPhotos),
               )),
               const SizedBox(height: QsSpace.sm),
@@ -191,35 +236,41 @@ class _PermissionRow extends StatelessWidget {
           ),
           const SizedBox(width: QsSpace.sm),
           _AllowButton(
-              allowed: allowed, loading: loading, onPressed: onPressed),
+              allowed: allowed,
+              known: granted != null,
+              loading: loading,
+              onPressed: onPressed),
         ],
       ),
     );
   }
 }
 
-/// The row's one action: ink/brass-filled while the permission is still
-/// to ask for, a quiet stamped «تم» once it is granted. Tapping a granted
-/// row re-asks, exactly as before the restyle.
+/// The row's one action: ink/brass-filled «السماح» while the permission
+/// is still to ask for, a quiet «الإعدادات» door once it is granted, and
+/// a checking state while the status is still unknown — an unknown status
+/// must not render as an invitation to allow.
 class _AllowButton extends StatelessWidget {
   const _AllowButton({
     required this.allowed,
+    required this.known,
     required this.loading,
     required this.onPressed,
   });
 
   final bool allowed;
+  final bool known;
   final bool loading;
   final VoidCallback onPressed;
 
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final label = allowed ? 'تم' : 'السماح';
+    final label = !known ? 'جاري التحقق' : allowed ? 'الإعدادات' : 'السماح';
     return QsPressable(
       borderRadius: QsRadius.chip,
       semanticLabel: label,
-      onTap: loading ? null : onPressed,
+      onTap: loading || !known ? null : onPressed,
       child: Container(
         constraints: const BoxConstraints(minHeight: 44, minWidth: 76),
         padding: const EdgeInsets.symmetric(horizontal: QsSpace.md),
@@ -239,7 +290,16 @@ class _AllowButton extends StatelessWidget {
                     color: allowed ? t.inkSoft : t.onPrimary,
                   ),
                 )
-              : Text(
+              : !known
+                  ? SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: t.inkSoft,
+                      ),
+                    )
+                  : Text(
                   label,
                   maxLines: 1,
                   style: QsType.button(t,

@@ -25,6 +25,30 @@ class CachedUpdateDownload {
 
   double? get progress => total > 0 ? (received / total).clamp(0, 1).toDouble() : null;
 
+  /// Why DownloadManager paused or failed, in Arabic the member can act
+  /// on. Reason codes are Android's: paused 1–4, failed 1000–1009.
+  String? get reasonAr {
+    if (status == CachedUpdateDownloadStatus.paused) {
+      return switch (reason) {
+        1 => 'التنزيل واقف مؤقتًا وهيكمل لوحده.',
+        2 => 'التنزيل مستني الشبكة ترجع.',
+        3 => 'التنزيل مستني Wi-Fi.',
+        _ => 'التنزيل واقف مؤقتًا من نظام الهاتف.',
+      };
+    }
+    if (status == CachedUpdateDownloadStatus.failed) {
+      return switch (reason) {
+        1006 => 'مساحة التخزين مش كفاية لتنزيل التحديث. فضّي مساحة وجرّب تاني.',
+        1007 => 'وحدة التخزين مش متاحة دلوقتي. جرّب تاني.',
+        1002 || 1004 => 'السيرفر قطع التنزيل. جرّب تاني.',
+        1008 => 'التنزيل ما قدرش يكمل من مكانه. نزّله من جديد.',
+        1001 || 1009 => 'في مشكلة في ملف التنزيل على الجهاز. نزّله من جديد.',
+        _ => 'التنزيل فشل. جرّب تاني.',
+      };
+    }
+    return null;
+  }
+
   factory CachedUpdateDownload.fromMap(Map<dynamic, dynamic> map) {
     final rawStatus = (map['status'] ?? 'unknown').toString();
     return CachedUpdateDownload(

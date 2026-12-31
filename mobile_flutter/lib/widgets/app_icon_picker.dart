@@ -28,6 +28,14 @@ class _AppIconPickerState extends State<AppIconPicker> {
   bool _expanded = false;
   bool _busy = false;
 
+  /// Until the first read lands the header says so instead of flashing
+  /// the default icon and automatic-on as if they were the truth.
+  bool _loading = true;
+
+  /// Bumped by every pick: a load that started before a pick must not
+  /// land after it and overwrite the member's choice.
+  int _generation = 0;
+
   @override
   void initState() {
     super.initState();
@@ -35,39 +43,48 @@ class _AppIconPickerState extends State<AppIconPicker> {
   }
 
   Future<void> _load() async {
+    final generation = _generation;
     final auto = await _service.autoEnabled();
     final current = await _service.currentVariant();
-    if (!mounted) return;
+    if (!mounted || generation != _generation) return;
     setState(() {
       _auto = auto;
       _current = current;
+      _loading = false;
     });
   }
 
   Future<void> _pick(AppIconVariant variant) async {
-    if (_busy) return;
+    if (_busy || _loading) return;
+    _generation++;
     setState(() => _busy = true);
     final ok = await _service.selectManually(variant);
+    // Re-read the truth either way: the icon may have switched even when
+    // remembering the choice failed, and the header must show reality.
+    final current = await _service.currentVariant();
+    final auto = await _service.autoEnabled();
     if (!mounted) return;
     setState(() {
       _busy = false;
-      if (ok) {
-        _current = variant;
-        _auto = false;
-      }
+      _current = current;
+      _auto = auto;
     });
     _report(ok, 'بقت أيقونة «${variant.label}» هي أيقونة التطبيق.');
   }
 
   Future<void> _setAuto(bool enabled) async {
-    if (_busy) return;
+    if (_busy || _loading) return;
+    _generation++;
     setState(() => _busy = true);
     final ok = await _service.setAuto(enabled);
     final current = await _service.currentVariant();
+    final auto = await _service.autoEnabled();
     if (!mounted) return;
     setState(() {
       _busy = false;
-      _auto = enabled;
+      // Only what actually persisted is shown; a failed switch keeps the
+      // previous state on screen instead of claiming the new one.
+      _auto = auto;
       _current = current;
     });
     if (enabled) {
@@ -93,8 +110,11 @@ class _AppIconPickerState extends State<AppIconPicker> {
           _DrawerHeader(
             current: _current,
             auto: _auto,
+            loading: _loading,
             expanded: _expanded,
-            onTap: () => setState(() => _expanded = !_expanded),
+            onTap: _loading
+                ? null
+                : () => setState(() => _expanded = !_expanded),
           ),
           AnimatedSize(
             duration:
@@ -210,14 +230,16 @@ class _DrawerHeader extends StatelessWidget {
   const _DrawerHeader({
     required this.current,
     required this.auto,
+    required this.loading,
     required this.expanded,
     required this.onTap,
   });
 
   final AppIconVariant current;
   final bool auto;
+  final bool loading;
   final bool expanded;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -246,9 +268,11 @@ class _DrawerHeader extends StatelessWidget {
                       style: QsType.cardTitle(t).copyWith(fontSize: 15)),
                   const SizedBox(height: 2),
                   Text(
-                    auto
-                        ? 'بتتغير لوحدها • دلوقتي «${current.label}»'
-                        : 'يدوي • دلوقتي «${current.label}»',
+                    loading
+                        ? 'جاري قراءة الأيقونة الحالية...'
+                        : auto
+                            ? 'بتتغير لوحدها • دلوقتي «${current.label}»'
+                            : 'يدوي • دلوقتي «${current.label}»',
                     style: QsType.micro(t),
                   ),
                 ],

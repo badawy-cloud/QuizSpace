@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../security/update_url_policy.dart';
 import '../services/app_update_service.dart';
 import '../services/native_release_policy.dart';
 import '../services/background_download_service.dart';
@@ -43,7 +44,14 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
   String? _error;
   final _patch = ShorebirdPatchService();
   bool _patchReady = false;
-  bool _patchDismissed = false;
+
+  /// The patch waiting for a restart, and the one the member put away.
+  /// Keyed by number: dismissing patch 5 must not hide patch 6.
+  int? _readyPatchNumber;
+  int? _dismissedPatchNumber;
+  bool _restarting = false;
+  Timer? _patchTimer;
+  bool _foreground = true;
 
   @override
   void initState() {
@@ -51,11 +59,17 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _checkForUpdate();
     _checkPatch();
+    // A long foreground session used to learn about a patch only on the
+    // next resume, which might be hours away. Re-check while foregrounded.
+    _patchTimer = Timer.periodic(const Duration(minutes: 10), (_) {
+      if (_foreground) _checkPatch();
+    });
   }
 
   @override
   void dispose() {
     _downloadPoller?.cancel();
+    _patchTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -66,35 +80,81 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
   DateTime? _lastCheck;
   static const _recheckAfter = Duration(minutes: 30);
 
+  /// The patch check has its own, shorter throttle: it is one small
+  /// request, and a patch is exactly what should not wait half an hour.
+  DateTime? _lastPatchCheck;
+  static const _patchRecheckAfter = Duration(minutes: 5);
+
+  /// True once the first check has answered (or timed out). Only that
+  /// first check may hold the splash; a resume re-check runs behind the
+  /// living app instead of tearing its state down for a splash.
+  bool _firstCheckDone = false;
+  bool _checkInFlight = false;
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
     if (state != AppLifecycleState.resumed) return;
     final last = _lastCheck;
-    if (last != null && DateTime.now().difference(last) < _recheckAfter) return;
-    _checkForUpdate();
-    _checkPatch();
+    if (last == null || DateTime.now().difference(last) >= _recheckAfter) {
+      _checkForUpdate();
+    }
     _checkPatch();
   }
 
   Future<void> _checkPatch() async {
+    final last = _lastPatchCheck;
+    if (last != null && DateTime.now().difference(last) < _patchRecheckAfter) {
+      return;
+    }
+    _lastPatchCheck = DateTime.now();
     try {
       final ready = await _patch.checkAndDownload();
-      if (mounted && ready) setState(() => _patchReady = true);
+      if (!mounted || !ready) return;
+      final number = await _patch.nextPatchNumber();
+      if (!mounted) return;
+      setState(() {
+        _patchReady = true;
+        _readyPatchNumber = number;
+      });
     } catch (_) {}
   }
 
+  Future<void> _restartForPatch() async {
+    if (_restarting) return;
+    setState(() => _restarting = true);
+    try {
+      await _patch.restartApp();
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text(
+                'تعذر إعادة فتح التطبيق من هنا. اقفله وافتحه بنفسك عشان التحديث يشتغل.')));
+      }
+    } finally {
+      if (mounted) setState(() => _restarting = false);
+    }
+  }
+
   Widget _withPatchBanner(Widget child) {
-    if (!_patchReady || _patchDismissed) return child;
+    if (!_patchReady || _dismissedPatchNumber == (_readyPatchNumber ?? -1)) {
+      return child;
+    }
     return Column(children: [
       MaterialBanner(
-        content: const Text('نزل تحديث سريع، أعد فتح التطبيق عشان يشتغل'),
+        content: Text(_readyPatchNumber == null
+            ? 'نزل تحديث سريع، أعد فتح التطبيق عشان يشتغل'
+            : 'نزل تحديث سريع (باتش رقم $_readyPatchNumber)، أعد فتح التطبيق عشان يشتغل'),
         actions: [
           TextButton(
-              onPressed: () => setState(() => _patchDismissed = true),
+              onPressed: _restarting
+                  ? null
+                  : () => setState(
+                      () => _dismissedPatchNumber = _readyPatchNumber ?? -1),
               child: const Text('بعدين')),
           FilledButton(
-              onPressed: () => _patch.restartApp(),
-              child: const Text('أعد الفتح')),
+              onPressed: _restarting ? null : _restartForPatch,
+              child: Text(_restarting ? 'جاري إعادة الفتح...' : 'أعد الفتح')),
         ],
       ),
       Expanded(child: child),
@@ -102,7 +162,8 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
   }
 
   Future<void> _checkForUpdate() async {
-    if (!mounted) return;
+    if (!mounted || _checkInFlight) return;
+    _checkInFlight = true;
     _lastCheck = DateTime.now();
     setState(() {
       _checking = true;
@@ -110,38 +171,58 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
       _installPermissionBlocked = false;
     });
     try {
-      final update = await _service.checkForUpdate();
+      // Capped here as well as in the service: whatever hangs, the app
+      // opens and the answer is simply unknown until the next check.
+      final result = await _service
+          .checkForUpdateDetailed()
+          .timeout(const Duration(seconds: 12));
       if (!mounted) return;
-      if (update == null) {
-        _downloadPoller?.cancel();
-        setState(() {
-          _update = null;
-          _download = null;
-        });
-        return;
+      switch (result.kind) {
+        case UpdateCheckKind.unknown:
+          // Could not check: keep whatever is on screen (the app, or a
+          // mandatory card already shown) and say nothing here. The cause
+          // is reported where the member asks: «عن التطبيق».
+          return;
+        case UpdateCheckKind.upToDate:
+          _downloadPoller?.cancel();
+          setState(() {
+            _update = null;
+            _download = null;
+          });
+          return;
+        case UpdateCheckKind.update:
+          final update = result.info!;
+          // The update is published first: reading the download cache is a
+          // native call that can fail, and when it threw before this line
+          // the catch below left _update null, so an update that had been
+          // found was never shown.
+          setState(() => _update = update);
+          CachedUpdateDownload? cached;
+          try {
+            cached = await _service.cachedDownload(update);
+          } catch (_) {
+            // No download this device can see: the card offers to start one.
+            cached = null;
+          }
+          if (!mounted) return;
+          setState(() => _download = cached);
+          _startDownloadPollingIfNeeded();
       }
-
-      // The update is published first: reading the download cache is a native
-      // call that can fail, and when it threw before this line the catch below
-      // left _update null, so an update that had been found was never shown.
-      setState(() => _update = update);
-      CachedUpdateDownload? cached;
-      try {
-        cached = await _service.cachedDownload(update);
-      } catch (_) {
-        // No download this device can see: the card offers to start one.
-        cached = null;
-      }
-      if (!mounted) return;
-      setState(() => _download = cached);
-      _startDownloadPollingIfNeeded();
+    } on TimeoutException {
+      // Unknown, same as above: the app stays open.
     } catch (_) {
-      if (mounted) {
+      if (mounted && _update != null) {
         setState(() => _error =
             'تعذر التحقق من التحديث الآن. تحقق من اتصال الإنترنت وحاول مرة أخرى.');
       }
     } finally {
-      if (mounted) setState(() => _checking = false);
+      _checkInFlight = false;
+      if (mounted) {
+        setState(() {
+          _checking = false;
+          _firstCheckDone = true;
+        });
+      }
     }
   }
 
@@ -152,17 +233,28 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
         const Duration(seconds: 2), (_) => _refreshDownloadStatus());
   }
 
+  int _pollFailures = 0;
+
   Future<void> _refreshDownloadStatus() async {
     final update = _update;
     if (update == null || !mounted) return;
     try {
       final state = await _service.refreshBackgroundDownload(update);
       if (!mounted) return;
+      _pollFailures = 0;
       setState(() => _download = state);
       if (!(state?.isActive ?? false)) _downloadPoller?.cancel();
     } catch (_) {
-      // DownloadManager remains the authority. A transient status read failure
-      // must not cancel a download that is continuing outside Flutter.
+      // DownloadManager remains the authority. A transient status read
+      // failure must not cancel a download continuing outside Flutter —
+      // but polling a dead channel forever helps nobody either.
+      if (++_pollFailures >= 5) {
+        _downloadPoller?.cancel();
+        if (mounted) {
+          setState(() => _error =
+              'تعذر قراءة حالة التنزيل. اضغط «تحديث حالة التنزيل» عشان نجرّب تاني.');
+        }
+      }
     }
   }
 
@@ -187,10 +279,11 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
       if (!mounted) return;
       setState(() => _download = state);
       _startDownloadPollingIfNeeded();
-    } on FormatException {
+    } on StateError catch (error) {
       if (mounted) {
-        setState(() =>
-            _error = 'رابط التحديث غير موثوق. حاول مرة أخرى من داخل التطبيق.');
+        setState(() => _error = error.message == 'UNTRUSTED_UPDATE_URL'
+            ? updateInstallErrorAr('UNTRUSTED_UPDATE_URL')
+            : 'تعذر بدء التنزيل في الخلفية. حاول مرة أخرى.');
       }
     } on PlatformException catch (error) {
       // The native bridge refused the URL (its allowlist disagreed with the
@@ -199,10 +292,6 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
         setState(() => _error = error.code == 'INVALID_UPDATE'
             ? 'رابط التحديث غير موثوق. نزّل النسخة من صفحة التحميل في المتصفح.'
             : 'تعذر بدء تنزيل التحديث. تحقق من الإنترنت وحاول مرة أخرى.');
-      }
-    } on StateError {
-      if (mounted) {
-        setState(() => _error = 'تعذر بدء التنزيل في الخلفية. حاول مرة أخرى.');
       }
     } catch (_) {
       if (mounted) {
@@ -224,27 +313,23 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
       await _service.installCachedUpdate(update);
     } on StateError catch (error) {
       if (!mounted) return;
-      final code = error.message;
       setState(() {
-        _installPermissionBlocked = code == 'INSTALL_PERMISSION_REQUIRED';
-        _error = switch (code) {
-          'INSTALL_PERMISSION_REQUIRED' =>
-            'السماح بالتثبيت مطلوب من إعدادات Android. فعّله ثم اضغط تثبيت مرة أخرى.',
-          'UPDATE_DOWNLOAD_NOT_READY' =>
-            'التحديث لسه بيتنزّل. اقفل التطبيق عادي، ولما تفتحه هتلاقيه جاهز أو اضغط تحديث الحالة.',
-          _ => 'تعذر بدء تثبيت التحديث.',
-        };
+        _installPermissionBlocked =
+            error.message == 'INSTALL_PERMISSION_REQUIRED';
+        _error = updateInstallErrorAr(error.message);
       });
-    } on FormatException {
-      if (mounted) {
-        setState(() =>
-            _error = 'فشل التحقق من ملف التحديث. بدأ تنزيله من جديد للحماية.');
-      }
     } catch (_) {
       if (mounted) {
         setState(() => _error = 'تعذر تثبيت التحديث الآن. حاول مرة أخرى.');
       }
     } finally {
+      // A failed verification deletes the cached file; the card must stop
+      // offering «تثبيت» for a file that is gone and offer the download
+      // again instead of looping on the same dead button.
+      try {
+        final state = await _service.refreshBackgroundDownload(update);
+        if (mounted) setState(() => _download = state);
+      } catch (_) {}
       if (mounted) setState(() => _busy = false);
     }
   }
@@ -256,6 +341,17 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
     if (update == null) return;
     final target =
         update.releaseUrl.isNotEmpty ? update.releaseUrl : update.apkUrl;
+    // Only our own release page (or a trusted APK URL) may be opened: a
+    // stored row must not turn this button into a door to anywhere.
+    final uri = Uri.tryParse(target);
+    final trustedPage = uri != null &&
+        uri.scheme == 'https' &&
+        uri.host == 'github.com' &&
+        uri.path.startsWith('/badawy-cloud/QuizSpace/releases');
+    if (!trustedPage && !isTrustedUpdateUrl(target)) {
+      setState(() => _error = 'رابط صفحة التحميل غير موثوق، فمش هنفتحه.');
+      return;
+    }
     try {
       final opened = await launchUrl(Uri.parse(target),
           mode: LaunchMode.externalApplication);
@@ -278,7 +374,7 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
     // mandatory answer then threw all of that away and made the user load it
     // again after installing: two loads for one update. The splash is the only
     // thing on screen until the check answers.
-    if (_checking && _update == null) {
+    if (!_firstCheckDone && _checking && _update == null) {
       return const QsSplashView();
     }
     final update = _update;
@@ -563,6 +659,13 @@ class _UpdateRequiredView extends StatelessWidget {
                           textAlign: TextAlign.center,
                           style: QsType.small(t).copyWith(color: t.inkSoft)),
                       const SizedBox(height: 8),
+                      if (download?.reasonAr != null) ...[
+                        const SizedBox(height: 6),
+                        Text(download!.reasonAr!,
+                            textAlign: TextAlign.center,
+                            style: QsType.small(t)
+                                .copyWith(color: t.brick, height: 1.4)),
+                      ],
                       Text(
                           'تقدر تقفل التطبيق عادي. Android هيكمل التنزيل، ولما ترجع هتلاقيه جاهز للتثبيت.',
                           textAlign: TextAlign.center,
@@ -577,6 +680,13 @@ class _UpdateRequiredView extends StatelessWidget {
                           icon: const Icon(Icons.refresh_rounded),
                           label: const Text('تحديث حالة التنزيل')),
                     ] else ...[
+                      if (isFailed && download?.reasonAr != null) ...[
+                        Text(download!.reasonAr!,
+                            textAlign: TextAlign.center,
+                            style: QsType.small(t)
+                                .copyWith(color: t.brick, height: 1.4)),
+                        const SizedBox(height: 12),
+                      ],
                       SizedBox(
                           width: double.infinity,
                           child: FilledButton.icon(
