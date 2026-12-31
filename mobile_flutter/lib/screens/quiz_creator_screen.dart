@@ -1752,12 +1752,36 @@ class _QuizCreatorFormState extends State<QuizCreatorForm>
   String? _stepError;
   late final AnimationController _transition;
 
+  /// Bumped only when what the header shows actually changes (named,
+  /// complete-question count, time limit), so typing rebuilds the small
+  /// header at most — never the whole wizard with every question card.
+  /// The steps themselves read the controllers when they are built, so
+  /// completeness and the review are fresh again at every step change.
+  final ValueNotifier<int> _headerRevision = ValueNotifier<int>(0);
+  (bool, int, int, String)? _headerSignature;
+
   static const _stepLabels = ['الأساسيات', 'الأسئلة', 'الإعدادات', 'المراجعة'];
   static const _stepCount = 4;
 
+  (bool, int, int, String) get _currentHeaderSignature => (
+        _namedOrLocked,
+        widget.questions.where(_questionComplete).length,
+        widget.questions.length,
+        widget.timeLimitController?.text.trim() ?? '',
+      );
+
   void _onTextChanged() {
-    if (mounted) {
+    if (!mounted) return;
+    // Clearing a shown step error is the only whole-form rebuild a
+    // keystroke still needs; everything else the text feeds is either
+    // the header (notifier below) or re-read at the next step change.
+    if (_stepError != null) {
       setState(() => _stepError = null);
+    }
+    final signature = _currentHeaderSignature;
+    if (signature != _headerSignature) {
+      _headerSignature = signature;
+      _headerRevision.value++;
     }
     widget.onFormChanged?.call();
   }
@@ -1789,6 +1813,7 @@ class _QuizCreatorFormState extends State<QuizCreatorForm>
   void initState() {
     super.initState();
     _syncListeners();
+    _headerSignature = _currentHeaderSignature;
     // A document handed in at open extracts at once, and a source
     // screen's questions land here already made: start where the
     // progress and questions are reviewed instead of on the basics.
@@ -1816,6 +1841,10 @@ class _QuizCreatorFormState extends State<QuizCreatorForm>
   void didUpdateWidget(covariant QuizCreatorForm oldWidget) {
     super.didUpdateWidget(oldWidget);
     _syncListeners();
+    // This rebuild already repaints the header with the new values
+    // (questions landed, AI title locked, cover picked), so the
+    // signature just re-baselines for the next keystroke.
+    _headerSignature = _currentHeaderSignature;
     if (widget.resetSignal != oldWidget.resetSignal) {
       // Published and reset by the screen: the wizard starts over too.
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1846,6 +1875,7 @@ class _QuizCreatorFormState extends State<QuizCreatorForm>
   @override
   void dispose() {
     _transition.dispose();
+    _headerRevision.dispose();
     for (final controller in _listened) {
       controller.removeListener(_onTextChanged);
     }
@@ -1986,19 +2016,26 @@ class _QuizCreatorFormState extends State<QuizCreatorForm>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _CreatorHeader(
-              editing: widget.editing,
-              onBack: widget.onBack,
-              labels: _stepLabels,
-              step: _step,
-              furthestStep: _furthestStep,
-              valid: _stepValid,
-              onTapStep: _goTo,
-              named: _namedOrLocked,
-              completeQuestions: completeQuestions,
-              totalQuestions: widget.questions.length,
-              timeLimitController: widget.timeLimitController,
-              hasCover: widget.coverUrl.isNotEmpty,
+            // Live from the controllers without a whole-form rebuild
+            // per keystroke: _onTextChanged bumps the revision only
+            // when a value shown here flips.
+            ValueListenableBuilder<int>(
+              valueListenable: _headerRevision,
+              builder: (context, _, __) => _CreatorHeader(
+                editing: widget.editing,
+                onBack: widget.onBack,
+                labels: _stepLabels,
+                step: _step,
+                furthestStep: _furthestStep,
+                valid: _stepValid,
+                onTapStep: _goTo,
+                named: _namedOrLocked,
+                completeQuestions:
+                    widget.questions.where(_questionComplete).length,
+                totalQuestions: widget.questions.length,
+                timeLimitController: widget.timeLimitController,
+                hasCover: widget.coverUrl.isNotEmpty,
+              ),
             ),
             // The running job, on whichever step the member walked back in
             // on: the reading is the server's, so it is still going whatever
@@ -3505,6 +3542,59 @@ class _QuestionCard extends StatefulWidget {
 
 class _QuestionCardState extends State<_QuestionCard> {
   static const _letters = ['أ', 'ب', 'ج', 'د', 'هـ', 'و', 'ز', 'ح'];
+
+  bool _wasComplete = false;
+
+  List<TextEditingController> get _controllers => [
+        widget.state.question,
+        widget.state.modelAnswer,
+        ...widget.state.options,
+      ];
+
+  void _onDraftChanged() {
+    // Only the مكتمل/ناقص pill is live: rebuild this card alone when
+    // completeness flips, never the whole wizard per keystroke.
+    final complete = widget.state.isComplete;
+    if (mounted && complete != _wasComplete) {
+      _wasComplete = complete;
+      setState(() {});
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _wasComplete = widget.state.isComplete;
+    for (final c in _controllers) {
+      c.addListener(_onDraftChanged);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _QuestionCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.state != widget.state) {
+      for (final c in [
+        oldWidget.state.question,
+        oldWidget.state.modelAnswer,
+        ...oldWidget.state.options,
+      ]) {
+        c.removeListener(_onDraftChanged);
+      }
+      _wasComplete = widget.state.isComplete;
+      for (final c in _controllers) {
+        c.addListener(_onDraftChanged);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final c in _controllers) {
+      c.removeListener(_onDraftChanged);
+    }
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {

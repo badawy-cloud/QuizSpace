@@ -57,6 +57,11 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _splashTimer = Timer(const Duration(milliseconds: 1500), () {
+      if (mounted && !_firstCheckDone) {
+        setState(() => _splashTimedOut = true);
+      }
+    });
     _checkForUpdate();
     _checkPatch();
     // A long foreground session used to learn about a patch only on the
@@ -70,6 +75,7 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
   void dispose() {
     _downloadPoller?.cancel();
     _patchTimer?.cancel();
+    _splashTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -90,6 +96,13 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
   /// living app instead of tearing its state down for a splash.
   bool _firstCheckDone = false;
   bool _checkInFlight = false;
+
+  /// The splash may hold the app only briefly: on a slow network the
+  /// member gets the living app after this and a mandatory answer, if
+  /// one arrives, replaces it then — instead of staring at a splash
+  /// for the whole 12s check timeout on every cold start.
+  bool _splashTimedOut = false;
+  Timer? _splashTimer;
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -374,7 +387,7 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
     // mandatory answer then threw all of that away and made the user load it
     // again after installing: two loads for one update. The splash is the only
     // thing on screen until the check answers.
-    if (!_firstCheckDone && _checking && _update == null) {
+    if (!_firstCheckDone && !_splashTimedOut && _checking && _update == null) {
       return const QsSplashView();
     }
     final update = _update;

@@ -517,7 +517,11 @@ class ProfileView extends StatefulWidget {
 
 class _ProfileViewState extends State<ProfileView> {
   final ScrollController _scroll = ScrollController();
-  double _offset = 0;
+
+  /// Scroll offset for the cover parallax only. A notifier, not
+  /// setState: scrolling used to rebuild the whole account screen
+  /// (stats, badge rail, menu) on every offset change.
+  final ValueNotifier<double> _offset = ValueNotifier<double>(0);
 
   @override
   void initState() {
@@ -527,8 +531,12 @@ class _ProfileViewState extends State<ProfileView> {
 
   void _onScroll() {
     final next = _scroll.hasClients ? _scroll.offset : 0.0;
-    if ((next - _offset).abs() > 1 && mounted) {
-      setState(() => _offset = next);
+    // The drift saturates at ±24 (see _ProfileHeader), so deep in the
+    // list — header long gone — scrolling notifies nobody at all.
+    double drift(double offset) => (offset * .25).clamp(-24.0, 24.0);
+    if ((next - _offset.value).abs() > 1 &&
+        drift(next) != drift(_offset.value)) {
+      _offset.value = next;
     }
   }
 
@@ -536,6 +544,7 @@ class _ProfileViewState extends State<ProfileView> {
   void dispose() {
     _scroll.removeListener(_onScroll);
     _scroll.dispose();
+    _offset.dispose();
     super.dispose();
   }
 
@@ -554,8 +563,8 @@ class _ProfileViewState extends State<ProfileView> {
           // The bar floats over the page, so the page carries the room:
           // without it the last row came to rest under the pill
           // (Youssef, 2026-12-26, on the frame where the bar covered text).
-          padding: EdgeInsets.only(
-              bottom: QsSpace.bottomBarClearanceFor(context)),
+          padding:
+              EdgeInsets.only(bottom: QsSpace.bottomBarClearanceFor(context)),
           children: [
             if (widget.loading)
               const _ProfileSkeleton()
@@ -682,7 +691,10 @@ class _ProfileHeader extends StatelessWidget {
   });
 
   final ProfileModel profile;
-  final double parallax;
+
+  /// Live scroll offset; only the cover listens, so a scroll tick
+  /// repaints the cover drift and nothing else on the screen.
+  final ValueNotifier<double> parallax;
   final VoidCallback? onEdit;
   final VoidCallback? onEditAvatar;
   final VoidCallback? onEditCover;
@@ -700,27 +712,33 @@ class _ProfileHeader extends StatelessWidget {
     final uploading = uploadKind != null;
     final name = profile.name.isEmpty ? 'عضو Quiz Space' : profile.name;
     final frame = QsFrames.assetFor(profile.activeFrameId);
-    final drift =
-        qsReduceMotion(context) ? 0.0 : (parallax * .25).clamp(-24.0, 24.0);
+    final reduceMotion = qsReduceMotion(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Stack(
           clipBehavior: Clip.none,
           children: [
-            SizedBox(
-              height: coverHeight,
-              width: double.infinity,
-              child: ClipRect(
-                child: Transform.translate(
-                  offset: Offset(0, drift),
-                  child: QsPressable(
-                    borderRadius: 0,
-                    onTap: uploading ? null : onEditCover,
-                    semanticLabel: 'غيّر الغلاف',
-                    child: _ProfileCover(coverUrl: profile.coverUrl),
+            ValueListenableBuilder<double>(
+              valueListenable: parallax,
+              builder: (context, offset, child) => SizedBox(
+                height: coverHeight,
+                width: double.infinity,
+                child: ClipRect(
+                  child: Transform.translate(
+                    offset: Offset(
+                      0,
+                      reduceMotion ? 0.0 : (offset * .25).clamp(-24.0, 24.0),
+                    ),
+                    child: child,
                   ),
                 ),
+              ),
+              child: QsPressable(
+                borderRadius: 0,
+                onTap: uploading ? null : onEditCover,
+                semanticLabel: 'غيّر الغلاف',
+                child: _ProfileCover(coverUrl: profile.coverUrl),
               ),
             ),
             if (!uploading && onEditCover != null)
@@ -978,8 +996,7 @@ class _IdentityCard extends StatelessWidget {
                 ),
                 if (profile.customId.isNotEmpty) ...[
                   const SizedBox(height: 1),
-                  QsBidiText('@${profile.customId}',
-                      style: QsType.small(t)),
+                  QsBidiText('@${profile.customId}', style: QsType.small(t)),
                 ],
                 const SizedBox(height: QsSpace.sm),
                 Wrap(
@@ -1290,8 +1307,7 @@ class _StatsGrid extends StatelessWidget {
       child: Row(
         children: [
           for (var i = 0; i < cells.length; i++) ...[
-            if (i > 0)
-              Container(width: 1, height: 34, color: t.line),
+            if (i > 0) Container(width: 1, height: 34, color: t.line),
             Expanded(child: cells[i]),
           ],
         ],
@@ -1335,8 +1351,7 @@ class _StatCell extends StatelessWidget {
                       ),
                       if (suffix.isNotEmpty)
                         Text(suffix,
-                            style:
-                                QsType.metric(t).copyWith(fontSize: 12)),
+                            style: QsType.metric(t).copyWith(fontSize: 12)),
                     ],
                   ),
                 ),

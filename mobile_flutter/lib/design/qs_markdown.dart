@@ -702,7 +702,41 @@ final _separatorCell = RegExp(r'^:?-+:?$');
 final _linkDefinition =
     RegExp(r"""^\s{0,3}\[([^\]]+)\]:\s*(\S+)(?:\s+["'(].*)?$""");
 
-List<CosmoBlock> parseCosmoBlocks(String input) {
+/// Parsed replies, kept so a bubble rebuild (scroll, a sibling streaming,
+/// the long-press sheet) does not re-parse the same words. Insertion order
+/// is recency: a hit moves its entry to the end, and the oldest entries
+/// fall out past the cap. The lists handed out are the cached ones, so
+/// callers must treat them (and the spans inside) as read-only.
+final _blockCache = <String, List<CosmoBlock>>{};
+const _blockCacheCap = 60;
+
+/// Above this a reply is not kept: one huge answer would pin its blocks in
+/// memory for the sake of a rebuild that may never come. It still parses
+/// exactly as before, just uncached.
+const _blockCacheMaxLength = 32768;
+
+/// Splits a reply into blocks, reusing the last parse of the same text.
+/// [cache] is false for text that is still changing (the streaming
+/// typewriter's growing prefix): caching every prefix would fill the cache
+/// with near-duplicates and evict the finished messages it exists for.
+List<CosmoBlock> parseCosmoBlocks(String input, {bool cache = true}) {
+  if (!cache || input.length > _blockCacheMaxLength) {
+    return _parseCosmoBlocks(input);
+  }
+  final hit = _blockCache.remove(input);
+  if (hit != null) {
+    _blockCache[input] = hit;
+    return hit;
+  }
+  final blocks = _parseCosmoBlocks(input);
+  _blockCache[input] = blocks;
+  while (_blockCache.length > _blockCacheCap) {
+    _blockCache.remove(_blockCache.keys.first);
+  }
+  return blocks;
+}
+
+List<CosmoBlock> _parseCosmoBlocks(String input) {
   final lines = input.replaceAll('\r\n', '\n').split('\n');
   final references = <String, String>{};
   var inFence = false;
@@ -950,7 +984,13 @@ List<String> _tableCells(String line) {
 /// Every link a reply carries, in order, each once — what the bubble's
 /// long-press actions offer to copy. Table cells count; fenced code does
 /// not, because a URL in code is text, not a source.
-List<String> cosmoLinksIn(String input) {
+List<String> cosmoLinksIn(String input) =>
+    cosmoLinksInBlocks(parseCosmoBlocks(input));
+
+/// The same links, from blocks the caller already parsed — the bubble
+/// draws the blocks and the media under them in one build, and parsing
+/// the reply a second time just to find its links was half the cost.
+List<String> cosmoLinksInBlocks(List<CosmoBlock> blocks) {
   final links = <String>[];
   void collect(List<CosmoSpan> spans) {
     for (final span in spans) {
@@ -959,7 +999,7 @@ List<String> cosmoLinksIn(String input) {
     }
   }
 
-  for (final block in parseCosmoBlocks(input)) {
+  for (final block in blocks) {
     switch (block) {
       case CosmoTextBlock(:final spans):
         collect(spans);

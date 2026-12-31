@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:convert';
 
 import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -153,8 +154,22 @@ class _CosmoScreenState extends State<CosmoScreen> {
   /// walks through them at the web typewriter's pace so the words arrive
   /// word by word instead of landing as one block.
   String _streamingText = '';
-  int _revealedLength = 0;
+
+  /// The revealed prefix of [_streamingText], as a notifier so a typewriter
+  /// tick rebuilds only the streaming bubble. It used to be a plain length
+  /// behind setState, which rebuilt the whole screen — every visible
+  /// bubble re-parsing its markdown — seventy times a second.
+  final ValueNotifier<String> _revealedText = ValueNotifier<String>('');
+
+  int get _revealedLength => _revealedText.value.length;
+
+  /// Fractional characters owed by the reveal pace, carried between ticks
+  /// so the coarser tick keeps the old speed exactly on average.
+  double _revealCredit = 0;
   Timer? _revealTimer;
+
+  /// A streaming scroll-follow is already queued for the next frame.
+  bool _streamScrollScheduled = false;
 
   /// Completed when the reveal catches up with a finished reply (or stop
   /// skips it), so the bubble can become a kept message with its actions.
@@ -181,6 +196,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
 
   /// Read-aloud playback for one answer at a time.
   AudioPlayer? _player;
+  StreamSubscription<void>? _playerCompleteSub;
   int _speakingIndex = -1;
   bool _studioBusy = false;
   String? _note;
@@ -323,6 +339,8 @@ class _CosmoScreenState extends State<CosmoScreen> {
   void dispose() {
     if (_listening) _speech.cancel();
     _revealTimer?.cancel();
+    _revealedText.dispose();
+    _playerCompleteSub?.cancel();
     _player?.dispose();
     _inputController.dispose();
     _scrollController.dispose();
@@ -539,7 +557,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
       _interim = '';
       _note = null;
       _streamingText = '';
-      _revealedLength = 0;
+      _revealedText.value = '';
       _replyArrived = false;
       _stage = sending.isEmpty ? CosmoStage.thinking : CosmoStage.reading;
     });
@@ -594,7 +612,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
       setState(() {
         _messages.add(answerMessage);
         _streamingText = '';
-        _revealedLength = 0;
+        _revealedText.value = '';
       });
       await _persist(
           userAlreadyPersisted ? [answerMessage] : [userMessage, answerMessage]);
@@ -630,7 +648,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
         setState(() {
           _messages.add(stoppedMessage);
           _streamingText = '';
-          _revealedLength = 0;
+          _revealedText.value = '';
         });
         await _persist(userAlreadyPersisted
             ? [stoppedMessage]
@@ -646,7 +664,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
       if (!mounted) return;
       setState(() {
         _streamingText = '';
-        _revealedLength = 0;
+        _revealedText.value = '';
         _failedTurn =
             (prompt: prompt, attachments: sending, userMessage: userMessage);
         _messages.add(CosmoMessage(
@@ -682,47 +700,61 @@ class _CosmoScreenState extends State<CosmoScreen> {
         _scrollController.position.maxScrollExtent -
                 _scrollController.position.pixels <
             240;
-    setState(() {
-      _streamingText = fullTextSoFar;
-      _stage = CosmoStage.writing;
-    });
+    // No setState per delta: the words themselves reach the screen through
+    // the reveal notifier, so only the first partial — the stage actually
+    // changing — rebuilds anything beyond the streaming bubble.
+    _streamingText = fullTextSoFar;
+    if (_stage != CosmoStage.writing) {
+      setState(() => _stage = CosmoStage.writing);
+    }
     _startReveal();
-    if (nearEnd) _scrollToEnd();
+    if (nearEnd) _followStreamingEnd();
   }
 
   /// The web typewriter's pace: a character every 14ms, catching up faster
-  /// the further behind it falls, so a long reply still finishes. Reduced
-  /// motion shows the words as they land, with no walk at all.
+  /// the further behind it falls, so a long reply still finishes. The tick
+  /// itself is coarser (33ms, about every other frame) and reveals
+  /// proportionally more per tick, with the fraction carried over, so the
+  /// walk and the drain take the same time as before. Reduced motion shows
+  /// the words as they land, with no walk at all.
   void _startReveal() {
     if (_revealTimer != null) return;
     if (MediaQuery.disableAnimationsOf(context)) {
-      setState(() => _revealedLength = _streamingText.length);
+      _revealedText.value = _streamingText;
       _completeDrainIfCaughtUp();
       return;
     }
-    _revealTimer = Timer.periodic(const Duration(milliseconds: 14), (_) {
+    _revealCredit = 0;
+    _revealTimer = Timer.periodic(const Duration(milliseconds: 33), (_) {
       if (!mounted) return;
       final target = _streamingText.length;
       if (_revealedLength >= target) {
+        _revealCredit = 0;
         _completeDrainIfCaughtUp();
         return;
       }
       final lag = target - _revealedLength;
-      var next = _revealedLength +
-          (lag > 600
-              ? 5
-              : lag > 300
-                  ? 3
-                  : lag > 120
-                      ? 2
-                      : 1);
-      if (next > target) next = target;
+      final per14ms = lag > 600
+          ? 5
+          : lag > 300
+              ? 3
+              : lag > 120
+                  ? 2
+                  : 1;
+      _revealCredit += per14ms * 33 / 14;
+      final advance = _revealCredit.floor();
+      _revealCredit -= advance;
+      var next = _revealedLength + advance;
+      if (next >= target) {
+        next = target;
+        _revealCredit = 0;
+      }
       // Never split a surrogate pair: half an emoji is a broken glyph.
       if (next < target) {
         final unit = _streamingText.codeUnitAt(next);
         if (unit >= 0xDC00 && unit <= 0xDFFF) next += 1;
       }
-      setState(() => _revealedLength = next);
+      _revealedText.value = _streamingText.substring(0, next);
       _completeDrainIfCaughtUp();
     });
   }
@@ -745,7 +777,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
   void _stop() {
     if (_replyArrived) {
       // The answer is already here; stop only skips the typewriter walk.
-      setState(() => _revealedLength = _streamingText.length);
+      _revealedText.value = _streamingText;
       _completeDrainIfCaughtUp();
       return;
     }
@@ -763,6 +795,24 @@ class _CosmoScreenState extends State<CosmoScreen> {
           duration: QsMotion.route,
           curve: QsMotion.easeEnter,
         );
+      }
+    });
+  }
+
+  /// Following a streaming reply: one jump after the frame, at most once
+  /// per frame however many deltas landed in it. Restarting a 280ms
+  /// animateTo on every delta kept the list perpetually easing toward a
+  /// target that had already moved; a jump to the end reads the same
+  /// while words are arriving this fast.
+  void _followStreamingEnd() {
+    if (_streamScrollScheduled) return;
+    _streamScrollScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _streamScrollScheduled = false;
+      if (!mounted || !_scrollController.hasClients) return;
+      final position = _scrollController.position;
+      if (position.pixels < position.maxScrollExtent) {
+        _scrollController.jumpTo(position.maxScrollExtent);
       }
     });
   }
@@ -1050,7 +1100,10 @@ class _CosmoScreenState extends State<CosmoScreen> {
       _player ??= AudioPlayer();
       await _player!.stop();
       await _player!.play(BytesSource(Uint8List.fromList(bytes)));
-      _player!.onPlayerComplete.listen((_) {
+      // One completion listener at a time: each play used to add another
+      // that was never cancelled, so they piled up for the screen's life.
+      await _playerCompleteSub?.cancel();
+      _playerCompleteSub = _player!.onPlayerComplete.listen((_) {
         if (mounted && _speakingIndex == index) {
           setState(() => _speakingIndex = -1);
         }
@@ -1075,9 +1128,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
         onOpenQuiz: _openQuizById,
         sending: _sending,
         stage: _stage,
-        streamingText: _revealedLength >= _streamingText.length
-            ? _streamingText
-            : _streamingText.substring(0, _revealedLength),
+        streamingTextListenable: _revealedText,
         onRetry: _failedTurn == null || _sending ? null : _retryFailed,
         onStop: _sending ? _stop : null,
         inputController: _inputController,
@@ -1139,6 +1190,7 @@ class CosmoView extends StatefulWidget {
     this.onOpenQuiz,
     this.stage = CosmoStage.idle,
     this.streamingText = '',
+    this.streamingTextListenable,
     this.onRetry,
     this.onStop,
     required this.inputController,
@@ -1180,6 +1232,11 @@ class CosmoView extends StatefulWidget {
   /// The part of the reply the typewriter has shown so far. Non-empty
   /// replaces the working bubble with the answer being written.
   final String streamingText;
+
+  /// The same revealed text as a listenable, for the live screen: only the
+  /// streaming bubble rebuilds as it grows, not the whole conversation.
+  /// Takes precedence over [streamingText] when given.
+  final ValueListenable<String>? streamingTextListenable;
 
   /// Resends the failed turn. Stands only while a failure is waiting.
   final Future<void> Function()? onRetry;
@@ -1563,7 +1620,26 @@ class _CosmoViewState extends State<CosmoView> {
                     itemBuilder: (context, index) {
                       if (widget.sending && index == widget.messages.length) {
                         // Words on their way replace the stage chips: the
-                        // answer itself is the progress now.
+                        // answer itself is the progress now. The listenable
+                        // confines each typewriter tick's rebuild to this
+                        // one bubble.
+                        final reveal = widget.streamingTextListenable;
+                        if (reveal != null) {
+                          return ValueListenableBuilder<String>(
+                            valueListenable: reveal,
+                            builder: (context, revealed, _) =>
+                                revealed.isEmpty
+                                    ? _WorkingBubble(
+                                        stage: widget.stage,
+                                        hasAttachment:
+                                            widget.attachments.isNotEmpty)
+                                    : _MessageBubble(
+                                        message: CosmoMessage(
+                                            fromUser: false, text: revealed),
+                                        streaming: true,
+                                      ),
+                          );
+                        }
                         if (widget.streamingText.isNotEmpty) {
                           return _MessageBubble(
                             message: CosmoMessage(
@@ -2311,6 +2387,14 @@ class _MessageBubble extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.qs;
     final fromUser = message.fromUser;
+    // Parsed once for both the words and the media under them. A finished
+    // message reuses its cached parse across rebuilds; the streaming
+    // bubble's text changes every tick, so it neither reads nor fills the
+    // cache.
+    final blocks = parseCosmoBlocks(message.text, cache: !streaming);
+    final media = fromUser
+        ? const <({CosmoMediaKind kind, String url})>[]
+        : cosmoMediaIn(cosmoLinksInBlocks(blocks));
     return Align(
       alignment: fromUser
           ? AlignmentDirectional.centerStart
@@ -2372,7 +2456,7 @@ class _MessageBubble extends StatelessWidget {
                 ),
                 const SizedBox(height: 4),
               ],
-              for (final block in parseCosmoBlocks(message.text))
+              for (final block in blocks)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 6),
                   child: switch (block) {
@@ -2499,10 +2583,10 @@ class _MessageBubble extends StatelessWidget {
               // player, PDF card, square — the way the web chat draws
               // them, not as underlined external links.
               if (!fromUser)
-                for (final media in cosmoMediaIn(cosmoLinksIn(message.text)))
+                for (final item in media)
                   Padding(
                     padding: const EdgeInsets.only(top: 6),
-                    child: CosmoMediaCard(kind: media.kind, url: media.url),
+                    child: CosmoMediaCard(kind: item.kind, url: item.url),
                   ),
               if (message.quiz != null)
                 _CosmoQuizCard(

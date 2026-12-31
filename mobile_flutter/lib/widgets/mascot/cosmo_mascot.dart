@@ -120,6 +120,27 @@ class _CosmoMascotState extends State<CosmoMascot>
   int _cycles = 0;
   bool _returned = false;
   bool _reduceMotion = false;
+  double _devicePixelRatio = 1;
+
+  /// Decode width for the mascot as displayed: the circular bust is
+  /// 92% of the diameter tall at the artwork's 640/800 ratio, the full
+  /// body is [CosmoMascot.size] wide. The 640px artwork decoded whole
+  /// for a 48dp avatar was pure memory and decode time.
+  int get _cacheWidth {
+    final displayWidth =
+        widget.circular ? widget.size * 0.92 * 640 / 800 : widget.size;
+    return math.max(1, (displayWidth * _devicePixelRatio).ceil());
+  }
+
+  /// Precache at the same decode size the [Image] will ask for, so the
+  /// warmed entry is the one actually used (a plain [AssetImage]
+  /// precache warmed a full-size decode nothing then displayed).
+  void _precache(MascotState state) {
+    precacheImage(
+      ResizeImage(AssetImage(state.assetPath), width: _cacheWidth),
+      context,
+    );
+  }
 
   Duration get _cycle => switch (widget.state) {
         MascotState.celebrate => const Duration(milliseconds: 620),
@@ -146,6 +167,7 @@ class _CosmoMascotState extends State<CosmoMascot>
   void didChangeDependencies() {
     super.didChangeDependencies();
     _reduceMotion = MediaQuery.disableAnimationsOf(context);
+    _devicePixelRatio = MediaQuery.devicePixelRatioOf(context);
     if (_reduceMotion) {
       _controller.stop();
       _controller.value = 0.25; // وضعية ثابتة واضحة من غير حركة
@@ -153,8 +175,8 @@ class _CosmoMascotState extends State<CosmoMascot>
       _controller.forward(from: 0);
     }
     // تجهيز صور الحالات اللحظية والرجوع عشان التبديل ما يومضش.
-    precacheImage(AssetImage(MascotState.idle.assetPath), context);
-    precacheImage(AssetImage(widget.state.assetPath), context);
+    _precache(MascotState.idle);
+    _precache(widget.state);
   }
 
   @override
@@ -166,7 +188,10 @@ class _CosmoMascotState extends State<CosmoMascot>
       _controller.duration = _cycle;
       if (!_reduceMotion) _controller.forward(from: 0);
       _scheduleReturn();
-      precacheImage(AssetImage(widget.state.assetPath), context);
+      _precache(widget.state);
+    } else if (old.size != widget.size || old.circular != widget.circular) {
+      // A new display size is a new decode size: warm that entry.
+      _precache(widget.state);
     }
   }
 
@@ -233,9 +258,9 @@ class _CosmoMascotState extends State<CosmoMascot>
           case MascotState.thinking:
             angle = wave * 0.03;
           case MascotState.idle ||
-              MascotState.waiting ||
-              MascotState.empty ||
-              MascotState.sleep:
+                MascotState.waiting ||
+                MascotState.empty ||
+                MascotState.sleep:
             // تنفّس هادي
             dy = wave * size * 0.014;
             scale = 1 + wave * 0.008;
@@ -339,7 +364,6 @@ class _AvatarDisc extends StatelessWidget {
   }
 }
 
-
 /// صورة الحالة، وفوقها فيديو الحالة لو موجود: بيشتغل مرة واحدة بس
 /// (من غير loop) وبعد ما يخلص الصورة بتفضل، والحالات اللحظية بترجع
 /// idle عن طريق [onVideoEnded]. مع تقليل الحركة مفيش فيديو أصلًا.
@@ -440,11 +464,14 @@ class _MascotMediaState extends State<_MascotMedia> {
               child: video,
             );
     }
+    final devicePixelRatio = MediaQuery.devicePixelRatioOf(context);
     if (!widget.circular) {
       return Image.asset(
         widget.state.assetPath,
         width: size,
         height: size * 800 / 640,
+        // Decode for the displayed size, not the artwork's 640px.
+        cacheWidth: math.max(1, (size * devicePixelRatio).ceil()),
         fit: BoxFit.contain,
         filterQuality: FilterQuality.medium,
         excludeFromSemantics: true,
@@ -469,6 +496,10 @@ class _MascotMediaState extends State<_MascotMedia> {
               widget.state.assetPath,
               width: bustHeight * 640 / 800,
               height: bustHeight,
+              cacheWidth: math.max(
+                1,
+                (bustHeight * 640 / 800 * devicePixelRatio).ceil(),
+              ),
               fit: BoxFit.contain,
               filterQuality: FilterQuality.medium,
               excludeFromSemantics: true,

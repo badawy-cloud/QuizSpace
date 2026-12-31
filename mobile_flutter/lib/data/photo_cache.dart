@@ -107,16 +107,48 @@ class PhotoCache {
 
   final Map<String, Future<Uint8List>> _inFlight =
       <String, Future<Uint8List>>{};
-  Directory? _dir;
 
-  Future<Directory> _directory() async {
-    final ready = _dir;
-    if (ready != null) return ready;
+  /// The one directory open for this process, shared by every caller.
+  /// Memoizing the future (not just the result) means concurrent first
+  /// reads cannot each run the version check — which deletes files —
+  /// over each other, and the check itself runs once per process.
+  Future<Directory>? _directoryFuture;
+
+  /// Approximate bytes on disk, learned at each trim and grown by each
+  /// store. Null until the first trim of the process measures it.
+  /// Overwrites and discards only ever leave it high, which trims a
+  /// little early — never late past the cap.
+  int? _approxBytes;
+  int _savesSinceTrim = 0;
+
+  /// Bytes stored while a trim is listing, so its measured total —
+  /// which may have passed those files by — does not undercount them.
+  int _storedDuringTrim = 0;
+  Future<void>? _trimInFlight;
+
+  /// Trim at most every this many stores while under the cap, so a
+  /// burst of avatars does not list and stat the whole directory for
+  /// every single photo. Over the cap, a trim runs at once.
+  static const int _trimEverySaves = 32;
+
+  Future<Directory> _directory() {
+    final existing = _directoryFuture;
+    if (existing != null) return existing;
+    final future = _openDirectory();
+    _directoryFuture = future;
+    // A failed open is not cached: the next caller retries instead of
+    // inheriting one bad launch moment for the whole process.
+    future.then<void>((_) {}, onError: (_) {
+      if (identical(_directoryFuture, future)) _directoryFuture = null;
+    });
+    return future;
+  }
+
+  Future<Directory> _openDirectory() async {
     final base = await getApplicationCacheDirectory();
     final dir = Directory('${base.path}/photos');
     if (!dir.existsSync()) await dir.create(recursive: true);
     await _resetForVersion(dir);
-    _dir = dir;
     return dir;
   }
 
@@ -231,42 +263,75 @@ class PhotoCache {
     try {
       final dir = await _directory();
       await _fileFor(dir, url).writeAsBytes(bytes, flush: false);
-      await _trim(dir);
+      final approx = _approxBytes;
+      if (approx != null) _approxBytes = approx + bytes.length;
+      if (_trimInFlight != null) _storedDuringTrim += bytes.length;
+      _savesSinceTrim++;
+      // Listing and stat-ing the whole directory after every avatar
+      // cost more than the photos. Trim when the approximate size is
+      // over the cap, every _trimEverySaves stores (which also sweeps
+      // expired files), or once to learn the size this process.
+      if (approx == null ||
+          _approxBytes! > maxBytes ||
+          _savesSinceTrim >= _trimEverySaves) {
+        await _trim(dir);
+      }
     } catch (_) {
       // The photo is already in memory; a failed write only costs a refetch.
     }
   }
 
-  Future<void> _trim(Directory dir) async {
-    final files = <FileSystemEntity>[];
+  /// One trim at a time; concurrent stores over the cap share it.
+  Future<void> _trim(Directory dir) {
+    final existing = _trimInFlight;
+    if (existing != null) return existing;
+    final future = _trimNow(dir);
+    _trimInFlight = future;
+    future.whenComplete(() {
+      if (identical(_trimInFlight, future)) _trimInFlight = null;
+    }).ignore();
+    return future;
+  }
+
+  Future<void> _trimNow(Directory dir) async {
+    _storedDuringTrim = 0;
+    // Size and modified time are captured once, here: the sort below
+    // used to statSync both files on every comparison.
+    final files = <({File file, int size, DateTime modified})>[];
+    final now = DateTime.now();
     var total = 0;
     await for (final entity in dir.list(followLinks: false)) {
       if (entity is! File) continue;
       if (entity.path.endsWith(_versionFile)) continue;
       try {
         final stat = await entity.stat();
-        total += stat.size;
-        if (DateTime.now().difference(stat.modified) > maxAge) {
+        if (now.difference(stat.modified) > maxAge) {
           await entity.delete();
           continue;
         }
-        files.add(entity);
+        total += stat.size;
+        files.add((file: entity, size: stat.size, modified: stat.modified));
       } catch (_) {
         // Vanished mid-listing: nothing to trim.
       }
     }
-    if (total <= maxBytes) return;
-    files
-        .sort((a, b) => a.statSync().modified.compareTo(b.statSync().modified));
-    for (final entity in files) {
-      if (total <= maxBytes * 0.8) break;
-      try {
-        total -= await entity.stat().then((s) => s.size);
-        await entity.delete();
-      } catch (_) {
-        // Already gone.
+    if (total > maxBytes) {
+      files.sort((a, b) => a.modified.compareTo(b.modified));
+      for (final entry in files) {
+        if (total <= maxBytes * 0.8) break;
+        try {
+          await entry.file.delete();
+          total -= entry.size;
+        } catch (_) {
+          // Already gone; its bytes stay counted, so the next trim
+          // re-measures rather than trusting this total.
+        }
       }
     }
+    // Files stored during the listing may already be in [total];
+    // counting them again only trims a little early next time.
+    _approxBytes = total + _storedDuringTrim;
+    _savesSinceTrim = 0;
   }
 
   /// Drops everything. Exposed for tests and for a "free up space" action.
@@ -282,8 +347,12 @@ class PhotoCache {
           // Keep going: one locked file must not stop the rest.
         }
       }
+      _approxBytes = 0;
+      _savesSinceTrim = 0;
     } catch (_) {
-      // Nothing cached.
+      // Nothing cached, or the size is unknown again: re-measure on
+      // the next store rather than trusting a stale approximation.
+      _approxBytes = null;
     }
   }
 }

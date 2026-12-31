@@ -274,6 +274,9 @@ class _CosmoSquareImage extends StatelessWidget {
         aspectRatio: 1,
         child: Image.network(
           url,
+          // The square is at most a screen wide; decoding a full-size
+          // original into memory for it is waste the scroll feels.
+          cacheWidth: 1080,
           fit: BoxFit.cover,
           loadingBuilder: (context, child, progress) => progress == null
               ? child

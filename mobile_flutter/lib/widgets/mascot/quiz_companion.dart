@@ -99,10 +99,17 @@ class _QuizCompanionState extends State<QuizCompanion> {
   void didUpdateWidget(covariant QuizCompanion oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.questionKey != widget.questionKey) {
-      // سؤال جديد: كوزمو بيرجع للشغل من الأول.
+      // سؤال جديد: كوزمو بيرجع للشغل من الأول. الكنترولر نفسه بيعيش
+      // عبر الأسئلة (الشاشة ما بقتش تعيد بناء الودجت لكل سؤال)، فلو
+      // السؤال الجديد مرحلته مش شغل — رجوع لسؤال متجاوب مثلًا — لازم
+      // نوقف الفيديو هنا، وإلا يفضل يفكّ تشفير ورا الصورة الثابتة.
       _phaseStartedAt = DateTime.now();
       _phase = _phaseNow();
-      if (_phase == QuizCompanionPhase.working) _playVideo();
+      if (_phase == QuizCompanionPhase.working) {
+        _playVideo();
+      } else {
+        _video?.pause();
+      }
     } else {
       final next = _phaseNow();
       if (next != _phase) _enter(next);
@@ -283,8 +290,7 @@ class _QuizCompanionState extends State<QuizCompanion> {
   };
 
   Widget _figure(QsTokens t, QuizCompanionPhase phase, Duration elapsed) {
-    final wantsVideo =
-        phase == QuizCompanionPhase.working ||
+    final wantsVideo = phase == QuizCompanionPhase.working ||
         phase == QuizCompanionPhase.stopped;
     // وقت الشغل بنعرض فريم الكليب الأول كبوستر لحد ما الفيديو يجهز، عشان
     // مايبقاش فيه قفزة من وضعية التفكير لوضعية اللابتوب.

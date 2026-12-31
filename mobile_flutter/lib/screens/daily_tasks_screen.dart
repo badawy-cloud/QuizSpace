@@ -9,6 +9,7 @@
 // verdict — already-claimed and not-complete are states, not errors.
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 
 import '../data/quizspace_repository.dart';
@@ -40,22 +41,55 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
   final Set<String> _busy = {};
   bool _loading = true;
   Timer? _ticker;
-  DateTime _now = DateTime.now();
+
+  /// Clock for the two countdown cards only. The labels are
+  /// minute-grained («بعد ٣ ساعات و٥ دقائق»), so the old one-second
+  /// whole-screen setState rebuilt every section sixty times a minute
+  /// to change nothing. Now a tick touches just those cards, at most
+  /// every 30 seconds — sooner only when a label is about to flip or
+  /// a countdown is about to expire.
+  final ValueNotifier<DateTime> _now = ValueNotifier<DateTime>(DateTime.now());
 
   @override
   void initState() {
     super.initState();
     _loadAll();
-    // One tick a second keeps the countdowns honest; the labels are
-    // minute-grained, so this never repaints more than it must.
-    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() => _now = DateTime.now());
+    _scheduleTick();
+  }
+
+  void _scheduleTick() {
+    if (!mounted) return;
+    _ticker?.cancel();
+    var delay = const Duration(seconds: 30);
+    final now = DateTime.now();
+    for (final deadline in [_slot?.nextAvailableAt, _box?.nextAvailableAt]) {
+      if (deadline == null) continue;
+      final remaining = deadline.difference(now);
+      if (remaining <= Duration.zero) continue;
+      // Wake just after the remaining time crosses a whole minute
+      // (when the label flips) or expires, whichever comes first.
+      final toMinuteBoundary = Duration(
+        microseconds: remaining.inMicroseconds % Duration.microsecondsPerMinute,
+      );
+      final wake = toMinuteBoundary < remaining
+          ? toMinuteBoundary + const Duration(milliseconds: 250)
+          : remaining + const Duration(milliseconds: 250);
+      if (wake < delay) delay = wake;
+    }
+    if (delay < const Duration(milliseconds: 250)) {
+      delay = const Duration(milliseconds: 250);
+    }
+    _ticker = Timer(delay, () {
+      if (!mounted) return;
+      _now.value = DateTime.now();
+      _scheduleTick();
     });
   }
 
   @override
   void dispose() {
     _ticker?.cancel();
+    _now.dispose();
     super.dispose();
   }
 
@@ -93,6 +127,9 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
       }),
     ]);
     if (mounted) setState(() => _loading = false);
+    // Deadlines are known now: fresh clock, tick timed to them.
+    if (mounted) _now.value = DateTime.now();
+    _scheduleTick();
   }
 
   void _note(String message) {
@@ -194,6 +231,8 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
     } finally {
       _busy.remove('box');
       if (mounted) setState(() {});
+      if (mounted) _now.value = DateTime.now();
+      _scheduleTick();
     }
   }
 
@@ -228,6 +267,8 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
     } finally {
       _busy.remove('slot');
       if (mounted) setState(() {});
+      if (mounted) _now.value = DateTime.now();
+      _scheduleTick();
     }
   }
 
@@ -272,7 +313,8 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
       slot: _slot,
       failed: _failed,
       busy: _busy,
-      now: _now,
+      now: _now.value,
+      nowListenable: _now,
       onRefresh: _loadAll,
       onClaimChallenge: _claimChallenge,
       onClaimWeekly: _claimWeekly,
@@ -302,6 +344,7 @@ class DailyTasksView extends StatelessWidget {
     required this.failed,
     required this.busy,
     required this.now,
+    this.nowListenable,
     required this.onRefresh,
     required this.onClaimChallenge,
     required this.onClaimWeekly,
@@ -325,6 +368,10 @@ class DailyTasksView extends StatelessWidget {
   final Set<String> failed;
   final Set<String> busy;
   final DateTime now;
+
+  /// Live clock when the screen owns one: only the two countdown
+  /// cards rebuild as it ticks. Null in captures, which pass [now].
+  final ValueListenable<DateTime>? nowListenable;
   final Future<void> Function() onRefresh;
   final ValueChanged<DailyChallenge> onClaimChallenge;
   final ValueChanged<WeeklyTask> onClaimWeekly;
@@ -393,24 +440,32 @@ class DailyTasksView extends StatelessWidget {
             if (loading)
               const QsCatalogSkeleton(cards: 4, label: 'نجهّز مهامك…')
             else ...[
-              _DailyQuizCard(
-                slot: slot,
-                failed: failed.contains('slot'),
-                busy: busy.contains('slot'),
+              _CountdownCard(
                 now: now,
-                onRefreshDaily: onRefreshDaily,
-                onOpenDaily: onOpenDaily,
-                onRetry: onRefresh,
+                nowListenable: nowListenable,
+                builder: (now) => _DailyQuizCard(
+                  slot: slot,
+                  failed: failed.contains('slot'),
+                  busy: busy.contains('slot'),
+                  now: now,
+                  onRefreshDaily: onRefreshDaily,
+                  onOpenDaily: onOpenDaily,
+                  onRetry: onRefresh,
+                ),
               ),
               const SizedBox(height: QsSpace.md),
-              _DailyBoxCard(
-                box: box,
-                failed: failed.contains('box'),
-                busy: busy.contains('box'),
+              _CountdownCard(
                 now: now,
-                onClaim: onClaimBox,
-                onShowOdds: onShowOdds,
-                onRetry: onRefresh,
+                nowListenable: nowListenable,
+                builder: (now) => _DailyBoxCard(
+                  box: box,
+                  failed: failed.contains('box'),
+                  busy: busy.contains('box'),
+                  now: now,
+                  onClaim: onClaimBox,
+                  onShowOdds: onShowOdds,
+                  onRetry: onRefresh,
+                ),
               ),
               const SizedBox(height: QsSpace.lg),
               const QsSectionHeader(
@@ -481,6 +536,30 @@ class DailyTasksView extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Rebuilds one countdown card as the clock ticks, and nothing else.
+/// Without a live clock (captures) it builds once from the fixed [now].
+class _CountdownCard extends StatelessWidget {
+  const _CountdownCard({
+    required this.now,
+    required this.nowListenable,
+    required this.builder,
+  });
+
+  final DateTime now;
+  final ValueListenable<DateTime>? nowListenable;
+  final Widget Function(DateTime now) builder;
+
+  @override
+  Widget build(BuildContext context) {
+    final listenable = nowListenable;
+    if (listenable == null) return builder(now);
+    return ValueListenableBuilder<DateTime>(
+      valueListenable: listenable,
+      builder: (context, now, _) => builder(now),
     );
   }
 }
