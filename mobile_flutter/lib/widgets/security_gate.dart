@@ -32,7 +32,8 @@ class QsSecurityGate extends StatefulWidget {
   State<QsSecurityGate> createState() => _QsSecurityGateState();
 }
 
-class _QsSecurityGateState extends State<QsSecurityGate> {
+class _QsSecurityGateState extends State<QsSecurityGate>
+    with WidgetsBindingObserver {
   late final AccountSecurityApi _api = widget.api ?? AccountSecurityApi.instance;
   SecurityGateState? _state;
   PendingApprovalInfo? _approval;
@@ -63,12 +64,27 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
   DateTime? _resendAt;
   Timer? _resendTicker;
 
+  int _approvalTicks = 0;
+  DateTime? _lastRegisterAt;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     unawaited(_register());
-    _approvalTimer =
-        Timer.periodic(const Duration(seconds: 15), (_) => _pollApprovals());
+    _approvalTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      _pollApprovals();
+      // Revocation, a scheduled deletion and newly-enabled 2FA used to be
+      // invisible until relaunch: "ending a session signs that device out
+      // at once" was false for an open app. Re-register every ~2 minutes
+      // while trusted (the challenge poll owns the unverified state).
+      _approvalTicks += 1;
+      if (_approvalTicks % 8 == 0 &&
+          _state != null &&
+          !_state!.needsVerification) {
+        unawaited(_register());
+      }
+    });
     // A push tap (app closed, backgrounded or open) names the challenge;
     // poll at once instead of waiting for the 15s heartbeat, and claim a
     // cold-start tap that landed before this gate existed.
@@ -93,7 +109,21 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    // Back in front: a session revoked while away signs out now, not at
+    // the next cold start. Throttled so quick app-switching stays cheap.
+    final last = _lastRegisterAt;
+    if (last == null ||
+        DateTime.now().difference(last) > const Duration(seconds: 30)) {
+      unawaited(_register());
+    }
+    unawaited(_pollApprovals());
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _pollTimer?.cancel();
     _approvalTimer?.cancel();
     _approvalExpiryTimer?.cancel();
@@ -105,6 +135,7 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
   }
 
   Future<void> _register() async {
+    _lastRegisterAt = DateTime.now();
     try {
       final state = await _api.register();
       if (!mounted) return;
@@ -250,7 +281,10 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
 
   Future<void> _submitCode() async {
     final code = _code.trim().toUpperCase();
-    if (code.length < 6) return;
+    if (code.length < 6) {
+      setState(() => _error = 'اكتب الكود كامل الأول (6 خانات على الأقل).');
+      return;
+    }
     setState(() {
       _busy = true;
       _error = null;
@@ -265,6 +299,10 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
       await _register();
     } on AccountSecurityApiException catch (error) {
       if (mounted) setState(() => _error = error.message);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'حصلت مشكلة غير متوقعة. حاول مرة أخرى.');
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -297,6 +335,10 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
       });
     } on AccountSecurityApiException catch (error) {
       if (mounted) setState(() => _error = error.message);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'حصلت مشكلة غير متوقعة. حاول مرة أخرى.');
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -320,6 +362,10 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
       if (next.challengeId.isNotEmpty) _startChallengePoll(next.challengeId);
     } on AccountSecurityApiException catch (error) {
       if (mounted) setState(() => _error = error.message);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'حصلت مشكلة غير متوقعة. حاول مرة أخرى.');
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -342,6 +388,11 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
     } on AccountSecurityApiException catch (error) {
       if (mounted) setState(() => _error = error.message);
       unawaited(_pollApprovals());
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'حصلت مشكلة غير متوقعة. حاول مرة أخرى.');
+      }
+      unawaited(_pollApprovals());
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -354,6 +405,10 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
       await _register();
     } on AccountSecurityApiException catch (error) {
       if (mounted) setState(() => _error = error.message);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'حصلت مشكلة غير متوقعة. حاول مرة أخرى.');
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -397,7 +452,9 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
           PositionedDirectional(
             start: QsSpace.md,
             end: QsSpace.md,
-            bottom: QsSpace.md,
+            // Above the floating bottom bar, not covering it for the
+            // whole 7-day grace period.
+            bottom: 96,
             child: _DeletionBanner(
               deleteAfter: state!.deletionDeleteAfter!,
               busy: _busy,
@@ -408,7 +465,7 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
           PositionedDirectional(
             start: QsSpace.md,
             end: QsSpace.md,
-            bottom: QsSpace.md,
+            bottom: state?.deletionDeleteAfter != null ? 210 : 96,
             child: _ApprovalExpiredBanner(
               onDismiss: () =>
                   setState(() => _approvalExpiredNotice = false),
@@ -595,7 +652,12 @@ class _ChallengeScreen extends StatelessWidget {
               Text(
                 recovery
                     ? 'كود الاسترداد اللي حفظته وقت التفعيل'
-                    : 'كود تطبيق المصادقة، أو كود البريد، أو كود استرداد',
+                    : channel == 'email'
+                        // While an email challenge is live, a 6-digit code
+                        // is submitted as the email code; promising the
+                        // authenticator here burned email attempts.
+                        ? 'اكتب كود البريد اللي وصلك (6 أرقام)'
+                        : 'كود تطبيق المصادقة، أو كود استرداد',
                 textAlign: TextAlign.center,
                 style: QsType.micro(t).copyWith(height: 1.5),
               ),

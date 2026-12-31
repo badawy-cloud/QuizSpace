@@ -86,7 +86,7 @@ class _PermissionsSheetState extends State<PermissionsSheet> {
                 granted: _statuses[NativePermissionType.notifications],
                 loading: _loading == NativePermissionType.notifications,
                 onPressed: () => _request(NativePermissionType.notifications,
-                    () => _service.requestNotificationsOnce()),
+                    () => _service.requestNotificationsFromSheet()),
               )),
               rise(_PermissionRow(
                 icon: Icons.photo_camera_outlined,

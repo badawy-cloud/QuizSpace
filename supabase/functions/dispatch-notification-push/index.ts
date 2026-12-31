@@ -99,6 +99,18 @@ Deno.serve(async (req) => {
     if (error) throw error;
     if (!n || !n.user_id) { console.warn('dispatch: notification not found or not targeted', notification_id); return json({ sent: 0, reason: 'no targeted notification' }); }
 
+    // The member's own switch: turning notifications off in settings saved
+    // push_enabled=false, but no sender ever read it, so pushes kept
+    // arriving. Security approvals are exempt (account-security sends
+    // those itself, targeted at trusted devices).
+    if (n.type !== 'security') {
+      const { data: prefs } = await admin.from('user_notification_preferences')
+        .select('push_enabled').eq('user_id', n.user_id).maybeSingle();
+      if (prefs && prefs.push_enabled === false) {
+        return json({ sent: 0, reason: 'push disabled by member' });
+      }
+    }
+
     // Newest subscriptions first, capped: old accounts can hold dozens of dead endpoints.
     let { data: subs, error: subErr } = await admin.from('push_subscriptions').select('*').eq('user_id', n.user_id).order('updated_at', { ascending: false }).limit(MAX_SUBS);
     if (subErr) throw subErr;

@@ -1,6 +1,7 @@
 import { canBroadcastClassroomPush, isClassroomScopedNotification } from '../_shared/classroomPushAuthorization.ts';
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { buildGeneralFcmMessage, readFcmServiceAccount, sendFcmMessages } from '../_shared/fcmPush.ts';
 import * as webpushModule from 'npm:web-push';
 
 const PRIMARY_PUSH_ORIGIN = 'https://www.quiz-space.live';
@@ -159,10 +160,16 @@ Deno.serve(async (req) => {
     if (readError) throw readError;
     const subscriptions = (subscriptionsRaw || []).filter(isPrimaryOrigin);
 
-    const userIds = [...new Set((subscriptions || []).map((s: any) => s.user_id))];
+    const userIds = recipientIds;
     const { data: preferences } = userIds.length
       ? await adminClient.from('push_notification_preferences').select('user_id, classroom_missed_count, classroom_paused, last_promotion_at').in('user_id', userIds)
       : { data: [] };
+    // The member's own notifications switch (settings) — previously read by
+    // no sender at all.
+    const { data: memberPrefs } = userIds.length
+      ? await adminClient.from('user_notification_preferences').select('user_id, push_enabled').in('user_id', userIds)
+      : { data: [] };
+    const pushDisabled = new Set((memberPrefs || []).filter((r: any) => r.push_enabled === false).map((r: any) => r.user_id));
     const prefMap = new Map<string, { classroom_missed_count?: number; classroom_paused?: boolean; last_promotion_at?: string | null }>((preferences || []).map((p: any) => [p.user_id as string, p]));
 
     webpush.setVapidDetails(
@@ -174,6 +181,7 @@ Deno.serve(async (req) => {
     let sent = 0;
     const expiredIds: string[] = [];
     for (const subscription of subscriptions ?? []) {
+      if (pushDisabled.has(subscription.user_id)) continue;
       const pref = prefMap.get(subscription.user_id);
       if (isClassroomScoped && (pref?.classroom_paused || Number(pref?.classroom_missed_count || 0) >= 3)) continue;
       if (category === 'promotion' && pref?.last_promotion_at && Date.now() - Date.parse(pref.last_promotion_at) < 6 * 60 * 60 * 1000) continue;
@@ -209,7 +217,39 @@ Deno.serve(async (req) => {
     }
 
     if (expiredIds.length) await adminClient.from('push_subscriptions').delete().in('id', expiredIds);
-    return new Response(JSON.stringify({ sent, removed: expiredIds.length }), {
+
+    // App devices: this sender predated FCM, so promotions/classroom
+    // pushes reached browsers only and app-only members got nothing.
+    let deviceSent = 0;
+    try {
+      const account = readFcmServiceAccount();
+      if (account) {
+        const { data: devices } = await adminClient.from('device_tokens')
+          .select('id, token, user_id').in('user_id', recipientIds).limit(5000);
+        const eligible = (devices || []).filter((d: any) => {
+          if (pushDisabled.has(d.user_id)) return false;
+          const pref = prefMap.get(d.user_id);
+          if (isClassroomScoped && (pref?.classroom_paused || Number(pref?.classroom_missed_count || 0) >= 3)) return false;
+          if (category === 'promotion' && pref?.last_promotion_at && Date.now() - Date.parse(pref.last_promotion_at) < 6 * 60 * 60 * 1000) return false;
+          return true;
+        });
+        if (eligible.length) {
+          const result = await sendFcmMessages(account, eligible, (device: any) => buildGeneralFcmMessage({
+            token: device.token,
+            title,
+            body: message,
+            link: url,
+            category,
+            notificationId: `${category}-${Date.now()}`,
+          }));
+          deviceSent = result.sentIds.length;
+          if (result.deadIds.length) await adminClient.from('device_tokens').delete().in('id', result.deadIds);
+        }
+      }
+    } catch (error) {
+      console.warn('Promotion device push failed:', error);
+    }
+    return new Response(JSON.stringify({ sent, deviceSent, removed: expiredIds.length }), {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });
   } catch (error) {

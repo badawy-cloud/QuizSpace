@@ -237,27 +237,46 @@ class _AuthGateState extends State<_AuthGate> with WidgetsBindingObserver {
     );
     _push = PushService(repository: _repository);
     _user = _repository.currentUser;
-    if (_user != null) {
+    if (_admitted(_user)) {
       _push.start();
       // Results played offline in a previous run sync now if the
       // connection is already back.
       unawaited(OfflineQueue.instance.flush(_user!.uid, force: true));
     }
+    if (_user != null && !_admitted(_user)) _showAuth = true;
     _authSubscription = _repository.authChanges.listen(_onAuthChanged);
     _initializing = false;
   }
 
+  /// A Firebase user is not automatically a member session: sign-up,
+  /// unverified sign-in and verification resends all create a transient
+  /// unverified user that is signed straight back out. Admitting it swapped
+  /// the whole app to the shell mid-flow, destroying the verify-email step,
+  /// and a persisted unverified session (app killed mid-sign-up) opened the
+  /// shell with every data call failing server-side. Google accounts count
+  /// as verified by their provider.
+  static bool _admitted(firebase.User? user) {
+    if (user == null) return false;
+    if (user.emailVerified) return true;
+    return user.providerData.any((info) => info.providerId == 'google.com');
+  }
+
   void _onAuthChanged(firebase.User? user) {
     if (!mounted) return;
-    if (user == null) {
+    final wasAdmitted = _admitted(_user);
+    if (!_admitted(user)) {
       _push.stop();
     } else {
       _push.start();
-      unawaited(OfflineQueue.instance.flush(user.uid, force: true));
+      unawaited(OfflineQueue.instance.flush(user!.uid, force: true));
     }
     setState(() {
       _user = user;
-      if (user == null) _showAuth = false;
+      // A transient unverified session signing itself out must land back on
+      // the auth screen's verify step, not the guest showcase. Only a real
+      // member sign-out returns to the showcase.
+      if (user == null && wasAdmitted) _showAuth = false;
+      if (user != null && !_admitted(user)) _showAuth = true;
     });
   }
 
@@ -268,8 +287,9 @@ class _AuthGateState extends State<_AuthGate> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       unawaited(ConnectivityService.instance.checkNow());
       final user = _user;
-      if (user != null) {
-        unawaited(OfflineQueue.instance.flush(user.uid, force: true));
+      if (_admitted(user)) {
+        unawaited(OfflineQueue.instance.flush(user!.uid, force: true));
+        unawaited(_push.ensureRegistered());
       }
     }
   }
@@ -286,7 +306,7 @@ class _AuthGateState extends State<_AuthGate> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     if (_initializing) return const _AuthLoadingView(label: 'بنجهز جلستك...');
     final user = _user;
-    if (user == null) {
+    if (!_admitted(user)) {
       if (!_showAuth) {
         return GuestLandingScreen(
           onSignIn: () => setState(() => _showAuth = true),

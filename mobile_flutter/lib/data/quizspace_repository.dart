@@ -5,6 +5,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:firebase_auth/firebase_auth.dart' as firebase;
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -2514,14 +2515,22 @@ class QuizSpaceRepository {
       email: normalizedEmail,
       password: password,
     );
-    await credential.user?.sendEmailVerification();
+    try {
+      await credential.user?.sendEmailVerification();
+    } finally {
+      // Never leave the unverified session standing, even when sending the
+      // verification mail throws: a persisted unverified session used to
+      // open the shell on next launch with every data call failing.
+      try {
+        await firebase.FirebaseAuth.instance.signOut();
+      } catch (_) {}
+    }
     _pendingAuthNotice = MobileAuthNotice(
       email: normalizedEmail,
       message:
           'تم إرسال رسالة تأكيدية للحساب. من فضلك افتح بريدك الإلكتروني واستكشف الرسالة، ثم ارجع وسجّل الدخول.',
       kind: MobileAuthNoticeKind.success,
     );
-    await firebase.FirebaseAuth.instance.signOut();
   }
 
   Future<void> signInWithGoogle() async {
@@ -2563,7 +2572,44 @@ class QuizSpaceRepository {
       // Clearing must never trap someone in an account they asked to leave;
       // the uid-scoped profile read still refuses another account's copy.
     }
-    await GoogleSignIn.instance.signOut();
+    // Unbind this phone's push token while the Firebase user still exists:
+    // both unregister calls authenticate as that user, so doing this after
+    // sign-out (the old PushService.stop path) always threw and the phone
+    // kept receiving the signed-out account's pushes — approval pushes
+    // included — until another account happened to rebind the token.
+    if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
+      try {
+        final token = await FirebaseMessaging.instance
+            .getToken()
+            .timeout(const Duration(seconds: 5));
+        if (token != null && token.isNotEmpty) {
+          try {
+            await unregisterDeviceToken(token)
+                .timeout(const Duration(seconds: 8));
+          } catch (_) {}
+          try {
+            await AccountSecurityApi.instance
+                .unregisterPushToken(token,
+                    platform: Platform.isIOS ? 'ios' : 'android')
+                .timeout(const Duration(seconds: 8));
+          } catch (_) {}
+        }
+        // Even if the server rows survive (offline sign-out), deleting the
+        // token makes them stale: FCM answers UNREGISTERED and the senders
+        // prune them. The next sign-in mints and registers a fresh token.
+        await FirebaseMessaging.instance
+            .deleteToken()
+            .timeout(const Duration(seconds: 5));
+      } catch (_) {
+        // Push cleanup must never trap someone in the account either.
+      }
+    }
+    try {
+      await GoogleSignIn.instance.signOut();
+    } catch (_) {
+      // An email-only user may have no Google session to end; that must
+      // not stop the Firebase sign-out below (the button looked dead).
+    }
     await firebase.FirebaseAuth.instance.signOut();
   }
 

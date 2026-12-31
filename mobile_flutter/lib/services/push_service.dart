@@ -116,70 +116,107 @@ class PushService {
     }
   }
 
+  /// Fires when a push arrives while the app is open, so the shell can
+  /// refresh its unread badge instead of waiting for the next resume.
+  static final StreamController<void> _foregroundArrivals =
+      StreamController<void>.broadcast();
+  static Stream<void> get foregroundArrivals => _foregroundArrivals.stream;
+
   StreamSubscription<String>? _refreshSubscription;
   StreamSubscription<RemoteMessage>? _openedSubscription;
   StreamSubscription<RemoteMessage>? _messageSubscription;
   String? _token;
   bool _started = false;
+  int _generation = 0;
   Timer? _bindRetryTimer;
   int _bindAttempts = 0;
+  Timer? _registerRetryTimer;
+  int _registerAttempts = 0;
+  bool _registered = false;
 
   bool get isSupported => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
 
   Future<void> start() async {
     if (_started || !isSupported) return;
     _started = true;
+    final generation = ++_generation;
+    bool stale() => !_started || generation != _generation;
     try {
       // Before anything can arrive: the channel the server names has to exist
       // with the app's own importance and sound, or the first push lands in a
       // silent fallback channel.
       await _ensureChannel();
       await _ensureChannel(id: securityPushChannelId, name: 'تسجيل الدخول والأمان');
+      if (stale()) return;
       final messaging = FirebaseMessaging.instance;
       await messaging.requestPermission(alert: true, badge: true, sound: true);
       await messaging.setForegroundNotificationPresentationOptions(alert: true, badge: true, sound: true);
+      if (stale()) return;
 
       // A push that arrives while the app is open: Android hands it to the app
       // and draws nothing, so the app draws it.
       _messageSubscription = FirebaseMessaging.onMessage.listen(_showWhileOpen);
       _openedSubscription = FirebaseMessaging.onMessageOpenedApp.listen(_openFrom);
       final initial = await messaging.getInitialMessage();
+      if (stale()) return;
       if (initial != null) _openFrom(initial);
 
       await _register(await messaging.getToken());
+      if (stale()) return;
       _refreshSubscription = messaging.onTokenRefresh.listen(_register);
     } catch (error, stack) {
       // Push is an addition to the app, never a reason for it to fail to start.
+      // A half-finished start must not leak its listeners: the next start
+      // would add a second onMessage listener and draw every push twice.
       if (kDebugMode) debugPrint('push start failed: $error\n$stack');
+      await _messageSubscription?.cancel();
+      await _openedSubscription?.cancel();
+      await _refreshSubscription?.cancel();
+      _messageSubscription = null;
+      _openedSubscription = null;
+      _refreshSubscription = null;
       _started = false;
     }
   }
 
+  /// Re-attempts registration when the app comes back to the front signed
+  /// in but the token never reached the server (offline sign-in, server
+  /// hiccup). Without this the phone stays unreachable until next launch.
+  Future<void> ensureRegistered() async {
+    if (!_started || _registered || !isSupported) return;
+    try {
+      await _register(await FirebaseMessaging.instance.getToken());
+    } catch (error) {
+      if (kDebugMode) debugPrint('push re-register failed: $error');
+    }
+  }
+
+  /// Listener teardown only. Removing the token from the server happens in
+  /// [QuizSpaceRepository.signOut] *before* the Firebase user is dropped —
+  /// by the time this runs the user is already null and both unregister
+  /// calls would throw, leaving the signed-out account's pushes arriving.
   Future<void> stop() async {
+    _generation += 1;
+    _started = false;
+    _registered = false;
+    _token = null;
     _bindRetryTimer?.cancel();
     _bindRetryTimer = null;
+    _registerRetryTimer?.cancel();
+    _registerRetryTimer = null;
     await _refreshSubscription?.cancel();
     await _openedSubscription?.cancel();
     await _messageSubscription?.cancel();
     _refreshSubscription = null;
     _openedSubscription = null;
     _messageSubscription = null;
-    final token = _token;
-    _token = null;
-    _started = false;
-    if (token == null) return;
-    try {
-      await repository.unregisterDeviceToken(token);
-    } catch (error) {
-      if (kDebugMode) debugPrint('push unregister failed: $error');
-    }
-    try {
-      await _securityApi.unregisterPushToken(token,
-          platform: Platform.isIOS ? 'ios' : 'android');
-    } catch (error) {
-      // Sign-out may already have dropped the Firebase user this call
-      // needs; the repository delete above removes the same row.
-      if (kDebugMode) debugPrint('push security unregister failed: $error');
+    // The previous account's tray notifications leave with it.
+    if (Platform.isAndroid) {
+      try {
+        await _notifications.invokeMethod<bool>('cancelAll');
+      } catch (error) {
+        if (kDebugMode) debugPrint('push cancelAll failed: $error');
+      }
     }
   }
 
@@ -200,6 +237,7 @@ class PushService {
   /// the payload named, and comes back through the activity's deep-link road, so
   /// it lands where a tap from the tray would.
   Future<void> _showWhileOpen(RemoteMessage message) async {
+    _foregroundArrivals.add(null);
     final data = message.data;
     final approvalId = approvalChallengeIdFromPushData(data);
     if (approvalId != null) {
@@ -237,15 +275,45 @@ class PushService {
   }
 
   Future<void> _register(String? token) async {
-    if (token == null || token.isEmpty) return;
+    if (token == null || token.isEmpty) {
+      // No token yet (Play services hiccup): retry instead of staying
+      // silently unreachable for the whole session.
+      _scheduleRegisterRetry(null);
+      return;
+    }
+    if (!_started) return;
     _token = token;
     _bindAttempts = 0;
     try {
       await repository.registerDeviceToken(token, platform: Platform.isIOS ? 'ios' : 'android');
+      _registered = true;
+      _registerAttempts = 0;
     } catch (error) {
+      // A failed registration used to end here, debug-print only: sign in
+      // offline and no push (approval included) arrives until next launch.
+      // On a shared phone the token also stayed bound to the previous
+      // account. Retry with backoff, same as the security bind below.
       if (kDebugMode) debugPrint('push register failed: $error');
+      _registered = false;
+      _scheduleRegisterRetry(token);
     }
     await _bindToSecuritySession(token);
+  }
+
+  void _scheduleRegisterRetry(String? token) {
+    if (!_started) return;
+    _registerAttempts += 1;
+    if (_registerAttempts > 6) return;
+    _registerRetryTimer?.cancel();
+    _registerRetryTimer = Timer(
+      Duration(seconds: 5 * _registerAttempts * _registerAttempts),
+      () => unawaited(token != null
+          ? _register(token)
+          : FirebaseMessaging.instance
+              .getToken()
+              .then(_register)
+              .catchError((Object _) {})),
+    );
   }
 
   /// Binds the token to this phone's device session so approval pushes

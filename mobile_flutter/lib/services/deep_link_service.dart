@@ -362,6 +362,14 @@ class DeepLinkService {
     return link;
   }
 
+  /// Clears the pending slot when the live shell already handled this exact
+  /// link from the stream. Without it the pending copy survived and the
+  /// next shell (next account after sign-out/in) replayed the previous
+  /// account's target.
+  void consumePendingIfMatches(String link) {
+    if (_pendingLink == link) _pendingLink = null;
+  }
+
   /// Consumes the pending link only when it is a login-approval link, so
   /// the security gate can claim a cold-start approval tap without stealing
   /// a shared quiz/profile link the shell is about to open.

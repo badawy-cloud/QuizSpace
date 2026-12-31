@@ -170,8 +170,22 @@ export function buildGeneralFcmMessage(input: {
         category: String(input.category || "info"),
         notification_id: String(input.notificationId || ""),
       },
-      android: { priority: "HIGH", notification: { channel_id: FCM_DEFAULT_CHANNEL_ID } },
-      apns: { payload: { aps: { sound: "default", badge: 1 } } },
+      android: {
+        priority: "HIGH",
+        // Bounded life + collapse identity: a phone offline for days used
+        // to receive a burst of stale pushes (FCM default TTL ~4 weeks),
+        // and a double-fired trigger stacked duplicates.
+        ttl: "259200s",
+        collapse_key: `quizspace-${String(input.notificationId || input.category || "info")}`.slice(0, 64),
+        notification: {
+          channel_id: FCM_DEFAULT_CHANNEL_ID,
+          tag: `quizspace-${String(input.notificationId || input.category || "info")}`.slice(0, 64),
+        },
+      },
+      apns: {
+        headers: { "apns-collapse-id": `quizspace-${String(input.notificationId || input.category || "info")}`.slice(0, 64) },
+        payload: { aps: { sound: "default", badge: 1 } },
+      },
     },
   };
 }

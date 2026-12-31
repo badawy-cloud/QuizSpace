@@ -1,4 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { buildGeneralFcmMessage, readFcmServiceAccount, sendFcmMessages } from '../_shared/fcmPush.ts';
 import * as webpushModule from 'npm:web-push';
 import {
   inReminderWindow,
@@ -58,16 +59,28 @@ Deno.serve(async (req) => {
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '',
     );
 
-    const [{ data: subscriptionsRaw, error: subscriptionError }, { data: streaks, error: streakError }] = await Promise.all([
+    const [{ data: subscriptionsRaw, error: subscriptionError }, { data: streaks, error: streakError }, { data: devicesRaw }] = await Promise.all([
       adminClient.from('push_subscriptions').select('id, user_id, endpoint, p256dh, auth, origin').limit(5000),
       adminClient.from('user_streaks').select('user_id, last_login_date').limit(5000),
+      // App devices too: this sender predated FCM, so app-only members
+      // never got the daily reminder.
+      adminClient.from('device_tokens').select('id, token, user_id').limit(5000),
     ]);
+    const devices = devicesRaw ?? [];
     if (subscriptionError) throw subscriptionError;
     const subscriptions = (subscriptionsRaw ?? []).filter(isPrimaryOrigin);
     if (streakError) throw streakError;
 
-    const userIds = [...new Set((subscriptions ?? []).map((row: any) => String(row.user_id)).filter(Boolean))];
+    const userIds = [...new Set([
+      ...(subscriptions ?? []).map((row: any) => String(row.user_id)),
+      ...devices.map((row: any) => String(row.user_id)),
+    ].filter(Boolean))];
     if (!userIds.length) return new Response(JSON.stringify({ sent: 0, skipped: 0, reason: 'no_subscriptions' }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+
+    // The member's own notifications switch.
+    const { data: memberPrefs } = await adminClient.from('user_notification_preferences')
+      .select('user_id, push_enabled').in('user_id', userIds);
+    const pushDisabled = new Set((memberPrefs || []).filter((r: any) => r.push_enabled === false).map((r: any) => String(r.user_id)));
 
     const { data: events, error: eventError } = await adminClient
       .from('push_notification_events')
@@ -92,7 +105,7 @@ Deno.serve(async (req) => {
     const expiredIds: string[] = [];
     for (const subscription of subscriptions ?? []) {
       const userId = String(subscription.user_id);
-      if (streakByUser.get(userId) === today || alreadyReminded.has(userId)) { skipped++; continue; }
+      if (pushDisabled.has(userId) || streakByUser.get(userId) === today || alreadyReminded.has(userId)) { skipped++; continue; }
 
       try {
         await webpush.sendNotification(
@@ -118,7 +131,47 @@ Deno.serve(async (req) => {
     }
 
     if (expiredIds.length) await adminClient.from('push_subscriptions').delete().in('id', expiredIds);
-    return new Response(JSON.stringify({ sent, users: deliveredUsers.size, skipped, removed: expiredIds.length, date: localDay, local_hour: localHourNow, window }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+
+    // Same reminder to app devices, same once-a-day-per-user event row.
+    let deviceSent = 0;
+    try {
+      const account = readFcmServiceAccount();
+      if (account) {
+        const eligible = devices.filter((d: any) => {
+          const userId = String(d.user_id);
+          return !pushDisabled.has(userId) && streakByUser.get(userId) !== today && !alreadyReminded.has(userId);
+        });
+        if (eligible.length) {
+          const result = await sendFcmMessages(account, eligible, (device: any) => buildGeneralFcmMessage({
+            token: device.token,
+            title: REMINDER_TITLE,
+            body: REMINDER_BODY,
+            link: '/#/dashboard/motivation',
+            category: REMINDER_CATEGORY,
+            notificationId: `daily-${localDay}`,
+          }));
+          deviceSent = result.sentIds.length;
+          const sentDeviceIds = new Set(result.sentIds);
+          for (const device of eligible) {
+            const userId = String(device.user_id);
+            if (sentDeviceIds.has(device.id) && !deliveredUsers.has(userId)) {
+              await adminClient.from('push_notification_events').insert({
+                user_id: userId,
+                category: REMINDER_CATEGORY,
+                title: REMINDER_EVENT_TITLE,
+                body: REMINDER_BODY,
+                target_url: REMINDER_URL,
+              });
+              deliveredUsers.add(userId);
+            }
+          }
+          if (result.deadIds.length) await adminClient.from('device_tokens').delete().in('id', result.deadIds);
+        }
+      }
+    } catch (error) {
+      console.warn('Daily reminder device push failed:', error);
+    }
+    return new Response(JSON.stringify({ sent, deviceSent, users: deliveredUsers.size, skipped, removed: expiredIds.length, date: localDay, local_hour: localHourNow, window }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
   } catch (error) {
     console.error('Daily engagement reminder failed:', error instanceof Error ? error.message : 'unknown error');
     return new Response(JSON.stringify({ error: 'daily_reminder_failed' }), { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });

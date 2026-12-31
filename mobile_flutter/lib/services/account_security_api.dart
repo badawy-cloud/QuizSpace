@@ -81,7 +81,7 @@ class SecurityGateState {
       verificationChannel:
           body['verification_channel'] == 'email' ? 'email' : 'approval',
       deletionDeleteAfter: deletion is Map
-          ? DateTime.tryParse(deletion['delete_after']?.toString() ?? '')
+          ? DateTime.tryParse(deletion['delete_after']?.toString() ?? '')?.toLocal()
           : null,
     );
   }
@@ -117,7 +117,7 @@ class DeviceSessionInfo {
       trusted: row['trusted'] == true,
       ipAddress: row['ip_address']?.toString(),
       location: row['location']?.toString(),
-      lastSeenAt: DateTime.tryParse(row['last_seen_at']?.toString() ?? ''),
+      lastSeenAt: DateTime.tryParse(row['last_seen_at']?.toString() ?? '')?.toLocal(),
     );
   }
 }
@@ -152,7 +152,7 @@ class PendingApprovalInfo {
           : const [],
       deviceName: row['requester_device_name']?.toString() ?? '',
       ipAddress: row['requester_ip']?.toString(),
-      expiresAt: DateTime.tryParse(row['expires_at']?.toString() ?? ''),
+      expiresAt: DateTime.tryParse(row['expires_at']?.toString() ?? '')?.toLocal(),
     );
   }
 }
@@ -179,11 +179,15 @@ class AccountSecurityApi {
 
   String? _deviceId;
   String? _sessionToken;
-  bool _loaded = false;
+  Future<void>? _loadFuture;
 
-  Future<void> _load() async {
-    if (_loaded) return;
-    _loaded = true;
+  /// Memoized: gate register, push bind and shell bootstrap all fire at
+  /// sign-in, and the old flag was set before the first await, so
+  /// concurrent callers read a null device id (crash in [deviceId], or
+  /// 'device_id': null on the wire) and an empty session token.
+  Future<void> _load() => _loadFuture ??= _doLoad();
+
+  Future<void> _doLoad() async {
     try {
       _deviceId = await _storage.read(key: _deviceKey);
       _sessionToken = await _storage.read(key: _tokenKey);
@@ -225,7 +229,7 @@ class AccountSecurityApi {
   /// deliberate sign-in registers as a fresh device.
   Future<void> forgetInstallation() async {
     _sessionToken = null;
-    _loaded = false;
+    _loadFuture = null;
     _deviceId = null;
     try {
       await _storage.delete(key: _tokenKey);
@@ -246,7 +250,13 @@ class AccountSecurityApi {
       throw const AccountSecurityApiException(
           'security_not_ready', 'أدوات الأمان لسه بتتفعّل على السيرفر.');
     }
-    final idToken = await user.getIdToken();
+    final String? idToken;
+    try {
+      idToken = await user.getIdToken();
+    } catch (_) {
+      throw const AccountSecurityApiException(
+          'unauthorized', 'جلستك انتهت. سجّل الدخول مرة أخرى.');
+    }
     final endpoint = Uri.parse(
         '${_supabaseUrl.replaceFirst(RegExp(r'/+$'), '')}/functions/v1/account-security');
     final client =
@@ -293,6 +303,15 @@ class AccountSecurityApi {
     } on TimeoutException {
       throw const AccountSecurityApiException(
           'offline', 'الخادم اتأخر في الرد. حاول مرة أخرى.');
+    } on HandshakeException {
+      throw const AccountSecurityApiException(
+          'offline', 'تعذر الاتصال الآمن بالخادم. حاول مرة أخرى.');
+    } on FormatException {
+      // A non-JSON error page (proxy 502 and friends) used to escape raw
+      // and the gate's handlers, catching only the typed exception, showed
+      // nothing at all — the button looked dead.
+      throw const AccountSecurityApiException(
+          'server_error', 'الخادم رد ردًا غير مفهوم. حاول مرة أخرى.');
     } finally {
       client.close(force: true);
     }
@@ -423,7 +442,7 @@ class AccountSecurityApi {
       recoveryCodesLeft:
           (body['recovery_codes_left'] as num?)?.toInt() ?? 0,
       deletionDeleteAfter: deletion is Map
-          ? DateTime.tryParse(deletion['delete_after']?.toString() ?? '')
+          ? DateTime.tryParse(deletion['delete_after']?.toString() ?? '')?.toLocal()
           : null,
     );
   }

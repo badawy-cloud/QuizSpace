@@ -28,7 +28,10 @@ void main() {
         'needs_verification': false,
         'deletion': {'delete_after': '2026-12-27T10:00:00Z'},
       });
-      expect(state.deletionDeleteAfter, DateTime.utc(2026, 12, 27, 10));
+      // Server sends UTC; the app displays local time, so parse converts.
+      expect(state.deletionDeleteAfter,
+          DateTime.utc(2026, 12, 27, 10).toLocal());
+      expect(state.deletionDeleteAfter!.isUtc, isFalse);
     });
   });
 

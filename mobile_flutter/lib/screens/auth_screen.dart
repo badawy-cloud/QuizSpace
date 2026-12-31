@@ -1353,7 +1353,7 @@ class _AuthWavePainter extends CustomPainter {
 String googleSignInErrorMessage(GoogleSignInException error) {
   switch (error.code) {
     case GoogleSignInExceptionCode.canceled:
-      return 'تم إلغاء اختيار حساب Google أو رفضه بسبب إعداد شهادة التطبيق. تأكد من إضافة بصمة SHA-1 في Firebase ثم جرّب مرة أخرى.';
+      return 'اتلغى اختيار حساب Google. لو ما لغيتش بنفسك، حدّث Google Play services وجرّب مرة أخرى.';
     case GoogleSignInExceptionCode.clientConfigurationError:
       return 'إعداد Google للتطبيق غير مكتمل. نزّل النسخة الأخيرة بعد ضبط شهادة Android وجرّب مرة أخرى.';
     case GoogleSignInExceptionCode.providerConfigurationError:
@@ -1389,6 +1389,15 @@ String _firebaseErrorMessage(String code,
   if (code == 'invalid-email') {
     return 'اكتب بريدًا إلكترونيًا صحيحًا، زي name@example.com';
   }
+  if (code == 'too-many-requests') {
+    return 'محاولات كتير ورا بعض. استنى شوية وحاول مرة أخرى.';
+  }
+  if (code == 'operation-not-allowed') {
+    return 'طريقة الدخول دي مش مفعّلة حاليًا. جرّب طريقة تانية أو تواصل مع الدعم.';
+  }
+  if (code == 'captcha-check-failed') {
+    return 'فشل التحقق الأمني. راجع اتصالك وحاول مرة أخرى.';
+  }
   if (code == 'network-request-failed') {
     return 'مفيش اتصال بالإنترنت. راجع الشبكة وحاول مرة أخرى.';
   }
@@ -1396,7 +1405,7 @@ String _firebaseErrorMessage(String code,
     return 'Google ما رجّعش رمز التحقق. حدّث التطبيق وحاول مرة أخرى.';
   }
   if (code == 'account-exists-with-different-credential') {
-    return 'البريد ده مرتبط بطريقة دخول أخرى. استخدم البريد وكلمة المرور أو اربط Google من نفس الحساب.';
+    return 'البريد ده مرتبط بطريقة دخول أخرى. سجّل بالبريد وكلمة المرور، وبعدها تقدر تستخدم Google بنفس البريد.';
   }
   if (google) {
     return 'تعذر تسجيل الدخول بحساب Google. تأكد من إعداد Firebase وحاول مرة أخرى.';

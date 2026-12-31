@@ -44,6 +44,8 @@ class _QsUnifiedSecurityCardsState extends State<QsUnifiedSecurityCards> {
 
   bool _loading = true;
   bool _notReady = false;
+  bool _everLoaded = false;
+  String? _loadError;
   bool _busy = false;
   String? _error;
   String? _notice;
@@ -88,14 +90,24 @@ class _QsUnifiedSecurityCardsState extends State<QsUnifiedSecurityCards> {
       // plain Timer (cancelled on dispose) instead of Future.timeout,
       // whose timer outlives the widget in tests.
       _loadTimer = Timer(const Duration(seconds: 6), () {
-        if (mounted && _loading) {
+        // Never blank the cards once real state (or one-time recovery
+        // codes from a just-finished enrollment) is on screen: those
+        // codes are shown once and a slow reload must not eat them.
+        if (mounted && _loading && !_everLoaded && _recoveryCodes.isEmpty) {
           setState(() {
             _notReady = true;
             _loading = false;
           });
         }
       });
-      await _api.register();
+      final gate = await _api.register();
+      if (gate.revoked) {
+        // This device was signed out from elsewhere: honour it here too
+        // instead of misdiagnosing as "still activating".
+        _loadTimer?.cancel();
+        await widget.onSignOut?.call();
+        return;
+      }
       final result = await _api.sessions();
       _loadTimer?.cancel();
       if (!mounted) return;
@@ -106,12 +118,29 @@ class _QsUnifiedSecurityCardsState extends State<QsUnifiedSecurityCards> {
         _deletionDeleteAfter = result.deletionDeleteAfter;
         _notReady = false;
         _loading = false;
+        _everLoaded = true;
+        _loadError = null;
+      });
+    } on AccountSecurityApiException catch (error) {
+      _loadTimer?.cancel();
+      if (!mounted) return;
+      if (error.code == 'session_revoked') {
+        await widget.onSignOut?.call();
+        return;
+      }
+      setState(() {
+        // Only a genuinely unswitched server reads as "still activating";
+        // offline/unauthorized/timeout say their real cause, with retry.
+        _notReady = error.code == 'security_not_ready' && !_everLoaded;
+        _loadError = _notReady ? null : error.message;
+        _loading = false;
       });
     } catch (_) {
       _loadTimer?.cancel();
       if (!mounted) return;
       setState(() {
-        _notReady = true;
+        _notReady = !_everLoaded && _recoveryCodes.isEmpty;
+        _loadError = _notReady ? null : 'حصلت مشكلة. حاول مرة أخرى.';
         _loading = false;
       });
     }
@@ -136,6 +165,12 @@ class _QsUnifiedSecurityCardsState extends State<QsUnifiedSecurityCards> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  static String _clock12(DateTime time) {
+    final hour = time.hour % 12 == 0 ? 12 : time.hour % 12;
+    final minute = time.minute.toString().padLeft(2, '0');
+    return '$hour:$minute ${time.hour < 12 ? 'صباحًا' : 'مساءً'}';
   }
 
   void _say(String message) {
@@ -176,9 +211,54 @@ class _QsUnifiedSecurityCardsState extends State<QsUnifiedSecurityCards> {
         ),
       );
     }
+    if (!_everLoaded && _loadError != null) {
+      return QsCard(
+        padding: const EdgeInsets.all(QsSpace.md),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            QsAccountBanner(
+                text: _loadError!,
+                color: t.brick,
+                icon: Icons.error_outline_rounded),
+            const SizedBox(height: QsSpace.sm),
+            QsPrimaryButton(
+              label: 'حاول مرة أخرى',
+              onPressed: () {
+                setState(() => _loading = true);
+                _load();
+              },
+            ),
+          ],
+        ),
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        // Notices/errors first: an error from the top card used to render
+        // below all four cards, off-screen, reading as a silent failure.
+        if (_loadError != null) ...[
+          QsAccountBanner(
+              text: _loadError!,
+              color: t.brick,
+              icon: Icons.error_outline_rounded),
+          const SizedBox(height: QsSpace.sm),
+        ],
+        if (_notice != null) ...[
+          QsAccountBanner(
+              text: _notice!,
+              color: t.success,
+              icon: Icons.check_circle_outline_rounded),
+          const SizedBox(height: QsSpace.sm),
+        ],
+        if (_error != null) ...[
+          QsAccountBanner(
+              text: _error!,
+              color: t.brick,
+              icon: Icons.error_outline_rounded),
+          const SizedBox(height: QsSpace.sm),
+        ],
         _twoFactorCard(context),
         const SizedBox(height: QsSpace.sm),
         _sessionsCard(context),
@@ -186,20 +266,6 @@ class _QsUnifiedSecurityCardsState extends State<QsUnifiedSecurityCards> {
         _driveCard(context),
         const SizedBox(height: QsSpace.sm),
         _deletionCard(context),
-        if (_notice != null) ...[
-          const SizedBox(height: QsSpace.sm),
-          QsAccountBanner(
-              text: _notice!,
-              color: t.success,
-              icon: Icons.check_circle_outline_rounded),
-        ],
-        if (_error != null) ...[
-          const SizedBox(height: QsSpace.sm),
-          QsAccountBanner(
-              text: _error!,
-              color: t.brick,
-              icon: Icons.error_outline_rounded),
-        ],
       ],
     );
   }
@@ -466,7 +532,7 @@ class _QsUnifiedSecurityCardsState extends State<QsUnifiedSecurityCards> {
                               session.ipAddress!,
                             if (session.lastSeenAt != null)
                               'آخر نشاط ${session.lastSeenAt!.day}/${session.lastSeenAt!.month} '
-                                  '${session.lastSeenAt!.hour.toString().padLeft(2, '0')}:${session.lastSeenAt!.minute.toString().padLeft(2, '0')}',
+                                  '${_clock12(session.lastSeenAt!)}',
                           ].join(' · '),
                           style: QsType.micro(t).copyWith(height: 1.6),
                         ),

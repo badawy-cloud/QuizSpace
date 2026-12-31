@@ -10,6 +10,7 @@ import '../design/qs_tokens.dart';
 import '../design/qs_widgets.dart';
 import '../models/parity_depth3b_models.dart';
 import '../services/deep_link_service.dart';
+import '../services/push_service.dart';
 import '../services/parity_depth3b_stores.dart';
 import '../widgets/global_search_sheet.dart';
 import '../widgets/nav_drawer.dart';
@@ -183,7 +184,9 @@ class _NativeAppShellState extends State<NativeAppShell>
   final _scaffoldKey = GlobalKey<ScaffoldState>();
   int _selectedIndex = 0;
   StreamSubscription<String>? _deepLinkSubscription;
+  StreamSubscription<void>? _pushArrivalSubscription;
   String? _lastHandledLink;
+  DateTime? _lastHandledAt;
 
   /// Tabs are built the first time they are opened and then kept alive. All
   /// destinations used to be built at launch, so opening the app fired every
@@ -558,6 +561,10 @@ class _NativeAppShellState extends State<NativeAppShell>
     _loadVersion();
     _deepLinkSubscription =
         DeepLinkService.instance.links.listen(_handleDeepLink);
+    // A push arriving while the app is open refreshes the unread badge
+    // now, not at the next resume.
+    _pushArrivalSubscription =
+        PushService.foregroundArrivals.listen((_) => _loadUnreadNotifications());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final pending = DeepLinkService.instance.takePendingLink();
       if (pending != null) _handleDeepLink(pending);
@@ -568,6 +575,7 @@ class _NativeAppShellState extends State<NativeAppShell>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _deepLinkSubscription?.cancel();
+    _pushArrivalSubscription?.cancel();
     _fadeTimer?.cancel();
     super.dispose();
   }
@@ -585,10 +593,18 @@ class _NativeAppShellState extends State<NativeAppShell>
 
   Future<void> _handleDeepLink(String rawLink) async {
     final target = parseDeepLink(rawLink);
-    // Unknown or foreign links are a quiet no-op; the same link delivered
-    // twice (pending + stream) opens once.
-    if (target == null || rawLink == _lastHandledLink || !mounted) return;
+    // Unknown or foreign links are a quiet no-op. The same link delivered
+    // twice in one tap (pending + stream) opens once — but dedupe is a
+    // short window, not forever: a second notification with the same link
+    // tapped later must open again.
+    final now = DateTime.now();
+    final duplicate = rawLink == _lastHandledLink &&
+        _lastHandledAt != null &&
+        now.difference(_lastHandledAt!) < const Duration(seconds: 3);
+    if (target == null || duplicate || !mounted) return;
     _lastHandledLink = rawLink;
+    _lastHandledAt = now;
+    DeepLinkService.instance.consumePendingIfMatches(rawLink);
     _openTarget(target);
   }
 

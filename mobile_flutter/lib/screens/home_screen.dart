@@ -10,7 +10,6 @@ import '../design/qs_frames.dart';
 import '../design/qs_widgets.dart';
 import '../models/billing_models.dart';
 import '../models/profile_models.dart';
-import '../services/permissions_service.dart';
 import '../widgets/billing_widgets.dart';
 import '../widgets/mascot/cosmo_mascot.dart';
 import 'billing_screen.dart';
@@ -38,7 +37,6 @@ class _HomeScreenState extends State<HomeScreen> {
   ProfileModel? _profile;
   Object? _error;
   bool _loading = true;
-  final _permissions = AppPermissionsService();
 
   /// The advertised coupon, only while the server has an active one the
   /// member has not dismissed. Null is the normal state (no strip).
@@ -49,7 +47,6 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _loadProfile();
-    _requestNotifications();
     _loadCouponStrip();
     _maybeShowOfferPopup();
   }
@@ -134,13 +131,6 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<void> _requestNotifications() async {
-    try {
-      await _permissions.requestNotificationsOnce();
-    } catch (_) {
-      // A denied notification permission must not block the app.
-    }
-  }
 
   /// True while the page is showing the device's copy because the fresh read has
   /// not answered yet.
