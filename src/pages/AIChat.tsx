@@ -365,8 +365,15 @@ export default function AIChat({
   const composerRef = useRef<HTMLDivElement>(null);
   const [composerHeight, setComposerHeight] = useState(0);
   const revealedCharsRef = useRef(0);
-  const handleReveal = useCallback((length: number) => { revealedCharsRef.current = length; }, []);
   const stickToBottomRef = useRef(true);
+  const handleReveal = useCallback((length: number) => {
+    revealedCharsRef.current = length;
+    // Follow the reveal itself: auto-scroll keyed to the target text
+    // fired once at near-zero height, so the reply grew below the fold.
+    if (stickToBottomRef.current && scrollAreaRef.current) {
+      scrollAreaRef.current.scrollTop = scrollAreaRef.current.scrollHeight;
+    }
+  }, []);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -381,6 +388,9 @@ export default function AIChat({
   // A second file in the same message. Two is the cap, and the pair shares the one 10 MB ceiling.
   const [extraAttachment, setExtraAttachment] = useState<ChatAttachment | null>(null);
   const extraAttachmentRef = useRef<ChatAttachment | null>(null);
+  // Resolves when a claimed slot's FileReader + temp save finish. Sending
+  // awaits it instead of shipping the empty reservation.
+  const attachmentReadyRef = useRef<{ primary?: Promise<ChatAttachment | null>; extra?: Promise<ChatAttachment | null> }>({});
   const [activeFileAttachment, setActiveFileAttachment] = useState<ChatAttachment | null>(null);
   const activeFileAttachmentRef = useRef<ChatAttachment | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
@@ -718,11 +728,36 @@ export default function AIChat({
 
   const sendMessage = useCallback(async (text?: string, attachmentOverride?: ChatAttachment | null) => {
     const trimmed = (text ?? inputText).trim();
-    const attachmentForRequest = attachmentOverride || selectedAttachment || selectedAttachmentRef.current;
-    const extraAttachmentForRequest = extraAttachmentRef.current;
+    let attachmentForRequest = attachmentOverride || selectedAttachment || selectedAttachmentRef.current;
+    let extraAttachmentForRequest = extraAttachmentRef.current;
     if (!trimmed && !attachmentForRequest) return;
     if (isAnalyzing || sendingRef.current) return;
     sendingRef.current = true;
+    // The slot is claimed before FileReader finishes: sending in that
+    // window shipped an empty attachment and Cosmo answered that the
+    // file never arrived, while the bubble showed the file name. Wait
+    // for the bytes (honest preparing state), never send the reservation.
+    const waitReady = async (slot: 'primary' | 'extra') => {
+      const ready = attachmentReadyRef.current[slot];
+      if (!ready) return null;
+      return Promise.race([
+        ready,
+        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 20_000)),
+      ]);
+    };
+    if (attachmentForRequest && !attachmentForRequest.data) {
+      setLastError(isAr ? 'الملف لسه بيتحضّر…' : 'The file is still being prepared…');
+      attachmentForRequest = await waitReady('primary');
+    }
+    if (extraAttachmentForRequest && !extraAttachmentForRequest.data) {
+      extraAttachmentForRequest = await waitReady('extra');
+    }
+    if ((selectedAttachmentRef.current && !attachmentForRequest?.data) || (extraAttachmentRef.current && !extraAttachmentForRequest?.data)) {
+      sendingRef.current = false;
+      setLastError(isAr ? 'الملف ما اتحضّرش. شيله وارفعه تاني.' : 'The file could not be prepared. Remove it and upload again.');
+      return;
+    }
+    setLastError(null);
 
     retryAttachmentRef.current = attachmentForRequest;
     const displayText = trimmed || (isAr ? 'مرفق: ' + (attachmentForRequest?.name || 'ملف') : 'Attachment: ' + (attachmentForRequest?.name || 'file'));
@@ -951,7 +986,11 @@ export default function AIChat({
       // message is on screen. Show that work on the card itself, so a slow file never looks like a frozen chat.
       const storing = Boolean(fileAction && !isIncognito && typeof fileAction.content === 'string' && fileAction.format !== 'docx' && fileAction.format !== 'xlsx');
       const shownActions = liveActionsRef.current.map(a => (storing && a.type === 'file' ? { ...a, building: true } : a));
-      setMessages(prev => [...prev, { id: aiMsgId, role: 'assistant', text: fullText, timestamp: userMsg.timestamp, mode: effectiveMode, tools: liveToolsRef.current.length ? [...liveToolsRef.current] : undefined, actions: shownActions.length ? shownActions : undefined, animateFrom: revealedCharsRef.current }]);
+      // The reply is complete here: show it complete. Handing the final
+      // row the streaming row's revealed count re-typed the whole answer
+      // after arrival (the gateway delivers it in one chunk).
+      setStreamingText('');
+      setMessages(prev => [...prev, { id: aiMsgId, role: 'assistant', text: fullText, timestamp: userMsg.timestamp, mode: effectiveMode, tools: liveToolsRef.current.length ? [...liveToolsRef.current] : undefined, actions: shownActions.length ? shownActions : undefined, animateFrom: fullText.length }]);
       if (storing && fileAction) {
         // Store the finished file for one hour so the link in the saved message still works after a reload.
         try {
@@ -1388,7 +1427,9 @@ export default function AIChat({
   const handleAttachmentFile = async (file?: File) => {
     if (!file) return;
     const lowerName = file.name.toLowerCase();
-    const inferredMime = file.type || (
+    // Some pickers label Office files application/octet-stream; trusting
+    // that label sent the file with a type the server cannot extract.
+    const inferredMime = (file.type && file.type !== 'application/octet-stream' ? file.type : '') || (
       lowerName.endsWith('.pdf') ? 'application/pdf' :
       lowerName.endsWith('.docx') ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' :
       lowerName.endsWith('.doc') ? 'application/msword' :
@@ -1431,15 +1472,20 @@ export default function AIChat({
     };
     if (slot === 'primary') {
       selectedAttachmentRef.current = reservation;
+      setSelectedAttachment(reservation);
     } else {
       extraAttachmentRef.current = reservation;
+      setExtraAttachment(reservation);
     }
+    let resolveReady: (attachment: ChatAttachment | null) => void = () => undefined;
+    attachmentReadyRef.current[slot] = new Promise<ChatAttachment | null>((resolve) => { resolveReady = resolve; });
 
     const reader = new FileReader();
+    reader.onerror = () => resolveReady(null);
     reader.onload = async (event) => {
       const dataUrl = String(event.target?.result || '');
       const comma = dataUrl.indexOf(',');
-      if (comma < 0) return;
+      if (comma < 0) { resolveReady(null); return; }
       const mimeType = inferredMime || 'application/octet-stream';
       const rawBase64 = dataUrl.slice(comma + 1);
 
@@ -1466,11 +1512,13 @@ export default function AIChat({
         extraAttachmentRef.current = attachment;
         setExtraAttachment(attachment);
         setLastError(null);
+        resolveReady(attachment);
         return;
       }
 
       selectedAttachmentRef.current = attachment;
       setSelectedAttachment(attachment);
+      resolveReady(attachment);
       setActiveFileAttachment(attachment);
       activeFileAttachmentRef.current = attachment;
       setLastError(null);
@@ -1825,7 +1873,7 @@ export default function AIChat({
                   <span dir="ltr" className="max-w-[200px] truncate text-xs font-bold" style={{ color: theme.FG }}>{selectedAttachment.name}</span>
                   <div className="flex items-center gap-1.5 text-xs text-emerald-400 font-medium">
                     <ShieldCheck className="w-3 h-3" />
-                    <span>{isAr ? 'محفوظ مؤقتاً على جهازك فقط ' : 'Stored locally in device sandbox '}</span>
+                    <span>{!selectedAttachment.data ? (isAr ? 'بيتحضّر…' : 'Preparing…') : (isAr ? 'محفوظ مؤقتاً على جهازك فقط ' : 'Stored locally in device sandbox ')}</span>
                   </div>
                 </div>
                 <button

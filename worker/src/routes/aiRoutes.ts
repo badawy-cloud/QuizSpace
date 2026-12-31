@@ -262,17 +262,61 @@ export interface CosmoAttachmentInput { data: string; mimeType: string; name: st
  * The files on one chat message. `attachments` carries the whole list (the browser sends both files there), and a
  * message with only `attachment` keeps working exactly as before: the first file is the same file either way.
  */
+/**
+ * Browsers and file pickers often label Office files
+ * application/octet-stream (or nothing). The extraction branches key on
+ * mime type, so a .docx sent that way fell through every branch and the
+ * gateway job carried the question with no file text — Cosmo then
+ * truthfully said the file never reached it. The extension the member
+ * picked is the reliable signal for these known document types.
+ */
+export function effectiveAttachmentMime(name: string, mimeType: string): string {
+  const mime = String(mimeType || '').trim().toLowerCase();
+  if (mime && mime !== 'application/octet-stream' && mime !== 'binary/octet-stream') return mime;
+  const lower = String(name || '').toLowerCase();
+  if (lower.endsWith('.docx')) return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  if (lower.endsWith('.doc')) return 'application/msword';
+  if (lower.endsWith('.xlsx')) return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  if (lower.endsWith('.xls')) return 'application/vnd.ms-excel';
+  if (lower.endsWith('.pptx')) return 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+  if (lower.endsWith('.ppt')) return 'application/vnd.ms-powerpoint';
+  if (lower.endsWith('.pdf')) return 'application/pdf';
+  if (lower.endsWith('.md')) return 'text/markdown';
+  if (lower.endsWith('.txt')) return 'text/plain';
+  return mime;
+}
+
 export function cosmoAttachmentList(body: any): CosmoAttachmentInput[] {
   const raw = Array.isArray(body?.attachments) && body.attachments.length ? body.attachments : [body?.attachment];
   const list: CosmoAttachmentInput[] = [];
   for (const item of raw.slice(0, COSMO_MAX_ATTACHMENTS)) {
     if (!item || typeof item.data !== 'string' || !item.data) continue;
-    const mimeType = typeof item.mimeType === 'string' ? item.mimeType : '';
-    if (!mimeType) continue;
     const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim().slice(0, 120) : 'attachment';
+    const mimeType = effectiveAttachmentMime(name, typeof item.mimeType === 'string' ? item.mimeType : '');
+    if (!mimeType) continue;
     list.push({ data: item.data, mimeType, name });
   }
   return list;
+}
+
+/** A file the UI showed as attached but whose bytes never arrived. */
+export function cosmoAttachmentBytesMissing(body: any): boolean {
+  const raw = Array.isArray(body?.attachments) && body.attachments.length ? body.attachments : [body?.attachment];
+  return raw.some((item: any) => item && typeof item.name === 'string' && item.name.trim() && !(typeof item.data === 'string' && item.data));
+}
+
+/**
+ * Whether the prepared turn actually carries readable attachment text.
+ * Without it the answering agent can only say the file never arrived,
+ * which the member reads as Cosmo ignoring their upload.
+ */
+export function cosmoPreparedHasAttachmentText(userContent: unknown): boolean {
+  return typeof userContent === 'string' && (
+    userContent.includes('SOURCE DOCUMENT') ||
+    userContent.includes('تحليل بصري') ||
+    userContent.includes('النص اللي اتقرا منه قبل كده') ||
+    userContent.includes('الملف الثاني')
+  );
 }
 
 /** Two files in one message: a merge needs both, and the 10 MB ceiling is for the pair, not for each file. */
@@ -335,7 +379,7 @@ export async function lessonAttachmentSource(env: Env, attachment: { data: strin
     }
     if (mimeType.includes('wordprocessingml') || mimeType === 'application/msword') {
       const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
-      const extracted = await mammoth.extractRawText({ arrayBuffer: bytes.buffer });
+      const extracted = await mammoth.extractRawText({ arrayBuffer: bytes.buffer, buffer: bytes } as any);
       return cap(extracted.value) || null;
     }
     // PDF and images: local extraction first (free), vision analysis as the fallback.
@@ -360,8 +404,8 @@ async function buildCosmoPrimaryContent(body: any, env: Env, sink?: ExtractedTex
   // file at all and answered that the picture never arrived. Both shapes are the same file, so both are read here.
   const attachment = body.attachment || cosmoAttachmentList(body)[0];
   const data = attachment && typeof attachment.data === 'string' ? attachment.data : '';
-  const mimeType = attachment && typeof attachment.mimeType === 'string' ? attachment.mimeType : '';
   const name = attachment && typeof attachment.name === 'string' ? attachment.name : 'attachment';
+  const mimeType = effectiveAttachmentMime(name, attachment && typeof attachment.mimeType === 'string' ? attachment.mimeType : '');
   // The browser already transcribed a photographed or scanned attachment (OCR). Use that text instead of reading the
   // same pages a second time: one reading of the page, and it is the one the user watched happen.
   // Except for an image: a transcription of the words on a picture is not the picture. Layout, a diagram, a chart, a
@@ -438,7 +482,7 @@ async function buildCosmoPrimaryContent(body: any, env: Env, sink?: ExtractedTex
   if (data && (mimeType.includes('wordprocessingml') || mimeType === 'application/msword')) {
     try {
       const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
-      const extracted = await mammoth.extractRawText({ arrayBuffer: bytes.buffer });
+      const extracted = await mammoth.extractRawText({ arrayBuffer: bytes.buffer, buffer: bytes } as any);
       if (extracted.value.trim()) {
         sink?.push({ fileName: name, text: extracted.value });
         return `${prompt}\n\n${formatSourceForModel({
@@ -2474,6 +2518,9 @@ export async function handleAiRoutes(
     if (attachmentB64Length && uploadTooLarge(attachmentB64Length)) {
       return json({ error: COSMO_LIMIT_UPLOAD_TEXT, code: 'cosmo_upload_too_large' }, 413, headers);
     }
+    if (cosmoAttachmentBytesMissing(body)) {
+      return json({ error: 'الملف لسه ما وصلش كامل. استنى ثانية وابعت تاني، الملف لسه مرفق.', code: 'attachment_not_ready' }, 422, headers);
+    }
     if (userId !== 'guest' && userId !== 'placeholder-user') {
       // currentPage is client-supplied, so answer review must carry its own daily cap: skipping
       // the Cosmo quota for it (as this used to) let any account label ordinary chat as answer
@@ -2624,6 +2671,13 @@ export async function handleAiRoutes(
       deferReason = `start:${deferred.reason}`;
     }
     const preparedUserContent = await prepareCosmoUserContent(body, env, userId);
+    // An attached document whose text could not be read must not become a
+    // blind gateway turn that answers «the file never reached me». Tool
+    // turns (edit/convert/quiz) work on the bytes themselves and pass.
+    if (attachmentInputs.length && !cosmoPreparedHasAttachmentText(preparedUserContent)
+      && !detectFileIntent(body.prompt, true) && !detectQuizIntent(body.prompt) && !detectImageIntent(body.prompt)) {
+      return json({ error: 'مش قادر أقرا نص الملف ده. جرّب تحفظه بصيغة تانية (Word أو PDF أو نص) وارفعه تاني.', code: 'attachment_unreadable' }, 422, headers);
+    }
     messages.push({ role: 'user', content: preparedUserContent });
 
     // Plain text turns go to the isolated agent pool through the gateway first, with this chat's
@@ -2884,6 +2938,13 @@ export async function handleAiRoutes(
       isGuest ? Promise.resolve(null) : checkCosmoQuota(env, userId, 'request', emailFromAuthHeader(authHeader)),
     ]);
     if (quota && !quota.ok) return json({ error: quota.message, code: quota.code }, quota.status, headers);
+    if (cosmoAttachmentBytesMissing(body)) {
+      return json({ error: 'الملف لسه ما وصلش كامل. استنى ثانية وابعت تاني، الملف لسه مرفق.', code: 'attachment_not_ready' }, 422, headers);
+    }
+    if (cosmoAttachmentList(body).length && !cosmoPreparedHasAttachmentText(userContent)
+      && !detectFileIntent(body.prompt, true) && !detectQuizIntent(body.prompt) && !detectImageIntent(body.prompt)) {
+      return json({ error: 'مش قادر أقرا نص الملف ده. جرّب تحفظه بصيغة تانية (Word أو PDF أو نص) وارفعه تاني.', code: 'attachment_unreadable' }, 422, headers);
+    }
     const messages: any[] = [
       { role: 'system', content: buildCosmoSystemInstruction(body.systemInstruction, accountContext, body) + COSMO_TOOL_INSTRUCTION },
       ...history,

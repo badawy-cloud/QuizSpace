@@ -33,7 +33,21 @@ export function useTypewriterBuffer(targetText: string, speedMs: number = 14, st
       onRevealRef.current?.(targetTextRef.current.length);
       return;
     }
+    // The reply usually arrives whole (the gateway answers at once), so a
+    // slow reveal is a second wait after the real one. A large backlog
+    // shows at once; a medium one drains linearly against a 500ms
+    // deadline. (Advancing lag/42 per frame was exponential decay on the
+    // shrinking backlog: ~3s for 2,000 chars, not the claimed 700ms.)
+    const fromLen = displayedLengthRef.current;
+    const toLen = targetTextRef.current.length;
+    if (toLen - fromLen > 400) {
+      displayedLengthRef.current = toLen;
+      setDisplayedText(targetTextRef.current);
+      onRevealRef.current?.(toLen);
+      return;
+    }
     let lastTime = performance.now();
+    const drainStart = lastTime;
     let rafId: number;
 
     const tick = (now: number) => {
@@ -41,18 +55,11 @@ export function useTypewriterBuffer(targetText: string, speedMs: number = 14, st
       const currentLen = displayedLengthRef.current;
 
       if (currentLen < targetLen) {
-        const delta = now - lastTime;
         const lag = targetLen - currentLen;
-        // The reply usually arrives whole (the gateway answers at once),
-        // so a slow reveal is a second wait after the real one: a 2,000
-        // character answer used to take ~10 more seconds to finish
-        // "typing". Drain any backlog in about 700ms whatever its size;
-        // small live deltas still type at the gentle base speed.
-        const charsToAdvance = Math.max(1, Math.ceil(lag / 42));
-        const effectiveInterval = lag > 42 ? 16 : speedMs;
-
-        if (delta >= effectiveInterval) {
-          const nextLen = Math.min(targetLen, currentLen + charsToAdvance);
+        const deadlineLen = fromLen + Math.ceil((toLen - fromLen) * Math.min(1, (now - drainStart) / 500));
+        const gentleLen = now - lastTime >= speedMs ? currentLen + 1 : currentLen;
+        const nextLen = Math.min(targetLen, Math.max(deadlineLen, gentleLen, lag > 42 ? currentLen + Math.ceil(lag / 8) : currentLen));
+        if (nextLen > currentLen) {
           displayedLengthRef.current = nextLen;
           setDisplayedText(targetTextRef.current.slice(0, nextLen));
           onRevealRef.current?.(nextLen);

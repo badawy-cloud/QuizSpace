@@ -63,14 +63,14 @@ const CLAIM_RETRY_MS = 5_000;
 /** The gateway's authenticated Cosmo message ceiling; compose stays under it. */
 export const MAX_GATEWAY_MESSAGE = 28_000;
 const MAX_HISTORY_TURNS = 12;
-const MAX_PROMPT_CHARS = 9_000;
+const MAX_PROMPT_CHARS = 7_000;
 /**
  * A chat turn is not a file job: composing up to the 28k gateway ceiling
  * made the answering agent read a small book before it could reply, and
  * the member waited for all of it. Twelve turns still travel, but the
  * whole envelope stays near 14k characters, newest turns kept fullest.
  */
-export const MAX_CHAT_MESSAGE = 14_000;
+export const MAX_CHAT_MESSAGE = 11_000;
 
 export function cosmoGatewayEnabled(env: Env): boolean {
   return env.COSMO_GATEWAY_ENABLED === '1' || env.COSMO_GATEWAY_ENABLED === 'true';
@@ -136,7 +136,7 @@ export function composeGatewayMessage(prompt: string, history: CosmoGatewayHisto
   // keep the question and the file's start AND end, not just a head slice
   // that explains page 1 and confabulates the rest.
   const sampled = currentPrompt.length > MAX_PROMPT_CHARS
-    ? `${currentPrompt.slice(0, 4_500)}\n[جزء أوسط من النص الطويل محذوف، واللي جاي آخره]\n${currentPrompt.slice(-4_500)}`
+    ? `${currentPrompt.slice(0, 3_500)}\n[جزء أوسط من النص الطويل محذوف، واللي جاي آخره]\n${currentPrompt.slice(-3_500)}`
     : currentPrompt;
   const current = `المستخدم: ${sampled}`;
   const turns = history.slice(-MAX_HISTORY_TURNS)
@@ -174,7 +174,10 @@ export function composeGatewayMessage(prompt: string, history: CosmoGatewayHisto
   const context = kept.length
     ? `سياق المحادثة${droppedOlder ? ' (أقدم جزء منها محذوف لطولها)' : ''}:\n${kept.join('\n')}`
     : '';
-  return [instruction, context, current].filter(Boolean).join('\n\n').slice(0, MAX_CHAT_MESSAGE);
+  // Current turn before history: the answering agent reads the question
+  // and any attached file text first, and a truncated job view can never
+  // hide the file behind pages of context.
+  return [instruction, current, context].filter(Boolean).join('\n\n').slice(0, MAX_CHAT_MESSAGE);
 }
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));

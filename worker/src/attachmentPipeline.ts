@@ -159,7 +159,7 @@ export async function extractAttachmentText(data: string, mimeType: string, file
   } else if (normalizedMime.includes('wordprocessingml') || normalizedMime === 'application/msword' || ['docx', 'doc'].includes(extension)) {
     try {
       const arrayBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-      const result = await mammoth.extractRawText({ arrayBuffer });
+      const result = await mammoth.extractRawText({ arrayBuffer, buffer: bytes } as any);
       text = result.value;
       extractionMethod = 'docx';
       if (result.messages.length) warnings.push(`DOCX parser warnings: ${result.messages.length}`);
