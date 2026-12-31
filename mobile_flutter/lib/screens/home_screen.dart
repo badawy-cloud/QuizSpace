@@ -43,6 +43,32 @@ class _HomeScreenState extends State<HomeScreen> {
   ActiveCoupon? _coupon;
   bool _offerPopupChecked = false;
 
+  /// Guards against concurrent loads answering out of order: only the
+  /// newest request may write the screen.
+  int _profileGeneration = 0;
+  int _couponGeneration = 0;
+
+  /// Dismissals and seen offers belong to the account, not the device:
+  /// a second member signing in on this phone must not inherit the
+  /// first member's dismissed coupon or seen offers. The unscoped key
+  /// is the pre-scoping install's copy; it is read once, migrated into
+  /// the scoped key, and removed.
+  String? get _accountId {
+    final id = _profile?.id ?? '';
+    if (id.isNotEmpty) return id;
+    try {
+      final uid = widget.repository.currentUser?.uid ?? '';
+      return uid.isEmpty ? null : uid;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String _scopedKey(String base) {
+    final account = _accountId;
+    return account == null ? base : '$base:$account';
+  }
+
   @override
   void initState() {
     super.initState();
@@ -56,16 +82,36 @@ class _HomeScreenState extends State<HomeScreen> {
   /// read live every time: the catalog's short memory copy never
   /// carries a coupon, so this door forces the fresh read.
   Future<void> _loadCouponStrip() async {
+    final generation = ++_couponGeneration;
     try {
       final catalog =
           await widget.repository.loadBillingCatalog(forceRefresh: true);
+      if (!mounted || generation != _couponGeneration) return;
       final coupon = catalog.activeCoupon;
-      if (coupon == null || coupon.code.isEmpty) return;
-      final prefs = await SharedPreferences.getInstance();
-      if (prefs.getString('quizspace_coupon_strip_dismissed') == coupon.code) {
+      if (coupon == null || coupon.code.isEmpty) {
+        // A refresh that finds no active coupon takes the strip down
+        // instead of leaving yesterday's code on screen.
+        if (_coupon != null) setState(() => _coupon = null);
         return;
       }
-      if (mounted) setState(() => _coupon = coupon);
+      final prefs = await SharedPreferences.getInstance();
+      if (!mounted || generation != _couponGeneration) return;
+      final key = _scopedKey('quizspace_coupon_strip_dismissed');
+      var dismissed = prefs.getString(key);
+      if (dismissed == null && key != 'quizspace_coupon_strip_dismissed') {
+        // Migrate the pre-scoping dismissal, then drop the shared copy.
+        dismissed = prefs.getString('quizspace_coupon_strip_dismissed');
+        if (dismissed != null) {
+          await prefs.setString(key, dismissed);
+          await prefs.remove('quizspace_coupon_strip_dismissed');
+        }
+      }
+      if (!mounted || generation != _couponGeneration) return;
+      if (dismissed == coupon.code) {
+        if (_coupon != null) setState(() => _coupon = null);
+        return;
+      }
+      setState(() => _coupon = coupon);
     } catch (_) {
       // No strip rather than a wrong one.
     }
@@ -77,7 +123,9 @@ class _HomeScreenState extends State<HomeScreen> {
     if (coupon == null) return;
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('quizspace_coupon_strip_dismissed', coupon.code);
+      await prefs.setString(
+          _scopedKey('quizspace_coupon_strip_dismissed'), coupon.code);
+      await prefs.remove('quizspace_coupon_strip_dismissed');
     } catch (_) {
       // Dismissed for this visit either way.
     }
@@ -103,12 +151,26 @@ class _HomeScreenState extends State<HomeScreen> {
       final offers = await widget.repository.loadOffers();
       if (!mounted || offers.isEmpty) return;
       final prefs = await SharedPreferences.getInstance();
-      final seen = prefs.getStringList('quizspace_seen_offers') ?? const [];
+      final key = _scopedKey('quizspace_seen_offers');
+      var seen = prefs.getStringList(key) ?? const <String>[];
+      if (seen.isEmpty && key != 'quizspace_seen_offers') {
+        // Migrate the pre-scoping list, then drop the shared copy.
+        seen = prefs.getStringList('quizspace_seen_offers') ?? const [];
+        if (seen.isNotEmpty) {
+          await prefs.remove('quizspace_seen_offers');
+        }
+      }
       final fresh = offers.where((offer) => !seen.contains(offer.id));
       if (fresh.isEmpty) return;
       final offer = fresh.first;
+      // Keep the newest 100: keeping the first 100 meant offer 101 was
+      // never recorded and its popup came back on every visit.
+      final updated = [...seen, offer.id];
       await prefs.setStringList(
-          'quizspace_seen_offers', [...seen, offer.id].take(100).toList());
+          key,
+          updated.length <= 100
+              ? updated
+              : updated.sublist(updated.length - 100));
       if (!mounted) return;
       await QsDialog.show<void>(
         context,
@@ -136,7 +198,14 @@ class _HomeScreenState extends State<HomeScreen> {
   /// not answered yet.
   bool _stale = false;
 
+  /// Pull-to-refresh and the greeting button refresh the whole home:
+  /// the profile and the coupon strip together, so a coupon that
+  /// appeared (or ended) since the page opened is not stuck.
+  Future<void> _refreshHome() =>
+      Future.wait([_loadProfile(), _loadCouponStrip()]);
+
   Future<void> _loadProfile() async {
+    final generation = ++_profileGeneration;
     // The device's last profile is drawn before the network is asked. A cold
     // start on a slow connection used to paint a blank page, and the plan line
     // on the greeting card read «الخطة المجانية» for a member who pays: the
@@ -144,7 +213,7 @@ class _HomeScreenState extends State<HomeScreen> {
     // first frame.
     if (_profile == null) {
       final cached = await widget.repository.cachedOwnProfile();
-      if (!mounted) return;
+      if (!mounted || generation != _profileGeneration) return;
       if (cached != null && _profile == null) {
         setState(() {
           _profile = cached;
@@ -152,6 +221,7 @@ class _HomeScreenState extends State<HomeScreen> {
         });
       }
     }
+    if (!mounted || generation != _profileGeneration) return;
     setState(() {
       _loading = _profile == null;
       _error = null;
@@ -162,7 +232,7 @@ class _HomeScreenState extends State<HomeScreen> {
     for (var attempt = 0; attempt < 2; attempt++) {
       try {
         final profile = await widget.repository.loadOwnProfile();
-        if (!mounted) return;
+        if (!mounted || generation != _profileGeneration) return;
         setState(() {
           _profile = profile;
           _stale = false;
@@ -170,17 +240,25 @@ class _HomeScreenState extends State<HomeScreen> {
         });
         break;
       } catch (error) {
-        if (!mounted) return;
+        if (!mounted || generation != _profileGeneration) return;
         if (attempt == 0) {
           await Future<void>.delayed(const Duration(milliseconds: 400));
+          if (!mounted || generation != _profileGeneration) return;
           continue;
         }
-        // Both attempts failed. A cached plan stays on screen, quietly marked;
-        // only an account with no copy at all is shown the error.
-        setState(() => _error = _profile == null ? error : null);
+        // Both attempts failed. A profile already on screen stays, but
+        // marked stale so the member knows it may be out of date —
+        // a silent failure used to leave it looking freshly loaded.
+        // Only an account with no copy at all is shown the error.
+        setState(() {
+          _error = _profile == null ? error : null;
+          if (_profile != null) _stale = true;
+        });
       }
     }
-    if (mounted) setState(() => _loading = false);
+    if (mounted && generation == _profileGeneration) {
+      setState(() => _loading = false);
+    }
   }
 
   Future<void> _showTakers(QuizModel quiz) => QsSheet.show<void>(context,
@@ -214,7 +292,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         onTap: () => _openBillingWithCoupon(_coupon!.code),
                         onDismiss: _dismissCoupon,
                       ),
-                onRefresh: _loadProfile,
+                onRefresh: _refreshHome,
                 onShowTakers: _showTakers,
                 onOpenQuiz: widget.onOpenQuiz,
                 onCreateQuiz: widget.onCreateQuiz,
@@ -305,6 +383,11 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
   /// active. Nothing is filtered here: the numbers and the rows both come back.
   List<QuizModel>? _results;
   bool _searching = false;
+
+  /// True between a keystroke and the debounced request actually
+  /// leaving: the empty state must not flash before the server was
+  /// even asked.
+  bool _searchPending = false;
   String? _searchError;
   Timer? _debounce;
   int _generation = 0;
@@ -316,6 +399,21 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
   }
 
   bool get _active => _query.trim().isNotEmpty || _category != 'الكل';
+
+  /// Hiding the field clears its query too: a hidden-but-active search
+  /// left the page filtered by words the member could no longer see
+  /// (and reopening showed an empty field over filtered results).
+  void _toggleSearch() {
+    if (_searchOpen && _query.isNotEmpty) {
+      setState(() {
+        _searchOpen = false;
+        _query = '';
+      });
+      _scheduleSearch();
+    } else {
+      setState(() => _searchOpen = !_searchOpen);
+    }
+  }
 
   void _onQueryChanged(String value) {
     setState(() => _query = value);
@@ -329,14 +427,23 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
 
   void _scheduleSearch() {
     _debounce?.cancel();
+    // Every change or clear invalidates any answer still in flight:
+    // bumping only when a search starts let a stale response land
+    // under the new query (or after the query was cleared).
+    _generation++;
     if (!_active) {
       setState(() {
         _results = null;
         _searching = false;
+        _searchPending = false;
         _searchError = null;
       });
       return;
     }
+    setState(() {
+      _searchPending = true;
+      _searchError = null;
+    });
     _debounce = Timer(const Duration(milliseconds: 350), _runSearch);
   }
 
@@ -346,6 +453,7 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
     final generation = ++_generation;
     setState(() {
       _searching = true;
+      _searchPending = false;
       _searchError = null;
     });
     try {
@@ -355,7 +463,7 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
       );
       if (!mounted || generation != _generation) return;
       setState(() {
-        _results = rows;
+        _results = _dedupeById(rows);
         _searching = false;
       });
     } catch (_) {
@@ -367,10 +475,22 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
     }
   }
 
+  /// One row per quiz id, first copy wins. A duplicated id from the
+  /// server double-counted the stats, repeated in the continue rail,
+  /// and crashed the card list on a duplicate ValueKey.
+  static List<QuizModel> _dedupeById(List<QuizModel> quizzes) {
+    final seen = <String>{};
+    return [
+      for (final quiz in quizzes)
+        if (seen.add(quiz.id)) quiz,
+    ];
+  }
+
   // Derived lists/stats, memoised on the profile object: build() runs
   // on every keystroke and setState, and refolding/refiltering/resorting
   // the whole quiz list each time was synchronous work on the frame.
   ProfileModel? _derivedFor;
+  List<QuizModel> _ownQuizzesCache = const [];
   List<String> _categoriesCache = const [];
   List<QuizModel> _continueCache = const [];
   int _totalQuestionsCache = 0;
@@ -383,12 +503,13 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
     if (identical(_derivedFor, profile)) return;
     _derivedFor = profile;
     _visibleKey = null;
+    _ownQuizzesCache = _dedupeById(profile.createdQuizzes);
     final categories = <String>{'الكل'};
     var questions = 0;
     var plays = 0;
     var ratingSum = 0.0;
     var rated = 0;
-    for (final quiz in profile.createdQuizzes) {
+    for (final quiz in _ownQuizzesCache) {
       if (quiz.category.trim().isNotEmpty) {
         categories.add(quiz.category.trim());
       }
@@ -405,7 +526,7 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
     _averageRatingCache = rated == 0 ? 0.0 : ratingSum / rated;
     // The continue rail's order: most solved first, newest data we
     // honestly have — there is no per-quiz resume point to claim.
-    _continueCache = ([...profile.createdQuizzes]
+    _continueCache = ([..._ownQuizzesCache]
           ..sort((a, b) => b.totalPlays.compareTo(a.totalPlays)))
         .take(6)
         .toList(growable: false);
@@ -422,7 +543,7 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
     if (_visibleKey == key) return _visibleCache;
     _visibleKey = key;
     final query = _query.trim();
-    return _visibleCache = widget.profile.createdQuizzes.where((quiz) {
+    return _visibleCache = _ownQuizzesCache.where((quiz) {
       final matchesCategory =
           _category == 'الكل' || quiz.category.trim() == _category;
       final matchesQuery = query.isEmpty ||
@@ -457,7 +578,7 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
             child: QsRise(
               index: 1,
               child: _OdometerStat(
-                  value: profile.createdQuizzes.length,
+                  value: _ownQuizzesCache.length,
                   label: 'اختبارات منشورة',
                   icon: Icons.menu_book_rounded),
             ),
@@ -500,7 +621,7 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
           ),
         ],
       ),
-      if (!active && profile.createdQuizzes.isNotEmpty) ...[
+      if (!active && _ownQuizzesCache.isNotEmpty) ...[
         const SizedBox(height: QsSpace.xl),
         QsRise(
           index: 5,
@@ -541,7 +662,7 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
               child: QsGhostButton(
                 label: _searchOpen ? 'إخفاء البحث' : 'بحث سريع',
                 icon: Icons.search_rounded,
-                onPressed: () => setState(() => _searchOpen = !_searchOpen),
+                onPressed: _toggleSearch,
               ),
             ),
           ],
@@ -569,7 +690,7 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
       if (active) ...[
         const SizedBox(height: QsSpace.sm),
         Text(
-          _searching
+          _searching || _searchPending
               ? 'بندوّر على السيرفر…'
               : (_searchError ??
                   'النتايج من كل الاختبارات المنشورة، مش من قايمتك.'),
@@ -580,7 +701,7 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
       ],
       const SizedBox(height: QsSpace.lg),
     ];
-    final Widget? emptyState = !active && profile.createdQuizzes.isEmpty
+    final Widget? emptyState = !active && _ownQuizzesCache.isEmpty
         ? QsEmptyState(
             icon: Icons.menu_book_rounded,
             title: 'لسه مفيش اختبارات منشورة',
@@ -591,7 +712,10 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
                 expand: false,
                 onPressed: widget.onCreateQuiz),
           )
-        : quizzes.isEmpty && !_searching && _searchError == null
+        : quizzes.isEmpty &&
+                !_searching &&
+                !_searchPending &&
+                _searchError == null
             ? const QsEmptyState(
                 icon: Icons.search_off_rounded,
                 title: 'مفيش نتائج للبحث ده',
@@ -646,8 +770,8 @@ class _GreetingCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final greeting =
-        profile.name.isEmpty ? 'أهلًا بك' : 'أهلًا ${profile.name}';
+    final name = profile.name.trim();
+    final greeting = name.isEmpty ? 'أهلًا بك' : 'أهلًا $name';
     return QsCard(
       borderColor: t.brass,
       padding: const EdgeInsets.all(QsSpace.lg),
@@ -1082,8 +1206,19 @@ class QuizTakersSheet extends StatefulWidget {
 class _QuizTakersSheetState extends State<QuizTakersSheet> {
   /// Asked for once, when the sheet opens. Built inline in build() it fired a
   /// fresh request on every rebuild of the sheet.
-  late final Future<List<TakerModel>> _takers =
-      widget.repository.loadQuizTakers(widget.quiz.id);
+  late Future<List<TakerModel>> _takers;
+
+  @override
+  void initState() {
+    super.initState();
+    _takers = widget.repository.loadQuizTakers(widget.quiz.id);
+  }
+
+  void _retry() {
+    setState(() {
+      _takers = widget.repository.loadQuizTakers(widget.quiz.id);
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1113,10 +1248,17 @@ class _QuizTakersSheetState extends State<QuizTakersSheet> {
                         cards: 2, label: 'بنجيب القائمة…');
                   }
                   if (snapshot.hasError) {
-                    return const QsEmptyState(
-                        icon: Icons.cloud_off_rounded,
-                        title: 'تعذر تحميل القائمة',
-                        body: 'حاول مرة أخرى بعد لحظة.');
+                    return QsEmptyState(
+                      icon: Icons.cloud_off_rounded,
+                      title: 'تعذر تحميل القائمة',
+                      body: 'حاول مرة أخرى بعد لحظة.',
+                      action: QsPrimaryButton(
+                        label: 'حاول تاني',
+                        icon: Icons.refresh_rounded,
+                        expand: false,
+                        onPressed: _retry,
+                      ),
+                    );
                   }
                   final takers = snapshot.data ?? const <TakerModel>[];
                   if (takers.isEmpty) {
