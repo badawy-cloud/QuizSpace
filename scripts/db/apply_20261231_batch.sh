@@ -28,7 +28,7 @@ sqlq "pre-check" "select
  (select coalesce(bool_or(is_admin), false) from public.users where uid='00000000-0000-4000-8000-000000000001') as bot_is_admin,
  (select count(*) from auth.users where id='00000000-0000-4000-8000-000000000001') as bot_auth_rows,
  (select data_type from information_schema.columns where table_schema='public' and table_name='reward_store_items' and column_name='price_coins') as price_coins_type,
- (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname in ('award_game_stars','mobile_award_game_stars') and p.prosrc like '%daily_cap%') as stars_cap_fns_before,
+ (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname in ('award_game_stars','mobile_award_game_stars') and p.prosrc like '%daily\_cap%') as stars_cap_fns_before,
  (select count(*) from public.classroom_students where role='co-moderator') as co_moderators_now,
  (select count(*) from public.users where verification_badge_granted_by_admin) as badge_grants_now;"
 
@@ -37,7 +37,7 @@ sqlq "apply 20261231220000" supabase/migrations/20261231220000_sql_batch_stars_c
 
 echo "########## 2. verify objects"
 sqlq "verify" "select
- (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname in ('award_game_stars','mobile_award_game_stars') and p.prosrc like '%daily_cap%') as stars_cap_fns_after,
+ (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname in ('award_game_stars','mobile_award_game_stars') and p.prosrc like '%daily\_cap%') as stars_cap_fns_after,
  (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname='purchase_reward_item' and p.prosrc like '%price_coins%' and p.prosrc like '%Not enough coins%') as purchase_charges_coins,
  (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname='record_coupon_usage_admin_for') as coupon_for_fn,
  (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname='approve_premium_request_for' and p.prosrc like '%record_coupon_usage_admin_for%') as approve_uses_for,
@@ -47,7 +47,7 @@ sqlq "verify" "select
  (select coalesce(bool_or(is_admin), false) from public.users where uid='00000000-0000-4000-8000-000000000001') as bot_is_admin_after;"
 
 echo "########## 3. stars function signatures live"
-sqlq "stars sigs" "select p.proname, pg_get_function_identity_arguments(p.oid) as args, (p.prosrc like '%daily_cap%') as has_cap, length(p.prosrc) as src_len from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname like '%award%stars%' order by 1,2;"
+sqlq "stars sigs" "select p.proname, pg_get_function_identity_arguments(p.oid) as args, (p.prosrc like '%daily\_cap%') as has_cap, length(p.prosrc) as src_len from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname like '%award%stars%' order by 1,2;"
 
 echo "fail=${fail}"
 exit $fail
