@@ -99,9 +99,6 @@ sqlq "classroom quiz membership" "select count(*) as classroom_quizzes,
  (select count(distinct student_id) from public.classroom_students) as distinct_students
  from public.quizzes q where q.classroom_id is not null;"
 
-echo "fail=${fail}"
-exit $fail
-
 sqlq "policy permissive" "select pol.polname, pol.polpermissive, pol.polcmd
  from pg_policy pol join pg_class c on c.oid=pol.polrelid
  join pg_namespace n on n.oid=c.relnamespace
@@ -127,3 +124,6 @@ sqlq "function stored-answer reads" "select p.proname,
  where n.nspname in ('public','private')
    and (p.proname like '%quiz%' or p.proname like '%mock%' or p.proname like '%essay%')
  order by p.proname;"
+
+echo "fail=${fail}"
+exit $fail
