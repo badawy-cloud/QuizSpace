@@ -1,10 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFERRED_MAX_AGE_MS,
   deferredInstantText,
   deferredIsTooLate,
   deferredDelayText,
   deferredLateText,
+  createDeferredReply,
   pollDeferredReplies,
   readDeferredState,
 } from './cosmoDeferred';
@@ -274,5 +275,45 @@ describe('deferred turns answered by the pool agent', () => {
     expect(result).toEqual({ checked: 1, delivered: 0, closed: 0 });
     expect(claimAttempted).toBe(false);
     expect(modelRan).toBe(false);
+  });
+});
+
+
+describe('deferred insert ownership', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const start = async (owned: boolean) => {
+    // Plan-tier read uses the global fetch; keep it off the network.
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('[]', { status: 200, headers: { 'content-type': 'application/json' } })));
+    let inserted: any = null;
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const method = String(init?.method || 'GET').toUpperCase();
+      if (url.includes('/rest/v1/cosmo_conversations')) {
+        // Ownership is verified against the caller's own id, not just the conversation id.
+        expect(url).toContain('id=eq.conv-foreign');
+        expect(url).toContain('user_id=eq.user-1');
+        return new Response(JSON.stringify(owned ? [{ id: 'conv-foreign' }] : []), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url.endsWith('/v1/messages') && method === 'POST') {
+        return new Response(JSON.stringify({ id: 'gw-1' }), { status: 201, headers: { 'content-type': 'application/json' } });
+      }
+      if (url.includes('/rest/v1/cosmo_messages') && method === 'POST') {
+        inserted = JSON.parse(String(init?.body));
+        return new Response('[]', { status: 201, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as unknown as typeof fetch;
+    const result = await createDeferredReply(env, {
+      userId: 'user-1', conversationId: 'conv-foreign', clientMessageId: 'msg-1',
+      kind: 'file', prompt: 'اشرح الملف', fetchFn,
+    });
+    expect(result.ok).toBe(true);
+    return inserted;
+  };
+  it('never writes into another member\'s conversation', async () => {
+    expect((await start(false)).conversation_id).toBeNull();
+  });
+  it('keeps the conversation when the caller owns it', async () => {
+    expect((await start(true)).conversation_id).toBe('conv-foreign');
   });
 });

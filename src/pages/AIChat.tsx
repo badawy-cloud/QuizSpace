@@ -462,7 +462,6 @@ export default function AIChat({
   const [copiedCodeBanner, setCopiedCodeBanner] = useState(false);
   const [lastError, setLastError] = useState<string | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
-  const [webSearchEnabled, setWebSearchEnabled] = useState(false);
   const [isIncognito, setIsIncognito] = useState(false);
 
   // 8-Mode Engine State
@@ -677,7 +676,7 @@ export default function AIChat({
   }, [draftKey]);
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || isIncognito) return;
     const timer = window.setTimeout(() => {
       try {
         if (inputText.trim()) localStorage.setItem(draftKey, inputText);
@@ -685,7 +684,7 @@ export default function AIChat({
       } catch { /* ignore */ }
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [draftKey, inputText]);
+  }, [draftKey, inputText, isIncognito]);
 
   const handleScroll = useCallback(() => {
     if (!scrollAreaRef.current) return;
@@ -762,7 +761,7 @@ export default function AIChat({
     setPendingQuizInstruction(topicToUse);
   };
 
-  const sendMessage = useCallback(async (text?: string, attachmentOverride?: ChatAttachment | null) => {
+  const sendMessage = useCallback(async (text?: string, attachmentOverride?: ChatAttachment | null, opts?: { webSearch?: boolean }) => {
     const trimmed = (text ?? inputText).trim();
     let attachmentForRequest = attachmentOverride || selectedAttachment || selectedAttachmentRef.current;
     let extraAttachmentForRequest = extraAttachmentRef.current;
@@ -829,7 +828,10 @@ export default function AIChat({
     let currentConvId = activeConversationId;
     const localData = readLocalChatData(userId);
     if (!currentConvId) {
-      const newConv = userId
+      // Incognito means no database conversation at all: the banner promises the chat is not
+      // saved, so this send must not create the row it then politely avoids writing messages
+      // into. An ephemeral local id keeps the turn coherent in memory only.
+      const newConv = userId && !isIncognito
         ? await createAIChatConversation(userId, trimmed.slice(0, 30) || (isAr ? 'محادثة جديدة' : 'New Chat'))
         : null;
       const fallbackConv: AIChatConversation = newConv || {
@@ -842,13 +844,15 @@ export default function AIChat({
       currentConvId = fallbackConv.id;
       skipNextHistoryLoadRef.current = currentConvId;
       setActiveConversationId(currentConvId);
-      setConversations(prev => [fallbackConv, ...prev.filter(c => c.id !== fallbackConv.id)]);
-      localData.conversations = [fallbackConv, ...localData.conversations.filter(c => c.id !== fallbackConv.id)];
+      if (!isIncognito) {
+        setConversations(prev => [fallbackConv, ...prev.filter(c => c.id !== fallbackConv.id)]);
+        localData.conversations = [fallbackConv, ...localData.conversations.filter(c => c.id !== fallbackConv.id)];
+      }
     }
 
     // The file was picked before this chat existed, so it is stored with no conversation. Claim it now, while the id is
     // known, or a later turn (and a reload) cannot find the bytes and the model answers about an empty attachment.
-    for (const picked of [attachmentForRequest, extraAttachmentForRequest]) {
+    for (const picked of isIncognito ? [] : [attachmentForRequest, extraAttachmentForRequest]) {
       if (picked?.id && picked.data) {
         try {
           await assignTempAttachmentToConversation(picked.id, currentConvId);
@@ -860,7 +864,9 @@ export default function AIChat({
 
     const effectiveMode: CosmoMode = autoMode ? detectCosmoMode(trimmed) : selectedMode;
     const modeConfig = getModeConfig(effectiveMode);
-    const wantsWebSearch = webSearchEnabled || effectiveMode === 'search' || effectiveMode === 'deep_research' || /(?:ابحث|بحث|على الإنترنت|علي الانترنت|آخر الأخبار|اخر الاخبار|مصادر|search|research|latest news|on the web)/i.test(trimmed);
+    // One-shot: the plus-menu web source applies to this send only. It used to set sticky
+    // state that was never reset, so every later message silently searched the web.
+    const wantsWebSearch = opts?.webSearch === true || effectiveMode === 'search' || effectiveMode === 'deep_research' || /(?:ابحث|بحث|على الإنترنت|علي الانترنت|آخر الأخبار|اخر الاخبار|مصادر|search|research|latest news|on the web)/i.test(trimmed);
 
     if (!isIncognito && currentConvId) {
       const localUserMessage: LocalChatMessage = {
@@ -990,7 +996,9 @@ export default function AIChat({
           siteStatus,
           // The worker stores the text it reads on this message, so a later turn in the same conversation still has
           // the file after this tab is closed.
-          conversationId: currentConvId || undefined,
+          // Incognito sends no conversation id: the server must not be handed a thread to
+          // write the deferred explanation (or file text) into. Worker-side no-store is queued.
+          conversationId: isIncognito ? undefined : currentConvId || undefined,
           clientMessageId: userMsg.id,
           attachment: requestFiles[0] ? filePayload(requestFiles[0]) : undefined,
           attachments: requestFiles.length > 1 ? requestFiles.map(filePayload) : undefined,
@@ -1137,7 +1145,7 @@ export default function AIChat({
       setStreamingText('');
       streamAbortRef.current = null;
     }
-  }, [inputText, selectedAttachment, pendingQuiz, isAnalyzing, userId, activeConversationId, isAr, webSearchEnabled, currentPage, siteStatus, messages, draftKey, autoMode, selectedMode, isIncognito]);
+  }, [inputText, selectedAttachment, pendingQuiz, isAnalyzing, userId, activeConversationId, isAr, currentPage, siteStatus, messages, draftKey, autoMode, selectedMode, isIncognito]);
 
   const handleStopGenerating = () => {
     if (streamAbortRef.current) {
@@ -1530,13 +1538,17 @@ export default function AIChat({
       const mimeType = inferredMime || 'application/octet-stream';
       const rawBase64 = dataUrl.slice(comma + 1);
 
-      const tempId = await saveTempAttachment({
-        data: rawBase64,
-        mimeType,
-        name: file.name,
-        kind: isImage ? 'image' : 'file',
-        sizeBytes: file.size,
-      }, activeConversationId);
+      // Incognito attachments live in memory for this turn only; persisting the bytes to
+      // IndexedDB would keep the file on the device after the chat is gone.
+      const tempId = isIncognito
+        ? `incognito-${Date.now()}-${file.size}`
+        : await saveTempAttachment({
+          data: rawBase64,
+          mimeType,
+          name: file.name,
+          kind: isImage ? 'image' : 'file',
+          sizeBytes: file.size,
+        }, activeConversationId);
 
       const attachment: ChatAttachment = {
         id: tempId,
@@ -2045,8 +2057,7 @@ export default function AIChat({
                 busy={isAnalyzing}
                 onSend={(text) => {
                   const webRequested = text.includes('@Web search') || text.includes('@بحث في الويب');
-                  if (webRequested) setWebSearchEnabled(true);
-                  void sendMessage(text.replace(/@(Web search|بحث في الويب)\s*/gi, '').trim());
+                  void sendMessage(text.replace(/@(Web search|بحث في الويب)\s*/gi, '').trim(), undefined, { webSearch: webRequested });
                 }}
                 onStop={handleStopGenerating}
                 onAttach={handlePromptAttach}

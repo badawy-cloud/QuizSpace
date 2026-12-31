@@ -4,10 +4,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { COSMO_DAILY_FILES, COSMO_DAILY_REQUESTS, COSMO_MAX_UPLOAD_B64, checkCosmoQuota, uploadTooLarge } from './cosmoQuota';
 
 const env = { SUPABASE_URL: 'https://x.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'k', SUPABASE_ANON_KEY: 'a' } as any;
-const counts = (requests: number, files: number, ocr = 0) => {
+const counts = (requests: number, files: number, ocr = 0, deferred = 0) => {
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     const u = String(url);
-    const n = u.includes('operation=eq.cosmo_file') ? files : u.includes('operation=eq.cosmo_ocr') ? ocr : requests;
+    const n = u.includes('operation=eq.cosmo_file') ? files
+      : u.includes('operation=eq.cosmo_ocr') ? ocr
+      : u.includes('operation=eq.cosmo_deferred') ? deferred
+      : requests;
     return new Response('[]', { status: 200, headers: { 'content-range': `0-0/${n}` } });
   }));
 };
@@ -42,6 +45,26 @@ describe('cosmo daily caps', () => {
     const verdict = await checkCosmoQuota(env, 'u1', 'request');
     expect(verdict.ok).toBe(false);
     if (!verdict.ok) expect(verdict.code).toBe('cosmo_daily_requests');
+  });
+  it('counts deferred file turns against the request cap, once', async () => {
+    counts(0, 0, 0, COSMO_DAILY_REQUESTS);
+    const verdict = await checkCosmoQuota(env, 'u1', 'request');
+    expect(verdict.ok).toBe(false);
+    if (!verdict.ok) expect(verdict.code).toBe('cosmo_daily_requests');
+    counts(COSMO_DAILY_REQUESTS - 1, 0, 0, 0);
+    expect((await checkCosmoQuota(env, 'u1', 'request')).ok).toBe(true);
+  });
+  it('does not count failed turns against the cap', async () => {
+    const seen: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      seen.push(String(url));
+      return new Response('[]', { status: 200, headers: { 'content-range': '0-0/0' } });
+    }));
+    await checkCosmoQuota(env, 'u1', 'request');
+    expect(seen.length).toBeGreaterThan(0);
+    const countsSeen = seen.filter(url => url.includes('ai_performance_logs'));
+    expect(countsSeen.length).toBe(4);
+    for (const url of countsSeen) expect(url).toContain('or=(status.is.null,status.neq.error)');
   });
   it('counts the two operations separately', async () => {
     counts(119, 0);

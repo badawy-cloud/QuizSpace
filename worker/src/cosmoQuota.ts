@@ -29,7 +29,9 @@ function startOfUtcDay(now = new Date()): string {
 async function countToday(env: Env, userId: string, operation: string): Promise<number | null> {
   if (!env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_URL.includes('placeholder')) return null;
   const key = env.SUPABASE_SERVICE_ROLE_KEY as string;
-  const url = `${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/ai_performance_logs?select=id&user_id=eq.${encodeURIComponent(userId)}&operation=eq.${operation}&created_at=gte.${encodeURIComponent(startOfUtcDay())}`;
+  // A failed turn delivered nothing, so it must not spend the member's cap: only rows that
+  // did not end in error count. (status is null on some legacy rows, hence the or, not eq.success.)
+  const url = `${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/ai_performance_logs?select=id&user_id=eq.${encodeURIComponent(userId)}&operation=eq.${operation}&or=(status.is.null,status.neq.error)&created_at=gte.${encodeURIComponent(startOfUtcDay())}`;
   const res = await fetchWithTimeout(url, { headers: { apikey: key, Authorization: `Bearer ${key}`, Prefer: 'count=exact', Range: '0-0' } }, 5_000);
   if (!res.ok) return null;
   const range = res.headers.get('content-range') || '';
@@ -41,13 +43,17 @@ async function countToday(env: Env, userId: string, operation: string): Promise<
 export async function cosmoUsageToday(env: Env, userId: string): Promise<CosmoUsage | null> {
   // cosmo_ocr is a Cosmo request: it costs a vision model call and it used to be counted under a
   // name the request cap never read, so OCR was free of the daily cap it should share.
-  const [chat, ocr, files] = await Promise.all([
+  // Deferred file/voice turns log cosmo_deferred instead of cosmo_chat, and they cost a full
+  // gateway explanation: leaving them out made every file turn free of the request cap. A
+  // deferred turn never also logs cosmo_chat, so summing the operations counts it once.
+  const [chat, ocr, deferred, files] = await Promise.all([
     countToday(env, userId, 'cosmo_chat'),
     countToday(env, userId, 'cosmo_ocr'),
+    countToday(env, userId, 'cosmo_deferred'),
     countToday(env, userId, 'cosmo_file'),
   ]);
-  if (chat === null || ocr === null || files === null) return null;
-  return { requests: chat + ocr, files };
+  if (chat === null || ocr === null || deferred === null || files === null) return null;
+  return { requests: chat + ocr + deferred, files };
 }
 
 /**

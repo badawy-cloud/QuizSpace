@@ -169,7 +169,15 @@ export async function handleCosmoRoutes(context: RouteContext): Promise<RouteRes
         error_category: pageFailure ? safeAiErrorCategory(new Error(pageFailure.message)) : undefined,
         error_message: pageFailure ? `Page ${pageFailure.page} could not be read.` : undefined,
       });
-      return json({ ...result, maxPages: COSMO_OCR_MAX_PAGES, wallMs: Date.now() - started }, 200, context.headers);
+      // Provider/model names and the providers' own failure text are server internals (they
+      // name the chain and its errors); the member gets the pages and which ones failed.
+      // The full detail already went to ai_performance_logs above for the admin.
+      return json({
+        pages: result.pages.map(page => ({ page: page.page, text: page.text, ...(page.failed ? { failed: true } : {}) })),
+        failed: result.failed,
+        maxPages: COSMO_OCR_MAX_PAGES,
+        wallMs: Date.now() - started,
+      }, 200, context.headers);
     } catch (error) {
       console.error('cosmo ocr failed', error);
       return json({ error: 'Could not read the pages right now.' }, 502, context.headers);

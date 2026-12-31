@@ -196,6 +196,28 @@ export async function createDeferredReply(
   if (!headers) return { ok: false, reason: 'no-service-key' };
   const now = input.now ?? Date.now();
   const fetchFn = input.fetchFn ?? fetch;
+  // The conversation id is client-supplied and this insert runs with the service role, which
+  // bypasses RLS: without an ownership check a member could write the deferred reply (and its
+  // follow-up explanation) into another member's conversation. Verify the row belongs to the
+  // caller before anything is written; an unverified id degrades to no conversation, never to
+  // someone else's thread.
+  let ownedConversationId: string | null = null;
+  if (input.conversationId) {
+    try {
+      const check = await fetchFn(
+        `${baseUrl(env)}/rest/v1/cosmo_conversations?id=eq.${encodeURIComponent(input.conversationId)}&user_id=eq.${encodeURIComponent(input.userId)}&select=id&limit=1`,
+        { headers },
+      );
+      if (check.ok) {
+        const rows = (await check.json().catch(() => [])) as Array<{ id?: unknown }>;
+        if (Array.isArray(rows) && rows.some(row => String(row?.id || '') === input.conversationId)) {
+          ownedConversationId = input.conversationId;
+        }
+      }
+    } catch {
+      ownedConversationId = null;
+    }
+  }
   const secret = String(env.COSMO_USERREF_SECRET || '').trim();
   let gatewayConversation = '';
   let gatewayId = '';
@@ -250,7 +272,7 @@ export async function createDeferredReply(
     role: 'cosmo',
     text,
     had_image: false,
-    conversation_id: input.conversationId || null,
+    conversation_id: ownedConversationId,
     client_message_id: input.clientMessageId || null,
     status: 'sent',
     mode: 'instant',

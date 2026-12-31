@@ -2435,10 +2435,11 @@ export async function handleAiRoutes(
         status: 'success',
         latency_ms: Date.now() - startTime,
       });
-      return json(submitted, 202, headers);
+      // Only what the client needs to poll: provider/model names are server internals.
+      return json({ jobId: submitted.jobId, status: submitted.status, keyIndex: submitted.keyIndex }, 202, headers);
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      return json({ error: `Image generation could not start: ${detail}`, code: 'image_submit_failed', retryable: true }, 502, headers);
+      console.error('image submit failed', error);
+      return json({ error: 'تعذر بدء إنشاء الصورة دلوقتي. جرّب تاني بعد شوية.', code: 'image_submit_failed', retryable: true }, 502, headers);
     }
   }
 
@@ -2466,14 +2467,23 @@ export async function handleAiRoutes(
             const type = img.headers.get('content-type') || '';
             const format = type.includes('webp') ? 'webp' : type.includes('jpeg') || type.includes('jpg') ? 'jpg' : 'png';
             const link = await storeCosmoFile(env, userId, format, await img.arrayBuffer());
-            return json({ ...status, url: undefined, link }, 200, headers);
+            return json({ status: status.status, keyIndex: status.keyIndex, link }, 200, headers);
           }
         } catch (storeError) { console.warn('cosmo image store failed', storeError); }
       }
-      return json(status, 200, headers);
+      // Safe fields only: no provider/model, and a failed/blocked job gets a generic reason,
+      // never the provider's own error text.
+      return json({
+        status: status.status,
+        keyIndex: status.keyIndex,
+        ...(status.status === 'succeeded' && status.url ? { url: status.url } : {}),
+        ...(status.status === 'failed' || status.status === 'blocked'
+          ? { error: 'تعذر إنشاء الصورة دي. جرّب وصف مختلف أو حاول تاني.' }
+          : {}),
+      }, 200, headers);
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      return json({ error: `Image status could not be read: ${detail}`, code: 'image_job_failed', retryable: true }, 502, headers);
+      console.error('image job status failed', error);
+      return json({ error: 'تعذر قراءة حالة الصورة دلوقتي. جرّب تاني بعد شوية.', code: 'image_job_failed', retryable: true }, 502, headers);
     }
   }
 
@@ -2838,6 +2848,11 @@ export async function handleAiRoutes(
           .filter(tool => tool.status !== 'running');
         const lastTool = tools[tools.length - 1];
         const lastAction = [...turn.events].reverse().find(event => event.cosmo_action)?.cosmo_action;
+        // This return used to write no cosmo_chat row, so every non-streaming tool turn
+        // (web search, file, image) was free of the daily request cap the quota check above
+        // enforces. One row per turn, here at the single exit; tool-internal rows use other
+        // operation names, so nothing double-counts.
+        await logAiPerformance(env, authHeader, { user_id: userId, operation: 'cosmo_chat', provider: 'cosmo-tools', model: lastTool?.name || 'tool-turn', status: lastTool?.status === 'error' ? 'error' : 'success', latency_ms: Date.now() - startTime });
         return json({ text: stripEmoji(turn.text), cosmo_action: lastAction, cosmo_tool: lastTool, cosmo_tools: tools }, 200, headers);
       }
     }
