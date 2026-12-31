@@ -29,8 +29,7 @@ class BackgroundSyncScheduler {
   /// periodic work) and remembers that expedited requests may be
   /// made. Safe to call on every launch: `keep` leaves the existing
   /// schedule untouched instead of resetting its clock.
-  static Future<void> initialize(
-      Future<void> Function() callbackDispatcher) async {
+  static Future<void> initialize(void Function() callbackDispatcher) async {
     if (_initialized || kIsWeb) return;
     _initialized = true;
     try {
@@ -64,8 +63,9 @@ class BackgroundSyncScheduler {
           taskName,
           constraints: Constraints(networkType: NetworkType.connected),
           existingWorkPolicy: ExistingWorkPolicy.keep,
-          outOfQuotaPolicy: OutOfQuotaPolicy.runAsNonExpeditedWorkRequest,
-          expedited: true,
+          // workmanager 0.9.0+2 has no expedited flag; a one-off task
+          // with a network constraint is the closest the pinned API
+          // offers, and it still runs while the app is closed.
           backoffPolicy: BackoffPolicy.exponential,
           backoffPolicyDelay: const Duration(seconds: 30),
         );
