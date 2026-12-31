@@ -61,7 +61,7 @@ begin
     select q.id into v_class from public.quizzes q
      where q.classroom_id is not null or coalesce(q.distribution_routing,'public')<>'public'
      order by q.created_at limit 1;
-    select u.uid::text, coalesce(nullif(u.display_name,''),'tester') into v_member, v_name
+    select u.uid::text, 'tester' into v_member, v_name
       from public.users u
      where u.uid::text <> v_pub_creator
        and not exists (select 1 from private.quiz_answer_checks ac
