@@ -1512,10 +1512,22 @@ async function awardGameStars(context: ServiceContext, appUid: string, body: Rec
   const stars = typeof rawStars === "number" && Number.isInteger(rawStars) ? rawStars : typeof rawStars === "string" && /^[0-9]{1,2}$/.test(rawStars) ? Number(rawStars) : Number.NaN;
   if (!Number.isInteger(stars) || stars < 0 || stars > MAX_GAME_STARS) throw new Error("invalid_star_amount");
 
+  // The award's idempotency key, minted on the phone before the first
+  // send: a background-sync replay after a lost response presents the
+  // same key and the database answers with the original award instead
+  // of paying the completion's stars twice.
+  const rawKey = typeof body.client_event_key === "string" ? body.client_event_key.trim() : "";
+  const clientEventKey = /^[A-Za-z0-9_-]{1,120}$/.test(rawKey) ? rawKey : null;
   const isSecretWord = game === "secret_word";
-  const result = isSecretWord
-    ? await context.client.rpc("mobile_award_secret_word_stars", { p_user: appUid, p_level: level, p_stars: stars })
-    : await context.client.rpc("mobile_award_game_stars", { p_user: appUid, p_game: game, p_level: level, p_stars: stars });
+  let result = isSecretWord
+    ? await context.client.rpc("mobile_award_secret_word_stars", { p_user: appUid, p_level: level, p_stars: stars, p_client_event_key: clientEventKey })
+    : await context.client.rpc("mobile_award_game_stars", { p_user: appUid, p_game: game, p_level: level, p_stars: stars, p_client_event_key: clientEventKey });
+  if (result.error && /p_client_event_key|client_event_key/.test(`${result.error.message || ""}`)) {
+    // Idempotency migration not applied yet: the old award still pays.
+    result = isSecretWord
+      ? await context.client.rpc("mobile_award_secret_word_stars", { p_user: appUid, p_level: level, p_stars: stars })
+      : await context.client.rpc("mobile_award_game_stars", { p_user: appUid, p_game: game, p_level: level, p_stars: stars });
+  }
   if (result.error) {
     const message = `${result.error.message || ""}`;
     if (message.includes("invalid_game")) throw new Error("invalid_game");
@@ -1527,6 +1539,7 @@ async function awardGameStars(context: ServiceContext, appUid: string, body: Rec
   return {
     stars_awarded: Number(row.stars_awarded || 0),
     total_stars: Number(row.total_stars || 0),
+    duplicate: row.duplicate === true,
     reason: typeof row.reason === "string" ? row.reason : null,
   };
 }
@@ -9127,13 +9140,23 @@ Deno.serve(async (request: Request) => {
       // The stars are the database's to work out from these two counts, exactly
       // as on the site, so a guessed password is never worth more than a clean
       // solve.
-      const result = await context.client.rpc("secret_word_clear_stage_for", {
+      const rawClearKey = typeof body.client_event_key === "string" ? body.client_event_key.trim() : "";
+      const clearClientEventKey = /^[A-Za-z0-9_-]{1,120}$/.test(rawClearKey) ? rawClearKey : null;
+      const clearArgs = {
         p_actor_uid: identity.uid,
         p_stage: stage,
         p_score: Math.max(0, Math.min(1_000_000, Math.round(score))),
         p_hints: Math.max(0, Math.min(50, Math.round(hints))),
         p_wrong: Math.max(0, Math.min(50, Math.round(wrong))),
+      };
+      let result = await context.client.rpc("secret_word_clear_stage_for", {
+        ...clearArgs,
+        p_client_event_key: clearClientEventKey,
       });
+      if (result.error && /p_client_event_key|client_event_key/.test(`${result.error.message || ""}`)) {
+        // Idempotency migration not applied yet: the old clear still pays.
+        result = await context.client.rpc("secret_word_clear_stage_for", clearArgs);
+      }
       if (result.error) return response({ error: "clear_failed", reason: result.error.message ?? "unknown" }, 409);
       const cleared = (result.data ?? {}) as Record<string, unknown>;
       return response({ clear: cleared, progress: cleared.progress ?? null }, 201);

@@ -469,7 +469,7 @@ export async function applyRestore(
   // The ladder comes back through the game's own clear call, stage by stage from
   // the first missing one, because the server only accepts the stage that is open.
   for (const stage of plan.secretWordStages) {
-    const outcome = await clearSecretWordStage(stage, 0, 0, 0);
+    const outcome = await clearSecretWordStage(stage, 0, 0, 0, { clientEventKey: `restore-${uid.replace(/[^A-Za-z0-9_-]/g, '')}-stage-${stage}` });
     if (outcome.ok) result.stagesRestored += 1;
     else {
       result.failures.push(`stage ${stage}: ${outcome.reason || 'unavailable'}`);
@@ -478,7 +478,9 @@ export async function applyRestore(
   }
 
   for (const entry of plan.arcadeLevels) {
-    const paid = await awardGameStars(entry.game, entry.level, 1);
+    const paid = await awardGameStars(entry.game, entry.level, 1, {
+      clientEventKey: `restore-${uid.replace(/[^A-Za-z0-9_-]/g, '')}-${entry.game}-${entry.level}`,
+    });
     if (paid) result.levelsRestored += 1;
     else {
       result.failures.push(`${entry.game} ${entry.level}: unavailable`);

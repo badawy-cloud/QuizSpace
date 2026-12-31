@@ -13,7 +13,7 @@ vi.mock('./supabaseClient', () => ({
   },
 }));
 
-import { activateRewardFrame, addLessonVideo, broadcastPlatformNotification, claimWeeklyTask, deleteLessonVideo, getCurrentWeeklyTasks, getLearningStreakStatus, getRewardLedger, markClassroomAttendance, purchaseRewardItem, recordWebVital, submitQuizAttempt, updateDailyStreak, updateUserNotificationPreferences } from './db';
+import { activateRewardFrame, awardGameStars, awardSecretWordStars, addLessonVideo, broadcastPlatformNotification, claimWeeklyTask, deleteLessonVideo, getCurrentWeeklyTasks, getLearningStreakStatus, getRewardLedger, markClassroomAttendance, purchaseRewardItem, recordWebVital, submitQuizAttempt, updateDailyStreak, updateUserNotificationPreferences } from './db';
 
 describe('reward and persistence database helpers', () => {
   beforeEach(() => {
@@ -294,6 +294,51 @@ describe('reward and persistence database helpers', () => {
       p_attendance_date: '2026-08-21',
       p_status: 'present',
       p_note: null,
+    });
+  });
+
+  it('mints a per-award key for game stars and presents the same key on a retry', async () => {
+    mocks.rpc.mockResolvedValue({ data: { stars_awarded: 3, total_stars: 12, duplicate: false }, error: null });
+    await expect(awardGameStars('word_hunter', 4, 3)).resolves.toMatchObject({ starsAwarded: 3, totalStars: 12 });
+    expect(mocks.rpc).toHaveBeenCalledWith('award_game_stars', {
+      p_game: 'word_hunter',
+      p_level: 4,
+      p_stars: 3,
+      p_client_event_key: expect.stringMatching(/^off-/),
+    });
+
+    mocks.rpc.mockReset();
+    mocks.rpc.mockResolvedValue({ data: { stars_awarded: 3, total_stars: 12, duplicate: true }, error: null });
+    await expect(awardGameStars('word_hunter', 4, 3, { clientEventKey: 'off-award-1' }))
+      .resolves.toMatchObject({ starsAwarded: 3, totalStars: 12, duplicate: true });
+    expect(mocks.rpc).toHaveBeenCalledWith('award_game_stars', {
+      p_game: 'word_hunter',
+      p_level: 4,
+      p_stars: 3,
+      p_client_event_key: 'off-award-1',
+    });
+  });
+
+  it('falls back to the pre-migration award when the key argument is unknown', async () => {
+    mocks.rpc
+      .mockResolvedValueOnce({ data: null, error: { code: 'PGRST202', message: 'p_client_event_key' } })
+      .mockResolvedValueOnce({ data: { stars_awarded: 2, total_stars: 5 }, error: null });
+    await expect(awardGameStars('cosmic_match', 1, 2)).resolves.toMatchObject({ starsAwarded: 2, totalStars: 5 });
+    expect(mocks.rpc).toHaveBeenNthCalledWith(2, 'award_game_stars', {
+      p_game: 'cosmic_match',
+      p_level: 1,
+      p_stars: 2,
+    });
+  });
+
+  it('keys secret-word star awards the same way', async () => {
+    mocks.rpc.mockResolvedValue({ data: { stars_awarded: 3, total_stars: 9, duplicate: true }, error: null });
+    await expect(awardSecretWordStars(2, 3, { clientEventKey: 'off-secret-1' }))
+      .resolves.toMatchObject({ starsAwarded: 3, totalStars: 9, duplicate: true });
+    expect(mocks.rpc).toHaveBeenCalledWith('award_secret_word_stars', {
+      p_level: 2,
+      p_stars: 3,
+      p_client_event_key: 'off-secret-1',
     });
   });
 });

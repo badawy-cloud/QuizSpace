@@ -48,6 +48,7 @@ describe('a member\'s place in the ladder', () => {
       p_score: 248,
       p_hints: 0,
       p_wrong: 0,
+      p_client_event_key: expect.stringMatching(/^off-/),
     });
     expect(outcome).toMatchObject({ ok: true, coinsAwarded: 62, xpAwarded: 99, starsAwarded: 3 });
     expect(outcome.progress?.nextStage).toBe(3);
@@ -78,7 +79,24 @@ describe('a member\'s place in the ladder', () => {
       p_score: 120,
       p_hints: 1,
       p_wrong: 2,
+      p_client_event_key: expect.stringMatching(/^off-/),
     });
+  });
+
+  it('presents the same key on a retry and reads the original result back', async () => {
+    mocks.rpc.mockResolvedValue({
+      data: { ok: true, stage: 3, already_cleared: true, duplicate: true, coins_awarded: 62, xp_awarded: 99, stars_awarded: 3, progress: PROGRESS },
+      error: null,
+    });
+    const outcome = await clearSecretWordStage(3, 248, 0, 0, { clientEventKey: 'off-clear-1' });
+    expect(mocks.rpc).toHaveBeenCalledWith('secret_word_clear_stage', {
+      p_stage: 3,
+      p_score: 248,
+      p_hints: 0,
+      p_wrong: 0,
+      p_client_event_key: 'off-clear-1',
+    });
+    expect(outcome).toMatchObject({ ok: true, duplicate: true, coinsAwarded: 62, starsAwarded: 3 });
   });
 
   it('moves the ad cursor and returns the fresh countdown', async () => {

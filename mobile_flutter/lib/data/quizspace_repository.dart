@@ -171,11 +171,14 @@ class QuizSpaceRepository {
           game: (event.payload['game'] ?? '').toString(),
           level: (event.payload['level'] as num?)?.toInt() ?? 0,
           stars: (event.payload['stars'] as num?)?.toInt() ?? 0,
+          clientEventKey:
+              (event.payload['client_event_key'] ?? event.id).toString(),
         );
         return OfflineFlushOutcome.done;
       } on OfflineNetworkException {
-        // Stars are capped per level on the server, so a replay after
-        // an ambiguous failure cannot pay past the cap.
+        // The award presents the same idempotency key on every replay, so
+        // the server answers with the original outcome instead of paying
+        // the completion's stars twice.
         return OfflineFlushOutcome.retryLater;
       } on MobileSessionException {
         return OfflineFlushOutcome.retryLaterCounted;
@@ -189,6 +192,8 @@ class QuizSpaceRepository {
           hintsUsed: (event.payload['hints_used'] as num?)?.toInt() ?? 0,
           wrongAttempts:
               (event.payload['wrong_attempts'] as num?)?.toInt() ?? 0,
+          clientEventKey:
+              (event.payload['client_event_key'] ?? event.id).toString(),
         );
         return OfflineFlushOutcome.done;
       } on OfflineNetworkException {
@@ -2155,17 +2160,31 @@ class QuizSpaceRepository {
   /// on the phone and the server judges it when the connection returns.
   Future<Map<String, dynamic>> awardGameStars(
       {required String game, required int level, required int stars}) async {
+    // Minted before the first send and presented by every retry, so a
+    // timeout after the server paid replays as the original award instead
+    // of paying the completion's stars twice. A fresh completion mints a
+    // fresh key and pays again: level games stay uncapped.
+    final clientEventKey = OfflineQueue.newEventId();
+    final intent = {
+      'game': game,
+      'level': level,
+      'stars': stars,
+      'client_event_key': clientEventKey,
+      'dedupe_key': clientEventKey,
+    };
     if (ConnectivityService.instance.isOffline) {
-      if (await _enqueueOffline(
-          'game_stars', {'game': game, 'level': level, 'stars': stars})) {
+      if (await _enqueueOffline('game_stars', intent, id: clientEventKey)) {
         return const {'queued_offline': true, 'stars_awarded': 0};
       }
     }
     try {
-      return await _awardGameStarsNow(game: game, level: level, stars: stars);
+      return await _awardGameStarsNow(
+          game: game,
+          level: level,
+          stars: stars,
+          clientEventKey: clientEventKey);
     } on OfflineNetworkException {
-      if (await _enqueueOffline(
-          'game_stars', {'game': game, 'level': level, 'stars': stars})) {
+      if (await _enqueueOffline('game_stars', intent, id: clientEventKey)) {
         return const {'queued_offline': true, 'stars_awarded': 0};
       }
       rethrow;
@@ -2173,12 +2192,17 @@ class QuizSpaceRepository {
   }
 
   Future<Map<String, dynamic>> _awardGameStarsNow(
-      {required String game, required int level, required int stars}) async {
+      {required String game,
+      required int level,
+      required int stars,
+      String? clientEventKey}) async {
     final payload =
         await _invokeMobileSession(action: 'award_game_stars', extra: {
       'game': game,
       'level': level,
       'stars': stars,
+      if (clientEventKey != null && clientEventKey.isNotEmpty)
+        'client_event_key': clientEventKey,
     });
     final award = _asMap(payload['award']);
     if (award == null) {
@@ -2205,16 +2229,23 @@ class QuizSpaceRepository {
     required int hintsUsed,
     required int wrongAttempts,
   }) async {
+    // Minted before the first send: a retry of this clear presents the
+    // same key and reads the original result back instead of paying twice.
+    final clientEventKey = OfflineQueue.newEventId();
     final intent = {
       'stage': stage,
       'score': score,
       'hints_used': hintsUsed,
       'wrong_attempts': wrongAttempts,
+      'client_event_key': clientEventKey,
       // Clearing the same stage twice offline is one clear.
       'dedupe_key': 'secret_word_stage_$stage',
     };
     if (ConnectivityService.instance.isOffline) {
-      if (await _enqueueOffline('secret_word_clear', intent)) return null;
+      if (await _enqueueOffline('secret_word_clear', intent,
+          id: clientEventKey)) {
+        return null;
+      }
     }
     try {
       return await _clearSecretWordStageNow(
@@ -2222,9 +2253,13 @@ class QuizSpaceRepository {
         score: score,
         hintsUsed: hintsUsed,
         wrongAttempts: wrongAttempts,
+        clientEventKey: clientEventKey,
       );
     } on OfflineNetworkException {
-      if (await _enqueueOffline('secret_word_clear', intent)) return null;
+      if (await _enqueueOffline('secret_word_clear', intent,
+          id: clientEventKey)) {
+        return null;
+      }
       rethrow;
     }
   }
@@ -2234,6 +2269,7 @@ class QuizSpaceRepository {
     required int score,
     required int hintsUsed,
     required int wrongAttempts,
+    String? clientEventKey,
   }) async {
     final payload =
         await _invokeMobileSession(action: 'secret_word_clear_stage', extra: {
@@ -2241,6 +2277,8 @@ class QuizSpaceRepository {
       'score': score,
       'hints_used': hintsUsed,
       'wrong_attempts': wrongAttempts,
+      if (clientEventKey != null && clientEventKey.isNotEmpty)
+        'client_event_key': clientEventKey,
     });
     final progress = _asMap(payload['progress']);
     if (progress == null) return null;

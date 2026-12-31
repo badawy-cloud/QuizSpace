@@ -1,7 +1,7 @@
 import { invalidateProfileStats } from './db';
 import { supabase } from './supabaseClient';
 import { highestClearedOf, nextStageAfter } from './secretWordRules';
-import { enqueueOfflineEvent, isOnline, registerOfflineHandler } from './offlineQueue';
+import { enqueueOfflineEvent, isOnline, newOfflineEventId, registerOfflineHandler } from './offlineQueue';
 
 /**
  * A member's place in the ladder, as the database keeps it.
@@ -36,6 +36,8 @@ export interface StageClearOutcome {
   reason: ClearRefusal | null;
   stage: number;
   alreadyCleared: boolean;
+  /** A retry of the clear that already paid: the amounts are the original ones. */
+  duplicate?: boolean;
   coinsAwarded: number;
   xpAwarded: number;
   starsAwarded: number;
@@ -135,7 +137,7 @@ export async function clearSecretWordStage(
   score: number,
   hintsUsed: number,
   wrongAttempts: number,
-  options: { fromQueue?: boolean } = {},
+  options: { fromQueue?: boolean; clientEventKey?: string } = {},
 ): Promise<StageClearOutcome> {
   const refused = (reason: ClearRefusal): StageClearOutcome => ({
     ok: false,
@@ -148,9 +150,13 @@ export async function clearSecretWordStage(
     progress: null,
   });
 
+  // The clear's idempotency key is minted before the first send and rides
+  // every retry, so a response lost after the server paid replays as the
+  // original result instead of a second payout. The stage gate on the
+  // server still refuses paying a cleared stage again under a fresh key.
+  const clientEventKey = options.clientEventKey || newOfflineEventId();
   // The stage is cleared on the board; the server records and pays
-  // it when the connection returns. Stage-gated on the server, so a
-  // replay cannot pay a stage twice. Queued offline and when the
+  // it when the connection returns. Queued offline and when the
   // online send itself fails, which used to lose the clear.
   const queue = () => {
     if (!options.fromQueue) {
@@ -159,8 +165,9 @@ export async function clearSecretWordStage(
         score,
         hintsUsed,
         wrongAttempts,
+        client_event_key: clientEventKey,
         dedupe_key: `secret_word_stage_${stage}`,
-      });
+      }, { id: clientEventKey });
     }
   };
   if (!isOnline()) {
@@ -169,14 +176,23 @@ export async function clearSecretWordStage(
   }
 
   try {
-    const { data, error } = await supabase.rpc('secret_word_clear_stage', {
+    const args = {
       p_stage: Math.max(1, Math.round(Number(stage) || 0)),
       p_score: Math.max(0, Math.round(Number(score) || 0)),
       // The stars are the database's to work out from these two counts, so a
       // guessed password cannot be worth more than a clean solve.
       p_hints: Math.max(0, Math.round(Number(hintsUsed) || 0)),
       p_wrong: Math.max(0, Math.round(Number(wrongAttempts) || 0)),
+    };
+    let { data, error } = await supabase.rpc('secret_word_clear_stage', {
+      ...args,
+      p_client_event_key: clientEventKey,
     });
+    if (error && (error.code === 'PGRST202' || /p_client_event_key/.test(error.message || ''))) {
+      // The idempotency migration is not applied yet: the old clear still
+      // records and pays; only the original-result replay waits.
+      ({ data, error } = await supabase.rpc('secret_word_clear_stage', args));
+    }
     if (error) {
       if (error.code !== 'PGRST301') queue();
       return refused(error.code === 'PGRST301' ? 'unauthenticated' : 'unavailable');
@@ -196,6 +212,7 @@ export async function clearSecretWordStage(
       reason: null,
       stage: num(row.stage) || stage,
       alreadyCleared: row.already_cleared === true,
+      duplicate: row.duplicate === true,
       coinsAwarded: num(row.coins_awarded),
       xpAwarded: num(row.xp_awarded),
       starsAwarded: num(row.stars_awarded),
@@ -227,7 +244,7 @@ registerOfflineHandler('secret_word_clear', async (event) => {
     Number(event.payload.score || 0),
     Number(event.payload.hintsUsed || 0),
     Number(event.payload.wrongAttempts || 0),
-    { fromQueue: true },
+    { fromQueue: true, clientEventKey: String(event.payload.client_event_key || event.id) },
   );
   if (outcome.ok || outcome.alreadyCleared) return 'done';
   return outcome.reason === 'unavailable' && !isOnline() ? 'retry' : 'retry-counted';

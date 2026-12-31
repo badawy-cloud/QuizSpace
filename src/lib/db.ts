@@ -14,7 +14,7 @@ import { availableBadgeTiers, availableBadgeColors, availableNameColors, normali
 import { normalizeKnowledgeDuelPayload, normalizeLearningSeasonPayload, normalizeMotivationUsageSummary, normalizePersonalLearningImprovement, normalizeSmartReviewPayload } from './motivationData';
 import { resolveProfileImageUrl } from '../constants/profileAssets';
 import { isGuestIdentity } from './guestIdentity';
-import { enqueueOfflineEvent, isOnline, registerOfflineHandler } from './offlineQueue';
+import { enqueueOfflineEvent, isOnline, newOfflineEventId, registerOfflineHandler } from './offlineQueue';
 import { cacheEnteredQuiz, loadCachedQuiz, prefetchQuizOfflinePack } from './quizOfflinePack';
 import {
   QUIZ_QUESTION_MEDIA_BUCKET,
@@ -1958,30 +1958,54 @@ export async function awardGameStars(
   game: string,
   level: number,
   stars: number,
-  options: { fromQueue?: boolean } = {},
-): Promise<{ starsAwarded: number; totalStars: number } | null> {
+  options: { fromQueue?: boolean; clientEventKey?: string } = {},
+): Promise<{ starsAwarded: number; totalStars: number; duplicate?: boolean } | null> {
   if (!isSupabaseConfigured) return null;
-  // Stars are capped per level on the server, so queueing the intent
-  // and replaying it cannot pay past the cap — offline, or when the
-  // online send itself fails, which used to lose the stars silently.
-  const queue = () => { if (!options.fromQueue) enqueueOfflineEvent('game_stars', { game, level, stars }); };
+  // The award's idempotency key is minted before the first send and rides
+  // every retry — offline queue, background sync, a response lost after the
+  // server paid — so the same completion can never pay its stars twice.
+  // Level games stay uncapped: a fresh completion mints a fresh key and pays.
+  const clientEventKey = options.clientEventKey || newOfflineEventId();
+  const queue = () => {
+    if (!options.fromQueue) {
+      enqueueOfflineEvent(
+        'game_stars',
+        { game, level, stars, client_event_key: clientEventKey, dedupe_key: clientEventKey },
+        { id: clientEventKey },
+      );
+    }
+  };
   if (!isOnline()) {
     queue();
     return null;
   }
   let data: any;
   try {
-    const result = await supabase.rpc('award_game_stars', {
+    let result = await supabase.rpc('award_game_stars', {
       p_game: game,
       p_level: level,
       p_stars: stars,
+      p_client_event_key: clientEventKey,
     });
+    if (result.error && (result.error.code === 'PGRST202' || /p_client_event_key/.test(result.error.message || ''))) {
+      // The idempotency migration is not applied yet: the old award still
+      // pays; only the replay guard waits.
+      result = await supabase.rpc('award_game_stars', {
+        p_game: game,
+        p_level: level,
+        p_stars: stars,
+      });
+    }
     if (result.error) { queue(); return null; }
     data = result.data;
   } catch { queue(); return null; }
   // Stars live on the same balance row the profile read caches.
   invalidateProfileStats();
-  return { starsAwarded: Number(data?.stars_awarded || 0), totalStars: Number(data?.total_stars || 0) };
+  return {
+    starsAwarded: Number(data?.stars_awarded || 0),
+    totalStars: Number(data?.total_stars || 0),
+    duplicate: data?.duplicate === true,
+  };
 }
 
 export type LuckyWheelClaim =
@@ -2063,15 +2087,30 @@ export async function luckyWheelStatus(): Promise<{
 export async function awardSecretWordStars(
   level: number,
   stars: number,
-): Promise<{ starsAwarded: number; totalStars: number } | null> {
-  const { data, error } = await supabase.rpc('award_secret_word_stars', {
+  options: { clientEventKey?: string } = {},
+): Promise<{ starsAwarded: number; totalStars: number; duplicate?: boolean } | null> {
+  // Same per-award key as every level game: a retry of this award presents
+  // the same key and reads the original result back instead of paying twice.
+  const clientEventKey = options.clientEventKey || newOfflineEventId();
+  let { data, error } = await supabase.rpc('award_secret_word_stars', {
     p_level: level,
     p_stars: stars,
+    p_client_event_key: clientEventKey,
   });
+  if (error && (error.code === 'PGRST202' || /p_client_event_key/.test(error.message || ''))) {
+    ({ data, error } = await supabase.rpc('award_secret_word_stars', {
+      p_level: level,
+      p_stars: stars,
+    }));
+  }
   if (error) return null;
   // Stars live on the same balance row the profile read caches.
   invalidateProfileStats();
-  return { starsAwarded: Number(data?.stars_awarded || 0), totalStars: Number(data?.total_stars || 0) };
+  return {
+    starsAwarded: Number(data?.stars_awarded || 0),
+    totalStars: Number(data?.total_stars || 0),
+    duplicate: data?.duplicate === true,
+  };
 }
 
 /** Spends stars on coins at the store's fixed rate. Null when unavailable. */
@@ -6003,7 +6042,7 @@ registerOfflineHandler('game_stars', async (event) => {
     String(event.payload.game || ''),
     Number(event.payload.level || 0),
     Number(event.payload.stars || 0),
-    { fromQueue: true },
+    { fromQueue: true, clientEventKey: String(event.payload.client_event_key || event.id) },
   );
   return result ? 'done' : 'retry-counted';
 });
