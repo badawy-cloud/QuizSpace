@@ -49,6 +49,13 @@ class PlatformGate {
   /// out of its own platform by its own flag).
   bool get suspensionBlocks => isSuspended && !isAdmin;
 
+  PlatformGate copyWith({bool? isAdmin, bool? isSuspended}) => PlatformGate(
+        maintenanceMode: maintenanceMode,
+        allowRegistrations: allowRegistrations,
+        isAdmin: isAdmin ?? this.isAdmin,
+        isSuspended: isSuspended ?? this.isSuspended,
+      );
+
   factory PlatformGate.fromMap(Map<String, dynamic> map) => PlatformGate(
         maintenanceMode: map['maintenance_mode'] == true,
         allowRegistrations: map['allow_registrations'] != false,

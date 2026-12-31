@@ -223,6 +223,16 @@ class _NativeAppShellState extends State<NativeAppShell>
   /// in the list always so every other index stays put.
   bool _isAdmin = false;
 
+  /// False until the first profile read answers (or fails). Before that
+  /// [_isAdmin] is "not known yet", not "member": an admin deep link that
+  /// lands on a cold start must wait for the answer instead of being
+  /// refused as a member's and consumed.
+  bool _roleKnown = false;
+
+  /// An admin destination asked for before the role was known (cold-start
+  /// deep link / initial tab). Settled by the first profile read.
+  bool _pendingAdminOpen = false;
+
   /// The account's own id, so a profile deep link can tell «حسابي» from
   /// another member's public profile.
   String _ownId = '';
@@ -548,7 +558,12 @@ class _NativeAppShellState extends State<NativeAppShell>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     final start = widget.initialTab;
-    if (start != null) {
+    if (start == 'admin') {
+      // Role is not known on the first frame; the first profile read
+      // settles this (see _loadHeaderProfile) instead of mounting the
+      // admin page for whoever happens to be signed in.
+      _pendingAdminOpen = true;
+    } else if (start != null) {
       final index = _tabs.indexWhere((tab) => tab.id == start);
       if (index >= 0) {
         _selectedIndex = index;
@@ -661,7 +676,12 @@ class _NativeAppShellState extends State<NativeAppShell>
               page == null ? const LegalScreen() : LegalPageScreen(page: page),
         ));
       case DeepLinkKind.tab:
-        if (target.value == 'admin' && !_isAdmin) {
+        if (target.value == 'admin' && !_isAdmin && !_roleKnown) {
+          _pendingAdminOpen = true;
+          // The first read may already have failed; ask again so the
+          // pending door is settled by an answer, not left hanging.
+          _loadHeaderProfile();
+        } else if (target.value == 'admin' && !_isAdmin) {
           _notice('القسم ده للإدارة بس.');
         } else {
           _select(target.value);
@@ -838,11 +858,20 @@ class _NativeAppShellState extends State<NativeAppShell>
   /// chat's claim that a page opened is only true when this returns true.
   bool _openFromCosmo(String id) {
     if (_tabs.indexWhere((tab) => tab.id == id) < 0) return false;
+    // Cosmo's navigate action carries an arbitrary page id from the
+    // gateway; 'admin' is not a member destination whatever it asks.
+    // Returning false keeps Cosmo's claim honest («مش موجودة»).
+    if (id == 'admin' && !_isAdmin) return false;
     _select(id);
     return true;
   }
 
   void _select(String id) {
+    // One guard for every door (drawer, search, deep link, Cosmo, any
+    // future caller): the admin page is never selected for a member.
+    // The server re-checks every admin action regardless; this keeps a
+    // member out of a screen that can only refuse them.
+    if (id == 'admin' && !_isAdmin) return;
     // The inbox has no page of its own any more: the bell, the drawer row
     // and any link that names it open the panel over what the member is
     // already doing (Youssef, 2026-12-26).
@@ -895,6 +924,7 @@ class _NativeAppShellState extends State<NativeAppShell>
     try {
       final profile = await widget.repository.loadOwnProfile();
       if (!mounted) return;
+      final wasAdmin = _isAdmin;
       setState(() {
         _coverUrl = profile.coverUrl.isEmpty ? null : profile.coverUrl;
         _photoUrl = profile.photoUrl;
@@ -907,13 +937,46 @@ class _NativeAppShellState extends State<NativeAppShell>
                 ? 'ماسي'
                 : 'مجاني';
         _isAdmin = profile.isAdmin;
+        _roleKnown = true;
         _ownId = profile.id;
-        _gate = widget.repository.lastPlatformGate ?? _gate;
+        // The profile just read is the freshest role answer: fold it
+        // into the gate so a demotion also ends the maintenance /
+        // suspension bypass a stale gate copy still carried.
+        final gate = widget.repository.lastPlatformGate ?? _gate;
+        _gate = gate?.copyWith(
+            isAdmin: profile.isAdmin, isSuspended: profile.isSuspended);
       });
+      if (wasAdmin && !profile.isAdmin) {
+        // Demoted while the admin page was open (or kept alive behind
+        // another tab): leave it and drop its state, so already-loaded
+        // admin rows are not left on screen or one tap away.
+        final adminIndex = _tabs.indexWhere((tab) => tab.id == 'admin');
+        if (_tabs[_selectedIndex].id == 'admin') _select('landing');
+        if (mounted && adminIndex >= 0) {
+          setState(() {
+            _visited.remove(adminIndex);
+            if (_fadingIndex == adminIndex) _fadingIndex = null;
+          });
+        }
+      }
+      if (_pendingAdminOpen) {
+        _pendingAdminOpen = false;
+        if (profile.isAdmin) {
+          _select('admin');
+        } else {
+          _notice('القسم ده للإدارة بس.');
+        }
+      }
       _maybeOfferTour(profile.onboarded);
     } catch (_) {
       // The chrome keeps the plain silhouette; the account screen reports
-      // the error if the session itself is broken.
+      // the error if the session itself is broken. A pending admin door
+      // is settled honestly: the role could not be confirmed, which is
+      // not the same as "this account is not an admin".
+      if (mounted && _pendingAdminOpen && !_roleKnown) {
+        _pendingAdminOpen = false;
+        _notice('تعذر التأكد من صلاحية الحساب دلوقتي. جرّب تاني.');
+      }
     }
   }
 

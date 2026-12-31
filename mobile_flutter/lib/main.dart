@@ -335,7 +335,12 @@ class _AuthGateState extends State<_AuthGate> with WidgetsBindingObserver {
       );
     }
 
+    // Keyed by account: a direct account switch (no signed-out frame in
+    // between) must not keep the previous account's shell — its admin
+    // flag, gate, drawer identity and kept-alive pages — alive under the
+    // new sign-in. A fresh gate + shell re-reads role from the server.
     return QsSecurityGate(
+      key: ValueKey(user!.uid),
       onSignOut: _repository.signOut,
       child: NativeAppShell(repository: _repository),
     );

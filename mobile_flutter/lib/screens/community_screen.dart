@@ -104,6 +104,9 @@ class _CommunityScreenState extends State<CommunityScreen> {
           ..._posts,
           ...page.posts.where((post) => !known.contains(post.id)),
         ];
+        // A later page is a fresh role answer too: a demotion since the
+        // first page must drop the admin viewer-insights door at once.
+        _isAdmin = page.isAdmin;
         _cursorCreatedAt = page.nextCursorCreatedAt;
         _cursorId = page.nextCursorId;
         _now = DateTime.now();

@@ -530,7 +530,8 @@ class QuizSpaceRepository {
   }
 
   Future<AdminOverview> loadAdminOverview() async {
-    final payload = await _invokeMobileSession(action: 'admin_overview');
+    final payload = await _invokeAdmin('admin_overview',
+        failure: 'تعذر تحميل لوحة الإدارة دلوقتي. جرّب تاني.');
     final overview = _asMap(payload['overview']);
     if (overview == null) {
       throw const MobileSessionException('الصلاحية الإدارية مطلوبة.');
@@ -649,8 +650,9 @@ class QuizSpaceRepository {
   /// a human fix, not something the client should guess at.
   Future<List<Map<String, dynamic>>> loadAdminQuizKeyProblems(
       {int limit = 50}) async {
-    final payload = await _invokeMobileSession(
-        action: 'admin_quiz_key_problems', extra: {'limit': limit});
+    final payload = await _invokeAdmin('admin_quiz_key_problems',
+        extra: {'limit': limit},
+        failure: 'تعذر تحميل الأسئلة الناقصة دلوقتي. جرّب تاني.');
     final rows = payload['problems'];
     if (rows is! List) return const [];
     return rows
@@ -661,8 +663,9 @@ class QuizSpaceRepository {
 
   /// One quiz with the server's own verdict on every question's key.
   Future<Map<String, dynamic>> loadAdminQuizAudit(String quizId) async {
-    final payload = await _invokeMobileSession(
-        action: 'admin_quiz_audit', quizId: quizId.trim());
+    final payload = await _invokeAdmin('admin_quiz_audit',
+        extra: {'quiz_id': quizId.trim()},
+        failure: 'تعذر قراءة أسئلة الاختبار دلوقتي. جرّب تاني.');
     final audit = _asMap(payload['audit']);
     if (audit == null) {
       throw const MobileSessionException('تعذر قراءة أسئلة الاختبار.');
@@ -673,11 +676,9 @@ class QuizSpaceRepository {
   /// Saves an edit through the server function, which re-derives the keys.
   Future<Map<String, dynamic>> adminUpdateQuiz(
       String quizId, Map<String, dynamic> patch) async {
-    final payload = await _invokeMobileSession(
-      action: 'admin_quiz_edit',
-      quizId: quizId.trim(),
-      extra: {'patch': patch},
-    );
+    final payload = await _invokeAdmin('admin_quiz_edit',
+        extra: {'quiz_id': quizId.trim(), 'patch': patch},
+        failure: 'تعذر حفظ التعديل دلوقتي. جرّب تاني.');
     final quiz = _asMap(payload['quiz']);
     if (quiz == null) throw const MobileSessionException('تعذر حفظ التعديل.');
     return quiz;
@@ -715,7 +716,11 @@ class QuizSpaceRepository {
           'صورة الإيصال كبيرة زيادة على العرض في التطبيق. شوفها من الموقع.',
         'rate_limited' => 'طلبات كتير في وقت قصير. استنى شوية وجرّب تاني.',
         'conflict' => failure,
-        _ => error.message,
+        // A bare snake_case token is a server code, not a sentence for
+        // the member; an Arabic sentence the server wrote passes as-is.
+        _ => RegExp(r'^[a-z][a-z0-9_]*$').hasMatch(error.message.trim())
+            ? failure
+            : error.message,
       });
     }
   }
@@ -2578,6 +2583,10 @@ class QuizSpaceRepository {
     // the onboarding answers, or an unfinished creator draft.
     _clearReadCaches();
     _inFlightReads.clear();
+    // The platform gate carries this account's admin/suspension flags;
+    // it must not answer for the next account on this device.
+    _platformGate = null;
+    _platformGateUid = null;
     try {
       await const ProfileStore().clearAll();
       await const OnboardingStore().clearAll();
@@ -2635,10 +2644,29 @@ class QuizSpaceRepository {
   /// The app never rewrites users.uid and never uses a service-role key.
   PlatformGate? _platformGate;
 
-  /// The last platform gate bootstrap (or [loadPlatformGate]) reported.
-  /// Null until the first read lands; the shell treats null as open,
-  /// exactly as the web treats an unread maintenance flag.
-  PlatformGate? get lastPlatformGate => _platformGate;
+  /// The account [_platformGate] was read for. The repository outlives
+  /// sign-outs and direct account switches, so the gate is only ever
+  /// handed back to the account it describes — a previous admin's
+  /// maintenance bypass (or a previous member's suspension) must never
+  /// be applied to whoever signs in next on a shared phone.
+  String? _platformGateUid;
+
+  /// The last platform gate bootstrap (or [loadPlatformGate]) reported
+  /// for the currently signed-in account. Null until the first read
+  /// lands for this account; the shell treats null as open, exactly as
+  /// the web treats an unread maintenance flag.
+  PlatformGate? get lastPlatformGate {
+    final uid = _currentUid;
+    if (uid != null && uid.isNotEmpty && _platformGateUid != uid) {
+      return null;
+    }
+    return _platformGate;
+  }
+
+  void _rememberPlatformGate(PlatformGate gate) {
+    _platformGate = gate;
+    _platformGateUid = _currentUid;
+  }
 
   /// Maintenance + suspension, fresh from the server. The gate screens'
   /// retry door calls this; a failure throws and the screen keeps its
@@ -2651,7 +2679,9 @@ class QuizSpaceRepository {
       throw const MobileSessionException(
           'تعذر التأكد من حالة المنصة دلوقتي. جرّب تاني.');
     }
-    return _platformGate = PlatformGate.fromMap(gate);
+    final parsed = PlatformGate.fromMap(gate);
+    _rememberPlatformGate(parsed);
+    return parsed;
   }
 
   /// Members matching a name or @handle, for the global search sheet.
@@ -2767,7 +2797,7 @@ class QuizSpaceRepository {
   Future<ProfileModel> loadOwnProfile() async {
     final payload = await _invokeMobileSession();
     final gate = _asMap(payload['platform']);
-    if (gate != null) _platformGate = PlatformGate.fromMap(gate);
+    if (gate != null) _rememberPlatformGate(PlatformGate.fromMap(gate));
     final profile = _profileFromPayload(payload);
     if (profile == null) {
       throw const MobileSessionException(
@@ -2967,8 +2997,9 @@ class QuizSpaceRepository {
   /// function the website calls. The admin flag is the server's to read, and the
   /// delete leaves the same audit row the website's leaves.
   Future<bool> adminDeleteQuiz(String quizId) async {
-    final payload = await _invokeMobileSession(
-        action: 'admin_delete_quiz', extra: {'quiz_id': quizId.trim()});
+    final payload = await _invokeAdmin('admin_delete_quiz',
+        extra: {'quiz_id': quizId.trim()},
+        failure: 'تعذر حذف الاختبار دلوقتي. جرّب تاني.');
     return payload['deleted'] == true;
   }
 
