@@ -52,23 +52,32 @@ fi
 echo "########## 3. live functional test (rolled back)"
 sqlq "functional" "do \$\$
 declare
-  u text := gen_random_uuid()::text;
+  u text;
+  base integer := 0;
   r jsonb;
   bal integer;
   i integer;
 begin
   begin
+    -- A real member with an untouched ladder, inside a subtransaction
+    -- that rolls back: nothing below persists.
+    select usr.uid::text into u from public.users usr
+    where not exists (select 1 from public.secret_word_stage_clears c where c.user_id = usr.uid::text)
+    order by usr.created_at limit 1;
+    if u is null then raise exception 'no test member available'; end if;
+    select coalesce(stars, 0) into base from public.user_reward_balances where user_id = u;
+    base := coalesce(base, 0);
     -- App path: same key twice pays once and returns the original result.
     r := public.mobile_award_game_stars(u, 'word_hunter', 1, 3, 'test-key-1');
-    if (r->>'stars_awarded')::int <> 3 or (r->>'total_stars')::int <> 3 or (r->>'duplicate')::boolean then
+    if (r->>'stars_awarded')::int <> 3 or (r->>'total_stars')::int <> base + 3 or (r->>'duplicate')::boolean then
       raise exception 'first award wrong: %', r;
     end if;
     r := public.mobile_award_game_stars(u, 'word_hunter', 1, 3, 'test-key-1');
-    if (r->>'stars_awarded')::int <> 3 or (r->>'total_stars')::int <> 3 or not (r->>'duplicate')::boolean then
+    if (r->>'stars_awarded')::int <> 3 or (r->>'total_stars')::int <> base + 3 or not (r->>'duplicate')::boolean then
       raise exception 'retry award wrong: %', r;
     end if;
     select stars into bal from public.user_reward_balances where user_id = u;
-    if bal <> 3 then raise exception 'double pay: balance %', bal; end if;
+    if bal <> base + 3 then raise exception 'double pay: balance %', bal; end if;
 
     -- No daily cap: four more fresh completions of the same level pay.
     for i in 2..5 loop
@@ -76,7 +85,7 @@ begin
       if (r->>'duplicate')::boolean then raise exception 'fresh key marked duplicate'; end if;
     end loop;
     select stars into bal from public.user_reward_balances where user_id = u;
-    if bal <> 15 then raise exception 'cap or lost pay: balance %', bal; end if;
+    if bal <> base + 15 then raise exception 'cap or lost pay: balance %', bal; end if;
 
     -- Secret word, app path.
     r := public.mobile_award_secret_word_stars(u, 1, 3, 'test-secret-1');
@@ -85,14 +94,14 @@ begin
       raise exception 'secret retry wrong: %', r;
     end if;
     select stars into bal from public.user_reward_balances where user_id = u;
-    if bal <> 18 then raise exception 'secret double pay: balance %', bal; end if;
+    if bal <> base + 18 then raise exception 'secret double pay: balance %', bal; end if;
 
     -- Web paths under the member's own claims.
     perform set_config('request.jwt.claim.sub', u, true);
     perform set_config('request.jwt.claims', json_build_object('sub', u, 'role', 'authenticated')::text, true);
     r := public.award_game_stars('cosmic_match', 1, 3, 'test-web-1');
     r := public.award_game_stars('cosmic_match', 1, 3, 'test-web-1');
-    if not (r->>'duplicate')::boolean or (r->>'total_stars')::int <> 21 then
+    if not (r->>'duplicate')::boolean or (r->>'total_stars')::int <> base + 21 then
       raise exception 'web retry wrong: %', r;
     end if;
     r := public.award_secret_word_stars(2, 2, 'test-secret-web');
@@ -116,7 +125,7 @@ begin
       raise exception 'clear fresh replay wrong: %', r;
     end if;
     select stars into bal from public.user_reward_balances where user_id = u;
-    if bal <> 26 then raise exception 'final balance wrong: %', bal; end if;
+    if bal <> base + 26 then raise exception 'final balance wrong: %', bal; end if;
 
     -- A malformed key is refused, never silently paid.
     begin
