@@ -162,7 +162,7 @@ begin
       exception when others then
         if sqlerrm <> 'Quiz not found' then raise; end if;
       end;
-    end;
+    end if;
     begin
       perform 1 from public.submit_guest_quiz_attempt_v2(v_pub, 'user-guest-ABC234', 'guest', '{}'::jsonb, 'test-guest-key-0002', null, '',
         jsonb_build_object('0', repeat('x', 60001)));
