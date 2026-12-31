@@ -32,6 +32,7 @@ import '../design/qs_widgets.dart';
 import '../design/theme_pref.dart';
 import '../services/account_security_service.dart';
 import '../services/onboarding_store.dart';
+import '../services/shorebird_patch_service.dart';
 import '../widgets/app_icon_picker.dart';
 import '../widgets/permissions_sheet.dart';
 import '../widgets/security_section.dart';
@@ -41,6 +42,12 @@ import 'referral_screen.dart';
 /// The honest version line: «إصدار التطبيق X (Y)» from the installed APK.
 String settingsVersionLabel(String version, String buildNumber) =>
     'إصدار التطبيق $version ($buildNumber)';
+
+/// The quick-update line under the version: which Shorebird patch this boot
+/// is running. Null means the base release itself, no patch applied yet.
+String settingsPatchLabel(int? patchNumber) => patchNumber == null
+    ? 'التحديث السريع: لسه مفيش باتش شغال'
+    : 'باتش رقم $patchNumber شغال';
 
 String _themeModeLabel(ThemeMode mode) => switch (mode) {
       ThemeMode.light => 'فاتح',
@@ -104,6 +111,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   // Null until the package metadata resolves. When it never resolves the
   // line is dropped rather than left sitting on a "reading..." placeholder.
   String? _versionLabel;
+  int? _patchNumber;
 
   @override
   void initState() {
@@ -125,6 +133,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final info = await PackageInfo.fromPlatform();
       versionLabel = settingsVersionLabel(info.version, info.buildNumber);
     } catch (_) {}
+    final patchNumber = await ShorebirdPatchService().currentPatchNumber();
     NotificationPreferences? remote;
     try {
       remote = await widget.repository.loadNotificationPreferences();
@@ -147,6 +156,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _savedRankUpdates = _rankUpdates;
       _savedWeeklySummary = _weeklySummary;
       _versionLabel = versionLabel;
+      _patchNumber = patchNumber;
     });
   }
 
@@ -542,6 +552,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                       .copyWith(color: t.ink, fontSize: 12.5)),
                             Text('ده رقم النسخة المثبتة على جهازك دلوقتي.',
                                 style: QsType.micro(t)),
+                            QsBidiText(settingsPatchLabel(_patchNumber),
+                                style: QsType.micro(t)
+                                    .copyWith(color: t.ink, fontSize: 12.5)),
                           ],
                         ),
                       ),

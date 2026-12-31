@@ -18,9 +18,9 @@ on:
         required: true
         type: string
       track:
-        description: 'staging first; stable only after the gate on this release passed'
+        description: 'stable reaches phones; staging only for a deliberate pre-check'
         required: true
-        default: staging
+        default: stable
         type: choice
         options:
           - staging

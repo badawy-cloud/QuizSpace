@@ -21,5 +21,17 @@ class ShorebirdPatchService {
     return status == UpdateStatus.restartRequired;
   }
 
+  /// The patch this boot is actually running, or null on the base release
+  /// (and anywhere Shorebird is unavailable). Shown in settings so a patch
+  /// arriving is visible proof, not a claim.
+  Future<int?> currentPatchNumber() async {
+    if (!_updater.isAvailable) return null;
+    try {
+      return (await _updater.readCurrentPatch())?.number;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> restartApp() => _channel.invokeMethod<void>('restartApp');
 }
