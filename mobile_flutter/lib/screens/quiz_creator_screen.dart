@@ -53,12 +53,40 @@ class QuizQuestionDraft {
   /// an edit keeps the row the answer key is attached to.
   String? questionId;
 
+  /// How many options the question actually carries: trailing blanks are
+  /// unused slots, but a blank between filled options is a hole.
+  int get keptOptionCount {
+    // A true/false question carries exactly two options; extra filled
+    // slots left over from switching an MCQ to صح/خطأ are not sent (the
+    // server refuses a TF with more, in words that named no cause).
+    if (type == 'tf') return 2;
+    var kept = options.length;
+    while (kept > 2 && options[kept - 1].text.trim().isEmpty) {
+      kept--;
+    }
+    return kept;
+  }
+
   /// Complete enough to publish: an essay needs its text (the model answer
-  /// is optional, manual grading works without one); the rest need the
-  /// first two options filled.
-  bool get isComplete =>
-      question.text.trim().isNotEmpty &&
-      (isEssay || options.take(2).every((item) => item.text.trim().isNotEmpty));
+  /// is optional, manual grading works without one); the rest need every
+  /// carried option filled — a blank option between filled ones used to
+  /// publish as an empty choice, and a blank marked correct published an
+  /// empty answer key nobody could ever match.
+  bool get isComplete {
+    if (question.text.trim().isEmpty) return false;
+    if (isEssay) return true;
+    final kept = keptOptionCount;
+    if (correctIndex < 0 || correctIndex >= kept) return false;
+    final texts = options
+        .take(kept)
+        .map((item) => item.text.trim())
+        .toList(growable: false);
+    if (texts.any((text) => text.isEmpty)) return false;
+    // Two identical options cannot both be graded fairly: the stored key
+    // resolves to the first copy, so picking the second identical choice
+    // would be marked wrong.
+    return texts.toSet().length == texts.length;
+  }
 
   Map<String, dynamic> toMap() {
     if (isEssay) {
@@ -76,16 +104,20 @@ class QuizQuestionDraft {
       };
     }
     // Trailing blank options are not part of the question: a two-option quiz
-    // stays a two-option quiz when its maker opens it and saves.
-    var kept = options.length;
-    while (kept > 2 && options[kept - 1].text.trim().isEmpty) {
-      kept--;
+    // stays a two-option quiz when its maker opens it and saves. A blank
+    // between filled options is compacted out here too (publishing refuses
+    // it in isComplete; the autosave must not resurrect it either), and
+    // the answer key follows its own option to its new position.
+    final kept = keptOptionCount;
+    final texts = <String>[];
+    var key = 0;
+    for (var index = 0; index < kept; index++) {
+      final text = options[index].text.trim();
+      if (text.isEmpty) continue;
+      if (index == correctIndex) key = texts.length;
+      texts.add(text);
     }
-    final texts = options
-        .take(kept)
-        .map((controller) => controller.text.trim())
-        .toList(growable: false);
-    final key = correctIndex >= 0 && correctIndex < kept ? correctIndex : 0;
+    if (texts.isEmpty) texts.add('');
     return {
       if (questionId != null && questionId!.isNotEmpty) 'id': questionId!,
       'type': type,
@@ -106,12 +138,21 @@ class QuizQuestionDraft {
     final rawType = (map['type'] ?? 'mcq').toString().toLowerCase();
     final type = rawType == 'essay' || rawType == 'tf' ? rawType : 'mcq';
     final rawOptions = map['options'];
-    final options = rawOptions is List
-        ? rawOptions
-            .map((item) => item.toString().trim())
-            .where((item) => item.isNotEmpty)
-            .toList(growable: false)
-        : const <String>[];
+    // Blank options are compacted out, but where each surviving option
+    // sat in the original list is remembered: a stored correctIndex
+    // counts original positions, and reading it against the compacted
+    // list would mark the wrong option correct whenever a blank sat
+    // before the answer.
+    final options = <String>[];
+    final originalPositions = <int>[];
+    if (rawOptions is List) {
+      for (var index = 0; index < rawOptions.length; index++) {
+        final text = rawOptions[index].toString().trim();
+        if (text.isEmpty) continue;
+        options.add(text);
+        originalPositions.add(index);
+      }
+    }
     final draft = QuizQuestionDraft(
       optionCount: type == 'tf' ? 2 : options.length.clamp(2, 8),
       type: type,
@@ -140,15 +181,27 @@ class QuizQuestionDraft {
     final rawIndex = map['correctIndex'] ?? map['correct_index'];
     final parsedIndex =
         rawIndex is num ? rawIndex.round() : int.tryParse('${rawIndex ?? ''}');
-    final answer = (map['correctAnswer'] ?? '').toString().trim();
-    final byAnswer = options.indexOf(answer);
-    draft.correctIndex = byAnswer >= 0
-        ? byAnswer
-        : (parsedIndex != null &&
-                parsedIndex >= 0 &&
-                parsedIndex < draft.options.length
-            ? parsedIndex
-            : 0);
+    final answer =
+        (map['correctAnswer'] ?? map['correct_answer'] ?? '')
+            .toString()
+            .trim();
+    // The stored position wins when it still names the stored answer —
+    // with duplicate option texts, searching by text alone would move
+    // the key to the first copy. Position is translated through the
+    // blank-compaction above; the answer text is the fallback when the
+    // position is missing or no longer agrees.
+    final byPosition = parsedIndex == null
+        ? -1
+        : originalPositions.indexOf(parsedIndex);
+    final byAnswer = answer.isEmpty ? -1 : options.indexOf(answer);
+    draft.correctIndex = byPosition >= 0 &&
+            (answer.isEmpty || options[byPosition] == answer)
+        ? byPosition
+        : byAnswer >= 0
+            ? byAnswer
+            : byPosition >= 0
+                ? byPosition
+                : 0;
     return draft;
   }
 
@@ -358,7 +411,7 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
   }
 
   Future<void> _offerDraftRestore() async {
-    final draft = await widget.draftStore.load();
+    final draft = await widget.draftStore.load(memberId: _extraction.memberId);
     if (!mounted || draft == null) return;
     // Only offer over a still-blank form; typed work is never displaced.
     final blank = _titleController.text.trim().isEmpty &&
@@ -396,7 +449,7 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
 
   Future<void> _discardDraft() async {
     setState(() => _restorableDraft = null);
-    await widget.draftStore.clear();
+    await widget.draftStore.clear(memberId: _extraction.memberId);
   }
 
   /// Debounced local autosave of the create form. The draft is the form
@@ -417,6 +470,7 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
           questions: _questions.map((item) => item.toMap()).toList(),
           savedAt: DateTime.now(),
         ),
+        memberId: _extraction.memberId,
       );
     });
   }
@@ -443,6 +497,9 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
           'correctIndex': question.correctIndex,
           'correctAnswer': question.correctAnswer,
           'explanation': question.explanation,
+          // The figure inside the question travels through the edit;
+          // dropping it here deleted it on the next save.
+          'imageUrl': question.imageUrl,
         });
         if (!item.isEssay &&
             (question.correctIndex == null ||
@@ -507,6 +564,9 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
   }
 
   Future<void> _save() async {
+    // A second tap before the button rebuilds disabled must not publish
+    // the same quiz twice.
+    if (_saving) return;
     FocusManager.instance.primaryFocus?.unfocus();
     // An edit that could not be opened must not be saved as an empty quiz.
     if (_draftError != null) {
@@ -526,7 +586,7 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       if (!question.isComplete) {
         setState(
           () => _error =
-              'اكتب نص كل سؤال، وأول اختيارين على الأقل في أسئلة الاختيار. السؤال المقالي محتاج نصه بس.',
+              'اكتب نص كل سؤال، واملأ كل اختياراته من غير اختيار فاضي في النص أو اختيار مكرر، واتأكد إن الإجابة الصح متعلمة على اختيار مليان. السؤال المقالي محتاج نصه بس.',
         );
         return;
       }
@@ -567,9 +627,12 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
               classroomId: widget.classroomId,
             );
       if (!_isEditing) {
+        // A debounce still pending would re-save the published quiz as a
+        // restorable draft after the clear below.
+        _autosaveTimer?.cancel();
         // Published: the autosave has done its job, and classification is
         // the worker's fire-and-forget (its sweep is the guarantee).
-        await widget.draftStore.clear();
+        await widget.draftStore.clear(memberId: _extraction.memberId);
         final classify =
             widget.classifier ?? MobileAiService().requestQuizClassification;
         unawaited(classify(quiz.id));
@@ -642,6 +705,8 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
         ..add(QuizQuestionDraft());
       _error = null;
       _aiNote = null;
+      _extractionNote = null;
+      _restorableDraft = null;
       _aiTitleLocked = false;
       _sourceFileName = '';
       // Published: the next quiz starts at the chooser again.
@@ -873,11 +938,22 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
         continue;
       }
       final draft = QuizQuestionDraft.fromMap(Map<String, dynamic>.from(raw));
-      final key = raw['correctIndex'] is num
-          ? (raw['correctIndex'] as num).round()
-          : -1;
-      final resolved =
-          key >= 0 && key < options.length && key < draft.options.length;
+      final rawKey = raw['correctIndex'] ?? raw['correct_index'];
+      final key = rawKey is num
+          ? rawKey.round()
+          : int.tryParse('${rawKey ?? ''}') ?? -1;
+      // A key carried as answer text alone is a real key: fromMap has
+      // already resolved it onto its option, and resetting it to the
+      // first option here would silently re-key the question.
+      final answerText =
+          (raw['correctAnswer'] ?? raw['correct_answer'] ?? '')
+              .toString()
+              .trim();
+      final resolved = (key >= 0 &&
+              key < options.length &&
+              key < draft.options.length &&
+              (answerText.isEmpty || options[key] == answerText)) ||
+          (answerText.isNotEmpty && options.contains(answerText));
       // Never invent a key: an unresolved one stays at the form's own default
       // and is counted, so the creator sees what to check before publishing.
       if (!resolved) {
@@ -1045,14 +1121,19 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
         _error = null;
         _extractionNote = extractionKeepsRunningMessage;
       });
-    } catch (_) {
-      // An id the worker no longer knows - a job deleted, or another account's.
-      // Dropping it is right, and it is not worth an error on the screen.
-      await widget.jobStore.clear(memberId);
+    } catch (error) {
+      // Opening the creator offline used to land here and delete the
+      // stored job id, so a file already paid for could never land.
+      // Nothing here proves the job is gone — no connection, a timeout
+      // and an ended session all read the same — so the id stays and
+      // the next opening retries; the note says why it is still waiting.
       if (!mounted) return;
       setState(() {
         _extracting = false;
-        _extractionNote = null;
+        _uploadProgress = 0;
+        _extractionNote = error is MobileSessionException
+            ? 'لسه فيه ملف بدأته قبل كده ومستني يكمّل: ${error.message} هنحاول تاني لما تفتح صفحة الإنشاء.'
+            : 'لسه فيه ملف بدأته قبل كده ومستني يكمّل. هنحاول تاني لما تفتح صفحة الإنشاء.';
       });
     }
   }
@@ -1171,10 +1252,11 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
         essays++;
         continue;
       }
-      final optionCount = question.options.length.clamp(2, 8);
+      final isTf = question.type == 'tf';
+      final optionCount = isTf ? 2 : question.options.length.clamp(2, 8);
       final draft = QuizQuestionDraft(
         optionCount: optionCount,
-        type: question.type == 'tf' ? 'tf' : 'mcq',
+        type: isTf ? 'tf' : 'mcq',
       );
       draft.question.text = question.text;
       draft.explanation.text = question.explanation;
@@ -1182,8 +1264,14 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
         draft.options[index].text =
             index < question.options.length ? question.options[index] : '';
       }
-      draft.correctIndex = question.hasKey ? question.correctIndex : 0;
-      if (!question.hasKey) needsReview++;
+      // A key past the options the form can carry (more than eight, or a
+      // TF key beyond صح/خطأ) is not a key the maker can see selected:
+      // count it for review instead of silently publishing option one.
+      final keyUsable = question.hasKey &&
+          question.correctIndex >= 0 &&
+          question.correctIndex < optionCount;
+      draft.correctIndex = keyUsable ? question.correctIndex : 0;
+      if (!keyUsable) needsReview++;
       drafts.add(draft);
     }
     if (drafts.isEmpty) {
@@ -1795,6 +1883,7 @@ class _QuizCreatorFormState extends State<QuizCreatorForm>
       for (final question in widget.questions) ...[
         question.question,
         question.modelAnswer,
+        question.explanation,
         ...question.options,
       ],
     };
@@ -1982,8 +2071,9 @@ class _QuizCreatorFormState extends State<QuizCreatorForm>
       _goTo(1);
       setState(
         () => _stepError =
-            'لسه فيه أسئلة ناقصة. اكتب نص كل سؤال، وأول اختيارين على الأقل '
-                'في أسئلة الاختيار. السؤال المقالي محتاج نصه بس.',
+            'لسه فيه أسئلة ناقصة. اكتب نص كل سؤال، واملأ كل اختياراته '
+                'من غير اختيار فاضي في النص أو مكرر، وعلّم الإجابة الصح '
+                'على اختيار مليان. السؤال المقالي محتاج نصه بس.',
       );
       return;
     }
@@ -3056,6 +3146,7 @@ class _QuestionsStep extends StatelessWidget {
                 state: form.questions[index],
                 canRemove: form.questions.length > 1,
                 onRemove: () => form.onRemoveQuestion(index),
+                onChanged: form.onFormChanged,
               ),
             ),
           ),
@@ -3529,12 +3620,18 @@ class _QuestionCard extends StatefulWidget {
     required this.state,
     required this.canRemove,
     required this.onRemove,
+    this.onChanged,
   });
 
   final int index;
   final QuizQuestionDraft state;
   final bool canRemove;
   final VoidCallback onRemove;
+
+  /// Fired when something no text controller carries changes — the
+  /// marked answer, the question type, the deleted figure — so the
+  /// autosave keeps them instead of restoring the old key on reopen.
+  final VoidCallback? onChanged;
 
   @override
   State<_QuestionCard> createState() => _QuestionCardState();
@@ -3671,7 +3768,10 @@ class _QuestionCardState extends State<_QuestionCard> {
             Align(
               alignment: AlignmentDirectional.centerEnd,
               child: TextButton.icon(
-                onPressed: () => setState(() => state.imageUrl = ''),
+                onPressed: () {
+                  setState(() => state.imageUrl = '');
+                  widget.onChanged?.call();
+                },
                 icon: const Icon(Icons.delete_outline_rounded, size: 16),
                 label: const Text('حذف صورة السؤال'),
               ),
@@ -3708,6 +3808,7 @@ class _QuestionCardState extends State<_QuestionCard> {
                         }
                         if (state.correctIndex > 1) state.correctIndex = 0;
                       }
+                      widget.onChanged?.call();
                     }),
                   ),
                 ),
@@ -3758,7 +3859,10 @@ class _QuestionCardState extends State<_QuestionCard> {
                   children: [
                     QsPressable(
                       borderRadius: 999,
-                      onTap: () => setState(() => state.correctIndex = index),
+                      onTap: () {
+                        setState(() => state.correctIndex = index);
+                        widget.onChanged?.call();
+                      },
                       semanticLabel: 'الاختيار ${index + 1} هو الإجابة الصحيحة',
                       child: SizedBox(
                         width: 44,

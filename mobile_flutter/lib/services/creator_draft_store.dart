@@ -80,7 +80,21 @@ class CreatorDraft {
 class CreatorDraftStore {
   const CreatorDraftStore();
 
-  static const _key = 'qs_creator_draft_v1';
+  /// The pre-owner-scoping key: one slot for whoever held the phone, so a
+  /// draft written by one account could be offered to the next account
+  /// that opened the creator without a clean sign-out in between (a
+  /// revoked session, an account switch). Kept only so [load] can claim
+  /// a still-standing draft for the signed-in member once, then it is
+  /// gone for good.
+  static const legacyKey = 'qs_creator_draft_v1';
+
+  /// Drafts live per member, like the stored extraction job: one member
+  /// never resumes — or publishes — another member's unfinished quiz,
+  /// and signing out and back in does not destroy your own draft.
+  static const String keyPrefix = 'qs_creator_draft_v2.';
+
+  String keyFor(String memberId) =>
+      '$keyPrefix${memberId.trim().isEmpty ? 'local' : memberId.trim()}';
 
   Future<SharedPreferences?> _prefs() async {
     try {
@@ -90,19 +104,17 @@ class CreatorDraftStore {
     }
   }
 
-  Future<void> save(CreatorDraft draft) async {
+  Future<void> save(CreatorDraft draft, {String memberId = ''}) async {
     final prefs = await _prefs();
     if (prefs == null) return;
     if (!draft.hasContent) {
-      await prefs.remove(_key);
+      await prefs.remove(keyFor(memberId));
       return;
     }
-    await prefs.setString(_key, jsonEncode(draft.toJson()));
+    await prefs.setString(keyFor(memberId), jsonEncode(draft.toJson()));
   }
 
-  Future<CreatorDraft?> load() async {
-    final prefs = await _prefs();
-    final raw = prefs?.getString(_key);
+  CreatorDraft? _decode(String? raw) {
     if (raw == null || raw.isEmpty) return null;
     try {
       final decoded = jsonDecode(raw);
@@ -115,8 +127,28 @@ class CreatorDraftStore {
     }
   }
 
-  Future<void> clear() async {
+  Future<CreatorDraft?> load({String memberId = ''}) async {
     final prefs = await _prefs();
-    await prefs?.remove(_key);
+    if (prefs == null) return null;
+    final own = _decode(prefs.getString(keyFor(memberId)));
+    if (own != null) return own;
+    // One-time claim of a draft saved before owner-scoping. Sign-out used
+    // to clear that slot, so a draft still standing there belongs to the
+    // account that never signed out — the one signed in now. Move it
+    // under this member's key and delete the shared slot either way, so
+    // it can never be offered to a second account.
+    final legacyRaw = prefs.getString(legacyKey);
+    if (legacyRaw == null) return null;
+    await prefs.remove(legacyKey);
+    final legacy = _decode(legacyRaw);
+    if (legacy == null) return null;
+    await prefs.setString(keyFor(memberId), legacyRaw);
+    return legacy;
+  }
+
+  Future<void> clear({String memberId = ''}) async {
+    final prefs = await _prefs();
+    await prefs?.remove(keyFor(memberId));
+    await prefs?.remove(legacyKey);
   }
 }

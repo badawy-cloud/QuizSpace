@@ -28,7 +28,6 @@ import '../security/pinned_http.dart';
 import '../services/account_security_api.dart';
 import '../services/connectivity_service.dart';
 import '../services/background_sync_scheduler.dart';
-import '../services/creator_draft_store.dart';
 import '../services/offline_queue.dart';
 import '../services/quiz_offline_pack.dart';
 import '../services/onboarding_store.dart';
@@ -2621,8 +2620,10 @@ class QuizSpaceRepository {
 
   Future<void> signOut() async {
     // Nothing read for this account may answer for the next one: not the
-    // in-memory reads, and not what the device kept — the cached profile,
-    // the onboarding answers, or an unfinished creator draft.
+    // in-memory reads, and not what the device kept — the cached profile
+    // or the onboarding answers. The creator draft stays: it is stored
+    // per member now, so it can only ever be offered back to its owner,
+    // and signing out no longer destroys unfinished work.
     _clearReadCaches();
     _inFlightReads.clear();
     // The platform gate carries this account's admin/suspension flags;
@@ -2632,7 +2633,6 @@ class QuizSpaceRepository {
     try {
       await const ProfileStore().clearAll();
       await const OnboardingStore().clearAll();
-      await const CreatorDraftStore().clear();
       // Offline quiz packs carry answer keys; they leave with the
       // account. The outbox stays: those runs were really played and
       // flush when their owner signs back in.

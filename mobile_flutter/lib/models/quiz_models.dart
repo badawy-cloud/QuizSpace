@@ -34,18 +34,44 @@ class QuizQuestionModel {
 
   factory QuizQuestionModel.fromMap(Map<String, dynamic> map) {
     final rawOptions = map['options'];
-    final options = rawOptions is List
-        ? rawOptions.map((item) => item.toString().trim()).where((item) => item.isNotEmpty).take(8).toList(growable: false)
-        : const <String>[];
+    // Blank options are compacted out; remember where each survivor sat,
+    // because a stored correctIndex counts original positions and reading
+    // it against the compacted list marks the wrong option whenever a
+    // blank sat before the answer.
+    final options = <String>[];
+    final originalPositions = <int>[];
+    if (rawOptions is List) {
+      for (var index = 0; index < rawOptions.length && options.length < 8; index++) {
+        final text = rawOptions[index].toString().trim();
+        if (text.isEmpty) continue;
+        options.add(text);
+        originalPositions.add(index);
+      }
+    }
     final rawIndex = map['correctIndex'] ?? map['correct_index'];
-    final parsedIndex = rawIndex is int ? rawIndex : int.tryParse('${rawIndex ?? ''}');
+    final parsedIndex = rawIndex is num
+        ? rawIndex.round()
+        : int.tryParse('${rawIndex ?? ''}');
+    final answer =
+        (map['correctAnswer'] ?? map['correct_answer'] ?? '').toString().trim();
+    final byPosition =
+        parsedIndex == null ? -1 : originalPositions.indexOf(parsedIndex);
+    final byAnswer = answer.isEmpty ? -1 : options.indexOf(answer);
+    final resolvedIndex = byPosition >= 0 &&
+            (answer.isEmpty || options[byPosition] == answer)
+        ? byPosition
+        : byAnswer >= 0
+            ? byAnswer
+            : byPosition >= 0
+                ? byPosition
+                : null;
     return QuizQuestionModel(
       id: (map['id'] ?? '').toString().trim(),
       type: (map['type'] ?? map['questionType'] ?? 'mcq').toString().toLowerCase(),
       text: (map['question'] ?? map['questionText'] ?? map['text'] ?? '').toString().trim(),
       options: options,
-      correctAnswer: (map['correctAnswer'] ?? map['correct_answer'] ?? '').toString().trim(),
-      correctIndex: parsedIndex != null && parsedIndex >= 0 && parsedIndex < options.length ? parsedIndex : null,
+      correctAnswer: answer,
+      correctIndex: resolvedIndex,
       explanation: (map['explanation'] ?? '').toString().trim(),
       imageUrl: (map['imageUrl'] ?? map['image_url'] ?? '').toString().trim(),
     );
