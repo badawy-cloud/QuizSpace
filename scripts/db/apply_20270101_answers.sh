@@ -101,9 +101,11 @@ begin
      where k.quiz_id='test-answers-quiz' and k.correct_index is not null;
     if v_n <> 2 then raise exception 'private_keys_missing %', v_n; end if;
 
-    -- Private and classroom fixtures (server-side inserts).
+    -- Private (non-public routing, no classroom: maker/admin only, the
+    -- only non-public shape the routing check constraint allows) and
+    -- classroom fixtures (server-side inserts).
     insert into public.quizzes(id,title,creator_id,creator_name,questions,distribution_routing)
-    values ('test-answers-private','t',v_a,v_name,v_questions,'private');
+    values ('test-answers-private','t',v_a,v_name,v_questions,'classroom');
     insert into public.classrooms(id,name,code,created_by,creator_name)
     values ('test-answers-class','t','TSTANS1',v_a,v_name);
     insert into public.classroom_students(id,class_id,student_id,student_name)
