@@ -101,3 +101,29 @@ sqlq "classroom quiz membership" "select count(*) as classroom_quizzes,
 
 echo "fail=${fail}"
 exit $fail
+
+sqlq "policy permissive" "select pol.polname, pol.polpermissive, pol.polcmd
+ from pg_policy pol join pg_class c on c.oid=pol.polrelid
+ join pg_namespace n on n.oid=c.relnamespace
+ where n.nspname='public' and c.relname='quizzes';"
+
+sqlq "misc grants" "select jsonb_build_object(
+ 'auth_delete',has_table_privilege('authenticated','public.quizzes','delete'),
+ 'auth_insert_table',has_table_privilege('authenticated','public.quizzes','insert'),
+ 'auth_update_table',has_table_privilege('authenticated','public.quizzes','update'),
+ 'private_schema_usage_auth',has_schema_privilege('authenticated','private','usage'),
+ 'private_schema_usage_anon',has_schema_privilege('anon','private','usage'),
+ 'mock_start_for',to_regprocedure('public.mock_exam_start_for(text,text,integer)') is not null,
+ 'mock_score_for',to_regprocedure('public.mock_exam_score_for(text,uuid,jsonb)') is not null,
+ 'questions_missing_id',(select count(*) from public.quizzes q,jsonb_array_elements(q.questions) e where coalesce(e.value->>'id','')=''),
+ 'dup_question_ids',(select count(*) from (select q.id,e.value->>'id' qid from public.quizzes q,jsonb_array_elements(q.questions) e group by 1,2 having count(*)>1) d)
+) as result;"
+
+sqlq "function stored-answer reads" "select p.proname,
+ (p.prosrc like '%correctIndex%') as mentions_correct_index,
+ (p.prosrc like '%quiz_answer_keys%') as uses_private_keys,
+ (p.prosrc like '%answerExplanation%') as mentions_answer_explanation
+ from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+ where n.nspname in ('public','private')
+   and (p.proname like '%quiz%' or p.proname like '%mock%' or p.proname like '%essay%')
+ order by p.proname;"
