@@ -27,6 +27,18 @@ import { usePrefersReducedMotion } from '../../hooks/usePrefersReducedMotion';
 const ASSISTANT_NAME_AR = 'كوزمو AI';
 const ACCENT = '#007472';
 
+/**
+ * A user bubble image source that actually loads. Attachment payloads travel as raw base64 in
+ * this app; a raw payload in <img src> is a broken-image icon, so anything that is not already
+ * a URL/data/blob source is wrapped as one.
+ */
+export function cosmoBubbleImageSrc(image?: string): string | undefined {
+  const src = String(image || '').trim();
+  if (!src) return undefined;
+  if (/^(?:data:|https?:|blob:)/i.test(src)) return src;
+  return `data:image/png;base64,${src}`;
+}
+
 export interface Message {
   id: string;
   role: 'user' | 'assistant';
@@ -119,9 +131,9 @@ function MessageRowImpl({
               color: theme.FG,
             }}
           >
-            {msg.image && (
+            {cosmoBubbleImageSrc(msg.image) && (
               <div className="rounded-xl overflow-hidden mb-3 border max-w-sm" style={{ borderColor: theme.BORDER_SOFT }}>
-                <img src={msg.image} alt="Upload" loading="lazy" decoding="async" className="w-full max-h-60 object-cover rounded-lg" />
+                <img src={cosmoBubbleImageSrc(msg.image)} alt={msg.attachmentName || (isAr ? 'صورة مرفقة' : 'Attached image')} loading="lazy" decoding="async" className="w-full max-h-60 object-cover rounded-lg" />
               </div>
             )}
             {msg.attachmentName && (

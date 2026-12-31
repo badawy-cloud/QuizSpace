@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -1238,6 +1239,625 @@ class _CosmoFileCardState extends State<CosmoFileCard> {
             const SizedBox(height: QsSpace.sm),
             Text(_note!, style: QsType.micro(t).copyWith(color: t.inkSoft)),
           ],
+        ],
+      ),
+    );
+  }
+}
+
+/// How the image card asks after its job. The app's real service in the
+/// app, a stand-in in a test, so the square can be driven without a
+/// network.
+typedef CosmoImageJobPoller = Future<CosmoImageJobResult> Function(
+  CosmoImageAction image,
+);
+
+/// A picture Cosmo generated, in its square: a preparing state while the
+/// job runs, the picture itself when it lands, and the original behind
+/// the download button — opened externally, the same door a generated
+/// file's live link takes. Polling follows the web card: first ask after
+/// three seconds, then every five, forty tries before it gives up and
+/// says so.
+class CosmoImageCard extends StatefulWidget {
+  const CosmoImageCard({
+    super.key,
+    required this.image,
+    this.poller,
+    this.opener,
+    this.firstPollDelay = const Duration(seconds: 3),
+    this.pollInterval = const Duration(seconds: 5),
+    this.maxTries = 40,
+  });
+
+  final CosmoImageAction image;
+  final CosmoImageJobPoller? poller;
+
+  /// Opens the original for download. Null in the app, where the link
+  /// opens externally the way a file card's does.
+  final Future<bool> Function(String url)? opener;
+  final Duration firstPollDelay;
+  final Duration pollInterval;
+  final int maxTries;
+
+  @override
+  State<CosmoImageCard> createState() => _CosmoImageCardState();
+}
+
+class _CosmoImageCardState extends State<CosmoImageCard> {
+  /// One service for the card's whole life, so its polls share the
+  /// session token it keeps instead of minting one per ask.
+  late final MobileAiService _service = MobileAiService();
+  Timer? _timer;
+  int _tries = 0;
+  CosmoImageJobStatus _status = CosmoImageJobStatus.processing;
+  String? _url;
+  bool _downloading = false;
+  String? _note;
+
+  @override
+  void initState() {
+    super.initState();
+    _begin();
+  }
+
+  @override
+  void didUpdateWidget(CosmoImageCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.image.jobId != widget.image.jobId ||
+        oldWidget.image.keyIndex != widget.image.keyIndex) {
+      _timer?.cancel();
+      _tries = 0;
+      _note = null;
+      _begin();
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  /// A finished picture already in hand draws at once; anything else —
+  /// a fresh job, or a restored card whose link died — asks the job.
+  void _begin() {
+    final ready = widget.image.readyUrl;
+    if (ready != null) {
+      _status = CosmoImageJobStatus.succeeded;
+      _url = ready;
+      return;
+    }
+    _status = CosmoImageJobStatus.processing;
+    _url = null;
+    _timer = Timer(widget.firstPollDelay, _poll);
+  }
+
+  Future<void> _poll() async {
+    if (!mounted) return;
+    _tries += 1;
+    CosmoImageJobResult? result;
+    try {
+      result = await (widget.poller ?? _service.pollCosmoImageJob)(
+        widget.image,
+      );
+    } catch (_) {
+      // A refused or unreachable ask is not the picture failing; the web
+      // card keeps asking until its tries run out, and so does this one.
+      result = null;
+    }
+    if (!mounted) return;
+    if (result != null &&
+        result.status == CosmoImageJobStatus.succeeded &&
+        result.imageUrl != null) {
+      setState(() {
+        _status = CosmoImageJobStatus.succeeded;
+        _url = result!.imageUrl;
+      });
+      return;
+    }
+    if (result != null &&
+        (result.status == CosmoImageJobStatus.failed ||
+            result.status == CosmoImageJobStatus.blocked)) {
+      setState(() => _status = result!.status);
+      return;
+    }
+    if (_tries >= widget.maxTries) {
+      setState(() => _status = CosmoImageJobStatus.failed);
+      return;
+    }
+    _timer = Timer(widget.pollInterval, _poll);
+  }
+
+  Future<void> _download() async {
+    final url = _url;
+    if (url == null || _downloading) return;
+    setState(() {
+      _downloading = true;
+      _note = null;
+    });
+    var opened = false;
+    try {
+      opened =
+          await (widget.opener ??
+              (String target) => launchUrl(
+                Uri.parse(target),
+                mode: LaunchMode.externalApplication,
+              ))(url);
+    } catch (_) {
+      opened = false;
+    }
+    if (!mounted) return;
+    setState(() {
+      _downloading = false;
+      _note = opened
+          ? 'الصورة اتفتحت بره التطبيق عشان تنزّلها بالأصلية.'
+          : 'تعذر فتح الصورة الأصلية. جرّب تاني.';
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final caption = widget.image.caption.trim();
+    return Container(
+      margin: const EdgeInsets.only(top: QsSpace.sm),
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: t.paper,
+        borderRadius: BorderRadius.circular(QsRadius.tile),
+        border: Border.all(color: t.brass),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          AspectRatio(
+            aspectRatio: 1,
+            child: switch (_status) {
+              CosmoImageJobStatus.processing => _ImageSquareNotice(
+                icon: null,
+                message: 'بجهّز الصورة دلوقتي... ممكن تاخد دقيقة',
+              ),
+              CosmoImageJobStatus.blocked => const _ImageSquareNotice(
+                icon: Icons.block_outlined,
+                message: 'الصورة اترفضت لأسباب أمان، جرّب وصفًا مختلفًا',
+              ),
+              CosmoImageJobStatus.failed => const _ImageSquareNotice(
+                icon: Icons.image_not_supported_outlined,
+                message: 'ما قدرتش أولّد الصورة، جرّب تاني',
+              ),
+              CosmoImageJobStatus.succeeded => Image.network(
+                _url!,
+                fit: BoxFit.cover,
+                // The square is drawn from the original's address; the
+                // decode is held near phone width so a large picture
+                // does not sit in memory at full size.
+                cacheWidth: 1080,
+                semanticLabel: caption.isEmpty ? 'صورة من Cosmo' : caption,
+                loadingBuilder: (context, child, progress) => progress == null
+                    ? child
+                    : const _ImageSquareNotice(
+                        icon: null,
+                        message: 'بجهّز الصورة دلوقتي... ممكن تاخد دقيقة',
+                      ),
+                errorBuilder: (context, error, stackTrace) =>
+                    const _ImageSquareNotice(
+                      icon: Icons.broken_image_outlined,
+                      message: 'تعذر عرض الصورة هنا. نزّلها بالأصلية من الزر اللي تحت.',
+                    ),
+              ),
+            },
+          ),
+          Padding(
+            padding: const EdgeInsets.all(QsSpace.md),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: QsBidiText(
+                        caption.isEmpty ? 'صورة من Cosmo' : caption,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: QsType.body(t)
+                            .copyWith(fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                    if (_status == CosmoImageJobStatus.succeeded) ...[
+                      const SizedBox(width: QsSpace.sm),
+                      QsPrimaryButton(
+                        label: _downloading ? 'بنفتحها…' : 'تنزيل الأصلية',
+                        icon: _downloading ? null : Icons.download_rounded,
+                        busy: _downloading,
+                        height: 44,
+                        expand: false,
+                        onPressed: _downloading ? null : _download,
+                      ),
+                    ],
+                  ],
+                ),
+                if (_note != null) ...[
+                  const SizedBox(height: QsSpace.sm),
+                  Text(
+                    _note!,
+                    style: QsType.micro(t).copyWith(color: t.inkSoft),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// What fills the square before the picture does — or instead of it: a
+/// spinner while it is being made, an icon and the reason when it cannot
+/// be shown.
+class _ImageSquareNotice extends StatelessWidget {
+  const _ImageSquareNotice({required this.icon, required this.message});
+
+  final IconData? icon;
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return ColoredBox(
+      color: t.paperDeep,
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(QsSpace.lg),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (icon == null)
+                CircularProgressIndicator(color: t.accent)
+              else
+                Icon(icon, size: 34, color: t.brick),
+              const SizedBox(height: QsSpace.md),
+              Text(
+                message,
+                textAlign: TextAlign.center,
+                style: QsType.body(t).copyWith(fontWeight: FontWeight.w700),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Questions Cosmo designed as pages: page cards side by side in the
+/// chat, the answers on their own last page when they were asked for,
+/// and one styled PDF of the whole set through the same saver a
+/// generated file uses.
+class CosmoQuestionPagesCard extends StatefulWidget {
+  const CosmoQuestionPagesCard({super.key, required this.spec, this.pdfSaver});
+
+  final CosmoQuestionPagesAction spec;
+
+  /// Saves the PDF. Null in the app, where the styled-PDF door does it.
+  final Future<String?> Function({
+    required String title,
+    required String markdown,
+  })?
+  pdfSaver;
+
+  @override
+  State<CosmoQuestionPagesCard> createState() => _CosmoQuestionPagesCardState();
+}
+
+class _CosmoQuestionPagesCardState extends State<CosmoQuestionPagesCard> {
+  bool _busy = false;
+  String? _note;
+
+  Future<void> _downloadPdf() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _note = null;
+    });
+    try {
+      final saved = await (widget.pdfSaver ?? saveCosmoStyledPdf)(
+        title: widget.spec.title,
+        markdown: widget.spec.toMarkdown(),
+      );
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _note = saved == null
+            ? 'مفيش ملف اتحفظ. اضغط تاني واختار مكان الحفظ.'
+            : 'اتحفظ «${saved.split('/').last}» في المكان اللي اخترته، PDF جاهز للمذاكرة والطباعة.';
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _note = 'تعذر إنشاء الـPDF دلوقتي. جرّب تاني.';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final spec = widget.spec;
+    final pages = <List<int>>[
+      for (var start = 0; start < spec.questions.length; start += 5)
+        [
+          for (
+            var i = start;
+            i < math.min(start + 5, spec.questions.length);
+            i++
+          )
+            i,
+        ],
+    ];
+    final answered = [
+      for (var i = 0; i < spec.questions.length; i++)
+        if ((spec.questions[i].answer ?? '').trim().isNotEmpty) i,
+    ];
+    final showAnswers = spec.includeAnswers && answered.isNotEmpty;
+    final pageCount = pages.length + (showAnswers ? 1 : 0);
+    return Container(
+      margin: const EdgeInsets.only(top: QsSpace.sm),
+      padding: const EdgeInsets.all(QsSpace.md),
+      decoration: BoxDecoration(
+        color: t.paper,
+        borderRadius: BorderRadius.circular(QsRadius.tile),
+        border: Border.all(color: t.brass),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const QsIconTile(icon: Icons.fact_check_outlined, size: 38),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    QsBidiText(
+                      spec.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: QsType.body(t)
+                          .copyWith(fontWeight: FontWeight.w800),
+                    ),
+                    Text(
+                      '${spec.questions.length} سؤال · ${spec.includeAnswers ? 'الإجابات في آخر صفحة' : 'أسئلة بس'}',
+                      style: QsType.micro(t),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: QsSpace.md),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final pageWidth = (constraints.maxWidth * 0.88).clamp(
+                240.0,
+                320.0,
+              );
+              return SizedBox(
+                height: 430,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: pageCount,
+                  separatorBuilder: (context, index) =>
+                      const SizedBox(width: QsSpace.sm),
+                  itemBuilder: (context, index) => SizedBox(
+                    width: pageWidth,
+                    child: index < pages.length
+                        ? _QuestionPage(
+                            title: spec.title,
+                            page: index + 1,
+                            pageCount: pageCount,
+                            children: [
+                              for (final i in pages[index])
+                                _PageQuestion(
+                                  number: i + 1,
+                                  question: spec.questions[i],
+                                ),
+                            ],
+                          )
+                        : _QuestionPage(
+                            title: 'الإجابات',
+                            page: index + 1,
+                            pageCount: pageCount,
+                            children: [
+                              for (final i in answered)
+                                _PageAnswer(
+                                  number: i + 1,
+                                  answer: spec.questions[i].answer!,
+                                ),
+                            ],
+                          ),
+                  ),
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: QsSpace.md),
+          QsPrimaryButton(
+            label: _busy ? 'بنجهّز الـPDF…' : 'تحميل PDF',
+            icon: _busy ? null : Icons.picture_as_pdf_outlined,
+            busy: _busy,
+            height: 48,
+            onPressed: _busy ? null : _downloadPdf,
+          ),
+          if (_note != null) ...[
+            const SizedBox(height: QsSpace.sm),
+            Text(_note!, style: QsType.micro(t).copyWith(color: t.inkSoft)),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// One designed page: its title, its questions scrolling inside the page
+/// when they run long, and its place in the set at the foot.
+class _QuestionPage extends StatelessWidget {
+  const _QuestionPage({
+    required this.title,
+    required this.page,
+    required this.pageCount,
+    required this.children,
+  });
+
+  final String title;
+  final int page;
+  final int pageCount;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Container(
+      padding: const EdgeInsets.all(QsSpace.md),
+      decoration: BoxDecoration(
+        color: t.paperRaised,
+        borderRadius: BorderRadius.circular(QsRadius.tile),
+        border: Border.all(color: t.lineStrong),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          QsBidiText(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: QsType.cardTitle(t).copyWith(color: t.accent),
+          ),
+          const SizedBox(height: QsSpace.sm),
+          Divider(height: 1, color: t.brass),
+          const SizedBox(height: QsSpace.md),
+          Expanded(
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: children,
+              ),
+            ),
+          ),
+          const SizedBox(height: QsSpace.sm),
+          Text(
+            'صفحة $page من $pageCount',
+            textAlign: TextAlign.center,
+            style: QsType.micro(t).copyWith(color: t.inkFaint),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// One question on its page: the number in its medallion, the words
+/// exactly as Cosmo wrote them, the options lettered under them.
+class _PageQuestion extends StatelessWidget {
+  const _PageQuestion({required this.number, required this.question});
+
+  final int number;
+  final CosmoQuestionPageQuestion question;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    const letters = ['أ', 'ب', 'ج', 'د', 'هـ', 'و'];
+    return Padding(
+      padding: const EdgeInsets.only(bottom: QsSpace.md),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 26,
+                height: 26,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: t.primaryFill,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: t.brass),
+                ),
+                child: Text(
+                  '$number',
+                  style: QsType.micro(
+                    t,
+                  ).copyWith(color: t.onPrimary, fontWeight: FontWeight.w800),
+                ),
+              ),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: QsBidiText(
+                  question.text,
+                  style: QsType.body(t)
+                      .copyWith(fontWeight: FontWeight.w700, height: 1.55),
+                ),
+              ),
+            ],
+          ),
+          for (var i = 0; i < question.options.length; i++)
+            Padding(
+              padding: const EdgeInsetsDirectional.only(
+                start: 36,
+                top: QsSpace.xs,
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    i < letters.length ? '${letters[i]})' : '${i + 1})',
+                    style: QsType.body(t)
+                        .copyWith(color: t.accent, fontWeight: FontWeight.w800),
+                  ),
+                  const SizedBox(width: QsSpace.xs),
+                  Expanded(
+                    child: QsBidiText(
+                      question.options[i],
+                      style: QsType.body(t).copyWith(height: 1.55),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// One answer on the answers page, numbered back to its question.
+class _PageAnswer extends StatelessWidget {
+  const _PageAnswer({required this.number, required this.answer});
+
+  final int number;
+  final String answer;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: QsSpace.sm),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.check_circle_outline_rounded, size: 18, color: t.success),
+          const SizedBox(width: QsSpace.xs),
+          Expanded(
+            child: QsBidiText(
+              '$number. $answer',
+              style: QsType.body(t).copyWith(height: 1.55),
+            ),
+          ),
         ],
       ),
     );

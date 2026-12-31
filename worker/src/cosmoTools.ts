@@ -139,6 +139,85 @@ export function detectFileIntent(prompt: string, hasAttachment = false): boolean
   return hasAttachment || !FILE_FROM_SOURCE.test(text);
 }
 
+/**
+ * Whether the words themselves point at the attachment as the source. A stale attachment from an
+ * earlier turn of the same chat is re-sent by the clients on every follow-up, so its mere presence
+ * must never hijack a request that names its own topic: «اعمل PDF صفحة واحدة فيه ملخص التهاب الضرع
+ * في 5 نقط» after a meat-cover.png turn was answered with extract/generate/explain choices about
+ * the picture instead of the PDF he asked for (live 2026-12-31). Only a prompt that points at the
+ * file («من الملف ده»، «لخص المرفق»، «الصورة دي») makes the attachment the subject.
+ */
+const ATTACHMENT_REFERENCE = /(من\s+(?:هذا\s+|ده\s+|ال)?(?:ملف|مرفق|صورة|pdf)|المرفق|الملف\s+(?:المرفق|ده|هذا|اللي)|الصورة\s+(?:دي|هذه|المرفقة)|المحاضرة\s+(?:دي|المرفقة)|اللي\s+(?:رفعته|بعته|ارفقته|أرفقته)|from\s+(?:the|this)\s+(?:file|attachment|pdf|image)|attached\s+(?:file|image|pdf))/i;
+export function fileRequestReferencesAttachment(prompt: string): boolean {
+  return ATTACHMENT_REFERENCE.test(String(prompt || '').slice(0, 2000));
+}
+
+/** The format the member named, pdf unless he named another one the create_file tool can build. */
+export function fileFormatFromPrompt(prompt: string): 'pdf' | 'txt' | 'md' | 'csv' {
+  const text = String(prompt || '').slice(0, 2000);
+  if (/\bcsv\b/i.test(text)) return 'csv';
+  if (/\btxt\b|ملف\s+نصي/i.test(text)) return 'txt';
+  if (/\bmarkdown\b|\bmd\b/i.test(text)) return 'md';
+  return 'pdf';
+}
+
+const WEB_SEARCH_INTENT = /(ابحث|ابحثلي|ابحثي|دوّر|دور\s*(?:لي|على)|بحث\s*(?:على|في)\s*(?:النت|الإنترنت|الانترنت|الويب)|على\s*(?:النت|الإنترنت|الانترنت|الويب)|في\s+الويب|آخر\s+الأخبار|اخر\s+الاخبار|سعر\s+.+\s+(?:النهارده|النهاردة|اليوم|دلوقتي)|web\s*search|search\s+(?:the\s+)?(?:web|internet|online)|latest\s+news)/i;
+/**
+ * An explicit «search the web» turn. These turns are excluded from the gateway pool (it has no
+ * tools), so the routes must send them to the tool turn instead of reporting a gateway failure:
+ * «ابحث في الويب عن سعر الدولار النهارده» died twice behind the generic unavailable line because
+ * the pool exclusion returned null with no failure reason and personal-Muse mode read that as a
+ * gateway outage (live 2026-12-31). Only the head is checked: the web client appends the search
+ * results it already fetched after the member's own words.
+ */
+export function detectWebSearchIntent(prompt: string): boolean {
+  const text = String(prompt || '').trim();
+  if (!text) return false;
+  return WEB_SEARCH_INTENT.test(text.slice(0, 600));
+}
+
+/** The query inside «ابحث في الويب عن X وقولي المصدر»: the member's subject, not the instruction. */
+export function webSearchQueryFromPrompt(prompt: string): string {
+  const firstLine = String(prompt || '').split(/\r?\n/)[0].trim();
+  const cleaned = firstLine
+    .replace(/^(?:ابحث|ابحثلي|ابحثي|دوّر|دور)\s*(?:لي\s*)?(?:في\s+الويب\s*)?(?:على\s+النت\s*)?(?:عن\s+|على\s+)?/i, '')
+    .replace(/^(?:web\s*search|search\s+(?:the\s+)?(?:web|internet|online)(?:\s+for)?)\s*/i, '')
+    .replace(/\s*(?:وقولي|وقوللي|وهات|مع)\s+(?:المصدر|المصادر|رابط المصدر).*$/i, '')
+    .replace(/\s*(?:and\s+)?(?:cite|with)\s+(?:the\s+)?sources?.*$/i, '')
+    .trim();
+  return (cleaned || firstLine).slice(0, 300);
+}
+
+/**
+ * Why a web search failed, in the member's language, from the provider's own signal. The search
+ * route and the tool both use it: a quota, a dead key, a timeout and a provider outage are
+ * different facts and none of them is «كوزمو مش متاح دلوقتي».
+ */
+export function webSearchFailureText(error: unknown): string {
+  const detail = error instanceof Error ? `${error.name} ${error.message}` : String(error || '');
+  const status = /\((\d{3})\)|status[:\s]+(\d{3})/i.exec(detail);
+  const code = Number(status?.[1] || status?.[2] || 0);
+  if (/not configured|not enabled|غير مفعّل/i.test(detail)) {
+    return 'بحث الويب غير مفعّل حاليًا على السيرفر (مفتاح مزود البحث مش موجود)، فمش هقدر أجيب معلومة حديثة بمصدر دلوقتي.';
+  }
+  if (code === 401 || code === 403) {
+    return 'مزود البحث رفض مفتاح السيرفر، فالبحث واقف من عندنا مش من عندك. جرّب تاني بعد شوية، ولو اتكررت بلغنا إن البحث بيرفض المفتاح.';
+  }
+  if (code === 429 || /quota|rate.?limit|too many/i.test(detail)) {
+    return 'حصة مزود البحث خلصت أو وصلت لحدها دلوقتي، فمش هقدر أبحث في الويب اللحظة دي. جرّب تاني بعد شوية.';
+  }
+  if (/abort|timeout|timed out/i.test(detail)) {
+    return 'البحث أخد وقت أطول من المسموح ومكملش، فمفيش نتائج وصلت. جرّب تبعت البحث تاني.';
+  }
+  if (code >= 500) {
+    return `مزود البحث نفسه واقع دلوقتي (خطأ ${code} من عنده)، فمفيش نتائج. جرّب تاني بعد شوية.`;
+  }
+  if (code >= 400) {
+    return `مزود البحث رفض الطلب (خطأ ${code}). جرّب تصيغ البحث بشكل تاني.`;
+  }
+  return 'البحث في الويب فشل قبل ما توصل نتائج، ومفيش مصدر أقدر أبني عليه إجابة. جرّب تاني بعد شوية.';
+}
+
 export const COSMO_FILE_NUDGE = 'المستخدم يطلب ملفًا جديدًا تنشئه أنت. نفّذ الآن بنداء create_file فقط، بدون أي نص آخر. اكتب في content الملخص الكامل والمرتب لمحتوى الملف المرفق الفعلي (كل الأقسام والأمثلة والمعادلات المهمة فيه، لا تخترع)، بلغة طلب المستخدم، وأبقِ المصطلحات العلمية بالإنجليزية بين قوسين عند أول ظهور. نظّمه بعنوان قصير وواضح: # لكل قسم أساسي و## للعناوين الفرعية، والتعريفات «> تعريف:»، وفي نهاية كل قسم «> اسكيمة الحفظ:»، والمعادلات «> معادلة:»، وتنبيهات الامتحان «> تنبيه امتحان:» (من المحتوى الفعلي فقط، بدون اختراع)، والمقارنات جداول ماركداون، والنقاط الأساسية نقاطًا تبدأ بـ - . والمطلوب الافتراضي pdf إلا إذا طلب غيره. اكتب الرد كله هكذا فقط: <tool_call>{"name":"create_file","args":{"format":"pdf","title":"عنوان الملف","content":"المحتوى الكامل"}}</tool_call>';
 
 /** Any tag-shaped block the model invents (tool calls, results, snake_case pseudo-tags) must never reach the user as text. */
@@ -192,7 +271,7 @@ export function isClarifyingQuestion(text: string): boolean {
  * made only of these names nothing to write about, and a file built from it is the model's invention.
  */
 const SUBJECT_STOPWORDS = new Set([
-  'ملف', 'ملفات', 'ملفين', 'ورقة', 'شيت', 'قائمة', 'pdf', 'txt', 'md', 'csv', 'doc', 'docx', 'word', 'excel', 'pptx',
+  'ملف', 'ملفات', 'ملفين', 'ورقة', 'صفحة', 'صفحات', 'شيت', 'قائمة', 'pdf', 'txt', 'md', 'csv', 'doc', 'docx', 'word', 'excel', 'pptx',
   'شرح', 'اشرح', 'اشرحلي', 'اشرحهولي', 'شرحلي', 'لخص', 'لخصلي', 'تلخيص', 'ملخص', 'ملخصلي', 'ملخصه', 'نقط', 'نقاط',
   'اكتب', 'اكتبلي', 'اكتبهولي', 'اعمل', 'اعملي', 'اعمللي', 'اعملولي', 'اعملهولي', 'جهز', 'جهزلي', 'جهزليلي',
   'عايز', 'عاوز', 'عايزه', 'عاوزة', 'محتاج', 'محتاجة', 'حابب', 'حابة', 'عندي', 'عندك',
@@ -231,15 +310,27 @@ export function cosmoAttachedFileChoicesText(attachmentName?: string): string {
   return `قرأت ${label}، فمش هسألك هو عن إيه. تحب أعمل إيه منه بالظبط: أستخرج أسئلته كما هي في اختبار، ولا أولّد أسئلة جديدة من محتواه، ولا أشرحه/ألخّصه؟`;
 }
 
+/** The topic was specified and delivery still failed: say that, never re-ask what he already said. */
+export const COSMO_FILE_DELIVERY_FAILED_TEXT = 'ما قدرتش أجهّز الملف المرة دي، ومفيش ملف اتعمل. طلبك واضح، فمش هسألك عنه تاني — ابعته مرة كمان وأنا أجهّزه.';
+
 export function enforceFileTruth(
   text: string,
   madeFile: boolean,
   attemptedDelivery: boolean,
   toolErrored = false,
   attachedFileName?: string | null,
+  prompt?: string,
 ): string {
   const clean = sanitizeCosmoText(text);
   if (madeFile) return clean;
+  // A request that names its own topic («ملخص التهاب الضرع في 5 نقط») is never answered by asking
+  // what the file should be about, and never by choices about a stale attachment from an earlier
+  // turn. If no card was produced, that is a delivery failure and it is named as one.
+  const specifiedStandalone = Boolean(prompt && hasPointableSubject(prompt) && !fileRequestReferencesAttachment(prompt));
+  if (specifiedStandalone && attemptedDelivery) return COSMO_FILE_DELIVERY_FAILED_TEXT;
+  if (specifiedStandalone && (clean === COSMO_ASK_TOPIC_TEXT || /الملف يكون عن إيه|إيه اللي تحب يكون جواه/.test(clean))) {
+    return COSMO_FILE_DELIVERY_FAILED_TEXT;
+  }
   // Owner screenshot 2026-12-28: the file was attached and read («قرأت 4 صفحات»), yet the reply asked what
   // the file should be about. An attached/read file IS the subject: never ask its topic; offer concrete
   // actions on its actual content instead.
@@ -259,7 +350,38 @@ export function enforceFileTruth(
   return attemptedDelivery || FILE_CLAIM.test(clean) ? COSMO_FILE_FAILED_TEXT : clean;
 }
 
-/** One retry that forces the model to deliver the file through the real tool. */
+/**
+ * The instruction for the delivery round. A standalone request carries its topic in the member's
+ * own words, so the round says so and tells the model to ignore any attachment an earlier turn
+ * left in the chat; the old nudge always said «summarise the attached file», which is how a named
+ * topic got hijacked by a stale picture. An attachment-referenced request keeps the original nudge.
+ */
+export function buildCosmoFileContentInstruction(prompt: string): string {
+  const request = String(prompt || '').trim().slice(0, 1000);
+  const format = fileFormatFromPrompt(request);
+  if (request && !fileRequestReferencesAttachment(request)) {
+    return `طلب المستخدم بالنص: «${request}». الموضوع والمحتوى المطلوب محددين في الطلب نفسه، فممنوع تسأل الملف يكون عن إيه أو إيه اللي جواه، وتجاهل أي ملف أو صورة مرفقة من رسالة سابقة في المحادثة دي لأنها مش موضوع الطلب. اكتب محتوى الملف النهائي فقط، جاهزًا للتسليم بلغة المستخدم وبنفس العدد والحجم اللي طلبه (لو قال صفحة واحدة أو عدد نقط معين التزم بيه)، وابدأ بعنوان رئيسي قصير في سطر يبدأ بـ # ، والنقاط الأساسية تبدأ بـ - ، وبدون أي مقدمة موجهة للمستخدم وبدون tool_call وبدون JSON. الصيغة المطلوبة: ${format}.`;
+  }
+  return `المستخدم يطلب ملفًا جديدًا من الملف المرفق في المحادثة. اكتب محتوى الملف النهائي فقط كنص ماركداون، بدون tool_call وبدون JSON وبدون مقدمة موجهة للمستخدم، وهيتغلّف في ملف ${format} على السيرفر. المحتوى هو الملخص الكامل والمرتب لمحتوى الملف المرفق الفعلي (كل الأقسام والأمثلة والمعادلات المهمة فيه، لا تخترع)، بلغة طلب المستخدم، وبعنوان قصير وواضح: # لكل قسم أساسي و## للعناوين الفرعية، والتعريفات «> تعريف:»، وفي نهاية كل قسم «> اسكيمة الحفظ:»، والمعادلات «> معادلة:»، وتنبيهات الامتحان «> تنبيه امتحان:» (من المحتوى الفعلي فقط)، والمقارنات جداول ماركداون، والنقاط الأساسية نقاطًا تبدأ بـ - . ممنوع تسأل عن الموضوع: الملف المرفق هو الموضوع.`;
+}
+
+function fileTitleFromContent(content: string, prompt: string): string {
+  const heading = /^#\s+(.+)$/m.exec(content)?.[1]?.replace(/[*_`]/g, '').trim();
+  if (heading) return heading.slice(0, 120);
+  const cleaned = String(prompt || '')
+    .replace(/(اعمل|أعمل|اعملي|أعملي|جهز|جهّز|اكتب|اكتبلي|طلع|طلّع|لخص|لخّص|ملخص|فيه|في|ملف|\bpdf\b|بي\s?دي\s?اف|\btxt\b|\bcsv\b|صفحة واحدة|صفحة|واحدة)/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return (cleaned || 'ملف كوزمو').slice(0, 120);
+}
+
+/**
+ * One delivery round that ends with a real file action. The model is asked for the file's content
+ * as plain markdown and the server wraps it into the create_file action itself: the old round
+ * demanded one giant JSON tool block, and a single unescaped quote or a clarifying question in
+ * place of the block meant no card at all, twice in a row on a fully specified request. A model
+ * that still answers with a create_file tool block is honoured through the same tool.
+ */
 export async function deliverFileViaTool(
   env: Env,
   work: any[],
@@ -267,16 +389,47 @@ export async function deliverFileViaTool(
   ctx: CosmoToolContext,
   genOptions: Record<string, unknown>,
 ): Promise<{ outcome: CosmoToolOutcome; retryText: string } | null> {
+  const prompt = String(ctx.prompt || '');
+  const instruction = buildCosmoFileContentInstruction(prompt);
+  const toolCtx: CosmoToolContext = prompt && !fileRequestReferencesAttachment(prompt)
+    ? { ...ctx, requestText: prompt }
+    : ctx;
   try {
-    const next = [...work, { role: 'assistant', content: priorText || '...' }, { role: 'user', content: COSMO_FILE_NUDGE }];
+    const next = [...work, ...(priorText ? [{ role: 'assistant', content: priorText }] : []), { role: 'user', content: instruction }];
     const retry = await generateWithProviderChain(env, next, { timeoutMs: 90_000, ...genOptions } as never);
     const call = parseToolCall(retry.text);
-    if (!call || call.name !== 'create_file') return null;
-    return { outcome: await runCosmoTool(call, ctx), retryText: retry.text };
+    if (call?.name === 'create_file') {
+      const outcome = await runCosmoTool(call, toolCtx);
+      if (outcome.action) return { outcome, retryText: retry.text };
+      // A placeholder/refused tool call still leaves the content route: fall through with its
+      // outcome kept, so an ask-topic refusal is not lost when nothing better arrives.
+      const wrapped = await wrapFileContent(retry.text, prompt, toolCtx);
+      return wrapped ? { outcome: wrapped, retryText: retry.text } : { outcome, retryText: retry.text };
+    }
+    const wrapped = await wrapFileContent(retry.text, prompt, toolCtx);
+    return wrapped ? { outcome: wrapped, retryText: retry.text } : null;
   } catch (error) {
     console.warn('cosmo file delivery retry failed', error);
     return null;
   }
+}
+
+/** Plain model text that really is file content, wrapped into the validated create_file action. */
+async function wrapFileContent(text: string, prompt: string, ctx: CosmoToolContext): Promise<CosmoToolOutcome | null> {
+  const content = sanitizeCosmoText(String(text || ''))
+    .replace(/^```(?:markdown|md|text)?\s*\n?/i, '')
+    .replace(/\n?```\s*$/, '')
+    .trim()
+    .slice(0, 40_000);
+  // A question back, an ask-topic line, or a stub is not a file: wrapping it would hand over a
+  // card whose page asks the member to specify what he already specified.
+  if (content.length < 80 || isClarifyingQuestion(content) || looksLikePlaceholderFile(content)) return null;
+  if (/الملف يكون عن إيه|إيه اللي تحب يكون جواه/.test(content)) return null;
+  const outcome = await runCosmoTool(
+    { name: 'create_file', args: { format: fileFormatFromPrompt(prompt), title: fileTitleFromContent(content, prompt), content } },
+    ctx,
+  );
+  return outcome.action ? outcome : null;
 }
 
 export interface QuizIntent { topic: string; amount: number; difficulty: string; mode: 'generate' | 'extract' }
@@ -524,6 +677,8 @@ export interface CosmoToolContext {
   state?: { read: boolean };
   /** What the request itself says: the person's own words, the attachment text, and the recent turns. */
   requestText?: string;
+  /** The member's own words for this turn alone, so a named topic is never read off stale context. */
+  prompt?: string;
   /**
    * The client asked the server to own the quiz job rather than hand it an action to run itself.
    * Only a request that carries a file can be handed off: a job needs a source in storage.
@@ -615,8 +770,26 @@ export async function runCosmoTool(call: CosmoToolCall, ctx: CosmoToolContext): 
     if (name === 'web_search') {
       const query = str(args.query, 300);
       if (!query) return fail('بحث غير صالح', 'الاستعلام غير صالح.');
-      if (!isWebSearchEnabled(ctx.env)) return fail('البحث غير متاح', 'بحث الويب غير مفعّل حاليًا.');
-      const results = await searchWebWithTavily(ctx.env, query);
+      if (!isWebSearchEnabled(ctx.env)) return fail('البحث غير متاح', 'بحث الويب غير مفعّل حاليًا على السيرفر (مفتاح مزود البحث مش موجود)، فمش هقدر أجيب معلومة حديثة بمصدر دلوقتي.');
+      // The same daily cap the /api/ai/search route counts, so the tool path cannot bypass it
+      // when the client's own search already failed on quota.
+      const quota = await checkAiDailyCap(ctx.env, ctx.userId, 'web_search');
+      if (!quota.ok) return fail('وصلت لحد البحث اليومي', quota.message || 'وصلت للحد اليومي للبحث على الويب.');
+      let results;
+      try {
+        results = await searchWebWithTavily(ctx.env, query);
+      } catch (error) {
+        // A known cause is named in Egyptian Arabic, never collapsed into «مش متاح دلوقتي».
+        return fail('البحث فشل', webSearchFailureText(error));
+      }
+      // The cap counts these rows, so every paid search writes one, whichever path ran it.
+      await logAiPerformance(ctx.env, ctx.authHeader || '', {
+        user_id: ctx.userId,
+        operation: 'web_search',
+        provider: 'tavily',
+        status: 'success',
+        latency_ms: 0,
+      }).catch(() => undefined);
       return {
         ok: true,
         label: `بحثت في الويب (${results.length})`,

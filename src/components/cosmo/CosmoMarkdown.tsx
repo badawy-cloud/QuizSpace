@@ -17,7 +17,7 @@ const ACCENT = '#007472';
  * marker inside it, and drops a ** that never closes rather than printing it.
  */
 // `==نص==` is the one colour mark Cosmo is told to use: a key term or a result the eye should land on first.
-const INLINE_TOKEN = /(`[^`]+`)|(\[[^\]]+\]\([^)]+\))|(https?:\/\/[^\s<>()[\]{}"']+)|(\*\*\*(?=[^*\s])[\s\S]*?[^\s*]\*\*\*)|(\*\*(?=[^*\s])[\s\S]*?[^\s*]\*\*)|(==(?=[^=\s])[\s\S]*?[^\s=]==)|(~~(?=[^~\s])[\s\S]*?[^\s~]~~)|(\*(?=[^*\s])[^*\s](?:[^*]*?[^\s*])?\*)|(_(?=[^_\s])[^_\s](?:[^_]*?[^\s_])?_)/g;
+const INLINE_TOKEN = /(`[^`]+`)|(!\[[^\]]*\]\([^)]+\))|(\[[^\]]+\]\([^)]+\))|(https?:\/\/[^\s<>()[\]{}"']+)|(\*\*\*(?=[^*\s])[\s\S]*?[^\s*]\*\*\*)|(\*\*(?=[^*\s])[\s\S]*?[^\s*]\*\*)|(==(?=[^=\s])[\s\S]*?[^\s=]==)|(~~(?=[^~\s])[\s\S]*?[^\s~]~~)|(\*(?=[^*\s])[^*\s](?:[^*]*?[^\s*])?\*)|(_(?=[^_\s])[^_\s](?:[^_]*?[^\s_])?_)/g;
 
 /** Only destinations a reply may actually send the reader to. A model-written
  *  `javascript:`/`data:` href renders as its label text, never as a live link. */
@@ -64,6 +64,37 @@ function CosmoAudioLink({ href, label, theme }: { href: string; label: string; t
   return <CosmoAudioPlayer src={href} theme={theme} onUnplayable={() => setUnplayable(true)} />;
 }
 
+/** A markdown image only renders in place when its destination is plainly an image:
+ *  https (or an internal path) with an image extension. Anything else — http, data:,
+ *  javascript:, a page link dressed as an image — stays a link or label text. */
+export function safeCosmoImageSrc(href: string): string | null {
+  const trimmed = href.trim();
+  if (!(trimmed.startsWith('/') && !trimmed.startsWith('//')) && !/^https:\/\//i.test(trimmed)) return null;
+  try {
+    const url = new URL(trimmed, 'https://quiz-space.live');
+    return /\.(?:png|jpe?g|gif|webp|avif)$/i.test(url.pathname) ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A small square image where the reply put it; a dead one falls back to its label as a link. */
+function CosmoInlineImage({ src, alt, theme }: { src: string; alt: string; theme: CosmoPalette }) {
+  const [failed, setFailed] = React.useState(false);
+  if (failed) return <CosmoLink href={src} label={alt || 'صورة'} theme={theme} />;
+  return (
+    <img
+      src={src}
+      alt={alt}
+      loading="lazy"
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className="my-2 block aspect-square w-40 max-w-full rounded-2xl border object-cover"
+      style={{ borderColor: theme.BORDER_SOFT }}
+    />
+  );
+}
+
 export function renderInlineMd(line: string, keyPrefix: string, theme: CosmoPalette): React.ReactNode[] {
   const parts: React.ReactNode[] = [];
   const pushText = (text: string) => {
@@ -93,6 +124,18 @@ export function renderInlineMd(line: string, keyPrefix: string, theme: CosmoPale
           {piece.slice(1, -1)}
         </code>
       );
+    } else if (piece.startsWith('![')) {
+      const imageMatch = piece.match(/^!\[([^\]]*)\]\((\S+)(?:\s+"[^"]*")?\)$/);
+      const alt = imageMatch ? imageMatch[1] : '';
+      const src = imageMatch ? safeCosmoImageSrc(imageMatch[2]) : null;
+      if (src) {
+        parts.push(<CosmoInlineImage key={`${keyPrefix}-image-${index}`} src={src} alt={alt} theme={theme} />);
+      } else {
+        // Not a safe image destination: keep the old reading, a link carrying the alt text.
+        const href = imageMatch ? safeCosmoHref(imageMatch[2]) : null;
+        if (href) parts.push(<CosmoLink key={`${keyPrefix}-link-${index}`} href={href} label={alt || href} theme={theme} />);
+        else pushText(alt);
+      }
     } else if (piece.startsWith('[') || /^https?:\/\//.test(piece)) {
       const linkMatch = piece.startsWith('[') ? piece.match(/^\[([^\]]+)\]\(([^)]+)\)$/) : null;
       // A bare URL keeps its trailing sentence punctuation outside the link.

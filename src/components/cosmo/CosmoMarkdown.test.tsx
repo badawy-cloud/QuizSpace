@@ -2,7 +2,7 @@
 import React from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, render } from '@testing-library/react';
-import { FormattedText, renderInlineMd, safeCosmoHref } from './CosmoMarkdown';
+import { FormattedText, renderInlineMd, safeCosmoHref, safeCosmoImageSrc } from './CosmoMarkdown';
 import type { CosmoPalette } from './CosmoPalette';
 
 afterEach(cleanup);
@@ -220,5 +220,38 @@ describe('a PDF link and the daily limit in a reply', () => {
     expect(hoursUntilMidnight(new Date(2026, 11, 27, 20, 30))).toBe(4);
     const { container } = render(<FormattedText text={'وصلت للحد اليومي لطلبات كوزمو (120 طلب في اليوم).'} fg={THEME.FG} theme={THEME} />);
     expect(container.querySelector('[data-testid="cosmo-daily-limit"]')?.textContent).toMatch(/بيتجدد بعد/);
+  });
+});
+
+describe('a markdown image in a reply', () => {
+  it('renders a small square image in place instead of a link', () => {
+    const { container } = render(
+      <FormattedText text={'دي الخلية:\n![رسم الخلية](https://quiz-space.live/img/cell.png?sig=1)\nلاحظ النواة.'} fg={THEME.FG} theme={THEME} />,
+    );
+    const img = container.querySelector('img');
+    expect(img?.getAttribute('src')).toBe('https://quiz-space.live/img/cell.png?sig=1');
+    expect(img?.getAttribute('alt')).toBe('رسم الخلية');
+    expect(img?.className).toContain('aspect-square');
+    expect(img?.className).toContain('w-40');
+    expect(container.querySelector('a')).toBeNull();
+    expect(container.textContent).not.toContain('![');
+    expect(container.textContent).toContain('لاحظ النواة.');
+  });
+
+  it('keeps an unsafe or non-image destination as a link or label, never an image', () => {
+    const page = render(<FormattedText text={'![الدرس](https://quiz-space.live/lesson)'} fg={THEME.FG} theme={THEME} />);
+    expect(page.container.querySelector('img')).toBeNull();
+    expect(page.container.querySelector('a')?.getAttribute('href')).toBe('https://quiz-space.live/lesson');
+    expect(page.container.querySelector('a')?.textContent).toBe('الدرس');
+
+    const script = render(<FormattedText text={'![اضغط](javascript:alert(1))'} fg={THEME.FG} theme={THEME} />);
+    expect(script.container.querySelector('img')).toBeNull();
+    expect(script.container.querySelector('a')).toBeNull();
+    expect(script.container.textContent).toContain('اضغط');
+
+    expect(safeCosmoImageSrc('http://example.com/cell.png')).toBeNull();
+    expect(safeCosmoImageSrc('data:image/png;base64,x')).toBeNull();
+    expect(safeCosmoImageSrc('https://example.com/cell.svg')).toBeNull();
+    expect(safeCosmoImageSrc('/img/cell.webp')).toBe('/img/cell.webp');
   });
 });

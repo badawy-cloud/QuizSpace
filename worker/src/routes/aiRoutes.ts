@@ -31,7 +31,7 @@ import { detectOutputLanguage, findLanguageMismatches, languageExamples, literal
 import { findStatementRows } from '../transcriptionQuestionShape';
 import { generateSectionText, isProviderBusy, mercury3Retired, providerMeetsTier, providerRetryAfterMs } from '../providerChain';
 import { runCosmoToolTurn } from '../cosmoToolTurn';
-import { personalMuseMode, tryCosmoGateway } from '../cosmoGateway';
+import { cosmoPoolEligible, personalMuseMode, tryCosmoGateway } from '../cosmoGateway';
 import { startFlowJob, finishFlowJob, reportFlowJobProgress } from '../extractionFlowJob';
 import type { FlowJobInput } from '../extractionFlowJob';
 import { capRowsToPaperNumbering, dropFailedOptionRows } from '../extraction/scanRowLimits';
@@ -119,7 +119,7 @@ import { createDeferredReply } from '../cosmoDeferred';
 import { wantsAudioReply, wantsPdfReply } from '../cosmoReplyMedia';
 import { DEFERRED_FILE_LIFETIME_MS, deferredFilePath, signFileToken, storeDeferredFile } from '../deferredFile';
 import { signSourceFile, uploadSourceFile } from '../cosmoQuizHandoff';
-import { COSMO_CONVERT_INSTRUCTION, COSMO_EDIT_INSTRUCTION, COSMO_MAX_TOOL_ROUNDS, COSMO_PDF_INSTRUCTION, COSMO_TOOL_INSTRUCTION, detectEditIntent, detectConvertIntent, detectPdfIntent, runCosmoEditLoop, runCosmoConvertLoop, runCosmoPdfLoop, COSMO_FILE_DONE_TEXT, fileDeliveryText, deliverFileViaTool, detectFileIntent, detectQuizIntent, detectImageIntent, detectQuestionPagesIntent, enforceFileTruth, parseToolCall, recoverUnkeptPromise, runCosmoTool } from '../cosmoTools';
+import { COSMO_CONVERT_INSTRUCTION, COSMO_EDIT_INSTRUCTION, COSMO_MAX_TOOL_ROUNDS, COSMO_PDF_INSTRUCTION, COSMO_TOOL_INSTRUCTION, detectEditIntent, detectConvertIntent, detectPdfIntent, runCosmoEditLoop, runCosmoConvertLoop, runCosmoPdfLoop, COSMO_FILE_DONE_TEXT, fileDeliveryText, deliverFileViaTool, detectFileIntent, detectQuizIntent, detectImageIntent, detectQuestionPagesIntent, enforceFileTruth, parseToolCall, recoverUnkeptPromise, runCosmoTool, detectWebSearchIntent, webSearchFailureText } from '../cosmoTools';
 import { json, routePath, type RouteContext, type RouteResult, isAuthenticated } from '../routes';
 import { IMAGE_PROMPT_MAX, readImageJob, submitImageJob } from '../providerImages';
 
@@ -2430,7 +2430,7 @@ export async function handleAiRoutes(
     }
     if (!isWebSearchEnabled(env)) {
       return json(
-        { error: 'Web search is not available right now. Please try again later.' },
+        { error: webSearchFailureText(new Error('Web search is not configured on the server.')), code: 'web_search_not_configured' },
         503,
         headers,
       );
@@ -2448,7 +2448,9 @@ export async function handleAiRoutes(
       return json({ query, results, searchedAt: new Date().toISOString() }, 200, headers);
     } catch (error) {
       console.error('Cosmo web search failed', error);
-      return json({ error: 'Web search is temporarily unavailable.' }, 502, headers);
+      // The real cause (quota, dead key, timeout, provider outage) reaches the member in
+      // Arabic; a generic unavailable line hid which one it was.
+      return json({ error: webSearchFailureText(error), code: 'web_search_failed' }, 502, headers);
     }
   }
 
@@ -2694,7 +2696,10 @@ export async function handleAiRoutes(
     // Plain text turns go to the isolated agent pool through the gateway first, with this chat's
     // full context; tool/file/quiz turns and answer review keep their existing paths, and a pool
     // timeout or daily limit falls back to the current models below.
-    if (!isAnswerReviewRequest && !hasAttachment && !detectFileIntent(body.prompt, false) && !detectQuizIntent(body.prompt) && !detectImageIntent(body.prompt) && !detectQuestionPagesIntent(body.prompt)) {
+    // Tool turns (web search above all) are pool-ineligible by design: they must fall through to
+    // the tool turn, never enter the gateway block where their exclusion read as a gateway
+    // failure and the member got the generic unavailable line (live 2026-12-31, dollar search).
+    if (!isAnswerReviewRequest && !hasAttachment && !detectFileIntent(body.prompt, false) && !detectQuizIntent(body.prompt) && !detectImageIntent(body.prompt) && !detectQuestionPagesIntent(body.prompt) && (body.cosmoExplain === true || cosmoPoolEligible(body.prompt))) {
       let gatewayFailure: CosmoGatewayFailure;
       const gateway = await tryCosmoGateway(env, { prompt: cosmoGatewayPrompt(body, preparedUserContent), history, conversationId: body.conversationId, userId: String(userId), explain: body.cosmoExplain === true }, { onFailure: reason => { gatewayFailure = reason; } });
       if (gateway) {
@@ -2735,7 +2740,11 @@ export async function handleAiRoutes(
       // guards those loops existed for are not in the loops: read-before-edit, the placeholder refusal and
       // the size and page review all live inside runCosmoTool. So the file turn runs the same loop the
       // streaming route runs, with the whole tool set, and only the keyword gate is gone.
-      const deterministicToolTurn = detectImageIntent(body.prompt) || detectQuestionPagesIntent(body.prompt);
+      // File and web-search turns are tool turns even with nothing attached: without this, a
+      // named-topic PDF fell to a plain provider reply plus one fragile JSON retry, and a web
+      // search had no tool to run at all.
+      const deterministicToolTurn = detectImageIntent(body.prompt) || detectQuestionPagesIntent(body.prompt)
+        || detectFileIntent(body.prompt, Boolean(att)) || detectWebSearchIntent(body.prompt);
       if ((att || deterministicToolTurn) && userId !== 'guest' && userId !== 'placeholder-user') {
         meta.setAiOperation('cosmo_chat');
         const work = [...messages];
@@ -2840,7 +2849,7 @@ export async function handleAiRoutes(
       const requestText = messages.filter((message: any) => message.role === 'user').slice(-4)
         .map((message: any) => (typeof message.content === 'string' ? message.content : ''))
         .join('\n');
-      const toolCtx = { env, request, userId: String(userId), isGuest: userId === 'guest' || userId === 'placeholder-user', requestText, attachment: attachmentInputs[0], attachments: attachmentInputs };
+      const toolCtx = { env, request, userId: String(userId), isGuest: userId === 'guest' || userId === 'placeholder-user', requestText, prompt: typeof body.prompt === 'string' ? body.prompt : '', attachment: attachmentInputs[0], attachments: attachmentInputs };
       const own = parseToolCall(text);
       const delivered = own?.name === 'create_file'
         ? { outcome: await runCosmoTool(own, toolCtx) }
@@ -2854,7 +2863,7 @@ export async function handleAiRoutes(
         text = fileDeliveryText(delivered.outcome.action);
       }
     }
-    if (!isAnswerReview) text = enforceFileTruth(text, madeFile, askedFile, toolErrored, attachmentInputs.length ? attachmentInputs[0].name : null);
+    if (!isAnswerReview) text = enforceFileTruth(text, madeFile, askedFile, toolErrored, attachmentInputs.length ? attachmentInputs[0].name : null, typeof body.prompt === 'string' ? body.prompt : undefined);
     let startedQuiz = false;
     if (!isAnswerReview && !madeFile) {
       const intent = detectQuizIntent(typeof body.prompt === 'string' ? body.prompt : '');
@@ -2984,7 +2993,7 @@ export async function handleAiRoutes(
           // Immediate, honest acknowledgement: the member sees the turn was
           // received in the first frame instead of silent keepalives.
           send({ cosmo_status: { stage: 'received' } });
-          if (!hasCosmoAttachment(body) && !detectFileIntent(body.prompt, false) && !detectQuizIntent(body.prompt) && !detectImageIntent(body.prompt) && !detectQuestionPagesIntent(body.prompt)) {
+          if (!hasCosmoAttachment(body) && !detectFileIntent(body.prompt, false) && !detectQuizIntent(body.prompt) && !detectImageIntent(body.prompt) && !detectQuestionPagesIntent(body.prompt) && (body.cosmoExplain === true || cosmoPoolEligible(body.prompt))) {
             let gatewayFailure: CosmoGatewayFailure;
             const gateway = await tryCosmoGateway(
               env,
@@ -3023,6 +3032,15 @@ export async function handleAiRoutes(
             messages,
             prompt: typeof body.prompt === 'string' ? body.prompt : '',
             attachmentName: typeof body.attachment?.name === 'string' ? body.attachment.name : undefined,
+            // The bytes travel too: without them every file tool on this route saw a name and
+            // no file, and the web-search cap log had no auth header to write with.
+            attachment: cosmoAttachmentList(body)[0],
+            attachments: cosmoAttachmentList(body),
+            quizJobHandoff: true,
+            conversationId: typeof body.conversationId === 'string' ? body.conversationId : '',
+            clientMessageId: typeof body.clientMessageId === 'string' ? body.clientMessageId : '',
+            authHeader,
+            executionCtx: context.executionCtx,
             reasoning_effort,
             onEvent: send,
           });

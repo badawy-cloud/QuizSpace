@@ -29,7 +29,11 @@ const AUDIO_LINK = /\.(?:mp3|m4a|ogg|oga|wav|aac|opus|flac)(?:[?#]|$)/i;
 const PDF_LINK = /\.pdf(?:[?#]|$)/i;
 const URL_PATTERN = /https?:\/\/[^\s<>"')\]]+/g;
 
-const AUDIO_INTENT = /(رد\s*(?:صوتي|بالصوت)|بصوتك|اسمع(?:ني|ها|ه)?\s*(?:الشرح|الرد|الإجابة|الاجابة)?|سمعني|اقرأ(?:ها|ه|لي)?\s*بصوت|voice\s*(?:reply|answer|note)|audio\s*(?:reply|answer)|read\s+it\s+(?:out\s+)?loud|listen\s+to\s+(?:the\s+)?(?:explanation|answer))/i;
+// A request to hear the reply, in the forms members actually type. Bare «صوت» is never
+// enough on its own: «اشرح صوت القلب» and «إيه سبب صوت الصفير» discuss a sound in the
+// content, and «ابعت الملف» asks for a file. So صوت only counts next to a send/request
+// verb (ابعتلي الصوت، ابعت الرد صوت، عايز صوت، رد عليا بصوت) or as صوتي/بصوتك.
+const AUDIO_INTENT = /(رد(?:\s+(?:عليا|عليّ|علي))?\s*(?:صوتي|بالصوت|بصوت)|بصوتك|اسمع(?:ني|ها|ه)?\s*(?:الشرح|الرد|الإجابة|الاجابة)?|سمعني|اقرأ(?:ها|ه|لي)?\s*بصوت|(?:ابعت|ابعث|إبعت|إبعث|ارسل|أرسل|هات|جيب)(?:لي|لنا|ي)?\s+(?:(?:الرد|الشرح|الإجابة|الاجابة)\s+)?(?:ملف\s+)?(?:ب)?(?:ال)?صوت|(?:عايز|عاوز|عايزه|عاوزه|محتاج|محتاجه)\s+(?:ال)?صوت(?:\s+(?:الشرح|الرد|الإجابة|الاجابة)(?:\s+(?:ده|دا))?|\s+بس|\s+من\s+فضلك|\s+لو\s+سمحت)?(?=\s*(?:$|[.!؟?،,؛:]))|(?:عايز|عاوز|محتاج)\s+(?:الرد|الشرح|الإجابة|الاجابة)\s+(?:ب)?(?:ال)?صوت|(?:كلمني|اتكلم|تكلم)\s+بصوت|send\s+(?:me\s+)?(?:a\s+|the\s+)?(?:voice|audio)\b(?:\s+(?:reply|answer|note|message))?|(?:want|need)\s+(?:a\s+|the\s+)?(?:voice|audio)(?:\s+(?:reply|answer|note|message|explanation))?\b|voice\s*(?:reply|answer|note)|audio\s*(?:reply|answer)|read\s+it\s+(?:out\s+)?loud|listen\s+to\s+(?:the\s+)?(?:explanation|answer))/i;
 const PDF_INTENT = /(?:اعمل|أعمل|اعملي|جهز|جهّز|طلع|طلّع|حوّل|حول|صدّر|صدر|make|create|export|convert)[^\n]{0,40}(?:\bpdf\b|بي\s?دي\s?اف)|(?:\bpdf\b|بي\s?دي\s?اف)[^\n]{0,20}(?:للشرح|للملخص|جاهز)/i;
 
 /** The member asked to hear the reply, not only read it. */

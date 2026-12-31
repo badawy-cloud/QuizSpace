@@ -20,6 +20,45 @@ describe('Cosmo reply media', () => {
     expect(wantsPdfReply('اشرح ملف الـPDF ده')).toBe(false);
   });
 
+  it('detects Egyptian send/request forms for a voice reply', () => {
+    for (const prompt of [
+      'ابعتلي الصوت',
+      'ابعت صوت',
+      'عايز صوت',
+      'ابعتلي صوت الشرح',
+      'رد عليا بصوت',
+      'ابعت الرد صوت',
+      'send voice',
+      'send me audio',
+      // Close variants of the same request.
+      'إبعتلي صوت الشرح ده',
+      'عاوز صوت الشرح',
+      'عايز الرد صوت',
+      'ابعت الشرح صوت',
+      'ابعتلي ملف الصوت',
+      'كلمني بصوت',
+      'send me a voice note',
+      'please send the audio reply',
+    ]) {
+      expect(wantsAudioReply(prompt), prompt).toBe(true);
+    }
+  });
+
+  it('does not treat a file request or talking about a sound as a voice-reply request', () => {
+    for (const prompt of [
+      'ابعت الملف',
+      'ابعتلي الملف ده',
+      'اشرح صوت القلب',
+      'إيه سبب صوت الصفير',
+      'عايز صوت القلب في السماعة',
+      'الصوت بيطلع منين في الحنجرة؟',
+      'send the file',
+      'explain the heart sound',
+    ]) {
+      expect(wantsAudioReply(prompt), prompt).toBe(false);
+    }
+  });
+
   it('hides bare audio/PDF links behind player/card labels and keeps labelled links', () => {
     const out = normalizeReplyMediaLinks(
       'اسمع https://w.example/a.mp3?t=1 وملف https://w.example/b.pdf?t=2 و[جاهز](https://w.example/c.pdf) ورابط https://w.example/page',

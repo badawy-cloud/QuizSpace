@@ -17,12 +17,20 @@
  *   - `state`: the shared read-before-edit flag, created once per turn and passed to every tool call.
  */
 import {
+  COSMO_ASK_TOPIC_TEXT,
   COSMO_MAX_TOOL_ROUNDS,
   buildCosmoImagePrompt,
   decideCosmoDeterministicRoute,
+  detectConvertIntent,
+  detectEditIntent,
   detectFileIntent,
   detectImageIntent,
+  detectPdfIntent,
+  detectQuestionPagesIntent,
   detectQuizIntent,
+  detectWebSearchIntent,
+  fileRequestReferencesAttachment,
+  hasPointableSubject,
   parseQuestionsFromText,
   deliverFileViaTool,
   enforceFileTruth,
@@ -30,6 +38,8 @@ import {
   parseToolCall,
   recoverUnkeptPromise,
   runCosmoTool,
+  sanitizeCosmoText,
+  webSearchQueryFromPrompt,
 } from './cosmoTools';
 import type { CosmoAttachment, CosmoToolOutcome } from './cosmoTools';
 import type { Env } from './platform';
@@ -102,6 +112,7 @@ export async function runCosmoToolTurn(args: CosmoToolTurnArgs): Promise<CosmoTo
   const requestOptions = { timeoutMs: 60_000, reasoning_effort: args.reasoning_effort, preferInception: true };
   const ctx = {
     env, request, userId, isGuest,
+    prompt,
     attachment: args.attachment,
     attachments: args.attachments,
     quizJobHandoff: args.quizJobHandoff,
@@ -176,6 +187,101 @@ export async function runCosmoToolTurn(args: CosmoToolTurnArgs): Promise<CosmoTo
     };
   }
 
+  // Deterministic file route, before any model reply, for the same reason as the image route:
+  // a request that names its topic («اعمل PDF صفحة واحدة فيه ملخص التهاب الضرع في 5 نقط») must
+  // end with a file card, not with a clarifying question or choices about a stale attachment an
+  // earlier turn left in the chat. Edit/convert/PDF-page work on the attachment itself stays
+  // with the tool loop below, and a file request with no topic and no attachment reference is
+  // left to ask its one question.
+  const intentAttachment = args.attachment ?? args.attachments?.[0] ?? null;
+  const fileRoute = detectFileIntent(prompt, Boolean(args.attachmentName || intentAttachment))
+    && !detectQuestionPagesIntent(prompt)
+    && !detectConvertIntent(prompt, intentAttachment)
+    && !detectEditIntent(prompt, intentAttachment)
+    && !detectPdfIntent(prompt, intentAttachment)
+    // Editing the file he already has is tool-loop work, not a fresh file about a topic.
+    && !(intentAttachment && /(عدّل|عدل|غيّر|غير|بدّل|بدل|أضف|اضف|ضيف|احذف|امسح|املأ|حدّث|صحّح|edit|change|update|replace)/i.test(prompt))
+    && (hasPointableSubject(prompt) || fileRequestReferencesAttachment(prompt));
+  if (fileRoute) {
+    emit({ cosmo_tool: { name: 'create_file', status: 'running' } });
+    const delivered = await deliverFileViaTool(env as any, work, '', { ...ctx, requestText: requestTextForEarly(), state }, requestOptions);
+    const outcome = delivered?.outcome;
+    emit({ cosmo_tool: { name: 'create_file', status: outcome?.action ? 'done' : 'error', label: outcome?.label } });
+    if (outcome?.action) emit({ cosmo_action: outcome.action });
+    return {
+      text: outcome?.action
+        ? fileDeliveryText(outcome.action)
+        : enforceFileTruth(
+          outcome?.askTopic ? COSMO_ASK_TOPIC_TEXT : '',
+          false,
+          true,
+          Boolean(outcome && !outcome.ok && !outcome.askTopic),
+          args.attachmentName || intentAttachment?.name || null,
+          prompt,
+        ),
+      provider: 'deterministic', model: 'server-decision',
+      used: outcome?.ok ? ['create_file'] : [],
+      actions: outcome?.action ? [outcome.action.type] : [],
+      startedQuiz: false, madeFile: Boolean(outcome?.action), toolErrored: !outcome?.action, events,
+    };
+  }
+
+  // Deterministic web-search route. An explicit «ابحث في الويب» turn never enters the gateway
+  // pool (no tools there), so it is answered here: from the results the web client already
+  // fetched and embedded in the prompt when they are present, otherwise by running the real
+  // web_search tool. A search failure returns its named cause; it never becomes the generic
+  // gateway-unavailable line.
+  if (detectWebSearchIntent(prompt)) {
+    const embedded = prompt.includes('نتائج البحث') && /URL:\s*https?:\/\//.test(prompt);
+    let sourceBlock = '';
+    if (embedded) {
+      sourceBlock = prompt.slice(prompt.indexOf('نتائج البحث'));
+    } else {
+      emit({ cosmo_tool: { name: 'web_search', status: 'running' } });
+      const outcome = await runCosmoTool(
+        { name: 'web_search', args: { query: webSearchQueryFromPrompt(prompt) } },
+        { ...ctx, requestText: requestTextForEarly(), state },
+      );
+      emit({ cosmo_tool: { name: 'web_search', status: outcome.ok ? 'done' : 'error', label: outcome.label } });
+      if (!outcome.ok) {
+        return {
+          text: outcome.result,
+          provider: 'deterministic', model: 'server-decision',
+          used: [], actions: [], startedQuiz: false, madeFile: false, toolErrored: true, events,
+        };
+      }
+      if (outcome.result.trim() === 'لا نتائج.') {
+        return {
+          text: 'بحثت في الويب وملقيتش نتائج أقدر أبني عليها إجابة بمصدر. جرّب تصيغ البحث بكلمات تانية.',
+          provider: 'deterministic', model: 'server-decision',
+          used: ['web_search'], actions: [], startedQuiz: false, madeFile: false, toolErrored: false, events,
+        };
+      }
+      sourceBlock = outcome.result;
+    }
+    const sourceLines = [...sourceBlock.matchAll(/\[(\d+)\]\s*([^\n]+)\nURL:\s*(https?:\/\/\S+)/g)]
+      .map(match => `- [${match[2].trim()}](${match[3]})`);
+    const sourcesText = sourceLines.length ? `\n\nالمصادر:\n${sourceLines.join('\n')}` : '';
+    let answer = '';
+    try {
+      const replied = await generateWithProviderChain(env as any, [
+        ...work,
+        { role: 'user', content: `أجب عن طلب المستخدم معتمدًا على نتائج البحث دي فقط، واذكر المصدر برابطه جنب المعلومة اللي جت منه، وميّز بين اللي في المصادر وأي استنتاج. لو النتائج مش كفاية للإجابة قول كده صريح بدل ما تخمّن.\n\n${sourceBlock.slice(0, 8000)}` },
+      ], requestOptions);
+      answer = sanitizeCosmoText(replied.text || '');
+      if (parseToolCall(answer)) answer = '';
+    } catch (error) {
+      console.warn('cosmo web search answer failed; returning sourced results', error);
+    }
+    return {
+      text: answer
+        ? (answer.includes('http') ? answer : `${answer}${sourcesText}`)
+        : `دي نتائج البحث اللي وصلت، والمصادر تحتها:${sourcesText}`,
+      provider: 'deterministic', model: 'server-decision',
+      used: ['web_search'], actions: [], startedQuiz: false, madeFile: false, toolErrored: false, events,
+    };
+  }
+
   let result = await generateWithProviderChain(env as any, work, requestOptions);
   let rounds = 0;
   let startedQuiz = false;
@@ -232,7 +338,7 @@ export async function runCosmoToolTurn(args: CosmoToolTurnArgs): Promise<CosmoTo
   }
   // A refusal that says the request itself is missing what the file needs ends the turn as a question, not as
   // a failure notice: the person answers it in one line and the next message makes the file.
-  result = { ...result, text: enforceFileTruth(result.text, madeFile, askedFile, toolErrored, args.attachmentName || args.attachment?.name || (args.attachments?.length ? args.attachments[0]?.name || '' : null)) };
+  result = { ...result, text: enforceFileTruth(result.text, madeFile, askedFile, toolErrored, args.attachmentName || args.attachment?.name || (args.attachments?.length ? args.attachments[0]?.name || '' : null), prompt) };
 
   // Safety net: a clear "make me a quiz" request must always start the real generation pipeline, even when
   // the model answers with narration instead of the tool block. Same tool, same arguments, same client path.

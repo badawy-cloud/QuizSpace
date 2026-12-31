@@ -189,6 +189,34 @@ export function recentHistoryForCosmo(messages: Array<{ role: string; text: stri
   return out;
 }
 
+/**
+ * The sent bubble's thumbnail source. Attachment data is raw base64 everywhere in this page
+ * (the composer preview adds the data: prefix itself); handing the raw payload to the bubble's
+ * <img src> rendered a broken-image icon labelled «Upload» (live 2026-12-31).
+ */
+export function cosmoUserImageSrc(attachment: { data?: string; mimeType?: string; kind?: string } | null | undefined): string | undefined {
+  if (!attachment?.data || attachment.kind !== 'image') return undefined;
+  if (attachment.data.startsWith('data:')) return attachment.data;
+  const mime = attachment.mimeType?.startsWith('image/') ? attachment.mimeType : 'image/png';
+  return `data:${mime};base64,${attachment.data}`;
+}
+
+/**
+ * A request that stands on its own words — an explicit web search, or a file to create about a
+ * named topic — must not re-send the previous turn's attachment. The active file is kept for
+ * follow-ups about that file, but re-attaching it here hijacked «اعمل PDF فيه ملخص التهاب الضرع»
+ * into choices about the earlier picture, and made a dollar search carry (and OCR) a stale image.
+ */
+export function isStandaloneCosmoRequest(prompt: string): boolean {
+  const text = String(prompt || '').trim().slice(0, 600);
+  if (!text) return false;
+  if (/(ابحث|ابحثلي|دوّر|بحث\s*(?:على|في)\s*(?:النت|الإنترنت|الانترنت|الويب)|في\s+الويب|web\s*search|search\s+(?:the\s+)?(?:web|internet|online))/i.test(text)) return true;
+  const referencesAttachment = /(من\s+(?:هذا\s+|ده\s+|ال)?(?:ملف|مرفق|صورة|pdf)|المرفق|الملف\s+(?:المرفق|ده|هذا|اللي)|الصورة\s+(?:دي|هذه|المرفقة)|اللي\s+(?:رفعته|بعته|ارفقته|أرفقته)|from\s+(?:the|this)\s+(?:file|attachment|pdf|image))/i.test(text);
+  if (referencesAttachment) return false;
+  return /(\bpdf\b|بي\s?دي\s?اف|\btxt\b|\bcsv\b)/i.test(text)
+    && /(اعمل|أعمل|اعملي|أعملي|اكتب|اكتبلي|طلع|طلّع|جهز|جهّز|لخص|لخّص|ملخص|make|create|write|generate|export)/i.test(text);
+}
+
 export function readCosmoFile(v: unknown): CosmoFileAction | undefined {
   const f = v as Partial<CosmoFileAction> | null | undefined;
   if (!f || f.type !== 'file' || !['pdf', 'txt', 'md', 'csv', 'docx', 'xlsx'].includes(String(f.format))) return undefined;
@@ -218,7 +246,15 @@ export function readCosmoFile(v: unknown): CosmoFileAction | undefined {
 export function readCosmoImage(v: unknown): Extract<CosmoUiAction, { type: 'image' }> | undefined {
   const f = v as Partial<Extract<CosmoUiAction, { type: 'image' }>> | null | undefined;
   if (!f || f.type !== 'image' || typeof f.jobId !== 'string' || !f.jobId || !Number.isInteger(f.keyIndex)) return undefined;
-  return { type: 'image', jobId: f.jobId.slice(0, 120), keyIndex: f.keyIndex as number, prompt: String(f.prompt || '').slice(0, 1000), caption: String(f.caption || '').slice(0, 120) };
+  // Same link rule as readCosmoFile: a stored https link/url survives restore, so the card
+  // shows the finished image instead of polling a job that already completed. Anything
+  // else (http, javascript:, a malformed link object) is dropped, never rendered.
+  const l = (f as { link?: Partial<NonNullable<Extract<CosmoUiAction, { type: 'image' }>['link']>> }).link;
+  const link = l && typeof l.url === 'string' && typeof l.path === 'string' && typeof l.expiresAt === 'string' && Number.isFinite(Date.parse(l.expiresAt)) && /^https:\/\//.test(l.url)
+    ? { url: l.url, path: l.path, expiresAt: l.expiresAt }
+    : undefined;
+  const url = typeof f.url === 'string' && /^https:\/\//.test(f.url) ? f.url : undefined;
+  return { type: 'image', jobId: f.jobId.slice(0, 120), keyIndex: f.keyIndex as number, prompt: String(f.prompt || '').slice(0, 1000), caption: String(f.caption || '').slice(0, 120), ...(link ? { link } : {}), ...(url ? { url } : {}) };
 }
 
 export function readCosmoQuestionPages(v: unknown): Extract<CosmoUiAction, { type: 'question_pages' }> | undefined {
@@ -765,7 +801,7 @@ export default function AIChat({
       id: Date.now().toString(),
       role: 'user',
       text: displayText,
-      image: attachmentForRequest?.kind === 'image' ? attachmentForRequest.data : undefined,
+      image: cosmoUserImageSrc(attachmentForRequest),
       attachmentName: attachmentForRequest?.kind === 'file' ? attachmentForRequest.name : undefined,
       attachmentSize: selectedAttachment?.sizeBytes ? formatBytes(selectedAttachment.sizeBytes) : undefined,
       timestamp: new Date().toLocaleTimeString(undefined, { numberingSystem: 'latn', hour: '2-digit', minute: '2-digit' })
@@ -872,8 +908,11 @@ export default function AIChat({
           const web = await searchCosmoWeb(trimmed);
           const sourceContext = web.results.map((result, index) => `[${index + 1}] ${result.title}\nURL: ${result.url}\n${result.snippet}`).join('\n\n');
           promptForCosmo = `${trimmed}\n\nاستخدم نتائج البحث الحديثة التالية فقط عند الحاجة. اذكر المصادر بروابطها، وميّز بوضوح بين ما وجدته في المصادر وما هو استنتاج.\n\n${sourceContext || 'لم تُرجع أداة البحث نتائج.'}`;
-        } catch {
-          promptForCosmo = `${trimmed}\n\nملاحظة: طُلب بحث مباشر، لكن أداة البحث غير متاحة حالياً.`;
+        } catch (searchError) {
+          // Carry the real cause (quota, provider, timeout) into the turn: the server names it
+          // back to the member instead of a generic unavailable line.
+          const cause = searchError instanceof Error ? searchError.message.slice(0, 300) : '';
+          promptForCosmo = `${trimmed}\n\nملاحظة: طُلب بحث مباشر، لكن أداة البحث فشلت${cause ? `: ${cause}` : ''}`;
         }
       }
 
@@ -884,7 +923,9 @@ export default function AIChat({
       streamAbortRef.current = abortController;
       const modePrompt = buildModeInstruction(effectiveMode, isAr);
       const systemInstruction = COSMO_PERSONALITY + modePrompt;
-      let attachmentForAI = activeAttachment || activeFileAttachment || activeFileAttachmentRef.current;
+      // The active file rides along only for follow-ups about it. A standalone request (named-
+      // topic PDF, explicit web search) goes without it, or the stale attachment hijacks the turn.
+      let attachmentForAI = activeAttachment || (isStandaloneCosmoRequest(trimmed) ? undefined : activeFileAttachment || activeFileAttachmentRef.current);
       // A follow-up keeps the file's name but the state can lose its bytes; read them back from the conversation's
       // stored copy before the request, so the second turn reads the same file the first one did.
       if (attachmentForAI && !attachmentForAI.data && currentConvId) {

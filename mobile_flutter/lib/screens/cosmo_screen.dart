@@ -23,6 +23,7 @@ import '../services/extraction_service.dart';
 import '../services/mobile_ai_service.dart';
 import '../widgets/ai_depth_widgets.dart';
 import '../widgets/cosmo_depth_widgets.dart';
+import '../widgets/cosmo_media_widgets.dart';
 import '../widgets/mascot/cosmo_mascot.dart';
 import 'quiz_creator_screen.dart';
 import 'quiz_solve_screen.dart';
@@ -49,6 +50,8 @@ class CosmoMessage {
       required this.fromUser,
       this.attachmentName,
       this.file,
+      this.image,
+      this.questionPages,
       this.quiz});
 
   final String text;
@@ -60,6 +63,14 @@ class CosmoMessage {
   /// A file/chart Cosmo generated with this answer, drawn as its card
   /// under the words.
   final CosmoFileAction? file;
+
+  /// A picture Cosmo generated with this answer, drawn as its square card
+  /// under the words.
+  final CosmoImageAction? image;
+
+  /// Questions Cosmo designed as pages with this answer, drawn as page
+  /// cards under the words.
+  final CosmoQuestionPagesAction? questionPages;
 
   /// The file that went with this message, shown above the words the way the
   /// web chat shows it.
@@ -241,7 +252,12 @@ class _CosmoScreenState extends State<CosmoScreen> {
           ..addAll(history.messages.map((message) => CosmoMessage(
                 fromUser: message.fromUser,
                 text: message.text,
-                file: _restoredFile(message.metadata),
+                file: _restoredAction<CosmoFileAction>(
+                    message.metadata, 'cosmoFile'),
+                image: _restoredAction<CosmoImageAction>(
+                    message.metadata, 'cosmoImage'),
+                questionPages: _restoredAction<CosmoQuestionPagesAction>(
+                    message.metadata, 'cosmoQuestionPages'),
               )));
       });
       _scrollToEnd();
@@ -253,22 +269,29 @@ class _CosmoScreenState extends State<CosmoScreen> {
     }
   }
 
-  /// What travels with a turn so the next reader can draw what was here: for a
-  /// reply that came with a generated file, the card's own spec, in the shape
-  /// the site already stores in `metadata.cosmoFile`.
+  /// What travels with a turn so the next reader can draw what was here: for
+  /// a reply that came with a generated file, picture or question pages,
+  /// the card's own spec, in the shapes the site already stores in
+  /// `metadata.cosmoFile` / `cosmoImage` / `cosmoQuestionPages`.
   Map<String, dynamic>? _storedMetadata(CosmoMessage message) {
-    final file = message.file;
-    if (file == null) return null;
-    return {'cosmoFile': file.toJson()};
+    final metadata = <String, dynamic>{
+      if (message.file != null) 'cosmoFile': message.file!.toJson(),
+      if (message.image != null) 'cosmoImage': message.image!.toJson(),
+      if (message.questionPages != null)
+        'cosmoQuestionPages': message.questionPages!.toJson(),
+    };
+    return metadata.isEmpty ? null : metadata;
   }
 
-  /// The card the writing client stored with a turn, if any. Missing or
-  /// malformed metadata draws nothing, exactly as a lost card did before.
-  CosmoFileAction? _restoredFile(Map<String, dynamic>? metadata) {
-    final raw = metadata?['cosmoFile'];
+  /// The card the writing client stored with a turn under [key], if any.
+  /// Missing or malformed metadata draws nothing, exactly as a lost card
+  /// did before.
+  T? _restoredAction<T extends CosmoAction>(
+      Map<String, dynamic>? metadata, String key) {
+    final raw = metadata?[key];
     if (raw is! Map) return null;
     final action = parseCosmoAction(Map<String, dynamic>.from(raw));
-    return action is CosmoFileAction ? action : null;
+    return action is T ? action : null;
   }
 
   /// Writes what was just said where the site keeps it. A failure is said out
@@ -560,6 +583,12 @@ class _CosmoScreenState extends State<CosmoScreen> {
         text: reply.text,
         file: reply.action is CosmoFileAction
             ? reply.action as CosmoFileAction
+            : null,
+        image: reply.action is CosmoImageAction
+            ? reply.action as CosmoImageAction
+            : null,
+        questionPages: reply.action is CosmoQuestionPagesAction
+            ? reply.action as CosmoQuestionPagesAction
             : null,
       );
       setState(() {
@@ -2156,7 +2185,23 @@ class _AttachmentChip extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(_iconFor(attachment), size: 15, color: t.accent),
+          // An image attachment shows itself, 48x48 like the web composer,
+          // from the bytes already in hand — not a generic image icon.
+          if (attachment.isImage)
+            ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: Image.memory(
+                base64Decode(attachment.data),
+                width: 48,
+                height: 48,
+                cacheWidth: 96,
+                fit: BoxFit.cover,
+                errorBuilder: (context, error, stack) =>
+                    Icon(_iconFor(attachment), size: 15, color: t.accent),
+              ),
+            )
+          else
+            Icon(_iconFor(attachment), size: 15, color: t.accent),
           const SizedBox(width: 6),
           Flexible(
             child: QsBidiText(
@@ -2332,7 +2377,16 @@ class _MessageBubble extends StatelessWidget {
                   padding: const EdgeInsets.only(bottom: 6),
                   child: switch (block) {
                     CosmoTextBlock(:final spans) => _CosmoRichText(
-                        spans: spans,
+                        // A media link's label («اسمع الشرح») is drawn as
+                        // its player/card below, not repeated as a link.
+                        spans: fromUser
+                            ? spans
+                            : [
+                                for (final span in spans)
+                                  if (span.link == null ||
+                                      cosmoMediaKindOf(span.link!) == null)
+                                    span,
+                              ],
                         style: QsType.body(t).copyWith(
                             color: fromUser ? t.onPrimary : t.ink, height: 1.6),
                         onSurface: fromUser,
@@ -2438,6 +2492,18 @@ class _MessageBubble extends StatelessWidget {
                 ),
               if (streaming) const _StreamingCursor(),
               if (message.file != null) CosmoFileCard(file: message.file!),
+              if (message.image != null) CosmoImageCard(image: message.image!),
+              if (message.questionPages != null)
+                CosmoQuestionPagesCard(spec: message.questionPages!),
+              // Voice/PDF/image links in the words render in place —
+              // player, PDF card, square — the way the web chat draws
+              // them, not as underlined external links.
+              if (!fromUser)
+                for (final media in cosmoMediaIn(cosmoLinksIn(message.text)))
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: CosmoMediaCard(kind: media.kind, url: media.url),
+                  ),
               if (message.quiz != null)
                 _CosmoQuizCard(
                   quiz: message.quiz!,

@@ -1032,6 +1032,54 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
     }
   }
 
+  /// The session token the image card polls with, kept on this instance so
+  /// a card asking every five seconds does not force a fresh Firebase
+  /// token each time the way the one-shot calls above do. A refused poll
+  /// drops it, so the next ask mints a new one.
+  String? _imageJobToken;
+
+  /// One ask after a generated image: `POST /api/ai/image/job` with the
+  /// job the worker started for the turn, the web card's own contract.
+  /// The card owns the cadence (first ask after a breath, then every five
+  /// seconds, forty tries); this only carries one question and reads the
+  /// answer. A transport or HTTP failure throws, and the card keeps
+  /// asking until its tries run out, exactly as the web card does.
+  Future<CosmoImageJobResult> pollCosmoImageJob(CosmoImageAction image) async {
+    AppIntegrityGuard.ensureGenuine();
+    if (workerUrl.trim().isEmpty) {
+      throw const MobileSessionException(
+          'خدمة الذكاء الاصطناعي غير مضبوطة في نسخة التطبيق الحالية.');
+    }
+    var token = _imageJobToken;
+    if (token == null) {
+      final user = firebase.FirebaseAuth.instance.currentUser;
+      if (user == null) {
+        throw const MobileSessionException(
+            'سجّل الدخول أولًا لاستخدام الذكاء الاصطناعي.');
+      }
+      token = await user.getIdToken(true);
+      if (token == null || token.isEmpty) {
+        throw const MobileSessionException(
+            'تعذر تأمين الجلسة. سجّل الدخول مرة أخرى.');
+      }
+      _imageJobToken = token;
+    }
+    try {
+      final body = await _postJsonWithToken(
+        '/api/ai/image/job',
+        {'jobId': image.jobId, 'keyIndex': image.keyIndex},
+        token: token,
+        timeout: const Duration(seconds: 20),
+        paidMessage: 'توليد الصور متاح لأعضاء الباقات المدفوعة فقط.',
+        failureMessage: 'تعذر متابعة توليد الصورة دلوقتي.',
+      );
+      return CosmoImageJobResult.fromJson(body);
+    } on MobileSessionException {
+      _imageJobToken = null;
+      rethrow;
+    }
+  }
+
   /// Reads one Cosmo answer aloud through the worker's lesson-tts route
   /// (Munsit WAV, the same voice the whiteboard teacher uses). The route
   /// is Gold/Diamond-gated on the worker; a refusal comes back as the
@@ -1414,6 +1462,202 @@ class CosmoNavigateAction extends CosmoAction {
   final String value;
 }
 
+/// A picture Cosmo is generating for this turn. The worker starts the job
+/// and hands over its id; the card polls `POST /api/ai/image/job` until
+/// the square fills, the way the web's CosmoImageCard does. A link or url
+/// rides along only when the finished picture is already known — a card
+/// restored from the conversation with a live link draws at once, and one
+/// whose link died polls the job again for a fresh one.
+class CosmoImageAction extends CosmoAction {
+  const CosmoImageAction({
+    required this.jobId,
+    required this.keyIndex,
+    this.prompt = '',
+    this.caption = '',
+    this.linkUrl,
+    this.linkPath,
+    this.linkExpiresAt,
+    this.url,
+  });
+
+  final String jobId;
+
+  /// Which provider key the job runs under; the poll has to name it back.
+  final int keyIndex;
+  final String prompt;
+  final String caption;
+  final String? linkUrl;
+  final String? linkPath;
+  final DateTime? linkExpiresAt;
+
+  /// A direct address for the finished picture, when the worker sent one
+  /// instead of a stored link.
+  final String? url;
+
+  bool get linkLive =>
+      linkUrl != null &&
+      (linkExpiresAt == null || linkExpiresAt!.isAfter(DateTime.now()));
+
+  /// The finished picture's address when it is already known and still
+  /// good; null while the job still has to be asked.
+  String? get readyUrl => linkLive ? linkUrl : url;
+
+  /// The card as the server keeps it, in the shape the site writes into
+  /// `metadata.cosmoImage`. The site's reader keeps only jobId, keyIndex,
+  /// prompt and caption and re-polls; the link travels too so this phone
+  /// can redraw a finished picture without asking again.
+  Map<String, dynamic> toJson() => {
+    'type': 'image',
+    'jobId': jobId,
+    'keyIndex': keyIndex,
+    'prompt': prompt,
+    'caption': caption,
+    if (linkUrl != null && linkExpiresAt != null)
+      'link': {
+        'url': linkUrl,
+        'expiresAt': linkExpiresAt!.toUtc().toIso8601String(),
+        if (linkPath != null && linkPath!.isNotEmpty) 'path': linkPath,
+      },
+    if (url != null) 'url': url,
+  };
+}
+
+/// Where a generated-image job stands, read from one poll's answer:
+/// `{status, url, link:{url,path,expiresAt}, error}`. Anything the worker
+/// does not name as finished, failed or blocked is still being made.
+enum CosmoImageJobStatus { processing, succeeded, failed, blocked }
+
+class CosmoImageJobResult {
+  const CosmoImageJobResult({
+    required this.status,
+    this.url,
+    this.linkUrl,
+    this.linkPath,
+    this.linkExpiresAt,
+    this.error = '',
+  });
+
+  final CosmoImageJobStatus status;
+  final String? url;
+  final String? linkUrl;
+  final String? linkPath;
+  final DateTime? linkExpiresAt;
+  final String error;
+
+  /// The finished picture's address, the stored original when there is one.
+  String? get imageUrl => linkUrl ?? url;
+
+  static CosmoImageJobResult fromJson(Map<String, dynamic> body) {
+    String? linkUrl;
+    String? linkPath;
+    DateTime? linkExpiresAt;
+    final link = body['link'];
+    if (link is Map) {
+      final candidate = (link['url'] ?? '').toString().trim();
+      if (candidate.startsWith('https://')) {
+        linkUrl = candidate;
+        final path = (link['path'] ?? '').toString().trim();
+        if (path.isNotEmpty) linkPath = path;
+        linkExpiresAt = DateTime.tryParse((link['expiresAt'] ?? '').toString());
+      }
+    }
+    final rawUrl = (body['url'] ?? '').toString().trim();
+    final url = rawUrl.startsWith('https://') ? rawUrl : null;
+    final named = (body['status'] ?? '').toString();
+    final status = switch (named) {
+      // A success with no address is not a success the card can draw; the
+      // web card keeps asking in that case, and so does this one.
+      'succeeded' when linkUrl != null || url != null =>
+        CosmoImageJobStatus.succeeded,
+      'failed' => CosmoImageJobStatus.failed,
+      'blocked' => CosmoImageJobStatus.blocked,
+      _ => CosmoImageJobStatus.processing,
+    };
+    return CosmoImageJobResult(
+      status: status,
+      url: url,
+      linkUrl: linkUrl,
+      linkPath: linkPath,
+      linkExpiresAt: linkExpiresAt,
+      error: (body['error'] ?? '').toString().trim(),
+    );
+  }
+}
+
+/// One question on a designed page, words exactly as Cosmo wrote them.
+class CosmoQuestionPageQuestion {
+  const CosmoQuestionPageQuestion({
+    required this.text,
+    this.options = const [],
+    this.answer,
+  });
+
+  final String text;
+  final List<String> options;
+  final String? answer;
+
+  Map<String, dynamic> toJson() => {
+    'text': text,
+    if (options.isNotEmpty) 'options': options,
+    if (answer != null && answer!.isNotEmpty) 'answer': answer,
+  };
+}
+
+/// Questions Cosmo designed as pages: drawn as page cards in the chat and
+/// saved as one styled PDF through the same door as a generated file.
+/// Answers ride in the spec either way; they are only shown — in the chat
+/// and in the PDF — when [includeAnswers] says the member asked for them.
+class CosmoQuestionPagesAction extends CosmoAction {
+  const CosmoQuestionPagesAction({
+    required this.title,
+    required this.questions,
+    this.includeAnswers = false,
+  });
+
+  final String title;
+  final List<CosmoQuestionPageQuestion> questions;
+  final bool includeAnswers;
+
+  /// The card as the server keeps it, in the shape the site writes into
+  /// `metadata.cosmoQuestionPages`.
+  Map<String, dynamic> toJson() => {
+    'type': 'question_pages',
+    'title': title,
+    'questions': [for (final question in questions) question.toJson()],
+    'includeAnswers': includeAnswers,
+  };
+
+  /// The pages as the styled-PDF door reads them: the questions numbered
+  /// with their options under each, and the answers gathered at the end —
+  /// the web's last page — only when they were asked for.
+  String toMarkdown() {
+    const letters = ['أ', 'ب', 'ج', 'د', 'هـ', 'و'];
+    String oneLine(String text) => text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    final buffer = StringBuffer('# ${oneLine(title)}\n\n## الأسئلة\n');
+    for (var i = 0; i < questions.length; i++) {
+      final question = questions[i];
+      buffer.writeln('${i + 1}. ${oneLine(question.text)}');
+      for (var o = 0; o < question.options.length; o++) {
+        final letter = o < letters.length ? '${letters[o]}) ' : '';
+        buffer.writeln('- $letter${oneLine(question.options[o])}');
+      }
+    }
+    if (includeAnswers) {
+      final answered = [
+        for (var i = 0; i < questions.length; i++)
+          if ((questions[i].answer ?? '').trim().isNotEmpty) i,
+      ];
+      if (answered.isNotEmpty) {
+        buffer.writeln('\n## الإجابات');
+        for (final i in answered) {
+          buffer.writeln('${i + 1}. ${oneLine(questions[i].answer!)}');
+        }
+      }
+    }
+    return buffer.toString().trim();
+  }
+}
+
 /// A chart Cosmo drew: the web's CosmoChartSpec.
 class CosmoChartSpec {
   const CosmoChartSpec({
@@ -1568,10 +1812,84 @@ CosmoAction? parseCosmoAction(dynamic raw) {
       return topic.isEmpty
           ? null
           : CosmoNavigateAction(kind: 'whiteboard', value: topic);
+    case 'image':
+      // The site's readCosmoImage checks: a job id and a whole key index,
+      // or the card is not drawn at all. A finished link/url is kept when
+      // it is already there, so a restored card need not poll again.
+      final jobId = (map['jobId'] ?? '').toString().trim();
+      final keyIndex = map['keyIndex'];
+      if (jobId.isEmpty || keyIndex is! num || keyIndex % 1 != 0) {
+        return null;
+      }
+      String? linkUrl;
+      String? linkPath;
+      DateTime? linkExpiresAt;
+      final link = map['link'];
+      if (link is Map) {
+        final candidate = (link['url'] ?? '').toString().trim();
+        final expires = DateTime.tryParse((link['expiresAt'] ?? '').toString());
+        if (candidate.startsWith('https://') && expires != null) {
+          linkUrl = candidate;
+          linkExpiresAt = expires;
+          final path = (link['path'] ?? '').toString().trim();
+          if (path.isNotEmpty) linkPath = path;
+        }
+      }
+      final rawUrl = (map['url'] ?? '').toString().trim();
+      return CosmoImageAction(
+        jobId: _clip(jobId, 120),
+        keyIndex: keyIndex.round(),
+        prompt: _clip((map['prompt'] ?? '').toString(), 1000),
+        caption: _clip((map['caption'] ?? '').toString(), 120),
+        linkUrl: linkUrl,
+        linkPath: linkPath,
+        linkExpiresAt: linkExpiresAt,
+        url: rawUrl.startsWith('https://') ? rawUrl : null,
+      );
+    case 'question_pages':
+      // The site's readCosmoQuestionPages bounds: a hundred questions,
+      // six options each, the same clips, answers only when asked for.
+      final rawQuestions = map['questions'];
+      if (rawQuestions is! List || rawQuestions.isEmpty) return null;
+      final questions = <CosmoQuestionPageQuestion>[];
+      for (final raw in rawQuestions.take(100)) {
+        if (raw is! Map) continue;
+        final row = Map<String, dynamic>.from(raw);
+        final text = row['text'];
+        if (text is! String || text.trim().isEmpty) continue;
+        final rawOptions = row['options'];
+        final options = rawOptions is List
+            ? rawOptions
+                  .take(6)
+                  .map((option) => option.toString())
+                  .where((option) => option.trim().isNotEmpty)
+                  .toList(growable: false)
+            : const <String>[];
+        final answer = (row['answer'] ?? '').toString().trim();
+        questions.add(
+          CosmoQuestionPageQuestion(
+            text: _clip(text, 1000),
+            options: options,
+            answer: answer.isEmpty ? null : _clip(answer, 300),
+          ),
+        );
+      }
+      if (questions.isEmpty) return null;
+      final title = (map['title'] ?? '').toString().trim();
+      return CosmoQuestionPagesAction(
+        title: _clip(title.isEmpty ? 'أسئلة' : title, 120),
+        questions: questions,
+        includeAnswers: map['includeAnswers'] == true,
+      );
     default:
       return null;
   }
 }
+
+/// [text] held to [limit] characters, the clips the site's readers apply
+/// to a stored card before they draw it again.
+String _clip(String text, int limit) =>
+    text.length > limit ? text.substring(0, limit) : text;
 
 /// One Cosmo reply: the words, plus the action the worker attached.
 class CosmoReply {
