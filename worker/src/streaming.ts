@@ -4,6 +4,7 @@ import { selectVisionChunkPlan } from './extractionJobs';
 import { generateWithProviderChain } from './providerChain';
 import { extractJson } from './services/aiJsonParser';
 import { logAiPerformance } from './services/aiLogger';
+import { SCANNED_OCR_UNAVAILABLE_AR, personalMuseFileMode } from './personalFileGate';
 
 export interface Env {
   INCEPTION_API_KEY?: string;
@@ -12,6 +13,7 @@ export interface Env {
   SUPABASE_ANON_KEY: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;
   ALLOWED_ORIGIN: string;
+  PERSONAL_MUSE_GATEWAY_MODE?: string;
 }
 
 const VISION_MODEL_TIMEOUT_MS = 90_000;
@@ -110,8 +112,10 @@ ${customInstruction ? `Additional instructions: ${customInstruction.slice(0, 100
             return;
           }
         } catch (textError) {
+          if (personalMuseFileMode(env)) throw textError;
           console.warn('Text extraction route failed; continuing with PDF vision fallback:', textError);
         }
+        if (personalMuseFileMode(env)) throw new Error(SCANNED_OCR_UNAVAILABLE_AR);
 
         // Keep each vision payload bounded, but adapt the page count for large
         // raster PDFs so a single queue invocation cannot exhaust its budget.

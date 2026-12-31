@@ -32,6 +32,7 @@ import { findStatementRows } from '../transcriptionQuestionShape';
 import { generateSectionText, isProviderBusy, mercury3Retired, providerMeetsTier, providerRetryAfterMs } from '../providerChain';
 import { runCosmoToolTurn } from '../cosmoToolTurn';
 import { cosmoPoolEligible, personalMuseMode, tryCosmoGateway } from '../cosmoGateway';
+import { PERSONAL_FILE_GATEWAY_UNAVAILABLE_AR, SCANNED_OCR_UNAVAILABLE_AR, scannedOcrUnavailableError } from '../personalFileGate';
 import { startFlowJob, finishFlowJob, reportFlowJobProgress } from '../extractionFlowJob';
 import type { FlowJobInput } from '../extractionFlowJob';
 import { capRowsToPaperNumbering, dropFailedOptionRows } from '../extraction/scanRowLimits';
@@ -355,6 +356,8 @@ export async function analyzeVisualAttachment(
   name: string,
   instruction: string,
 ): Promise<string> {
+  // Personal mode: a member's image/PDF bytes never go to a vision provider.
+  if (personalMuseMode(env)) throw scannedOcrUnavailableError();
   const result = await generateWithProviderChain(
     env,
     [
@@ -458,9 +461,14 @@ async function buildCosmoPrimaryContent(body: any, env: Env, sink?: ExtractedTex
     } catch (error) {
       console.warn('Cosmo local image extraction failed:', error);
     }
-    const analysis = await analyzeVisualAttachment(env, body.image.data, body.image.mimeType, 'image-attachment', prompt);
-    sink?.push({ fileName: name, text: analysis });
-    return `${prompt}\n\nتحليل بصري مستخرج من المرفق:\n${analysis}`;
+    try {
+      const analysis = await analyzeVisualAttachment(env, body.image.data, body.image.mimeType, 'image-attachment', prompt);
+      sink?.push({ fileName: name, text: analysis });
+      return `${prompt}\n\nتحليل بصري مستخرج من المرفق:\n${analysis}`;
+    } catch (error) {
+      if (personalMuseMode(env)) return `${prompt}\n\n${SCANNED_OCR_UNAVAILABLE_AR}`;
+      throw error;
+    }
   }
   if (data && mimeType.startsWith('image/')) {
     try {
@@ -472,9 +480,14 @@ async function buildCosmoPrimaryContent(body: any, env: Env, sink?: ExtractedTex
     } catch (error) {
       console.warn('Cosmo local image extraction failed:', error);
     }
-    const analysis = await analyzeVisualAttachment(env, data, mimeType, name, prompt);
-    sink?.push({ fileName: name, text: analysis });
-    return `${prompt}\n\nتحليل بصري مستخرج من المرفق:\n${analysis}`;
+    try {
+      const analysis = await analyzeVisualAttachment(env, data, mimeType, name, prompt);
+      sink?.push({ fileName: name, text: analysis });
+      return `${prompt}\n\nتحليل بصري مستخرج من المرفق:\n${analysis}`;
+    } catch (error) {
+      if (personalMuseMode(env)) return `${prompt}\n\n${SCANNED_OCR_UNAVAILABLE_AR}`;
+      throw error;
+    }
   }
   if (data && mimeType === 'application/pdf') {
     try {
@@ -486,9 +499,14 @@ async function buildCosmoPrimaryContent(body: any, env: Env, sink?: ExtractedTex
     } catch (error) {
       console.warn('Cosmo PDF text extraction failed; preserving provider PDF fallback:', error);
     }
-    const analysis = await analyzeVisualAttachment(env, data, mimeType, name, prompt);
-    sink?.push({ fileName: name, text: analysis });
-    return `${prompt}\n\nتحليل بصري مستخرج من ملف PDF:\n${analysis}`;
+    try {
+      const analysis = await analyzeVisualAttachment(env, data, mimeType, name, prompt);
+      sink?.push({ fileName: name, text: analysis });
+      return `${prompt}\n\nتحليل بصري مستخرج من ملف PDF:\n${analysis}`;
+    } catch (error) {
+      if (personalMuseMode(env)) return `${prompt}\n\n${SCANNED_OCR_UNAVAILABLE_AR}`;
+      throw error;
+    }
   }
   if (data && (mimeType.includes('wordprocessingml') || mimeType === 'application/msword')) {
     try {
@@ -940,6 +958,13 @@ export async function handleAiRoutes(
     const sections = textLayerOn && !analyserFallback
       ? (analyserUnresolvedText ? [{ index: 0, text: analyserUnresolvedText }] : [])
       : splitTranscriptionSections(transcription);
+    // Personal mode: section composition would send the member's file text
+    // to an external provider. A fully analyser-resolved paper (no
+    // sections) still completes deterministically; anything needing a
+    // model reader is refused honestly instead of leaking the file.
+    if (personalMuseMode(env) && sections.length) {
+      return json({ error: PERSONAL_FILE_GATEWAY_UNAVAILABLE_AR, code: 'personal_gateway_unavailable' }, 422, headers);
+    }
     const transcriptDigest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(transcription));
     const transcriptSha256 = [...new Uint8Array(transcriptDigest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
     // The run's identity, kept so the row can still be written when the one written at the start
@@ -1895,6 +1920,9 @@ export async function handleAiRoutes(
     const summaries = Array.isArray(body.summaries)
       ? body.summaries.filter((summary: unknown): summary is string => typeof summary === 'string' && summary.trim().length > 0).slice(0, 20)
       : [];
+    if (personalMuseMode(env)) {
+      return json({ title: '', fromModel: false, skipped: true }, 200, headers);
+    }
     if (!summaries.length || summaries.some((summary: string) => summary.length > 2_000)) {
       return json({ error: 'Invalid title request' }, 400, headers);
     }
@@ -1946,6 +1974,9 @@ export async function handleAiRoutes(
       return json({ error: lessonDailyCap.message, code: lessonDailyCap.code }, lessonDailyCap.status ?? 429, headers);
     }
     const lessonAttachment = parseLessonAttachment(body);
+    if (lessonAttachment && personalMuseMode(env)) {
+      return json({ error: PERSONAL_FILE_GATEWAY_UNAVAILABLE_AR, code: 'personal_gateway_unavailable' }, 422, headers);
+    }
     if (lessonAttachment) {
       const sourceText = await lessonAttachmentSource(env, lessonAttachment);
       if (!sourceText) {
@@ -2034,6 +2065,9 @@ export async function handleAiRoutes(
       return json({ error: lessonDailyCap.message, code: lessonDailyCap.code }, lessonDailyCap.status ?? 429, headers);
     }
     const streamAttachment = parseLessonAttachment(body);
+    if (streamAttachment && personalMuseMode(env)) {
+      return json({ error: PERSONAL_FILE_GATEWAY_UNAVAILABLE_AR, code: 'personal_gateway_unavailable' }, 422, headers);
+    }
     if (streamAttachment) {
       const sourceText = await lessonAttachmentSource(env, streamAttachment);
       if (!sourceText) {
@@ -2616,7 +2650,9 @@ export async function handleAiRoutes(
       // transcribed here and the words travel with the message. Without this the reply is "I cannot hear
       // recordings", which is true and useless.
       let voiceText = '';
-      if (kind === 'voice' && source && typeof source.data === 'string' && source.data) {
+      // Personal mode: the recording itself travels by its own-domain link
+      // to the agent; no external transcription service hears it.
+      if (kind === 'voice' && !personalMuseMode(env) && source && typeof source.data === 'string' && source.data) {
         try {
           const binary = atob(source.data);
           const bytes = new Uint8Array(binary.length);
@@ -2697,7 +2733,9 @@ export async function handleAiRoutes(
     // turns (edit/convert/quiz) work on the bytes themselves and pass.
     if (attachmentInputs.length && !cosmoPreparedHasAttachmentText(preparedUserContent)
       && !detectFileIntent(body.prompt, true) && !detectQuizIntent(body.prompt) && !detectImageIntent(body.prompt)) {
-      return json({ error: 'مش قادر أقرا نص الملف ده. جرّب تحفظه بصيغة تانية (Word أو PDF أو نص) وارفعه تاني.', code: 'attachment_unreadable' }, 422, headers);
+      return personalMuseMode(env)
+        ? json({ error: SCANNED_OCR_UNAVAILABLE_AR, code: 'scanned_ocr_unavailable' }, 422, headers)
+        : json({ error: 'مش قادر أقرا نص الملف ده. جرّب تحفظه بصيغة تانية (Word أو PDF أو نص) وارفعه تاني.', code: 'attachment_unreadable' }, 422, headers);
     }
     messages.push({ role: 'user', content: preparedUserContent });
 

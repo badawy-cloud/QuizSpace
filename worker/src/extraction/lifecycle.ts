@@ -45,6 +45,7 @@ import {
 } from './aiPipeline';
 import { PDF_TEXT_LAYER_REJECTED, PdfTextLayerRejectedError, extractPdfTextContent } from '../documentExtraction';
 import { directGenerateFromFile } from './directGenerate';
+import { personalMuseFileMode } from '../personalFileGate';
 import { logAiPerformance } from '../services/aiLogger';
 import { apiFailureFrom, formatApiFailure, readApiFailureDetail } from '../apiFailure';
 
@@ -870,7 +871,11 @@ export async function processExtractionJob(
           sourceText,
         );
     let pagePassRan = false;
-    if (singlePassVerdict?.suspicious) {
+    if (singlePassVerdict?.suspicious && personalMuseFileMode(env)) {
+      // The page pass sends the member's pages to an external provider;
+      // in personal mode a suspicious paper is refused honestly instead.
+      pagePassRan = true;
+    } else if (singlePassVerdict?.suspicious) {
       const pages = splitPages(sourceText);
       if (pages.length) {
         pagePassRan = true;

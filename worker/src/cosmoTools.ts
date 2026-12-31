@@ -10,6 +10,7 @@ import { hasGoldOrDiamondAccess } from './auth';
 import { isWebSearchEnabled, searchWebWithTavily } from './services/webSearchService';
 import { formatSearchSourceBlock } from './cosmoSearchSources';
 import { generateWithProviderChain } from './providerChain';
+import { PERSONAL_FILE_GATEWAY_UNAVAILABLE_AR, personalMuseFileMode } from './personalFileGate';
 import { editDocx, editPptx, editXlsx, officeToPdfDoc, OfficeEditError, officeKind, readDocx, readPptx, readXlsx, type DocxEdit, type PptxEdit, type XlsxEdit } from './cosmoOffice';
 import { storeCosmoFile, cosmoFilesConfigured, latestCosmoFile } from './cosmoFiles';
 import {
@@ -837,6 +838,7 @@ export async function runCosmoTool(call: CosmoToolCall, ctx: CosmoToolContext): 
       };
     }
     if (name === 'summarize_text') {
+      if (personalMuseFileMode(ctx.env)) return fail('التلخيص عند الايجنت', PERSONAL_FILE_GATEWAY_UNAVAILABLE_AR);
       const text = str(args.text, 24_000);
       if (!text) return fail('نص غير صالح', 'النص فارغ أو أطول من المسموح.');
       const out = await generateWithProviderChain(ctx.env, [{ role: 'user', content: `لخّص النص التالي بنفس لغته في نقاط واضحة ومختصرة دون إضافة معلومات من عندك:\n\n${text}` }], { max_tokens: 1500, temperature: 0.2, timeoutMs: 40_000, noReasoning: true });

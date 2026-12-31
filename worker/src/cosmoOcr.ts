@@ -8,6 +8,7 @@
  */
 import type { Env } from './platform';
 import { generateWithProviderChain, ProviderChainError, WORKERS_AI_VISION_MODEL, callCerebrasVision, CEREBRAS_VISION_MODEL } from './providerChain';
+import { personalMuseFileMode, scannedOcrUnavailableError } from './personalFileGate';
 
 /** Pages transcribed per document. Beyond this the caller must tell the user, never truncate silently. */
 export const COSMO_OCR_MAX_PAGES = 5;
@@ -54,6 +55,10 @@ async function ocrWithWorkersAi(env: Env, data: string, mimeType: string): Promi
 
 /** Transcribes one page image. The preferred reader first, then the provider chain, then Workers AI. */
 export async function ocrPage(env: Env, data: string, mimeType: string, preferredProvider: 'cerebras' | undefined = undefined): Promise<OcrReadResult> {
+  // Personal mode: a member's page image never goes to an external reader.
+  // The gateway carries text only, so scanned OCR is disabled honestly
+  // until the agent itself can read pages (personalFileGate.ts).
+  if (personalMuseFileMode(env)) throw scannedOcrUnavailableError();
   const messages = [{ role: 'user' as const, content: [{ type: 'text', text: INSTRUCTION }, { type: 'image_url', image_url: { url: `data:${mimeType};base64,${data}` } }] }];
   const options = { timeoutMs: 90_000, max_tokens: 4_000, temperature: 0, noReasoning: true };
   const attempts: string[] = [];

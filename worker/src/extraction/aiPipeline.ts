@@ -11,6 +11,7 @@ import { readPdfTextLayer as readPdfEvidenceLayer } from './pdfTextLayer';
 import type { EvidenceLine } from './canonicalNormalize';
 import { distributeQuota, generateChunkViaGateway, typeQuota } from './gatewayGenerate';
 import { gatewayNormalizeConfigured, isPlatformLimit, personalMuseMode } from './gatewayNormalize';
+import { personalFileGatewayUnavailableError, scannedOcrUnavailableError } from '../personalFileGate';
 import {
   FileJobError,
   generationFailedError,
@@ -119,6 +120,10 @@ export async function callAiWithFallback(
   _models: string[],
   options?: { maxTokens?: number; temperature?: number; timeoutMs?: number; maxAttempts?: number; deadlineAt?: number; validateResponse?: (text: string) => void; forceGeminiFirst?: boolean; noReasoning?: boolean; jsonMode?: boolean },
 ): Promise<{ text: string; model: string }> {
+  // Personal mode: every caller of this fallback is carrying member file
+  // material (vision transcription or generation). It never reaches an
+  // external provider; the gateway job is the only reader/writer.
+  if (personalMuseMode(env as any)) throw personalFileGatewayUnavailableError();
   const requestOptions = {
     max_tokens: options?.maxTokens,
     temperature: options?.temperature,
@@ -154,6 +159,7 @@ export async function extractPdfVision(
   env: ExtractionJobEnv,
   onProgress: (processed: number, total: number, questionCount: number) => Promise<void>,
 ): Promise<{ title: string; description: string; questions: any[]; provider: string; chunks: number }> {
+  if (personalMuseMode(env as any)) throw scannedOcrUnavailableError();
   const pdf = await PDFDocument.load(source);
   const plan = selectVisionChunkPlan(pdf.getPageCount(), source.byteLength, hasProviderKeys(env, 'xkiro'));
   const chunkSize = plan.pageCountPerChunk;
@@ -253,6 +259,9 @@ export async function auditGeneratedSection(
   questions: any[],
 ): Promise<{ questions: any[]; confirmed: number; corrected: number; dropped: number; flagged: number; ran: boolean }> {
   const untouched = { questions, confirmed: 0, corrected: 0, dropped: 0, flagged: 0, ran: false };
+  // The audit prompt carries the member's source chunk: external in
+  // personal mode, so it simply does not run there.
+  if (personalMuseMode(env as any)) return untouched;
   const auditSwitch = String((env as unknown as Record<string, unknown>).EXTRACTION_ANSWER_AUDIT ?? '').trim().toLowerCase();
   if (auditSwitch !== '1' && auditSwitch !== 'on' && auditSwitch !== 'true') return untouched;
   if (!auditableQuestions(questions).length) return untouched;
@@ -432,7 +441,7 @@ export async function generateQuestionsFromText(
           // Small exact file job: the agent already had its job + correction.
           // Walking the direct chain here is what made members wait ~98s and
           // still get zero; fail honestly and fast instead.
-          if ((personal || singleCall) && gatewayNormalizeConfigured(env as any)) throw gatewayError;
+          if (personal || (singleCall && gatewayNormalizeConfigured(env as any))) throw gatewayError;
           console.warn('Gateway generation failed; falling back to the direct provider chain.', gatewayError);
         }
         const response = await callAiWithFallback(env, chunkMessages, AI_TEXT_FALLBACKS, {
@@ -733,6 +742,7 @@ async function extractJobQuizInner(
     throw unreadableFileError(`no text could be read from ${mimeType}`);
   }
 
+  if (personalMuseMode(env as any)) throw scannedOcrUnavailableError();
   const prompt = isLiteral
     ? extractionPrompt(job.custom_instruction, text)
     : generatePrompt(null, job.custom_instruction);

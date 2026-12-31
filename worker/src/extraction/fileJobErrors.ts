@@ -13,7 +13,11 @@
  * "مفيش حاجة اتخصمت منك" is a fact, not a comfort.
  */
 
+import { PERSONAL_FILE_GATEWAY_UNAVAILABLE_AR, SCANNED_OCR_UNAVAILABLE_AR } from '../personalFileGate';
+
 export type FileJobErrorKind =
+  | 'scanned_ocr_unavailable'
+  | 'personal_gateway_unavailable'
   | 'unreadable_file'
   | 'no_material'
   | 'provider_refusal'
@@ -22,6 +26,8 @@ export type FileJobErrorKind =
 export type FileJobMode = 'literal' | 'generate';
 
 const MESSAGES: Record<FileJobErrorKind, string> = {
+  scanned_ocr_unavailable: SCANNED_OCR_UNAVAILABLE_AR,
+  personal_gateway_unavailable: PERSONAL_FILE_GATEWAY_UNAVAILABLE_AR,
   unreadable_file:
     'مقدرناش نقرا محتوى الملف ده أصلًا، فمفيش مادة نبني عليها أسئلة جديدة. جرّب نسخة أوضح من الملف أو صوّر صفحاته وارفعها صور. مفيش حاجة اتخصمت منك.',
   no_material:
@@ -45,6 +51,14 @@ export class FileJobError extends Error {
   get memberMessage(): string {
     return MESSAGES[this.kind];
   }
+}
+
+export function scannedOcrUnavailableFileError(detail?: string): FileJobError {
+  return new FileJobError('scanned_ocr_unavailable', detail);
+}
+
+export function personalGatewayUnavailableFileError(detail?: string): FileJobError {
+  return new FileJobError('personal_gateway_unavailable', detail);
 }
 
 export function unreadableFileError(detail?: string): FileJobError {

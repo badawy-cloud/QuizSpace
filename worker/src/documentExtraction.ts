@@ -12,6 +12,7 @@ import {
   type EvidenceLine,
 } from './extraction/canonicalNormalize';
 import { pdfItemsToText, isUnreadableTextLayer, isReversedArabicLine, reverseVisualLine } from './pdfTextLines';
+import { personalFileGatewayUnavailableError, personalMuseFileMode } from './personalFileGate';
 
 export interface DocumentExtractionEnv {
   INCEPTION_API_KEY?: string;
@@ -21,6 +22,7 @@ export interface DocumentExtractionEnv {
   COSMO_GATEWAY?: { fetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> };
   COSMO_CLIENT_TOKEN?: string;
   COSMO_ASSISTANT_TOKEN?: string;
+  PERSONAL_MUSE_GATEWAY_MODE?: string;
 }
 
 export interface DocumentExtractionResult {
@@ -699,6 +701,10 @@ async function callModel(
   env: DocumentExtractionEnv,
   customInstruction?: string,
 ): Promise<{ raw: string; model: string }> {
+  // Personal mode: literal extraction's model fallback carries the member's
+  // file text, so it is closed; gateway normalization + the deterministic
+  // parser are the only readers.
+  if (personalMuseFileMode(env)) throw personalFileGatewayUnavailableError();
   const result = await generateWithProviderChain(env as any, [{ role: 'user', content: buildPrompt(text, customInstruction) }], { ...EXTRACTION_OPTIONS, preferInception: true });
   return { raw: result.text, model: `${result.provider}/${result.model}` };
 }
@@ -779,6 +785,7 @@ export async function extractQuestionsFromText(
     return directResult(normalizationWarnings);
   }
 
+  if (personalMuseFileMode(env)) throw personalFileGatewayUnavailableError();
   const chunks = splitTextForExtraction(normalizedText);
   if (!chunks.length || !chunks[0]) throw new Error('No extractable text found in the document.');
 

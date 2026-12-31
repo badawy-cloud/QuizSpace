@@ -20,7 +20,8 @@ import { generatedQuestionTarget } from './generatedTarget';
 import { documentVisionPrompt } from './prompts';
 import { sourceFileBaseName } from './schemas';
 import { base64FromBytes, extractExcelText, extractPowerPointText } from './visionChunking';
-import { generationFailedError, noMaterialError, unreadableFileError } from './fileJobErrors';
+import { generationFailedError, noMaterialError, scannedOcrUnavailableFileError, unreadableFileError } from './fileJobErrors';
+import { personalMuseFileMode } from '../personalFileGate';
 import type { ExtractionJobEnv, ExtractionJobRow } from './types';
 
 export interface DirectGenerateResult {
@@ -110,6 +111,12 @@ async function readMaterial(
     if (layer && !layer.rejected && layer.text.trim().length > 200) {
       return { text: layer.text, pages: 0, ocrMs: 0 };
     }
+    if (personalMuseFileMode(env)) {
+      // A usable layer is the material; a scan is not sent to an external
+      // reader in personal mode (gateway OCR does not exist yet).
+      if (layer && layer.text.trim().length >= 120) return { text: layer.text, pages: 0, ocrMs: 0 };
+      throw scannedOcrUnavailableFileError('scanned pdf in personal mode');
+    }
     const scanned = await transcribeScannedPdf(source, job, env, onProgress);
     if (scanned.text.trim().length < 120 && layer && layer.text.trim().length >= 120) {
       console.warn('[direct-generate] page OCR empty; falling back to rejected text layer', { layerChars: layer.chars, ocrChars: scanned.text.trim().length });
@@ -134,6 +141,7 @@ async function readMaterial(
     return { text: new TextDecoder().decode(source), pages: 0, ocrMs: 0 };
   }
   if (mime.startsWith('image/')) {
+    if (personalMuseFileMode(env)) throw scannedOcrUnavailableFileError('image material in personal mode');
     const started = Date.now();
     const result = await generateWithProviderChain(env as any, [{
       role: 'user',
