@@ -202,12 +202,9 @@ void main() {
     ]);
     await _pump(tester, stub);
 
-    // Coins purchase is not open in the app yet: visible, not buyable.
-    expect(find.text('هيتفتح قريب'), findsOneWidget);
-    expect(
-        find.text(
-            'الشراء بالعملات هيتفتح قريب، والعنصر ده لسه مش متاح للشراء من التطبيق.'),
-        findsOneWidget);
+    // Coins purchase is open: the coins row is buyable like points.
+    expect(find.text('هيتفتح قريب'), findsNothing);
+    expect(find.text('اشتري'), findsOneWidget);
     // A pounds-priced non-bundle never reaches the transfer sheet.
     expect(find.text('كمّل على الموقع'), findsOneWidget);
     expect(
@@ -218,7 +215,6 @@ void main() {
     // priced bundle still orders by transfer.
     expect(find.text('مش متاح دلوقتي'), findsOneWidget);
     expect(find.text('اطلب بالتحويل'), findsOneWidget);
-    expect(find.text('اشتري'), findsNothing);
     expect(stub.purchased, isEmpty);
   });
 

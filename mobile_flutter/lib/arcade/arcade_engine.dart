@@ -24,7 +24,7 @@ const Map<String, int> arcadeDailyLimits = {
 
 /// Stars a cleared memory level is worth, flat at every level so the first
 /// level pays exactly what the single board used to pay. The database
-/// clamps to three a level and nine a day per game, so this is a ceiling.
+/// clamps to three a level (no daily cap), so this is a ceiling.
 const int arcadeStarsPerRound = 3;
 
 class MemoryCard {

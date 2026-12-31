@@ -5233,7 +5233,6 @@ async function loadMyStoreOrders(
 
 const COMMUNITY_REACTIONS = ["like", "love", "laugh", "wow", "sad", "fire"];
 const REPORT_REASONS = ["spam", "harassment", "hate", "sexual", "violence", "scam", "other"];
-const SUPER_ADMIN_UID = "00000000-0000-4000-8000-000000000001";
 const SOCIAL_ID_PATTERN = /^[A-Za-z0-9_-]{1,160}$/;
 /// Uids interpolated into PostgREST or() filters must be filter-safe.
 const SOCIAL_UID_PATTERN = /^[A-Za-z0-9_-]{1,256}$/;
@@ -5261,8 +5260,10 @@ async function socialUserRow(
   return result.data ? result.data as Record<string, unknown> : null;
 }
 
-function socialIsAdmin(row: Record<string, unknown> | null, uid: string): boolean {
-  return uid === SUPER_ADMIN_UID || row?.is_admin === true;
+function socialIsAdmin(row: Record<string, unknown> | null, _uid: string): boolean {
+  // No hardcoded super-admin uid (31 Dec 2026): the Cosmo admin row works
+  // through users.is_admin like every other admin.
+  return row?.is_admin === true;
 }
 
 /// Writes refuse a suspended account the way the web's moderation expects;
@@ -6145,7 +6146,6 @@ async function requireAdmin(
   context: ServiceContext,
   appUid: string,
 ): Promise<void> {
-  if (appUid === SUPER_ADMIN_UID) return;
   const admin = await context.client
     .from("users").select("is_admin").eq("uid", appUid).limit(1);
   if (admin.error || admin.data?.length !== 1 ||

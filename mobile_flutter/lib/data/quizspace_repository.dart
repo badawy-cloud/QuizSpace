@@ -2150,8 +2150,8 @@ class QuizSpaceRepository {
     return RewardBalance.fromMap(balance);
   }
 
-  /// Stars for a finished arcade game. The caps (three a level, nine a day per
-  /// game) are the database's, not the app's. Offline, the intent queues
+  /// Stars for a finished arcade game. The three-a-level clamp is the
+  /// database's, not the app's; there is no daily cap. Offline, the intent queues
   /// on the phone and the server judges it when the connection returns.
   Future<Map<String, dynamic>> awardGameStars(
       {required String game, required int level, required int stars}) async {

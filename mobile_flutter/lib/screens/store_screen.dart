@@ -119,9 +119,6 @@ String? _doorReason(StoreItem item, int memberRank) {
   if (item.pricedInCash) {
     return 'العنصر ده سعره بالجنيه، وشراؤه بيكمل من متجر الموقع مش من التطبيق.';
   }
-  if (item.pricedInCoins) {
-    return 'الشراء بالعملات هيتفتح قريب، والعنصر ده لسه مش متاح للشراء من التطبيق.';
-  }
   if (_planRank(item.minPlan) > memberRank) {
     return 'متاح لباقة ${_planLabel(item.minPlan)}. شوف الباقات واشترك من التطبيق.';
   }
@@ -156,6 +153,7 @@ String _arabicError(Object error, String fallback) {
       return message;
     }
     if (message.contains('Not enough points') ||
+        message.contains('Not enough coins') ||
         message.contains('not_enough')) {
       return 'رصيدك مش مكفّي للشراء ده. العب واكسب أكتر وبعدين جرّب تاني.';
     }
@@ -537,9 +535,8 @@ class _StoreScreenState extends State<StoreScreen> {
 
   /// Tap a buyable row: the confirm sheet grows from the tapped control.
   void _openConfirm(BuildContext originContext, StoreItem item) {
-    // Coins-priced items stay on the shelf but cannot be bought in the
-    // app yet; the purchase call would not charge the coins price.
-    if (item.pricedInCoins) return;
+    // Coins-priced items buy through the same confirm sheet; the server
+    // deducts price_coins atomically (31 Dec SQL batch).
     final box = originContext.findRenderObject() as RenderBox?;
     final size = MediaQuery.sizeOf(context);
     var origin = Alignment.bottomCenter;
@@ -1392,19 +1389,6 @@ class _ItemAction extends StatelessWidget {
           icon: Icons.open_in_new_rounded,
           height: 44,
           onPressed: () => unawaited(_openWebStore(context)),
-        ),
-      );
-    }
-    if (item.pricedInCoins) {
-      // Visible on the shelf, not buyable in the app until the server
-      // charges the coins price; the row's reason line says why.
-      return SizedBox(
-        width: width,
-        child: const QsPrimaryButton(
-          label: 'هيتفتح قريب',
-          icon: Icons.toll_rounded,
-          height: 44,
-          onPressed: null,
         ),
       );
     }

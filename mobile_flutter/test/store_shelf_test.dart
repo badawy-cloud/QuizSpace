@@ -140,15 +140,14 @@ void main() {
         findsOneWidget);
     expect(find.text('كمّل على الموقع'), findsOneWidget);
     expect(find.text('اطلب بالتحويل'), findsNothing);
-    // The coins row stays visible but is not buyable in the app yet;
-    // only the points row can be bought, and the owned one has no button.
-    expect(find.text('هيتفتح قريب'), findsOneWidget);
-    expect(find.text('اشتري'), findsOneWidget);
+    // Coins and points rows are both buyable; the owned one has no button.
+    expect(find.text('هيتفتح قريب'), findsNothing);
+    expect(find.text('اشتري'), findsNWidgets(2));
 
     // One tap never buys: it opens the confirm sheet with the price and
     // the balance after, and only the sheet's own «اشتري» spends.
     expect(stub.shelfReads, 1);
-    final buy = find.text('اشتري').first;
+    final buy = find.text('اشتري').at(1); // points row (coins row is first)
     await tester.ensureVisible(buy);
     await tester.pump(const Duration(milliseconds: 60));
     await tester.tap(buy);
