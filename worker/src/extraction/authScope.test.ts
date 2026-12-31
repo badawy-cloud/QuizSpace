@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AI_DAILY_CAPS } from '../aiDailyCaps';
+import { AI_DAILY_CAPS, resetPlanCacheForTests } from '../aiDailyCaps';
 import { handleExtractionRoutes } from '../extractionRoutes';
 import type { RouteContext } from '../routes';
 
@@ -67,6 +67,16 @@ function stubFetch(handler: (call: RecordedCall) => Response | null) {
     calls.push(call);
     const response = handler(call);
     if (response) return response;
+    // The file-use ledger: a Free plan row, and a reservation that succeeds.
+    if (url.includes('/rest/v1/users?')) {
+      return new Response(JSON.stringify([{ is_premium: false, plan_id: 'free', plan_name: 'Free' }]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url.includes('/rest/v1/rpc/reserve_file_use')) {
+      return new Response(JSON.stringify({ ok: true, code: 'reserved', used: 1, limit: 3, already: false }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url.includes('/rest/v1/rpc/refund_file_use')) {
+      return new Response('true', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
     // Content-Range answers the daily-cap exact-count reads as "nothing used today".
     return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json', 'Content-Range': '0-0/0' } });
   });
@@ -95,6 +105,7 @@ function context(path: string, init: { method?: string; body?: unknown; userId?:
 }
 
 afterEach(() => {
+  resetPlanCacheForTests();
   vi.unstubAllGlobals();
 });
 

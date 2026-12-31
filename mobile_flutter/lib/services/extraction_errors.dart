@@ -156,8 +156,10 @@ String generationFacingFileError(String? raw) {
     'سجّل الدخول أولًا لاستخراج الأسئلة من ملف':
         'سجّل الدخول أولًا لتوليد أسئلة جديدة من ملف',
     'تعذر تأمين جلسة الاستخراج': 'تعذر تأمين جلسة التوليد',
-    'استخراج الأسئلة من الملفات متاح لأعضاء الباقات المدفوعة فقط':
-        'توليد أسئلة جديدة من الملفات متاح لأعضاء الباقات المدفوعة فقط',
+    extractionLimitMessage:
+        'خلصت استخدامات الملفات النهاردة. المجاني له 3 مرات في اليوم '
+            '(توليد أو استخراج من ملف)، والحد بيتجدد بعد منتصف الليل '
+            'بتوقيت UTC، أو رقّي باقتك عشان تزود الحد.',
     'خدمة الاستخراج غير مضبوطة في نسخة التطبيق الحالية':
         'خدمة توليد الأسئلة من الملف غير مضبوطة في نسخة التطبيق الحالية',
     'خدمة الاستخراج غير متاحة الآن':
@@ -190,11 +192,15 @@ const String extractionUnknownFailureMessage =
     'حصلت مشكلة في قراءة الملف، والتطبيق مش قادر يوضّح السبب. جرّب تاني، '
     'ولو اتكررت جرّب ملف تاني أو ابعتلنا من مركز التواصل.';
 
-/// What a free account reads when the worker refuses the extraction because
-/// the plan does not include it. Written as an offer, not as a failure: the
-/// work is available, the account is not on a plan that pays for it.
-const String extractionPaidMessage =
-    'استخراج الأسئلة من الملفات متاح لأعضاء الباقات المدفوعة فقط.';
+/// What a member reads when the day's file uses are spent. Extraction is
+/// included for every plan — Free gets 3 file uses a day, extraction or
+/// generation — so a refusal here is the daily limit, never a paywall on
+/// extraction itself. The worker's own Arabic sentence normally carries the
+/// member's exact limit; this is the fallback when it says nothing usable.
+const String extractionLimitMessage =
+    'خلصت استخدامات الملفات النهاردة. المجاني له 3 مرات في اليوم '
+    '(استخراج أو توليد من ملف)، والحد بيتجدد بعد منتصف الليل بتوقيت UTC، '
+    'أو رقّي باقتك عشان تزود الحد.';
 
 /// Turns a refused extraction request into a line the member can act on.
 ///
@@ -210,7 +216,7 @@ String extractionRefusalMessage({
     workerErrorMessage(
       status: status,
       body: body,
-      paidMessage: extractionPaidMessage,
+      paidMessage: extractionLimitMessage,
       failureMessage: extractionFailureMessage,
     );
 

@@ -36,6 +36,9 @@ function stubRead(result: 'paid' | 'free' | 'unreadable') {
     if (target.includes('/rest/v1/ai_performance_logs')) {
       return new Response('{}', { status: 201 });
     }
+    if (target.includes('/rest/v1/rpc/reserve_file_use')) {
+      return new Response(JSON.stringify({ ok: true, code: 'reserved', used: 1, limit: 3, already: false }), { status: 200 });
+    }
     return new Response('{}', { status: 200 });
   }));
   return calls;
@@ -88,22 +91,27 @@ describe('the paid boundary on the assistant endpoints', () => {
     expect(calls).toHaveLength(0);
   });
 
-  it('refuses a Free account creating an extraction job, and never reaches the daily cap', async () => {
+  it('lets a Free account create an extraction job: extraction is in the 3 file uses a day, not paid-only', async () => {
     const calls = stubRead('free');
     const create = new Request('https://worker.test/api/ai/extraction-jobs', {
       method: 'POST',
       headers: { Authorization: 'Bearer a-real-token' },
     });
-    const refusal = await requirePaidAssistant(create, env, headers, 'user-1');
-    expect(refusal).not.toBeNull();
-    expect(refusal!.status).toBe(403);
-    const body = await refusal!.json() as { code: string; error: string };
-    expect(body.code).toBe('plan_required');
-    expect(body.error).toBe(PLAN_REQUIRED_TEXT);
-    // The refusal is decided here, before the route runs: no count read and no job row, so nothing
-    // is spent and nothing is created. Only the refusal itself is logged, and that is a POST.
-    expect(calls.some(call => call.startsWith('GET') && call.includes('ai_performance_logs'))).toBe(false);
-    expect(calls.some(call => call.includes('/rest/v1/extraction_jobs'))).toBe(false);
+    // The file-use ledger in the route is the boundary now; this gate does
+    // not even read the plan for a create.
+    expect(await requirePaidAssistant(create, env, headers, 'user-1')).toBeNull();
+    expect(calls).toHaveLength(0);
+  });
+
+  it('lets a Free account run the scanned-file sub-steps under its file-use key', async () => {
+    stubRead('free');
+    for (const path of ['/api/ai/cosmo-ocr', '/api/ai/generate-from-transcription']) {
+      const request = new Request(`https://worker.test${path}`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer test-token', 'X-QS-File-Use-Key': 'run-key-12345678' },
+      });
+      expect(await requirePaidAssistant(request, env, headers, 'user-1'), `${path} with a run key`).toBeNull();
+    }
   });
 
   it('keeps the rest of the extraction path open, so a lapsed member keeps and can cancel their work', async () => {
@@ -121,17 +129,13 @@ describe('the paid boundary on the assistant endpoints', () => {
     }
   });
 
-  it('lets a paid member create an extraction job, and refuses an unreadable plan with a retry not a paywall', async () => {
-    stubRead('paid');
-    const create = new Request('https://worker.test/api/ai/extraction-jobs', { method: 'POST', headers: { Authorization: 'Bearer a-real-token' } });
-    expect(await requirePaidAssistant(create, env, headers, 'user-1')).toBeNull();
-
-    vi.unstubAllGlobals();
-    stubRead('unreadable');
-    const refusal = await requirePaidAssistant(create, env, headers, 'user-1');
-    expect(refusal).not.toBeNull();
-    expect(refusal!.status).toBe(503);
-    expect((await refusal!.json() as { code: string }).code).toBe('plan_unverified');
+  it('never gates an extraction create by plan, paid or unreadable', async () => {
+    for (const result of ['paid', 'unreadable'] as const) {
+      stubRead(result);
+      const create = new Request('https://worker.test/api/ai/extraction-jobs', { method: 'POST', headers: { Authorization: 'Bearer test-token' } });
+      expect(await requirePaidAssistant(create, env, headers, 'user-1')).toBeNull();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('covers every assistant endpoint, not just chat', async () => {

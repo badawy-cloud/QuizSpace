@@ -53,7 +53,7 @@ export function handleDirectGenerateStream(
   userId: string,
   authHeader: string,
   origin: string,
-  deps: { generate?: GenerateFn; log?: LogFn; download?: typeof downloadSourceFile; remove?: typeof deleteSourceFile; executionCtx?: { waitUntil(p: Promise<unknown>): void } } = {},
+  deps: { generate?: GenerateFn; log?: LogFn; download?: typeof downloadSourceFile; remove?: typeof deleteSourceFile; executionCtx?: { waitUntil(p: Promise<unknown>): void }; onFailure?: () => void } = {},
 ): Response {
   const generate = deps.generate || directGenerateFromFile;
   const rawLog = deps.log || logAiPerformance;
@@ -122,6 +122,7 @@ export function handleDirectGenerateStream(
       const heartbeat = setInterval(() => {
         if (!watchdogFired && Date.now() - started > hardCapMs && claimTerminal()) {
           watchdogFired = true;
+          deps.onFailure?.();
           void log(env, authHeader, {
             user_id: userId, operation: 'generate_stream_terminal', provider: 'cosmo-gateway', model: 'agent-pool',
             status: 'error', latency_ms: Date.now() - started,
@@ -241,6 +242,7 @@ export function handleDirectGenerateStream(
             quiz: { title: result.title, description: result.description, questions: result.questions },
           });
         } catch (error) {
+          deps.onFailure?.();
           const detail = safeAiErrorMessage(error);
           // Log BEFORE sending the error: after send the client closes and
           // the worker can be torn down before the row lands (C20/Bauto

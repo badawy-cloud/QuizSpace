@@ -47,6 +47,7 @@ import { PDF_TEXT_LAYER_REJECTED, PdfTextLayerRejectedError, extractPdfTextConte
 import { directGenerateFromFile } from './directGenerate';
 import { personalMuseFileMode } from '../personalFileGate';
 import { logAiPerformance } from '../services/aiLogger';
+import { refundFileUse } from '../fileUseGate';
 import { apiFailureFrom, formatApiFailure, readApiFailureDetail } from '../apiFailure';
 
 export const LEASE_MS = 5 * 60 * 1000;
@@ -448,6 +449,8 @@ export async function reconcileVisionParentJob(
       processing_lease_expires_at: null,
     });
     await logExtractionPerformance(env, authHeader, parent, 'xkiro', 'error', Date.now() - startedAt, total, failed[0].error_message);
+    // A failed job costs the member nothing: give the file use back.
+    await refundFileUse(env as unknown as Env, parent.user_id, parent.idempotency_key);
     return;
   }
 
@@ -514,6 +517,7 @@ export async function reconcileVisionParentJob(
       processing_lease_expires_at: null,
     });
     await logExtractionPerformance(env, authHeader, parent, 'xkiro', 'error', Date.now() - startedAt, total, 'generation produced no questions');
+    await refundFileUse(env as unknown as Env, parent.user_id, parent.idempotency_key);
     return;
   }
   // A paper with no questions in it is a real answer, not a failure: a member who uploads a sheet of
@@ -996,6 +1000,9 @@ export async function processExtractionJob(
     } else {
       await logExtractionPerformance(env, authHeader, job, provider, 'error', Date.now() - startedAt, chunks, error);
     }
+    // A failed job costs the member nothing: give the file use back. A
+    // retry reserves again under the same key (extractionRoutes).
+    await refundFileUse(env as unknown as Env, job.user_id, job.idempotency_key);
   } finally {
     stopLeaseHeartbeat();
   }

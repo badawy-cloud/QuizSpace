@@ -11,6 +11,7 @@
  */
 import type { Env } from './platform';
 import { getPaidMembershipVerdict } from './auth';
+import { FILE_USE_MAX_SUBSTEPS, reserveFileUse, validFileUseKey } from './fileUseGate';
 import { logAiRefusal } from './services/aiLogger';
 import { json, routePath } from './routes';
 
@@ -37,27 +38,25 @@ export const PAID_AI_PATHS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Creation is paid; the rest of the extraction surface is not.
+ * File work is not paid-only: the site promises a Free member 3 file uses a
+ * day, extraction included. Creating an extraction job therefore does not
+ * belong on this list at all — the file-use ledger (fileUseGate) reserves one
+ * use per run in the route, for every plan, and the rest of the extraction
+ * surface (list/read, pause, resume, cancel) stays open so a member keeps
+ * and can cancel the work they already have.
  *
- * This is the one place where adding a path to PAID_AI_PATHS would be the wrong fix. That path also
- * serves GET list/read and the control POSTs (pause, resume, cancel, retry-failed), so gating it by
- * path would lock a lapsed member out of the job they already have and out of cancelling it - the
- * same rule the whiteboard comment above protects: a lapsed plan keeps the work, it only stops new
- * work. Only a POST that creates a new job spends model work, so only that is gated here.
- *
- * Ordering matters and is not an accident: this runs in index.ts before the routes are dispatched, so
- * a refused create is refused before the daily cap is counted and before any job row or model call
- * exists. A refused create costs nothing.
+ * Two paths on the paid list are also sub-steps of one file run: the scanned
+ * pipeline reads pages through /api/ai/cosmo-ocr and composes through
+ * /api/ai/generate-from-transcription. A caller presenting the run's file-use
+ * key (X-QS-File-Use-Key) claims a bounded sub-step on that reservation
+ * instead of a plan, so a Free member's 3 uses actually finish; a caller
+ * with no key is still judged by plan alone, so these routes never become
+ * the uncapped way around the file-use limit.
  */
-const PAID_AI_CREATE_PATHS: ReadonlySet<string> = new Set([
-  '/api/ai/extraction-jobs',
+const FILE_USE_SUBSTEP_PATHS: ReadonlySet<string> = new Set([
+  '/api/ai/cosmo-ocr',
+  '/api/ai/generate-from-transcription',
 ]);
-
-/** A path is paid if it is on the list, or if it is a create on a path that only pays for creates. */
-function isPaidRequest(request: Request, path: string): boolean {
-  if (PAID_AI_PATHS.has(path)) return true;
-  return request.method === 'POST' && PAID_AI_CREATE_PATHS.has(path);
-}
 
 /** Not a member: say what the feature costs, not that something went wrong. */
 export const PLAN_REQUIRED_TEXT =
@@ -79,9 +78,20 @@ export async function requirePaidAssistant(
   userId: string,
 ): Promise<Response | null> {
   const path = routePath(request);
-  if (!isPaidRequest(request, path)) return null;
+  if (!PAID_AI_PATHS.has(path)) return null;
   const verdict = await getPaidMembershipVerdict(request, env, userId);
   if (verdict === 'paid') return null;
+  if (FILE_USE_SUBSTEP_PATHS.has(path)) {
+    const useKey = validFileUseKey(request.headers.get('X-QS-File-Use-Key'));
+    if (useKey) {
+      const claim = await reserveFileUse(env, userId, useKey, path === '/api/ai/cosmo-ocr' ? 'cosmo_ocr' : 'transcription', {
+        maxSubsteps: FILE_USE_MAX_SUBSTEPS,
+      });
+      if (claim.ok) return null;
+      await logAiRefusal(env, { kind: claim.code || 'file_use_daily_limit', path, userId });
+      return json({ error: claim.message, code: claim.code }, claim.status ?? 429, headers);
+    }
+  }
   const unverified = verdict === 'unverified';
   const code = unverified ? 'plan_unverified' : 'plan_required';
   await logAiRefusal(env, { kind: code, path, userId });

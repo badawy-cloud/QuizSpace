@@ -27,12 +27,13 @@ export async function handleStreamingExtraction(
   authHeader: string,
   startTime: number,
   requestOrigin: string,
-  options: { requestId?: string; executionCtx?: { waitUntil(p: Promise<unknown>): void } } = {}
+  options: { requestId?: string; executionCtx?: { waitUntil(p: Promise<unknown>): void }; onFailure?: () => void } = {}
 ): Promise<Response> {
   const encoder = new TextEncoder();
   const isPdf = mimeType === 'application/pdf';
 
   if (!isPdf) {
+    options.onFailure?.();
     return new Response(
       encoder.encode(`data: ${JSON.stringify({ type: 'error', message: 'Streaming only supported for PDF extraction' })}\n\n`),
       { status: 400, headers: { 'Content-Type': 'text/event-stream' } }
@@ -223,6 +224,7 @@ ${customInstruction ? `Additional instructions: ${customInstruction.slice(0, 100
 
         close();
       } catch (error) {
+        options.onFailure?.();
         await logAiPerformance(env as any, authHeader, {
           user_id: userId,
           operation: 'extraction_streaming',

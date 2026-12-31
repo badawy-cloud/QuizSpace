@@ -6,6 +6,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import pdfjsWorkerUrl from 'pdfjs-dist/build/pdf.worker.mjs?url';
 import { isUnreadableArabicLayer, readsReversedArabic } from './pdfTextLayerRejection';
 import { PageRequestPacer } from './pageRequestPacer';
+import { getCurrentFileUseKey } from './fileUseKey';
 import { pdfItemsToText, buildPdfTextLines, redFlagsForItems } from '../../worker/src/pdfTextLines';
 import { readColumns } from '../../worker/src/pdfColumns';
 
@@ -186,7 +187,7 @@ export async function ocrAttachment(att: OcrSource): Promise<OcrOutcome> {
       await pacer.beforeRequest();
       const res = await fetchWithAuth(getApiUrl('/api/ai/cosmo-ocr'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...(getCurrentFileUseKey() ? { 'X-QS-File-Use-Key': getCurrentFileUseKey() as string } : {}) },
         body: JSON.stringify({ pages: batch, ...(att.visionProvider ? { visionProvider: att.visionProvider } : {}) }),
       });
       if (!res.ok) {
@@ -224,7 +225,7 @@ export async function ocrAttachment(att: OcrSource): Promise<OcrOutcome> {
         await pacer.beforeRequest();
         const res = await fetchWithAuth(getApiUrl('/api/ai/cosmo-ocr'), {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...(getCurrentFileUseKey() ? { 'X-QS-File-Use-Key': getCurrentFileUseKey() as string } : {}) },
           body: JSON.stringify({ pages: [page], ...(att.visionProvider ? { visionProvider: att.visionProvider } : {}) }),
         });
         if (!res.ok) continue;

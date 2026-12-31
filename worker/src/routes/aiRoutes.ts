@@ -115,6 +115,7 @@ import { parseAudioUpload, transcribeWhisper } from '../whisperStt';
 import { COSMO_LIMIT_UPLOAD_TEXT, checkCosmoQuota, emailFromAuthHeader, uploadTooLarge } from '../cosmoQuota';
 import { canReadQuizForEssayGrade } from '../essayGradeAccess';
 import { checkAiDailyCap } from '../aiDailyCaps';
+import { refundFileUse, reserveFileUse, validFileUseKey } from '../fileUseGate';
 import { latestCosmoFile, storeCosmoFile, cosmoFilesConfigured } from '../cosmoFiles';
 import { createDeferredReply } from '../cosmoDeferred';
 import { wantsAudioReply, wantsPdfReply } from '../cosmoReplyMedia';
@@ -2342,10 +2343,6 @@ export async function handleAiRoutes(
     ) {
       return json({ error: 'Invalid file generation request' }, 400, headers);
     }
-    const streamQuota = await checkAiDailyCap(env, userId, 'generation', { failClosed: true });
-    if (!streamQuota.ok) {
-      return json({ error: streamQuota.message, code: streamQuota.code }, streamQuota.status ?? 429, headers);
-    }
     // Generation is a direct synchronous stream: file -> agent -> questions
     // in this same response. No extraction_jobs polling/resume (that path
     // stalled at 55% unlogged); jobs remain for literal extraction only.
@@ -2358,6 +2355,25 @@ export async function handleAiRoutes(
       if (!Number.isInteger(body.amount) || body.amount < 0 || body.amount > 500) {
         return json({ error: 'Invalid question count' }, 400, headers);
       }
+    }
+    // The old path answers to the same file-use limit as extraction jobs:
+    // one reservation per run, Free's 3 a day included, paid ceilings kept.
+    // Validation runs first so a malformed request never consumes a use, and
+    // a generation-cap refusal refunds the reservation it just made.
+    const fileUseKey = validFileUseKey(request.headers.get('X-QS-File-Use-Key'))
+      || validFileUseKey(request.headers.get('X-QS-Request-Id'))
+      || crypto.randomUUID();
+    const fileUse = await reserveFileUse(env, userId, fileUseKey, 'generate_file');
+    if (!fileUse.ok) {
+      return json({ error: fileUse.message, code: fileUse.code }, fileUse.status ?? 429, headers);
+    }
+    const streamQuota = await checkAiDailyCap(env, userId, 'generation', { failClosed: true });
+    if (!streamQuota.ok) {
+      await refundFileUse(env, userId, fileUseKey);
+      return json({ error: streamQuota.message, code: streamQuota.code }, streamQuota.status ?? 429, headers);
+    }
+    const refundOnFailure = () => { void refundFileUse(env, userId, fileUseKey); };
+    if (body.extractionMode === 'generate') {
       const amount = body.amount;
       return handleDirectGenerateStream(
         {
@@ -2370,7 +2386,7 @@ export async function handleAiRoutes(
           requestId: (request.headers.get('X-QS-Request-Id') || '').slice(0, 64) || undefined,
         },
         env, userId, authHeader, request.headers.get('Origin') || '',
-        { executionCtx: context.executionCtx },
+        { executionCtx: context.executionCtx, onFailure: refundOnFailure },
       );
     }
     return handleStreamingExtraction(
@@ -2385,6 +2401,7 @@ export async function handleAiRoutes(
       {
         requestId: (request.headers.get('X-QS-Request-Id') || '').slice(0, 64) || undefined,
         executionCtx: context.executionCtx,
+        onFailure: refundOnFailure,
       },
     );
   }

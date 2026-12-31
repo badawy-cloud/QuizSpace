@@ -23,6 +23,7 @@ import { answerProvenance, answerIsConfirmed, answerCorrectedByAudit, questionRe
 import { aiSolveTargets, applyAiSolveProposals, buildAiSolvePrompt, parseAiSolveProposals, type AiSolveProposal } from '../lib/aiSolveProposals';
 import { useQuizGenerator } from '../hooks/useQuizGenerator';
 import { ocrAttachment } from '../lib/cosmoOcr';
+import { beginFileUseRun, setCurrentFileUseKey } from '../lib/fileUseKey';
 import { generateQuizFromTranscription, requestQuizTitle } from '../services/aiWorkerClient';
 import { recordedScanRows, resetScanLedger, scanPageRowCount, scanPageTextAlreadyRead, scanPagesWithRows, scanRunKey } from '../lib/scanPageLedger';
 import { withPageTimeout } from '../lib/pageRequestTimeout';
@@ -456,7 +457,7 @@ function buildQuestionTypeInstruction(types: PreferredQuestionType[], isAr = tru
 let lastDailyCapNotice = { text: '', at: 0 };
 function surfaceDailyCap(error: unknown): void {
   const message = String((error as { message?: string } | null)?.message || '');
-  if (!/الحد اليومي|cosmo_daily_|daily (request|file)/i.test(message)) return;
+  if (!/الحد اليومي|استخدامات الملفات|حد استخدام الملفات|cosmo_daily_|daily (request|file)/i.test(message)) return;
   const now = Date.now();
   if (lastDailyCapNotice.text === message && now - lastDailyCapNotice.at < 60_000) return;
   lastDailyCapNotice = { text: message, at: now };
@@ -619,6 +620,13 @@ export default function QuizCreator({
 
   // Helper to render uses indicators
   const renderUsesIndicator = (usesCount: number) => {
+    if (userPlan === 'Silver') {
+      return (
+        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#007472]/10 dark:bg-[#2AC3BB]/10 border border-[#007472]/30 dark:border-[#2AC3BB]/30 text-xs font-black text-[#2AC3BB]">
+          <span>{isAr ? 'باقتك الفضية: لحد 50 استخدام ملف في اليوم' : 'Silver plan: up to 50 file uses a day'}</span>
+        </span>
+      );
+    }
     if (userPlan === 'Gold' || userPlan === 'Diamond') {
       return (
         <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-xs font-black text-emerald-400 shadow-[0_0_15px_rgba(16,185,129,0.25)] motion-safe:animate-pulse">
@@ -656,8 +664,8 @@ export default function QuizCreator({
           </h4>
           <p className="text-xs text-slate-300 max-w-sm mx-auto leading-relaxed">
             {isAr
-              ? 'لقد نفدت محاولاتك المجانية لهذه الأداة، يرجى ترقية الحساب إلى الباقة الذهبية أو الماسية لفتح توليد غير محدود!'
-              : 'You have run out of free attempts for this tool. Please upgrade to the Gold or Diamond plan to unlock unlimited generations!'}
+              ? 'المجاني له 3 استخدامات ملف في اليوم (استخراج أو توليد من ملف). رقّي باقتك عشان تزود الحد اليومي: الفضية 50 مرة في اليوم، والذهبية والماسية بلا حدود عملية.'
+              : 'Free includes 3 file uses a day (extraction or generation from a file). Upgrade to raise the daily limit: Silver 50 a day, Gold and Diamond effectively unlimited.'}
           </p>
         </div>
 
@@ -2145,12 +2153,15 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
       }
       return figureCoverages;
       };
-    if (userPlan !== 'Gold' && userPlan !== 'Diamond' && fileUses <= 0) {
+    if (userPlan === 'Free' && fileUses <= 0) {
       setShowPaywallOcr(true);
       return;
     }
-    // Decrement counter
-    if (userPlan !== 'Gold' && userPlan !== 'Diamond') {
+    // One run key for everything this press fans out into, so the server
+    // counts one file use however many page calls the run makes.
+    beginFileUseRun();
+    // Decrement counter (Free only; paid plans answer to the server limit)
+    if (userPlan === 'Free') {
       const nextVal = Math.max(0, fileUses - 1);
       setFileUses(nextVal);
       localStorage.setItem('cosmo_limit_file_ocr', nextVal.toString());
@@ -2308,7 +2319,12 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
       // section composer that took minutes and dropped most questions.
       if (activeExtractionMode === 'generate') {
         surfaceDailyCap(err);
-        refundFreeUse('file');
+        if (/استخدامات الملفات المجانية|حد استخدام الملفات في باقتك/.test(String(err?.message || ''))) {
+          setFileUses(0);
+          localStorage.setItem('cosmo_limit_file_ocr', '0');
+        } else {
+          refundFreeUse('file');
+        }
         setOcrError(fileProcessErrorMessage('generate', err?.message, isAr));
         setIsProcessingOcr(false);
         setOcrProgress(null);
@@ -2674,7 +2690,12 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
         userFriendlyMessage = isAr ? 'المحرك الذكي مشغول حالياً بسبب الضغط العالي. أعد المحاولة بعد بضع ثوانٍ.' : 'The AI model is currently busy under heavy load. Please retry in a few seconds.';
       }
 
-      refundFreeUse('file');
+      if (/استخدامات الملفات المجانية|حد استخدام الملفات في باقتك/.test(rawMsg)) {
+        setFileUses(0);
+        localStorage.setItem('cosmo_limit_file_ocr', '0');
+      } else {
+        refundFreeUse('file');
+      }
       // Honest, mode-specific wording: generation never shows extraction copy.
       setOcrError(fileProcessErrorMessage(activeExtractionMode, userFriendlyMessage, isAr));
       setIsProcessingOcr(false);
@@ -4572,7 +4593,7 @@ A computer is a digital electronic machine...
                     <button
                       type="button"
                       onClick={() => {
-                        if (userPlan !== 'Gold' && userPlan !== 'Diamond' && fileUses <= 0) {
+                        if (userPlan === 'Free' && fileUses <= 0) {
                           setShowPaywallOcr(true);
                           return;
                         }

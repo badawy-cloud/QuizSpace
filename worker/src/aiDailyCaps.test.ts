@@ -185,6 +185,9 @@ describe('per-plan ceilings', () => {
     expect(planTierFromProfile({ is_premium: true, is_lifetime: true, plan_id: 'trial-14', plan_name: 'Free Trial' } as never, future)).toBe('gold');
     // A lapsed subscription is Free, whatever the plan id still says.
     expect(planTierFromProfile({ is_premium: true, is_lifetime: false, renewal_date: '2020-01-01T00:00:00.000Z', plan_id: 'diamond' } as never, future)).toBe('free');
+    // An effective paid membership with an unrecognised plan name is judged
+    // at the lowest paid tier, never demoted to Free's ceiling.
+    expect(planTierFromProfile({ is_premium: true, is_lifetime: true, plan_id: 'platinum', plan_name: 'Platinum' } as never, future)).toBe('silver');
   });
 });
 

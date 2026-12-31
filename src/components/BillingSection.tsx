@@ -75,12 +75,12 @@ export function BillingSection({ userId, userEmail, lang, isPremium, userName = 
         : 'Perfect for exploring and participating in public community quizzes.',
       features: isAr ? [
         'حل الاختبارات العامة ومسابقات المجتمع',
-        'توليد 3 اختبارات بالذكاء الاصطناعي أسبوعياً',
+        'استخراج أو توليد أسئلة من ملف 3 مرات في اليوم',
         'طباعة وتصدير ورقة الأسئلة PDF بجودة عادية',
         'تخصيص الملف الشخصي ومتجر النقاط'
       ] : [
         'Take public quizzes & community challenges',
-        'Generate 3 AI quizzes per week',
+        'Extract or generate questions from a file 3 times a day',
         'Standard PDF export & question printing',
         'Profile customization & points store'
       ]
@@ -101,12 +101,12 @@ export function BillingSection({ userId, userEmail, lang, isPremium, userName = 
         : 'For ambitious students needing AI assistance and detailed solutions.',
       features: isAr ? [
         'المساعد كوزمو الشخصي (AI Assistant) بلا حدود',
-        'توليد 15 اختباراً متقدماً بالذكاء الاصطناعي شهرياً',
+        'استخراج أو توليد أسئلة من ملف لحد 50 مرة في اليوم',
         'تحميل تقارير حلول الاختبارات المفصلة بصيغة PDF',
         'إطار بروفايل فضي حصري وخصم 10% في متجر النقاط'
       ] : [
         'Unlimited AI Personal Assistant access',
-        'Generate 15 advanced AI quizzes per month',
+        'Extract or generate questions from a file up to 50 times a day',
         'Download student Q&A detailed PDF reports',
         'Exclusive Silver profile frame & 10% store discount'
       ]
@@ -168,10 +168,12 @@ export function BillingSection({ userId, userEmail, lang, isPremium, userName = 
         ? 'للمدارس والمراكز التعليمية مع تقارير Excel المباشرة ودعم فني خاص.'
         : 'For schools and academies needing multi-seat access and Excel analytics.',
       features: isAr ? [
+        'استخراج وتوليد من الملفات بلا حدود عملية',
         'تصدير محاولات كل اختبار إلى ملف Excel أو PDF',
         'تحليل ذكاء اصطناعي متقدم لفجوات التعلم لكل طالب',
         'إطار بروفايل ماسي نابض ودعم فني خاص 24/7'
       ] : [
+        'File extraction and generation with no practical limit',
         "Export each quiz's attempts to Excel or PDF",
         'AI detailed learning gap analytics for schools',
         'Pulsing Diamond profile frame & 24/7 dedicated support'

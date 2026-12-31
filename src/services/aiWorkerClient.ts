@@ -3,6 +3,7 @@ import { getApiUrl } from '../lib/origin';
 import { GeneratedQuiz } from '../types';
 import { supabase } from '../lib/supabaseClient';
 import { APP_BUILD_ID } from '../lib/buildVersion';
+import { getCurrentFileUseKey } from '../lib/fileUseKey';
 
 export type AiProvider = 'inception' | 'xkiro';
 
@@ -30,9 +31,15 @@ async function workerRequest<T>(path: string, body: unknown, timeoutMs = AI_REQU
   const controller = new AbortController();
   const timeoutId = globalThis.setTimeout(() => controller.abort(), timeoutMs);
   try {
+    const fileUseKey = getCurrentFileUseKey();
     const response = await fetchWithAuth(getApiUrl(path), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        // Sub-steps of one file run (transcription composes) present the
+        // run key so the server counts the run once, not once per page.
+        ...(fileUseKey ? { 'X-QS-File-Use-Key': fileUseKey } : {}),
+      },
       body: JSON.stringify(body),
       signal: controller.signal,
     });
@@ -247,7 +254,10 @@ export async function createExtractionJob(options: CreateExtractionJobOptions): 
   const user = sessionData.session?.user;
   if (sessionError || !user) throw new Error('سجّل الدخول أولاً لرفع الملف ومعالجته بأمان.');
 
-  const idempotencyKey = options.idempotencyKey || createIdempotencyKey();
+  // The run key doubles as the job's idempotency key: the server reserves
+  // the file use under it, so fallback sub-steps of the same run are not a
+  // second count.
+  const idempotencyKey = options.idempotencyKey || getCurrentFileUseKey() || createIdempotencyKey();
   const cachedJobId = getCachedExtractionJobId(idempotencyKey);
   if (cachedJobId) {
     try {
@@ -708,7 +718,9 @@ export async function generateQuizFromFileStreaming(
   sourceFileName?: string,
   fileStoragePath?: string,
 ): Promise<GeneratedQuiz> {
-  const requestId = crypto.randomUUID();
+  // The run key is the request id: the server reserves the file use under
+  // it, and the figure/OCR sub-steps after the stream claim the same use.
+  const requestId = getCurrentFileUseKey() || crypto.randomUUID();
   const streamUrl = getApiUrl('/api/ai/generate-file/stream');
   // Network evidence in console: exact host+path and the id the server logs.
   console.info('[generate-file] request', requestId, streamUrl);
@@ -722,7 +734,7 @@ export async function generateQuizFromFileStreaming(
   try {
     const response = await fetchWithAuth(streamUrl, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-QS-Request-Id': requestId },
+      headers: { 'Content-Type': 'application/json', 'X-QS-Request-Id': requestId, 'X-QS-File-Use-Key': requestId },
       signal: controller.signal,
       body: JSON.stringify({
         // Temp-storage path is primary; base64 rides along as the backup

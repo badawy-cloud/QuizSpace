@@ -139,7 +139,10 @@ export function planTierFromProfile(profile: Record<string, unknown> | null, now
   if (planId === 'gold' || /gold|الذهبي|الذهبية/.test(planName)) return 'gold';
   if (planId === 'silver' || /silver|الفضي|الفضية/.test(planName)) return 'silver';
   if (planId.startsWith('trial') || /تجريب|trial/.test(planName)) return 'gold';
-  return 'free';
+  // An effective paid membership whose plan name we do not recognise is still
+  // paid: judge it at the lowest paid tier, never at Free's ceiling. The old
+  // 'free' fallback demoted exactly the members a cap must not demote.
+  return 'silver';
 }
 
 /**

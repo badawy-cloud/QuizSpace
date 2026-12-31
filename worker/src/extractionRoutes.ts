@@ -14,6 +14,7 @@ import { claimTask, finishTask, taskIdempotencyKey } from './taskLedger';
 import { scheduleExtractionJob } from './queue';
 import { publicExtractionJob, type Env } from './platform';
 import { checkAiDailyCap } from './aiDailyCaps';
+import { refundFileUse, reserveFileUse } from './fileUseGate';
 import { json, isAuthenticated, type RouteContext, type RouteResult, routePath } from './routes';
 
 const JOB_ID = '[0-9a-f-]{36}';
@@ -134,6 +135,16 @@ export async function handleExtractionRoutes(context: RouteContext): Promise<Rou
         ? existing.status === 'error'
         : existing.status === 'paused' || existing.status === 'error';
       if (willSpend) {
+        // Retrying a failed job is a new file use: the failed run was
+        // refunded when it errored, so the retry reserves again under the
+        // job's own key and counts once. Resuming a paused job already
+        // holds its reservation and is not charged again.
+        if (existing.status === 'error' && existing.idempotency_key) {
+          const fileUse = await reserveFileUse(context.env, context.userId, existing.idempotency_key, 'extraction_retry');
+          if (!fileUse.ok) {
+            return json({ error: fileUse.message, code: fileUse.code }, fileUse.status ?? 429, context.headers);
+          }
+        }
         const quota = await checkAiDailyCap(context.env, context.userId, 'generation', { failClosed: true });
         if (!quota.ok) {
           return json({ error: quota.message, code: quota.code }, quota.status ?? 429, context.headers);
@@ -190,9 +201,22 @@ export async function handleExtractionRoutes(context: RouteContext): Promise<Rou
   // counted when first created), so it is answered before the cap check; a genuinely new job
   // over the cap, or one whose counter cannot be read, is refused before any model work starts.
   const existingJob = await fetchJobByIdempotency(context.env, dbAuthHeader, context.userId, input.idempotencyKey);
+  // One file use per run, every plan: Free's promised 3 a day apply to
+  // extraction exactly as to generation, and paid plans keep their existing
+  // ceilings. The job's idempotency key is the run key, so a re-create of a
+  // live or finished job is the same use, while re-creating after an error
+  // (whose use was refunded) reserves again. A generation-cap refusal after
+  // reserving refunds, so a refused create never consumes a file use.
+  if (!existingJob || existingJob.status === 'error') {
+    const fileUse = await reserveFileUse(context.env, context.userId, input.idempotencyKey, 'extraction_job');
+    if (!fileUse.ok) {
+      return json({ error: fileUse.message, code: fileUse.code }, fileUse.status ?? 429, context.headers);
+    }
+  }
   if (!existingJob) {
     const extractionQuota = await checkAiDailyCap(context.env, context.userId, 'generation', { failClosed: true });
     if (!extractionQuota.ok) {
+      await refundFileUse(context.env, context.userId, input.idempotencyKey);
       return json(
         { error: extractionQuota.message, code: extractionQuota.code },
         extractionQuota.status ?? 429,

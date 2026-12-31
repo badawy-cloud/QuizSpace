@@ -9,37 +9,37 @@ void main() {
   // A refusal has to reach the member as something they can act on. The
   // worker says it in more than one shape, so each shape is pinned here: a
   // plan refusal is an offer, never "something went wrong, try again".
-  test('the paid line is what the create screen shows a free account', () {
+  test('the limit line is what the create screen shows a free account', () {
     // The service throws the refusal as a MobileSessionException and the
     // create screen puts that message through memberFacingExtractionError
     // before it draws it. If that filter rewrote the paid line, a free
     // account would read the generic failure again and the routing would
     // have bought nothing (main, 2026-12-27 07:16).
-    expect(memberFacingExtractionError(extractionPaidMessage),
-        extractionPaidMessage);
+    expect(memberFacingExtractionError(extractionLimitMessage),
+        extractionLimitMessage);
   });
 
   group('extraction refusals', () {
-    test('a plan_required code is the paid message', () {
+    test('a plan_required code is the limit message', () {
       expect(
         extractionRefusalMessage(
             status: 403, body: const {'code': 'plan_required'}),
-        extractionPaidMessage,
+        extractionLimitMessage,
       );
     });
 
-    test('a plan_required error string is the paid message too', () {
+    test('a plan_required error string is the limit message too', () {
       expect(
         extractionRefusalMessage(
             status: 403, body: const {'error': 'plan_required'}),
-        extractionPaidMessage,
+        extractionLimitMessage,
       );
     });
 
-    test('a 403 with no code and no Arabic is the paid message', () {
+    test('a 403 with no code and no Arabic is the limit message', () {
       expect(
         extractionRefusalMessage(status: 403, body: const {}),
-        extractionPaidMessage,
+        extractionLimitMessage,
       );
     });
 

@@ -49,6 +49,7 @@ import { deleteExpiredCosmoAttachmentText } from './cosmoAttachmentMemory';
 import { DEFERRED_POLL_CRON, deleteExpiredDeferredFiles, pollDeferredReplies } from './cosmoDeferred';
 import { requirePaidAssistant } from './paidGate';
 import { checkAiDailyCap } from './aiDailyCaps';
+import { refundFileUse, reserveFileUse } from './fileUseGate';
 import { handleQuizClassifyRoutes } from './routes/quizClassifyRoutes';
 import { classifyPendingQuizzes, recordSweepRun } from './quizClassification';
 
@@ -500,9 +501,18 @@ async function handlerCore(request: Request, env: Env, _ctx: WorkerExecutionCont
       // Same daily generation cap as extractionRoutes: a new job counts from creation, an
       // idempotent re-create of an existing job is not new spend.
       const existingJob = await fetchJobByIdempotency(env, dbAuthHeader, userId, input.idempotencyKey);
+      // Same file-use reservation as extractionRoutes, so this legacy branch
+      // can never become the way around the daily file limit.
+      if (!existingJob || existingJob.status === 'error') {
+        const fileUse = await reserveFileUse(env, userId, input.idempotencyKey, 'extraction_job');
+        if (!fileUse.ok) {
+          return json({ error: fileUse.message, code: fileUse.code }, fileUse.status ?? 429, headers);
+        }
+      }
       if (!existingJob) {
         const extractionQuota = await checkAiDailyCap(env, userId, 'generation', { failClosed: true });
         if (!extractionQuota.ok) {
+          await refundFileUse(env, userId, input.idempotencyKey);
           return json({ error: extractionQuota.message, code: extractionQuota.code }, extractionQuota.status ?? 429, headers);
         }
       }
