@@ -251,3 +251,63 @@ describe('extraction job database access', () => {
     expect(response?.status).toBe(202);
   });
 });
+
+describe('extraction retry/resume spend bounds', () => {
+  const JOB_PATH = '/api/ai/extraction-jobs/11111111-1111-4111-8111-111111111111';
+
+  function controlStub(options: { status: string; capUsed?: number; failedToday?: number }) {
+    return stubFetch((call) => {
+      if (call.url.includes('/rest/v1/ai_performance_logs')) {
+        const total = call.url.includes('operation=eq.extraction_job')
+          ? (options.failedToday ?? 0)
+          : (options.capUsed ?? 0);
+        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json', 'Content-Range': `0-0/${total}` } });
+      }
+      if (call.url.includes('/rest/v1/extraction_jobs?id=eq.') && call.method === 'GET') {
+        return new Response(JSON.stringify([jobRow({ status: options.status })]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (call.url.includes('/rest/v1/extraction_jobs') && call.method === 'PATCH') {
+        return new Response(JSON.stringify([jobRow({ status: 'pending' })]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (call.url.includes('/rest/v1/extraction_job_chunks') && call.method === 'PATCH') {
+        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return null;
+    });
+  }
+
+  it('retry-failed over the daily generation cap is refused before any job write', async () => {
+    const calls = controlStub({ status: 'error', capUsed: 100000 });
+    const response = await handleExtractionRoutes(context(`${JOB_PATH}/retry-failed`, { method: 'POST' }));
+    expect(response?.status).toBe(429);
+    expect(calls.some(call => call.method === 'PATCH')).toBe(false);
+  });
+
+  it('retry-failed past the failed-run allowance is refused even under the cap', async () => {
+    const calls = controlStub({ status: 'error', failedToday: 10 });
+    const response = await handleExtractionRoutes(context(`${JOB_PATH}/retry-failed`, { method: 'POST' }));
+    expect(response?.status).toBe(429);
+    const body = await response?.json() as { code?: string };
+    expect(body.code).toBe('extraction_retry_daily_limit');
+    expect(calls.some(call => call.method === 'PATCH')).toBe(false);
+  });
+
+  it('retry-failed within bounds still requeues the job', async () => {
+    controlStub({ status: 'error', failedToday: 2 });
+    const response = await handleExtractionRoutes(context(`${JOB_PATH}/retry-failed`, { method: 'POST' }));
+    expect(response?.status).toBe(200);
+  });
+
+  it('resume of a paused job answers to the cap but not the failed-run allowance', async () => {
+    const calls = controlStub({ status: 'paused', failedToday: 99 });
+    const response = await handleExtractionRoutes(context(`${JOB_PATH}/resume`, { method: 'POST' }));
+    expect(response?.status).toBe(200);
+    expect(calls.some(call => call.url.includes('operation=eq.extraction_job'))).toBe(false);
+  });
+
+  it('pause spends nothing and is never cap-refused', async () => {
+    controlStub({ status: 'pending', capUsed: 100000 });
+    const response = await handleExtractionRoutes(context(`${JOB_PATH}/pause`, { method: 'POST' }));
+    expect(response?.status).toBe(200);
+  });
+});

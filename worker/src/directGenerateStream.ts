@@ -9,7 +9,7 @@
 import { directGenerateFromFile } from './extraction/directGenerate';
 import { FileJobError } from './extraction/fileJobErrors';
 import { logAiPerformance, safeAiErrorMessage } from './services/aiLogger';
-import { downloadSourceFile, deleteSourceFile } from './extraction/storage';
+import { downloadSourceFile, deleteSourceFile, isSafeStoragePath } from './extraction/storage';
 import { isPlatformLimit } from './extraction/gatewayNormalize';
 import type { Env } from './platform';
 
@@ -265,7 +265,11 @@ export function handleDirectGenerateStream(
         } finally {
           // Temp storage: the uploaded file is deleted as soon as the agent
           // has answered (3-hour sweep is only the abandoned-upload backstop).
-          if (input.fileStoragePath) {
+          // Ownership first: the path is client-sent, and the delete runs
+          // with the service credential, so a path naming another
+          // member's upload must never reach it (download already refuses
+          // it; the cleanup must too).
+          if (input.fileStoragePath && isSafeStoragePath(input.fileStoragePath, userId)) {
             await (deps.remove || deleteSourceFile)(env as any, authHeader, input.fileStoragePath).catch(() => undefined);
           }
           clearInterval(heartbeat);

@@ -94,6 +94,20 @@ describe('direct generate stream (no extraction_jobs)', () => {
     }));
   });
 
+  it('cross-user temp path is never deleted (cleanup runs with the service credential)', async () => {
+    const log = vi.fn(async () => undefined);
+    const download = vi.fn(async () => { throw new Error('Invalid file storage path.'); });
+    const remove = vi.fn(async () => undefined);
+    const generate = vi.fn(async () => fakeResult(5, ['mcq']));
+    const response = handleDirectGenerateStream(
+      { fileStoragePath: 'victim-9/abc/Sections.pdf', fileBase64: b64, mimeType: 'application/pdf', amount: 5 },
+      env, 'user-1', 'Bearer x', '', { generate: generate as any, log: log as any, download: download as any, remove: remove as any },
+    );
+    const events = await readEvents(response);
+    expect(events.find(e => e.type === 'complete').quiz.questions).toHaveLength(5);
+    expect(remove).not.toHaveBeenCalled();
+  });
+
   it('incomplete count fails honestly in ONE attempt (whole-file retry killed the isolate on subrequests)', async () => {
     const log = vi.fn(async () => undefined);
     let calls = 0;

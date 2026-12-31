@@ -54,6 +54,38 @@ function startPendingExtraction(context: RouteContext, dbAuthHeader: string, job
   })());
 }
 
+
+/**
+ * A retry is new model spend, so it is bounded twice: the same daily
+ * generation cap a fresh create answers to, and a small allowance of
+ * failed runs per day. The cap alone cannot bound a retry loop — a job
+ * that ends in error is refunded from the cap count (the owner's rule
+ * that an AI failure costs the member nothing), so the same job could be
+ * retried all day while never reaching the ceiling. Ten failed runs a
+ * day is far past any real document trouble and stops the loop.
+ */
+export const EXTRACTION_RETRY_DAILY_ALLOWANCE = 10;
+
+async function failedExtractionRunsToday(context: RouteContext): Promise<number | null> {
+  const key = context.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!key || !context.env.SUPABASE_URL || context.env.SUPABASE_URL.includes('placeholder')) return null;
+  const since = new Date();
+  since.setUTCHours(0, 0, 0, 0);
+  const url = `${context.env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/ai_performance_logs`
+    + `?select=id&user_id=eq.${encodeURIComponent(context.userId)}`
+    + `&operation=eq.extraction_job&status=eq.error&created_at=gte.${encodeURIComponent(since.toISOString())}`;
+  try {
+    const response = await fetch(url, {
+      headers: { apikey: key, Authorization: `Bearer ${key}`, Prefer: 'count=exact', Range: '0-0' },
+    });
+    if (!response.ok) return null;
+    const total = Number((response.headers.get('content-range') || '').split('/')[1]);
+    return Number.isFinite(total) ? total : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function handleExtractionRoutes(context: RouteContext): Promise<RouteResult> {
   const path = routePath(context.request);
   if (!isExtractionPath(path)) return null;
@@ -90,6 +122,39 @@ export async function handleExtractionRoutes(context: RouteContext): Promise<Rou
     const jobId = segments[4] || '';
     const control = segments[5] as ExtractionJobControl;
     if (!controls.has(control)) return json({ error: 'Unsupported job control' }, 400, context.headers);
+    if (control === 'resume' || control === 'retry-failed') {
+      // Resuming/retrying spends model work again, so it answers to the
+      // same daily cap as creating a job (pause/cancel spend nothing and
+      // stay free, and a lapsed plan still keeps its existing work: the
+      // paid gate deliberately does not bind controls). Only a control
+      // that will actually move the job back to pending is judged.
+      const existing = await getExtractionJob(context.env, dbAuthHeader, jobId, context.userId);
+      if (!existing) return json({ error: 'Extraction job not found' }, 404, context.headers);
+      const willSpend = control === 'retry-failed'
+        ? existing.status === 'error'
+        : existing.status === 'paused' || existing.status === 'error';
+      if (willSpend) {
+        const quota = await checkAiDailyCap(context.env, context.userId, 'generation', { failClosed: true });
+        if (!quota.ok) {
+          return json({ error: quota.message, code: quota.code }, quota.status ?? 429, context.headers);
+        }
+        if (existing.status === 'error') {
+          const failedToday = await failedExtractionRunsToday(context);
+          if (failedToday === null) {
+            return json(
+              { error: 'تعذر التحقق من حد إعادة المحاولة دلوقتي. حاول تاني بعد دقيقة.', code: 'extraction_retry_unavailable' },
+              503, context.headers,
+            );
+          }
+          if (failedToday >= EXTRACTION_RETRY_DAILY_ALLOWANCE) {
+            return json(
+              { error: 'وصلت لحد إعادة محاولة الاستخراج النهاردة. جرّب بكرة، أو قسّم الملف وارفعه من جديد.', code: 'extraction_retry_daily_limit' },
+              429, context.headers,
+            );
+          }
+        }
+      }
+    }
     const job = await controlExtractionJob(context.env, dbAuthHeader, jobId, control, context.userId);
     if (!job) return json({ error: 'Extraction job not found' }, 404, context.headers);
     if (job.status === 'pending') {
