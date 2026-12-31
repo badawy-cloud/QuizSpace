@@ -25,11 +25,16 @@ CosmoMediaKind? cosmoMediaKindOf(String url) {
   return null;
 }
 
-/// The media links in [links], in order, each once.
-List<({CosmoMediaKind kind, String url})> cosmoMediaIn(List<String> links) => [
-      for (final url in links)
+/// The media links in [links], in order, each once. A reply that repeats
+/// the same voice/PDF/image link used to draw a player or card per repeat.
+List<({CosmoMediaKind kind, String url})> cosmoMediaIn(List<String> links) {
+  final seen = <String>{};
+  return [
+    for (final url in links)
+      if (seen.add(url))
         if (cosmoMediaKindOf(url) case final kind?) (kind: kind, url: url),
-    ];
+  ];
+}
 
 /// One media item drawn in place under the reply words.
 class CosmoMediaCard extends StatelessWidget {
@@ -70,6 +75,7 @@ class _CosmoAudioPlayerState extends State<_CosmoAudioPlayer> {
   final _subs = <StreamSubscription<dynamic>>[];
   bool _playing = false;
   bool _failed = false;
+  bool _toggling = false;
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
 
@@ -78,13 +84,13 @@ class _CosmoAudioPlayerState extends State<_CosmoAudioPlayer> {
     super.initState();
     _subs.add(_player.onPlayerStateChanged.listen((state) {
       if (mounted) setState(() => _playing = state == PlayerState.playing);
-    }));
+    }, onError: (_) {}));
     _subs.add(_player.onPositionChanged.listen((position) {
       if (mounted) setState(() => _position = position);
-    }));
+    }, onError: (_) {}));
     _subs.add(_player.onDurationChanged.listen((duration) {
       if (mounted) setState(() => _duration = duration);
-    }));
+    }, onError: (_) {}));
     _subs.add(_player.onPlayerComplete.listen((_) {
       if (mounted) {
         setState(() {
@@ -92,7 +98,22 @@ class _CosmoAudioPlayerState extends State<_CosmoAudioPlayer> {
           _position = Duration.zero;
         });
       }
-    }));
+    }, onError: (_) {}));
+  }
+
+  @override
+  void didUpdateWidget(_CosmoAudioPlayer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.url != widget.url) {
+      // The list reuses this state by position across conversations: the
+      // new card must not keep playing (or resuming) the previous clip
+      // under its own label.
+      unawaited(_player.stop());
+      _playing = false;
+      _failed = false;
+      _position = Duration.zero;
+      _duration = Duration.zero;
+    }
   }
 
   @override
@@ -105,6 +126,8 @@ class _CosmoAudioPlayerState extends State<_CosmoAudioPlayer> {
   }
 
   Future<void> _toggle() async {
+    if (_toggling) return;
+    _toggling = true;
     try {
       if (_playing) {
         await _player.pause();
@@ -116,6 +139,8 @@ class _CosmoAudioPlayerState extends State<_CosmoAudioPlayer> {
       if (mounted) setState(() => _failed = false);
     } catch (_) {
       if (mounted) setState(() => _failed = true);
+    } finally {
+      _toggling = false;
     }
   }
 

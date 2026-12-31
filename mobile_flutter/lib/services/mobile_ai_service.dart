@@ -407,7 +407,11 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
     CosmoCancellation? cancellation,
     required CosmoChatOptions options,
   }) async {
-    AppIntegrityGuard.ensureGenuine();
+    try {
+      AppIntegrityGuard.ensureGenuine();
+    } on TamperedBuildException {
+      throw const MobileSessionException(tamperedBuildMessage);
+    }
     final normalizedPrompt = prompt.trim();
     if (normalizedPrompt.isEmpty && attachments.isEmpty) {
       throw const MobileSessionException('اكتب سؤالًا واضحًا وقصيرًا لـCosmo.');
@@ -423,10 +427,21 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
     if (user == null) {
       throw const MobileSessionException('سجّل الدخول أولًا لاستخدام Cosmo.');
     }
-    final token = await user.getIdToken(true);
+    final String? token;
+    try {
+      token = await user.getIdToken(true);
+    } catch (_) {
+      // A Firebase/network refusal here used to reach the chat bubble as a
+      // raw English exception; the member only needs the Arabic next step.
+      throw const MobileSessionException(
+          'تعذر تأمين جلسة Cosmo. تحقق من الإنترنت وسجّل الدخول مرة أخرى لو استمرت المشكلة.');
+    }
     if (token == null || token.isEmpty) {
       throw const MobileSessionException(
           'تعذر تأمين جلسة Cosmo. سجّل الدخول مرة أخرى.');
+    }
+    if (cancellation?.isCancelled == true) {
+      throw const CosmoCancelledException();
     }
     final mode = options.effectiveMode(normalizedPrompt);
     // Web search first, exactly as the web composer does it: the worker's

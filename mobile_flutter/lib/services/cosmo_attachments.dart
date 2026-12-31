@@ -172,6 +172,10 @@ abstract final class CosmoAttachments {
           'تعذر قراءة الملف. جرّب تختاره تاني.');
     }
 
+    if (bytes.isEmpty) {
+      throw const CosmoAttachmentException(
+          'الملف ده فاضي. اختر ملفًا فيه محتوى وجرّب تاني.');
+    }
     if (bytes.length > maxBytes) {
       throw const CosmoAttachmentException(
           'الملف غير مدعوم أو أكبر من 10 ميجابايت. اضغط الملف أو ارفع جزءًا منه.');

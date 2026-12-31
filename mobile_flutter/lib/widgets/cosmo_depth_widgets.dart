@@ -39,6 +39,7 @@ Future<CosmoConversation?> showCosmoConversations(
   required QuizSpaceRepository repository,
   required String currentId,
   required VoidCallback onNew,
+  VoidCallback? onCurrentDeleted,
 }) {
   return QsSheet.show<CosmoConversation>(
     context,
@@ -51,6 +52,7 @@ Future<CosmoConversation?> showCosmoConversations(
           Navigator.of(sheetContext).pop();
           onNew();
         },
+        onCurrentDeleted: onCurrentDeleted,
       ),
     ),
   );
@@ -61,11 +63,16 @@ class _ConversationsSheet extends StatefulWidget {
     required this.repository,
     required this.currentId,
     required this.onNew,
+    this.onCurrentDeleted,
   });
 
   final QuizSpaceRepository repository;
   final String currentId;
   final VoidCallback onNew;
+
+  /// The conversation behind the sheet was deleted inside it, so the chat
+  /// screen can stop writing into the deleted row.
+  final VoidCallback? onCurrentDeleted;
 
   @override
   State<_ConversationsSheet> createState() => _ConversationsSheetState();
@@ -78,6 +85,10 @@ class _ConversationsSheetState extends State<_ConversationsSheet> {
   bool _loading = true;
   bool _searching = false;
   String? _error;
+
+  /// Counted up at every search (and every clear), so a slower earlier
+  /// query landing after a newer one cannot overwrite its results.
+  int _searchSequence = 0;
 
   @override
   void initState() {
@@ -117,22 +128,27 @@ class _ConversationsSheetState extends State<_ConversationsSheet> {
   Future<void> _search(String raw) async {
     final query = raw.trim();
     if (query.length < 2) {
-      setState(() => _hits = null);
+      _searchSequence += 1;
+      setState(() {
+        _hits = null;
+        _searching = false;
+      });
       return;
     }
+    final sequence = ++_searchSequence;
     setState(() {
       _searching = true;
       _error = null;
     });
     try {
       final hits = await widget.repository.searchCosmoContent(query);
-      if (!mounted) return;
+      if (!mounted || sequence != _searchSequence) return;
       setState(() {
         _hits = hits;
         _searching = false;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || sequence != _searchSequence) return;
       setState(() {
         _searching = false;
         _error = error is MobileSessionException
@@ -259,7 +275,13 @@ class _ConversationsSheetState extends State<_ConversationsSheet> {
         _conversations = _conversations
             .where((item) => item.id != conversation.id)
             .toList(growable: false);
+        _hits = _hits
+            ?.where((hit) => hit.conversationId != conversation.id)
+            .toList(growable: false);
       });
+      if (conversation.id == widget.currentId) {
+        widget.onCurrentDeleted?.call();
+      }
     } catch (error) {
       if (!mounted) return;
       setState(() => _error = error is MobileSessionException
@@ -1077,6 +1099,21 @@ class _CosmoFileCardState extends State<CosmoFileCard> {
   bool _busy = false;
   String? _note;
 
+  @override
+  void didUpdateWidget(CosmoFileCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // The message list reuses this state by position across conversations:
+    // a different file must not inherit the previous card's busy/note, and
+    // a download still in flight for it must not report onto this card.
+    if (!identical(oldWidget.file, widget.file)) {
+      _busy = false;
+      _note = null;
+    }
+  }
+
+  bool _stillThisFile(CosmoFileAction file) =>
+      mounted && identical(widget.file, file);
+
   Future<void> _download() async {
     final file = widget.file;
     if (_busy) return;
@@ -1090,7 +1127,7 @@ class _CosmoFileCardState extends State<CosmoFileCard> {
           Uri.parse(file.linkUrl!),
           mode: LaunchMode.externalApplication,
         );
-        if (!mounted) return;
+        if (!_stillThisFile(file)) return;
         setState(() {
           _busy = false;
           _note = opened
@@ -1107,7 +1144,7 @@ class _CosmoFileCardState extends State<CosmoFileCard> {
           title: file.title,
           markdown: file.content,
         );
-        if (!mounted) return;
+        if (!_stillThisFile(file)) return;
         setState(() {
           _busy = false;
           _note = saved == null
@@ -1129,7 +1166,7 @@ class _CosmoFileCardState extends State<CosmoFileCard> {
         fileName: file.fileName,
         bytes: Uint8List.fromList(utf8.encode(text)),
       );
-      if (!mounted) return;
+      if (!_stillThisFile(file)) return;
       setState(() {
         _busy = false;
         _note = saved == null
@@ -1137,7 +1174,7 @@ class _CosmoFileCardState extends State<CosmoFileCard> {
             : 'اتحفظ «${saved.split('/').last}» في المكان اللي اخترته.';
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!_stillThisFile(file)) return;
       setState(() {
         _busy = false;
         _note = 'تعذر حفظ الملف دلوقتي. انسخ المحتوى بدل كده.';
@@ -1146,13 +1183,14 @@ class _CosmoFileCardState extends State<CosmoFileCard> {
   }
 
   Future<void> _copy() async {
-    final text = widget.file.savableText;
+    final file = widget.file;
+    final text = file.savableText;
     if (text.isEmpty) {
       setState(() => _note = 'مفيش محتوى يتنسخ، الملف ده ورا رابط التنزيل بس.');
       return;
     }
     await Clipboard.setData(ClipboardData(text: text));
-    if (!mounted) return;
+    if (!_stillThisFile(file)) return;
     setState(() => _note = 'اتنسخ محتوى الملف.');
   }
 
@@ -1294,10 +1332,15 @@ class _CosmoImageCardState extends State<CosmoImageCard> {
   bool _downloading = false;
   String? _note;
 
+  /// Counted up whenever the card's job changes, so a poll still in flight
+  /// for the previous picture cannot fill this square with its result when
+  /// the message list reuses the state for another conversation's card.
+  int _pollGeneration = 0;
+
   @override
   void initState() {
     super.initState();
-    _begin();
+    _begin(_pollGeneration);
   }
 
   @override
@@ -1308,7 +1351,18 @@ class _CosmoImageCardState extends State<CosmoImageCard> {
       _timer?.cancel();
       _tries = 0;
       _note = null;
-      _begin();
+      _downloading = false;
+      _begin(++_pollGeneration);
+      return;
+    }
+    // Same job, but the finished address arrived with the update (a
+    // restored card): draw it instead of polling for what is already here.
+    final ready = widget.image.readyUrl;
+    if (ready != null && ready != _url) {
+      _timer?.cancel();
+      _pollGeneration += 1;
+      _status = CosmoImageJobStatus.succeeded;
+      _url = ready;
     }
   }
 
@@ -1320,7 +1374,7 @@ class _CosmoImageCardState extends State<CosmoImageCard> {
 
   /// A finished picture already in hand draws at once; anything else —
   /// a fresh job, or a restored card whose link died — asks the job.
-  void _begin() {
+  void _begin(int generation) {
     final ready = widget.image.readyUrl;
     if (ready != null) {
       _status = CosmoImageJobStatus.succeeded;
@@ -1329,11 +1383,11 @@ class _CosmoImageCardState extends State<CosmoImageCard> {
     }
     _status = CosmoImageJobStatus.processing;
     _url = null;
-    _timer = Timer(widget.firstPollDelay, _poll);
+    _timer = Timer(widget.firstPollDelay, () => _poll(generation));
   }
 
-  Future<void> _poll() async {
-    if (!mounted) return;
+  Future<void> _poll(int generation) async {
+    if (!mounted || generation != _pollGeneration) return;
     _tries += 1;
     CosmoImageJobResult? result;
     try {
@@ -1345,7 +1399,7 @@ class _CosmoImageCardState extends State<CosmoImageCard> {
       // card keeps asking until its tries run out, and so does this one.
       result = null;
     }
-    if (!mounted) return;
+    if (!mounted || generation != _pollGeneration) return;
     if (result != null &&
         result.status == CosmoImageJobStatus.succeeded &&
         result.imageUrl != null) {
@@ -1365,11 +1419,12 @@ class _CosmoImageCardState extends State<CosmoImageCard> {
       setState(() => _status = CosmoImageJobStatus.failed);
       return;
     }
-    _timer = Timer(widget.pollInterval, _poll);
+    _timer = Timer(widget.pollInterval, () => _poll(generation));
   }
 
   Future<void> _download() async {
     final url = _url;
+    final generation = _pollGeneration;
     if (url == null || _downloading) return;
     setState(() {
       _downloading = true;
@@ -1386,7 +1441,7 @@ class _CosmoImageCardState extends State<CosmoImageCard> {
     } catch (_) {
       opened = false;
     }
-    if (!mounted) return;
+    if (!mounted || generation != _pollGeneration) return;
     setState(() {
       _downloading = false;
       _note = opened
@@ -1554,7 +1609,17 @@ class _CosmoQuestionPagesCardState extends State<CosmoQuestionPagesCard> {
   bool _busy = false;
   String? _note;
 
+  @override
+  void didUpdateWidget(CosmoQuestionPagesCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.spec, widget.spec)) {
+      _busy = false;
+      _note = null;
+    }
+  }
+
   Future<void> _downloadPdf() async {
+    final spec = widget.spec;
     if (_busy) return;
     setState(() {
       _busy = true;
@@ -1562,10 +1627,10 @@ class _CosmoQuestionPagesCardState extends State<CosmoQuestionPagesCard> {
     });
     try {
       final saved = await (widget.pdfSaver ?? saveCosmoStyledPdf)(
-        title: widget.spec.title,
-        markdown: widget.spec.toMarkdown(),
+        title: spec.title,
+        markdown: spec.toMarkdown(),
       );
-      if (!mounted) return;
+      if (!mounted || !identical(widget.spec, spec)) return;
       setState(() {
         _busy = false;
         _note = saved == null
@@ -1573,7 +1638,7 @@ class _CosmoQuestionPagesCardState extends State<CosmoQuestionPagesCard> {
             : 'اتحفظ «${saved.split('/').last}» في المكان اللي اخترته، PDF جاهز للمذاكرة والطباعة.';
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || !identical(widget.spec, spec)) return;
       setState(() {
         _busy = false;
         _note = 'تعذر إنشاء الـPDF دلوقتي. جرّب تاني.';

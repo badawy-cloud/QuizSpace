@@ -53,10 +53,16 @@ class CosmoMessage {
       this.file,
       this.image,
       this.questionPages,
-      this.quiz});
+      this.quiz,
+      this.isError = false});
 
   final String text;
   final bool fromUser;
+
+  /// A failure notice this screen drew, not something Cosmo said: it is
+  /// never kept in the account and never sent back as conversation history,
+  /// so a retry does not ask Cosmo to answer its own error bubble.
+  final bool isError;
 
   /// The quiz that came out of this turn, when the server built it.
   final CosmoQuizCardData? quiz;
@@ -146,6 +152,15 @@ class _CosmoScreenState extends State<CosmoScreen> {
   final List<CosmoAttachment> _attachments = [];
   bool _sending = false;
 
+  /// A turn is being started (the microphone is stopping first), so a second
+  /// tap on send cannot start the same turn twice before [_sending] lands.
+  bool _turnStarting = false;
+
+  /// Which conversation the screen is on, counted up at every switch or new
+  /// chat. A history read that started under an older count is stale when it
+  /// lands and must not draw the previous conversation over the current one.
+  int _conversationEpoch = 0;
+
   /// The reply in flight, so stop can end it rather than hide it.
   CosmoCancellation? _cancellation;
 
@@ -198,6 +213,11 @@ class _CosmoScreenState extends State<CosmoScreen> {
   AudioPlayer? _player;
   StreamSubscription<void>? _playerCompleteSub;
   int _speakingIndex = -1;
+
+  /// Counted up at every read-aloud tap or stop, so a clip whose synthesis
+  /// was still in flight when the member stopped or switched answers cannot
+  /// start playing over the newer choice.
+  int _readAloudGeneration = 0;
   bool _studioBusy = false;
   String? _note;
   bool _noteIsError = false;
@@ -251,13 +271,17 @@ class _CosmoScreenState extends State<CosmoScreen> {
 
   /// What was said before, so the screen opens on the conversation the member
   /// left rather than on a fresh welcome bubble.
-  Future<void> _loadHistory({String? conversationId}) async {
+  Future<void> _loadHistory({String? conversationId, int? epoch}) async {
     final repository = widget.repository;
     if (repository == null) return;
+    final readEpoch = epoch ?? _conversationEpoch;
     try {
       final history =
           await repository.loadCosmoHistory(conversationId: conversationId);
-      if (!mounted || history.messages.isEmpty) return;
+      // The member moved to another conversation (or a fresh one) while
+      // this read was in flight: what it found belongs to the old screen.
+      if (!mounted || readEpoch != _conversationEpoch) return;
+      if (history.messages.isEmpty) return;
       // Nothing typed yet: a member who started talking while the read was in
       // flight keeps what they wrote.
       if (_sending || _messages.length > 1) return;
@@ -278,7 +302,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
       });
       _scrollToEnd();
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || readEpoch != _conversationEpoch) return;
       // An empty screen would look like a conversation that was lost. Say that
       // the read failed instead.
       _say('مش قادرين نجيب المحادثة القديمة دلوقتي. اقفل الشاشة وافتحها تاني.');
@@ -360,7 +384,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
   }
 
   Future<void> _attach({bool imagesOnly = false}) async {
-    if (_sending || _picking) return;
+    if (_sending || _turnStarting || _picking) return;
     if (_attachments.length >= CosmoAttachments.maxCount) {
       _say('ملفان في الرسالة الواحدة كفاية. شيل واحد قبل ما تضيف التاني.');
       return;
@@ -368,7 +392,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
     setState(() => _picking = true);
     try {
       final picked = await CosmoAttachments.pick(imagesOnly: imagesOnly);
-      if (picked == null) return;
+      if (picked == null || !mounted) return;
       final total =
           _attachments.fold<int>(0, (sum, item) => sum + item.sizeBytes) +
               picked.sizeBytes;
@@ -376,7 +400,6 @@ class _CosmoScreenState extends State<CosmoScreen> {
         _say('الملفان مع بعض أكبر من 10 ميجابايت. ارفع ملفًا أصغر.');
         return;
       }
-      if (!mounted) return;
       setState(() {
         _attachments.add(picked);
         _note = null;
@@ -509,40 +532,56 @@ class _CosmoScreenState extends State<CosmoScreen> {
 
   Future<void> _send() async {
     final prompt = _inputController.text.trim();
-    if ((prompt.isEmpty && _attachments.isEmpty) || _sending) return;
-    if (_listening) await _speech.stop();
-    final sending = List<CosmoAttachment>.of(_attachments);
-    final attachmentName = sending.isEmpty
-        ? null
-        : sending.map((attachment) => attachment.name).join(' + ');
-    _inputController.clear();
-    final userMessage = CosmoMessage(
-      fromUser: true,
-      text: prompt.isEmpty ? 'مرفق: ${sending.first.name}' : prompt,
-      attachmentName: attachmentName,
-    );
-    setState(() {
-      _messages.add(userMessage);
-      _attachments.clear();
-    });
-    await _sendTurn(
-        prompt: prompt, sending: sending, userMessage: userMessage);
+    if ((prompt.isEmpty && _attachments.isEmpty) || _sending || _turnStarting) {
+      return;
+    }
+    // Claimed before the first await: stopping the microphone takes a
+    // platform round-trip, and a second tap inside it used to send the
+    // same question twice, with stop able to cancel only the second copy.
+    _turnStarting = true;
+    try {
+      if (_listening) await _speech.stop();
+      if (!mounted) return;
+      final sending = List<CosmoAttachment>.of(_attachments);
+      final attachmentName = sending.isEmpty
+          ? null
+          : sending.map((attachment) => attachment.name).join(' + ');
+      _inputController.clear();
+      final userMessage = CosmoMessage(
+        fromUser: true,
+        text: prompt.isEmpty ? 'مرفق: ${sending.first.name}' : prompt,
+        attachmentName: attachmentName,
+      );
+      setState(() {
+        _messages.add(userMessage);
+        _attachments.clear();
+      });
+      await _sendTurn(
+          prompt: prompt, sending: sending, userMessage: userMessage);
+    } finally {
+      _turnStarting = false;
+    }
   }
 
   /// «حاول تاني» on a failed turn: the same question and files go again;
   /// the question bubble is already on screen, so it is not added twice.
   Future<void> _retryFailed() async {
     final failed = _failedTurn;
-    if (failed == null || _sending) return;
-    setState(() => _failedTurn = null);
-    await _sendTurn(
-      prompt: failed.prompt,
-      sending: failed.attachments,
-      userMessage: failed.userMessage,
-      // The failed turn already wrote the question to the account; the
-      // retry must not write it a second time.
-      userAlreadyPersisted: true,
-    );
+    if (failed == null || _sending || _turnStarting) return;
+    _turnStarting = true;
+    try {
+      setState(() => _failedTurn = null);
+      await _sendTurn(
+        prompt: failed.prompt,
+        sending: failed.attachments,
+        userMessage: failed.userMessage,
+        // The failed turn already wrote the question to the account; the
+        // retry must not write it a second time.
+        userAlreadyPersisted: true,
+      );
+    } finally {
+      _turnStarting = false;
+    }
   }
 
   Future<void> _sendTurn({
@@ -568,7 +607,9 @@ class _CosmoScreenState extends State<CosmoScreen> {
       // The newest twelve turns before this question. take(20) sent the
       // OLDEST messages forever in a long chat, current question included,
       // so Cosmo answered from the start of the conversation, not its end.
-      final prior = _messages.where((m) => !identical(m, userMessage)).toList();
+      final prior = _messages
+          .where((m) => !identical(m, userMessage) && !m.isError)
+          .toList();
       final history = prior
           .skip(prior.length > 12 ? prior.length - 12 : 0)
           .map((message) => {
@@ -669,9 +710,15 @@ class _CosmoScreenState extends State<CosmoScreen> {
             (prompt: prompt, attachments: sending, userMessage: userMessage);
         _messages.add(CosmoMessage(
           fromUser: false,
-          text: error.toString().replaceFirst(
+          isError: true,
+          // Only the service's own Arabic refusals reach the bubble. A raw
+          // platform or provider exception used to land here verbatim, in
+          // English, in front of a member who cannot act on it.
+          text: error is MobileSessionException
+              ? error.message.replaceFirst(
               'تعذر تشغيل Cosmo الآن. حاول مرة أخرى.',
-              'Cosmo مش متاح حاليًا.'),
+                  'Cosmo مش متاح حاليًا.')
+              : 'Cosmo مش متاح حاليًا. حاول تاني بعد شوية.',
         ));
       });
       // The question is worth keeping even when the answer never came; the
@@ -817,9 +864,25 @@ class _CosmoScreenState extends State<CosmoScreen> {
     });
   }
 
+  /// Stops any read-aloud and forgets which bubble it belonged to: the
+  /// speaking index is a position in this conversation's list, and it must
+  /// not point at a different answer after a switch.
+  void _stopReadAloud() {
+    _readAloudGeneration += 1;
+    _speakingIndex = -1;
+    final player = _player;
+    if (player != null) unawaited(player.stop());
+  }
+
   /// The conversation list: open another, start fresh, rename/archive/
   /// delete/search — all against the same server rows the site keeps.
   Future<void> _openConversations() async {
+    if (_sending || _turnStarting) {
+      // Switching mid-reply used to land the answer — and its saved turn —
+      // in whichever conversation was opened next.
+      _say('استنى الرد يخلص أو وقّفه قبل ما تبدّل المحادثة.');
+      return;
+    }
     final repository = widget.repository;
     if (repository == null) {
       _say('المحادثات المحفوظة محتاجة تسجيل الدخول الأول.');
@@ -830,15 +893,21 @@ class _CosmoScreenState extends State<CosmoScreen> {
       repository: repository,
       currentId: _conversationId,
       onNew: _newConversation,
+      onCurrentDeleted: _resetAfterCurrentDeleted,
     );
     if (picked == null || !mounted || picked.id == _conversationId) return;
+    _stopReadAloud();
+    final epoch = ++_conversationEpoch;
     setState(() {
       _conversationId = picked.id;
       _messages.clear();
+      // A failed turn belongs to the conversation it failed in; its retry
+      // must not resend the question into the one just opened.
+      _failedTurn = null;
       _note = null;
     });
-    await _loadHistory(conversationId: picked.id);
-    if (!mounted) return;
+    await _loadHistory(conversationId: picked.id, epoch: epoch);
+    if (!mounted || epoch != _conversationEpoch) return;
     if (_messages.isEmpty) {
       setState(() {
         _messages.add(const CosmoMessage(
@@ -848,8 +917,13 @@ class _CosmoScreenState extends State<CosmoScreen> {
     }
   }
 
-  Future<void> _newConversation() async {
-    final repository = widget.repository;
+  /// The conversation on screen was deleted from the list sheet: the screen
+  /// must not keep writing into a row that no longer exists, so it falls
+  /// back to a fresh welcome and the next turn starts a new row on append.
+  void _resetAfterCurrentDeleted() {
+    if (!mounted) return;
+    _stopReadAloud();
+    _conversationEpoch += 1;
     setState(() {
       _conversationId = '';
       _messages
@@ -858,13 +932,44 @@ class _CosmoScreenState extends State<CosmoScreen> {
             fromUser: false,
             text:
                 'أهلًا بيك! أنا Cosmo. اسألني في سؤال دراسي أو اطلب شرحًا خطوة بخطوة.'));
+      _failedTurn = null;
+      _note = null;
+    });
+  }
+
+  Future<void> _newConversation() async {
+    if (_sending || _turnStarting) {
+      _say('استنى الرد يخلص أو وقّفه قبل ما تبدأ محادثة جديدة.');
+      return;
+    }
+    final repository = widget.repository;
+    _stopReadAloud();
+    final epoch = ++_conversationEpoch;
+    setState(() {
+      _conversationId = '';
+      _messages
+        ..clear()
+        ..add(const CosmoMessage(
+            fromUser: false,
+            text:
+                'أهلًا بيك! أنا Cosmo. اسألني في سؤال دراسي أو اطلب شرحًا خطوة بخطوة.'));
+      _failedTurn = null;
       _note = null;
     });
     if (repository == null) return;
     try {
       final created = await repository.createCosmoConversation();
-      if (!mounted) return;
+      if (!mounted || epoch != _conversationEpoch) return;
+      // Adopt the created row only while the fresh chat is still untouched.
+      // If the member already sent the first question, that turn's append
+      // owns the conversation id; overwriting it here with the still-empty
+      // created row would split one chat across two conversations.
+      if (_conversationId.isEmpty &&
+          !_sending &&
+          !_turnStarting &&
+          _messages.length <= 1) {
       _conversationId = created.id;
+      }
     } catch (_) {
       // The chat still works; the first turn creates the row on append,
       // the way it always did. Say nothing over a fresh welcome.
@@ -1084,6 +1189,9 @@ class _CosmoScreenState extends State<CosmoScreen> {
   /// stops. A plan refusal is said, never silent.
   Future<void> _toggleReadAloud(int index, String text) async {
     if (_speakingIndex == index) {
+      // Invalidate any synthesis still in flight for this answer, so
+      // stopping and immediately restarting cannot play the older clip.
+      _readAloudGeneration += 1;
       await _player?.stop();
       if (mounted) setState(() => _speakingIndex = -1);
       return;
@@ -1093,26 +1201,35 @@ class _CosmoScreenState extends State<CosmoScreen> {
       _say('القراءة الصوتية مش متاحة في النسخة دي.');
       return;
     }
+    final generation = ++_readAloudGeneration;
     setState(() => _speakingIndex = index);
     try {
       final bytes = await service.readAloud(text);
-      if (!mounted || _speakingIndex != index) return;
+      if (!mounted ||
+          generation != _readAloudGeneration ||
+          _speakingIndex != index) {
+        return;
+      }
       _player ??= AudioPlayer();
       await _player!.stop();
-      await _player!.play(BytesSource(Uint8List.fromList(bytes)));
-      // One completion listener at a time: each play used to add another
-      // that was never cancelled, so they piled up for the screen's life.
+      if (!mounted || generation != _readAloudGeneration) return;
+      // One completion listener at a time, attached before play starts: a
+      // short clip could finish before a listener added afterwards, and
+      // the button would stay on «إيقاف القراءة» for a clip already over.
       await _playerCompleteSub?.cancel();
       _playerCompleteSub = _player!.onPlayerComplete.listen((_) {
-        if (mounted && _speakingIndex == index) {
+        if (mounted &&
+            generation == _readAloudGeneration &&
+            _speakingIndex == index) {
           setState(() => _speakingIndex = -1);
         }
       });
-      if (text.length > 1200) {
+      await _player!.play(BytesSource(Uint8List.fromList(bytes)));
+      if (text.length > 1200 && mounted && generation == _readAloudGeneration) {
         _say('بنقرأ أول جزء من الرد، لأنه طويل.', error: false);
       }
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || generation != _readAloudGeneration) return;
       setState(() => _speakingIndex = -1);
       _say(error is MobileSessionException
           ? error.message
@@ -2222,11 +2339,46 @@ class _ListeningLine extends StatelessWidget {
 
 /// One attached file above the composer: its kind, its name, its size, and the
 /// way to take it off again.
-class _AttachmentChip extends StatelessWidget {
+class _AttachmentChip extends StatefulWidget {
   const _AttachmentChip({required this.attachment, this.onRemove});
 
   final CosmoAttachment attachment;
   final VoidCallback? onRemove;
+
+  @override
+  State<_AttachmentChip> createState() => _AttachmentChipState();
+}
+
+class _AttachmentChipState extends State<_AttachmentChip> {
+  /// The picture's bytes, decoded once. Decoding in build re-ran base64 on
+  /// a multi-megabyte payload at every rebuild, and a malformed payload
+  /// threw inside build instead of falling back to the kind icon.
+  Uint8List? _imageBytes;
+
+  @override
+  void initState() {
+    super.initState();
+    _decode();
+  }
+
+  @override
+  void didUpdateWidget(_AttachmentChip oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.attachment, widget.attachment)) _decode();
+  }
+
+  void _decode() {
+    _imageBytes = null;
+    if (!widget.attachment.isImage) return;
+    try {
+      _imageBytes = base64Decode(widget.attachment.data);
+    } on FormatException {
+      _imageBytes = null;
+    }
+  }
+
+  CosmoAttachment get attachment => widget.attachment;
+  VoidCallback? get onRemove => widget.onRemove;
 
   static IconData _iconFor(CosmoAttachment attachment) {
     if (attachment.isImage) return Icons.image_outlined;
@@ -2263,11 +2415,11 @@ class _AttachmentChip extends StatelessWidget {
         children: [
           // An image attachment shows itself, 48x48 like the web composer,
           // from the bytes already in hand — not a generic image icon.
-          if (attachment.isImage)
+          if (_imageBytes != null)
             ClipRRect(
               borderRadius: BorderRadius.circular(10),
               child: Image.memory(
-                base64Decode(attachment.data),
+                _imageBytes!,
                 width: 48,
                 height: 48,
                 cacheWidth: 96,
@@ -2395,6 +2547,17 @@ class _MessageBubble extends StatelessWidget {
     final media = fromUser
         ? const <({CosmoMediaKind kind, String url})>[]
         : cosmoMediaIn(cosmoLinksInBlocks(blocks));
+    // A media link's label («اسمع الشرح») is drawn as its player/card
+    // below, not repeated as a link — in every block kind, not only prose:
+    // a voice link inside a list or heading used to stand twice, once as
+    // the signed address's label and once as the player.
+    List<CosmoSpan> visibleSpans(List<CosmoSpan> spans) => fromUser
+        ? spans
+        : [
+            for (final span in spans)
+              if (span.link == null || cosmoMediaKindOf(span.link!) == null)
+                span,
+          ];
     return Align(
       alignment: fromUser
           ? AlignmentDirectional.centerStart
@@ -2461,16 +2624,7 @@ class _MessageBubble extends StatelessWidget {
                   padding: const EdgeInsets.only(bottom: 6),
                   child: switch (block) {
                     CosmoTextBlock(:final spans) => _CosmoRichText(
-                        // A media link's label («اسمع الشرح») is drawn as
-                        // its player/card below, not repeated as a link.
-                        spans: fromUser
-                            ? spans
-                            : [
-                                for (final span in spans)
-                                  if (span.link == null ||
-                                      cosmoMediaKindOf(span.link!) == null)
-                                    span,
-                              ],
+                        spans: visibleSpans(spans),
                         style: QsType.body(t).copyWith(
                             color: fromUser ? t.onPrimary : t.ink, height: 1.6),
                         onSurface: fromUser,
@@ -2478,7 +2632,7 @@ class _MessageBubble extends StatelessWidget {
                     CosmoHeadingBlock(:final level, :final spans) => Padding(
                         padding: const EdgeInsets.only(top: 4),
                         child: _CosmoRichText(
-                          spans: spans,
+                          spans: visibleSpans(spans),
                           // #/##/###/#### each get their own size (4+
                           // also takes the accent), so a long structured
                           // answer reads as a hierarchy, not one weight.
@@ -2521,7 +2675,7 @@ class _MessageBubble extends StatelessWidget {
                           const SizedBox(width: 4),
                           Expanded(
                             child: _CosmoRichText(
-                              spans: spans,
+                              spans: visibleSpans(spans),
                               style: QsType.body(t).copyWith(
                                   color: fromUser ? t.onPrimary : t.ink,
                                   height: 1.6),
@@ -2545,7 +2699,7 @@ class _MessageBubble extends StatelessWidget {
                         padding:
                             const EdgeInsetsDirectional.fromSTEB(10, 8, 10, 8),
                         child: _CosmoRichText(
-                          spans: spans,
+                          spans: visibleSpans(spans),
                           style: QsType.body(t).copyWith(
                               color: fromUser ? t.onPrimary : t.inkSoft,
                               height: 1.6),
@@ -2645,7 +2799,12 @@ class _MessageBubble extends StatelessWidget {
   }
 
   void _showActions(BuildContext context) {
-    final links = cosmoLinksIn(message.text);
+    // Source links are copyable; media links are not listed, because the
+    // player/PDF/image card below is their door and the signed address
+    // itself must not be drawn on screen in this sheet's labels.
+    final links = cosmoLinksIn(message.text)
+        .where((link) => cosmoMediaKindOf(link) == null)
+        .toList(growable: false);
     QsSheet.show<void>(
       context,
       builder: (sheetContext) => Padding(
