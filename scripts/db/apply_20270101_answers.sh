@@ -101,11 +101,14 @@ begin
      where k.quiz_id='test-answers-quiz' and k.correct_index is not null;
     if v_n <> 2 then raise exception 'private_keys_missing %', v_n; end if;
 
-    -- Private (non-public routing, no classroom: maker/admin only, the
-    -- only non-public shape the routing check constraint allows) and
-    -- classroom fixtures (server-side inserts).
-    insert into public.quizzes(id,title,creator_id,creator_name,questions,distribution_routing)
-    values ('test-answers-private','t',v_a,v_name,v_questions,'classroom');
+    -- Private = a classroom quiz B is not a student of (the only
+    -- non-public shape the routing check constraint allows; the guard
+    -- trigger rewrites a classroom routing without a classroom back to
+    -- public), plus B's own classroom quiz. Server-side inserts.
+    insert into public.classrooms(id,name,code,created_by,creator_name)
+    values ('test-answers-class2','t','TSTANS2',v_a,v_name);
+    insert into public.quizzes(id,title,creator_id,creator_name,questions,distribution_routing,classroom_id)
+    values ('test-answers-private','t',v_a,v_name,v_questions,'classroom','test-answers-class2');
     insert into public.classrooms(id,name,code,created_by,creator_name)
     values ('test-answers-class','t','TSTANS1',v_a,v_name);
     insert into public.classroom_students(id,class_id,student_id,student_name)
