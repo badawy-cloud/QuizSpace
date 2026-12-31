@@ -53,7 +53,9 @@ class MainActivity : FlutterActivity() {
     private val notificationChannelName = "io.quizspace.mobile/notifications"
     private val defaultNotificationChannelId = "quizspace_default"
     private val notificationLinkExtra = "io.quizspace.mobile.NOTIFICATION_LINK"
-    private var nextNotificationId = 4300
+    // Seeded from the clock: resetting to a fixed id each process let a new
+    // foreground push replace an earlier unread tray notification.
+    private var nextNotificationId = 4300 + (System.currentTimeMillis() % 100000).toInt()
     // A launcher icon the automatic schedule asked for but that could not be
     // switched yet: see setAutoAppIcon.
     private val appIconPreferencesName = "quizspace_app_icon"
@@ -86,7 +88,12 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        intent?.dataString?.let { pendingDeepLink = it }
+        // Cold start from a tray tap: a notification this app drew carries
+        // its link as an extra, not as data (onNewIntent already reads
+        // both). Reading only dataString here lost the link — approval
+        // links included — whenever the app had been killed in between.
+        pendingDeepLink = intent?.dataString?.trim()?.ifEmpty { null }
+            ?: intent?.getStringExtra(notificationLinkExtra)?.trim()?.ifEmpty { null }
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, deepLinkChannelName).setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
                 deepLinkEvents = events
