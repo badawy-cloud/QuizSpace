@@ -515,7 +515,7 @@ jobs:
 
       - name: Publish GitHub Release
         if: ${{ inputs.hold_publish != true }}
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           # Published straight away (Youssef, 2026-12-20): a published release becomes
           # an app_releases row through sync-native-releases within a minute, so the
