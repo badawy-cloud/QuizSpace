@@ -261,4 +261,16 @@ describe('Cosmo turns go to the isolated agent pool', () => {
     expect(result?.text).toContain('[ملف PDF](https://worker.example/api/ai/file/deferred/u1/x.pdf?t=1&s=abc)');
     expect(result?.text).toContain('[اسمع الشرح](https://worker.example/a.mp3)');
   });
+
+  it('surfaces the gateway create rejection code instead of generic unavailability', async () => {
+    resetAgentPoolForTests();
+    const fetchFn = vi.fn(async () => Response.json({ error: 'unsafe_link_in_message' }, { status: 400 }));
+    let failure = '';
+    const result = await tryCosmoGateway(env, {
+      prompt: 'اشرح الملف\n\nSOURCE DOCUMENT\nFile: lecture.docx\nنص الملف',
+      userId: 'u1', conversationId: 'c-reject', explain: true,
+    }, { fetchFn: fetchFn as any, sleepFn: async () => undefined, onFailure: reason => { failure = reason; } });
+    expect(result).toBeNull();
+    expect(failure).toBe('gateway:unsafe_link_in_message');
+  });
 });

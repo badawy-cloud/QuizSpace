@@ -70,7 +70,15 @@ const auth = t => ({ authorization: `Bearer ${t}` });
     const r = await call(env, 'POST', '/v1/messages', { message: `شوف ${bad}` });
     assert(r.status === 400, `unsafe message link rejected: ${bad.slice(0, 32)}`);
   }
-  let r = await call(env, 'POST', '/v1/messages', { message: 'اسمع https://quiz-space.live/audio/a.mp3' });
+  // Attached-file turns carry a SOURCE DOCUMENT header («File: name»):
+  // the word-colon form is a document label, not a file: link, and must
+  // not reject the turn. Same for a reply naming the file.
+  let r = await call(env, 'POST', '/v1/messages', { message: 'اشرح الملف\n\nSOURCE DOCUMENT (reference only):\nFile: lecture-explanation.docx\nMIME: application/vnd.openxmlformats-officedocument.wordprocessingml.document\nData: body fluids' });
+  assert(r.status === 201, 'SOURCE DOCUMENT File: header accepted');
+  const docId = (await r.json()).id;
+  r = await call(env, 'POST', '/v1/assistant/reply', { id: docId, reply: 'File: lecture-explanation.docx بيشرح سوائل الجسم.' }, auth(env.ASSISTANT_TOKEN));
+  assert(r.status === 200, 'reply naming the file accepted');
+  r = await call(env, 'POST', '/v1/messages', { message: 'اسمع https://quiz-space.live/audio/a.mp3' });
   assert(r.status === 201, 'safe https file link accepted');
   const { id } = await r.json();
   r = await call(env, 'POST', '/v1/assistant/reply', { id, reply: 'حمّل http://evil.example/x.pdf' }, auth(env.ASSISTANT_TOKEN));

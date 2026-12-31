@@ -191,8 +191,11 @@ export interface CosmoGatewayDeps {
   media?: ReplyMediaDeps;
   /** Real progress for the waiting member: queued at the gateway, then waiting on the answer. */
   onProgress?: (stage: 'queued' | 'waiting') => void;
-  /** Why the turn came back empty, so the caller can say the real cause. */
-  onFailure?: (reason: 'daily-limit' | 'timeout' | 'gateway-error') => void;
+  /** Why the turn came back empty, so the caller can say the real cause.
+   * A gateway create rejection carries its error code (`gateway:<code>`)
+   * instead of collapsing into a generic unavailable: the attached-file
+   * turn died on unsafe_link_in_message for days behind that generic line. */
+  onFailure?: (reason: 'daily-limit' | 'timeout' | 'gateway-error' | `gateway:${string}`) => void;
 }
 
 export async function tryCosmoGateway(
@@ -267,7 +270,16 @@ export async function tryCosmoGateway(
           message,
         }),
       });
-      if (!created.ok) { deps.onFailure?.(created.status === 429 ? 'daily-limit' : 'gateway-error'); return null; }
+      if (!created.ok) {
+        const rejection: any = await created.json().catch(() => null);
+        const code = typeof rejection?.error === 'string' ? rejection.error : '';
+        deps.onFailure?.(
+          code === 'daily_limit_reached' ? 'daily-limit'
+            : code ? `gateway:${code}`
+              : created.status === 429 ? 'daily-limit' : 'gateway-error',
+        );
+        return null;
+      }
       const createdBody: any = await created.json().catch(() => null);
       const gatewayId = typeof createdBody?.id === 'string' ? createdBody.id : '';
       if (!gatewayId) return null;

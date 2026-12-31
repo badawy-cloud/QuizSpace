@@ -185,7 +185,14 @@ function linksSafe(text) {
     if (u.username || u.password) return false;
     if (PRIVATE_HOST.test(u.hostname) || isPrivateIp(u.hostname)) return false;
   }
-  if (/(javascript|data|file|vbscript):/i.test(text)) return false;
+  // A scheme is only a link when it is used as one. The bare word-colon
+  // form matched ordinary document headers — every attached-file turn
+  // carries «File: name.docx» in its SOURCE DOCUMENT block, so the guard
+  // rejected each one at create (unsafe_link_in_message) and Cosmo
+  // answered generic unavailability instead of explaining the file.
+  if (/(?:^|[\s("'<\[])(?:javascript|vbscript):\S/i.test(text)) return false;
+  if (/\bdata:(?:[a-z]+\/[a-z0-9.+-]+)?[;,]/i.test(text)) return false;
+  if (/\bfile:\/\//i.test(text)) return false;
   return true;
 }
 
@@ -294,7 +301,12 @@ export async function handle(req, env = {}) {
     const message = body.message.trim();
     const maxMessage = FILE_KINDS.has(kind) ? MAX_EXTRACT_MESSAGE : clientAuthenticated ? MAX_COSMO_MESSAGE : MAX_MESSAGE;
     if (!message || message.length > maxMessage) return json({ error: `message_required_max_${maxMessage}` }, 400);
-    if (!FILE_KINDS.has(kind) && !linksSafe(message)) return json({ error: 'unsafe_link_in_message' }, 400);
+    // The link guard protects rendered text. An authenticated explain
+    // message is a prompt to the answering agent — it legitimately
+    // carries an attached file's extracted text, links and all, exactly
+    // like the file kinds above; the reply guard still applies to what
+    // the member sees. Unauthenticated creates keep the guard.
+    if (!FILE_KINDS.has(kind) && !clientAuthenticated && !linksSafe(message)) return json({ error: 'unsafe_link_in_message' }, 400);
     const userRef = typeof body.user_ref === 'string' ? body.user_ref.slice(0, 64) : null;
     if (userRef && !/^[A-Za-z0-9:_-]+$/.test(userRef)) return json({ error: 'bad_user_ref' }, 400);
     const conversationId = typeof body.conversation_id === 'string'

@@ -80,9 +80,20 @@ export function cosmoGatewayPrompt(body: any, userContent: unknown): string {
   return base;
 }
 
-export function cosmoGatewayFailureText(reason: 'daily-limit' | 'timeout' | 'gateway-error' | undefined): string {
+export type CosmoGatewayFailure = 'daily-limit' | 'timeout' | 'gateway-error' | `gateway:${string}` | undefined;
+
+export function cosmoGatewayFailureText(reason: CosmoGatewayFailure): string {
   if (reason === 'daily-limit') return 'وصلت للحد اليومي لطلبات كوزمو على باقتك. الحد بيتجدد بعد منتصف الليل.';
   if (reason === 'timeout') return 'كوزمو أخد وقت أطول من المعتاد ومكملش الرد المرة دي. ابعت سؤالك تاني وهيرد عليك.';
+  if (reason?.startsWith('gateway:')) {
+    const code = reason.slice('gateway:'.length);
+    if (code === 'too_many_pending_for_user' || code === 'queue_full') {
+      return 'عندك طلبات لسه شغالة عند كوزمو. استنى الرد اللي قبله يخلص وابعت تاني.';
+    }
+    if (code === 'unsafe_link_in_message') return 'الرسالة فيها رابط مش آمن فالبوابة رفضتها. شيل الرابط وابعت تاني.';
+    if (code.startsWith('message_required_max')) return 'الرسالة أو نص الملف أطول من اللي البوابة تقبله. قسّمها أو ابعت ملف أصغر.';
+    return `بوابة كوزمو رفضت الطلب (${code}). ابعت تاني، ولو اتكررت بلغنا بالكود ده.`;
+  }
   return 'كوزمو مش متاح دلوقتي لحظة. جرّب تبعت سؤالك تاني بعد شوية.';
 }
 import { logAiPerformance } from '../services/aiLogger';
@@ -2684,7 +2695,7 @@ export async function handleAiRoutes(
     // full context; tool/file/quiz turns and answer review keep their existing paths, and a pool
     // timeout or daily limit falls back to the current models below.
     if (!isAnswerReviewRequest && !hasAttachment && !detectFileIntent(body.prompt, false) && !detectQuizIntent(body.prompt) && !detectImageIntent(body.prompt) && !detectQuestionPagesIntent(body.prompt)) {
-      let gatewayFailure: 'daily-limit' | 'timeout' | 'gateway-error' | undefined;
+      let gatewayFailure: CosmoGatewayFailure;
       const gateway = await tryCosmoGateway(env, { prompt: cosmoGatewayPrompt(body, preparedUserContent), history, conversationId: body.conversationId, userId: String(userId), explain: body.cosmoExplain === true }, { onFailure: reason => { gatewayFailure = reason; } });
       if (gateway) {
         meta.setAiOperation('cosmo_chat'); meta.setAiProvider(gateway.provider); meta.setAiModel(gateway.model);
@@ -2693,6 +2704,9 @@ export async function handleAiRoutes(
       }
       if (personalMuseMode(env)) {
         meta.setAiOperation('cosmo_chat'); meta.setAiProvider('cosmo-gateway'); meta.setAiModel('agent-pool');
+        // A failed turn must leave a terminal log row with its real cause;
+        // without one the admin log showed nothing for these failures.
+        if (userId !== 'guest') await logAiPerformance(env, authHeader, { user_id: userId, operation: 'cosmo_chat', provider: 'cosmo-gateway', model: 'agent-pool', status: 'error', latency_ms: Date.now() - startTime, error_message: `gateway_failure=${gatewayFailure ?? 'unknown'}` });
         return json({ text: cosmoGatewayFailureText(gatewayFailure) }, 200, headers);
       }
     }
@@ -2971,7 +2985,7 @@ export async function handleAiRoutes(
           // received in the first frame instead of silent keepalives.
           send({ cosmo_status: { stage: 'received' } });
           if (!hasCosmoAttachment(body) && !detectFileIntent(body.prompt, false) && !detectQuizIntent(body.prompt) && !detectImageIntent(body.prompt) && !detectQuestionPagesIntent(body.prompt)) {
-            let gatewayFailure: 'daily-limit' | 'timeout' | 'gateway-error' | undefined;
+            let gatewayFailure: CosmoGatewayFailure;
             const gateway = await tryCosmoGateway(
               env,
               { prompt: cosmoGatewayPrompt(body, userContent), history, conversationId: body.conversationId, userId: String(userId), explain: body.cosmoExplain === true },
@@ -2994,6 +3008,7 @@ export async function handleAiRoutes(
               // the member hears the real cause and can resend.
               meta.setAiProvider('cosmo-gateway'); meta.setAiModel('agent-pool');
               send({ choices: [{ delta: { content: cosmoGatewayFailureText(gatewayFailure) } }] });
+              if (userId !== 'guest') await logAiPerformance(env, authHeader, { user_id: userId, operation: 'cosmo_chat', provider: 'cosmo-gateway', model: 'agent-pool', status: 'error', latency_ms: Date.now() - startTime, error_message: `gateway_failure=${gatewayFailure ?? 'unknown'}` });
               try { controller.enqueue(encoder.encode('data: [DONE]\n\n')); } catch { /* client gone */ }
               return;
             }
