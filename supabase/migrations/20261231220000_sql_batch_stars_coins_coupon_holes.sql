@@ -499,9 +499,11 @@ GRANT EXECUTE ON FUNCTION public.set_active_verification_badge(UUID) TO authenti
 --    row stays as DM sender identity; the fixed uid alone grants nothing.
 --    Cosmo gateway auth is token-based and does not use this uid.
 -- ---------------------------------------------------------------------------
--- (No is_admin grant: the row stays as DM sender identity only. Real admins
--- authenticate as themselves; verified live 31 Dec: bot row exists, no
--- auth.users row for it, co-moderators 0, badge grants 0.)
+-- Verified live 31 Dec: bot row exists, no auth.users row for it, one real
+-- admin besides it, co-moderators 0, badge grants 0. The row stays as DM
+-- sender identity only, explicitly not an admin.
+UPDATE public.users SET is_admin = false
+WHERE uid = '00000000-0000-4000-8000-000000000001' AND is_admin IS DISTINCT FROM false;
 
 CREATE OR REPLACE FUNCTION public.admin_actor_is_admin(p_actor_uid TEXT)
 RETURNS BOOLEAN LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
