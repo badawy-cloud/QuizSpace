@@ -68,6 +68,13 @@ describe('Cosmo gateway', () => {
     expect(composed).toContain('[اسمع الشرح]');
     expect(composed).toContain('[ملف PDF]');
   });
+
+  it('tells the agent the platform attaches voice on a voice-intent turn only', () => {
+    const voice = composeGatewayMessage('اشرح الخلية وابعتلي الصوت', []);
+    expect(voice).toContain('ممنوع تمامًا تقول إنك مش قادر ترفق');
+    const plain = composeGatewayMessage('اشرح الخلية', []);
+    expect(plain).not.toContain('ممنوع تمامًا تقول إنك مش قادر ترفق');
+  });
   it('posts, polls and returns the assistant reply', async () => {
     let polls = 0;
     const fetchFn = vi.fn(async (url: string, init?: any) => {

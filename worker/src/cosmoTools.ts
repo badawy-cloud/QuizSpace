@@ -8,6 +8,7 @@ import { createCosmoQuizJob } from './cosmoQuizHandoff';
 import type { Env } from './platform';
 import { hasGoldOrDiamondAccess } from './auth';
 import { isWebSearchEnabled, searchWebWithTavily } from './services/webSearchService';
+import { formatSearchSourceBlock } from './cosmoSearchSources';
 import { generateWithProviderChain } from './providerChain';
 import { editDocx, editPptx, editXlsx, officeToPdfDoc, OfficeEditError, officeKind, readDocx, readPptx, readXlsx, type DocxEdit, type PptxEdit, type XlsxEdit } from './cosmoOffice';
 import { storeCosmoFile, cosmoFilesConfigured, latestCosmoFile } from './cosmoFiles';
@@ -147,9 +148,22 @@ export function detectFileIntent(prompt: string, hasAttachment = false): boolean
  * the picture instead of the PDF he asked for (live 2026-12-31). Only a prompt that points at the
  * file («من الملف ده»، «لخص المرفق»، «الصورة دي») makes the attachment the subject.
  */
-const ATTACHMENT_REFERENCE = /(من\s+(?:هذا\s+|ده\s+|ال)?(?:ملف|مرفق|صورة|pdf)|المرفق|الملف\s+(?:المرفق|ده|هذا|اللي)|الصورة\s+(?:دي|هذه|المرفقة)|المحاضرة\s+(?:دي|المرفقة)|اللي\s+(?:رفعته|بعته|ارفقته|أرفقته)|from\s+(?:the|this)\s+(?:file|attachment|pdf|image)|attached\s+(?:file|image|pdf))/i;
+const ATTACHMENT_REFERENCE = /(من\s+(?:هذا\s+|ده\s+|ال)?(?:ملف|مرفق|صورة|pdf)|المرفق|الملف\s+(?:المرفق|ده|هذا|اللي)|الصورة\s+(?:دي|هذه|المرفقة)|المحاضرة\s+(?:دي|المرفقة)|اللي\s+(?:رفعته|بعته|ارفقته|أرفقته)|(?:عن|لخص|لخّص|ملخص|اشرح|شرح|حول|حوّل)\s+(?:ده|دي|هذا|هذه)(?:\s|$|[،.؟?])|from\s+(?:the|this)\s+(?:file|attachment|pdf|image)|attached\s+(?:file|image|pdf))/i;
 export function fileRequestReferencesAttachment(prompt: string): boolean {
   return ATTACHMENT_REFERENCE.test(String(prompt || '').slice(0, 2000));
+}
+
+/**
+ * An explicit new-topic file request: it names what the document is about and never points at an
+ * attachment. Whatever file an earlier turn left in the chat is stale for this request, so it must
+ * not be extracted, injected into the turn, or handed to the delivery round — live 2026-12-31 the
+ * leftover meat-cover.png was re-read («Reading the file: meat-cover.png»), its analysis filled the
+ * context, the model answered create_file with format "png", and the member got «صيغة غير مدعومة»
+ * plus the delivery-failed line, identically on retry, with no PDF card.
+ */
+export function isStandaloneCosmoFileRequest(prompt: string): boolean {
+  const text = String(prompt || '');
+  return detectFileIntent(text, true) && hasPointableSubject(text) && !fileRequestReferencesAttachment(text);
 }
 
 /** The format the member named, pdf unless he named another one the create_file tool can build. */
@@ -391,27 +405,47 @@ export async function deliverFileViaTool(
 ): Promise<{ outcome: CosmoToolOutcome; retryText: string } | null> {
   const prompt = String(ctx.prompt || '');
   const instruction = buildCosmoFileContentInstruction(prompt);
-  const toolCtx: CosmoToolContext = prompt && !fileRequestReferencesAttachment(prompt)
-    ? { ...ctx, requestText: prompt }
+  const standalone = isStandaloneCosmoFileRequest(prompt);
+  // A standalone request is delivered without the attachment anywhere in reach: no bytes for the
+  // tools to point at, and no history or extracted-file text in the context for the model to
+  // mistake for the subject. The instruction quotes the member's own request, which is the topic.
+  const toolCtx: CosmoToolContext = standalone
+    ? { ...ctx, requestText: prompt, attachment: undefined, attachments: undefined, state: undefined }
     : ctx;
-  try {
-    const next = [...work, ...(priorText ? [{ role: 'assistant', content: priorText }] : []), { role: 'user', content: instruction }];
-    const retry = await generateWithProviderChain(env, next, { timeoutMs: 90_000, ...genOptions } as never);
-    const call = parseToolCall(retry.text);
-    if (call?.name === 'create_file') {
-      const outcome = await runCosmoTool(call, toolCtx);
-      if (outcome.action) return { outcome, retryText: retry.text };
-      // A placeholder/refused tool call still leaves the content route: fall through with its
-      // outcome kept, so an ask-topic refusal is not lost when nothing better arrives.
+  const system = (Array.isArray(work) ? work : []).filter((message: any) => message?.role === 'system');
+  const next = standalone
+    ? [...system, { role: 'user', content: instruction }]
+    : [...work, ...(priorText ? [{ role: 'assistant', content: priorText }] : []), { role: 'user', content: instruction }];
+  // One extra attempt for a standalone request: a first reply that is a stray tool call or a stub
+  // must not end the turn, because resending the same request hit the same wall twice live.
+  const attempts = standalone ? 2 : 1;
+  let last: { outcome: CosmoToolOutcome; retryText: string } | null = null;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      const retry = await generateWithProviderChain(env, next, { timeoutMs: 90_000, ...genOptions } as never);
+      const call = parseToolCall(retry.text);
+      if (call?.name === 'create_file') {
+        // The format is the member's, named in his request. A model that copied "png" off a stale
+        // attachment does not get to refuse his PDF as an unsupported format.
+        const outcome = await runCosmoTool(
+          { ...call, args: { ...call.args, format: fileFormatFromPrompt(prompt) } },
+          toolCtx,
+        );
+        if (outcome.action) return { outcome, retryText: retry.text };
+        // A placeholder/refused tool call still leaves the content route: fall through with its
+        // outcome kept, so an ask-topic refusal is not lost when nothing better arrives.
+        const wrapped = await wrapFileContent(retry.text, prompt, toolCtx);
+        if (wrapped) return { outcome: wrapped, retryText: retry.text };
+        last = { outcome, retryText: retry.text };
+        continue;
+      }
       const wrapped = await wrapFileContent(retry.text, prompt, toolCtx);
-      return wrapped ? { outcome: wrapped, retryText: retry.text } : { outcome, retryText: retry.text };
+      if (wrapped) return { outcome: wrapped, retryText: retry.text };
+    } catch (error) {
+      console.warn('cosmo file delivery retry failed', error);
     }
-    const wrapped = await wrapFileContent(retry.text, prompt, toolCtx);
-    return wrapped ? { outcome: wrapped, retryText: retry.text } : null;
-  } catch (error) {
-    console.warn('cosmo file delivery retry failed', error);
-    return null;
   }
+  return last;
 }
 
 /** Plain model text that really is file content, wrapped into the validated create_file action. */
@@ -793,9 +827,13 @@ export async function runCosmoTool(call: CosmoToolCall, ctx: CosmoToolContext): 
       return {
         ok: true,
         label: `بحثت في الويب (${results.length})`,
-        // Trim the snippet, never the whole block: slicing at 900 could cut
-        // through the URL and hand the model a broken link to copy.
-        result: results.length ? results.slice(0, 5).map((r, i) => `[${i + 1}] ${r.title}\nURL: ${r.url}\n${r.snippet.slice(0, 600)}`).join('\n\n') : 'لا نتائج.',
+        // Ranked and labelled by source quality (official first, social
+        // media dropped when anything else exists, «مصدر غير رسمي» when it
+        // is all there is), with the citation rules attached: a Facebook
+        // page must never be presented as official central-bank data.
+        // Snippets are trimmed per source, never the whole block: slicing
+        // could cut through a URL and hand the model a broken link to copy.
+        result: formatSearchSourceBlock(results),
       };
     }
     if (name === 'summarize_text') {

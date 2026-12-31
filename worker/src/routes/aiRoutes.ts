@@ -119,7 +119,7 @@ import { createDeferredReply } from '../cosmoDeferred';
 import { wantsAudioReply, wantsPdfReply } from '../cosmoReplyMedia';
 import { DEFERRED_FILE_LIFETIME_MS, deferredFilePath, signFileToken, storeDeferredFile } from '../deferredFile';
 import { signSourceFile, uploadSourceFile } from '../cosmoQuizHandoff';
-import { COSMO_CONVERT_INSTRUCTION, COSMO_EDIT_INSTRUCTION, COSMO_MAX_TOOL_ROUNDS, COSMO_PDF_INSTRUCTION, COSMO_TOOL_INSTRUCTION, detectEditIntent, detectConvertIntent, detectPdfIntent, runCosmoEditLoop, runCosmoConvertLoop, runCosmoPdfLoop, COSMO_FILE_DONE_TEXT, fileDeliveryText, deliverFileViaTool, detectFileIntent, detectQuizIntent, detectImageIntent, detectQuestionPagesIntent, enforceFileTruth, parseToolCall, recoverUnkeptPromise, runCosmoTool, detectWebSearchIntent, webSearchFailureText } from '../cosmoTools';
+import { COSMO_CONVERT_INSTRUCTION, COSMO_EDIT_INSTRUCTION, COSMO_MAX_TOOL_ROUNDS, COSMO_PDF_INSTRUCTION, COSMO_TOOL_INSTRUCTION, detectEditIntent, detectConvertIntent, detectPdfIntent, runCosmoEditLoop, runCosmoConvertLoop, runCosmoPdfLoop, COSMO_FILE_DONE_TEXT, fileDeliveryText, deliverFileViaTool, detectFileIntent, isStandaloneCosmoFileRequest, detectQuizIntent, detectImageIntent, detectQuestionPagesIntent, enforceFileTruth, parseToolCall, recoverUnkeptPromise, runCosmoTool, detectWebSearchIntent, webSearchFailureText } from '../cosmoTools';
 import { json, routePath, type RouteContext, type RouteResult, isAuthenticated } from '../routes';
 import { IMAGE_PROMPT_MAX, readImageJob, submitImageJob } from '../providerImages';
 
@@ -577,6 +577,14 @@ export type ExtractedTextSink = Array<{ fileName: string; text: string }>;
  * the conversation is the same conversation, and the assistant should still be holding the file.
  */
 export async function prepareCosmoUserContent(body: any, env: Env, userId: string): Promise<any> {
+  // An explicit new-topic file request («اعمل PDF صفحة واحدة فيه ملخص التهاب الضرع في 5 نقط»)
+  // ignores whatever attachment an earlier turn left in the chat: it is not extracted, its stored
+  // text is not re-injected, and the turn carries the member's words alone. Re-reading the stale
+  // meat-cover.png here is what filled the context with the picture and killed the PDF live.
+  // A request that points at the file («من الملف», «المرفق», «لخص ده») keeps the extraction below.
+  if (isStandaloneCosmoFileRequest(typeof body?.prompt === 'string' ? body.prompt : '')) {
+    return body.prompt;
+  }
   const extracted: ExtractedTextSink = [];
   const content = await buildCosmoUserContent(body, env, extracted);
   const conversationId = typeof body?.conversationId === 'string' ? body.conversationId : '';

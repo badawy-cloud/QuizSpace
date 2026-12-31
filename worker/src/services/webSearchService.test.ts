@@ -30,6 +30,21 @@ describe('searchWebWithTavily', () => {
     expect(calls[0].init.signal).toBeInstanceOf(AbortSignal);
   });
 
+  it('ranks official sources first and drops social media when alternatives exist', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      results: [
+        { title: 'الدولار توداي', url: 'https://www.facebook.com/DollarTady', content: '53.84' },
+        { title: 'أسعار الصرف', url: 'https://www.cbe.org.eg/rates', content: '53.50' },
+        { title: 'Reuters', url: 'https://www.reuters.com/markets', content: 'steady' },
+      ],
+    }), { status: 200 })));
+    const results = await searchWebWithTavily(env, 'سعر الدولار');
+    expect(results.map(r => r.url)).toEqual([
+      'https://www.cbe.org.eg/rates',
+      'https://www.reuters.com/markets',
+    ]);
+  });
+
   it('treats a non-array results payload as no results, not a crash', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ results: 'nope' }), { status: 200 })));
     await expect(searchWebWithTavily(env, 'x')).resolves.toEqual([]);

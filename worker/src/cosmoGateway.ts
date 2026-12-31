@@ -36,6 +36,7 @@ import { runInAgentPool } from './agentPool';
 import { generateWithProviderChain } from './providerChain';
 import { decideCosmoDeterministicRoute } from './cosmoTools';
 import {
+  AUDIO_REPLY_INSTRUCTION,
   enrichReplyWithAudio,
   normalizeReplyMediaLinks,
   noteMissingPdf,
@@ -129,6 +130,9 @@ export function composeGatewayMessage(prompt: string, history: CosmoGatewayHisto
     'ابدأ بالإجابة نفسها على طول: ممنوع مقدمات حشو زي «سؤال جميل» أو إعادة صياغة السؤال، وممنوع تختم بعرض مساعدة عام. خليك مختصر على قد السؤال، والتفصيل بس لو اتطلب أو الموضوع محتاجه فعلًا. الأرقام والتواريخ لازم تكون دقيقة، ولو مش متأكد قول كده صريح بدل ما تخمّن.',
     'سياق المحادثة اللي تحت ده هو محادثة واحدة بعينها: كمّل عليها وافتكر اللي اتقال فيها، وما تخلطش مع أي محادثة تانية. لو فيه ملف مرفق أو نص ملف في الرسالة، هو موضوع الكلام: اشرح منه مباشرة وممنوع تسأل المستخدم الملف عن إيه.',
     'لو المستخدم طلب رد صوتي أو ملف PDF وعملته فعلًا، حط رابطه كرابط ماركداون بعنوان واضح زي [اسمع الشرح](https://example.com/a.mp3) أو [ملف PDF](https://example.com/a.pdf)، وما تحطش الرابط الخام لوحده أبدًا.',
+    // Voice intent: the worker speaks the reply and attaches the player, so
+    // the agent must never open by claiming it cannot attach voice.
+    ...(wantsAudioReply(prompt) ? [AUDIO_REPLY_INSTRUCTION] : []),
     'تنسيق الإجابة: أهم مصطلح أو نتيجة بين ==كده== (واحد أو اتنين بالكتير)، والعناوين الفرعية بـ **غامق**، والقوائم بـ -، والمقارنات جدول ماركداون، وبدون HTML.',
   ].join('\n');
   const currentPrompt = prompt.trim();

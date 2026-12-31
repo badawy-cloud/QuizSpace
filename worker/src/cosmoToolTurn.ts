@@ -44,6 +44,7 @@ import {
 import type { CosmoAttachment, CosmoToolOutcome } from './cosmoTools';
 import type { Env } from './platform';
 import { generateWithProviderChain } from './providerChain';
+import { SEARCH_SYNTHESIS_INSTRUCTION, annotateEmbeddedSourceBlock, guardOfficialClaim, type SearchSource } from './cosmoSearchSources';
 
 export interface CosmoToolTurnEvent {
   cosmo_tool?: { name: string; status: 'running' | 'done' | 'error'; label?: string };
@@ -259,6 +260,18 @@ export async function runCosmoToolTurn(args: CosmoToolTurnArgs): Promise<CosmoTo
       }
       sourceBlock = outcome.result;
     }
+    // Rank and label by source quality on both paths (the tool block is
+    // already labelled; re-annotating it is idempotent once its citation
+    // rules are lifted out, and the client-embedded block arrives raw).
+    // Official/reputable first, social media dropped when anything else
+    // exists, «مصدر غير رسمي» when it is all there is — a Facebook page
+    // must never be cited as official central-bank data (live 2026-12-31).
+    let searchSources: SearchSource[] = [];
+    const annotated = annotateEmbeddedSourceBlock(sourceBlock.replace(SEARCH_SYNTHESIS_INSTRUCTION, ''));
+    if (annotated) {
+      sourceBlock = annotated.text;
+      searchSources = annotated.sources;
+    }
     const sourceLines = [...sourceBlock.matchAll(/\[(\d+)\]\s*([^\n]+)\nURL:\s*(https?:\/\/\S+)/g)]
       .map(match => `- [${match[2].trim()}](${match[3]})`);
     const sourcesText = sourceLines.length ? `\n\nالمصادر:\n${sourceLines.join('\n')}` : '';
@@ -270,6 +283,9 @@ export async function runCosmoToolTurn(args: CosmoToolTurnArgs): Promise<CosmoTo
       ], requestOptions);
       answer = sanitizeCosmoText(replied.text || '');
       if (parseToolCall(answer)) answer = '';
+      // Backstop behind the citation rules: no official source, no
+      // «بيانات رسمية من البنك المركزي» claim left standing uncorrected.
+      if (answer) answer = guardOfficialClaim(answer, searchSources);
     } catch (error) {
       console.warn('cosmo web search answer failed; returning sourced results', error);
     }

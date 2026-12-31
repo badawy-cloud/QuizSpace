@@ -46,6 +46,56 @@ export function wantsPdfReply(prompt: string): boolean {
   return PDF_INTENT.test(String(prompt || ''));
 }
 
+/**
+ * Told to the answering agent only on a voice-intent turn. The worker speaks
+ * the reply text itself and attaches the player, so an agent that opens with
+ * «مش قادر أرفق صوت» contradicts the player sitting under its own words
+ * (live 2026-12-31). It only has to write the words worth hearing.
+ */
+export const AUDIO_REPLY_INSTRUCTION = 'المستخدم طلب الرد صوتي: المنصة هتحوّل نص ردك لصوت وترفق مشغّل الصوت تلقائيًا تحت الرد، فممنوع تمامًا تقول إنك مش قادر ترفق أو تبعت صوت أو إنك نموذج نصي. اكتب بس النص اللي المفروض يتقال ويتسمع، من غير أي اعتذار أو كلام عن إرفاق الصوت.';
+
+// A first-person claim of being unable to attach/send/make voice, in the
+// forms agents actually produce. The verb is first person (أرفق، أبعت…) and
+// the object is the voice reply itself, so subject matter about a voice
+// («المريض مش قادر يطلع صوت») never matches.
+const VOICE_INABILITY = /(?:مش|مو|ما|مبقاش|مابقاش)?\s*(?:قادر|هقدر|أقدر|اقدر|بقدر|بعرف|أعرف|اعرف|مقدرش|ماقدرش|لا\s+(?:أستطيع|استطيع|يمكنني|أقدر|اقدر)|لن\s+(?:أستطيع|استطيع)|غير\s+قادر|عاجز)\s+(?:إني\s+|اني\s+|أن\s+)?(?:أرفق|ارفق|أبعت|ابعت|أبعث|ابعث|أرسل|ارسل|أعمل|اعمل|أنتج|انتج|أوفر|اوفر|أضيف|اضيف|أرد|ارد|أتكلم|اتكلم|أتحدث|اتحدث|أوصل|اوصل)[^.!؟?\n،,؛;]{0,30}?(?:صوت|صوتي|صوتية|تسجيل)|(?:ما\s+عنديش|ماعنديش|ليس\s+لدي|لا\s+أملك|لا\s+تتوفر\s+لدي|مش\s+متاح(?:ة)?\s+(?:لي|عندي)?)\s+[^.!؟?\n،,؛;]{0,30}?(?:صوت|صوتي|صوتية|إرفاق)|(?:الإرفاق\s+الصوتي|الرد\s+الصوتي|إرفاق\s+الصوت|إرسال\s+الصوت)\s+(?:غير\s+متاح|مش\s+متاح|غير\s+ممكن|مش\s+ممكن)|أنا\s+نموذج\s+نصي[^.!؟?\n،,؛;]{0,40}?(?:صوت|صوتي)|(?:i\s*(?:'m|am)\s+)?(?:can(?:not|'t)|unable\s+to|not\s+able\s+to)\s+(?:attach|send|produce|create|generate|provide|record)[^.!?\n,;]{0,30}?\b(?:audio|voice)\b|(?:as\s+)?a\s+text(?:-only|\s+only)?\s+(?:model|ai)[^.!?\n,;]{0,40}?\b(?:audio|voice)\b/i;
+
+/**
+ * Removes a «مش قادر أرفق صوت» claim from a reply that is about to carry a
+ * real player. Clause-level, not sentence-level: the live reply was one
+ * sentence («مش قادر أرفق صوت في الرد ده، بس أهلاً بيك…») and only the
+ * claim clause goes; the greeting and everything after it stays. A claim
+ * that is the whole sentence takes the sentence with it.
+ */
+export function stripVoiceInabilityClaim(text: string): string {
+  const source = String(text || '');
+  if (!VOICE_INABILITY.test(source)) return source;
+  const paragraphs = source.split(/\n{2,}/).map(paragraph => {
+    const sentences = paragraph.split(/(?<=[.!؟?])\s+/);
+    const keptSentences: string[] = [];
+    for (const sentence of sentences) {
+      if (!VOICE_INABILITY.test(sentence)) {
+        keptSentences.push(sentence);
+        continue;
+      }
+      // Split the sentence into clauses on Arabic/Latin commas and on the
+      // contrast conjunctions that usually join the claim to the real reply.
+      const clauses = sentence
+        .split(/\s*(?:،|,|؛|;)\s*|\s+(?=(?:بس|لكن|وإنما)\s)/)
+        .map(clause => clause.replace(/^(?:بس|لكن|وإنما|للأسف|للاسف|but|however)\s+/i, '').trim())
+        .filter(Boolean);
+      const kept = clauses.filter(clause => !VOICE_INABILITY.test(clause));
+      if (kept.length) keptSentences.push(kept.join('، '));
+    }
+    return keptSentences.join(' ');
+  }).filter(paragraph => paragraph.trim().length > 0);
+  return paragraphs
+    .join('\n\n')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 export function replyHasAudioLink(text: string): boolean {
   return (String(text || '').match(URL_PATTERN) || []).some(link => AUDIO_LINK.test(link));
 }
@@ -115,9 +165,22 @@ export async function enrichReplyWithAudio(
   deps: ReplyMediaDeps = {},
 ): Promise<string> {
   const text = normalizeReplyMediaLinks(input.text);
-  if (replyHasAudioLink(text)) return text;
-  const spoken = speakableText(text);
-  if (spoken.length < 2) return text;
+  // The agent attached its own audio: a «مش قادر أرفق صوت» claim next to a
+  // working player is a contradiction, so the claim goes, the player stays.
+  if (replyHasAudioLink(text)) return stripVoiceInabilityClaim(text);
+  // Speak the claim-free text: the player must not read out «مش قادر أرفق
+  // صوت» either. The claim is only stripped from the printed reply once
+  // synthesis actually succeeds; on failure the original text plus the
+  // honest failure sentence below is what the member reads.
+  const claimFree = stripVoiceInabilityClaim(text);
+  const spoken = speakableText(claimFree);
+  if (spoken.length < 2) {
+    // Nothing worth hearing once the claim is gone (or nothing at all): say
+    // so instead of attaching a player that reads an apology.
+    return speakableText(text).length < 2
+      ? text
+      : `${text}\n\nمقدرتش أعمل نسخة صوتية من الشرح المرة دي، الشرح المكتوب فوق كامل.`;
+  }
   try {
     const audio = deps.synthesize
       ? await deps.synthesize(spoken)
@@ -137,7 +200,7 @@ export async function enrichReplyWithAudio(
       return `${text}\n\nمقدرتش أعمل نسخة صوتية من الشرح المرة دي، الشرح المكتوب فوق كامل.`;
     }
     const url = `${input.origin.replace(/\/$/, '')}${deferredFilePath(env, stored, expiresAt, signature)}`;
-    return `${text}\n\n[اسمع الشرح](${url})`;
+    return `${claimFree}\n\n[اسمع الشرح](${url})`;
   } catch (error) {
     console.warn('Cosmo audio reply could not be made', error);
     return `${text}\n\nمقدرتش أعمل نسخة صوتية من الشرح المرة دي، الشرح المكتوب فوق كامل.`;

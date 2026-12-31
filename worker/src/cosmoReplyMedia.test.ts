@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  AUDIO_REPLY_INSTRUCTION,
   enrichReplyWithAudio,
   normalizeReplyMediaLinks,
   noteMissingPdf,
   speakableText,
+  stripVoiceInabilityClaim,
   wantsAudioReply,
   wantsPdfReply,
 } from './cosmoReplyMedia';
@@ -87,6 +89,64 @@ describe('Cosmo reply media', () => {
     }, { synthesize: async () => null });
     expect(out).toContain('مقدرتش أعمل نسخة صوتية');
     expect(out).toContain('الشرح كامل.');
+  });
+
+  it('strips a voice-inability claim clause and keeps the rest of the reply', () => {
+    // The live contradiction: this exact shape shipped above a working player.
+    expect(stripVoiceInabilityClaim('مش قادر أرفق صوت في الرد ده، بس أهلاً بيك، الخلية وحدة البناء.'))
+      .toBe('أهلاً بيك، الخلية وحدة البناء.');
+    expect(stripVoiceInabilityClaim('للأسف مش هقدر أبعت رد صوتي. الشرح: الخلية وحدة البناء.'))
+      .toBe('الشرح: الخلية وحدة البناء.');
+    expect(stripVoiceInabilityClaim("I can't attach audio here, but here is the explanation."))
+      .toBe('here is the explanation.');
+    // Subject matter about a voice is not a claim about the reply.
+    expect(stripVoiceInabilityClaim('المريض مش قادر يطلع صوت بسبب التهاب الحنجرة.'))
+      .toBe('المريض مش قادر يطلع صوت بسبب التهاب الحنجرة.');
+    expect(stripVoiceInabilityClaim('الخلية وحدة البناء.')).toBe('الخلية وحدة البناء.');
+  });
+
+  it('never prints or speaks the inability claim when audio enrichment succeeds', async () => {
+    let spoken = '';
+    const out = await enrichReplyWithAudio(env, {
+      userId: 'u1',
+      text: 'مش قادر أرفق صوت في الرد ده، بس أهلاً بيك، الخلية وحدة البناء.',
+      origin: 'https://worker.example',
+    }, {
+      synthesize: async (text: string) => { spoken = text; return { bytes: new ArrayBuffer(4), contentType: 'audio/wav' }; },
+      storeFile: async () => 'deferred/u1/v.b64.wav',
+      now: 1_700_000_000_000,
+    });
+    expect(out).not.toContain('مش قادر أرفق');
+    expect(out).toContain('أهلاً بيك، الخلية وحدة البناء.');
+    expect(out).toContain('[اسمع الشرح](');
+    expect(spoken).not.toContain('مش قادر');
+    expect(spoken).toContain('الخلية وحدة البناء');
+  });
+
+  it('strips the claim when the agent attached its own audio link', async () => {
+    const out = await enrichReplyWithAudio(env, {
+      userId: 'u1',
+      text: 'مش قادر أرفق صوت هنا. اسمع https://w.example/a.mp3',
+      origin: 'https://worker.example',
+    }, { synthesize: async () => { throw new Error('must not synthesize'); } });
+    expect(out).not.toContain('مش قادر أرفق');
+    expect(out).toContain('[اسمع الشرح](https://w.example/a.mp3)');
+  });
+
+  it('keeps the honest failure sentence when TTS fails, claim or not', async () => {
+    const out = await enrichReplyWithAudio(env, {
+      userId: 'u1',
+      text: 'مش قادر أرفق صوت في الرد ده، بس الخلية وحدة البناء.',
+      origin: 'https://worker.example',
+    }, { synthesize: async () => null });
+    expect(out).toContain('مقدرتش أعمل نسخة صوتية من الشرح المرة دي');
+    expect(out).toContain('الخلية وحدة البناء.');
+    expect(out).not.toContain('[اسمع الشرح]');
+  });
+
+  it('tells the agent the platform attaches the voice, so it never claims it cannot', () => {
+    expect(AUDIO_REPLY_INSTRUCTION).toContain('مش قادر ترفق');
+    expect(AUDIO_REPLY_INSTRUCTION).toContain('تلقائيًا');
   });
 
   it('notes a missing PDF honestly and strips links from speakable text', () => {

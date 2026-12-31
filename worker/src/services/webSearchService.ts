@@ -1,4 +1,5 @@
 import type { Env } from '../platform';
+import { rankSearchResults } from '../cosmoSearchSources';
 import { fetchWithTimeout } from './fetchTimeout';
 
 export function isWebSearchEnabled(env: Env): boolean {
@@ -29,7 +30,11 @@ export async function searchWebWithTavily(env: Env, query: string): Promise<Arra
   const response = await fetchWithTimeout('https://api.tavily.com/search', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ api_key: env.TAVILY_API_KEY, query, search_depth: 'advanced', topic: 'general', max_results: 5, include_answer: false, include_raw_content: false }),
+    // Ask for ten, keep five: ranking official/reputable sources first (and
+    // dropping social media when anything else exists) needs candidates
+    // beyond the provider's first five, which put a Facebook page on top of
+    // a dollar-price search live (2026-12-31).
+    body: JSON.stringify({ api_key: env.TAVILY_API_KEY, query, search_depth: 'advanced', topic: 'general', max_results: 10, include_answer: false, include_raw_content: false }),
   }, 15_000);
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined);
@@ -37,11 +42,12 @@ export async function searchWebWithTavily(env: Env, query: string): Promise<Arra
   }
   const payload = await response.json() as { results?: Array<{ title?: string; url?: string; content?: string }> };
   const results = Array.isArray(payload?.results) ? payload.results : [];
-  return results.slice(0, 5).map(result => ({
+  const cleaned = results.slice(0, 10).map(result => ({
     // One line, no brackets: the title becomes markdown link text downstream,
     // where a newline or a ']' breaks the link.
     title: String(result.title || 'Untitled source').replace(/[\[\]\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240) || 'Untitled source',
     url: cleanResultUrl(result.url),
     snippet: String(result.content || '').replace(/\s+/g, ' ').trim().slice(0, 900),
   })).filter(result => result.url.length > 0);
+  return rankSearchResults(cleaned, 5);
 }
