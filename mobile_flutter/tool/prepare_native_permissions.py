@@ -143,7 +143,10 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, notificationChannelName).setMethodCallHandler { call, result ->
             when (call.method) {
                 "ensureChannel" -> {
-                    ensureNotificationChannel(call.argument<String>("id") ?: defaultNotificationChannelId)
+                    ensureNotificationChannel(
+                        call.argument<String>("id") ?: defaultNotificationChannelId,
+                        call.argument<String>("name"),
+                    )
                     result.success(true)
                 }
                 "show" -> {
@@ -152,6 +155,10 @@ class MainActivity : FlutterActivity() {
                         body = call.argument<String>("body").orEmpty(),
                         channelId = call.argument<String>("channelId") ?: defaultNotificationChannelId,
                         link = call.argument<String>("link"),
+                        tag = call.argument<String>("tag"),
+                        timeoutAtMillis = (call.argument<Number>("timeoutAtMillis"))?.toLong(),
+                        category = call.argument<String>("category"),
+                        privateContent = call.argument<Boolean>("private") ?: false,
                     ))
                 }
                 "cancelAll" -> {
@@ -475,12 +482,20 @@ class MainActivity : FlutterActivity() {
      * silent, so the app creates its own once, at its own importance and with
      * the system notification sound.
      */
-    private fun ensureNotificationChannel(id: String) {
+    private fun ensureNotificationChannel(id: String, name: String? = null) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (manager.getNotificationChannel(id) != null) return
-        val channel = NotificationChannel(id, "Quiz Space", NotificationManager.IMPORTANCE_HIGH)
-        channel.description = "Quiz results, rewards, messages and account notices"
+        val channel = NotificationChannel(id, name ?: "Quiz Space", NotificationManager.IMPORTANCE_HIGH)
+        channel.description = if (id == "quizspace_security") {
+            "Login approval requests for your account"
+        } else {
+            "Quiz results, rewards, messages and account notices"
+        }
+        if (id == "quizspace_security") {
+            // Details stay off the lock screen; the tray still shows them.
+            channel.lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
+        }
         channel.enableVibration(true)
         channel.setSound(
             RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION),
@@ -494,7 +509,16 @@ class MainActivity : FlutterActivity() {
      * tap carries the link the payload carried, so it lands on the same screen a
      * shared link would.
      */
-    private fun showNotification(title: String, body: String, channelId: String, link: String?): Boolean {
+    private fun showNotification(
+        title: String,
+        body: String,
+        channelId: String,
+        link: String?,
+        tag: String? = null,
+        timeoutAtMillis: Long? = null,
+        category: String? = null,
+        privateContent: Boolean = false,
+    ): Boolean {
         ensureNotificationChannel(channelId)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -503,7 +527,9 @@ class MainActivity : FlutterActivity() {
             // that never appears.
             return false
         }
-        val id = nextNotificationId++
+        // A tagged notification (a login approval) replaces its earlier
+        // copy instead of stacking, and expires with its challenge.
+        val id = if (tag.isNullOrBlank()) nextNotificationId++ else tag.hashCode()
         val intent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             if (!link.isNullOrBlank()) putExtra(notificationLinkExtra, link)
@@ -522,9 +548,21 @@ class MainActivity : FlutterActivity() {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pending)
+            .apply {
+                if (category == "call") setCategory(NotificationCompat.CATEGORY_CALL)
+                if (privateContent) setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                if (timeoutAtMillis != null) {
+                    val remaining = timeoutAtMillis - System.currentTimeMillis()
+                    if (remaining > 0) setTimeoutAfter(remaining)
+                }
+            }
             .build()
         return try {
-            NotificationManagerCompat.from(this).notify(id, notification)
+            if (tag.isNullOrBlank()) {
+                NotificationManagerCompat.from(this).notify(id, notification)
+            } else {
+                NotificationManagerCompat.from(this).notify(tag, id, notification)
+            }
             true
         } catch (_: Exception) {
             false

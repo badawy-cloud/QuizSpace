@@ -914,6 +914,7 @@ export default function QuizResolver({
         setSelectedIdx(null);
         setIsAnswersFrozen(false);
         setUserAnswers([]);
+        setAnswerVerdicts({});
         setEssayAnswers([]);
         setEssayAnswerText('');
         setEssayAssessed(null);
@@ -970,16 +971,41 @@ export default function QuizResolver({
             if (saved) {
               const parsed = JSON.parse(saved);
               if (parsed) {
-                if (typeof parsed.currentIdx === 'number') setCurrentIdx(parsed.currentIdx);
-                if (Array.isArray(parsed.userAnswers)) setUserAnswers(parsed.userAnswers);
+                const restoredIdx = typeof parsed.currentIdx === 'number' ? parsed.currentIdx : 0;
+                const restoredAnswers = Array.isArray(parsed.userAnswers) ? parsed.userAnswers : [];
                 if (Array.isArray(parsed.essayAnswers)) resolvedEssayAnswers = parsed.essayAnswers;
+                setCurrentIdx(restoredIdx);
+                setUserAnswers(restoredAnswers);
                 if (typeof parsed.score === 'number') setScore(parsed.score);
                 if (typeof parsed.isQuizCompleted === 'boolean') setIsQuizCompleted(parsed.isQuizCompleted);
-                if (typeof parsed.isAnswersFrozen === 'boolean') setIsAnswersFrozen(parsed.isAnswersFrozen);
-                if (parsed.selectedIdx !== undefined) setSelectedIdx(parsed.selectedIdx);
-                if (typeof parsed.essayAnswerText === 'string') setEssayAnswerText(parsed.essayAnswerText);
-                if (parsed.essayAssessed !== undefined) setEssayAssessed(parsed.essayAssessed);
+                // The lock is derived from the restored answers, never from
+                // the saved freeze flag: a session saved while the view
+                // disagreed with the answers (the list-then-Next bug saved
+                // frozen=false on an answered question) must come back
+                // answered and locked after a refresh, verdict included.
+                const restoredPick = restoredAnswers[restoredIdx];
+                const restoredEssay = resolvedEssayAnswers[restoredIdx];
+                setSelectedIdx(Number.isInteger(restoredPick) ? restoredPick : null);
+                setIsAnswersFrozen(
+                  Number.isInteger(restoredPick)
+                  || (typeof restoredEssay === 'string' && restoredEssay.trim().length > 0),
+                );
+                if (parsed.answerVerdicts && typeof parsed.answerVerdicts === 'object') {
+                  // A verdict still in flight when the page went away will
+                  // never land; dropping it keeps the question locked on
+                  // its pick instead of "checking" forever.
+                  setAnswerVerdicts(Object.fromEntries(
+                    Object.entries(parsed.answerVerdicts)
+                      .filter(([, verdict]: [string, any]) => verdict && !verdict.pending),
+                  ) as typeof answerVerdicts);
+                }
+                setEssayAnswerText(
+                  typeof restoredEssay === 'string' && restoredEssay.trim()
+                    ? restoredEssay
+                    : (typeof parsed.essayAnswerText === 'string' ? parsed.essayAnswerText : ''),
+                );
                 if (parsed.essayAssessments !== undefined) setEssayAssessments(parsed.essayAssessments);
+                setEssayAssessed(parsed.essayAssessments?.[restoredIdx] ?? parsed.essayAssessed ?? null);
                 if (typeof parsed.timeLeft === 'number') resolvedTimeLeft = parsed.timeLeft;
               }
             } else {
@@ -992,9 +1018,10 @@ export default function QuizResolver({
           }
 
           setTimeLeft(resolvedTimeLeft);
-          if (!localStorage.getItem(`quiz_session_${userId || 'anonymous'}_${quizId}`)) {
-            setEssayAnswers(resolvedEssayAnswers);
-          }
+          // Restored written answers land in state too: without this a
+          // refreshed session forgot every essay it had committed, so the
+          // question could be answered again from scratch.
+          setEssayAnswers(resolvedEssayAnswers);
         }
       } catch (err: any) {
         if (isActive) {
@@ -1052,13 +1079,16 @@ export default function QuizResolver({
         isQuizCompleted,
         isAnswersFrozen,
         selectedIdx,
+        // The verdicts ride along so a refresh on an answered question
+        // restores its right/wrong reveal, not just the pick.
+        answerVerdicts,
         timeLeft
       };
       localStorage.setItem(`quiz_session_${userId || 'anonymous'}_${quizId}`, JSON.stringify(stateToSave));
     } catch (e) {
       console.warn('Failed to save quiz state to localStorage:', e);
     }
-  }, [quiz, currentIdx, userAnswers, essayAnswers, essayAnswerText, essayAssessed, essayAssessments, score, isQuizCompleted, isAnswersFrozen, selectedIdx, timeLeft, quizId, userId]);
+  }, [quiz, currentIdx, userAnswers, essayAnswers, essayAnswerText, essayAssessed, essayAssessments, score, isQuizCompleted, isAnswersFrozen, selectedIdx, answerVerdicts, timeLeft, quizId, userId]);
 
   // Keep every Hook above conditional returns. The quiz starts in a loading
   // state, so defining this callback below the loading/error returns caused
@@ -1073,21 +1103,39 @@ export default function QuizResolver({
     }, 0);
   }, [quiz, answerVerdicts]);
 
+  // Whether a question already has a committed answer. The answers arrays
+  // are the source of truth for "answered and locked"; selectedIdx and
+  // isAnswersFrozen are only the current question's view of them. A restored
+  // session turns array holes into nulls, so presence is tested by value,
+  // never with `in`.
+  const isQuestionAnswered = React.useCallback((index: number) => (
+    Number.isInteger(userAnswers[index]) || Boolean(essayAnswers[index]?.trim())
+  ), [userAnswers, essayAnswers]);
+
+  // Every move to another question — Next, the question list, the desktop
+  // rail — lands through here, so the target question's own answered state
+  // is what the screen shows. Next used to clear the pick and the freeze
+  // unconditionally: answer a question wrong, jump to the one before it in
+  // the list, press Next back, and the wrong question returned unanswered
+  // with its verdict gone, free to pick the revealed correct option
+  // (Youssef, 31 Dec).
+  const goToQuestion = React.useCallback((index: number) => {
+    setCurrentIdx(index);
+    setSelectedIdx(Number.isInteger(userAnswers[index]) ? userAnswers[index] : null);
+    setEssayAnswerText(essayAnswers[index] ?? '');
+    setEssayAssessed(essayAssessments[index] ?? null);
+    setIsAnswersFrozen(isQuestionAnswered(index));
+  }, [userAnswers, essayAnswers, essayAssessments, isQuestionAnswered]);
+
   // Next question navigation
   const handleNextQuestion = React.useCallback(() => {
-    setSelectedIdx(null);
-    setIsAnswersFrozen(false);
-    setEssayAnswerText('');
-    setEssayAssessed(null);
-
-    setCurrentIdx(prevIdx => {
-      if (quiz && prevIdx + 1 < quiz.questions.length) {
-        return prevIdx + 1;
-      }
-      setIsQuizCompleted(true);
-      return prevIdx;
-    });
-  }, [quiz]);
+    if (!quiz) return;
+    if (currentIdx + 1 < quiz.questions.length) {
+      goToQuestion(currentIdx + 1);
+      return;
+    }
+    setIsQuizCompleted(true);
+  }, [quiz, currentIdx, goToQuestion]);
 
   // Keyboard navigation support: Enter advances to next question when answered
   React.useEffect(() => {
@@ -1249,6 +1297,15 @@ export default function QuizResolver({
 
   // Option submission check
   const handleSelectOption = (idx: number) => {
+    // A committed answer is final, whatever the freeze flag says: if the
+    // view state ever disagrees with the answers array (a stale restore, a
+    // navigation that forgot to restore), re-sync the view and refuse the
+    // new pick instead of overwriting the old one.
+    if (Number.isInteger(userAnswers[currentIdx])) {
+      setSelectedIdx(userAnswers[currentIdx]);
+      setIsAnswersFrozen(true);
+      return;
+    }
     if (isAnswersFrozen) return;
     setSelectedIdx(idx);
     setIsAnswersFrozen(true);
@@ -1631,6 +1688,7 @@ export default function QuizResolver({
     setSelectedIdx(null);
     setIsAnswersFrozen(false);
     setUserAnswers([]);
+    setAnswerVerdicts({});
     setScore(0);
     setIsQuizCompleted(false);
     setIsReviewSubmitted(false);
@@ -2152,19 +2210,14 @@ export default function QuizResolver({
                 currentIdx={currentIdx}
                 progressPercent={progressPercent}
                 entries={quiz.questions.map((_, i) => ({
-                  answered: i in userAnswers || Boolean(essayAnswers[i]?.trim()),
+                  answered: isQuestionAnswered(i),
                   correct: answerCorrectness(i),
                 }))}
                 timeLeft={timeLeft}
                 timeLimit={quiz.timeLimit}
                 onJump={(i) => {
-                  const answered = i in userAnswers || Boolean(essayAnswers[i]?.trim());
-                  if (i > currentIdx && !answered) return;
-                  setCurrentIdx(i);
-                  setSelectedIdx(userAnswers[i] ?? null);
-                  setEssayAnswerText(essayAnswers[i] ?? '');
-                  setEssayAssessed(essayAssessments[i] ?? null);
-                  setIsAnswersFrozen(answered);
+                  if (i > currentIdx && !isQuestionAnswered(i)) return;
+                  goToQuestion(i);
                 }}
               />
               <div className="quiz-desktop-center min-w-0 space-y-4 sm:space-y-5">
@@ -2309,6 +2362,14 @@ export default function QuizResolver({
                       type="button"
                       disabled={!essayAnswerText.trim()}
                       onClick={() => {
+                        // Same lock as a picked option: a written answer
+                        // already committed for this question is final.
+                        if (essayAnswers[currentIdx]?.trim()) {
+                          setEssayAnswerText(essayAnswers[currentIdx]);
+                          setEssayAssessed(essayAssessments[currentIdx] ?? null);
+                          setIsAnswersFrozen(true);
+                          return;
+                        }
                         const nextAnswers = [...essayAnswers];
                         nextAnswers[currentIdx] = essayAnswerText.trim();
                         setEssayAnswers(nextAnswers);
@@ -3370,7 +3431,7 @@ export default function QuizResolver({
             {/* Questions Grid */}
             <div className="grid shrink-0 grid-cols-5 gap-2 overflow-y-auto p-1 sm:grid-cols-6 sm:max-h-64">
               {quiz.questions.map((_, i) => {
-                const isAnswered = i in userAnswers || (essayAnswers[i] && essayAnswers[i].trim().length > 0);
+                const isAnswered = isQuestionAnswered(i);
                 const isCurrent = i === currentIdx;
                 // Exact parity with the old rule when nothing better is known: an essay
                 // has no verdict and no key, so it keeps the neutral-and-uncoloured path.
@@ -3394,9 +3455,7 @@ export default function QuizResolver({
                         setCurrentFlashcardIdx(i);
                         setIsFlipped(false);
                       } else if (i <= currentIdx || isAnswered) {
-                        setCurrentIdx(i);
-                        setSelectedIdx(userAnswers[i] ?? null);
-                        setIsAnswersFrozen(i in userAnswers);
+                        goToQuestion(i);
                       }
                       setIsQuestionsOverviewOpen(false);
                     }}

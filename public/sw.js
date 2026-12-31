@@ -163,6 +163,35 @@ self.addEventListener('message', (event) => {
   }
 });
 
+// Background sync for the outbox (games, quiz results, stars,
+// notification housekeeping). The worker cannot flush the queue
+// itself: the Supabase session lives in localStorage, which workers
+// cannot read, and inventing a second credential store here would be
+// a security regression. What it can do is notice connectivity
+// returning — even with the tab backgrounded — and wake every open
+// page to flush immediately. With no page open the queue stays
+// durable in localStorage and flushes on the next visit; that is the
+// honest limit of web background sync for an authenticated outbox.
+async function wakeOutboxClients() {
+  const clientList = await clients.matchAll({ type: 'window', includeUncontrolled: true });
+  for (const client of clientList) {
+    client.postMessage({ type: 'quizspace-outbox-sync' });
+  }
+  return clientList.length;
+}
+
+self.addEventListener('sync', (event) => {
+  if (event.tag === 'quizspace-outbox') {
+    event.waitUntil(wakeOutboxClients());
+  }
+});
+
+self.addEventListener('periodicsync', (event) => {
+  if (event.tag === 'quizspace-outbox-periodic') {
+    event.waitUntil(wakeOutboxClients());
+  }
+});
+
 self.addEventListener('push', (event) => {
   let data = {};
   if (event.data) {

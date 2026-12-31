@@ -1,5 +1,5 @@
 import { supabase } from './supabaseClient';
-import { enqueueOfflineEvent, isOnline, registerOfflineHandler } from './offlineQueue';
+import { enqueueOfflineEvent, isOnline, newOfflineEventId, registerOfflineHandler } from './offlineQueue';
 import { invalidateProfileStats } from './db';
 import type { MiniGameId } from '../types';
 
@@ -113,24 +113,52 @@ export async function fetchGameAllowance(gameId: MiniGameId): Promise<GameAllowa
  * database writes, and the coins and XP are already on the balance by the
  * time this resolves.
  */
-export async function claimGamePlay(gameId: MiniGameId, score: number): Promise<PlayOutcome> {
+export async function claimGamePlay(
+  gameId: MiniGameId,
+  score: number,
+  options: { clientEventKey?: string; fromQueue?: boolean } = {},
+): Promise<PlayOutcome> {
+  // The idempotency key is minted before the first send and rides
+  // every retry of this run, so a response lost after the server paid
+  // replays as "already judged" instead of paying the run twice.
+  const clientEventKey = options.clientEventKey || newOfflineEventId();
+  const cleanScore = Math.max(0, Math.round(Number(score) || 0));
+  const queue = () => {
+    if (!options.fromQueue) {
+      enqueueOfflineEvent(
+        'mini_game_play',
+        { game: gameId, score: cleanScore, client_event_key: clientEventKey, dedupe_key: clientEventKey },
+        { id: clientEventKey },
+      );
+    }
+  };
   // Offline the run is real but the payout is the server's: queue the
   // intent and let it sync when the connection returns. Level games
   // stay unlimited; only the one-shot stations never queue.
   if (!isOnline()) {
-    enqueueOfflineEvent('mini_game_play', {
-      game: gameId,
-      score: Math.max(0, Math.round(Number(score) || 0)),
-    });
+    queue();
     return { ...REFUSED, reason: 'queued_offline' };
   }
   try {
-    const { data, error } = await supabase.rpc('claim_mini_game_play', {
+    let { data, error } = await supabase.rpc('claim_mini_game_play', {
       p_game: gameId,
-      p_score: Math.max(0, Math.round(Number(score) || 0)),
+      p_score: cleanScore,
+      p_client_event_key: clientEventKey,
     });
+    if (error && (error.code === 'PGRST202' || /p_client_event_key/.test(error.message || ''))) {
+      // The idempotency migration is not applied yet: the old two-arg
+      // claim still pays the run; only the replay guard waits.
+      ({ data, error } = await supabase.rpc('claim_mini_game_play', {
+        p_game: gameId,
+        p_score: cleanScore,
+      }));
+    }
     if (error) {
-      return { ...REFUSED, reason: error.code === 'PGRST301' ? 'unauthenticated' : 'unavailable' };
+      if (error.code === 'PGRST301') return { ...REFUSED, reason: 'unauthenticated' };
+      // The road failed mid-send; the run may or may not have landed.
+      // Queue the retry under the same key and let the server arbitrate.
+      queue();
+      return { ...REFUSED, reason: options.fromQueue ? 'unavailable' : 'queued_offline' };
     }
     if (!data || typeof data !== 'object') return REFUSED;
     const row = data as Record<string, unknown>;
@@ -158,7 +186,8 @@ export async function claimGamePlay(gameId: MiniGameId, score: number): Promise<
       allowance: readAllowance(row.allowance),
     };
   } catch {
-    return REFUSED;
+    queue();
+    return { ...REFUSED, reason: options.fromQueue ? 'unavailable' : 'queued_offline' };
   }
 }
 
@@ -192,6 +221,10 @@ registerOfflineHandler('mini_game_play', async (event) => {
   const outcome = await claimGamePlay(
     String(event.payload.game || '') as MiniGameId,
     Number(event.payload.score || 0),
+    {
+      clientEventKey: String(event.payload.client_event_key || event.id),
+      fromQueue: true,
+    },
   );
   if (outcome.reason === 'queued_offline') return 'retry';
   if (outcome.reason === 'unavailable') return 'retry-counted';

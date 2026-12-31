@@ -421,8 +421,30 @@ export function SecurityApprovalPrompt({ lang }: { lang: 'ar' | 'en' }) {
   useEffect(() => {
     void poll();
     const timer = window.setInterval(() => void poll(), 15_000);
-    return () => window.clearInterval(timer);
+    // Returning to the tab is when a waiting approval matters most: poll
+    // at once instead of up to 15s later (the phone gets the FCM push;
+    // a signed-in browser gets this).
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void poll();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
+    };
   }, [poll]);
+
+  // The overlay clears itself when the challenge expires server-side
+  // instead of offering choices that can no longer pass.
+  useEffect(() => {
+    if (!approval) return;
+    const wait = new Date(approval.expires_at).getTime() - Date.now();
+    if (!Number.isFinite(wait)) return;
+    const timer = window.setTimeout(() => setApproval(null), Math.max(0, wait));
+    return () => window.clearTimeout(timer);
+  }, [approval]);
 
   const resolve = async (selected?: number, deny = false) => {
     if (!approval) return;

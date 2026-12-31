@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quizspace_mobile/design/qs_tokens.dart';
@@ -71,9 +73,12 @@ void main() {
       });
       expect((await queue.pendingFor('u1')).length, 1);
 
-      expect(await queue.flush('u1'), 0);
+      expect(await queue.flush('u1', force: true), 0);
       expect((await queue.pendingFor('u1')).length, 1);
-      expect(await queue.flush('u1'), 1);
+      // On its backoff clock, a plain timer flush leaves it alone;
+      // the reconnect (forced) flush lands it.
+      expect(await queue.flush('u1'), 0);
+      expect(await queue.flush('u1', force: true), 1);
       expect((await queue.pendingFor('u1')).length, 0);
     });
 
@@ -86,9 +91,97 @@ void main() {
           ownerUid: 'u1',
           payload: {'game': 'nope', 'level': 1, 'stars': 3});
       for (var i = 0; i <= OfflineQueue.maxAttempts; i++) {
-        await queue.flush('u1');
+        await queue.flush('u1', force: true);
       }
       expect((await queue.pendingFor('u1')).length, 0);
+    });
+
+    test('one stuck event backs off alone and never blocks the queue',
+        () async {
+      final sent = <String>[];
+      var roadOpen = false;
+      queue.registerHandler('game_stars', (event) async {
+        sent.add(event.payload['game'] as String);
+        return roadOpen || event.payload['game'] == 'b'
+            ? OfflineFlushOutcome.done
+            : OfflineFlushOutcome.retryLater;
+      });
+      await queue.enqueue(
+          type: 'game_stars',
+          ownerUid: 'u1',
+          payload: {'game': 'a', 'level': 1, 'stars': 3});
+      await queue.enqueue(
+          type: 'game_stars',
+          ownerUid: 'u1',
+          payload: {'game': 'b', 'level': 1, 'stars': 3});
+
+      // b lands even though a, queued first, cannot.
+      expect(await queue.flush('u1', force: true), 1);
+      expect(sent, ['a', 'b']);
+      expect((await queue.pendingFor('u1')).length, 1);
+
+      roadOpen = true;
+      expect(await queue.flush('u1', force: true), 1);
+      expect((await queue.pendingFor('u1')).length, 0);
+    });
+
+    test('quiz results flush before rewards before housekeeping', () async {
+      final sent = <String>[];
+      for (final type in [
+        'notification_read',
+        'mini_game_play',
+        'quiz_attempt'
+      ]) {
+        queue.registerHandler(type, (event) async {
+          sent.add(event.type);
+          return OfflineFlushOutcome.done;
+        });
+      }
+      await queue.enqueue(
+          type: 'notification_read',
+          ownerUid: 'u1',
+          payload: {'notification_id': 'n1'});
+      await queue.enqueue(
+          type: 'mini_game_play',
+          ownerUid: 'u1',
+          payload: {'game': 'word_hunter', 'score': 10});
+      await queue.enqueue(type: 'quiz_attempt', ownerUid: 'u1', payload: {
+        'quiz_id': 'q1',
+        'dedupe_key': 'quiz_attempt_att-1',
+      });
+
+      expect(await queue.flush('u1', force: true), 3);
+      expect(sent, ['quiz_attempt', 'mini_game_play', 'notification_read']);
+    });
+
+    test('a queued run keeps its idempotency key across a kill', () async {
+      final key = OfflineQueue.newEventId();
+      await queue.enqueue(
+        type: 'mini_game_play',
+        ownerUid: 'u1',
+        payload: {
+          'game': 'word_hunter',
+          'score': 42,
+          'client_event_key': key,
+          'dedupe_key': key,
+        },
+        id: key,
+      );
+      // Fresh queue over the same storage = the app after a kill, or
+      // the background isolate: same event, same key, so the replay
+      // cannot double-credit.
+      final revived = OfflineQueue(prefs: prefs);
+      final pending = await revived.pendingFor('u1');
+      expect(pending.length, 1);
+      expect(pending.single.id, key);
+      expect(pending.single.payload['client_event_key'], key);
+    });
+
+    test('backoff doubles to a fifteen-minute ceiling', () {
+      final random = _FixedRandom();
+      expect(OfflineQueue.backoffDelayMs(1, random: random), 5000);
+      expect(OfflineQueue.backoffDelayMs(2, random: random), 10000);
+      expect(OfflineQueue.backoffDelayMs(30, random: random), 15 * 60 * 1000);
     });
   });
 
@@ -197,4 +290,17 @@ void main() {
       expect(find.byIcon(Icons.wifi_rounded), findsNothing);
     });
   });
+}
+
+
+/// Jitter pinned at the midpoint so backoff assertions are exact.
+class _FixedRandom implements math.Random {
+  @override
+  double nextDouble() => 0.5;
+
+  @override
+  int nextInt(int max) => 0;
+
+  @override
+  bool nextBool() => false;
 }

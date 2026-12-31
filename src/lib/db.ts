@@ -565,21 +565,33 @@ export function invalidateBookmarkedQuizIds(userId?: string): void {
 
 export async function addBookmark(userId: string, quizId: string): Promise<void> {
   if (!userId || !isSupabaseConfigured) throw new Error('Supabase is not configured; cannot bookmark.');
-  const { error } = await supabase.from('bookmarks').insert({ id: crypto.randomUUID(), user_id: userId, quiz_id: quizId });
-  if (error && error.code !== '23505') { // ignore unique-violation (already bookmarked)
-    console.error('Error adding bookmark:', error.message);
-    throw error;
-  }
+  // Offline or a dead road mid-send: the intent queues and the outbox
+  // lands it in the background. Insert-or-already-there is idempotent.
+  const queue = () =>
+    enqueueOfflineEvent('bookmark_add', { user_id: userId, quiz_id: quizId, dedupe_key: `bookmark_add_${userId}_${quizId}` });
+  if (!isOnline()) { queue(); invalidateBookmarkedQuizIds(userId); return; }
+  try {
+    const { error } = await supabase.from('bookmarks').insert({ id: crypto.randomUUID(), user_id: userId, quiz_id: quizId });
+    if (error && error.code !== '23505') { // ignore unique-violation (already bookmarked)
+      console.error('Error adding bookmark:', error.message);
+      queue();
+    }
+  } catch { queue(); }
   invalidateBookmarkedQuizIds(userId);
 }
 
 export async function removeBookmark(userId: string, quizId: string): Promise<void> {
   if (!userId || !isSupabaseConfigured) throw new Error('Supabase is not configured; cannot remove bookmark.');
-  const { error } = await supabase.from('bookmarks').delete().eq('user_id', userId).eq('quiz_id', quizId);
-  if (error) {
-    console.error('Error removing bookmark:', error.message);
-    throw error;
-  }
+  const queue = () =>
+    enqueueOfflineEvent('bookmark_remove', { user_id: userId, quiz_id: quizId, dedupe_key: `bookmark_remove_${userId}_${quizId}` });
+  if (!isOnline()) { queue(); invalidateBookmarkedQuizIds(userId); return; }
+  try {
+    const { error } = await supabase.from('bookmarks').delete().eq('user_id', userId).eq('quiz_id', quizId);
+    if (error) {
+      console.error('Error removing bookmark:', error.message);
+      queue();
+    }
+  } catch { queue(); }
   invalidateBookmarkedQuizIds(userId);
 }
 
@@ -1557,9 +1569,18 @@ export async function submitQuizAttempt(
     return result;
   }
 
-  // Never fall back to direct completion/XP writes. The server-side RPC is the
-  // single atomic source of truth for score validation, best-score state, and XP.
-  console.error('submit_quiz_attempt RPC failed:', {
+  // Online send failed (timeout, dropped connection, server hiccup): queue
+  // the attempt under its idempotency key instead of losing the result.
+  // The background queue retries with backoff; the RPC dedupes on the key,
+  // so a send that actually landed cannot double-award. Never fall back to
+  // direct completion/XP writes — the RPC stays the atomic source of truth.
+  const attemptKey = data.clientAttemptKey || `attempt-${Date.now()}`;
+  enqueueOfflineEvent('quiz_attempt', {
+    quizId,
+    data: { ...data, takerId: authenticatedTakerId, clientAttemptKey: attemptKey },
+    dedupe_key: `quiz_attempt_${attemptKey}`,
+  });
+  console.error('submit_quiz_attempt RPC failed; attempt queued for background sync:', {
     message: error.message,
     code: error.code,
     details: error.details,
@@ -1567,9 +1588,12 @@ export async function submitQuizAttempt(
     quizId,
     takerId: authenticatedTakerId,
   });
-  // Preserve the PostgREST message so the UI can distinguish an expired
-  // session, invalid quiz payload, or unavailable RPC.
-  throw error;
+  return [{
+    id: `offline-queued-${attemptKey}`,
+    score: data.score,
+    total_questions: data.totalQuestions ?? data.answers.length,
+    queued_offline: true,
+  }];
 }
 
 export async function getRewardsSummary(userId: string): Promise<RewardsSummary> {
@@ -1926,20 +1950,27 @@ export async function awardGameStars(
   game: string,
   level: number,
   stars: number,
+  options: { fromQueue?: boolean } = {},
 ): Promise<{ starsAwarded: number; totalStars: number } | null> {
   if (!isSupabaseConfigured) return null;
+  // Stars are capped per level on the server, so queueing the intent
+  // and replaying it cannot pay past the cap — offline, or when the
+  // online send itself fails, which used to lose the stars silently.
+  const queue = () => { if (!options.fromQueue) enqueueOfflineEvent('game_stars', { game, level, stars }); };
   if (!isOnline()) {
-    // Stars are capped per level on the server, so queueing the intent
-    // offline and replaying it on reconnect cannot pay past the cap.
-    enqueueOfflineEvent('game_stars', { game, level, stars });
+    queue();
     return null;
   }
-  const { data, error } = await supabase.rpc('award_game_stars', {
-    p_game: game,
-    p_level: level,
-    p_stars: stars,
-  });
-  if (error) return null;
+  let data: any;
+  try {
+    const result = await supabase.rpc('award_game_stars', {
+      p_game: game,
+      p_level: level,
+      p_stars: stars,
+    });
+    if (result.error) { queue(); return null; }
+    data = result.data;
+  } catch { queue(); return null; }
   // Stars live on the same balance row the profile read caches.
   invalidateProfileStats();
   return { starsAwarded: Number(data?.stars_awarded || 0), totalStars: Number(data?.total_stars || 0) };
@@ -4593,7 +4624,17 @@ export async function updateUserNotificationPreferences(
 
   if (error) {
     console.error('Could not save notification preferences:', error.message);
-    throw new Error('Unable to save notification preferences.');
+    // The choice is durable locally and lands in the background; a
+    // later change replaces it in the queue (same dedupe key).
+    enqueueOfflineEvent('notification_prefs', {
+      user_id: userId,
+      email_alerts: preferences.emailAlerts,
+      rank_updates: preferences.rankUpdates,
+      weekly_reports: preferences.weeklyReports,
+      push_enabled: preferences.pushEnabled,
+      ...(preferences.offerEmails === undefined ? {} : { offer_emails: preferences.offerEmails }),
+      dedupe_key: `notification_prefs_${userId}`,
+    });
   }
 }
 
@@ -5945,6 +5986,7 @@ registerOfflineHandler('game_stars', async (event) => {
     String(event.payload.game || ''),
     Number(event.payload.level || 0),
     Number(event.payload.stars || 0),
+    { fromQueue: true },
   );
   return result ? 'done' : 'retry-counted';
 });

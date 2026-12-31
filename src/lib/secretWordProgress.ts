@@ -135,6 +135,7 @@ export async function clearSecretWordStage(
   score: number,
   hintsUsed: number,
   wrongAttempts: number,
+  options: { fromQueue?: boolean } = {},
 ): Promise<StageClearOutcome> {
   const refused = (reason: ClearRefusal): StageClearOutcome => ({
     ok: false,
@@ -147,17 +148,23 @@ export async function clearSecretWordStage(
     progress: null,
   });
 
+  // The stage is cleared on the board; the server records and pays
+  // it when the connection returns. Stage-gated on the server, so a
+  // replay cannot pay a stage twice. Queued offline and when the
+  // online send itself fails, which used to lose the clear.
+  const queue = () => {
+    if (!options.fromQueue) {
+      enqueueOfflineEvent('secret_word_clear', {
+        stage,
+        score,
+        hintsUsed,
+        wrongAttempts,
+        dedupe_key: `secret_word_stage_${stage}`,
+      });
+    }
+  };
   if (!isOnline()) {
-    // The stage is cleared on the board; the server records and pays
-    // it when the connection returns. Stage-gated on the server, so a
-    // replay cannot pay a stage twice.
-    enqueueOfflineEvent('secret_word_clear', {
-      stage,
-      score,
-      hintsUsed,
-      wrongAttempts,
-      dedupe_key: `secret_word_stage_${stage}`,
-    });
+    queue();
     return refused('unavailable');
   }
 
@@ -170,7 +177,10 @@ export async function clearSecretWordStage(
       p_hints: Math.max(0, Math.round(Number(hintsUsed) || 0)),
       p_wrong: Math.max(0, Math.round(Number(wrongAttempts) || 0)),
     });
-    if (error) return refused(error.code === 'PGRST301' ? 'unauthenticated' : 'unavailable');
+    if (error) {
+      if (error.code !== 'PGRST301') queue();
+      return refused(error.code === 'PGRST301' ? 'unauthenticated' : 'unavailable');
+    }
     if (!data || typeof data !== 'object') return refused('unavailable');
     const row = data as Record<string, unknown>;
     if (row.ok !== true) {
@@ -192,6 +202,7 @@ export async function clearSecretWordStage(
       progress: readProgress(row.progress),
     };
   } catch {
+    queue();
     return refused('unavailable');
   }
 }
@@ -216,6 +227,7 @@ registerOfflineHandler('secret_word_clear', async (event) => {
     Number(event.payload.score || 0),
     Number(event.payload.hintsUsed || 0),
     Number(event.payload.wrongAttempts || 0),
+    { fromQueue: true },
   );
   if (outcome.ok || outcome.alreadyCleared) return 'done';
   return outcome.reason === 'unavailable' && !isOnline() ? 'retry' : 'retry-counted';

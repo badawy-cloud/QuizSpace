@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ rpc: vi.fn() }));
@@ -18,6 +19,7 @@ import {
 describe('mini game plays are the server\'s', () => {
   beforeEach(() => {
     mocks.rpc.mockReset();
+    window.localStorage.clear();
   });
 
   it('sends only the score and reads back what the database paid', async () => {
@@ -38,7 +40,11 @@ describe('mini game plays are the server\'s', () => {
 
     const outcome = await claimGamePlay('secret_word', 400.4);
 
-    expect(mocks.rpc).toHaveBeenCalledWith('claim_mini_game_play', { p_game: 'secret_word', p_score: 400 });
+    expect(mocks.rpc).toHaveBeenCalledWith('claim_mini_game_play', {
+      p_game: 'secret_word',
+      p_score: 400,
+      p_client_event_key: expect.stringMatching(/^off-/),
+    });
     expect(outcome).toMatchObject({
       ok: true,
       coinsAwarded: 100,
@@ -76,14 +82,29 @@ describe('mini game plays are the server\'s', () => {
     expect(UNLIMITED_LEVEL_GAMES.has('spin_wheel')).toBe(false);
   });
 
-  it('treats a failed call as nothing paid', async () => {
-    mocks.rpc.mockResolvedValue({ data: null, error: { message: 'boom', code: '500' } });
+  it('a failed call queues the run under the same idempotency key', async () => {
+    // First send dies on the road; the outbox retry must present the
+    // very key the first attempt used, so if that attempt had in fact
+    // landed and paid, the server answers duplicate instead of paying
+    // the run twice.
+    mocks.rpc
+      .mockResolvedValueOnce({ data: null, error: { message: 'boom', code: '500' } })
+      .mockResolvedValue({
+        data: { ok: true, duplicate: true, coins_awarded: 25, xp_awarded: 40, coins: 125, points: 0, level: 1, xp: 0, allowance: null },
+        error: null,
+      });
 
     const outcome = await claimGamePlay('secret_word', 100);
 
     expect(outcome.ok).toBe(false);
-    expect(outcome.reason).toBe('unavailable');
+    expect(outcome.reason).toBe('queued_offline');
     expect(outcome.coins).toBe(0);
+    // The enqueue-triggered flush retries in the background.
+    await vi.waitFor(() => expect(mocks.rpc).toHaveBeenCalledTimes(2));
+    const firstKey = mocks.rpc.mock.calls[0][1].p_client_event_key;
+    const retryKey = mocks.rpc.mock.calls[1][1].p_client_event_key;
+    expect(firstKey).toMatch(/^off-/);
+    expect(retryKey).toBe(firstKey);
   });
 
   it('never asks the server for a level game allowance', async () => {

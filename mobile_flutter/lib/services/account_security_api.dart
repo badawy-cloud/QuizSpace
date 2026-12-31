@@ -128,12 +128,17 @@ class PendingApprovalInfo {
     required this.options,
     required this.deviceName,
     this.ipAddress,
+    this.expiresAt,
   });
 
   final String id;
   final List<int> options;
   final String deviceName;
   final String? ipAddress;
+
+  /// When the request dies server-side; the overlay clears itself then
+  /// instead of offering choices for a challenge that can no longer pass.
+  final DateTime? expiresAt;
 
   static PendingApprovalInfo fromPayload(Map<String, dynamic> row) {
     final rawOptions = row['options'];
@@ -147,6 +152,7 @@ class PendingApprovalInfo {
           : const [],
       deviceName: row['requester_device_name']?.toString() ?? '',
       ipAddress: row['requester_ip']?.toString(),
+      expiresAt: DateTime.tryParse(row['expires_at']?.toString() ?? ''),
     );
   }
 }
@@ -372,6 +378,18 @@ class AccountSecurityApi {
         .map((row) =>
             PendingApprovalInfo.fromPayload(Map<String, dynamic>.from(row)))
         .toList();
+  }
+
+  /// Binds this phone's FCM token to its device session so an approval
+  /// request can push to it while the app is closed. The server re-checks
+  /// that the session is trusted at send time, so binding before this
+  /// phone has passed verification grants nothing.
+  Future<void> registerPushToken(String token, {required String platform}) async {
+    await call('register_push_token', {'token': token, 'platform': platform});
+  }
+
+  Future<void> unregisterPushToken(String token, {required String platform}) async {
+    await call('unregister_push_token', {'token': token, 'platform': platform});
   }
 
   Future<void> resolveApproval(String challengeId,

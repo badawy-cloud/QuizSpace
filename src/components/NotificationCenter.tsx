@@ -3,6 +3,7 @@ import { isCurrentUserAdminForNotifications, quizStillExists } from '../lib/db';
 import { Bell, CheckCheck, Loader2, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
 import { supabase } from '../lib/supabaseClient';
 import { pushNotificationsManager, PushNotificationPayload } from '../lib/pushNotifications';
+import { queueNotificationDismiss, queueNotificationRead, queueNotificationReadAll } from '../lib/syncHandlers';
 import SwipeRow from './SwipeRow';
 import { NotificationDetail } from './NotificationDetail';
 
@@ -133,11 +134,8 @@ export default function NotificationCenter({ userId, lang }: NotificationCenterP
       }
     } catch (_) {}
 
-    if (userIds.length === 1) {
-      await supabase.from('notifications').update({ is_read: true }).eq('user_id', userIds[0]).eq('is_read', false);
-    } else {
-      await supabase.from('notifications').update({ is_read: true }).in('user_id', userIds).eq('is_read', false);
-    }
+    // Durable queue: sends now when online, retries in background when not.
+    userIds.forEach((id) => queueNotificationReadAll(id));
     setItems((previous) => previous.map((item) => ({ ...item, is_read: true })));
     window.dispatchEvent(new CustomEvent('quizspace-notifications-updated'));
   };
@@ -149,7 +147,7 @@ export default function NotificationCenter({ userId, lang }: NotificationCenterP
       window.dispatchEvent(new CustomEvent('quizspace-notifications-updated'));
       return;
     }
-    await supabase.from('notifications').update({ is_read: true }).eq('id', item.id);
+    queueNotificationRead(item.id);
     setItems((previous) => previous.map((current) => current.id === item.id ? { ...current, is_read: true } : current));
     window.dispatchEvent(new CustomEvent('quizspace-notifications-updated'));
   };
@@ -164,10 +162,7 @@ export default function NotificationCenter({ userId, lang }: NotificationCenterP
     // A read flag is not a dismissal: the list re-reads the server on the next load, so a row
     // that was only marked read comes straight back. notifications has no DELETE policy, so the
     // delete goes through an RPC that removes the caller's own row.
-    const { error: dismissError } = await supabase.rpc('dismiss_own_notification', { p_id: item.id });
-    if (dismissError) {
-      console.warn('[QuizSpace] notification dismiss failed', dismissError);
-    }
+    queueNotificationDismiss(item.id);
     setItems((previous) => previous.filter((current) => current.id !== item.id));
     window.dispatchEvent(new CustomEvent('quizspace-notifications-updated'));
   };

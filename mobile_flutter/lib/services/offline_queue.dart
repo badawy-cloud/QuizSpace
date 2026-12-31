@@ -18,6 +18,8 @@ class OfflineEvent {
     required this.payload,
     required this.createdAtMs,
     this.attempts = 0,
+    this.failures = 0,
+    this.nextAttemptAtMs = 0,
   });
 
   final String id;
@@ -30,13 +32,25 @@ class OfflineEvent {
   final int createdAtMs;
   final int attempts;
 
-  OfflineEvent retried() => OfflineEvent(
+  /// Every failed send, counted or not; drives the backoff clock.
+  final int failures;
+
+  /// Epoch ms before which a timer flush must not retry this event.
+  final int nextAttemptAtMs;
+
+  /// Lower flushes first: quiz results, then rewards, then housekeeping.
+  int get priority => OfflineQueue.priorityFor(type);
+
+  OfflineEvent retried({required bool counted, required int nowMs}) =>
+      OfflineEvent(
         id: id,
         type: type,
         ownerUid: ownerUid,
         payload: payload,
         createdAtMs: createdAtMs,
-        attempts: attempts + 1,
+        attempts: attempts + (counted ? 1 : 0),
+        failures: failures + 1,
+        nextAttemptAtMs: nowMs + OfflineQueue.backoffDelayMs(failures + 1),
       );
 
   Map<String, dynamic> toMap() => {
@@ -46,6 +60,8 @@ class OfflineEvent {
         'payload': payload,
         'created_at_ms': createdAtMs,
         'attempts': attempts,
+        'failures': failures,
+        'next_attempt_at_ms': nextAttemptAtMs,
       };
 
   static OfflineEvent? fromMap(Map<String, dynamic> map) {
@@ -63,6 +79,8 @@ class OfflineEvent {
       payload: Map<String, dynamic>.from(payload),
       createdAtMs: (map['created_at_ms'] as num?)?.toInt() ?? 0,
       attempts: (map['attempts'] as num?)?.toInt() ?? 0,
+      failures: (map['failures'] as num?)?.toInt() ?? 0,
+      nextAttemptAtMs: (map['next_attempt_at_ms'] as num?)?.toInt() ?? 0,
     );
   }
 }
@@ -115,6 +133,26 @@ class OfflineQueue {
   final Map<String, OfflineEventHandler> _handlers = {};
   List<OfflineEvent>? _events;
   bool _flushing = false;
+  bool _flushAgain = false;
+  Timer? _retryTimer;
+
+  /// Flush order by kind: a quiz result the member is waiting on
+  /// before game rewards, rewards before notification housekeeping.
+  static int priorityFor(String type) => switch (type) {
+        'quiz_attempt' => 0,
+        'mini_game_play' || 'game_stars' || 'secret_word_clear' => 1,
+        _ => 2,
+      };
+
+  /// Delay before retry number [failures] (1-based): 5s doubling to a
+  /// 15-minute ceiling, with jitter so a fleet of phones reconnecting
+  /// together does not arrive in one wave.
+  static int backoffDelayMs(int failures, {math.Random? random}) {
+    final grown = 5000 << math.max(0, failures - 1).clamp(0, 8).toInt();
+    final capped = math.min(grown, 15 * 60 * 1000);
+    final jitter = 0.8 + (random ?? math.Random()).nextDouble() * 0.4;
+    return (capped * jitter).round();
+  }
 
   /// How many events are waiting, for the offline banner. Counts every
   /// account's events on this phone; flushing is still per-account.
@@ -130,10 +168,18 @@ class OfflineQueue {
     return SharedPreferences.getInstance();
   }
 
-  Future<List<OfflineEvent>> _load() async {
+  Future<List<OfflineEvent>> _load({bool reload = false}) async {
     final cached = _events;
-    if (cached != null) return cached;
+    if (cached != null && !reload) return cached;
     final prefs = await _prefs();
+    if (reload) {
+      // SharedPreferences caches per isolate: the background sync
+      // isolate may have flushed (or queued) while this one slept,
+      // and its writes are invisible until the cache is dropped.
+      try {
+        await prefs.reload();
+      } catch (_) {}
+    }
     final raw = prefs.getString(_storageKey);
     final events = <OfflineEvent>[];
     if (raw != null && raw.isNotEmpty) {
@@ -174,6 +220,7 @@ class OfflineQueue {
     required String type,
     required String ownerUid,
     required Map<String, dynamic> payload,
+    String? id,
   }) async {
     final events = await _load();
     final dedupeKey = (payload['dedupe_key'] ?? '').toString();
@@ -184,7 +231,9 @@ class OfflineQueue {
           (event.payload['dedupe_key'] ?? '').toString() == dedupeKey);
     }
     final event = OfflineEvent(
-      id: _newId(),
+      // A caller that already tried (and may have landed) queues the
+      // retry under the very key the first attempt presented.
+      id: (id == null || id.isEmpty) ? _newId() : id,
       type: type,
       ownerUid: ownerUid,
       payload: payload,
@@ -198,63 +247,109 @@ class OfflineQueue {
     return event;
   }
 
+  /// Mints an idempotency key for a send that may need queueing.
+  static String newEventId() => _newId();
+
   Future<List<OfflineEvent>> pendingFor(String ownerUid) async {
     final events = await _load();
     return events.where((event) => event.ownerUid == ownerUid).toList();
   }
 
-  /// Sends every waiting event for [ownerUid], oldest first. Stops at
-  /// the first event that says the road is still closed, so order is
-  /// kept and a dead connection is not hammered once per event.
-  /// Returns how many events the server judged in this pass.
-  Future<int> flush(String ownerUid) async {
-    if (_flushing || ownerUid.isEmpty) return 0;
+  /// Sends every due event for [ownerUid], highest priority then
+  /// oldest first. One event that cannot land backs off on its own
+  /// clock and the rest still go: a single poisoned result used to
+  /// block everything queued behind it until the next reconnect,
+  /// which read as "sync barely works". [force] (reconnect, resume,
+  /// fresh enqueue, background wake) ignores the backoff clock
+  /// because the road itself just changed. Returns how many events
+  /// the server judged in this pass.
+  Future<int> flush(String ownerUid, {bool force = false}) async {
+    if (ownerUid.isEmpty) return 0;
+    if (_flushing) {
+      _flushAgain = true;
+      return 0;
+    }
     _flushing = true;
     var judged = 0;
     try {
-      final events = await _load();
-      // Iterate a snapshot: handlers may enqueue (they should not, but
-      // a handler that fails soft into the queue must not loop here).
-      for (final event in List<OfflineEvent>.of(events)) {
-        if (event.ownerUid != ownerUid) continue;
-        final handler = _handlers[event.type];
-        if (handler == null) continue;
-        OfflineFlushOutcome outcome;
-        try {
-          outcome = await handler(event);
-        } catch (_) {
-          outcome = OfflineFlushOutcome.retryLater;
-        }
-        final current = _events;
-        if (current == null) break;
-        switch (outcome) {
-          case OfflineFlushOutcome.done:
-            current.removeWhere((e) => e.id == event.id);
-            judged++;
-          case OfflineFlushOutcome.drop:
-            current.removeWhere((e) => e.id == event.id);
-          case OfflineFlushOutcome.retryLater:
-            await _save();
-            return judged;
-          case OfflineFlushOutcome.retryLaterCounted:
-            final index = current.indexWhere((e) => e.id == event.id);
-            if (index >= 0) {
-              final retried = current[index].retried();
+      do {
+        _flushAgain = false;
+        final events = await _load(reload: true);
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        final due = events
+            .where((event) =>
+                event.ownerUid == ownerUid &&
+                (force || event.nextAttemptAtMs <= nowMs))
+            .toList()
+          ..sort((a, b) {
+            final byPriority = a.priority.compareTo(b.priority);
+            return byPriority != 0
+                ? byPriority
+                : a.createdAtMs.compareTo(b.createdAtMs);
+          });
+        for (final event in due) {
+          final handler = _handlers[event.type];
+          if (handler == null) continue;
+          OfflineFlushOutcome outcome;
+          try {
+            outcome = await handler(event);
+          } catch (_) {
+            outcome = OfflineFlushOutcome.retryLater;
+          }
+          final current = _events;
+          if (current == null) break;
+          final index = current.indexWhere((e) => e.id == event.id);
+          if (index < 0) continue;
+          switch (outcome) {
+            case OfflineFlushOutcome.done:
+              current.removeAt(index);
+              judged++;
+            case OfflineFlushOutcome.drop:
+              current.removeAt(index);
+            case OfflineFlushOutcome.retryLater:
+              current[index] = current[index]
+                  .retried(counted: false, nowMs: nowMs);
+            case OfflineFlushOutcome.retryLaterCounted:
+              final retried =
+                  current[index].retried(counted: true, nowMs: nowMs);
               if (retried.attempts > maxAttempts) {
                 current.removeAt(index);
               } else {
                 current[index] = retried;
               }
-            }
-            await _save();
-            return judged;
+          }
+          await _save();
         }
-        await _save();
-      }
+      } while (_flushAgain);
       return judged;
     } finally {
       _flushing = false;
+      _scheduleRetryTimer(ownerUid);
     }
+  }
+
+  /// Arms one foreground timer for the earliest backed-off event.
+  /// The background worker is the app-closed counterpart; this covers
+  /// a member sitting in the app while the server recovers.
+  void _scheduleRetryTimer(String ownerUid) {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    final events = _events;
+    if (events == null) return;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    int? nextDue;
+    for (final event in events) {
+      if (event.ownerUid != ownerUid || event.nextAttemptAtMs <= nowMs) {
+        continue;
+      }
+      if (nextDue == null || event.nextAttemptAtMs < nextDue) {
+        nextDue = event.nextAttemptAtMs;
+      }
+    }
+    if (nextDue == null) return;
+    _retryTimer = Timer(Duration(milliseconds: nextDue - nowMs), () {
+      unawaited(flush(ownerUid));
+    });
   }
 
   /// Sign-out keeps the outbox (the runs were really played) but the

@@ -1,0 +1,75 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:workmanager/workmanager.dart';
+
+/// Scheduling half of background sync, kept apart from the worker
+/// itself so the repository can ask for a wake-up without importing
+/// the code that constructs a repository in the background isolate.
+///
+/// Android WorkManager is the only honest "sync without the app open"
+/// on this platform: periodic work runs at most every ~15 minutes
+/// (the platform floor, and Doze/battery saver stretch it further),
+/// and an expedited one-off runs as soon as its network constraint is
+/// met, subject to the expedited quota. There is no instant,
+/// always-on background sync on Android, and this file does not
+/// pretend otherwise: enqueueing work asks for the earliest run the
+/// system allows, and the foreground triggers (connectivity regain,
+/// resume, sign-in) cover everything sooner.
+class BackgroundSyncScheduler {
+  BackgroundSyncScheduler._();
+
+  static const String periodicUniqueName = 'quizspace-background-sync';
+  static const String expeditedUniqueName = 'quizspace-background-sync-now';
+  static const String taskName = 'quizspaceSync';
+
+  static bool _initialized = false;
+
+  /// Registers the periodic pass (15 minutes is Android's floor for
+  /// periodic work) and remembers that expedited requests may be
+  /// made. Safe to call on every launch: `keep` leaves the existing
+  /// schedule untouched instead of resetting its clock.
+  static Future<void> initialize(
+      Future<void> Function() callbackDispatcher) async {
+    if (_initialized || kIsWeb) return;
+    _initialized = true;
+    try {
+      await Workmanager().initialize(callbackDispatcher);
+      await Workmanager().registerPeriodicTask(
+        periodicUniqueName,
+        taskName,
+        frequency: const Duration(minutes: 15),
+        constraints: Constraints(networkType: NetworkType.connected),
+        existingWorkPolicy: ExistingPeriodicWorkPolicy.keep,
+        backoffPolicy: BackoffPolicy.exponential,
+        backoffPolicyDelay: const Duration(minutes: 1),
+      );
+    } catch (_) {
+      // A phone that refuses background work still syncs in the
+      // foreground; never let scheduling break a launch.
+      _initialized = false;
+    }
+  }
+
+  /// Asks for one expedited pass as soon as there is a network —
+  /// called when something queues, so a result played offline syncs
+  /// when connectivity returns even if the app is closed by then.
+  /// `keep` coalesces a burst of enqueues into the pending pass.
+  static void scheduleExpedited() {
+    if (!_initialized || kIsWeb) return;
+    unawaited(() async {
+      try {
+        await Workmanager().registerOneOffTask(
+          expeditedUniqueName,
+          taskName,
+          constraints: Constraints(networkType: NetworkType.connected),
+          existingWorkPolicy: ExistingWorkPolicy.keep,
+          outOfQuotaPolicy: OutOfQuotaPolicy.runAsNonExpeditedWorkRequest,
+          expedited: true,
+          backoffPolicy: BackoffPolicy.exponential,
+          backoffPolicyDelay: const Duration(seconds: 30),
+        );
+      } catch (_) {}
+    }());
+  }
+}

@@ -1,4 +1,9 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import {
+  buildGeneralFcmMessage,
+  readFcmServiceAccount,
+  sendFcmMessages,
+} from '../_shared/fcmPush.ts';
 import * as webpushModule from 'npm:web-push';
 
 const PRIMARY_PUSH_ORIGIN = 'https://www.quiz-space.live';
@@ -29,98 +34,41 @@ const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers
 
 
 // ---------------------------------------------------------------------------
-// Native devices (FCM HTTP v1). Web Push above stays the path for browsers; this
-// is the same notification delivered to the Flutter app's registered devices.
-// The credential is a Google service account, NOT the Supabase service role key.
+// Native devices (FCM HTTP v1, shared sender in _shared/fcmPush.ts). Web Push
+// above stays the path for browsers; this is the same notification delivered
+// to the Flutter app's registered devices. The credential is a Google
+// service account (FCM_SERVICE_ACCOUNT_JSON), NOT the Supabase service role
+// key; without it device push reports no_service_account and web push is
+// unaffected.
+//
+// Login-approval ("security") notifications are excluded here on purpose:
+// account-security sends those itself, targeted only at tokens bound to
+// trusted device sessions and never the requesting device. Sending them
+// through this untargeted path too would duplicate the push and deliver it
+// to the very phone asking to sign in.
 // ---------------------------------------------------------------------------
 const MAX_DEVICES = 20;
 
-type ServiceAccount = { project_id: string; client_email: string; private_key: string };
-
-function readServiceAccount(): ServiceAccount | null {
-  const raw = Deno.env.get('FCM_SERVICE_ACCOUNT_JSON') ?? '';
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    if (typeof parsed.project_id !== 'string' || typeof parsed.client_email !== 'string' || typeof parsed.private_key !== 'string') return null;
-    return parsed as unknown as ServiceAccount;
-  } catch (_) {
-    return null;
-  }
-}
-
-function base64url(bytes: Uint8Array): string {
-  let binary = '';
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-function privateKeyBytes(pem: string): Uint8Array {
-  const body = pem.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
-  const binary = atob(body);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-  return bytes;
-}
-
-async function fcmAccessToken(account: ServiceAccount): Promise<string> {
-  const issuedAt = Math.floor(Date.now() / 1000);
-  const encoder = new TextEncoder();
-  const header = base64url(encoder.encode(JSON.stringify({ alg: 'RS256', typ: 'JWT' })));
-  const claims = base64url(encoder.encode(JSON.stringify({
-    iss: account.client_email,
-    scope: 'https://www.googleapis.com/auth/firebase.messaging',
-    aud: 'https://oauth2.googleapis.com/token',
-    iat: issuedAt,
-    exp: issuedAt + 3600,
-  })));
-  const signingInput = `${header}.${claims}`;
-  const key = await crypto.subtle.importKey('pkcs8', privateKeyBytes(account.private_key), { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
-  const signature = new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, encoder.encode(signingInput)));
-  const tokenResponse = await fetch('https://oauth2.googleapis.com/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: `${signingInput}.${base64url(signature)}` }),
-  });
-  if (!tokenResponse.ok) throw new Error(`fcm_oauth_${tokenResponse.status}`);
-  const tokenBody = await tokenResponse.json() as { access_token?: string };
-  if (!tokenBody.access_token) throw new Error('fcm_oauth_missing_token');
-  return tokenBody.access_token;
-}
-
+// deno-lint-ignore no-explicit-any
 async function sendToDevices(admin: any, notification: any, url: string): Promise<{ sent: number; removed: number; skipped: string }> {
-  const account = readServiceAccount();
+  if (notification.type === 'security') return { sent: 0, removed: 0, skipped: 'security_targeted_elsewhere' };
+  const account = readFcmServiceAccount();
   if (!account) return { sent: 0, removed: 0, skipped: 'no_service_account' };
   const { data: devices, error } = await admin.from('device_tokens').select('id,token').eq('user_id', notification.user_id).order('last_seen_at', { ascending: false }).limit(MAX_DEVICES);
   if (error) throw error;
   if (!devices?.length) return { sent: 0, removed: 0, skipped: 'no_devices' };
-
-  const accessToken = await fcmAccessToken(account);
-  const endpoint = `https://fcm.googleapis.com/v1/projects/${account.project_id}/messages:send`;
-  const dead: string[] = [];
-  const alive: string[] = [];
-  await Promise.all(devices.map(async (device: { id: string; token: string }) => {
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        message: {
-          token: device.token,
-          notification: { title: String(notification.title ?? 'QuizSpace').slice(0, 120), body: String(notification.body ?? '').slice(0, 400) },
-          data: { link: url, category: String(notification.type ?? 'info'), notification_id: String(notification.id ?? '') },
-          android: { priority: 'HIGH', notification: { channel_id: 'quizspace_default' } },
-          apns: { payload: { aps: { sound: 'default', badge: 1 } } },
-        },
-      }),
-    });
-    if (response.ok) { alive.push(device.id); return; }
-    const detail = await response.text().catch(() => '');
-    if (response.status === 404 || detail.includes('UNREGISTERED') || detail.includes('INVALID_ARGUMENT')) dead.push(device.id);
-    else console.warn('fcm send failed', response.status, detail.slice(0, 200));
+  const result = await sendFcmMessages(account, devices, (device) => buildGeneralFcmMessage({
+    token: device.token,
+    title: String(notification.title ?? 'QuizSpace'),
+    body: String(notification.body ?? ''),
+    link: url,
+    category: String(notification.type ?? 'info'),
+    notificationId: String(notification.id ?? ''),
   }));
-  if (dead.length) await admin.from('device_tokens').delete().in('id', dead);
-  if (alive.length) await admin.from('device_tokens').update({ last_seen_at: new Date().toISOString() }).in('id', alive);
-  return { sent: alive.length, removed: dead.length, skipped: '' };
+  if (result.deadIds.length) await admin.from('device_tokens').delete().in('id', result.deadIds);
+  if (result.sentIds.length) await admin.from('device_tokens').update({ last_seen_at: new Date().toISOString() }).in('id', result.sentIds);
+  if (result.failed) console.warn('fcm send failures', result.failed);
+  return { sent: result.sentIds.length, removed: result.deadIds.length, skipped: '' };
 }
 
 Deno.serve(async (req) => {
@@ -142,7 +90,7 @@ Deno.serve(async (req) => {
     if (diag === true) {
       const { count } = await createClient(Deno.env.get('SUPABASE_URL') ?? '', Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '')
         .from('push_subscriptions').select('id', { count: 'exact', head: true });
-      return json({ ok: true, vapidPublicKey: Deno.env.get('VAPID_PUBLIC_KEY') ?? null, hasPrivateKey: Boolean(Deno.env.get('VAPID_PRIVATE_KEY')), vapidSubject: Deno.env.get('VAPID_SUBJECT') ?? null, subscriptions: count ?? 0, fcmServiceAccount: Boolean(readServiceAccount()) });
+      return json({ ok: true, vapidPublicKey: Deno.env.get('VAPID_PUBLIC_KEY') ?? null, hasPrivateKey: Boolean(Deno.env.get('VAPID_PRIVATE_KEY')), vapidSubject: Deno.env.get('VAPID_SUBJECT') ?? null, subscriptions: count ?? 0, fcmServiceAccount: Boolean(readFcmServiceAccount()) });
     }
     if (typeof notification_id !== 'string' || !notification_id) return json({ error: 'notification_id required' }, 400);
 

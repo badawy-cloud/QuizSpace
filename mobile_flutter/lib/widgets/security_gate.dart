@@ -11,6 +11,8 @@ import 'package:flutter/material.dart';
 import '../design/qs_tokens.dart';
 import '../design/qs_widgets.dart';
 import '../services/account_security_api.dart';
+import '../services/deep_link_service.dart';
+import '../services/push_service.dart';
 import 'code_boxes.dart';
 import 'account_widgets.dart';
 
@@ -36,6 +38,13 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
   PendingApprovalInfo? _approval;
   Timer? _pollTimer;
   Timer? _approvalTimer;
+  Timer? _approvalExpiryTimer;
+  StreamSubscription<String>? _approvalPushSubscription;
+  StreamSubscription<String>? _deepLinkSubscription;
+
+  /// Set when a tapped approval push named a challenge the server no
+  /// longer lists (expired, denied or already resolved elsewhere).
+  bool _approvalExpiredNotice = false;
   final Set<String> _dismissed = {};
   bool _busy = false;
   String? _error;
@@ -60,12 +69,36 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
     unawaited(_register());
     _approvalTimer =
         Timer.periodic(const Duration(seconds: 15), (_) => _pollApprovals());
+    // A push tap (app closed, backgrounded or open) names the challenge;
+    // poll at once instead of waiting for the 15s heartbeat, and claim a
+    // cold-start tap that landed before this gate existed.
+    _approvalPushSubscription =
+        PushService.approvalRequests.listen(_onApprovalPush);
+    _deepLinkSubscription = DeepLinkService.instance.links.listen((link) {
+      final challengeId = securityApprovalChallengeIdFromLink(link);
+      if (challengeId != null) _onApprovalPush(challengeId);
+    });
+    final pending = PushService.pendingApprovalChallengeId ??
+        DeepLinkService.instance.takePendingApprovalChallengeId();
+    if (pending != null) {
+      // After the first register decides whether this phone is trusted.
+      WidgetsBinding.instance
+          .addPostFrameCallback((_) => _onApprovalPush(pending));
+    }
+  }
+
+  void _onApprovalPush(String challengeId) {
+    _dismissed.remove(challengeId);
+    unawaited(_pollApprovals(preferredId: challengeId));
   }
 
   @override
   void dispose() {
     _pollTimer?.cancel();
     _approvalTimer?.cancel();
+    _approvalExpiryTimer?.cancel();
+    _approvalPushSubscription?.cancel();
+    _deepLinkSubscription?.cancel();
     _resendTicker?.cancel();
     _recoveryController.dispose();
     super.dispose();
@@ -99,7 +132,8 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
         _autoEmailSent = true;
         unawaited(_sendEmailCode());
       }
-      unawaited(_pollApprovals());
+      unawaited(_pollApprovals(
+          preferredId: PushService.pendingApprovalChallengeId));
     } on AccountSecurityApiException catch (error) {
       if (error.code == 'account_deleted') {
         await widget.onSignOut();
@@ -145,21 +179,60 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
     });
   }
 
-  Future<void> _pollApprovals() async {
+  Future<void> _pollApprovals({String? preferredId}) async {
     final state = _state;
-    if (state == null || state.needsVerification || state.notReady) return;
+    if (state == null || state.needsVerification || state.notReady) {
+      // This phone cannot approve (it may be the one asking). Keep the
+      // pending id: after verification the next poll can still answer it.
+      return;
+    }
     try {
       final approvals = await _api.pendingApprovals();
       if (!mounted) return;
-      final next = approvals
-          .where((item) => !_dismissed.contains(item.id))
-          .firstOrNull;
+      final live = approvals
+          .where((item) =>
+              item.expiresAt == null || item.expiresAt!.isAfter(DateTime.now()))
+          .toList();
+      PendingApprovalInfo? next;
+      if (preferredId != null) {
+        next = live.where((item) => item.id == preferredId).firstOrNull;
+        PushService.clearPendingApproval(preferredId);
+        if (next == null) {
+          // The tapped request is gone: say so instead of opening home
+          // as if nothing happened.
+          setState(() => _approvalExpiredNotice = true);
+          return;
+        }
+      } else {
+        next = live
+            .where((item) => !_dismissed.contains(item.id))
+            .firstOrNull;
+      }
       if (next?.id != _approval?.id) {
-        setState(() => _approval = next);
+        setState(() {
+          _approval = next;
+          if (next != null) _approvalExpiredNotice = false;
+        });
+        _armApprovalExpiry(next);
       }
     } catch (_) {
       // Nothing to approve from this device right now.
     }
+  }
+
+  /// Clears the overlay the moment the challenge expires server-side.
+  void _armApprovalExpiry(PendingApprovalInfo? approval) {
+    _approvalExpiryTimer?.cancel();
+    final expiresAt = approval?.expiresAt;
+    if (approval == null || expiresAt == null) return;
+    final wait = expiresAt.difference(DateTime.now());
+    _approvalExpiryTimer = Timer(wait.isNegative ? Duration.zero : wait, () {
+      if (!mounted || _approval?.id != approval.id) return;
+      setState(() {
+        _approval = null;
+        _approvalExpiredNotice = true;
+      });
+    });
   }
 
   /// Swaps the six boxes for a plain field: a recovery code is longer than
@@ -263,6 +336,8 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
       await _api.resolveApproval(approval.id,
           selectedNumber: selected, deny: deny);
       _dismissed.add(approval.id);
+      PushService.clearPendingApproval(approval.id);
+      _approvalExpiryTimer?.cancel();
       if (mounted) setState(() => _approval = null);
     } on AccountSecurityApiException catch (error) {
       if (mounted) setState(() => _error = error.message);
@@ -329,6 +404,16 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
               onCancel: _cancelDeletion,
             ),
           ),
+        if (_approvalExpiredNotice && _approval == null)
+          PositionedDirectional(
+            start: QsSpace.md,
+            end: QsSpace.md,
+            bottom: QsSpace.md,
+            child: _ApprovalExpiredBanner(
+              onDismiss: () =>
+                  setState(() => _approvalExpiredNotice = false),
+            ),
+          ),
         if (_approval != null)
           Positioned.fill(
             child: _ApprovalOverlay(
@@ -339,6 +424,8 @@ class _QsSecurityGateState extends State<QsSecurityGate> {
               onDeny: () => _resolveApproval(deny: true),
               onDismiss: () => setState(() {
                 _dismissed.add(_approval!.id);
+                PushService.clearPendingApproval(_approval!.id);
+                _approvalExpiryTimer?.cancel();
                 _approval = null;
               }),
             ),
@@ -723,6 +810,40 @@ class _DeletionBanner extends StatelessWidget {
             label: 'إلغاء حذف الحساب',
             busy: busy,
             onPressed: busy ? null : onCancel,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+
+class _ApprovalExpiredBanner extends StatelessWidget {
+  const _ApprovalExpiredBanner({required this.onDismiss});
+
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return QsCard(
+      padding: const EdgeInsets.all(QsSpace.md),
+      child: Row(
+        children: [
+          QsIconTile(
+              icon: Icons.timer_off_outlined, tone: t.brick, size: 40),
+          const SizedBox(width: QsSpace.sm),
+          Expanded(
+            child: Text(
+              'طلب تسجيل الدخول ده انتهى أو اتحسم من جهاز تاني. '
+              'لو لسه عايز تدخل، ابدأ تسجيل الدخول من الجهاز التاني من جديد.',
+              style: QsType.small(t).copyWith(height: 1.6),
+            ),
+          ),
+          IconButton(
+            tooltip: 'إغلاق',
+            onPressed: onDismiss,
+            icon: const Icon(Icons.close_rounded),
           ),
         ],
       ),

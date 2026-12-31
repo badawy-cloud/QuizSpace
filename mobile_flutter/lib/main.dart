@@ -29,6 +29,8 @@ import 'security/secure_session_storage.dart';
 import 'widgets/offline_banner.dart';
 import 'widgets/security_gate.dart';
 import 'widgets/update_gate.dart';
+import 'services/background_sync.dart';
+import 'services/background_sync_scheduler.dart';
 import 'services/connectivity_service.dart';
 import 'services/offline_queue.dart';
 import 'services/app_icon_service.dart';
@@ -82,6 +84,13 @@ Future<void> main() async {
   // for a connection to open — offline it browses, plays and solves,
   // and everything syncs when the connection returns.
   ConnectivityService.instance.start();
+
+  // Background sync registration: periodic (~15m platform floor) plus
+  // expedited passes when something queues, so results land and read
+  // caches refresh while the app is closed, whenever there is a
+  // network. Registration itself never blocks the first frame.
+  unawaited(BackgroundSyncScheduler.initialize(
+      quizSpaceBackgroundSyncDispatcher));
 
   const supabaseUrl = String.fromEnvironment('SUPABASE_URL');
   const supabaseAnonKey = String.fromEnvironment('SUPABASE_ANON_KEY');
@@ -204,7 +213,7 @@ class _AuthGate extends StatefulWidget {
   State<_AuthGate> createState() => _AuthGateState();
 }
 
-class _AuthGateState extends State<_AuthGate> {
+class _AuthGateState extends State<_AuthGate> with WidgetsBindingObserver {
   late final QuizSpaceRepository _repository;
   late final PushService _push;
   StreamSubscription<firebase.User?>? _authSubscription;
@@ -220,6 +229,7 @@ class _AuthGateState extends State<_AuthGate> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     DeepLinkService.instance.start();
     _repository = QuizSpaceRepository(
       supabaseUrl: const String.fromEnvironment('SUPABASE_URL'),
@@ -231,7 +241,7 @@ class _AuthGateState extends State<_AuthGate> {
       _push.start();
       // Results played offline in a previous run sync now if the
       // connection is already back.
-      unawaited(OfflineQueue.instance.flush(_user!.uid));
+      unawaited(OfflineQueue.instance.flush(_user!.uid, force: true));
     }
     _authSubscription = _repository.authChanges.listen(_onAuthChanged);
     _initializing = false;
@@ -243,7 +253,7 @@ class _AuthGateState extends State<_AuthGate> {
       _push.stop();
     } else {
       _push.start();
-      unawaited(OfflineQueue.instance.flush(user.uid));
+      unawaited(OfflineQueue.instance.flush(user.uid, force: true));
     }
     setState(() {
       _user = user;
@@ -252,7 +262,21 @@ class _AuthGateState extends State<_AuthGate> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Back in front: probe now and flush whatever queued while away,
+    // so the member finds state synced rather than watching it sync.
+    if (state == AppLifecycleState.resumed) {
+      unawaited(ConnectivityService.instance.checkNow());
+      final user = _user;
+      if (user != null) {
+        unawaited(OfflineQueue.instance.flush(user.uid, force: true));
+      }
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _authSubscription?.cancel();
     _push.stop();
     super.dispose();

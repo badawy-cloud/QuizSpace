@@ -1,6 +1,9 @@
 import React from 'react';
 import { Wifi, WifiOff } from 'lucide-react';
 import { isOnline, startOfflineSync, subscribePendingOffline } from '../lib/offlineQueue';
+// Registers the housekeeping outbox handlers (notifications, bookmarks,
+// preferences) before the first flush of the visit.
+import '../lib/syncHandlers';
 
 /**
  * The offline notice that rides over every page without blocking any of

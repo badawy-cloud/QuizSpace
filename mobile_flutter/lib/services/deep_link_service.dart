@@ -259,6 +259,58 @@ DeepLinkTarget? parseDeepLink(String rawLink) {
       challenge: _isChallenge(uri.queryParameters));
 }
 
+/// The login-approval challenge a push tap asks for, or null when the link
+/// is not an approval link. Kept out of [DeepLinkKind] on purpose: the
+/// shell's router is exhaustive over that enum and an approval is not a
+/// shell destination - the security gate owns it, and the shell treats the
+/// link as a quiet no-op while the gate opens the number choices.
+/// Accepted shapes: `quizspace://security-approval/<id>`,
+/// `https://www.quiz-space.live/#/security-approval/<id>` and the stored
+/// hash route `/#/security-approval/<id>`. The id is validated, never
+/// trusted: the gate re-fetches pending approvals from the server and only
+/// shows one the server still lists.
+String? securityApprovalChallengeIdFromLink(String rawLink) {
+  final raw = rawLink.trim();
+  if (raw.isEmpty) return null;
+  final uri = Uri.tryParse(raw);
+  if (uri == null) return null;
+  List<String> segments;
+  if (uri.scheme == 'quizspace') {
+    segments = [
+      uri.host.toLowerCase(),
+      ...uri.pathSegments.where((part) => part.trim().isNotEmpty),
+    ];
+  } else if (raw.startsWith('#/') || raw.startsWith('/#/')) {
+    final hash = raw.startsWith('/#') ? raw.substring(2) : raw.substring(1);
+    final hashUri = Uri.tryParse(hash);
+    if (hashUri == null) return null;
+    segments =
+        hashUri.pathSegments.where((part) => part.trim().isNotEmpty).toList();
+  } else if (uri.scheme == 'https') {
+    const trustedHosts = {
+      'quiz-space.live',
+      'www.quiz-space.live',
+      'quiz-space-app.pages.dev',
+      'quiz-space-share.pages.dev',
+    };
+    if (!trustedHosts.contains(uri.host.toLowerCase())) return null;
+    segments = uri.fragment
+        .split('/')
+        .map((part) => part.split('?').first)
+        .where((part) => part.trim().isNotEmpty)
+        .toList();
+  } else {
+    return null;
+  }
+  if (segments.length != 2 || segments.first.toLowerCase() != 'security-approval') {
+    return null;
+  }
+  return _validId(segments[1], maxLength: 64);
+}
+
+String securityApprovalLink(String challengeId) =>
+    'quizspace://security-approval/$challengeId';
+
 String? quizIdFromLink(String rawLink) {
   final target = parseDeepLink(rawLink);
   return target != null && target.kind == DeepLinkKind.quiz
@@ -308,6 +360,18 @@ class DeepLinkService {
     final link = _pendingLink;
     _pendingLink = null;
     return link;
+  }
+
+  /// Consumes the pending link only when it is a login-approval link, so
+  /// the security gate can claim a cold-start approval tap without stealing
+  /// a shared quiz/profile link the shell is about to open.
+  String? takePendingApprovalChallengeId() {
+    final link = _pendingLink;
+    if (link == null) return null;
+    final challengeId = securityApprovalChallengeIdFromLink(link);
+    if (challengeId == null) return null;
+    _pendingLink = null;
+    return challengeId;
   }
 
   void dispose() {

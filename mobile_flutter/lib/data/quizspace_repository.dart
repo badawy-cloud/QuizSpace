@@ -26,6 +26,7 @@ import '../security/app_integrity.dart';
 import '../security/pinned_http.dart';
 import '../services/account_security_api.dart';
 import '../services/connectivity_service.dart';
+import '../services/background_sync_scheduler.dart';
 import '../services/creator_draft_store.dart';
 import '../services/offline_queue.dart';
 import '../services/quiz_offline_pack.dart';
@@ -83,11 +84,10 @@ class MobileSessionException implements Exception {
 
 /// The request never got a server answer because the connection is down.
 /// [ambiguous] is true when the request may still have landed (a
-/// timeout): idempotent writes (a quiz attempt with its attempt key,
-/// capped stars, a stage-gated clear) may queue and retry, but a
-/// mini-game play — which the server pays per call with no dedupe key —
-/// must not be replayed after an ambiguous failure, or one run could
-/// pay twice.
+/// timeout): idempotent writes may queue and retry — a quiz attempt
+/// with its attempt key, capped stars, a stage-gated clear, and now a
+/// mini-game play under its client_event_key, which the server
+/// arbitrates so one run can never pay twice.
 class OfflineNetworkException extends MobileSessionException {
   const OfflineNetworkException(super.message, {this.ambiguous = false});
 
@@ -132,7 +132,7 @@ class QuizSpaceRepository {
     if (!ConnectivityService.instance.isOnline) return;
     final uid = _currentUid;
     if (uid != null && uid.isNotEmpty) {
-      unawaited(OfflineQueue.instance.flush(uid));
+      unawaited(OfflineQueue.instance.flush(uid, force: true));
     }
   }
 
@@ -145,15 +145,17 @@ class QuizSpaceRepository {
         await _claimMiniGamePlayNow(
           game: (event.payload['game'] ?? '').toString(),
           score: (event.payload['score'] as num?)?.toInt() ?? 0,
+          clientEventKey:
+              (event.payload['client_event_key'] ?? event.id).toString(),
         );
-        // Paid or refused, the server judged this run.
+        // Paid, refused, or already judged under this key: finished.
         return OfflineFlushOutcome.done;
-      } on OfflineNetworkException catch (error) {
-        // A timeout may mean the run already paid; dropping the event
-        // is the price of never paying one run twice.
-        return error.ambiguous
-            ? OfflineFlushOutcome.drop
-            : OfflineFlushOutcome.retryLater;
+      } on OfflineNetworkException {
+        // A timeout may mean the run already paid, but the replay
+        // presents the same idempotency key, so the server answers
+        // with the original outcome instead of paying twice. The old
+        // behaviour dropped the event here and lost real rewards.
+        return OfflineFlushOutcome.retryLater;
       } on MobileSessionException {
         return OfflineFlushOutcome.retryLaterCounted;
       }
@@ -222,18 +224,94 @@ class QuizSpaceRepository {
         return OfflineFlushOutcome.retryLaterCounted;
       }
     });
+
+    // Account housekeeping: every write below is naturally
+    // idempotent (mark read twice, delete a bookmark twice, upsert
+    // the same preferences twice all land in the same state), so a
+    // background replay after a lost response is safe by construction.
+    Future<OfflineFlushOutcome> housekeeping(
+        Future<void> Function() write) async {
+      try {
+        await write();
+        return OfflineFlushOutcome.done;
+      } on OfflineNetworkException {
+        return OfflineFlushOutcome.retryLater;
+      } on MobileSessionException {
+        return OfflineFlushOutcome.retryLaterCounted;
+      }
+    }
+
+    queue.registerHandler(
+        'notification_read',
+        (event) => housekeeping(() => _markNotificationReadNow(
+            (event.payload['notification_id'] ?? '').toString())));
+    queue.registerHandler('notification_read_all',
+        (event) => housekeeping(_markAllNotificationsReadNow));
+    queue.registerHandler(
+        'notification_dismiss',
+        (event) => housekeeping(() => _dismissNotificationNow(
+            (event.payload['notification_id'] ?? '').toString())));
+    queue.registerHandler(
+        'dm_mark_read',
+        (event) => housekeeping(() =>
+            _markDmReadNow((event.payload['contact_id'] ?? '').toString())));
+    queue.registerHandler(
+        'bookmark_add',
+        (event) => housekeeping(() =>
+            _addBookmarkNow((event.payload['quiz_id'] ?? '').toString())));
+    queue.registerHandler(
+        'bookmark_remove',
+        (event) => housekeeping(() =>
+            _removeBookmarkNow((event.payload['quiz_id'] ?? '').toString())));
+    queue.registerHandler('notification_prefs', (event) {
+      final prefs = event.payload['preferences'];
+      return housekeeping(() => _saveNotificationPreferencesNow(
+            NotificationPreferences.fromMap(
+                prefs is Map ? Map<String, dynamic>.from(prefs) : const {}),
+          ));
+    });
   }
 
   /// Queues one intent for the signed-in account. False when nobody is
   /// signed in, so callers surface the original failure instead of
   /// pretending the result is saved.
-  Future<bool> _enqueueOffline(
-      String type, Map<String, dynamic> payload) async {
+  Future<bool> _enqueueOffline(String type, Map<String, dynamic> payload,
+      {String? id}) async {
     final uid = _currentUid;
     if (uid == null || uid.isEmpty) return false;
     await OfflineQueue.instance
-        .enqueue(type: type, ownerUid: uid, payload: payload);
+        .enqueue(type: type, ownerUid: uid, payload: payload, id: id);
+    // If the app closes before the connection returns, Android's
+    // expedited work is what still lands this when it does.
+    BackgroundSyncScheduler.scheduleExpedited();
+    // Queued while the road is open (a send that just failed, not a
+    // dead connection): try now instead of waiting for a reconnect
+    // that is never coming because we never went offline.
+    if (ConnectivityService.instance.isOnline) {
+      unawaited(OfflineQueue.instance.flush(uid, force: true));
+    }
     return true;
+  }
+
+  /// Queue-or-send for idempotent housekeeping: resolves once the
+  /// intent is durable — sent, or queued for the background flush —
+  /// so screens update optimistically without losing the write.
+  Future<void> _sendOrQueue(
+      String type, Map<String, dynamic> payload, Future<void> Function() send,
+      {String? dedupeKey}) async {
+    final intent = {
+      ...payload,
+      if (dedupeKey != null) 'dedupe_key': dedupeKey,
+    };
+    if (ConnectivityService.instance.isOffline &&
+        await _enqueueOffline(type, intent)) {
+      return;
+    }
+    try {
+      await send();
+    } on OfflineNetworkException {
+      if (!await _enqueueOffline(type, intent)) rethrow;
+    }
   }
 
   final String supabaseUrl;
@@ -817,12 +895,26 @@ class QuizSpaceRepository {
     return BookmarksResult.fromPayload(payload);
   }
 
-  Future<void> addBookmark(String quizId) async {
+  Future<void> addBookmark(String quizId) => _sendOrQueue(
+        'bookmark_add',
+        {'quiz_id': quizId.trim()},
+        () => _addBookmarkNow(quizId),
+        dedupeKey: 'bookmark_add_${quizId.trim()}',
+      );
+
+  Future<void> _addBookmarkNow(String quizId) async {
     await _invokeMobileSession(
         action: 'bookmark_add', extra: {'quiz_id': quizId.trim()});
   }
 
-  Future<void> removeBookmark(String quizId) async {
+  Future<void> removeBookmark(String quizId) => _sendOrQueue(
+        'bookmark_remove',
+        {'quiz_id': quizId.trim()},
+        () => _removeBookmarkNow(quizId),
+        dedupeKey: 'bookmark_remove_${quizId.trim()}',
+      );
+
+  Future<void> _removeBookmarkNow(String quizId) async {
     await _invokeMobileSession(
         action: 'bookmark_remove', extra: {'quiz_id': quizId.trim()});
   }
@@ -845,19 +937,40 @@ class QuizSpaceRepository {
     return count < 0 ? 0 : count;
   }
 
-  Future<void> markNotificationRead(String notificationId) async {
+  Future<void> markNotificationRead(String notificationId) => _sendOrQueue(
+        'notification_read',
+        {'notification_id': notificationId.trim()},
+        () => _markNotificationReadNow(notificationId),
+        dedupeKey: 'notification_read_${notificationId.trim()}',
+      );
+
+  Future<void> _markNotificationReadNow(String notificationId) async {
     await _invokeMobileSession(
         action: 'notification_mark_read',
         extra: {'notification_id': notificationId.trim()});
   }
 
-  Future<void> markAllNotificationsRead() async {
+  Future<void> markAllNotificationsRead() => _sendOrQueue(
+        'notification_read_all',
+        const {},
+        _markAllNotificationsReadNow,
+        dedupeKey: 'notification_read_all',
+      );
+
+  Future<void> _markAllNotificationsReadNow() async {
     await _invokeMobileSession(action: 'notifications_mark_all');
   }
 
   /// A real delete on the server (the web's dismiss_own_notification
   /// guarantee, own-row scoped), not a read flag that comes back on reload.
-  Future<void> dismissNotification(String notificationId) async {
+  Future<void> dismissNotification(String notificationId) => _sendOrQueue(
+        'notification_dismiss',
+        {'notification_id': notificationId.trim()},
+        () => _dismissNotificationNow(notificationId),
+        dedupeKey: 'notification_dismiss_${notificationId.trim()}',
+      );
+
+  Future<void> _dismissNotificationNow(String notificationId) async {
     await _invokeMobileSession(
         action: 'notification_dismiss',
         extra: {'notification_id': notificationId.trim()});
@@ -1983,7 +2096,14 @@ class QuizSpaceRepository {
     return DmMessage.fromMap(message);
   }
 
-  Future<void> markDmRead(String contactId) async {
+  Future<void> markDmRead(String contactId) => _sendOrQueue(
+        'dm_mark_read',
+        {'contact_id': contactId},
+        () => _markDmReadNow(contactId),
+        dedupeKey: 'dm_mark_read_$contactId',
+      );
+
+  Future<void> _markDmReadNow(String contactId) async {
     await _invokeParity('dm_mark_read',
         extra: {'contact_id': contactId},
         failure: 'تعذر تحديث حالة القراءة دلوقتي.');
@@ -2198,22 +2318,28 @@ class QuizSpaceRepository {
       xp: 0,
       allowance: null,
     );
+    // Minted before the first send and presented by every retry, so
+    // a timeout after the server paid replays as "already judged"
+    // instead of paying twice — or being dropped, as it used to be.
+    final clientEventKey = OfflineQueue.newEventId();
+    final intent = {
+      'game': game,
+      'score': score,
+      'client_event_key': clientEventKey,
+      'dedupe_key': clientEventKey,
+    };
     if (ConnectivityService.instance.isOffline) {
-      if (await _enqueueOffline(
-          'mini_game_play', {'game': game, 'score': score})) {
+      if (await _enqueueOffline('mini_game_play', intent,
+          id: clientEventKey)) {
         return queued;
       }
     }
     try {
-      return await _claimMiniGamePlayNow(game: game, score: score);
-    } on OfflineNetworkException catch (error) {
-      // A socket failure means the run almost certainly never reached
-      // the server, so queueing it is safe. A timeout is ambiguous —
-      // the run may already have paid — and this claim has no dedupe
-      // key, so it is never replayed.
-      if (!error.ambiguous &&
-          await _enqueueOffline(
-              'mini_game_play', {'game': game, 'score': score})) {
+      return await _claimMiniGamePlayNow(
+          game: game, score: score, clientEventKey: clientEventKey);
+    } on OfflineNetworkException {
+      if (await _enqueueOffline('mini_game_play', intent,
+          id: clientEventKey)) {
         return queued;
       }
       rethrow;
@@ -2221,11 +2347,15 @@ class QuizSpaceRepository {
   }
 
   Future<MiniGamePlay> _claimMiniGamePlayNow(
-      {required String game, required int score}) async {
+      {required String game,
+      required int score,
+      String? clientEventKey}) async {
     final payload =
         await _invokeMobileSession(action: 'claim_mini_game_play', extra: {
       'game': game,
       'score': score,
+      if (clientEventKey != null && clientEventKey.isNotEmpty)
+        'client_event_key': clientEventKey,
     });
     final play = _asMap(payload['play']);
     if (play == null) {
@@ -2309,6 +2439,27 @@ class QuizSpaceRepository {
   }
 
   Future<NotificationPreferences> saveNotificationPreferences(
+      NotificationPreferences preferences) async {
+    try {
+      return await _saveNotificationPreferencesNow(preferences);
+    } on OfflineNetworkException {
+      // The choice is durable locally and lands in the background; a
+      // later change replaces it in the queue (same dedupe key).
+      final queued = await _enqueueOffline('notification_prefs', {
+        'preferences': {
+          'email_alerts': preferences.emailAlerts,
+          'rank_updates': preferences.rankUpdates,
+          'weekly_reports': preferences.weeklyReports,
+          'push_enabled': preferences.pushEnabled,
+        },
+        'dedupe_key': 'notification_prefs',
+      });
+      if (!queued) rethrow;
+      return preferences;
+    }
+  }
+
+  Future<NotificationPreferences> _saveNotificationPreferencesNow(
       NotificationPreferences preferences) async {
     final payload =
         await _invokeMobileSession(action: 'notification_preferences', extra: {
@@ -2570,6 +2721,91 @@ class QuizSpaceRepository {
       });
     }
     return profile;
+  }
+
+  /// Background read-state refresh: everything opening the app draws
+  /// first, re-read from the server into the device caches while the
+  /// app is closed, so the next open finds it already synced instead
+  /// of starting to sync then. Each read fails soft on its own; the
+  /// return is how many landed. Profile carries the plan, my quizzes
+  /// and completions; game progress caches per game; the snapshot
+  /// keeps balances and unread counts beside them.
+  Future<int> refreshReadStateCaches() async {
+    final uid = _currentUid;
+    if (uid == null || uid.isEmpty) return 0;
+    var landed = 0;
+    Future<void> attempt(Future<void> Function() read) async {
+      try {
+        await read();
+        landed++;
+      } catch (_) {}
+    }
+
+    await attempt(() async => loadOwnProfile());
+    for (final game in const [
+      'cosmic_match',
+      'word_hunter',
+      'missing_letters',
+      'sequence_challenge',
+    ]) {
+      await attempt(() async => loadGameProgress(game));
+    }
+    await attempt(() async {
+      final progress = await loadSecretWordProgress();
+      if (progress != null) {
+        await SecretWordProgressStore().save(uid, progress);
+      }
+    });
+
+    final snapshot = <String, dynamic>{
+      'at_ms': DateTime.now().millisecondsSinceEpoch,
+    };
+    await attempt(() async {
+      final balance = await loadRewardBalance();
+      snapshot['coins'] = balance.coins;
+      snapshot['stars'] = balance.stars;
+      if (balance.points != null) snapshot['points'] = balance.points;
+    });
+    await attempt(() async {
+      snapshot['unread_notifications'] = await loadUnreadNotificationCount();
+    });
+    await attempt(() async {
+      snapshot['unread_messages'] = await loadDmUnreadCount();
+    });
+    await attempt(() async {
+      final history = await loadCosmoHistory();
+      snapshot['cosmo_conversation_id'] = history.conversationId;
+      snapshot['cosmo_messages'] = [
+        for (final message in history.messages)
+          {
+            'from_user': message.fromUser,
+            'text': message.text,
+            if (message.metadata != null) 'metadata': message.metadata,
+          },
+      ];
+    });
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('qs_sync_snapshot_$uid', jsonEncode(snapshot));
+    } catch (_) {}
+    return landed;
+  }
+
+  /// The last background snapshot for the signed-in account, if any:
+  /// balances, unread counts and the Cosmo conversation as the server
+  /// last reported them, with `at_ms` saying when.
+  Future<Map<String, dynamic>?> cachedSyncSnapshot() async {
+    final uid = _currentUid;
+    if (uid == null || uid.isEmpty) return null;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      final raw = prefs.getString('qs_sync_snapshot_$uid');
+      if (raw == null || raw.isEmpty) return null;
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) return Map<String, dynamic>.from(decoded);
+    } catch (_) {}
+    return null;
   }
 
   /// Writes the device's copy without a network read. Tests seed a cold start

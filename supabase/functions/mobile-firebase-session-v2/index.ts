@@ -1371,7 +1371,22 @@ async function claimMiniGamePlay(context: ServiceContext, appUid: string, body: 
     : typeof rawScore === "string" && /^[0-9]{1,7}$/.test(rawScore) ? Number(rawScore) : Number.NaN;
   if (!Number.isInteger(gameScore) || gameScore < 0 || gameScore > MAX_GAME_SCORE) throw new Error("invalid_score");
 
-  const result = await context.client.rpc("mobile_claim_mini_game_play", { p_user: appUid, p_game: game, p_score: gameScore });
+  // The run's idempotency key, minted on the phone before the first
+  // send: a background-sync replay after a lost response presents the
+  // same key and the database answers with the original outcome
+  // instead of paying the run twice.
+  const rawKey = typeof body.client_event_key === "string" ? body.client_event_key.trim() : "";
+  const clientEventKey = /^[A-Za-z0-9_-]{1,120}$/.test(rawKey) ? rawKey : null;
+  let result = await context.client.rpc("mobile_claim_mini_game_play", {
+    p_user: appUid,
+    p_game: game,
+    p_score: gameScore,
+    p_client_event_key: clientEventKey,
+  });
+  if (result.error && /p_client_event_key|client_event_key/.test(`${result.error.message || ""}`)) {
+    // Idempotency migration not applied yet: the old claim still pays.
+    result = await context.client.rpc("mobile_claim_mini_game_play", { p_user: appUid, p_game: game, p_score: gameScore });
+  }
   if (result.error) {
     const message = `${result.error.message || ""}`;
     if (message.includes("unknown_game")) {

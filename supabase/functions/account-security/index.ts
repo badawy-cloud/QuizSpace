@@ -23,6 +23,14 @@ import {
   timingSafeEqual,
   verifyTotp,
 } from "../_shared/securityCore.ts";
+import {
+  buildApprovalFcmMessage,
+  readFcmServiceAccount,
+  selectTrustedApprovalTokens,
+  sendFcmMessages,
+  validatePushTokenRegistration,
+  type DeviceTokenRow,
+} from "../_shared/fcmPush.ts";
 
 type Ctx = { client: SupabaseClient; url: string; firebaseProjectId: string };
 type Identity = {
@@ -349,8 +357,25 @@ async function channelCooldownLeft(ctx: Ctx, uid: string, kind: string): Promise
   return left > 0 ? Math.ceil(left / 1000) : 0;
 }
 
-/** The approval request also lands in the account's messages/notifications. */
-async function notifyApprovalRequest(ctx: Ctx, uid: string, deviceName: string): Promise<void> {
+/**
+ * The approval request lands in the account's notifications and, so it
+ * appears even with the app fully closed/killed (Youssef, 31 Dec), as a
+ * high-priority FCM push to the tokens bound to currently-trusted device
+ * sessions - never the requesting device, never an unbound legacy token.
+ * The payload carries the challenge id only, never the match number.
+ * Best-effort throughout: a lost push must not block sign-in, and the
+ * trusted device's 15s approval poll remains the fallback. The generic
+ * dispatch-notification-push path skips device FCM for type "security" so
+ * this targeted send is the only device push and cannot leak to the
+ * requesting phone through the untargeted notification trigger.
+ */
+async function notifyApprovalRequest(
+  ctx: Ctx,
+  uid: string,
+  challenge: Row,
+  requesterDeviceId: string,
+): Promise<void> {
+  const deviceName = str(challenge.requester_device_name, 120) || "جهاز جديد";
   try {
     await ctx.client.rpc("send_app_notification", {
       p_user_id: uid,
@@ -359,7 +384,78 @@ async function notifyApprovalRequest(ctx: Ctx, uid: string, deviceName: string):
       p_body: `جهاز «${deviceName}» بيحاول يدخل حسابك. افتح Quiz Space على جهازك الموثوق واختار الرقم الظاهر على شاشته عشان توافق، أو ارفض لو مش أنت.`,
       p_sender_name: "Quiz Space",
     });
-  } catch { /* the approval prompt itself still polls; a lost notice must not block sign-in */ }
+  } catch { /* inbox notice only; the push and the poll still stand */ }
+  try {
+    const account = readFcmServiceAccount();
+    if (!account) return; // FCM_SERVICE_ACCOUNT_JSON not configured yet
+    const { data: trustedRows } = await ctx.client.from("qs_device_sessions")
+      .select("device_id").eq("user_id", uid).eq("trusted", true)
+      .is("revoked_at", null).neq("id", String(challenge.device_session_id));
+    const trustedDeviceIds = ((trustedRows as Row[] | null) ?? [])
+      .map((row) => str(row.device_id, 128)).filter(Boolean);
+    if (!trustedDeviceIds.length) return;
+    const { data: tokenRows, error } = await ctx.client.from("device_tokens")
+      .select("id, token, security_device_id, platform")
+      .eq("user_id", uid).in("security_device_id", trustedDeviceIds)
+      .order("last_seen_at", { ascending: false }).limit(20);
+    if (error) return; // binding column not migrated yet: poll fallback only
+    const targets = selectTrustedApprovalTokens(
+      ((tokenRows as Row[] | null) ?? []) as unknown as DeviceTokenRow[],
+      trustedDeviceIds,
+      requesterDeviceId,
+    );
+    if (!targets.length) return;
+    const result = await sendFcmMessages(account, targets, (row) =>
+      buildApprovalFcmMessage({
+        token: row.token,
+        challengeId: String(challenge.id),
+        requesterDeviceName: deviceName,
+        expiresAt: String(challenge.expires_at),
+      }));
+    if (result.deadIds.length) {
+      await ctx.client.from("device_tokens").delete().in("id", result.deadIds);
+    }
+    if (result.sentIds.length) {
+      await ctx.client.from("device_tokens")
+        .update({ last_seen_at: new Date().toISOString() }).in("id", result.sentIds);
+    }
+    if (result.failed) console.warn("approval push failures", result.failed);
+  } catch {
+    console.warn("approval push failed");
+  }
+}
+
+/**
+ * Binds this installation's FCM token to its device session. The session
+ * need not be trusted yet (a phone that has just passed verification must
+ * not miss registration), because approval eligibility is re-checked
+ * against the session's trusted flag at send time and the requesting
+ * device is always excluded.
+ */
+async function registerPushToken(ctx: Ctx, identity: Identity, body: Row): Promise<Response> {
+  const found = await requireSession(ctx, identity, body);
+  if (found instanceof Response) return found;
+  const registration = validatePushTokenRegistration(body);
+  if (!registration) return fail("device_token_invalid", 400, "تعذر تسجيل إشعارات هذا الجهاز.");
+  const { error } = await ctx.client.from("device_tokens").upsert({
+    user_id: identity.uid,
+    token: registration.token,
+    platform: registration.platform,
+    security_device_id: str(found.session.device_id, 128),
+    last_seen_at: new Date().toISOString(),
+  }, { onConflict: "token" });
+  if (error) throw new Error("security_not_ready");
+  return response({ registered: true, trusted: isTrusted(found.session) });
+}
+
+async function unregisterPushToken(ctx: Ctx, identity: Identity, body: Row): Promise<Response> {
+  const registration = validatePushTokenRegistration(
+    { token: body.token, platform: body.platform ?? "android" },
+  );
+  if (!registration) return fail("device_token_invalid", 400, "تعذر إلغاء إشعارات هذا الجهاز.");
+  await ctx.client.from("device_tokens").delete()
+    .eq("token", registration.token).eq("user_id", identity.uid);
+  return response({ unregistered: true });
 }
 
 // ---- actions ----
@@ -482,7 +578,7 @@ async function registerSession(ctx: Ctx, identity: Identity, request: Request, b
     }).select("*").single();
     if (error) throw new Error("security_not_ready");
     challenge = data as Row;
-    await notifyApprovalRequest(ctx, identity.uid, deviceName);
+    await notifyApprovalRequest(ctx, identity.uid, challenge, deviceId);
   }
 
   const { data: trustedRows } = await ctx.client.from("qs_device_sessions")
@@ -648,7 +744,7 @@ async function requestApproval(ctx: Ctx, identity: Identity, request: Request, b
     }).select("*").single();
     if (error) throw new Error("security_not_ready");
     challenge = data as Row;
-    await notifyApprovalRequest(ctx, identity.uid, deviceName);
+    await notifyApprovalRequest(ctx, identity.uid, challenge, str(found.session.device_id, 128));
   }
   return response({
     challenge: {
@@ -754,6 +850,11 @@ async function revokeOne(ctx: Ctx, session: Row): Promise<void> {
     trusted: false,
     session_token_hash: null,
   }).eq("id", session.id);
+  // A revoked device must stop receiving approval pushes at once; the
+  // send-time trusted check already excludes it, this removes the binding.
+  await ctx.client.from("device_tokens").delete()
+    .eq("user_id", String(session.user_id))
+    .eq("security_device_id", str(session.device_id, 128));
   if (typeof session.auth_session_id === "string" && session.auth_session_id) {
     // Kill the Supabase refresh token too; best-effort if the RPC is absent.
     await ctx.client.rpc("qs_revoke_auth_session", { p_session_id: session.auth_session_id });
@@ -933,7 +1034,7 @@ async function processDeletion(ctx: Ctx, uid: string): Promise<void> {
   await ctx.client.from("qs_account_deletion_requests")
     .update({ status: "done" }).eq("user_id", uid);
   for (const table of ["qs_login_challenges", "qs_device_sessions", "qs_account_security",
-    "user_sessions", "push_subscriptions", "bookmarks", "completions", "quizzes",
+    "user_sessions", "push_subscriptions", "device_tokens", "bookmarks", "completions", "quizzes",
     "mobile_firebase_identity_links"]) {
     const column = table === "quizzes" ? "creator_id"
       : table === "completions" ? "taker_id"
@@ -1141,6 +1242,8 @@ Deno.serve(async (request: Request) => {
       case "request_approval": return await requestApproval(ctx, identity, request, body);
       case "poll_challenge": return await pollChallenge(ctx, identity, body);
       case "pending_approvals": return await pendingApprovals(ctx, identity, body);
+      case "register_push_token": return await registerPushToken(ctx, identity, body);
+      case "unregister_push_token": return await unregisterPushToken(ctx, identity, body);
       case "resolve_approval": return await resolveApproval(ctx, identity, body);
       case "sessions": return await listSessions(ctx, identity, body);
       case "revoke_session": return await revokeSession(ctx, identity, body);
