@@ -977,6 +977,19 @@ export default function QuizResolver({
                 setCurrentIdx(restoredIdx);
                 setUserAnswers(restoredAnswers);
                 if (typeof parsed.score === 'number') setScore(parsed.score);
+                // The attempt key rides in the session: reopening a completed
+                // quiz must reuse the same key (server dedupes on it) instead
+                // of minting a fresh paid attempt on every mount. A sealed
+                // savedCompletionId means the result is already recorded:
+                // show it, never auto-save again.
+                if (typeof parsed.attemptKey === 'string' && parsed.attemptKey) {
+                  attemptKeyRef.current = parsed.attemptKey;
+                }
+                if (typeof parsed.savedCompletionId === 'string' && parsed.savedCompletionId) {
+                  setSavedCompletionId(parsed.savedCompletionId);
+                  autoSaveStartedRef.current = attemptKeyRef.current;
+                  if (typeof parsed.score === 'number') setAuthoritativeScore(parsed.score);
+                }
                 if (typeof parsed.isQuizCompleted === 'boolean') setIsQuizCompleted(parsed.isQuizCompleted);
                 // The lock is derived from the restored answers, never from
                 // the saved freeze flag: a session saved while the view
@@ -1082,13 +1095,15 @@ export default function QuizResolver({
         // The verdicts ride along so a refresh on an answered question
         // restores its right/wrong reveal, not just the pick.
         answerVerdicts,
-        timeLeft
+        timeLeft,
+        attemptKey: attemptKeyRef.current,
+        savedCompletionId
       };
       localStorage.setItem(`quiz_session_${userId || 'anonymous'}_${quizId}`, JSON.stringify(stateToSave));
     } catch (e) {
       console.warn('Failed to save quiz state to localStorage:', e);
     }
-  }, [quiz, currentIdx, userAnswers, essayAnswers, essayAnswerText, essayAssessed, essayAssessments, score, isQuizCompleted, isAnswersFrozen, selectedIdx, answerVerdicts, timeLeft, quizId, userId]);
+  }, [quiz, currentIdx, userAnswers, essayAnswers, essayAnswerText, essayAssessed, essayAssessments, score, isQuizCompleted, isAnswersFrozen, selectedIdx, answerVerdicts, timeLeft, savedCompletionId, quizId, userId]);
 
   // Keep every Hook above conditional returns. The quiz starts in a loading
   // state, so defining this callback below the loading/error returns caused
@@ -1679,6 +1694,9 @@ export default function QuizResolver({
 
   // Retake test setup
   const handleRetake = () => {
+    // A verified daily result is final: retaking would re-solve with the
+    // answers already revealed and display an unverified score.
+    if (isDailyQuiz && isDailyResultVerified) return;
     // Retakes create a new server-side attempt; never reuse the previous
     // client session or overwrite the student's improvement history.
     try {
@@ -1693,6 +1711,10 @@ export default function QuizResolver({
     setIsQuizCompleted(false);
     setIsReviewSubmitted(false);
     setSavedCompletionId(null);
+    setAuthoritativeScore(null);
+    setIsDailyResultVerified(false);
+    setAttemptSaveError(null);
+    setSaveError(null);
     setSelectedRating(0);
     setFeedbackText('');
     setFeedback('');
@@ -1714,19 +1736,23 @@ export default function QuizResolver({
 
   const handleShareToCommunity = async () => {
     if (isSharingCommunity || isSharedToCommunity || !quiz) return;
+    // Never publish a score the server has not confirmed yet (the local
+    // score is 0 for MCQ until the authoritative result lands).
+    if (!isDisplayedScoreReady) return;
     setIsSharingCommunity(true);
     try {
       const authUser = userId || 'anonymous';
       const authorDisplayName = takerName.trim() || userName.trim() || (isAr ? 'طالب متميز' : 'Student');
       const text = isAr
-        ? ` حققت ${score} من ${quiz.questions.length} في اختبار «${quiz.title}»! خوضوا التحدي وأخبروني بدرجاتكم `
-        : ` Scored ${score}/${quiz.questions.length} on "${quiz.title}"! Challenge yourself and share your scores `;
+        ? ` حققت ${displayedScore} من ${quiz.questions.length} في اختبار «${quiz.title}»! خوضوا التحدي وأخبروني بدرجاتكم `
+        : ` Scored ${displayedScore}/${quiz.questions.length} on "${quiz.title}"! Challenge yourself and share your scores `;
       await createCommunityPost(text, authUser, authorDisplayName);
       setIsSharedToCommunity(true);
       try { playNotificationSound('success'); } catch (error) { console.debug('Handled non-fatal exception:', error); }
     } catch (e) {
       console.warn('Community post failed:', e);
-      setIsSharedToCommunity(true);
+      // Honest failure: do not claim it posted; leave the button retryable.
+      showAppMessage(isAr ? 'ما اتنشرتش النتيجة في المجتمع. جرّب تاني.' : 'Your result was not posted. Please try again.');
     } finally {
       setIsSharingCommunity(false);
     }
