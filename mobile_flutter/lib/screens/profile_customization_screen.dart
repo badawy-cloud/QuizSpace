@@ -284,6 +284,25 @@ class _ProfileCustomizationScreenState
     }
   }
 
+  Future<void> _equipQuizFrame(String frameId) async {
+    try {
+      if (frameId.isEmpty) {
+        await widget.repository.unequipQuizFrame();
+      } else {
+        await widget.repository.equipQuizFrame(frameId);
+      }
+      if (mounted) {
+        setState(
+            () => _profile = _profile?.copyWith(activeQuizFrameId: frameId));
+      }
+      _showNote('اتحدّث إطار بطاقات اختباراتك.');
+    } catch (error) {
+      _showNote(error is MobileSessionException
+          ? error.message
+          : 'تعذر تجهيز إطار البطاقات. حاول مرة أخرى.');
+    }
+  }
+
   Future<void> _pickBadge(String? badgeId) async {
     try {
       await widget.repository.setVerificationBadge(badgeId);
@@ -346,6 +365,7 @@ class _ProfileCustomizationScreenState
                     onPickCover: () => _pickImage(ProfileImageKind.cover),
                     onSaveFields: _saveFields,
                     onEquipFrame: _equipFrame,
+                    onEquipQuizFrame: _equipQuizFrame,
                     onPickBadge: _pickBadge,
                     onOpenStore: () => Navigator.of(context).push(
                       QsRoute(
@@ -416,6 +436,7 @@ class ProfileCustomizationView extends StatefulWidget {
     this.onPickCoverPreset,
     this.onOpenLanyard,
     this.onOpenReferral,
+    this.onEquipQuizFrame,
   });
 
   final ProfileModel profile;
@@ -441,6 +462,9 @@ class ProfileCustomizationView extends StatefulWidget {
   final ValueChanged<CoverPreset>? onPickCoverPreset;
   final VoidCallback? onOpenLanyard;
   final VoidCallback? onOpenReferral;
+
+  /// Quiz-card frame equip; null hides the section (captures/tests).
+  final Future<void> Function(String frameId)? onEquipQuizFrame;
 
   @override
   State<ProfileCustomizationView> createState() =>
@@ -514,11 +538,18 @@ class _ProfileCustomizationViewState extends State<ProfileCustomizationView> {
       });
       return;
     }
-    if (!qsHandleShapeValid(handle)) {
+    if (handle != widget.profile.customId && !qsHandleShapeValid(handle)) {
       setState(() {
         _handleOk = false;
         _handleNote =
             'المعرف لازم يكون من ٣ لـ ٢٤ حرفًا إنجليزيًا صغيرًا أو رقمًا أو _.';
+      });
+      return;
+    }
+    if (handle != widget.profile.customId && qsHandleReserved(handle)) {
+      setState(() {
+        _handleOk = false;
+        _handleNote = 'المعرف ده محجوز للمنصة. جرّب معرفًا تاني.';
       });
       return;
     }
@@ -564,9 +595,19 @@ class _ProfileCustomizationViewState extends State<ProfileCustomizationView> {
       return;
     }
     final handle = qsNormalizeHandle(_handle.text);
-    if (handle.isNotEmpty && !qsHandleShapeValid(handle)) {
+    // The handle already on the account is exempt: legacy values keep
+    // saving; only a new or changed handle is judged.
+    if (handle.isNotEmpty &&
+        handle != widget.profile.customId &&
+        !qsHandleShapeValid(handle)) {
       setState(() => _formError =
           'المعرف لازم يكون من ٣ لـ ٢٤ حرفًا إنجليزيًا صغيرًا أو رقمًا أو _.');
+      return;
+    }
+    if (handle.isNotEmpty &&
+        handle != widget.profile.customId &&
+        qsHandleReserved(handle)) {
+      setState(() => _formError = 'المعرف ده محجوز للمنصة. جرّب معرفًا تاني.');
       return;
     }
     setState(() => _formError = null);
@@ -799,6 +840,44 @@ class _ProfileCustomizationViewState extends State<ProfileCustomizationView> {
             ),
           ),
         ),
+        if (widget.onEquipQuizFrame != null) ...[
+          const SizedBox(height: QsSpace.lg),
+          QsRise(
+            index: 4,
+            child: QsCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text('إطار بطاقات الاختبار',
+                      style: QsType.section(t).copyWith(fontSize: 18)),
+                  const SizedBox(height: 6),
+                  Text(
+                    'الإطار اللي يميّز بطاقات اختباراتك في التصفح. الشفق والدائرة والمنشور للباقات المدفوعة، والموجة والنبض من المتجر — والسيرفر هو اللي يتحقق.',
+                    style: QsType.small(t).copyWith(height: 1.6),
+                  ),
+                  const SizedBox(height: QsSpace.md),
+                  Wrap(
+                    spacing: QsSpace.sm,
+                    runSpacing: QsSpace.sm,
+                    children: [
+                      _QuizFrameChoice(
+                        label: 'من غير إطار',
+                        selected: profile.activeQuizFrameId.isEmpty,
+                        onTap: () => widget.onEquipQuizFrame!(''),
+                      ),
+                      for (final frame in _quizCardFrames)
+                        _QuizFrameChoice(
+                          label: frame.$2,
+                          selected: profile.activeQuizFrameId == frame.$1,
+                          onTap: () => widget.onEquipQuizFrame!(frame.$1),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
         if (badges != null) ...[
           const SizedBox(height: QsSpace.lg),
           QsRise(
@@ -1111,6 +1190,65 @@ class _ChoiceChip extends StatelessWidget {
             color: selected ? t.onPrimary : t.inkSoft,
             fontWeight: FontWeight.w800,
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The five quiz-card frames, same ids and Arabic names as the web picker
+/// (`PREMIUM_QUIZ_CARD_FRAMES`). Entitlement is the server's call.
+const _quizCardFrames = <(String, String)>[
+  ('quiz_frame_electric', 'الموجة الكهربائية'),
+  ('quiz_frame_aurora', 'انسياب الشفق'),
+  ('quiz_frame_cyber', 'الدائرة السيبرانية'),
+  ('quiz_frame_crystal', 'منشور الكريستال'),
+  ('quiz_frame_solar', 'نبض شمسي'),
+];
+
+class _QuizFrameChoice extends StatelessWidget {
+  const _QuizFrameChoice({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return QsPressable(
+      borderRadius: QsRadius.tile,
+      onTap: onTap,
+      semanticLabel: 'إطار بطاقات $label',
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 48),
+        padding:
+            const EdgeInsets.symmetric(horizontal: QsSpace.sm, vertical: 8),
+        decoration: BoxDecoration(
+          color: selected ? t.paperDeep : t.paperRaised,
+          borderRadius: BorderRadius.circular(QsRadius.tile),
+          border: Border.all(
+              color: selected ? t.brass : t.lineStrong,
+              width: selected ? 1.6 : 1),
+          boxShadow: selected ? t.hardShadow(dx: 2, dy: 2) : null,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.web_asset_rounded,
+                size: 20, color: selected ? t.accent : t.inkSoft),
+            const SizedBox(width: QsSpace.sm),
+            Flexible(
+              child: Text(
+                label,
+                style: QsType.micro(t).copyWith(fontWeight: FontWeight.w800),
+              ),
+            ),
+          ],
         ),
       ),
     );

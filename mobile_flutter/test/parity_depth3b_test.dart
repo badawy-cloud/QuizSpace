@@ -178,6 +178,12 @@ void main() {
       expect(qsHandleShapeValid('أحمد'), isFalse);
       expect(qsNormalizeHandle('@Ahmed_Dev '), 'ahmed_dev');
     });
+
+    test('reserved platform words mirror the server list', () {
+      expect(qsHandleReserved('admin'), isTrue);
+      expect(qsHandleReserved('@Cosmo'), isTrue);
+      expect(qsHandleReserved('ahmed_dev'), isFalse);
+    });
   });
 
   group('models parse defensively', () {

@@ -3263,6 +3263,7 @@ class QuizSpaceRepository {
     String? photoUrl,
     String? coverUrl,
     String? activeFrameId,
+    String? activeQuizFrameId,
     String? gender,
     String? birthdate,
     bool? onboarded,
@@ -3276,6 +3277,8 @@ class QuizSpaceRepository {
       if (photoUrl != null) 'photo_url': photoUrl.trim(),
       if (coverUrl != null) 'cover_url': coverUrl.trim(),
       if (activeFrameId != null) 'active_frame_id': activeFrameId.trim(),
+      if (activeQuizFrameId != null)
+        'active_quiz_frame_id': activeQuizFrameId.trim(),
       if (gender != null) 'gender': gender.trim(),
       if (birthdate != null) 'birthdate': birthdate.trim(),
       if (onboarded != null) 'onboarded': onboarded,
@@ -3315,6 +3318,26 @@ class QuizSpaceRepository {
   Future<String> unequipFrame() async {
     final user = await updateOwnProfile(activeFrameId: '');
     return (user['active_frame_id'] ?? '').toString();
+  }
+
+  /// Equips a quiz-card frame through the same server rule the web uses:
+  /// aurora/cyber/crystal need an active membership, electric/solar need
+  /// owned inventory or an included-frame claim. A refusal comes back as
+  /// the server's Arabic reason, never a silent no-op.
+  Future<String> equipQuizFrame(String frameId) async {
+    final id = frameId.trim();
+    if (id.isEmpty) {
+      throw const MobileSessionException(
+          'اختر إطار بطاقات الأول، أو شيل الإطار الحالي من «من غير إطار».');
+    }
+    final user = await updateOwnProfile(activeQuizFrameId: id);
+    return (user['active_quiz_frame_id'] ?? id).toString();
+  }
+
+  /// Takes the quiz-card frame off. Returns the empty frame id.
+  Future<String> unequipQuizFrame() async {
+    final user = await updateOwnProfile(activeQuizFrameId: '');
+    return (user['active_quiz_frame_id'] ?? '').toString();
   }
 
   /// Hands the phone a signed URL for its own prefix in the avatars

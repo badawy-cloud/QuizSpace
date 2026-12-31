@@ -940,6 +940,38 @@ async function setActiveFrame(
   throw new Error("profile_update_failed");
 }
 
+/// Same door for the quiz-card frame: `activate_reward_quiz_frame` decides
+/// (aurora/cyber/crystal need an active membership; electric/solar need
+/// owned, unexpired inventory or an included-frame claim) and sets the
+/// guard flag `users_verify_active_quiz_frame` requires. The app equips
+/// through the `_for` wrapper for the Firebase-resolved uid; a direct
+/// update would be refused by the trigger — by design.
+async function setActiveQuizFrame(
+  context: ServiceContext,
+  appUid: string,
+  frameId: string,
+): Promise<void> {
+  const result = frameId === ""
+    ? await context.client.rpc("deactivate_reward_quiz_frame_for", { p_actor_uid: appUid })
+    : await context.client.rpc("activate_reward_quiz_frame_for", {
+      p_actor_uid: appUid,
+      p_item_id: frameId,
+    });
+  if (!result.error) return;
+  const message = result.error.message || "";
+  if (message.includes("requires an active membership")) throw new Error("quiz_frame_premium");
+  if (message.includes("Purchase or claim")) throw new Error("quiz_frame_not_owned");
+  if (message.includes("Invalid quiz-card frame")) throw new Error("invalid_quiz_frame");
+  if (
+    message.includes("activate_reward_quiz_frame_for") ||
+    message.includes("deactivate_reward_quiz_frame_for") ||
+    message.includes("Could not find the function")
+  ) {
+    throw new Error("frame_equip_unavailable");
+  }
+  throw new Error("profile_update_failed");
+}
+
 /// Partial profile update. Only the fields present in the body change, so
 /// an old app version sending name/bio/location keeps working exactly as
 /// before, and a frame equip does not have to resend the name. Image URLs
@@ -999,7 +1031,19 @@ async function updateProfile(context: ServiceContext, appUid: string, body: Reco
       patch.custom_id = null;
     } else {
       if (!/^[a-z0-9_]{3,24}$/.test(handle) || RESERVED_HANDLES.has(handle)) {
-        throw new Error("handle_invalid");
+        // The handle already on the account is exempt (legacy short or
+        // reserved values in use before the rule): resending it unchanged
+        // while saving other fields must not lock its owner out. The DB
+        // trigger judges changes only, the same way.
+        const current = await context.client
+          .from("users")
+          .select("custom_id")
+          .eq("uid", appUid)
+          .limit(1);
+        const stored = current.data?.[0]?.custom_id;
+        if (typeof stored !== "string" || stored.toLowerCase() !== handle) {
+          throw new Error("handle_invalid");
+        }
       }
       const clash = await context.client
         .from("users")
@@ -1069,13 +1113,21 @@ async function updateProfile(context: ServiceContext, appUid: string, body: Reco
   if (frameSent && body.active_frame_id !== null && typeof body.active_frame_id !== "string") {
     throw new Error("invalid_frame");
   }
-  if (Object.keys(patch).length === 0 && !frameSent) throw new Error("invalid_profile");
+  const quizFrameSent = "active_quiz_frame_id" in body;
+  const quizFrameId = quizFrameSent
+    ? (body.active_quiz_frame_id === null ? "" : boundedString(body.active_quiz_frame_id, MAX_FRAME_ID_LENGTH))
+    : null;
+  if (quizFrameSent && body.active_quiz_frame_id !== null && typeof body.active_quiz_frame_id !== "string") {
+    throw new Error("invalid_quiz_frame");
+  }
+  if (Object.keys(patch).length === 0 && !frameSent && !quizFrameSent) throw new Error("invalid_profile");
 
-  // The frame goes first: if the account does not own it, nothing else in
+  // The frames go first: if the account may not wear one, nothing else in
   // the patch is saved either, so a refused equip never half-applies.
   if (frameSent) await setActiveFrame(context, appUid, frameId ?? "");
+  if (quizFrameSent) await setActiveQuizFrame(context, appUid, quizFrameId ?? "");
 
-  const select = "uid, custom_id, name, bio, location, photo_url, cover_url, active_frame_id, is_premium, is_founder, xp, gender, birthdate, onboarded, active_verification_badge_id";
+  const select = "uid, custom_id, name, bio, location, photo_url, cover_url, active_frame_id, active_quiz_frame_id, is_premium, is_founder, xp, gender, birthdate, onboarded, active_verification_badge_id";
   const withSocial = (row: Record<string, unknown>): Record<string, unknown> => ({
     ...row,
     social_visible: readSocialVisibility(boundedString(row.location, 500)),
@@ -9953,6 +10005,9 @@ Deno.serve(async (request: Request) => {
     if (message === "frame_not_owned") return response({ error: "الإطار ده مش في ممتلكاتك. هاته من المتجر الأول وبعدين جهّزه." }, 403);
     if (message === "invalid_frame") return response({ error: "الإطار ده مش متاح دلوقتي. اختر إطارًا تاني من اللي عندك." }, 400);
     if (message === "frame_equip_unavailable") return response({ error: "تجهيز الإطار لسه بيتفعّل على السيرفر. إطارك الحالي زي ما هو، جرّب تاني بعد شوية." }, 503);
+    if (message === "quiz_frame_premium") return response({ error: "إطار بطاقات الاختبار ده للباقات المدفوعة. اشترك في باقة وفعّله على طول." }, 403);
+    if (message === "quiz_frame_not_owned") return response({ error: "إطار بطاقات الاختبار ده مش في ممتلكاتك. هاته من المتجر الأول وبعدين جهّزه." }, 403);
+    if (message === "invalid_quiz_frame") return response({ error: "إطار بطاقات الاختبار ده مش متاح دلوقتي. اختر إطارًا تاني." }, 400);
     if (message === "upload_url_failed") return response({ error: "تعذر تجهيز رفع الصورة. حاول مرة أخرى." }, 500);
     if (message === "public_quizzes_failed") return response({ error: "تعذر تحميل الاختبارات العامة الآن." }, 500);
     if (message === "notification_preferences_failed") return response({ error: "تعذر تحميل تفضيلات الإشعارات الآن." }, 500);

@@ -127,6 +127,7 @@ class ProfileModel {
     required this.photoUrl,
     this.coverUrl = '',
     this.activeFrameId = '',
+    this.activeQuizFrameId = '',
     this.gender = '',
     this.birthdate = '',
     this.onboarded = false,
@@ -154,6 +155,10 @@ class ProfileModel {
 
   /// `users.active_frame_id`: the web profile frame the account has equipped.
   final String activeFrameId;
+
+  /// `users.active_quiz_frame_id`: the quiz-card frame worn on this
+  /// account's quizzes, empty for the plain card.
+  final String activeQuizFrameId;
 
   /// The web onboarding fields (`users.gender` / `birthdate` / `onboarded`).
   /// Gender is `male`/`female`/empty, birthdate `yyyy-mm-dd`/empty.
@@ -219,6 +224,7 @@ class ProfileModel {
     String? photoUrl,
     String? coverUrl,
     String? activeFrameId,
+    String? activeQuizFrameId,
     String? gender,
     String? birthdate,
     bool? onboarded,
@@ -233,6 +239,7 @@ class ProfileModel {
       photoUrl: photoUrl ?? this.photoUrl,
       coverUrl: coverUrl ?? this.coverUrl,
       activeFrameId: activeFrameId ?? this.activeFrameId,
+      activeQuizFrameId: activeQuizFrameId ?? this.activeQuizFrameId,
       gender: gender ?? this.gender,
       birthdate: birthdate ?? this.birthdate,
       onboarded: onboarded ?? this.onboarded,
@@ -284,6 +291,7 @@ class ProfileModel {
       // as the word "null" in an image URL.
       coverUrl: _asText(user['cover_url']),
       activeFrameId: _asText(user['active_frame_id']),
+      activeQuizFrameId: _asText(user['active_quiz_frame_id']),
       gender: _asText(user['gender']).toLowerCase(),
       birthdate: _asText(user['birthdate']),
       onboarded: user['onboarded'] == true,

@@ -126,6 +126,16 @@ bool qsHandleShapeValid(String raw) {
 String qsNormalizeHandle(String raw) =>
     raw.trim().replaceFirst(RegExp(r'^@'), '').toLowerCase();
 
+/// Reserved platform words, mirroring the Edge/server list. A handle
+/// already on the account is exempt (legacy values in use); only a new
+/// or changed handle is judged.
+bool qsHandleReserved(String raw) => const {
+      'admin', 'administrator', 'support', 'quizspace', 'quiz_space',
+      'cosmo', 'system', 'root', 'null', 'undefined', 'profile', 'explore',
+      'settings', 'login', 'register', 'official', 'moderator', 'staff',
+      'help',
+    }.contains(qsNormalizeHandle(raw));
+
 /// Referral state: my code/link, counts, and whether I already attached
 /// whoever invited me. Points/cap are the server's stated contract.
 class ReferralStatus {

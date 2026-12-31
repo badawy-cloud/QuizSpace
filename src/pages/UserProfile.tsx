@@ -74,6 +74,7 @@ import {
   getFollowingList,
   getVerificationBadges,
   setProfileMark,
+  handleFormatError,
 } from '../lib/db';
 import {
   AVATAR_PRESETS,
@@ -543,6 +544,12 @@ export default function UserProfile({
       const finalLocation = writeSocialVisibility(editLocation, showSocialStats);
 
       const rawCustomId = editCustomId.trim().toLowerCase();
+      const handleError = handleFormatError(rawCustomId, profileData?.customId);
+      if (handleError) {
+        showToast('error', isAr ? handleError : 'Username must be 3-24 characters (lowercase letters, numbers, or _) and not a reserved word.');
+        setIsSaving(false);
+        return;
+      }
       if (/^\+?\d{8,}$/.test(rawCustomId)) {
         showToast(
           'error',

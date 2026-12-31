@@ -13,7 +13,7 @@ import {
 } from 'recharts';
 import { Quiz, QuizCompletion, UserStats } from '../types';
 import { quizQuestionCount } from '../lib/quizQuestionCount';
-import { getLearningStreakStatus, isTrialSubscription, saveUserProfile, updateBadgeAndNameColor, getVerificationBadges, getSelectableVerificationBadgeIds, setActiveVerificationBadge, setProfileMark } from '../lib/db';
+import { getLearningStreakStatus, isTrialSubscription, saveUserProfile, updateBadgeAndNameColor, getVerificationBadges, getSelectableVerificationBadgeIds, setActiveVerificationBadge, setProfileMark, handleFormatError } from '../lib/db';
 import RewardsSection from './RewardsSection';
 import { UserBadge } from './UserBadge';
 import OverlayPortal from './OverlayPortal';
@@ -411,18 +411,17 @@ export default function ProfileStatsView({
     e.preventDefault();
     if (!profileData?.userId) return;
 
-    // Validate username (@customId) before saving
+    // Validate username (@customId) before saving: the shared 3-24 rule,
+    // with the handle already on the account exempt so legacy values save.
     const trimmedCustomId = infoCustomId.trim().toLowerCase();
-    if (trimmedCustomId) {
-      const isValidFormat = /^[a-z0-9_]{3,20}$/.test(trimmedCustomId);
-      if (!isValidFormat) {
-        setCustomIdError(
-          isAr
-            ? 'اسم المستخدم يجب أن يكون بين 3 و20 حرفًا (حروف إنجليزية صغيرة، أرقام، أو _)'
-            : 'Username must be 3-20 characters (lowercase letters, numbers, or _)'
-        );
-        return;
-      }
+    const handleError = handleFormatError(trimmedCustomId, profileData?.customId);
+    if (handleError) {
+      setCustomIdError(
+        isAr
+          ? handleError
+          : 'Username must be 3-24 characters (lowercase letters, numbers, or _) and not a reserved word'
+      );
+      return;
     }
     setCustomIdError('');
 

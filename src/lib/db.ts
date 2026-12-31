@@ -28,6 +28,9 @@ import { prepareCoverImage, type PreparedCoverImage } from './coverImage';
 import { prepareAvatarImage, type PreparedAvatarImage } from './avatarImage';
 import { normalizeArabicText } from './arabicText';
 import { changedProfileFields } from './profileWriteGuard';
+import { handleFormatError, normalizeHandle } from './handleFormat';
+
+export { handleFormatError, normalizeHandle, RESERVED_HANDLES } from './handleFormat';
 import { requestQuizClassification } from '../services/aiWorkerClient';
 import type { VerificationBadgeData } from '../components/VerificationBadge';
 
@@ -2771,6 +2774,15 @@ export async function saveUserProfile(
   if (lookupError) {
     console.error(`Error checking existing user profile for ${userId}:`, lookupError.message);
     throw lookupError;
+  }
+
+  // A new or changed @handle must fit the server rule before it is sent, so
+  // the member reads the Arabic reason here instead of a database refusal.
+  // The handle already on the row is exempt: legacy values keep working.
+  if (customId !== undefined) {
+    const handleError = handleFormatError(customId, existingProfile?.custom_id);
+    if (handleError) throw new Error(handleError);
+    updatedUser.custom_id = normalizeHandle(customId) || null;
   }
 
   // Apply photo_url logic: preserve existing photo unless caller provides new one
