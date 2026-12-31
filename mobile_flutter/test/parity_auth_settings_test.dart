@@ -97,6 +97,7 @@ class _StubRepo extends QuizSpaceRepository {
     String? photoUrl,
     String? coverUrl,
     String? activeFrameId,
+    String? activeQuizFrameId,
     String? gender,
     String? birthdate,
     bool? onboarded,

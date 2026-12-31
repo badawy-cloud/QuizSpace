@@ -249,6 +249,7 @@ class _RecordingRepository extends QuizSpaceRepository {
     String? photoUrl,
     String? coverUrl,
     String? activeFrameId,
+    String? activeQuizFrameId,
     String? gender,
     String? birthdate,
     bool? onboarded,
@@ -261,7 +262,11 @@ class _RecordingRepository extends QuizSpaceRepository {
       if (photoUrl != null) 'photoUrl': photoUrl,
       if (coverUrl != null) 'coverUrl': coverUrl,
       if (activeFrameId != null) 'activeFrameId': activeFrameId,
+      if (activeQuizFrameId != null) 'activeQuizFrameId': activeQuizFrameId,
     };
-    return {'active_frame_id': activeFrameId ?? ''};
+    return {
+      'active_frame_id': activeFrameId ?? '',
+      'active_quiz_frame_id': activeQuizFrameId ?? '',
+    };
   }
 }
