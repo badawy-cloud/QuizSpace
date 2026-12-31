@@ -31,8 +31,12 @@ describe('quiz list payload contract', () => {
     expect(card).not.toContain('previewPanel');
   });
 
-  it('gives the mock exam its own full read instead of the catalog list', () => {
-    expect(mockExam).toContain('getQuizzesWithQuestions()');
+  it('deals the mock exam on the server instead of reading every question', () => {
+    expect(mockExam).toContain('startServerMockExam(subject, effectiveCount)');
+    expect(mockExam).toContain('scoreServerMockExam(');
+    expect(mockExam).not.toContain('getQuizzesWithQuestions');
+    expect(db).not.toContain('getQuizzesWithQuestions');
+    expect(db).toContain("supabase.rpc('mock_exam_start'");
   });
 });
 
@@ -40,13 +44,15 @@ describe('player reads the served payload, not the questions column', () => {
   it('serves a player from the owner RPC, then the keyless play payload', () => {
     const player = db.slice(db.indexOf('export async function getPlayerQuiz'), db.indexOf('export async function getQuizById'));
     expect(player).toContain("supabase.rpc('get_owned_quiz_with_answers'");
-    expect(player).toContain('return getQuizPlay(id);');
+    expect(player).toContain("supabase.rpc('get_quiz_entry'");
   });
 
-  it('tries the served payload before it reads the column', () => {
+  it('never reads the questions column directly', () => {
     const questions = db.slice(db.indexOf('export async function getQuizQuestions'), db.indexOf('export async function getQuizPlay'));
     expect(questions).toContain('await getPlayerQuiz(quizId)');
-    expect(questions.indexOf('await getPlayerQuiz(quizId)')).toBeLessThan(questions.indexOf("from('quizzes').select('questions')"));
+    expect(db).not.toContain("from('quizzes').select('questions')");
+    expect(db).not.toContain("from('quizzes').select('*')");
+    expect(db).toContain("supabase.rpc('get_quiz_entry'");
   });
 
   it('has the resolver play through the served payload for everyone', () => {

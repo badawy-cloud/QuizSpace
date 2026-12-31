@@ -3111,6 +3111,25 @@ class QuizSpaceRepository {
       // resurrect an answer key after sign-out cleared them, or
       // file the new account's pack under the old account.
       if (_currentUid != uid) return;
+      // A pack with no key at all (the server's keyless fallback since
+      // the answers cutover, when the pack RPC cannot answer) must not
+      // overwrite a good pack already on the phone: offline verdicts
+      // would silently stop working for a quiz already entered. An
+      // all-essay quiz legitimately has no objective key.
+      final questions = quiz['questions'];
+      if (questions is List && questions.isNotEmpty) {
+        var objective = 0;
+        var keyed = 0;
+        for (final raw in questions) {
+          if (raw is! Map) continue;
+          final type = (raw['type'] ?? 'mcq').toString().toLowerCase();
+          if (type == 'essay') continue;
+          objective++;
+          final key = raw['correctIndex'] ?? raw['correct_index'];
+          if (key is num && key >= 0) keyed++;
+        }
+        if (objective > 0 && keyed == 0) return;
+      }
       await QuizOfflinePackStore.instance.save(QuizOfflinePack(
         quizId: quizId,
         ownerUid: uid,

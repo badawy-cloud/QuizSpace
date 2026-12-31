@@ -194,7 +194,7 @@ export async function buildSnapshot(uid: string, email: string | null, fallbackN
       .maybeSingle(),
     supabase
       .from('quizzes')
-      .select('id,title,description,category,tags,time_limit,distribution_routing,classroom_id,essay_grading_mode,created_at,questions')
+      .select('id,title,description,category,tags,time_limit,distribution_routing,classroom_id,essay_grading_mode,created_at')
       .eq('creator_id', uid)
       .order('created_at', { ascending: true }),
     supabase
@@ -213,7 +213,25 @@ export async function buildSnapshot(uid: string, email: string | null, fallbackN
 
   const profileRow = (profileRead.data || null) as Record<string, unknown> | null;
 
-  const quizzes: BackupQuiz[] = (quizRead.data || []).map((row: Record<string, unknown>) => ({
+  // The questions column is not readable directly (answers cutover):
+  // each of the member's own quizzes comes back through the
+  // owner-checked RPC, key included, in small batches.
+  const ownQuizRows = (quizRead.data || []) as Array<Record<string, unknown>>;
+  const questionsByQuizId = new Map<string, unknown[]>();
+  for (let start = 0; start < ownQuizRows.length; start += 8) {
+    await Promise.all(ownQuizRows.slice(start, start + 8).map(async (row) => {
+      const quizId = String(row.id);
+      const { data, error } = await supabase.rpc('get_owned_quiz_with_answers', {
+        p_quiz_id: quizId,
+      });
+      const payload = (Array.isArray(data) ? data[0] : data) as Record<string, unknown> | null;
+      if (!error && payload && Array.isArray(payload.questions)) {
+        questionsByQuizId.set(quizId, payload.questions as unknown[]);
+      }
+    }));
+  }
+
+  const quizzes: BackupQuiz[] = ownQuizRows.map((row: Record<string, unknown>) => ({
     id: String(row.id),
     title: String(row.title ?? ''),
     description: str(row.description),
@@ -224,7 +242,7 @@ export async function buildSnapshot(uid: string, email: string | null, fallbackN
     classroomId: str(row.classroom_id),
     essayGradingMode: str(row.essay_grading_mode),
     createdAt: str(row.created_at),
-    questions: Array.isArray(row.questions) ? (row.questions as unknown[]) : [],
+    questions: questionsByQuizId.get(String(row.id)) || [],
   }));
 
   const attempts: BackupAttempt[] = (attemptRead.data || []).map((row: Record<string, unknown>) => ({

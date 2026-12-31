@@ -981,28 +981,125 @@ export async function getQuizzes(): Promise<Quiz[]> {
 }
 
 /**
- * Full rows with their questions. The mock exam builds its pool from these, so
- * it never inherits the questions the catalog list no longer sends.
+ * The mock exam is dealt and scored on the server, like the app's: the
+ * pool is every public quiz's questions, and no client read may carry
+ * that (it carried every answer with it). Subjects are counted
+ * server-side, the dealt questions arrive keyless, and the correct
+ * indices are released only by the score call at the finish.
  */
-export async function getQuizzesWithQuestions(): Promise<Quiz[]> {
-  return quizCatalogFlights.get('*', () => fetchQuizCatalog('*'));
+export interface MockExamSubjectOption {
+  subject: string;
+  quizCount: number;
+  questionCount: number;
+}
+
+export interface ServerMockExamQuestion {
+  key: string;
+  quizId: string;
+  quizTitle: string;
+  text: string;
+  type: 'mcq' | 'tf';
+  options: string[];
+}
+
+export interface ServerMockExamResult {
+  total: number;
+  correct: number;
+  wrong: number;
+  unanswered: number;
+  percent: number;
+  review: Array<{
+    correct: boolean;
+    pickedIndex: number;
+    correctIndex: number | null;
+    explanation: string;
+  }>;
+}
+
+export async function fetchMockExamSubjects(): Promise<{
+  subjects: MockExamSubjectOption[];
+  allQuestionCount: number;
+}> {
+  if (!isSupabaseConfigured) return { subjects: [], allQuestionCount: 0 };
+  const { data, error } = await supabase.rpc('mock_exam_subjects');
+  if (error) throw error;
+  const payload = (Array.isArray(data) ? data[0] : data) || {};
+  const subjects = (Array.isArray(payload.subjects) ? payload.subjects : [])
+    .map((row: any) => ({
+      subject: String(row?.subject ?? ''),
+      quizCount: Number(row?.quiz_count) || 0,
+      questionCount: Number(row?.question_count) || 0,
+    }))
+    .filter((row: MockExamSubjectOption) => row.subject && row.questionCount > 0);
+  return { subjects, allQuestionCount: Number(payload.all_question_count) || 0 };
+}
+
+export async function startServerMockExam(
+  subject: string,
+  count: number,
+): Promise<{ sessionId: string; questions: ServerMockExamQuestion[] }> {
+  if (!isSupabaseConfigured) throw new Error('Mock exam is unavailable.');
+  const { data, error } = await supabase.rpc('mock_exam_start', {
+    p_subject: subject,
+    p_count: count,
+  });
+  if (error) throw error;
+  const payload = (Array.isArray(data) ? data[0] : data) || {};
+  const questions = (Array.isArray(payload.questions) ? payload.questions : [])
+    .map((row: any) => ({
+      key: String(row?.key ?? ''),
+      quizId: String(row?.quiz_id ?? ''),
+      quizTitle: String(row?.quiz_title ?? ''),
+      text: String(row?.text ?? ''),
+      type: row?.type === 'tf' ? 'tf' as const : 'mcq' as const,
+      options: Array.isArray(row?.options) ? row.options.map((o: unknown) => String(o)) : [],
+    }))
+    .filter((row: ServerMockExamQuestion) => row.key && row.text && row.options.length >= 2);
+  if (!payload.session_id || questions.length === 0) {
+    throw new Error('mock_pool_empty');
+  }
+  return { sessionId: String(payload.session_id), questions };
+}
+
+export async function scoreServerMockExam(
+  sessionId: string,
+  answers: Array<number | null>,
+): Promise<ServerMockExamResult> {
+  if (!isSupabaseConfigured) throw new Error('Mock exam is unavailable.');
+  const { data, error } = await supabase.rpc('mock_exam_score', {
+    p_session_id: sessionId,
+    p_answers: answers,
+  });
+  if (error) throw error;
+  const payload = (Array.isArray(data) ? data[0] : data) || {};
+  return {
+    total: Number(payload.total) || 0,
+    correct: Number(payload.correct) || 0,
+    wrong: Number(payload.wrong) || 0,
+    unanswered: Number(payload.unanswered) || 0,
+    percent: Number(payload.percent) || 0,
+    review: (Array.isArray(payload.review) ? payload.review : []).map((row: any) => ({
+      correct: row?.correct === true,
+      pickedIndex: Number.isInteger(row?.picked_index) ? row.picked_index : -1,
+      correctIndex: Number.isInteger(row?.correct_index) ? row.correct_index : null,
+      explanation: String(row?.explanation ?? ''),
+    })),
+  };
 }
 
 /** One quiz's questions, for a card panel that needs them (preview, PDF, attempts). */
 export async function getQuizQuestions(quizId: string, options?: { play?: boolean }): Promise<Question[]> {
   if (!quizId) return [];
   if (!isSupabaseConfigured) return SAMPLE_QUIZZES.find(q => q.id === quizId)?.questions || [];
-  // A player never reads the column that carries the answers: the owner is served their
-  // own key by an owner-checked RPC, and everyone else gets the keyless play payload.
-  // Falls through only for a quiz neither will serve (a classroom or non-public quiz
-  // for a signed-in member), which keeps that member's read exactly as it was.
-  if (options?.play) {
-    const served = await getPlayerQuiz(quizId);
-    if (served) return served.questions;
-  }
-  const { data, error } = await supabase.from('quizzes').select('questions').eq('id', quizId).maybeSingle();
-  if (error) throw error;
-  return mapQuizQuestions((data as any)?.questions);
+  // Nobody reads the questions column directly any more: it is not
+  // granted to members, and the stored payload carries no answers.
+  // The owner/admin RPC serves the key; the entry RPC serves everyone
+  // else the keyless payload for the one quiz they may enter
+  // (public, or their classroom's). A quiz the caller may not enter
+  // answers like a missing one: no questions.
+  void options;
+  const served = await getPlayerQuiz(quizId);
+  return served ? served.questions : [];
 }
 
 /**
@@ -1021,11 +1118,10 @@ export async function getQuizPlay(id: string): Promise<Quiz | null> {
 /**
  * The quiz as a player is served it, without the answer key. The owner is answered by the
  * owner-checked RPC, because an owner editing or exporting their own quiz needs the key;
- * everyone else is answered by get_quiz_play, which strips it. Both are SECURITY DEFINER,
- * so neither reads the questions column on the caller's behalf.
- * Returns null when neither will serve this quiz, which is what a classroom or otherwise
- * non-public quiz does for a signed-in member; the caller then keeps its member-scoped
- * read instead of losing the quiz.
+ * everyone else is answered by the entry RPC, which checks who may enter this one quiz
+ * (public, classroom member, maker, admin) and strips the key for a solver. Both are
+ * SECURITY DEFINER, so neither reads the questions column on the caller's behalf.
+ * Returns null when the caller may not enter the quiz.
  */
 export async function getPlayerQuiz(id: string): Promise<Quiz | null> {
   if (!id || !isSupabaseConfigured) return null;
@@ -1033,7 +1129,16 @@ export async function getPlayerQuiz(id: string): Promise<Quiz | null> {
     p_quiz_id: id,
   });
   if (!ownedError && owned) return mapQuizRow(Array.isArray(owned) ? owned[0] : owned);
-  return getQuizPlay(id);
+  // The entry RPC is the member-scoped door: public for anyone, a
+  // classroom quiz for its students, private for nobody but its maker.
+  // get_quiz_play stays as the public-only fallback for a database that
+  // has not taken the answers cutover yet.
+  const { data: entered, error: entryError } = await supabase.rpc('get_quiz_entry', {
+    p_quiz_id: id,
+  });
+  if (!entryError && entered) return mapQuizRow(Array.isArray(entered) ? entered[0] : entered);
+  if (entryError) return getQuizPlay(id);
+  return null;
 }
 
 // A quiz route knows its quiz id the moment the URL is read, but the player component cannot mount
@@ -1077,10 +1182,9 @@ export async function getQuizById(id: string, options?: { play?: boolean }): Pro
   // otherwise an old published row can win before the current session snapshot.
   const isPrivateDailyQuiz = String(id).startsWith('daily-');
   if (isSupabaseConfigured && !isPrivateDailyQuiz) {
-    // A player who is not the owner gets the server's play payload, which carries no
-    // answer: the owner RPC first, then get_quiz_play. The questions column is only read
-    // when neither serves the quiz (a classroom or non-public quiz for a member), so that
-    // read stays exactly as it was for those quizzes.
+    // A player who is not the owner gets the server's entry payload, which carries no
+    // answer: the owner RPC first, then the visibility-checked entry RPC. The questions
+    // column is never read directly.
     if (options?.play) {
       // A read started before this component could mount: hand it over instead of asking again.
       const prefetched = prefetchedPlayerQuizzes.get(id);
@@ -1099,18 +1203,10 @@ export async function getQuizById(id: string, options?: { play?: boolean }): Pro
         return served;
       }
     }
-    // Owners receive their answer key through an owner-checked RPC. Everyone
-    // else falls through to the sanitized public question payload.
-    const { data: ownedQuiz, error: ownedQuizError } = await supabase.rpc('get_owned_quiz_with_answers', {
-      p_quiz_id: id,
-    });
-    if (!ownedQuizError && ownedQuiz) return mapQuizRow(ownedQuiz);
-
-    const { data, error } = await supabase.from('quizzes').select('*').eq('id', id).single();
-    if (!error && data) return mapQuizRow(data);
-    if (error && error.code !== 'PGRST116') {
-      console.error(`Error fetching quiz ${id}:`, error);
-    }
+    // Owners and admins receive the answer key through the owner-checked
+    // RPC; everyone else gets the entry payload for a quiz they may enter.
+    const served = await getPlayerQuiz(id);
+    if (served) return served;
   }
 
   const sample = SAMPLE_QUIZZES.find(q => q.id === id);
@@ -1133,12 +1229,7 @@ export async function getOwnedQuizWithAnswers(quizId: string): Promise<Quiz> {
   if (!quizId || !isSupabaseConfigured) throw new Error('Quiz editing is unavailable.');
   const { data, error } = await supabase.rpc('get_owned_quiz_with_answers', { p_quiz_id: quizId });
   if (!error && data) return mapQuizRow(Array.isArray(data) ? data[0] : data);
-
-  // Older deployments may not have the owner RPC yet. RLS still enforces
-  // ownership on this direct query, so use it only as a compatibility path.
-  const fallback = await supabase.from('quizzes').select('*').eq('id', quizId).maybeSingle();
-  if (!fallback.error && fallback.data) return mapQuizRow(fallback.data);
-  throw error || fallback.error || new Error('Quiz not found or not owned.');
+  throw error || new Error('Quiz not found or not owned.');
 }
 
 export interface QuizAnswerReviewPayload {
@@ -1250,7 +1341,10 @@ export async function createQuiz(quiz: Omit<Quiz, 'id' | 'createdAt' | 'totalPla
     classroom_id: quiz.classroomId || null,
     distribution_routing: quiz.classroomId ? 'classroom' : 'public',
     essay_grading_mode: quiz.essayGradingMode || 'manual',
-  }).select().single();
+    // The questions column is not readable back (answers cutover): the
+    // returning row carries the card columns, and the questions the
+    // maker just wrote are merged back in below from the local copy.
+  }).select(QUIZ_LIST_COLUMNS).single();
 
   if (error) {
     console.error('Error creating quiz:', error);
@@ -1277,7 +1371,7 @@ export async function createQuiz(quiz: Omit<Quiz, 'id' | 'createdAt' | 'totalPla
   // The catalogue hold is ten seconds, but a creator who lands on the home screen right after
   // saving has to see the quiz: drop the shared read instead of waiting the hold out.
   quizCatalogFlights.invalidateAll();
-  return mapQuizRow(data);
+  return mapQuizRow({ ...data, questions: quiz.questions });
 }
 
 // A notification can outlive the quiz it points at: the creator deletes the quiz and the row

@@ -393,46 +393,64 @@ async function loadQuizDetails(
   quizId: string,
   includeKey = false,
 ): Promise<Record<string, unknown>> {
-  const baseSelect = "id, title, description, questions, category, time_limit, creator_name, total_plays, avg_rating, distribution_routing, creator_id, essay_grading_mode";
+  const baseSelect = "id, title, description, questions, category, time_limit, creator_name, total_plays, avg_rating, distribution_routing, creator_id, essay_grading_mode, classroom_id";
   // cover_url lands with the Depth-2 migration; probe once per call and
   // fall back to the base select until the owner applies it.
   const probe = await context.client.from("quizzes").select("cover_url").eq("id", quizId).limit(1);
   const select = probe.error ? baseSelect : `${baseSelect}, cover_url`;
-  const publicResult = await context.client
+  const result = await context.client
     .from("quizzes")
     .select(select)
     .eq("id", quizId)
-    .eq("distribution_routing", "public")
     .limit(1);
-  if (publicResult.error) throw new Error("quiz_lookup_failed");
-  let quiz = publicResult.data?.[0] as Record<string, unknown> | undefined;
-  if (!quiz) {
-    const ownerResult = await context.client
-      .from("quizzes")
-      .select(select)
-      .eq("id", quizId)
-      .eq("creator_id", appUid)
-      .limit(1);
-    if (ownerResult.error) throw new Error("quiz_lookup_failed");
-    quiz = ownerResult.data?.[0] as Record<string, unknown> | undefined;
-  }
+  if (result.error) throw new Error("quiz_lookup_failed");
+  const quiz = result.data?.[0] as Record<string, unknown> | undefined;
   if (!quiz) throw new Error("quiz_not_found");
+
+  // Who may enter, the same rule as the database's quiz_can_enter
+  // (answers cutover): a public, non-classroom quiz is open to any
+  // member; anything else is its maker, an admin, or a member of its
+  // classroom. This path reads with the service role, so this check is
+  // the only gate — a classroom student could not open their class
+  // quiz in the app before, and a private quiz must stay its maker's.
+  const routing = boundedString(quiz.distribution_routing, 32) || "public";
+  const classroomId = boundedString(quiz.classroom_id, 200);
+  const isOwner = boundedString(quiz.creator_id, MAX_UID_LENGTH) === appUid;
+  let mayEnter = (routing === "public" && !classroomId) || isOwner;
+  if (!mayEnter && classroomId) {
+    const [enrolled, classroom] = await Promise.all([
+      context.client.from("classroom_students").select("student_id")
+        .eq("class_id", classroomId).eq("student_id", appUid).limit(1),
+      context.client.from("classrooms").select("created_by")
+        .eq("id", classroomId).limit(1),
+    ]);
+    mayEnter = Boolean(enrolled.data?.length)
+      || boundedString(classroom.data?.[0]?.created_by, MAX_UID_LENGTH) === appUid;
+  }
+  if (!mayEnter) {
+    const me = await context.client.from("users").select("is_admin")
+      .eq("uid", appUid).limit(1);
+    mayEnter = me.data?.[0]?.is_admin === true;
+  }
+  if (!mayEnter) throw new Error("quiz_not_found");
+
   const questions = Array.isArray(quiz.questions) ? quiz.questions.slice(0, MAX_QUESTIONS) : [];
   if (includeKey) {
-    // The offline pack, asked for explicitly by the owner of the product
-    // (2026-12-20): entering a quiz pulls its questions and answers onto
-    // the phone so it can be solved later or offline and checked at
-    // once. Scoped as narrowly as that request allows — the same
-    // visibility rule as quiz_detail (public, or the member's own quiz),
-    // one entered quiz per call, authenticated members only. The stored
-    // attempt is still graded here when it syncs; the key on the phone
-    // only drives instant colours and the provisional offline score.
+    // The offline pack fallback, asked for explicitly by the owner of
+    // the product (2026-12-20): entering a quiz pulls its questions
+    // and answers onto the phone so it can be solved later or offline
+    // and checked at once. The pack RPC is the primary door and merges
+    // the private key; this fallback only runs when that RPC cannot
+    // answer, and since the answers cutover the stored payload is
+    // keyless, so the app keeps any pack it already holds instead of
+    // overwriting it with this. The stored attempt is still graded
+    // here when it syncs.
     return { ...quiz, questions };
   }
-  // The key stays on the server on every other path. This path reads with
-  // the service role, so RLS cannot protect the row: quiz_detail must
+  // The key stays on the server on every other path: quiz_detail must
   // never carry correctIndex or correctAnswer. Instant feedback comes
-  // from check_answer, and the answer itself from the review payload.
+  // from the entered quiz's pack or check_answer, and the answer
+  // itself from the review payload.
   const stripped = questions.map((question) => {
     if (!question || typeof question !== "object" || Array.isArray(question)) return question;
     const clean = { ...(question as Record<string, unknown>) };
@@ -441,6 +459,8 @@ async function loadQuizDetails(
     delete clean.correctAnswer;
     delete clean.correct_answer;
     delete clean.explanation;
+    delete clean.answerExplanation;
+    delete clean.answer_explanation;
     return clean;
   });
   return { ...quiz, questions: stripped };
@@ -7707,6 +7727,8 @@ async function loadMockExamSubjects(
     .from("quizzes")
     .select("id, category, questions, distribution_routing")
     .eq("distribution_routing", "public")
+    .eq("visibility", "public")
+    .is("classroom_id", null)
     .order("created_at", { ascending: false })
     .limit(500);
   if (result.error) throw new Error("not_available");
