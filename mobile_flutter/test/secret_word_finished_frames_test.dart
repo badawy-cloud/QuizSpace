@@ -28,12 +28,12 @@ class _Stub extends QuizSpaceRepository {
       SecretWordProgress.empty;
 
   @override
-  Future<SecretWordProgress?> clearSecretWordStage(
+  Future<SecretWordClearResult> clearSecretWordStage(
           {required int stage,
           required int score,
           required int hintsUsed,
           required int wrongAttempts}) async =>
-      SecretWordProgress.empty.record(stage, 3);
+      SecretWordClearResult(ok: true, progress: SecretWordProgress.empty.record(stage, 3));
 
   @override
   Future<MiniGamePlay> claimMiniGamePlay(

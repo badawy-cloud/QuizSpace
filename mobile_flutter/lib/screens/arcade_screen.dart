@@ -167,7 +167,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
       onOpenWordHunter: (_) => _open(WordHunterScreen(repository: repository)),
       onOpenSecretWord: (_) => _open(SecretWordScreen(
         repository: repository,
-        // The actual stage, so awardGameStars pays for the level being
+        // The actual stage, so the clear pays for the level being
         // played — not the constructor's level-1 default. Unknown progress
         // (the read failed) leaves the room to open from its own copy.
         level: _secretNextStage ?? 1,

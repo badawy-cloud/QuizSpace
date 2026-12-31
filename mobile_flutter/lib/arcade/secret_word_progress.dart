@@ -206,6 +206,73 @@ class SecretWordProgress {
   }
 }
 
+/// What the server did with one cleared stage: the ladder after it and
+/// the one payout it made. Coins, XP and stars all come from this single
+/// clear call, exactly as on the web — the app asks for no separate
+/// mini-game claim and no separate star award for كلمة السر, so a clear
+/// can never pay twice. Nothing here is computed on the device.
+class SecretWordClearResult {
+  const SecretWordClearResult({
+    required this.ok,
+    this.reason,
+    this.progress,
+    this.alreadyCleared = false,
+    this.duplicate = false,
+    this.queuedOffline = false,
+    this.coinsAwarded = 0,
+    this.xpAwarded = 0,
+    this.starsAwarded = 0,
+    this.totalStars = 0,
+  });
+
+  final bool ok;
+  final String? reason;
+
+  /// The server's ladder after the clear, or null when the clear is
+  /// still queued on the device.
+  final SecretWordProgress? progress;
+  final bool alreadyCleared;
+
+  /// A retry of the clear that already paid: the amounts are the
+  /// original ones, read back under the same client_event_key.
+  final bool duplicate;
+
+  /// Saved on the device; the server pays when the connection returns.
+  final bool queuedOffline;
+  final int coinsAwarded;
+  final int xpAwarded;
+  final int starsAwarded;
+
+  /// The star balance after the clear, as the server counts it.
+  final int totalStars;
+
+  static int _int(Object? value) =>
+      value is num ? value.toInt() : int.tryParse('$value') ?? 0;
+
+  /// Reads the clear payload the session function returns: the clear
+  /// outcome beside the ladder it left behind.
+  factory SecretWordClearResult.fromPayload(Map<String, dynamic> payload) {
+    final clear = payload['clear'];
+    final row = clear is Map ? Map<String, dynamic>.from(clear) : payload;
+    final progress = row['progress'] ?? payload['progress'];
+    final progressMap =
+        progress is Map ? Map<String, dynamic>.from(progress) : null;
+    return SecretWordClearResult(
+      ok: row['ok'] == true,
+      reason: row['reason']?.toString(),
+      progress: progressMap == null
+          ? null
+          : SecretWordProgress.fromServer(progressMap),
+      alreadyCleared: row['already_cleared'] == true,
+      duplicate: row['duplicate'] == true,
+      coinsAwarded: _int(row['coins_awarded']),
+      xpAwarded: _int(row['xp_awarded']),
+      starsAwarded: _int(row['stars_awarded']),
+      totalStars: _int(row['total_stars'] ?? progressMap?['total_stars']),
+    );
+  }
+}
+
 /// The device's copy of a member's place, one entry per account.
 class SecretWordProgressStore {
   const SecretWordProgressStore();

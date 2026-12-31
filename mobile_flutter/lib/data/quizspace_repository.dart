@@ -2221,9 +2221,12 @@ class QuizSpaceRepository {
     return SecretWordProgress.fromServer(progress);
   }
 
-  /// Records a cleared stage. The server decides whether the stage was open and
-  /// what it pays; the app only says what it played, the same as the site.
-  Future<SecretWordProgress?> clearSecretWordStage({
+  /// Records a cleared stage and returns the one payout it made. The
+  /// server decides whether the stage was open and what it pays — coins,
+  /// XP and stars together in this single call, the same as the site.
+  /// The app sends no separate mini-game claim and no separate star
+  /// award for كلمة السر, so a clear can never pay twice.
+  Future<SecretWordClearResult> clearSecretWordStage({
     required int stage,
     required int score,
     required int hintsUsed,
@@ -2244,7 +2247,7 @@ class QuizSpaceRepository {
     if (ConnectivityService.instance.isOffline) {
       if (await _enqueueOffline('secret_word_clear', intent,
           id: clientEventKey)) {
-        return null;
+        return const SecretWordClearResult(ok: false, queuedOffline: true);
       }
     }
     try {
@@ -2258,13 +2261,13 @@ class QuizSpaceRepository {
     } on OfflineNetworkException {
       if (await _enqueueOffline('secret_word_clear', intent,
           id: clientEventKey)) {
-        return null;
+        return const SecretWordClearResult(ok: false, queuedOffline: true);
       }
       rethrow;
     }
   }
 
-  Future<SecretWordProgress?> _clearSecretWordStageNow({
+  Future<SecretWordClearResult> _clearSecretWordStageNow({
     required int stage,
     required int score,
     required int hintsUsed,
@@ -2280,9 +2283,7 @@ class QuizSpaceRepository {
       if (clientEventKey != null && clientEventKey.isNotEmpty)
         'client_event_key': clientEventKey,
     });
-    final progress = _asMap(payload['progress']);
-    if (progress == null) return null;
-    return SecretWordProgress.fromServer(progress);
+    return SecretWordClearResult.fromPayload(payload);
   }
 
   /// Where the player left off in one game: highest cleared level and the

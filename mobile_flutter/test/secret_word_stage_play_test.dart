@@ -40,14 +40,22 @@ class _RecordingRepository extends QuizSpaceRepository {
   }
 
   @override
-  Future<SecretWordProgress?> clearSecretWordStage({
+  Future<SecretWordClearResult> clearSecretWordStage({
     required int stage,
     required int score,
     required int hintsUsed,
     required int wrongAttempts,
   }) async {
     clearedStages.add(stage);
-    return SecretWordProgress.empty.record(stage, 3);
+    // The one unified payout: coins, XP and stars from the clear itself.
+    return SecretWordClearResult(
+      ok: true,
+      progress: SecretWordProgress.empty.record(stage, 3),
+      coinsAwarded: 12,
+      xpAwarded: 30,
+      starsAwarded: 3,
+      totalStars: 42,
+    );
   }
 
   @override
@@ -222,22 +230,25 @@ void main() {
       // The clear reached the ladder exactly once, for stage one.
       expect(repository.clearedStages, [1],
           reason: 'the stage clear was not recorded once against the ladder');
-      // And the play paid exactly once.
-      expect(repository.plays, 1, reason: 'the play was paid more than once');
-      expect(repository.starsAwards, 1,
-          reason: 'the stars were awarded more than once');
+      // And the payout came from that one clear alone: no separate
+      // mini-game claim and no separate star award, so it cannot pay
+      // twice.
+      expect(repository.plays, 0,
+          reason: 'a separate claim would pay the clear a second time');
+      expect(repository.starsAwards, 0,
+          reason: 'a separate star award would pay the stars twice');
       expect(tester.takeException(), isNull);
     });
   }
 
   testWidgets(
-      'next-stage inside the room awards stars for the stage actually played',
+      'next-stage inside the room clears the stage actually played',
       (tester) async {
     // Entry level is 1. Clearing stage one and moving to stage two from
-    // inside the room must pay stage two's stars, not stage one's again.
+    // inside the room must clear (and pay) stage two, not stage one again.
     final repository = _RecordingRepository();
     await _playStageOne(tester, repository, reference: false);
-    expect(repository.awardLevels, [1]);
+    expect(repository.clearedStages, [1]);
 
     final next = find.text('المرحلة اللي بعدها');
     expect(next, findsOneWidget, reason: 'no next-stage door after the clear');
@@ -261,9 +272,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pump(const Duration(milliseconds: 400));
 
-    expect(repository.clearedStages, [1, 2]);
-    expect(repository.awardLevels, [1, 2],
-        reason: 'stars must pay for the stage played, not the entry level');
+    expect(repository.clearedStages, [1, 2],
+        reason: 'the clear must pay for the stage played, not the entry level');
+    expect(repository.plays, 0);
+    expect(repository.starsAwards, 0);
     expect(tester.takeException(), isNull);
   });
 }

@@ -326,11 +326,15 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
     });
   }
 
-  /// Records the clear on the device, then tells the server. The server decides
-  /// what a stage pays and refuses a stage that was not open; when it answers it
-  /// replaces the local ladder with its own.
-  Future<void> _recordClear(int stars) async {
-    if (!_onLadder) return;
+  /// Records the clear on the device, then tells the server. The server
+  /// decides what a stage pays and refuses a stage that was not open;
+  /// when it answers it replaces the local ladder with its own. This one
+  /// call is the whole payout — coins, XP and stars together, as on the
+  /// web — so the screen asks for no separate claim and no separate
+  /// star award, and a clear can never pay twice. Null when this board
+  /// is not a ladder stage at all (a seeded board records nothing).
+  Future<SecretWordClearResult?> _recordClear(int stars) async {
+    if (!_onLadder) return null;
     // Captured before any await: leaving the screen or opening another
     // stage mid-save must not re-aim this clear at a different board.
     final stage = _stage;
@@ -340,23 +344,26 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
     final local = _progress.record(stage, stars);
     if (mounted) setState(() => _progress = local);
     await _progressStore.save(_uid, local);
-    SecretWordProgress? remote;
+    final SecretWordClearResult result;
     try {
-      remote = await widget.repository.clearSecretWordStage(
+      result = await widget.repository.clearSecretWordStage(
         stage: stage,
         score: score,
         hintsUsed: hintsUsed,
         wrongAttempts: wrongAttempts,
       );
     } catch (_) {
-      // A clear that could not reach the server is still a clear on the device,
-      // and the next sync replaces the local ladder with the server's.
-      remote = null;
+      // A clear that could not reach the server is still a clear on the
+      // device, and the next sync replaces the local ladder with the
+      // server's. The note says so instead of promising a payout.
+      return const SecretWordClearResult(ok: false, reason: 'unavailable');
     }
-    final fromServer = remote;
-    if (fromServer == null) return;
-    if (mounted) setState(() => _progress = fromServer);
-    await _progressStore.save(_uid, fromServer);
+    final fromServer = result.progress;
+    if (fromServer != null) {
+      if (mounted) setState(() => _progress = fromServer);
+      await _progressStore.save(_uid, fromServer);
+    }
+    return result;
   }
 
   /// One colour per found word, so a crossed-out word reads as one thing, the
@@ -368,65 +375,54 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
       _finished = true;
       _awarding = true;
     });
-    // Captured before any await: stars pay for the stage actually played,
-    // and leaving or opening another stage mid-payout must neither drop
-    // the payout nor re-aim it at the new board. Only the note below is
-    // guarded by mounted/stage; the repository calls are not.
+    // Captured before any await: the note belongs to the stage actually
+    // played, and leaving or opening another stage mid-save must neither
+    // drop the clear nor re-aim it at the new board.
     final stage = _stage;
-    final score = _boardScore;
     final stars = _starsForBoard;
-    // The stage is cleared as soon as the answer is right: the ladder opens the
-    // next stage whether or not the network answers, and the device keeps the
-    // record until the server confirms it.
-    await _recordClear(stars);
-    // Coins/XP and stars in independent tries, like the other level
-    // games: a refused or failed coins claim never costs the stars.
-    String? coinsLine;
-    var coinsPaid = false;
-    try {
-      final play = await widget.repository
-          .claimMiniGamePlay(game: 'secret_word', score: score);
-      if (play.ok) {
-        coinsPaid = true;
-        coinsLine = '+${play.coinsAwarded} ${arabicCoins(play.coinsAwarded)} '
-            'و+${play.xpAwarded} ${arabicXp(play.xpAwarded)}';
-      } else {
-        coinsLine = play.refusalNote ?? 'الجولة ماتسجلتش.';
-      }
-    } catch (error) {
-      coinsLine =
-          error is MobileSessionException && error.message.trim().isNotEmpty
-              ? error.message
-              : 'تعذر تسجيل الجولة دلوقتي.';
-    }
-    String? starsLine;
-    try {
-      final award = await widget.repository.awardGameStars(
-        game: 'secret_word',
-        level: stage,
-        stars: stars,
-      );
-      final awarded = (award['stars_awarded'] as num?)?.toInt() ?? 0;
-      final total = (award['total_stars'] as num?)?.toInt() ?? 0;
-      if (awarded > 0) {
-        starsLine = 'و$awarded ${arabicStars(awarded)}. '
-            'رصيدك $total ${arabicStars(total)}.';
-      }
-    } catch (_) {
-      starsLine = 'تعذر تسجيل النجوم دلوقتي.';
-    }
+    // The stage is cleared as soon as the answer is right: the ladder
+    // opens the next stage whether or not the network answers, and the
+    // device keeps the record until the server confirms it.
+    final result = await _recordClear(stars);
     if (!mounted) return;
     setState(() {
       _awarding = false;
       // The note belongs to the board that was cleared; a newer stage
       // already on screen keeps its own (empty) note.
-      if (_stage == stage) {
-        _note = [
-          if (coinsLine != null) coinsPaid ? '$coinsLine.' : coinsLine,
-          if (starsLine != null) starsLine,
-        ].join(' ');
-      }
+      if (_stage == stage) _note = _clearNote(result);
     });
+  }
+
+  /// The one payout line, from the clear's own answer.
+  String? _clearNote(SecretWordClearResult? result) {
+    if (result == null) return null;
+    if (result.queuedOffline) {
+      return 'نتيجتك محفوظة على الجهاز، وهتتسجل مكافأتها أول ما الإنترنت يرجع.';
+    }
+    if (!result.ok) {
+      return result.reason == 'locked'
+          ? 'المرحلة دي مقفولة. خلّص اللي قبلها الأول.'
+          : 'تعذر تسجيل المرحلة دلوقتي، ونتيجتك محفوظة على الجهاز.';
+    }
+    if (result.coinsAwarded <= 0 &&
+        result.xpAwarded <= 0 &&
+        result.starsAwarded <= 0) {
+      return result.alreadyCleared
+          ? 'المرحلة دي كانت مخلصة قبل كده، فمفيش مكافأة جديدة.'
+          : null;
+    }
+    final parts = <String>[
+      if (result.coinsAwarded > 0)
+        '+${result.coinsAwarded} ${arabicCoins(result.coinsAwarded)}',
+      if (result.xpAwarded > 0)
+        '+${result.xpAwarded} ${arabicXp(result.xpAwarded)}',
+      if (result.starsAwarded > 0)
+        '+${result.starsAwarded} ${arabicStars(result.starsAwarded)}',
+    ];
+    final line = parts.join(' و');
+    return result.totalStars > 0
+        ? '$line. رصيدك ${result.totalStars} ${arabicStars(result.totalStars)}.'
+        : '$line.';
   }
 
   // ---- the drag ----------------------------------------------------------
