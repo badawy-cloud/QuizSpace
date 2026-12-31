@@ -46,5 +46,8 @@ sqlq "verify" "select
  (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname in ('admin_actor_is_admin','admin_quiz_actor_is_admin','community_actor_is_admin','community_is_super_admin') and p.prosrc like '%00000000-0000-4000-8000-000000000001%') as bot_bypass_fns_after,
  (select coalesce(bool_or(is_admin), false) from public.users where uid='00000000-0000-4000-8000-000000000001') as bot_is_admin_after;"
 
+echo "########## 3. stars function signatures live"
+sqlq "stars sigs" "select p.proname, pg_get_function_identity_arguments(p.oid) as args, (p.prosrc like '%daily_cap%') as has_cap, length(p.prosrc) as src_len from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname like '%award%stars%' order by 1,2;"
+
 echo "fail=${fail}"
 exit $fail
