@@ -589,6 +589,9 @@ class QuizSpaceRepository {
 
   Future<QuizAnswerCheck?> _localVerdict(
       String quizId, int questionIndex, int selectedIndex) async {
+    // Daily quizzes are server-only: never judge one from a pack,
+    // even if a pack somehow landed on the device.
+    if (quizId.trim().toLowerCase().startsWith('daily-')) return null;
     final uid = _currentUid;
     if (uid == null || uid.isEmpty) return null;
     final pack = await QuizOfflinePackStore.instance.load(quizId.trim(), uid);
@@ -3016,9 +3019,12 @@ class QuizSpaceRepository {
         'offset': offset < 0 ? 0 : offset,
       },
     );
+    // One row per quiz id, first wins: a duplicated server row would
+    // otherwise crash Discover on duplicate Hero tags / ValueKeys.
+    final seen = <String>{};
     return _asListOfMaps(payload['quizzes'])
         .map(QuizModel.fromMap)
-        .where((item) => item.id.isNotEmpty)
+        .where((item) => item.id.isNotEmpty && seen.add(item.id))
         .toList(growable: false);
   }
 
@@ -3039,6 +3045,7 @@ class QuizSpaceRepository {
     final payload = await _invokeAdmin('admin_delete_quiz',
         extra: {'quiz_id': quizId.trim()},
         failure: 'تعذر حذف الاختبار دلوقتي. جرّب تاني.');
+    if (payload['deleted'] == true) _categoryQuizzesCache = null;
     return payload['deleted'] == true;
   }
 
@@ -3057,11 +3064,16 @@ class QuizSpaceRepository {
       // Entering a quiz pulls its questions and answers onto the phone
       // at once, in the background, so it can be solved later or
       // offline and checked immediately (Youssef, 2026-12-20).
-      unawaited(_prefetchQuizOfflinePack(normalizedQuizId));
+      // Daily quizzes are the exception: server-only, no pack.
+      if (!normalizedQuizId.toLowerCase().startsWith('daily-')) {
+        unawaited(_prefetchQuizOfflinePack(normalizedQuizId));
+      }
       return QuizDetailModel.fromMap(quiz);
     } on OfflineNetworkException {
       final uid = _currentUid;
-      if (uid != null && uid.isNotEmpty) {
+      if (uid != null &&
+          uid.isNotEmpty &&
+          !normalizedQuizId.toLowerCase().startsWith('daily-')) {
         final pack =
             await QuizOfflinePackStore.instance.load(normalizedQuizId, uid);
         if (pack != null) return QuizDetailModel.fromMap(pack.quiz);
@@ -3631,7 +3643,10 @@ class QuizSpaceRepository {
     final attemptKey = (clientAttemptKey ?? '').trim().isEmpty
         ? newQuizAttemptKey()
         : clientAttemptKey!.trim();
-    if (ConnectivityService.instance.isOffline) {
+    // Daily quizzes never queue offline and never show a provisional
+    // local score: the server alone grades them, while connected.
+    final isDaily = normalizedQuizId.toLowerCase().startsWith('daily-');
+    if (!isDaily && ConnectivityService.instance.isOffline) {
       final queued = await _queueQuizAttempt(
         quizId: normalizedQuizId,
         answers: answers,
@@ -3652,6 +3667,10 @@ class QuizSpaceRepository {
         essayAnswers: essayAnswers,
       );
     } on OfflineNetworkException {
+      if (isDaily) {
+        throw const MobileSessionException(
+            'الاختبار اليومي لازم يتبعت وانت متصل بالإنترنت. إجاباتك لسه هنا، وصّل النت ودوس إنهاء وحفظ تاني.');
+      }
       // The attempt key is idempotent on the server, so queueing after
       // any network failure — even an ambiguous timeout — cannot store
       // the attempt twice.

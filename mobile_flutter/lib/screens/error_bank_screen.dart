@@ -33,20 +33,24 @@ class _ErrorBankScreenState extends State<ErrorBankScreen> {
     _load();
   }
 
+  int _loadGeneration = 0;
+
   Future<void> _load() async {
+    if (!mounted) return;
+    final generation = ++_loadGeneration;
     setState(() {
       _loading = _items.isEmpty;
       _error = null;
     });
     try {
       final items = await widget.repository.loadErrorBank();
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _items = items;
         _loading = false;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _loading = false;
         _error = error is MobileSessionException
@@ -57,14 +61,16 @@ class _ErrorBankScreenState extends State<ErrorBankScreen> {
     // Smart review fails soft beside the bank, never instead of it.
     try {
       final smart = await widget.repository.loadSmartReview();
-      if (mounted) {
+      if (mounted && generation == _loadGeneration) {
         setState(() {
           _smart = smart;
           _smartFailed = false;
         });
       }
     } catch (_) {
-      if (mounted) setState(() => _smartFailed = true);
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _smartFailed = true);
+      }
     }
   }
 
@@ -82,6 +88,8 @@ class _ErrorBankScreenState extends State<ErrorBankScreen> {
         setState(() =>
             _items = _items.where((row) => row.id != item.id).toList());
         _note('اتعلّم السؤال كاتصلح وخرج من البنك.');
+      } else {
+        _note('الخادم ما أكدش إن السؤال اتصلح، فلسه في البنك. جرّب تاني.');
       }
     } catch (error) {
       _note(error is MobileSessionException

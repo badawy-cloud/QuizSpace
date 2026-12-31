@@ -54,20 +54,29 @@ class _QuizLibraryScreenState extends State<QuizLibraryScreen> {
     });
   }
 
+  int _loadGeneration = 0;
+
   Future<void> _load() async {
+    final generation = ++_loadGeneration;
     if (mounted) {
       setState(() {
-        _loading = true;
+        _loading = _profile == null;
         _error = null;
       });
     }
     try {
       final profile = await widget.repository.loadOwnProfile();
-      if (mounted) setState(() => _profile = profile);
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _profile = profile);
+      }
     } catch (error) {
-      if (mounted) setState(() => _error = error);
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _error = error);
+      }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _loading = false);
+      }
     }
   }
 
@@ -110,10 +119,12 @@ class _QuizLibraryScreenState extends State<QuizLibraryScreen> {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
             content: Text('مقدرناش نحذفه. يمكن مش من اختباراتك.')));
       }
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('الحذف مش متاح دلوقتي، جرّب تاني.')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(error is MobileSessionException
+              ? error.message
+              : 'الحذف مش متاح دلوقتي، جرّب تاني.')));
     }
   }
 

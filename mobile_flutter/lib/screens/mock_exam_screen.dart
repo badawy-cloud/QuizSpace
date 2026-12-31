@@ -44,6 +44,10 @@ class _MockExamScreenState extends State<MockExamScreen> {
   Timer? _timer;
   bool _starting = false;
   bool _scoring = false;
+
+  /// Clock ran out: answers freeze; a failed scoring can only be
+  /// retried as-is, never edited past the limit.
+  bool _timeExpired = false;
   MockExamResult? _result;
   String? _runError;
 
@@ -131,19 +135,10 @@ class _MockExamScreenState extends State<MockExamScreen> {
         _result = null;
         _phase = _Phase.running;
         _secondsLeft = (_minutes < 1 ? 1 : _minutes) * 60;
+        _timeExpired = false;
         _starting = false;
       });
-      _timer?.cancel();
-      _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-        if (!mounted) return;
-        if (_secondsLeft <= 1) {
-          _timer?.cancel();
-          setState(() => _secondsLeft = 0);
-          _finish();
-        } else {
-          setState(() => _secondsLeft--);
-        }
-      });
+      _startTimer();
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -155,10 +150,29 @@ class _MockExamScreenState extends State<MockExamScreen> {
     }
   }
 
+  void _startTimer() {
+    _timer?.cancel();
+    if (_secondsLeft <= 0) return;
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      if (_secondsLeft <= 1) {
+        _timer?.cancel();
+        setState(() {
+          _secondsLeft = 0;
+          _timeExpired = true;
+        });
+        _finish();
+      } else {
+        setState(() => _secondsLeft--);
+      }
+    });
+  }
+
   Future<void> _finish() async {
     final session = _session;
     if (session == null || _scoring || _phase != _Phase.running) return;
-    _timer?.cancel();
+    // The clock keeps running while scoring is in flight: cancelling
+    // it here meant a failed scoring handed back unlimited time.
     setState(() {
       _scoring = true;
       _runError = null;
@@ -171,6 +185,7 @@ class _MockExamScreenState extends State<MockExamScreen> {
         ],
       );
       if (!mounted) return;
+      _timer?.cancel();
       setState(() {
         _result = result;
         _phase = _Phase.result;
@@ -195,6 +210,7 @@ class _MockExamScreenState extends State<MockExamScreen> {
       _result = null;
       _answers.clear();
       _index = 0;
+      _timeExpired = false;
       _runError = null;
     });
   }
@@ -232,8 +248,12 @@ class _MockExamScreenState extends State<MockExamScreen> {
         _minutesTouched = true;
       }),
       onStart: _start,
-      onAnswer: (questionIndex, optionIndex) =>
-          setState(() => _answers[questionIndex] = optionIndex),
+      onAnswer: (questionIndex, optionIndex) {
+        // Frozen while scoring is in flight (the snapshot already
+        // left) and after the clock runs out.
+        if (_phase != _Phase.running || _scoring || _timeExpired) return;
+        setState(() => _answers[questionIndex] = optionIndex);
+      },
       onGoTo: (index) => setState(() => _index = index),
       onFinish: _finish,
       onReset: _reset,

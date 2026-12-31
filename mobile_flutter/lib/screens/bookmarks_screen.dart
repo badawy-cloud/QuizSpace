@@ -30,6 +30,8 @@ class _BookmarksScreenState extends State<BookmarksScreen> {
   List<BookmarkedQuiz> _items = const [];
   bool _loading = true;
   bool _failed = false;
+  String? _failureMessage;
+  int _loadGeneration = 0;
 
   @override
   void initState() {
@@ -38,22 +40,32 @@ class _BookmarksScreenState extends State<BookmarksScreen> {
   }
 
   Future<void> _load() async {
+    final generation = ++_loadGeneration;
     if (mounted) {
       setState(() {
-        _loading = true;
+        _loading = _items.isEmpty;
         _failed = false;
+        _failureMessage = null;
       });
     }
     try {
       final result = await widget.repository.loadBookmarks();
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() => _items = result.items);
-    } catch (_) {
-      // Edge not deployed yet, offline, session hiccup — one honest state
-      // with a retry, never a crash or an empty list pretending to be real.
-      if (mounted) setState(() => _failed = true);
+    } catch (error) {
+      // One honest state with a retry, naming the real cause.
+      if (mounted && generation == _loadGeneration) {
+        setState(() {
+          _failed = true;
+          _failureMessage = error is MobileSessionException
+              ? error.message
+              : null;
+        });
+      }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _loading = false);
+      }
     }
   }
 
@@ -70,7 +82,7 @@ class _BookmarksScreenState extends State<BookmarksScreen> {
   }
 
   Future<void> _remove(BookmarkedQuiz item) async {
-    final previous = _items;
+    final removedIndex = _items.indexWhere((row) => row.quizId == item.quizId);
     setState(() => _items = [
           for (final row in _items)
             if (row.quizId != item.quizId) row
@@ -82,11 +94,22 @@ class _BookmarksScreenState extends State<BookmarksScreen> {
           content: Text(item.quiz == null
               ? 'اتشال من المحفوظة.'
               : 'اتشال «${item.quiz!.title}» من المحفوظة.')));
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
-      setState(() => _items = previous);
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('تعذر إزالته من المحفوظة دلوقتي. جرّب تاني.')));
+      // Re-insert only this item: restoring a whole snapshot would
+      // resurrect other bookmarks removed successfully meanwhile.
+      setState(() {
+        if (!_items.any((row) => row.quizId == item.quizId)) {
+          final restored = [..._items];
+          restored.insert(
+              removedIndex.clamp(0, restored.length), item);
+          _items = restored;
+        }
+      });
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(error is MobileSessionException
+              ? error.message
+              : 'تعذر إزالته من المحفوظة دلوقتي. جرّب تاني.')));
     }
   }
 
@@ -96,6 +119,7 @@ class _BookmarksScreenState extends State<BookmarksScreen> {
       items: _items,
       loading: _loading,
       failed: _failed,
+      failureMessage: _failureMessage,
       onRefresh: _load,
       onOpen: _open,
       onRemove: _remove,
@@ -110,6 +134,7 @@ class BookmarksView extends StatelessWidget {
     required this.items,
     required this.loading,
     required this.failed,
+    this.failureMessage,
     required this.onRefresh,
     required this.onOpen,
     required this.onRemove,
@@ -118,6 +143,7 @@ class BookmarksView extends StatelessWidget {
   final List<BookmarkedQuiz> items;
   final bool loading;
   final bool failed;
+  final String? failureMessage;
   final Future<void> Function() onRefresh;
   final ValueChanged<BookmarkedQuiz> onOpen;
   final ValueChanged<BookmarkedQuiz> onRemove;
@@ -164,7 +190,7 @@ class BookmarksView extends StatelessWidget {
             else if (failed)
               QsErrorState(
                 title: 'تعذر تحميل المحفوظة',
-                body:
+                body: failureMessage ??
                     'يمكن الاتصال أو الخدمة لسه بتتفعّل على السيرفر. اتأكد من الإنترنت وجرّب تاني.',
                 onRetry: () => onRefresh(),
               )

@@ -65,9 +65,20 @@ class QuizSolveScreen extends StatefulWidget {
 class _QuizSolveScreenState extends State<QuizSolveScreen> {
   QuizDetailModel? _quiz;
   List<String?> _answers = const [];
+
+  /// The option position actually tapped per page. Answers travel as
+  /// text, but two options can carry the same text: deriving the pick
+  /// back with indexOf then highlights (and checks) the first twin
+  /// instead of the one the learner pressed.
+  final Map<int, int> _selectedIndexes = <int, int>{};
   Object? _error;
   bool _loading = true;
   bool _submitting = false;
+
+  /// The clock ran out. From here answers are frozen as they stand:
+  /// if the automatic submit fails, the only move left is retrying
+  /// the submit, never answering past the limit.
+  bool _timeExpired = false;
 
   /// Questions the server says are essays, so the review can say «في انتظار
   /// التصحيح» instead of leaving them looking unanswered.
@@ -163,7 +174,10 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
       }
       if (_remainingSeconds <= 1) {
         timer.cancel();
-        setState(() => _remainingSeconds = 0);
+        setState(() {
+          _remainingSeconds = 0;
+          _timeExpired = true;
+        });
         _submit();
         return;
       }
@@ -171,14 +185,23 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
     });
   }
 
-  void _selectAnswer(String answer) {
+  void _selectAnswer(String answer, [int? tappedIndex]) {
     // One tap commits the answer and freezes that question, the way the site
     // behaves: the choice is fixed, the feedback is fixed with it, and a later
     // tap cannot change either. Daily quizzes are the exception on the site and
     // are handled where the option colours are drawn.
+    if (_timeExpired || _submitting) return;
     if (_answers[_page] != null) return;
     final question = _quiz?.questions[_page];
-    final selectedIndex = question?.options.indexOf(answer) ?? -1;
+    // The tapped position wins over a text lookup: duplicate option
+    // texts would otherwise check and highlight the first twin.
+    final selectedIndex = tappedIndex != null &&
+            question != null &&
+            tappedIndex >= 0 &&
+            tappedIndex < question.options.length &&
+            question.options[tappedIndex] == answer
+        ? tappedIndex
+        : question?.options.indexOf(answer) ?? -1;
     final willCheck = selectedIndex >= 0 && !_checking.contains(_page);
     _pickedAt[_page] = DateTime.now();
     // The pick and the «جارٍ التحقق» mark land in one setState: two
@@ -186,6 +209,7 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
     // nothing — no frame is drawn between them either way.
     setState(() {
       _answers[_page] = answer;
+      if (selectedIndex >= 0) _selectedIndexes[_page] = selectedIndex;
       if (willCheck) {
         _checking.add(_page);
         _checkFailed.remove(_page);
@@ -249,7 +273,8 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
     final question = _quiz?.questions[page];
     final answer = page < _answers.length ? _answers[page] : null;
     if (question == null || answer == null) return;
-    final selectedIndex = question.options.indexOf(answer);
+    final selectedIndex =
+        _selectedIndexes[page] ?? question.options.indexOf(answer);
     if (selectedIndex < 0) return;
     await _checkAnswer(page, selectedIndex);
   }
@@ -257,6 +282,13 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
   Future<void> _next() async {
     final quiz = _quiz;
     if (quiz == null) return;
+    // Time is out and the automatic submit did not land: this button
+    // is the retry, from whichever page the clock stopped on — an
+    // unanswered page must not trap the attempt with no way to save.
+    if (_timeExpired) {
+      await _submit();
+      return;
+    }
     if (_answers[_page] == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('اختار إجابة الأول عشان تكمل.')),
@@ -276,6 +308,7 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
   }
 
   void _answerEssay(int page, String text) {
+    if (_timeExpired || _submitting) return;
     if (page < 0 || page >= _answers.length) return;
     final wasAnswered = _answers[page] != null;
     // The text itself is always recorded — submit, next, a tab switch
@@ -365,7 +398,11 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
           content: Text(
             error is MobileSessionException
                 ? error.message
-                : 'تعذر حفظ المحاولة. حاول مرة أخرى.',
+                : error is TimeoutException
+                    ? 'الخادم اتأخر في الرد وحفظ المحاولة ما اتأكدش. دوس إنهاء وحفظ تاني، نفس المحاولة مش هتتحسب مرتين.'
+                    : error is SocketException
+                        ? 'مفيش اتصال بالخادم. إجاباتك لسه هنا، وصّل النت ودوس إنهاء وحفظ تاني.'
+                        : 'تعذر حفظ المحاولة. إجاباتك لسه هنا، حاول مرة أخرى.',
           ),
         ),
       );
@@ -412,7 +449,8 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
         if (key == null) continue;
         final chosen = index < _answers.length ? _answers[index] : null;
         if (chosen == null) continue;
-        final chosenIndex = quiz.questions[index].options.indexOf(chosen);
+        final chosenIndex = _selectedIndexes[index] ??
+            quiz.questions[index].options.indexOf(chosen);
         if (chosenIndex < 0) continue;
         verdicts[index] = chosenIndex == key;
         // The review carries the same reveal the check does; keeping it here
@@ -450,6 +488,39 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
     }
   }
 
+  bool get _hasUnsavedAnswers =>
+      _result == null && _answers.any((answer) => answer != null);
+
+  /// Leaving mid-attempt throws the answers away — there is no resume
+  /// draft — so a stray tap on «خروج» or the system back asks first
+  /// once anything is answered. An untouched paper exits silently.
+  Future<void> _confirmExit() async {
+    if (!_hasUnsavedAnswers) {
+      Navigator.of(context).pop();
+      return;
+    }
+    final leave = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('تخرج من الاختبار؟'),
+        content: const Text(
+          'إجاباتك لسه ما اتحفظتش، ولو خرجت دلوقتي هتضيع وهتبدأ من الأول.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('كمّل الحل'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('اخرج وامسح إجاباتي'),
+          ),
+        ],
+      ),
+    );
+    if (leave == true && mounted) Navigator.of(context).pop();
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
@@ -480,7 +551,12 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
             child: Center(
               child: QsErrorState(
                 title: 'تعذر فتح الاختبار',
-                body: 'الاختبار ده محتاج اتصال بالإنترنت. جرّب تفتحه تاني.',
+                // The real cause, not a blanket «no internet»: a deleted
+                // quiz or an expired session reads differently and the
+                // member's next move differs with it.
+                body: _error is MobileSessionException
+                    ? (_error as MobileSessionException).message
+                    : 'الاختبار ده محتاج اتصال بالإنترنت. جرّب تفتحه تاني.',
                 onRetry: () {
                   setState(() {
                     _loading = true;
@@ -500,6 +576,7 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
       return QuizResultView(
         quiz: quiz,
         answers: _answers,
+        selectedIndexes: _selectedIndexes,
         verdicts: _verdicts,
         reveals: _reveals,
         essayQuestions: _essayQuestions,
@@ -548,25 +625,34 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
       );
     }
 
-    return QuizSolveView(
-      challenge: widget.challenge,
-      quiz: quiz,
-      page: _page,
-      answers: _answers,
-      verdicts: _verdicts,
-      reveals: _reveals,
-      checking: _checking,
-      failedChecks: _checkFailed,
-      checkFailureReasons: _checkFailureReasons,
-      pickedAt: _pickedAt,
-      remainingSeconds: _remainingSeconds,
-      submitting: _submitting,
-      onSelect: _selectAnswer,
-      onEssayChanged: _answerEssay,
-      onNext: _next,
-      onPrevious: _previous,
-      onRetryCheck: _retryCheck,
-      onExit: () => Navigator.of(context).pop(),
+    return PopScope(
+      canPop: !_hasUnsavedAnswers,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _confirmExit();
+      },
+      child: QuizSolveView(
+        challenge: widget.challenge,
+        quiz: quiz,
+        page: _page,
+        answers: _answers,
+        selectedIndexes: _selectedIndexes,
+        verdicts: _verdicts,
+        reveals: _reveals,
+        checking: _checking,
+        failedChecks: _checkFailed,
+        checkFailureReasons: _checkFailureReasons,
+        pickedAt: _pickedAt,
+        remainingSeconds: _remainingSeconds,
+        submitting: _submitting,
+        timeExpired: _timeExpired,
+        onSelect: (answer) => _selectAnswer(answer),
+        onSelectOption: _selectAnswer,
+        onEssayChanged: _answerEssay,
+        onNext: _next,
+        onPrevious: _previous,
+        onRetryCheck: _retryCheck,
+        onExit: _confirmExit,
+      ),
     );
   }
 }
@@ -583,6 +669,7 @@ class QuizSolveView extends StatefulWidget {
     required this.quiz,
     required this.page,
     required this.answers,
+    this.selectedIndexes = const <int, int>{},
     required this.verdicts,
     this.reveals = const <int, QuizAnswerCheck>{},
     required this.checking,
@@ -591,12 +678,14 @@ class QuizSolveView extends StatefulWidget {
     this.pickedAt = const <int, DateTime>{},
     required this.remainingSeconds,
     required this.onSelect,
+    this.onSelectOption,
     this.onEssayChanged,
     required this.onNext,
     required this.onPrevious,
     required this.onExit,
     this.onRetryCheck,
     this.submitting = false,
+    this.timeExpired = false,
     this.challenge = false,
   });
 
@@ -607,6 +696,10 @@ class QuizSolveView extends StatefulWidget {
   final QuizDetailModel quiz;
   final int page;
   final List<String?> answers;
+
+  /// Tapped option position per page, so duplicate option texts
+  /// highlight the tile that was actually pressed.
+  final Map<int, int> selectedIndexes;
 
   /// Server verdict per question page; empty until check_answer answers.
   final Map<int, bool> verdicts;
@@ -630,6 +723,9 @@ class QuizSolveView extends StatefulWidget {
   final int remainingSeconds;
   final ValueChanged<String> onSelect;
 
+  /// Same pick with its option position. Preferred when present.
+  final void Function(String answer, int optionIndex)? onSelectOption;
+
   /// A written answer, as the player types it. Null in the capture-only views,
   /// where nothing is being answered.
   final void Function(int page, String text)? onEssayChanged;
@@ -637,6 +733,9 @@ class QuizSolveView extends StatefulWidget {
   final VoidCallback onPrevious;
   final VoidCallback onExit;
   final bool submitting;
+
+  /// Clock at zero: the bottom button is a submit retry from any page.
+  final bool timeExpired;
 
   static const letters = ['أ', 'ب', 'ج', 'د', 'هـ', 'و', 'ز', 'ح'];
 
@@ -915,8 +1014,9 @@ class _SolveBody extends StatelessWidget {
     final page = view.page;
     final question = quiz.questions[page];
     final selected = view.answers.length > page ? view.answers[page] : null;
-    final selectedIndex =
-        selected == null ? -1 : question.options.indexOf(selected);
+    final selectedIndex = selected == null
+        ? -1
+        : view.selectedIndexes[page] ?? question.options.indexOf(selected);
     // The site shows right or wrong the moment an answer is committed, in every
     // mode except the daily quiz: there the key stays private until the server
     // has verified the submission, so the pick is highlighted and nothing is
@@ -1192,8 +1292,12 @@ class _SolveBody extends StatelessWidget {
                           dimmed: revealed &&
                               i != selectedIndex &&
                               i != revealedIndex,
-                                        onTap: () =>
-                                            view.onSelect(question.options[i]),
+                                        onTap: () => view.onSelectOption !=
+                                                null
+                                            ? view.onSelectOption!(
+                                                question.options[i], i)
+                                            : view.onSelect(
+                                                question.options[i]),
                         ),
                       ),
                     ),
@@ -1304,7 +1408,8 @@ class _SolveBottomBar extends StatelessWidget {
     final t = context.qs;
     final page = view.page;
     final total = view.quiz.questions.length;
-    final last = page == total - 1;
+    // Expired time turns the button into the submit retry on any page.
+    final last = page == total - 1 || view.timeExpired;
     return Container(
       padding: EdgeInsets.fromLTRB(
         QsSpace.page,
@@ -1692,6 +1797,9 @@ class _FlashcardsDeck extends StatelessWidget {
   /// still the server's alone.
   String? _revealedAnswer(QuizQuestionModel question) {
     if (question.isEssay) return null;
+    // Daily quizzes are server-only until the submission is verified:
+    // the deck must not become a side door to the key.
+    if (quiz.id.trim().toLowerCase().startsWith('daily-')) return null;
     final key = question.correctIndex;
     if (key != null && key >= 0 && key < question.options.length) {
       return question.options[key];
@@ -2175,6 +2283,7 @@ class QuizResultView extends StatefulWidget {
     super.key,
     required this.quiz,
     required this.answers,
+    this.selectedIndexes = const <int, int>{},
     required this.verdicts,
     this.reveals = const <int, QuizAnswerCheck>{},
     required this.result,
@@ -2194,6 +2303,9 @@ class QuizResultView extends StatefulWidget {
 
   final QuizDetailModel quiz;
   final List<String?> answers;
+
+  /// Tapped option position per question (duplicate texts stay honest).
+  final Map<int, int> selectedIndexes;
   final Map<int, bool> verdicts;
 
   /// What the server sent with each verdict: the right option's position, its
@@ -2594,6 +2706,7 @@ class _QuizResultViewState extends State<QuizResultView> {
                             question: widget.quiz.questions[i],
                       answer:
                           i < widget.answers.length ? widget.answers[i] : null,
+                            chosenIndex: widget.selectedIndexes[i],
                             verdict: widget.verdicts[i],
                             reveal: widget.reveals[i],
                             essay: widget.essayQuestions.contains(i),
@@ -2632,6 +2745,7 @@ class _ReviewCard extends StatelessWidget {
     required this.index,
     required this.question,
     required this.answer,
+    this.chosenIndex,
     this.verdict,
     this.reveal,
     this.essay = false,
@@ -2644,6 +2758,9 @@ class _ReviewCard extends StatelessWidget {
   final int index;
   final QuizQuestionModel question;
   final String? answer;
+
+  /// Tapped option position, when the solve screen recorded it.
+  final int? chosenIndex;
 
   /// The server's verdict for this question, or null when nothing settled it.
   /// Null means unknown, never "wrong".
@@ -2670,7 +2787,9 @@ class _ReviewCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.qs;
     final chosen = answer;
-    final correctIndex = chosen == null ? -1 : question.options.indexOf(chosen);
+    final correctIndex = chosen == null
+        ? -1
+        : chosenIndex ?? question.options.indexOf(chosen);
     final correct = verdict == true;
     final pending = essay && verdict == null;
     final unknown = verdict == null && !essay;

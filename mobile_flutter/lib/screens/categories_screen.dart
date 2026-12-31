@@ -95,6 +95,11 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
   bool _hasMore = false;
   bool _loadingMore = false;
 
+  /// Raw server offset: advances by the page as fetched, before
+  /// dedupe, so a shifted window cannot stall «عرض المزيد» forever.
+  int _nextOffset = 0;
+  int _loadGeneration = 0;
+
   @override
   void initState() {
     super.initState();
@@ -102,22 +107,27 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
   }
 
   Future<void> _load() async {
+    if (!mounted) return;
+    final generation = ++_loadGeneration;
     setState(() {
-      _loading = true;
+      _loading = _quizzes.isEmpty;
       _error = null;
     });
     try {
       final quizzes = await widget.repository.loadCategoryQuizzes();
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _quizzes = quizzes;
+        _nextOffset = quizzes.length;
         _hasMore = quizzes.length >= 40;
         _loading = false;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
-        _error = 'مش قادرين نجيب الاختبارات دلوقتي. جرّب تاني بعد شوية.';
+        _error = error is MobileSessionException
+            ? error.message
+            : 'مش قادرين نجيب الاختبارات دلوقتي. جرّب تاني بعد شوية.';
         _loading = false;
       });
     }
@@ -128,7 +138,7 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
     setState(() => _loadingMore = true);
     try {
       final page =
-          await widget.repository.loadCategoryQuizzes(offset: _quizzes.length);
+          await widget.repository.loadCategoryQuizzes(offset: _nextOffset);
       if (!mounted) return;
       setState(() {
         final known = _quizzes.map((quiz) => quiz.id).toSet();
@@ -136,12 +146,17 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
           ..._quizzes,
           ...page.where((quiz) => !known.contains(quiz.id)),
         ];
+        _nextOffset += page.length;
         _hasMore = page.length >= 40;
         _loadingMore = false;
       });
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
       setState(() => _loadingMore = false);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(error is MobileSessionException
+              ? error.message
+              : 'تعذر تحميل المزيد دلوقتي. جرّب تاني.')));
     }
   }
 

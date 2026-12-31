@@ -47,6 +47,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   Timer? _debounce;
   List<QuizModel> _quizzes = const [];
   bool _loading = true;
+  bool _navBusy = false;
   Object? _error;
   String _category = _allCategories;
   String _tag = _allTags;
@@ -174,10 +175,12 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
             content: Text('مقدرناش نحذفه. يمكن مش من اختباراتك.')));
       }
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('الحذف مش متاح دلوقتي، جرّب تاني.')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(error is MobileSessionException
+              ? error.message
+              : 'الحذف مش متاح دلوقتي، جرّب تاني.')));
     }
   }
 
@@ -203,10 +206,11 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     }
     // Someone else's quiz is the admin editor's, and the gate above only lets an
     // admin reach this branch.
-    Navigator.of(context).push(QsRoute(
+    await Navigator.of(context).push(QsRoute(
       builder: (_) => AdminQuizEditorScreen(
           repository: widget.repository, initialQuizId: quiz.id),
     ));
+    if (mounted) _load();
   }
 
   @override
@@ -257,30 +261,45 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     });
   }
 
+  int _loadGeneration = 0;
+
   Future<void> _load() async {
+    if (!mounted) return;
+    // Generation guard: a slow earlier search must not overwrite a
+    // newer one's results (or clear its loading state).
+    final generation = ++_loadGeneration;
     setState(() {
-      _loading = true;
+      _loading = _quizzes.isEmpty;
       _error = null;
     });
     try {
       final quizzes = await widget.repository
           .loadPublicQuizzes(search: _searchController.text, limit: 40);
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _quizzes = quizzes;
       });
     } catch (error) {
-      if (mounted) setState(() => _error = error);
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _error = error);
+      }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _loading = false);
+      }
     }
   }
 
   void _open(QuizModel quiz) {
-    Navigator.of(context).push(QsRoute(
-      builder: (_) =>
-          QuizSolveScreen(repository: widget.repository, quizId: quiz.id),
-    ));
+    // A double tap must not stack two solve screens.
+    if (_navBusy) return;
+    _navBusy = true;
+    Navigator.of(context)
+        .push(QsRoute(
+          builder: (_) =>
+              QuizSolveScreen(repository: widget.repository, quizId: quiz.id),
+        ))
+        .whenComplete(() => _navBusy = false);
   }
 
   void _openCreator(QuizModel quiz) {
@@ -430,7 +449,9 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       else if (_error != null)
         QsErrorState(
           title: 'تعذر تحميل الاختبارات العامة',
-          body: 'اتأكد من الاتصال وجرّب تاني.',
+          body: _error is MobileSessionException
+              ? (_error as MobileSessionException).message
+              : 'اتأكد من الاتصال وجرّب تاني.',
           onRetry: _load,
         )
       else if (quizzes.isEmpty)
