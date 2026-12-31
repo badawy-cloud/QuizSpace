@@ -237,6 +237,7 @@ class _AuthGateState extends State<_AuthGate> with WidgetsBindingObserver {
     );
     _push = PushService(repository: _repository);
     _user = _repository.currentUser;
+    OfflineQueue.instance.setActiveOwner(_admitted(_user) ? _user!.uid : null);
     if (_admitted(_user)) {
       _push.start();
       // Results played offline in a previous run sync now if the
@@ -264,6 +265,8 @@ class _AuthGateState extends State<_AuthGate> with WidgetsBindingObserver {
   void _onAuthChanged(firebase.User? user) {
     if (!mounted) return;
     final wasAdmitted = _admitted(_user);
+    // The pending badge counts only the signed-in account's events.
+    OfflineQueue.instance.setActiveOwner(_admitted(user) ? user!.uid : null);
     if (!_admitted(user)) {
       _push.stop();
     } else {

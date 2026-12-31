@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { getQuizzes } from '../lib/db';
 import { initAppOrigin } from '../lib/origin';
 import type { Quiz } from '../types';
@@ -7,17 +7,23 @@ type QuizDetectedHandler = (quizId: string) => void;
 
 export function useQuizCatalog() {
   const [quizzes, setQuizzes] = useState<Quiz[]>([]);
-  const [isLoadingQuizzes, setIsLoadingQuizzes] = useState(false);
+  // The catalog has not landed yet on first paint: screens must show their
+  // loading state, not a confident empty catalog (home stats read 0/0/0/0).
+  const [isLoadingQuizzes, setIsLoadingQuizzes] = useState(true);
 
+  // Tab changes refetch the catalog, so reads overlap: only the newest read may
+  // land, or a slow earlier answer overwrites a fresher catalog (and its stats).
+  const catalogReadRef = useRef(0);
   const fetchQuizzesList = useCallback(async () => {
+    const read = ++catalogReadRef.current;
     setIsLoadingQuizzes(true);
     try {
       const data = await getQuizzes();
-      setQuizzes(data);
+      if (read === catalogReadRef.current) setQuizzes(data);
     } catch (error) {
       console.error('Error fetching quizzes:', error);
     } finally {
-      setIsLoadingQuizzes(false);
+      if (read === catalogReadRef.current) setIsLoadingQuizzes(false);
     }
   }, []);
 

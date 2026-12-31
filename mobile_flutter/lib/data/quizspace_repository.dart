@@ -126,6 +126,10 @@ class QuizSpaceRepository {
   QuizSpaceRepository(
       {required this.supabaseUrl, required this.supabaseAnonKey}) {
     _registerOfflineHandlers();
+    // A flush must stop if its owner signs out or another account
+    // signs in mid-pass: the handlers below send with the current
+    // account's token, never the event owner's.
+    OfflineQueue.instance.ownerStillActive = (uid) => _currentUid == uid;
     ConnectivityService.instance.online.addListener(_onConnectivityChanged);
   }
 
@@ -300,6 +304,7 @@ class QuizSpaceRepository {
   Future<void> _sendOrQueue(
       String type, Map<String, dynamic> payload, Future<void> Function() send,
       {String? dedupeKey}) async {
+    final uid = _currentUid;
     final intent = {
       ...payload,
       if (dedupeKey != null) 'dedupe_key': dedupeKey,
@@ -312,6 +317,12 @@ class QuizSpaceRepository {
       await send();
     } on OfflineNetworkException {
       if (!await _enqueueOffline(type, intent)) rethrow;
+      return;
+    }
+    // The server accepted the newer intent: a stale queued copy of
+    // the same thing must not flush later and overwrite it.
+    if (dedupeKey != null && uid != null && uid.isNotEmpty) {
+      await OfflineQueue.instance.removeByDedupeKey(uid, dedupeKey);
     }
   }
 
@@ -900,7 +911,7 @@ class QuizSpaceRepository {
         'bookmark_add',
         {'quiz_id': quizId.trim()},
         () => _addBookmarkNow(quizId),
-        dedupeKey: 'bookmark_add_${quizId.trim()}',
+        dedupeKey: 'bookmark_${quizId.trim()}',
       );
 
   Future<void> _addBookmarkNow(String quizId) async {
@@ -912,7 +923,7 @@ class QuizSpaceRepository {
         'bookmark_remove',
         {'quiz_id': quizId.trim()},
         () => _removeBookmarkNow(quizId),
-        dedupeKey: 'bookmark_remove_${quizId.trim()}',
+        dedupeKey: 'bookmark_${quizId.trim()}',
       );
 
   Future<void> _removeBookmarkNow(String quizId) async {
@@ -2441,8 +2452,15 @@ class QuizSpaceRepository {
 
   Future<NotificationPreferences> saveNotificationPreferences(
       NotificationPreferences preferences) async {
+    final uid = _currentUid;
     try {
-      return await _saveNotificationPreferencesNow(preferences);
+      final saved = await _saveNotificationPreferencesNow(preferences);
+      // A queued older choice must not overwrite this accepted one.
+      if (uid != null && uid.isNotEmpty) {
+        await OfflineQueue.instance
+            .removeByDedupeKey(uid, 'notification_prefs');
+      }
+      return saved;
     } on OfflineNetworkException {
       // The choice is durable locally and lands in the background; a
       // later change replaces it in the queue (same dedupe key).
@@ -2781,9 +2799,12 @@ class QuizSpaceRepository {
     if (uid == null || uid.isEmpty) return 0;
     var landed = 0;
     Future<void> attempt(Future<void> Function() read) async {
+      // Account switched mid-refresh: reads now answer for the new
+      // account and must not be cached under the old one's keys.
+      if (_currentUid != uid) return;
       try {
         await read();
-        landed++;
+        if (_currentUid == uid) landed++;
       } catch (_) {}
     }
 
@@ -2798,7 +2819,7 @@ class QuizSpaceRepository {
     }
     await attempt(() async {
       final progress = await loadSecretWordProgress();
-      if (progress != null) {
+      if (progress != null && _currentUid == uid) {
         await SecretWordProgressStore().save(uid, progress);
       }
     });
@@ -2830,10 +2851,12 @@ class QuizSpaceRepository {
           },
       ];
     });
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('qs_sync_snapshot_$uid', jsonEncode(snapshot));
-    } catch (_) {}
+    if (_currentUid == uid) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('qs_sync_snapshot_$uid', jsonEncode(snapshot));
+      } catch (_) {}
+    }
     return landed;
   }
 
@@ -2982,12 +3005,15 @@ class QuizSpaceRepository {
   /// a connection that just dropped) simply means this quiz stays
   /// online-only, exactly as before.
   Future<void> _prefetchQuizOfflinePack(String quizId) {
-    final running = _packFetches[quizId];
+    // Keyed by account too: a fetch started for the previous
+    // account must not stand in for this one's pack.
+    final key = '${_currentUid ?? ''}:$quizId';
+    final running = _packFetches[key];
     if (running != null) return running;
     final future = _fetchQuizOfflinePack(quizId).whenComplete(() {
-      _packFetches.remove(quizId);
+      _packFetches.remove(key);
     });
-    _packFetches[quizId] = future;
+    _packFetches[key] = future;
     return future;
   }
 
@@ -2999,6 +3025,10 @@ class QuizSpaceRepository {
           action: 'quiz_offline_pack', quizId: quizId);
       final quiz = _asMap(payload['quiz']);
       if (quiz == null) return;
+      // Signed out (or switched) while fetching: saving now would
+      // resurrect an answer key after sign-out cleared them, or
+      // file the new account's pack under the old account.
+      if (_currentUid != uid) return;
       await QuizOfflinePackStore.instance.save(QuizOfflinePack(
         quizId: quizId,
         ownerUid: uid,

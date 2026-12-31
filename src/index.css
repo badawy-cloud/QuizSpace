@@ -115,9 +115,16 @@
 
 html {
   font-family: var(--font-sans);
-  direction: rtl;
   min-height: 100%;
 }
+
+/* Direction follows the language the member picked (LocaleContext sets the
+   dir attribute). A hard-coded `direction: rtl` here outranked that attribute,
+   so the English UI still laid out right-to-left: trailing full stops jumped
+   to the start of English subtitles, number badges read word-before-number,
+   and filter rows anchored to the wrong edge. */
+html[dir="rtl"] { direction: rtl; }
+html[dir="ltr"] { direction: ltr; }
 
 html:not(.dark) {
   /* Warm-white sheet: white surfaces on an ivory canvas, ink-green text.

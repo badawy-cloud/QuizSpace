@@ -567,7 +567,7 @@ export function InteractiveQuizCard({
                 <span>{quiz.avgRating} ({quiz.ratingsCount})</span>
               </div>
             ) : (
-              <span className="text-xs text-slate-400 bg-slate-50 dark:bg-slate-800/40 px-2 py-0.5 rounded-md font-bold">{t?.unrated || (isAr ? 'لم يقيّم' : 'Unrated')}</span>
+              <span dir={isAr ? 'rtl' : 'ltr'} className="text-xs tracking-normal [word-spacing:0.15em] text-slate-400 bg-slate-50 dark:bg-slate-800/40 px-2 py-0.5 rounded-md font-bold">{t?.unrated || (isAr ? 'لم يقيّم' : 'Unrated')}</span>
             )}
             {quiz.category && (
               <span className="inline-flex items-center gap-1 text-xs font-extrabold text-[#007472] dark:text-[#2AC3BB] dark:text-[#007472] dark:text-[#2AC3BB] bg-[#007472]/10 dark:bg-[#2AC3BB]/10 px-2 py-0.5 rounded-lg">
@@ -729,7 +729,7 @@ export function InteractiveQuizCard({
               <span>{quiz.avgRating} ({quiz.ratingsCount})</span>
             </div>
           ) : (
-            <span className="uipro-pill-badge text-slate-400 bg-slate-100 dark:bg-slate-800/60 border border-slate-200/60 dark:border-slate-700/50">{t?.unrated || (isAr ? 'جديد' : 'New')}</span>
+            <span dir={isAr ? 'rtl' : 'ltr'} className="uipro-pill-badge tracking-normal [word-spacing:0.15em] text-slate-400 bg-slate-100 dark:bg-slate-800/60 border border-slate-200/60 dark:border-slate-700/50">{t?.unrated || (isAr ? 'جديد' : 'New')}</span>
           )}
         </div>
 

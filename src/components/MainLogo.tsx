@@ -108,7 +108,7 @@ export const MainLogo = ({ className = '', size = 'md', showText = true }: MainL
       {showText && (
         <span
           dir="ltr"
-          className={`inline-flex items-baseline whitespace-nowrap font-display font-black tracking-tight ${currentSize.text} [perspective:600px]`}
+          className={`inline-flex items-baseline whitespace-nowrap font-display font-black tracking-normal ${currentSize.text} [perspective:600px]`}
           style={{ direction: 'ltr', unicodeBidi: 'isolate' }}
           aria-hidden="true"
         >
@@ -126,7 +126,7 @@ export const MainLogo = ({ className = '', size = 'md', showText = true }: MainL
               {letter}
             </span>
           ))}
-          <span className="ms-1 inline-block h-1.5 w-1.5 rounded-full bg-[#EE8361] shadow-[0_0_8px_rgba(238,131,97,0.8)] align-middle transition-transform duration-300 group-hover:scale-125" />
+          <span className="ms-0.5 inline-block h-1.5 w-1.5 rounded-full bg-[#EE8361] shadow-[0_0_8px_rgba(238,131,97,0.8)] align-middle transition-transform duration-300 group-hover:scale-125" />
         </span>
       )}
     </div>

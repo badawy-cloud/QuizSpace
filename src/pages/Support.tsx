@@ -85,9 +85,9 @@ export default function Support({ lang }: SupportProps) {
           <h1 className="text-4xl md:text-6xl font-black text-slate-900 dark:text-white mb-6 tracking-tight">
             {isAr ? 'مركز الدعم الفني والخدمات' : 'Support & Assistance Hub'}
           </h1>
-          <p className="text-base md:text-lg text-slate-600 dark:text-slate-400 max-w-2xl mx-auto leading-relaxed font-medium">
+          <p dir={isAr ? 'rtl' : 'ltr'} className="text-base md:text-lg text-slate-600 dark:text-slate-400 max-w-2xl mx-auto leading-relaxed font-medium">
             {isAr
-              ? 'نحن هنا لضمان حصولك على أفضل تجربة تعليمية متميزة في QuizSpace. تواصل مع فريقنا الاحترافي في أي وقت.'
+              ? <>نحن هنا لضمان حصولك على أفضل تجربة تعليمية متميزة في <bdi>QuizSpace</bdi>. تواصل مع فريقنا الاحترافي في أي وقت.</>
               : 'We are here to ensure you get the best educational experience in QuizSpace. Connect with our professional team anytime.'}
           </p>
         </div>
@@ -172,7 +172,7 @@ export default function Support({ lang }: SupportProps) {
 
         {/* Footer Text */}
         <div className="support-footer text-center border-t border-slate-200 dark:border-slate-800 pt-10">
-          <p className="text-slate-500 dark:text-slate-400 text-sm font-bold tracking-wide">
+          <p dir={isAr ? 'rtl' : 'ltr'} className="text-slate-500 dark:text-slate-400 text-sm font-bold tracking-wide">
             {isAr ? '© 2026 QuizSpace - صنع بكل حب لدعم رحلتك التعليمية في العالم العربي ' : '© 2026 QuizSpace - Made with love to support your learning journey '}
           </p>
         </div>

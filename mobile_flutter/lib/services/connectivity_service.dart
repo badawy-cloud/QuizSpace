@@ -32,8 +32,13 @@ class ConnectivityService {
   bool get isOnline => online.value == true;
 
   Timer? _timer;
-  bool _probing = false;
   bool _started = false;
+  Future<bool>? _inFlightProbe;
+
+  /// Bumped by every real-traffic report (and stop): a probe that
+  /// started before the report describes an older road and must not
+  /// overwrite what the report just proved.
+  int _generation = 0;
 
   static const Duration _offlineInterval = Duration(seconds: 6);
   static const Duration _onlineInterval = Duration(seconds: 25);
@@ -46,23 +51,34 @@ class ConnectivityService {
 
   void stop() {
     _started = false;
+    _generation++;
     _timer?.cancel();
     _timer = null;
   }
 
   /// Probes now and reschedules the next probe from the result. Safe to
   /// call on app resume and after a failed request.
-  Future<bool> checkNow() async {
-    if (_probing) return isOnline;
-    _probing = true;
+  Future<bool> checkNow() {
+    final inFlight = _inFlightProbe;
+    if (inFlight != null) return inFlight;
+    final future = _checkNow();
+    _inFlightProbe = future;
+    return future.whenComplete(() {
+      if (identical(_inFlightProbe, future)) _inFlightProbe = null;
+    });
+  }
+
+  Future<bool> _checkNow() async {
+    final generation = _generation;
     var reachable = false;
     try {
       reachable = await _probe();
     } catch (_) {
       reachable = false;
-    } finally {
-      _probing = false;
     }
+    // A real request landed (or failed) while this probe was out:
+    // believe the traffic, not the older probe.
+    if (generation != _generation) return isOnline;
     _set(reachable);
     return reachable;
   }
@@ -70,12 +86,14 @@ class ConnectivityService {
   /// A real request just failed at the socket: believe it at once, then
   /// let the probe loop find the moment the connection comes back.
   void reportOffline() {
+    _generation++;
     _set(false);
   }
 
   /// A real request just landed: the connection is back whatever the
   /// last probe said.
   void reportOnline() {
+    _generation++;
     _set(true);
   }
 

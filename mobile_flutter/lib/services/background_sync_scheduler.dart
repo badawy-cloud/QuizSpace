@@ -24,14 +24,21 @@ class BackgroundSyncScheduler {
   static const String taskName = 'quizspaceSync';
 
   static bool _initialized = false;
+  static Future<void>? _initializing;
 
   /// Registers the periodic pass (15 minutes is Android's floor for
   /// periodic work) and remembers that expedited requests may be
   /// made. Safe to call on every launch: `keep` leaves the existing
   /// schedule untouched instead of resetting its clock.
-  static Future<void> initialize(void Function() callbackDispatcher) async {
-    if (_initialized || kIsWeb) return;
-    _initialized = true;
+  static Future<void> initialize(void Function() callbackDispatcher) {
+    if (_initialized || kIsWeb) return Future<void>.value();
+    // Coalesce concurrent launches, and let scheduleExpedited wait
+    // for this instead of registering work before WorkManager is up
+    // (which threw, was swallowed, and lost the expedited pass).
+    return _initializing ??= _initialize(callbackDispatcher);
+  }
+
+  static Future<void> _initialize(void Function() callbackDispatcher) async {
     try {
       await Workmanager().initialize(callbackDispatcher);
       await Workmanager().registerPeriodicTask(
@@ -43,10 +50,13 @@ class BackgroundSyncScheduler {
         backoffPolicy: BackoffPolicy.exponential,
         backoffPolicyDelay: const Duration(minutes: 1),
       );
+      _initialized = true;
     } catch (_) {
       // A phone that refuses background work still syncs in the
       // foreground; never let scheduling break a launch.
       _initialized = false;
+    } finally {
+      _initializing = null;
     }
   }
 
@@ -55,8 +65,11 @@ class BackgroundSyncScheduler {
   /// when connectivity returns even if the app is closed by then.
   /// `keep` coalesces a burst of enqueues into the pending pass.
   static void scheduleExpedited() {
-    if (!_initialized || kIsWeb) return;
+    if (kIsWeb) return;
     unawaited(() async {
+      final initializing = _initializing;
+      if (initializing != null) await initializing;
+      if (!_initialized) return;
       try {
         await Workmanager().registerOneOffTask(
           expeditedUniqueName,

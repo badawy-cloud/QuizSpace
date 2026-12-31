@@ -152,7 +152,9 @@ class QuizOfflinePackStore {
   // owner — nothing on-device can be — it only stops casual reading.
   static String _encode(String raw) {
     final bytes = utf8.encode(raw);
-    return 'v2:${base64Encode([for (var i = 0; i < bytes.length; i++) bytes[i] ^ 0x5A ^ (i & 0xFF)])}';
+    return 'v2:${base64Encode([
+          for (var i = 0; i < bytes.length; i++) bytes[i] ^ 0x5A ^ (i & 0xFF)
+        ])}';
   }
 
   static String _decode(String raw) {
@@ -169,6 +171,11 @@ class QuizOfflinePackStore {
     final index = await _index(prefs);
     index.remove(pack.quizId);
     index.add(pack.quizId);
+    // Index rows whose pack file is already gone (expired, cleared)
+    // must not count toward the shelf or evict a real pack.
+    index.removeWhere((quizId) =>
+        quizId != pack.quizId &&
+        prefs.getString('$_packPrefix$quizId') == null);
     while (index.length > maxPacks) {
       final evicted = index.removeAt(0);
       await prefs.remove('$_packPrefix$evicted');
@@ -191,13 +198,29 @@ class QuizOfflinePackStore {
     } catch (_) {
       pack = null;
     }
-    if (pack == null || pack.ownerUid != ownerUid) return null;
+    if (pack == null || pack.quizId != quizId) {
+      // Corrupt or mismatched row: take the key material off the
+      // phone instead of leaving it for a later load to trip over.
+      await _removePack(prefs, quizId);
+      return null;
+    }
+    if (pack.ownerUid != ownerUid) return null;
     final age = DateTime.now().millisecondsSinceEpoch - pack.fetchedAtMs;
-    if (age > maxAge.inMilliseconds) {
-      await prefs.remove('$_packPrefix$quizId');
+    // A future fetch time (clock moved, row tampered with) would
+    // otherwise keep the key alive indefinitely.
+    if (age < 0 || age > maxAge.inMilliseconds) {
+      await _removePack(prefs, quizId);
       return null;
     }
     return pack;
+  }
+
+  Future<void> _removePack(SharedPreferences prefs, String quizId) async {
+    await prefs.remove('$_packPrefix$quizId');
+    final index = await _index(prefs);
+    if (index.remove(quizId)) {
+      await prefs.setString(_indexKey, jsonEncode(index));
+    }
   }
 
   /// Sign-out takes every key off the phone with it.
@@ -205,6 +228,13 @@ class QuizOfflinePackStore {
     final prefs = await _prefs();
     for (final quizId in await _index(prefs)) {
       await prefs.remove('$_packPrefix$quizId');
+    }
+    // Orphans too: a pack written just before a kill (or after the
+    // index was lost) is not in the index, but load() would still
+    // find it by quiz id — sign-out must not leave answer keys
+    // behind just because the index never recorded them.
+    for (final key in prefs.getKeys().toList()) {
+      if (key.startsWith(_packPrefix)) await prefs.remove(key);
     }
     await prefs.remove(_indexKey);
   }

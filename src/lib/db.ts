@@ -935,7 +935,12 @@ async function fetchQuizCatalog(columns: string, limit: number = QUIZ_CATALOG_LI
       .order('created_at', { ascending: false })
       .limit(limit);
     if (error) {
-      console.error('Error fetching quizzes:', error);
+      // Surface the failure. Returning the sample quizzes as a successful read
+      // cached that empty catalog as fresh for the single-flight TTL and
+      // replaced the member's real catalog on screen, so home stats read
+      // 0/0/0/0 until a later navigation refetched. Callers keep the catalog
+      // they already hold when this throws.
+      throw error;
     } else {
       dbQuizzes = (data || []).map(mapQuizRow);
 

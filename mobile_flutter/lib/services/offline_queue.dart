@@ -133,8 +133,24 @@ class OfflineQueue {
   final Map<String, OfflineEventHandler> _handlers = {};
   List<OfflineEvent>? _events;
   bool _flushing = false;
-  bool _flushAgain = false;
+
+  /// Flushes asked for while a pass was already running, by owner,
+  /// with whether any of them forced. A single "again" flag used to
+  /// drop the second account's flush entirely when it signed in
+  /// mid-pass (its events then waited for the next reconnect/resume),
+  /// and dropped the force of a reconnect that landed mid-pass.
+  final Map<String, bool> _pendingFlushes = {};
   Timer? _retryTimer;
+
+  /// Whether [ownerUid] is still the signed-in account. Handlers send
+  /// with whoever is signed in *now*, so a flush that keeps going
+  /// after a sign-out/account switch would land the previous
+  /// account's results under the new account's token. The repository
+  /// installs this guard; null (tests, no auth) allows every flush.
+  bool Function(String ownerUid)? ownerStillActive;
+
+  String? _activeOwnerUid;
+  bool _hasActiveOwner = false;
 
   /// Flush order by kind: a quiz result the member is waiting on
   /// before game rewards, rewards before notification housekeeping.
@@ -154,9 +170,39 @@ class OfflineQueue {
     return (capped * jitter).round();
   }
 
-  /// How many events are waiting, for the offline banner. Counts every
-  /// account's events on this phone; flushing is still per-account.
+  /// How many events are waiting, for the offline banner. Once the
+  /// app names the signed-in account via [setActiveOwner], this
+  /// counts only that account's events: the next account on this
+  /// phone must not see the previous one's results counted as its
+  /// own, and signed out it counts none. Before any account is named
+  /// (tests) it counts everything queued.
   final ValueNotifier<int> pendingCount = ValueNotifier<int>(0);
+
+  /// Names the signed-in account (null when signed out) for
+  /// [pendingCount]. The events themselves stay queued either way.
+  void setActiveOwner(String? ownerUid) {
+    _hasActiveOwner = true;
+    _activeOwnerUid = (ownerUid == null || ownerUid.isEmpty) ? null : ownerUid;
+    final events = _events;
+    if (events != null) pendingCount.value = _countPending(events);
+  }
+
+  int _countPending(List<OfflineEvent> events) {
+    if (!_hasActiveOwner) return events.length;
+    final active = _activeOwnerUid;
+    if (active == null) return 0;
+    return events.where((event) => event.ownerUid == active).length;
+  }
+
+  bool _ownerActive(String ownerUid) {
+    final guard = ownerStillActive;
+    if (guard == null) return true;
+    try {
+      return guard(ownerUid);
+    } catch (_) {
+      return false;
+    }
+  }
 
   void registerHandler(String type, OfflineEventHandler handler) {
     _handlers[type] = handler;
@@ -201,13 +247,13 @@ class OfflineQueue {
       }
     }
     _events = events;
-    pendingCount.value = events.length;
+    pendingCount.value = _countPending(events);
     return events;
   }
 
   Future<void> _save() async {
     final events = _events ?? const <OfflineEvent>[];
-    pendingCount.value = events.length;
+    pendingCount.value = _countPending(events);
     final prefs = await _prefs();
     await prefs.setString(
         _storageKey, jsonEncode([for (final e in events) e.toMap()]));
@@ -222,7 +268,12 @@ class OfflineQueue {
     required Map<String, dynamic> payload,
     String? id,
   }) async {
-    final events = await _load();
+    // Reload unless a flush in this isolate owns the list: the
+    // background isolate may have flushed or queued since this
+    // isolate cached the outbox, and saving the stale cache would
+    // resurrect judged events (a bookmark re-added after removal)
+    // or erase ones the background pass just queued.
+    final events = await _load(reload: !_flushing);
     final dedupeKey = (payload['dedupe_key'] ?? '').toString();
     if (dedupeKey.isNotEmpty) {
       events.removeWhere((event) =>
@@ -241,7 +292,14 @@ class OfflineQueue {
     );
     events.add(event);
     while (events.length > maxEvents) {
-      events.removeAt(0);
+      // The least important intent drops first, oldest among those:
+      // a flood of housekeeping must not evict a quiz result the
+      // member is waiting on just because it queued earlier.
+      var victim = 0;
+      for (var i = 1; i < events.length; i++) {
+        if (events[i].priority > events[victim].priority) victim = i;
+      }
+      events.removeAt(victim);
     }
     await _save();
     return event;
@@ -251,8 +309,22 @@ class OfflineQueue {
   static String newEventId() => _newId();
 
   Future<List<OfflineEvent>> pendingFor(String ownerUid) async {
-    final events = await _load();
+    final events = await _load(reload: !_flushing);
     return events.where((event) => event.ownerUid == ownerUid).toList();
+  }
+
+  /// Drops a waiting intent that a successful online send just made
+  /// stale (the same dedupe key): without this, an old queued
+  /// bookmark/preference change flushes later and overwrites the
+  /// newer choice the server already accepted.
+  Future<void> removeByDedupeKey(String ownerUid, String dedupeKey) async {
+    if (ownerUid.isEmpty || dedupeKey.isEmpty) return;
+    final events = await _load(reload: !_flushing);
+    final before = events.length;
+    events.removeWhere((event) =>
+        event.ownerUid == ownerUid &&
+        (event.payload['dedupe_key'] ?? '').toString() == dedupeKey);
+    if (events.length != before) await _save();
   }
 
   /// Sends every due event for [ownerUid], highest priority then
@@ -266,97 +338,119 @@ class OfflineQueue {
   Future<int> flush(String ownerUid, {bool force = false}) async {
     if (ownerUid.isEmpty) return 0;
     if (_flushing) {
-      _flushAgain = true;
+      _pendingFlushes[ownerUid] = (_pendingFlushes[ownerUid] ?? false) || force;
       return 0;
     }
     _flushing = true;
-    var judged = 0;
     try {
-      do {
-        _flushAgain = false;
-        final events = await _load(reload: true);
-        final nowMs = DateTime.now().millisecondsSinceEpoch;
-        final due = events
-            .where((event) =>
-                event.ownerUid == ownerUid &&
-                (force || event.nextAttemptAtMs <= nowMs))
-            .toList()
-          ..sort((a, b) {
-            final byPriority = a.priority.compareTo(b.priority);
-            return byPriority != 0
-                ? byPriority
-                : a.createdAtMs.compareTo(b.createdAtMs);
-          });
-        for (final event in due) {
-          final handler = _handlers[event.type];
-          if (handler == null) continue;
-          OfflineFlushOutcome outcome;
-          try {
-            outcome = await handler(event);
-          } catch (_) {
-            outcome = OfflineFlushOutcome.retryLater;
-          }
-          final current = _events;
-          if (current == null) break;
-          final index = current.indexWhere((e) => e.id == event.id);
-          if (index < 0) continue;
-          switch (outcome) {
-            case OfflineFlushOutcome.done:
-              current.removeAt(index);
-              judged++;
-            case OfflineFlushOutcome.drop:
-              current.removeAt(index);
-            case OfflineFlushOutcome.retryLater:
-              current[index] = current[index]
-                  .retried(counted: false, nowMs: nowMs);
-            case OfflineFlushOutcome.retryLaterCounted:
-              final retried =
-                  current[index].retried(counted: true, nowMs: nowMs);
-              if (retried.attempts > maxAttempts) {
-                current.removeAt(index);
-              } else {
-                current[index] = retried;
-              }
-          }
-          await _save();
-        }
-      } while (_flushAgain);
+      final judged = await _flushPass(ownerUid, force: force);
+      // Drain flushes asked for mid-pass, each for its own owner
+      // and with its own force, instead of repeating this pass.
+      while (_pendingFlushes.isNotEmpty) {
+        final next = _pendingFlushes.entries.first;
+        _pendingFlushes.remove(next.key);
+        await _flushPass(next.key, force: next.value);
+      }
       return judged;
     } finally {
       _flushing = false;
-      _scheduleRetryTimer(ownerUid);
+      _scheduleRetryTimer();
     }
   }
 
-  /// Arms one foreground timer for the earliest backed-off event.
-  /// The background worker is the app-closed counterpart; this covers
-  /// a member sitting in the app while the server recovers.
-  void _scheduleRetryTimer(String ownerUid) {
+  Future<int> _flushPass(String ownerUid, {required bool force}) async {
+    var judged = 0;
+    final events = await _load(reload: true);
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final due = events
+        .where((event) =>
+            event.ownerUid == ownerUid &&
+            (force || event.nextAttemptAtMs <= nowMs))
+        .toList()
+      ..sort((a, b) {
+        final byPriority = a.priority.compareTo(b.priority);
+        return byPriority != 0
+            ? byPriority
+            : a.createdAtMs.compareTo(b.createdAtMs);
+      });
+    for (final event in due) {
+      final handler = _handlers[event.type];
+      if (handler == null) continue;
+      // Signed out or switched account mid-pass: stop here, leaving
+      // the rest untouched and uncounted. Sending on would present
+      // the new account's token for the old account's results.
+      if (!_ownerActive(ownerUid)) break;
+      OfflineFlushOutcome outcome;
+      try {
+        outcome = await handler(event);
+      } catch (_) {
+        outcome = OfflineFlushOutcome.retryLater;
+      }
+      final current = _events;
+      if (current == null) break;
+      final index = current.indexWhere((e) => e.id == event.id);
+      if (index < 0) continue;
+      // The backoff clock starts when this event actually failed,
+      // not when the pass began: a long pass used to leave the
+      // first failures already due with no timer armed for them.
+      final failedAtMs = DateTime.now().millisecondsSinceEpoch;
+      switch (outcome) {
+        case OfflineFlushOutcome.done:
+          current.removeAt(index);
+          judged++;
+        case OfflineFlushOutcome.drop:
+          current.removeAt(index);
+        case OfflineFlushOutcome.retryLater:
+          current[index] =
+              current[index].retried(counted: false, nowMs: failedAtMs);
+        case OfflineFlushOutcome.retryLaterCounted:
+          final retried =
+              current[index].retried(counted: true, nowMs: failedAtMs);
+          if (retried.attempts > maxAttempts) {
+            current.removeAt(index);
+          } else {
+            current[index] = retried;
+          }
+      }
+      await _save();
+    }
+    return judged;
+  }
+
+  /// Arms one foreground timer for the earliest event that can
+  /// still land: it has a handler and its owner is signed in. The
+  /// background worker is the app-closed counterpart; this covers a
+  /// member sitting in the app while the server recovers. An event
+  /// that became due during a long pass (or queued mid-pass) arms a
+  /// near-immediate retry instead of being skipped as already past.
+  void _scheduleRetryTimer() {
     _retryTimer?.cancel();
     _retryTimer = null;
     final events = _events;
     if (events == null) return;
     final nowMs = DateTime.now().millisecondsSinceEpoch;
-    int? nextDue;
+    OfflineEvent? next;
     for (final event in events) {
-      if (event.ownerUid != ownerUid || event.nextAttemptAtMs <= nowMs) {
-        continue;
-      }
-      if (nextDue == null || event.nextAttemptAtMs < nextDue) {
-        nextDue = event.nextAttemptAtMs;
+      if (!_handlers.containsKey(event.type)) continue;
+      if (!_ownerActive(event.ownerUid)) continue;
+      if (next == null || event.nextAttemptAtMs < next.nextAttemptAtMs) {
+        next = event;
       }
     }
-    if (nextDue == null) return;
-    _retryTimer = Timer(Duration(milliseconds: nextDue - nowMs), () {
-      unawaited(flush(ownerUid));
-    });
+    if (next == null) return;
+    final waitMs = next.nextAttemptAtMs - nowMs;
+    final ownerUid = next.ownerUid;
+    _retryTimer = Timer(
+      Duration(milliseconds: waitMs < 1000 ? 1000 : waitMs),
+      () => unawaited(flush(ownerUid)),
+    );
   }
 
   /// Sign-out keeps the outbox (the runs were really played) but the
   /// next account never sees them counted as its own; they flush when
   /// their owner signs back in.
   Future<void> refreshCount() async {
-    await _load();
+    await _load(reload: !_flushing);
   }
 
   static String _newId() {

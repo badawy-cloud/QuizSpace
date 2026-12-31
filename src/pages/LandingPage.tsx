@@ -304,17 +304,17 @@ export default function LandingPage({
             onSubmit={handleInstantGenerate}
             className="group relative flex flex-col sm:flex-row items-center gap-2 p-1.5 sm:p-2 rounded-2xl sm:rounded-full bg-white/80 dark:bg-slate-900/80 shadow-xl shadow-black/5 ring-1 ring-black/10 dark:ring-white/15 focus-within:ring-2 focus-within:ring-[#2AC3BB]/50 transition-all duration-300 backdrop-blur-xl"
           >
-            <div className="flex items-center gap-3 px-4 py-2 flex-1 w-full text-right">
+            <div className="flex items-center gap-3 px-4 py-2 flex-1 w-full text-start">
               <Gem className="w-5 h-5 text-[#2AC3BB] shrink-0 animate-pulse" />
               <input
                 type="text"
                 value={aiPromptInput}
                 onChange={(e) => setAiPromptInput(e.target.value)}
                 placeholder=""
-                className="w-full bg-transparent border-none outline-none text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 font-semibold"
+                className="w-full bg-transparent border-none outline-none text-start text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 font-semibold"
               />
               {!aiPromptInput && (
-                <span ref={topicPlaceholderRef} aria-hidden="true" className="pointer-events-none absolute start-14 end-28 truncate text-right text-xs font-semibold text-slate-400 sm:text-sm">
+                <span ref={topicPlaceholderRef} aria-hidden="true" className="pointer-events-none absolute start-14 end-4 truncate text-start text-xs font-semibold text-slate-400 sm:end-40 sm:text-sm">
                   {animatedTopic || (isAr ? 'اكتب أي موضوع...' : 'Type any study topic...')}
                   <span className="ms-0.5 inline-block h-4 w-px translate-y-0.5 animate-pulse bg-[#2AC3BB] align-middle" />
                 </span>
@@ -370,9 +370,9 @@ export default function LandingPage({
       {/* Dashboard overview — glanceable metrics and quick actions */}
       <section className="mx-auto mb-8 grid max-w-5xl grid-cols-2 gap-3 px-4 sm:grid-cols-4 sm:px-6 lg:px-8" aria-label={isAr ? 'ملخص لوحة التحكم' : 'Dashboard overview'}>
         {[
-          { label: isAr ? 'اختباراتي' : 'My quizzes', value: ownedQuizzes.length, detail: isAr ? 'اختبارات منشورة' : 'Published quizzes', icon: BookOpen, iconClass: 'bg-[#007472]/15 text-[#007472] dark:text-[#2AC3BB]', glowClass: 'bg-[#007472]/10', spotlight: 'rgba(0,116,114,0.22)' },
-          { label: isAr ? 'الأسئلة' : 'Questions', value: dashboardStats.totalQuestions, detail: isAr ? 'سؤال محفوظ' : 'Saved questions', icon: HelpCircle, iconClass: 'bg-[#2AC3BB]/15 text-[#2AC3BB]', glowClass: 'bg-[#2AC3BB]/10', spotlight: 'rgba(42,195,187,0.22)' },
-          { label: isAr ? 'مرات الحل' : 'Attempts', value: dashboardStats.totalPlays, detail: isAr ? 'تفاعل مع اختباراتك' : 'Quiz interactions', icon: Users, iconClass: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-300', glowClass: 'bg-emerald-500/10', spotlight: 'rgba(16,185,129,0.22)' },
+          { label: isAr ? 'اختباراتي' : 'My quizzes', value: isLoading && quizzes.length === 0 ? '…' : ownedQuizzes.length, detail: isAr ? 'اختبارات منشورة' : 'Published quizzes', icon: BookOpen, iconClass: 'bg-[#007472]/15 text-[#007472] dark:text-[#2AC3BB]', glowClass: 'bg-[#007472]/10', spotlight: 'rgba(0,116,114,0.22)' },
+          { label: isAr ? 'الأسئلة' : 'Questions', value: isLoading && quizzes.length === 0 ? '…' : dashboardStats.totalQuestions, detail: isAr ? 'سؤال محفوظ' : 'Saved questions', icon: HelpCircle, iconClass: 'bg-[#2AC3BB]/15 text-[#2AC3BB]', glowClass: 'bg-[#2AC3BB]/10', spotlight: 'rgba(42,195,187,0.22)' },
+          { label: isAr ? 'مرات الحل' : 'Attempts', value: isLoading && quizzes.length === 0 ? '…' : dashboardStats.totalPlays, detail: isAr ? 'تفاعل مع اختباراتك' : 'Quiz interactions', icon: Users, iconClass: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-300', glowClass: 'bg-emerald-500/10', spotlight: 'rgba(16,185,129,0.22)' },
           { label: isAr ? 'التقييم' : 'Rating', value: dashboardStats.averageRating ? Number(dashboardStats.averageRating.toFixed(1)) : '—', detail: isAr ? 'متوسط التقييم' : 'Average rating', icon: Star, iconClass: 'bg-[#EE8361]/15 text-[#EE8361]', glowClass: 'bg-[#EE8361]/10', spotlight: 'rgba(238,131,97,0.25)' },
         ].map(({ label, value, detail, icon: Icon, iconClass, glowClass, spotlight }, statIndex) => (
           <SpotlightCard

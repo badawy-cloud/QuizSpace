@@ -94,12 +94,17 @@ export default function LatestQuizzesRail({ quizzes, isAr, onOpenQuiz, onExplore
       const value = quiz.createdAt ? new Date(quiz.createdAt).getTime() : 0;
       return Number.isFinite(value) ? value : 0;
     };
-    return [...quizzes].sort((a, b) => stamp(b) - stamp(a)).slice(0, RAIL_LIMIT);
+    // One card per quiz id: a catalog that repeats a row must not repeat the card.
+    const unique = Array.from(new Map(quizzes.map((quiz) => [quiz.id, quiz])).values());
+    return unique.sort((a, b) => stamp(b) - stamp(a)).slice(0, RAIL_LIMIT);
   }, [quizzes]);
 
   // Two copies of the same cards: the drift passes one set's width and lands on identical pixels.
+  // Only when one set is wider than the row can show (four across at desktop width): with
+  // four or fewer newest quizzes the clones sat beside the originals as visible duplicates
+  // and the drift never ran, because the set already fits the viewport.
   const items = React.useMemo(
-    () => (newest.length > 1 ? [...newest, ...newest] : newest),
+    () => (newest.length > 4 ? [...newest, ...newest] : newest),
     [newest],
   );
 

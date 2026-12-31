@@ -239,7 +239,7 @@ function CategoryDriftRow({
     <div
       ref={viewportRef}
       dir="ltr"
-      className="overflow-hidden"
+      className="overflow-hidden py-1 [mask-image:linear-gradient(to_right,transparent_0,black_1.5rem,black_calc(100%-1.5rem),transparent_100%)] [-webkit-mask-image:linear-gradient(to_right,transparent_0,black_1.5rem,black_calc(100%-1.5rem),transparent_100%)]"
       onMouseEnter={pause}
       onMouseLeave={resume}
       onFocusCapture={pause}
@@ -335,8 +335,8 @@ export function CategoriesSection({ quizzes, onStartQuiz, lang, onViewProfile }:
             <h3 className={`font-display font-black text-sm leading-tight ${isSelected ? 'text-primary dark:text-white' : 'text-slate-900 dark:text-slate-100'}`}>
               {isAr ? cat.titleAr : cat.titleEn}
             </h3>
-            <span className="uipro-pill-badge bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-xs">
-              {matchedCount} {isAr ? 'اختبار' : 'quizzes'}
+            <span dir={isAr ? 'rtl' : 'ltr'} className="uipro-pill-badge bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-xs">
+              {isAr ? `${matchedCount} اختبار` : `${matchedCount} ${matchedCount === 1 ? 'quiz' : 'quizzes'}`}
             </span>
           </div>
         </div>
@@ -402,8 +402,8 @@ export function CategoriesSection({ quizzes, onStartQuiz, lang, onViewProfile }:
               </span>
             )}
           </h3>
-          <span className="text-xs font-bold text-slate-400">
-            {activeCategoryQuizzes.length} {isAr ? 'اختبار متاح' : 'quizzes available'}
+          <span dir={isAr ? 'rtl' : 'ltr'} className="text-xs font-bold text-slate-400">
+            {isAr ? `${activeCategoryQuizzes.length} اختبار متاح` : `${activeCategoryQuizzes.length} ${activeCategoryQuizzes.length === 1 ? 'quiz' : 'quizzes'} available`}
           </span>
         </div>
 

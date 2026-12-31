@@ -407,28 +407,28 @@ const cropBase64Image = (base64Str: string, box: number[]): Promise<string> => {
 };
 
 const COUNT_OPTIONS_WITH_AUTO = [
-  { value: 0, label: 'كل الأسئلة المحتملة من الملف', sub: 'تغطية كاملة للمحتوى دون عدد ثابت', icon: 'sparkles', highlight: true },
-  { value: 3, label: '3 أسئلة', sub: 'سريعة وخفيفة لتقييم خاطف', icon: 'bolt' },
-  { value: 5, label: '5 أسئلة', sub: 'قياسية متوازنة وشاملة الكفاءة', icon: 'chart' },
-  { value: 10, label: '10 أسئلة', sub: 'متكاملة ومترابطة للموضوع', icon: 'target' },
-  { value: 20, label: '20 سؤالاً', sub: 'مراجعة مكثفة للمعلومات', icon: 'flame' },
-  { value: 50, label: '50 سؤالاً', sub: 'مراجعة شاملة لجزئيات الباب', icon: 'book' },
-  { value: 100, label: '100 سؤال', sub: 'اختبار تجريبي كامل وموسع', icon: 'trophy' },
-  { value: 200, label: '200 سؤال', sub: 'بنك أسئلة واسع ومتشعب الفروع', icon: 'document' },
-  { value: 300, label: '300 سؤال', sub: 'بنك أسئلة ضخم ومغطي للفصل', icon: 'brain' },
-  { value: 500, label: '500 سؤال', sub: 'الحد الأقصى للمستندات الضخمة', icon: 'sparkles' },
+  { value: 0, label: 'كل الأسئلة المحتملة من الملف', labelEn: 'All possible questions from the file', sub: 'تغطية كاملة للمحتوى دون عدد ثابت', subEn: 'Full content coverage, no fixed count', icon: 'sparkles', highlight: true },
+  { value: 3, label: '3 أسئلة', labelEn: '3 questions', sub: 'سريعة وخفيفة لتقييم خاطف', subEn: 'Quick and light, a fast check', icon: 'bolt' },
+  { value: 5, label: '5 أسئلة', labelEn: '5 questions', sub: 'قياسية متوازنة وشاملة الكفاءة', subEn: 'Balanced standard set', icon: 'chart' },
+  { value: 10, label: '10 أسئلة', labelEn: '10 questions', sub: 'متكاملة ومترابطة للموضوع', subEn: 'Connected set on the topic', icon: 'target' },
+  { value: 20, label: '20 سؤالاً', labelEn: '20 questions', sub: 'مراجعة مكثفة للمعلومات', subEn: 'Intensive review of the material', icon: 'flame' },
+  { value: 50, label: '50 سؤالاً', labelEn: '50 questions', sub: 'مراجعة شاملة لجزئيات الباب', subEn: 'Thorough review of the chapter', icon: 'book' },
+  { value: 100, label: '100 سؤال', labelEn: '100 questions', sub: 'اختبار تجريبي كامل وموسع', subEn: 'Full, extended mock exam', icon: 'trophy' },
+  { value: 200, label: '200 سؤال', labelEn: '200 questions', sub: 'بنك أسئلة واسع ومتشعب الفروع', subEn: 'Wide, branching question bank', icon: 'document' },
+  { value: 300, label: '300 سؤال', labelEn: '300 questions', sub: 'بنك أسئلة ضخم ومغطي للفصل', subEn: 'Large bank covering the chapter', icon: 'brain' },
+  { value: 500, label: '500 سؤال', labelEn: '500 questions', sub: 'الحد الأقصى للمستندات الضخمة', subEn: 'Maximum for huge documents', icon: 'sparkles' },
 ];
 
 const COUNT_OPTIONS_NO_AUTO = [
-  { value: 3, label: '3 أسئلة', sub: 'سريعة وخفيفة لتقييم خاطف', icon: 'bolt' },
-  { value: 5, label: '5 أسئلة', sub: 'قياسية متوازنة وشاملة الكفاءة', icon: 'chart' },
-  { value: 10, label: '10 أسئلة', sub: 'متكاملة ومترابطة للموضوع', icon: 'target' },
-  { value: 20, label: '20 سؤالاً', sub: 'مراجعة مكثفة للمعلومات', icon: 'flame' },
-  { value: 50, label: '50 سؤالاً', sub: 'مراجعة شاملة لجزئيات الباب', icon: 'book' },
-  { value: 100, label: '100 سؤال', sub: 'اختبار تجريبي كامل وموسع', icon: 'trophy' },
-  { value: 200, label: '200 سؤال', sub: 'بنك أسئلة واسع ومتشعب الفروع', icon: 'document' },
-  { value: 300, label: '300 سؤال', sub: 'بنك أسئلة ضخم ومغطي للفصل', icon: 'brain' },
-  { value: 500, label: '500 سؤال', sub: 'الحد الأقصى للمستندات الضخمة', icon: 'sparkles' },
+  { value: 3, label: '3 أسئلة', labelEn: '3 questions', sub: 'سريعة وخفيفة لتقييم خاطف', subEn: 'Quick and light, a fast check', icon: 'bolt' },
+  { value: 5, label: '5 أسئلة', labelEn: '5 questions', sub: 'قياسية متوازنة وشاملة الكفاءة', subEn: 'Balanced standard set', icon: 'chart' },
+  { value: 10, label: '10 أسئلة', labelEn: '10 questions', sub: 'متكاملة ومترابطة للموضوع', subEn: 'Connected set on the topic', icon: 'target' },
+  { value: 20, label: '20 سؤالاً', labelEn: '20 questions', sub: 'مراجعة مكثفة للمعلومات', subEn: 'Intensive review of the material', icon: 'flame' },
+  { value: 50, label: '50 سؤالاً', labelEn: '50 questions', sub: 'مراجعة شاملة لجزئيات الباب', subEn: 'Thorough review of the chapter', icon: 'book' },
+  { value: 100, label: '100 سؤال', labelEn: '100 questions', sub: 'اختبار تجريبي كامل وموسع', subEn: 'Full, extended mock exam', icon: 'trophy' },
+  { value: 200, label: '200 سؤال', labelEn: '200 questions', sub: 'بنك أسئلة واسع ومتشعب الفروع', subEn: 'Wide, branching question bank', icon: 'document' },
+  { value: 300, label: '300 سؤال', labelEn: '300 questions', sub: 'بنك أسئلة ضخم ومغطي للفصل', subEn: 'Large bank covering the chapter', icon: 'brain' },
+  { value: 500, label: '500 سؤال', labelEn: '500 questions', sub: 'الحد الأقصى للمستندات الضخمة', subEn: 'Maximum for huge documents', icon: 'sparkles' },
 ];
 
 type PreferredQuestionType = 'mcq' | 'tf' | 'essay';
@@ -3528,6 +3528,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
           own route/page. No source panel, tab or mode switch lives here. */}
       {!quizToEdit && !routeMethod && (
         <section
+          dir={isAr ? 'rtl' : 'ltr'}
           data-testid="create-chooser"
           data-guide="create-chooser"
           aria-label={isAr ? 'طرق إنشاء الاختبار' : 'Quiz creation methods'}
@@ -3560,7 +3561,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
                   type="button"
                   data-create-method={method.slug}
                   onClick={() => navigateCreate(method.slug)}
-                  className="flex min-h-11 flex-col items-start gap-2 rounded-2xl border border-slate-200/70 bg-white/80 p-4 text-right transition-[border-color,box-shadow,transform] duration-200 hover:border-[#007472]/50 hover:shadow-md motion-safe:active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#007472]/50 dark:border-slate-700/70 dark:bg-slate-900/60"
+                  className="flex min-h-11 flex-col items-start gap-2 rounded-2xl border border-slate-200/70 bg-white/80 p-4 text-start transition-[border-color,box-shadow,transform] duration-200 hover:border-[#007472]/50 hover:shadow-md motion-safe:active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#007472]/50 dark:border-slate-700/70 dark:bg-slate-900/60"
                 >
                   <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#007472] to-[#2AC3BB] text-white">
                     <MethodIcon className="h-4 w-4" aria-hidden="true" />
@@ -3628,7 +3629,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
               }}
               className="mt-4 inline-flex min-h-11 items-center rounded-xl border border-[#007472]/25 bg-[#007472]/5 px-4 text-xs font-black text-[#007472] transition hover:bg-[#007472]/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#007472]/50 dark:border-[#2AC3BB]/30 dark:bg-[#2AC3BB]/10 dark:text-[#2AC3BB]"
             >
-              عندك شغل من ملف سابق؟ كمّل من هنا
+              {isAr ? 'عندك شغل من ملف سابق؟ كمّل من هنا' : 'Work from an earlier file? Continue it here'}
             </button>
           )}
         </section>
@@ -3761,7 +3762,7 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
               </div>
 
               <div className="space-y-2 text-right">
-                <label className="text-xs font-semibold text-slate-500 dark:text-slate-400 block pb-2">عدد الأسئلة المطلوبة:</label>
+                <label className="text-xs font-semibold text-slate-500 dark:text-slate-400 block pb-2">{isAr ? 'عدد الأسئلة المطلوبة:' : 'Number of questions:'}</label>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 max-h-[280px] overflow-y-auto pr-1" dir="rtl">
                   {COUNT_OPTIONS_NO_AUTO.map((opt) => {
                     const isSelected = aiCount === opt.value;
@@ -3788,10 +3789,10 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
 
                           <div className="flex-1 min-w-0 pr-1">
                             <div className={`text-xs font-extrabold tracking-tight ${isSelected ? 'text-[#007472] dark:text-[#2AC3BB]' : 'text-slate-700 dark:text-slate-300'}`}>
-                              {opt.label}
+                              {isAr ? opt.label : opt.labelEn}
                             </div>
                             <div className="text-xs text-slate-600 dark:text-slate-400 font-medium truncate mt-0.5">
-                              {opt.sub}
+                              {isAr ? opt.sub : opt.subEn}
                             </div>
                           </div>
 
@@ -3939,7 +3940,7 @@ A computer is a digital electronic machine...
 
             <div className="space-y-4 pt-2">
               <div className="space-y-2 text-right">
-                <label className="text-xs font-semibold text-slate-500 dark:text-slate-400 block pb-2">عدد الأسئلة المطلوبة:</label>
+                <label className="text-xs font-semibold text-slate-500 dark:text-slate-400 block pb-2">{isAr ? 'عدد الأسئلة المطلوبة:' : 'Number of questions:'}</label>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 max-h-[280px] overflow-y-auto pr-1" dir="rtl">
                   {COUNT_OPTIONS_WITH_AUTO.map((opt) => {
                     const isSelected = pasteCount === opt.value;
@@ -3966,10 +3967,10 @@ A computer is a digital electronic machine...
 
                           <div className="flex-1 min-w-0 pr-1">
                             <div className={`text-xs font-extrabold tracking-tight ${isSelected ? 'text-[#007472] dark:text-[#2AC3BB]' : 'text-slate-700 dark:text-slate-300'}`}>
-                              {opt.label}
+                              {isAr ? opt.label : opt.labelEn}
                             </div>
                             <div className="text-xs text-slate-600 dark:text-slate-400 font-medium truncate mt-0.5">
-                              {opt.sub}
+                              {isAr ? opt.sub : opt.subEn}
                             </div>
                           </div>
 
@@ -4224,8 +4225,8 @@ A computer is a digital electronic machine...
                 <div className="flex items-start gap-3 rounded-2xl border border-[#007472]/20 dark:border-[#2AC3BB]/20 bg-[#007472]/5 p-4 dark:border-[#2AC3BB]/20 dark:bg-[#007472]/10 dark:bg-[#2AC3BB]/10" dir="rtl">
                   <Icons8Icon name="sparkles" size={28} />
                   <div>
-                    <p className="text-xs font-black text-[#007472] dark:text-[#2AC3BB]">{extractionMode === 'generate' ? 'توليد شامل من محتوى الملف' : 'استخراج شامل بدون حد لعدد الأسئلة'}</p>
-                    <p className="mt-1 text-xs leading-5 text-slate-600 dark:text-slate-400">{extractionMode === 'generate' ? 'سيقرأ النظام شرح الملف بالكامل ويولّد أسئلة جديدة منه بالعدد اللي تختاره تحت، مع إزالة التكرار فقط.' : 'سيقرأ النظام الملف بالكامل ويستخرج كل أسئلة MCQ وTrue/False المسموح بها حسب اختيارك، مع إزالة التكرار فقط.'}</p>
+                    <p className="text-xs font-black text-[#007472] dark:text-[#2AC3BB]">{extractionMode === 'generate' ? (isAr ? 'توليد شامل من محتوى الملف' : 'Comprehensive generation from the file') : (isAr ? 'استخراج شامل بدون حد لعدد الأسئلة' : 'Comprehensive extraction, no question limit')}</p>
+                    <p className="mt-1 text-xs leading-5 text-slate-600 dark:text-slate-400">{extractionMode === 'generate' ? (isAr ? 'سيقرأ النظام شرح الملف بالكامل ويولّد أسئلة جديدة منه بالعدد اللي تختاره تحت، مع إزالة التكرار فقط.' : 'The whole file explanation is read and new questions are generated from it, in the count you pick below, with duplicates removed.') : (isAr ? 'سيقرأ النظام الملف بالكامل ويستخرج كل أسئلة MCQ وTrue/False المسموح بها حسب اختيارك، مع إزالة التكرار فقط.' : 'The whole file is read and every allowed MCQ and True/False question is extracted, per your selection, with duplicates removed.')}</p>
                   </div>
                 </div>
               </div>
@@ -4273,14 +4274,14 @@ A computer is a digital electronic machine...
             {uploadedFile && (
               <div className="space-y-3.5 p-5 bg-gradient-to-br from-[#007472]/5 to-[#2AC3BB]/5 border border-[#007472]/15 dark:border-[#2AC3BB]/15 dark:border-slate-800/85 rounded-3xl text-right motion-safe:animate-fade-in shadow-xs">
                 <div className="flex items-center gap-2 justify-end">
-                  <span className="text-xs font-extrabold text-[#007472] dark:text-[#2AC3BB]">دردشة توجيهية سريعة مع الملف (اختياري)</span>
+                  <span className="text-xs font-extrabold text-[#007472] dark:text-[#2AC3BB]">{isAr ? 'دردشة توجيهية سريعة مع الملف (اختياري)' : 'Quick guidance chat with the file (optional)'}</span>
                   <div className="p-1 px-1.5 rounded-lg bg-[#007472]/10 dark:bg-[#007472]/20 text-[#007472] dark:text-[#2AC3BB]">
                     <MessageSquare className="w-3.5 h-3.5" />
                   </div>
                 </div>
 
                 <p className="text-xs text-slate-600 dark:text-slate-400 leading-normal">
-                  {extractionMode === 'generate' ? 'أخبر الذكاء الاصطناعي بما تريد توليد أسئلة حوله أو التركيز عليه من هذا المصدر تحديداً (مثلاً: ركز على الفصل الثالث، واستبعد المقدمات، إلخ).' : 'أخبر الذكاء الاصطناعي عما تريد استخراجه أو التركيز عليه من هذا المصدر تحديداً (مثلاً: رتبها، استبعد مقدمات الفصول، ركز على أسئلة الامتحان فقط، إلخ).'}
+                  {extractionMode === 'generate' ? (isAr ? 'أخبر الذكاء الاصطناعي بما تريد توليد أسئلة حوله أو التركيز عليه من هذا المصدر تحديداً (مثلاً: ركز على الفصل الثالث، واستبعد المقدمات، إلخ).' : 'Tell the AI what to generate questions about or focus on in this source (e.g. focus on chapter three, skip the introductions).') : (isAr ? 'أخبر الذكاء الاصطناعي عما تريد استخراجه أو التركيز عليه من هذا المصدر تحديداً (مثلاً: رتبها، استبعد مقدمات الفصول، ركز على أسئلة الامتحان فقط، إلخ).' : 'Tell the AI what to extract or focus on in this source (e.g. order them, skip chapter introductions, exam questions only).')}
                 </p>
 
                 <textarea
@@ -4338,12 +4339,17 @@ A computer is a digital electronic machine...
 
                 {/* Quick assistant suggestion pills */}
                 <div className="flex flex-wrap gap-1.5 justify-end pt-1">
-                  {[
+                  {(isAr ? [
                     "استخرج كل الأسئلة بالكامل دون أي إسقاط أو كسل ",
                     "ركز فقط على أسئلة الفصول الأخيرة والامتحانات ",
                     "أريد أسئلة صعبة مع شرح تفصيلي ممتع للإجابة الصحيحة ",
                     "اجعل طابع الأسئلة اختيار من متعدد مع خيارات قريبة وممتازة "
-                  ].map((sug, idx) => (
+                  ] : [
+                    "Extract every question in full, dropping none ",
+                    "Focus only on the last chapters and exam questions ",
+                    "I want hard questions with a detailed explanation of the correct answer ",
+                    "Make them multiple choice with close, strong options "
+                  ]).map((sug, idx) => (
                     <button
 
                       type="button"
@@ -4382,7 +4388,7 @@ A computer is a digital electronic machine...
                     />
                     {postExtractionSolvePending && ocrProgress.stage === 'solving' && (
                       <div className="rounded-xl border border-[#007472]/20 dark:border-[#2AC3BB]/20 bg-[#007472]/5 dark:bg-[#007472]/20 px-3 py-2 text-right text-xs font-extrabold text-[#007472] dark:border-[#2AC3BB]/20 dark:bg-[#007472]/10 dark:text-[#2AC3BB]" dir="rtl">
-                        هذه مرحلة مستقلة بعد الاستخراج: لا يتم حفظ أي إجابة قبل مطابقتها مع الاختيارات ومحتوى الملف.
+                        {isAr ? 'هذه مرحلة مستقلة بعد الاستخراج: لا يتم حفظ أي إجابة قبل مطابقتها مع الاختيارات ومحتوى الملف.' : 'This is a separate stage after extraction: no answer is saved before it is checked against the options and the file.'}
                       </div>
                     )}
                   </>
@@ -4429,8 +4435,8 @@ A computer is a digital electronic machine...
                 {ocrBatches && ocrBatches.length > 0 && (
                   <div className="pt-2 border-t border-slate-200 dark:border-slate-800/80 space-y-2.5 text-right" dir="rtl">
                     <label className="text-xs font-black text-slate-600 dark:text-slate-400 flex items-center justify-between">
-                      <span className="text-xs text-slate-600 dark:text-slate-400 font-normal">مراقبة الاستخراج التتابعي الذكي</span>
-                      <span>تتبع استمرار العمل بالأقسام الكلية</span>
+                      <span className="text-xs text-slate-600 dark:text-slate-400 font-normal">{isAr ? 'مراقبة الاستخراج التتابعي الذكي' : 'Sequential extraction monitor'}</span>
+                      <span>{isAr ? 'تتبع استمرار العمل بالأقسام الكلية' : 'Tracking progress across all sections'}</span>
                     </label>
 
                     <div className="space-y-2">
@@ -4471,16 +4477,16 @@ A computer is a digital electronic machine...
                             <div className="flex items-center gap-3">
                               {batch.status === 'success' && (
                                 <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/50 text-xs font-black text-emerald-600 dark:text-emerald-400">
-                                  تم استخراج {batch.questionsCount} سؤالاً
+                                  {isAr ? `تم استخراج ${batch.questionsCount} سؤالاً` : `${batch.questionsCount} questions extracted`}
                                 </span>
                               )}
                               {batch.status === 'error' && (
                                 <span className="text-xs text-rose-500 font-semibold max-w-[120px] truncate">
-                                  {batch.errorMsg || 'فشل الجزء'}
+                                  {batch.errorMsg || (isAr ? 'فشل الجزء' : 'Section failed')}
                                 </span>
                               )}
                               {batch.status === 'pending' && (
-                                <span className="text-xs text-slate-400">قيد الانتظار</span>
+                                <span className="text-xs text-slate-400">{isAr ? 'قيد الانتظار' : 'Waiting'}</span>
                               )}
 
                               {/* Pulsing/bouncy waiting dots (نقاط تطلع وتنزل بتاعت الانتظار) */}
@@ -4532,7 +4538,7 @@ A computer is a digital electronic machine...
                         label: opt.value === 0
                           ? (isAr ? ' تلقائي — فحص شامل وتحديد ذكي لعدد الأسئلة' : ' Automatic — comprehensive inspection & smart count')
                           : (isAr ? ` يدوي — ${opt.value} سؤال` : ` Manual — ${opt.value} questions`),
-                        description: opt.sub,
+                        description: isAr ? opt.sub : opt.subEn,
                         badge: opt.value === 0 ? (isAr ? 'موصى به' : 'Recommended') : undefined,
                       }))}
                       dir="rtl"
@@ -4601,7 +4607,7 @@ A computer is a digital electronic machine...
               <>
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="text-xs font-bold text-slate-600 dark:text-slate-400">اسم الاختبار</label>
+                    <label className="text-xs font-bold text-slate-600 dark:text-slate-400">{isAr ? 'اسم الاختبار' : 'Quiz name'}</label>
                     <button
                       type="button"
                       aria-pressed={aiNameLocked}
@@ -4609,7 +4615,7 @@ A computer is a digital electronic machine...
                       className={`inline-flex min-h-11 items-center gap-1.5 rounded-xl border px-3 text-[11px] font-black transition-[background-color,color,transform] duration-200 motion-safe:active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#007472]/50 ${aiNameLocked ? 'border-[#007472] bg-[#007472] text-white dark:border-[#2AC3BB] dark:bg-[#007472]' : 'border-[#007472]/30 bg-[#007472]/5 text-[#007472] hover:bg-[#007472]/10 dark:border-[#2AC3BB]/40 dark:text-[#2AC3BB]'}`}
                     >
                       <Wand2 className="h-3.5 w-3.5" />
-                      <span>{aiNameLocked ? 'الاسم هيتولد بالذكاء الاصطناعي — اضغط للإلغاء' : 'ولّد الاسم بالذكاء الاصطناعي'}</span>
+                      <span>{aiNameLocked ? (isAr ? 'الاسم هيتولد بالذكاء الاصطناعي — اضغط للإلغاء' : 'AI will name it — tap to cancel') : (isAr ? 'ولّد الاسم بالذكاء الاصطناعي' : 'Generate the name with AI')}</span>
                     </button>
                   </div>
                   <input
@@ -4618,18 +4624,18 @@ A computer is a digital electronic machine...
                     onChange={(e) => setTitle(e.target.value)}
                     disabled={aiNameLocked}
                     dir="auto"
-                    placeholder={aiNameLocked ? (activeMode === 'ocr' && extractionMode === 'generate' ? 'الاسم هيتولد بعد توليد الأسئلة من محتواها' : 'الاسم هيتولد بعد ما الأسئلة تجهز من محتواها') : 'مثال: مراجعة الفصل الثالث'}
+                    placeholder={aiNameLocked ? (activeMode === 'ocr' && extractionMode === 'generate' ? (isAr ? 'الاسم هيتولد بعد توليد الأسئلة من محتواها' : 'The name will be generated from the questions once they are ready') : (isAr ? 'الاسم هيتولد بعد ما الأسئلة تجهز من محتواها' : 'The name will be generated once the questions are ready')) : (isAr ? 'مثال: مراجعة الفصل الثالث' : 'e.g. Chapter 3 review')}
                     className="w-full rounded-[18px] border border-slate-200/80 bg-slate-50/80 px-4 py-3 text-sm font-bold text-slate-800 outline-none transition-[border-color,opacity] duration-200 focus:border-[#007472] disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-800/80 dark:bg-slate-900/50 dark:text-slate-100"
                   />
                 </div>
                 <div className="space-y-2">
-                  <label className="text-xs font-bold text-slate-600 dark:text-slate-400">وصف قصير</label>
+                  <label className="text-xs font-bold text-slate-600 dark:text-slate-400">{isAr ? 'وصف قصير' : 'Short description'}</label>
                   <input
                     type="text"
                     value={description}
                     onChange={(e) => setDescription(e.target.value)}
                     dir="auto"
-                    placeholder="سطر واحد يقول الاختبار ده عن إيه"
+                    placeholder={isAr ? 'سطر واحد يقول الاختبار ده عن إيه' : 'One line on what this quiz is about'}
                     className="w-full rounded-[18px] border border-slate-200/80 bg-slate-50/80 px-4 py-3 text-sm font-bold text-slate-800 outline-none focus:border-[#007472] dark:border-slate-800/80 dark:bg-slate-900/50 dark:text-slate-100"
                   />
                 </div>

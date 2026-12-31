@@ -207,7 +207,7 @@ export function MyQuizzes({
   }, { scope: containerRef, dependencies: [myQuizzes.length] });
 
   return (
-    <div ref={containerRef} className="max-w-6xl mx-auto space-y-8 animate-fade-in text-right" style={{ textAlign: isAr ? 'right' : 'left' }}>
+    <div ref={containerRef} dir={isAr ? 'rtl' : 'ltr'} className="max-w-6xl mx-auto space-y-8 animate-fade-in" style={{ textAlign: isAr ? 'right' : 'left' }}>
       <div data-guide="my-quizzes-head" className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2.5 mb-2">
@@ -309,11 +309,11 @@ export function MyQuizzes({
 
             const card = (
               <div
-                className="my-quiz-card-wrapper group relative flex flex-col justify-between p-5 rounded-3xl bg-white/[0.6] dark:bg-slate-900/40 hover:bg-white/[0.9] dark:hover:bg-slate-900/70 border border-slate-200/80 dark:border-white/10 hover:border-sky-500/40 transition-all duration-300 shadow-sm hover:shadow-xl hover:-translate-y-1 text-right backdrop-blur-md"
+                className="my-quiz-card-wrapper group relative flex flex-col justify-between p-5 rounded-3xl bg-white/[0.6] dark:bg-slate-900/40 hover:bg-white/[0.9] dark:hover:bg-slate-900/70 border border-slate-200/80 dark:border-white/10 hover:border-sky-500/40 transition-all duration-300 shadow-sm hover:shadow-xl hover:-translate-y-1 text-start backdrop-blur-md"
               >
                 <div>
                   <div className="flex items-center justify-between gap-2 mb-3">
-                    <div className="flex items-center gap-1.5 flex-wrap">
+                    <div dir={isAr ? 'rtl' : 'ltr'} className="flex items-center gap-1.5 flex-wrap">
                       <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-black border border-emerald-500/20">
                         <Users className="w-3 h-3" />
                         <span>{plays > 0 ? (isAr ? `${plays.toLocaleString('en-US')} حلاً` : `${plays} solved`) : (isAr ? 'جديد ' : 'New ')}</span>

@@ -68,7 +68,7 @@ export function CosmoWelcomeHero({
             {isAr ? (
               <>إزاي أساعدك{firstName ? <> <span className="whitespace-nowrap">يا <bdi dir="auto">{firstName}</bdi>؟</span></> : '؟'}</>
             ) : (
-              <>How can I help{firstName ? <>, <bdi>{firstName}</bdi></> : ''}?</>
+              <>How can I help{firstName ? <>,{' '}<bdi>{firstName}</bdi></> : ''}?</>
             )}
           </h1>
           <p className="mx-auto mt-1.5 max-w-xl text-[13px] leading-6 sm:mt-3 sm:text-sm sm:leading-7" style={{ color: theme.MUTED }}>
