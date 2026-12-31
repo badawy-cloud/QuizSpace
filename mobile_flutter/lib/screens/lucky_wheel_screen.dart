@@ -71,6 +71,10 @@ class _LuckyWheelScreenState extends State<LuckyWheelScreen>
   bool _asking = false;
   String? _note;
 
+  /// The server said today's spin was already taken: spent, not ready —
+  /// the button stays off and the card must not call the wheel waiting.
+  bool _spentToday = false;
+
   @override
   void dispose() {
     _controller.dispose();
@@ -87,7 +91,14 @@ class _LuckyWheelScreenState extends State<LuckyWheelScreen>
 
   Future<void> _spin() async {
     final ask = widget.spin;
-    if (ask == null || _spinning || _asking || _landed != null) return;
+    if (ask == null ||
+        _spinning ||
+        _asking ||
+        _landed != null ||
+        _spentToday ||
+        _result != null) {
+      return;
+    }
     setState(() {
       _asking = true;
       _note = null;
@@ -114,12 +125,21 @@ class _LuckyWheelScreenState extends State<LuckyWheelScreen>
     if (!mounted) return;
     setState(() => _asking = false);
     if (!result.claimed) {
-      setState(() => _note =
-          'لفة النهاردة اتاخدت. العجلة بتلف مرة كل يوم من نص الليل UTC.');
+      setState(() {
+        _spentToday = true;
+        _note =
+            'لفة النهاردة اتاخدت. العجلة بتلف مرة كل يوم من نص الليل UTC.';
+      });
       return;
     }
     final index = result.segmentIndex;
-    if (index < 0 || index >= wheelSlices.length) return;
+    if (index < 0 || index >= wheelSlices.length) {
+      // The claim already paid; a slice index this build does not know
+      // must not swallow the prize. Show the server's amounts without
+      // pretending the wheel landed on a slice it did not draw.
+      setState(() => _result = result);
+      return;
+    }
     final from = _controller.value;
     final sliceAngle = 2 * math.pi / wheelSlices.length;
     // Turn so the winning slice sits under the pointer, with three full
@@ -214,7 +234,7 @@ class _LuckyWheelScreenState extends State<LuckyWheelScreen>
                 index: 1,
                 child: Center(
                   child: Semantics(
-                    label: result != null
+                    label: result != null && _landed != null
                         ? 'العجلة وقفت على ${slice.label}'
                         : 'عجلة الحظ، لفة واحدة كل يوم',
                     child: ExcludeSemantics(
@@ -290,7 +310,10 @@ class _LuckyWheelScreenState extends State<LuckyWheelScreen>
               const SizedBox(height: QsSpace.lg),
               if (result != null)
                 QsRise(
-                    index: 2, child: _PrizePanel(result: result, slice: slice))
+                    index: 2,
+                    child: _PrizePanel(
+                        result: result,
+                        slice: _landed != null ? slice : null))
               else
                 QsRise(
                   index: 2,
@@ -311,9 +334,11 @@ class _LuckyWheelScreenState extends State<LuckyWheelScreen>
                           child: Text(
                             _asking || _spinning
                                 ? 'العجلة بتلف'
-                                : ready
-                                    ? 'العجلة مستنية'
-                                    : 'هنفعّلها قريب',
+                                : _spentToday
+                                    ? 'لفة النهاردة خلصت'
+                                    : ready
+                                        ? 'العجلة مستنية'
+                                        : 'هنفعّلها قريب',
                             textAlign: TextAlign.end,
                             style:
                                 GameType.body(t, size: 12.5, color: g.inkSoft)
@@ -330,14 +355,19 @@ class _LuckyWheelScreenState extends State<LuckyWheelScreen>
                 child: SizedBox(
                   width: double.infinity,
                   child: QsGameButton(
-                    label: _landed != null
+                    label: _landed != null || _spentToday || _result != null
                         ? 'لفة تانية بكرة'
                         : _asking || _spinning
                             ? 'العجلة بتلف'
                             : 'لف العجلة',
                     icon: const Icon(Icons.refresh_rounded),
                     onPressed:
-                        (!ready || _landed != null || _asking || _spinning)
+                        (!ready ||
+                                _landed != null ||
+                                _spentToday ||
+                                _result != null ||
+                                _asking ||
+                                _spinning)
                             ? null
                             : _onSpinPressed,
                   ),
@@ -376,7 +406,10 @@ class _PrizePanel extends StatelessWidget {
   const _PrizePanel({required this.result, required this.slice});
 
   final LuckyWheelResult result;
-  final WheelSlice slice;
+
+  /// Null when the paid claim named a slice this build does not draw:
+  /// the amounts still show, the landing claim does not.
+  final WheelSlice? slice;
 
   @override
   Widget build(BuildContext context) {
@@ -393,7 +426,7 @@ class _PrizePanel extends StatelessWidget {
               const SizedBox(width: QsSpace.md),
               Flexible(
                 child: Text(
-                  'وقفت على ${slice.label}',
+                  slice != null ? 'وقفت على ${slice!.label}' : 'جايزتك اتسجلت',
                   style: GameType.heading(t,
                       size: 18, color: g.ink, weight: FontWeight.w800),
                 ),

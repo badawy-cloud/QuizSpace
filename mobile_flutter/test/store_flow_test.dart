@@ -172,25 +172,54 @@ Future<void> _tapVisible(WidgetTester tester, Finder finder) async {
 void main() {
   setUpAll(_loadFonts);
 
-  testWidgets('insufficient coins say the missing amount and offer routes',
+  testWidgets('insufficient points say the missing amount and offer routes',
       (tester) async {
     final stub = _Stub(
-      [_item('frame_royal_emerald', nameAr: 'الزمرد الملكي', coins: 120)],
-      balance: const RewardBalance(stars: 4, coins: 50, points: 10),
+      [_item('frame_royal_emerald', nameAr: 'الزمرد الملكي', points: 120)],
+      balance: const RewardBalance(stars: 4, coins: 50, points: 50),
     );
     await _pump(tester, stub);
 
     await _tapVisible(tester, find.text('اشتري'));
 
-    expect(find.textContaining('ناقصك 70 عملة'), findsOneWidget);
-    expect(find.text('حوّل نجومك لعملات'), findsOneWidget);
+    expect(find.textContaining('ناقصك 70 نقطة'), findsOneWidget);
     expect(find.text('العب واكسب'), findsOneWidget);
     expect(stub.purchased, isEmpty);
 
-    // The exchange route closes the sheet back onto the shelf.
-    await _tapVisible(tester, find.text('حوّل نجومك لعملات'));
+    await _tapVisible(tester, find.text('إغلاق'));
     expect(find.textContaining('ناقصك'), findsNothing);
-    expect(find.text('حوّل النجوم لعملات'), findsOneWidget);
+  });
+
+  testWidgets('coins, pounds and unpriced-bundle rows take honest doors',
+      (tester) async {
+    final stub = _Stub([
+      _item('frame_coins', nameAr: 'إطار بالعملات', coins: 120),
+      _item('frame_cash', nameAr: 'إطار بالجنيه', egp: 150),
+      _item('bundle_unpriced',
+          type: 'points_bundle', nameAr: 'باقة من غير سعر', coins: 100),
+      _item('bundle_priced',
+          type: 'points_bundle', nameAr: 'باقة بسعر', egp: 60),
+    ]);
+    await _pump(tester, stub);
+
+    // Coins purchase is not open in the app yet: visible, not buyable.
+    expect(find.text('هيتفتح قريب'), findsOneWidget);
+    expect(
+        find.text(
+            'الشراء بالعملات هيتفتح قريب، والعنصر ده لسه مش متاح للشراء من التطبيق.'),
+        findsOneWidget);
+    // A pounds-priced non-bundle never reaches the transfer sheet.
+    expect(find.text('كمّل على الموقع'), findsOneWidget);
+    expect(
+        find.text(
+            'العنصر ده سعره بالجنيه، وشراؤه بيكمل من متجر الموقع مش من التطبيق.'),
+        findsOneWidget);
+    // A bundle with no pounds price cannot quote a 0-EGP transfer; a
+    // priced bundle still orders by transfer.
+    expect(find.text('مش متاح دلوقتي'), findsOneWidget);
+    expect(find.text('اطلب بالتحويل'), findsOneWidget);
+    expect(find.text('اشتري'), findsNothing);
+    expect(stub.purchased, isEmpty);
   });
 
   testWidgets('owned frame equips, reads مجهّز, and unequips', (tester) async {
@@ -213,7 +242,7 @@ void main() {
 
   testWidgets('buy success stamps and equips from the sheet', (tester) async {
     final stub = _Stub([
-      _item('frame_sea_crown', nameAr: 'تاج البحر', coins: 120),
+      _item('frame_sea_crown', nameAr: 'تاج البحر', points: 120),
     ]);
     await _pump(tester, stub);
 

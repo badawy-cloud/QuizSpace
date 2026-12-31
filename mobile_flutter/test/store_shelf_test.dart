@@ -132,16 +132,18 @@ void main() {
     expect(find.textContaining('150 جنيه'), findsOneWidget);
     expect(find.text('مملوك'), findsOneWidget);
 
-    // The pounds row orders by transfer + review in-app, with the reason
-    // said out loud next to its own door.
+    // The pounds row is not a points bundle, so it never reaches the
+    // transfer sheet: its door is the web store, reason said out loud.
     expect(
         find.text(
-            'بيتدفع تحويل وبعدها مراجعة من الإدارة، والنقاط بتتضاف بعد القبول.'),
+            'العنصر ده سعره بالجنيه، وشراؤه بيكمل من متجر الموقع مش من التطبيق.'),
         findsOneWidget);
-    expect(find.text('اطلب بالتحويل'), findsOneWidget);
-    // Two rows can be bought (coins and points); the pounds row orders
-    // instead and the owned one has no button.
-    expect(find.text('اشتري'), findsNWidgets(2));
+    expect(find.text('كمّل على الموقع'), findsOneWidget);
+    expect(find.text('اطلب بالتحويل'), findsNothing);
+    // The coins row stays visible but is not buyable in the app yet;
+    // only the points row can be bought, and the owned one has no button.
+    expect(find.text('هيتفتح قريب'), findsOneWidget);
+    expect(find.text('اشتري'), findsOneWidget);
 
     // One tap never buys: it opens the confirm sheet with the price and
     // the balance after, and only the sheet's own «اشتري» spends.
@@ -154,14 +156,14 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
 
     expect(find.text('تأكيد الشراء'), findsOneWidget);
-    expect(find.textContaining('رصيدك بعد الشراء: 780 عملة'), findsOneWidget);
+    expect(find.textContaining('رصيدك بعد الشراء: 1500 نقطة'), findsOneWidget);
     expect(stub.purchased, isEmpty, reason: 'a tap bought without confirming');
 
     await tester.tap(find.text('اشتري').last);
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pump(const Duration(milliseconds: 400));
 
-    expect(stub.purchased, ['coins']);
+    expect(stub.purchased, ['points']);
     expect(stub.shelfReads, 2,
         reason: 'the shelf was not reloaded after the purchase');
     expect(find.text('تم الشراء'), findsWidgets);

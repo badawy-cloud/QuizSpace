@@ -4662,8 +4662,9 @@ async function activeDisplayCoupon(
 ): Promise<Record<string, unknown> | null> {
   const result = await context.client
     .from("coupon_codes")
-    .select("id, code, discount_percent, expiry_date, is_active, used_count, max_uses, applicable_plans")
+    .select("id, code, discount_percent, expiry_date, is_active, used_count, max_uses, applicable_plans, is_public")
     .eq("is_active", true)
+    .eq("is_public", true)
     .order("discount_percent", { ascending: false })
     .limit(25);
   if (result.error) return null;

@@ -208,7 +208,7 @@ class OfferCard extends StatelessWidget {
                     Expanded(
                       child: Text(offer.title, style: QsType.cardTitle(t)),
                     ),
-                    if (discount != null && discount > 0) ...[
+                    if (offer.hasCoupon && discount != null && discount > 0) ...[
                       const SizedBox(width: QsSpace.sm),
                       QsPill(
                         label: 'خصم ${qsIsolate('$discount%')}',
@@ -414,7 +414,8 @@ class OfferDetailView extends StatelessWidget {
                                     style:
                                         QsType.hero(t).copyWith(fontSize: 23)),
                               ),
-                              if (current.discountPercent != null &&
+                              if (current.hasCoupon &&
+                                  current.discountPercent != null &&
                                   current.discountPercent! > 0) ...[
                                 const SizedBox(width: QsSpace.sm),
                                 QsPill(

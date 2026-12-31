@@ -80,13 +80,20 @@ class _MysteryBoxScreenState extends State<MysteryBoxScreen>
   bool get _claimedToday =>
       (_result?.claimed ?? false) || widget.previewClaimed;
 
+  /// The server said today's chest was already opened (elsewhere, or
+  /// earlier today): spent, not ready — the button must not offer it
+  /// again and the heading must not call it ready.
+  bool get _spentToday => _result != null && !_result!.claimed;
+
+  bool get _doneToday => _claimedToday || _spentToday;
+
   // Void seam: the button never holds the Future (async-safety rule).
   void _onClaimPressed() {
     unawaited(_claim());
   }
 
   Future<void> _claim() async {
-    if (_claiming || _claimedToday) return;
+    if (_claiming || _doneToday) return;
     setState(() {
       _claiming = true;
       _note = null;
@@ -213,7 +220,7 @@ class _MysteryBoxScreenState extends State<MysteryBoxScreen>
                             size: 16, color: g.ink, weight: FontWeight.w800)),
                     const SizedBox(height: 2),
                     Text(
-                      _claimedToday && _dayKnown
+                      _doneToday && _dayKnown
                           ? 'يوم $day من سبعة. كمّل كل يوم ووصل لصندوق الـ150 عملة.'
                           : 'دي أيام السلسلة وجوايزها بالعملات. يومك في السلسلة بيبان بعد ما تفتح الصندوق.',
                       style: GameType.body(t, size: 12.5, color: g.inkSoft)
@@ -223,7 +230,7 @@ class _MysteryBoxScreenState extends State<MysteryBoxScreen>
                     _CycleStrip(
                         day: day,
                         dayKnown: _dayKnown,
-                        claimedToday: _claimedToday),
+                        claimedToday: _doneToday),
                   ],
                 ),
               ),
@@ -238,7 +245,7 @@ class _MysteryBoxScreenState extends State<MysteryBoxScreen>
                       // A soft brass light behind the chest so it sits
                       // inside the card rather than on a flat field.
                       SizedBox(
-                        height: _claimedToday ? 150 : 182,
+                        height: _doneToday ? 150 : 182,
                         child: Stack(
                           alignment: Alignment.center,
                           children: [
@@ -277,15 +284,15 @@ class _MysteryBoxScreenState extends State<MysteryBoxScreen>
                                 );
                               },
                               child: QsChestFrames(
-                                  open: _claimedToday,
-                                  size: _claimedToday ? 146 : 176),
+                                  open: _doneToday,
+                                  size: _doneToday ? 146 : 176),
                             ),
                           ],
                         ),
                       ),
                       const SizedBox(height: QsSpace.sm),
                       Text(
-                        _claimedToday
+                        _doneToday
                             ? 'الصندوق اتفتح'
                             : _claiming
                                 ? 'الصندوق بيفتح'
@@ -295,7 +302,7 @@ class _MysteryBoxScreenState extends State<MysteryBoxScreen>
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        _claimedToday
+                        _doneToday
                             ? 'ارجع بكرة للصندوق اللي بعده في السلسلة.'
                             : 'اللي جواه بيبان بعد الفتح، والسيرفر هو اللي بيحدده.',
                         style: GameType.body(t, size: 12.5, color: g.inkSoft)
@@ -326,16 +333,16 @@ class _MysteryBoxScreenState extends State<MysteryBoxScreen>
                 child: SizedBox(
                   width: double.infinity,
                   child: QsGameButton(
-                    label: _claimedToday
+                    label: _doneToday
                         ? 'تعالى بكرة'
                         : _claiming
                             ? 'الصندوق بيفتح'
                             : 'افتح الصندوق',
-                    icon: Icon(_claimedToday
+                    icon: Icon(_doneToday
                         ? Icons.check_rounded
                         : Icons.lock_open_rounded),
                     onPressed:
-                        (_claimedToday || _claiming) ? null : _onClaimPressed,
+                        (_doneToday || _claiming) ? null : _onClaimPressed,
                   ),
                 ),
               ),

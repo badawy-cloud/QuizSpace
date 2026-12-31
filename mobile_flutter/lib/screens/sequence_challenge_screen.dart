@@ -339,7 +339,6 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
         game: sequenceChallengeGameId,
         score: score,
       );
-      if (!mounted) return;
       if (play.ok) {
         notes.add(
           '+${play.coinsAwarded} ${arabicCoins(play.coinsAwarded)} '
@@ -349,7 +348,6 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
         notes.add(play.refusalNote!);
       }
     } catch (error) {
-      if (!mounted) return;
       notes.add(_payoutErrorNote(error));
     }
     if (mounted) setState(() => _payoutNotes = List.of(notes));
@@ -360,7 +358,6 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
         level: level,
         stars: stars,
       );
-      if (!mounted) return;
       final awarded = (award['stars_awarded'] as num?)?.toInt() ?? 0;
       final total = (award['total_stars'] as num?)?.toInt() ?? 0;
       if (awarded > 0) {
@@ -369,14 +366,14 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
         );
       }
     } catch (error) {
-      if (!mounted) return;
       notes.add(_payoutErrorNote(error));
     }
-    if (!mounted) return;
-    setState(() {
-      _payoutNotes = List.of(notes);
-      _paying = false;
-    });
+    if (mounted) {
+      setState(() {
+        _payoutNotes = List.of(notes);
+        _paying = false;
+      });
+    }
   }
 
   String _payoutErrorNote(Object error) {

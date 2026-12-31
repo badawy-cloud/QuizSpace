@@ -187,6 +187,10 @@ class _BillingViewState extends State<BillingView> {
   final TextEditingController _couponController = TextEditingController();
   CouponVerdict? _verdict;
   String? _verdictCode;
+
+  /// The carried-in coupon auto-validates exactly once, when the catalog
+  /// (and with it a selectable plan) first arrives.
+  bool _initialCouponAutoApplied = false;
   bool _validating = false;
   ReceiptPick? _receipt;
   bool _pickingReceipt = false;
@@ -235,6 +239,21 @@ class _BillingViewState extends State<BillingView> {
     // until the user picks a method themselves, land on a destination
     // the backend actually configured instead of a dead default.
     if (!_methodChosenByUser) _preferSupportedMethod(widget.catalog);
+    // A coupon carried from an offer or the home strip: the initState
+    // post-frame check ran before the catalog loaded, so no plan was
+    // selected and nothing validated. When the catalog first lands,
+    // validate it once — after this frame, since _applyCoupon setStates.
+    if (oldWidget.catalog == null &&
+        widget.catalog != null &&
+        !_initialCouponAutoApplied &&
+        _verdict == null &&
+        !_validating &&
+        (widget.initialCoupon?.trim().isNotEmpty ?? false)) {
+      _initialCouponAutoApplied = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _verdict == null && !_validating) _applyCoupon();
+      });
+    }
   }
 
   void _preferSupportedMethod(BillingCatalog? catalog) {
@@ -360,6 +379,9 @@ class _BillingViewState extends State<BillingView> {
     try {
       final verdict = await widget.onValidateCoupon(code, plan.id);
       if (!mounted) return;
+      // The code changed while the verdict was in flight: it answers a
+      // code that is no longer in the box, so it must not land.
+      if (_couponController.text.trim().toUpperCase() != code) return;
       setState(() {
         _verdict = verdict;
         _verdictCode = verdict.valid ? code : null;
@@ -620,9 +642,21 @@ class _BillingViewState extends State<BillingView> {
                               validating: _validating,
                               onApply: _applyCoupon,
                               onRemove: _removeCoupon,
-                              onChanged: (_) {
-                                if (_stepError != null) {
-                                  setState(() => _stepError = null);
+                              onChanged: (value) {
+                                // Editing the code retires its verdict:
+                                // a discount (or a refusal) for the old
+                                // code must not price the new one.
+                                final staleVerdict = _verdict != null &&
+                                    value.trim().toUpperCase() != _verdictCode;
+                                if (staleVerdict || _stepError != null) {
+                                  setState(() {
+                                    if (staleVerdict) {
+                                      _verdict = null;
+                                      _verdictCode = null;
+                                      _clientRequestId = newQuizAttemptKey();
+                                    }
+                                    _stepError = null;
+                                  });
                                 }
                               },
                             ),

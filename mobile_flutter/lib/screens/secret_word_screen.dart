@@ -331,26 +331,31 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
   /// replaces the local ladder with its own.
   Future<void> _recordClear(int stars) async {
     if (!_onLadder) return;
-    final local = _progress.record(_stage, stars);
+    // Captured before any await: leaving the screen or opening another
+    // stage mid-save must not re-aim this clear at a different board.
+    final stage = _stage;
+    final score = _boardScore;
+    final hintsUsed = _hints + _secretLetters;
+    final wrongAttempts = _wrongTries;
+    final local = _progress.record(stage, stars);
     if (mounted) setState(() => _progress = local);
     await _progressStore.save(_uid, local);
     SecretWordProgress? remote;
     try {
       remote = await widget.repository.clearSecretWordStage(
-        stage: _stage,
-        score: _boardScore,
-        hintsUsed: _hints + _secretLetters,
-        wrongAttempts: _wrongTries,
+        stage: stage,
+        score: score,
+        hintsUsed: hintsUsed,
+        wrongAttempts: wrongAttempts,
       );
     } catch (_) {
       // A clear that could not reach the server is still a clear on the device,
       // and the next sync replaces the local ladder with the server's.
       remote = null;
     }
-    if (!mounted) return;
     final fromServer = remote;
     if (fromServer == null) return;
-    setState(() => _progress = fromServer);
+    if (mounted) setState(() => _progress = fromServer);
     await _progressStore.save(_uid, fromServer);
   }
 
@@ -363,54 +368,65 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
       _finished = true;
       _awarding = true;
     });
+    // Captured before any await: stars pay for the stage actually played,
+    // and leaving or opening another stage mid-payout must neither drop
+    // the payout nor re-aim it at the new board. Only the note below is
+    // guarded by mounted/stage; the repository calls are not.
+    final stage = _stage;
+    final score = _boardScore;
     final stars = _starsForBoard;
     // The stage is cleared as soon as the answer is right: the ladder opens the
     // next stage whether or not the network answers, and the device keeps the
     // record until the server confirms it.
     await _recordClear(stars);
-    if (!mounted) return;
+    // Coins/XP and stars in independent tries, like the other level
+    // games: a refused or failed coins claim never costs the stars.
+    String? coinsLine;
+    var coinsPaid = false;
     try {
-      // The play and its payout are one row the database writes, and it answers
-      // with the coins, the XP and the stars, so the app counts none of them.
       final play = await widget.repository
-          .claimMiniGamePlay(game: 'secret_word', score: _boardScore);
-      if (!mounted) return;
-      // Stars pay for the stage actually played. The ladder can move the
-      // player to another stage inside this room (next-stage button or the
-      // ladder sheet), so the entry level the screen was opened with is
-      // stale by then — _stage is the board that was just cleared.
+          .claimMiniGamePlay(game: 'secret_word', score: score);
+      if (play.ok) {
+        coinsPaid = true;
+        coinsLine = '+${play.coinsAwarded} ${arabicCoins(play.coinsAwarded)} '
+            'و+${play.xpAwarded} ${arabicXp(play.xpAwarded)}';
+      } else {
+        coinsLine = play.refusalNote ?? 'الجولة ماتسجلتش.';
+      }
+    } catch (error) {
+      coinsLine =
+          error is MobileSessionException && error.message.trim().isNotEmpty
+              ? error.message
+              : 'تعذر تسجيل الجولة دلوقتي.';
+    }
+    String? starsLine;
+    try {
       final award = await widget.repository.awardGameStars(
         game: 'secret_word',
-        level: _stage,
-        stars: _starsForBoard,
+        level: stage,
+        stars: stars,
       );
-      if (!mounted) return;
       final awarded = (award['stars_awarded'] as num?)?.toInt() ?? 0;
       final total = (award['total_stars'] as num?)?.toInt() ?? 0;
-      setState(() {
-        if (!play.ok) {
-          _note = play.refusalNote ?? 'الجولة ماتسجلتش.';
-        } else if (awarded > 0) {
-          _note = '+${play.coinsAwarded} ${arabicCoins(play.coinsAwarded)} '
-              'و+${play.xpAwarded} ${arabicXp(play.xpAwarded)}، '
-              'و$awarded ${arabicStars(awarded)}. '
-              'رصيدك $total ${arabicStars(total)}.';
-        } else {
-          _note = '+${play.coinsAwarded} ${arabicCoins(play.coinsAwarded)} '
-              'و+${play.xpAwarded} ${arabicXp(play.xpAwarded)}.';
-        }
-      });
-    } catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _note =
-            error is MobileSessionException && error.message.trim().isNotEmpty
-                ? error.message
-                : 'تعذر تسجيل الجولة دلوقتي.';
-      });
-    } finally {
-      if (mounted) setState(() => _awarding = false);
+      if (awarded > 0) {
+        starsLine = 'و$awarded ${arabicStars(awarded)}. '
+            'رصيدك $total ${arabicStars(total)}.';
+      }
+    } catch (_) {
+      starsLine = 'تعذر تسجيل النجوم دلوقتي.';
     }
+    if (!mounted) return;
+    setState(() {
+      _awarding = false;
+      // The note belongs to the board that was cleared; a newer stage
+      // already on screen keeps its own (empty) note.
+      if (_stage == stage) {
+        _note = [
+          if (coinsLine != null) coinsPaid ? '$coinsLine.' : coinsLine,
+          if (starsLine != null) starsLine,
+        ].join(' ');
+      }
+    });
   }
 
   // ---- the drag ----------------------------------------------------------

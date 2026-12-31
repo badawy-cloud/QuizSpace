@@ -379,28 +379,30 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
         game: missingLettersGameId,
         score: score,
       );
-      if (!mounted) return;
-      setState(() {
-        if (play.ok) {
-          _coinsAwarded = play.coinsAwarded;
-          _xpAwarded = play.xpAwarded;
-        } else if (play.reason == 'daily_limit') {
-          // Level games have no daily cap; never show attempts copy.
-          _claimNote = 'تعذر تسجيل مكافأة العملات دلوقتي.';
-        } else {
-          _claimNote = play.refusalNote ?? 'تعذر تسجيل مكافأة العملات دلوقتي.';
-        }
-      });
+      if (mounted) {
+        setState(() {
+          if (play.ok) {
+            _coinsAwarded = play.coinsAwarded;
+            _xpAwarded = play.xpAwarded;
+          } else if (play.reason == 'daily_limit') {
+            // Level games have no daily cap; never show attempts copy.
+            _claimNote = 'تعذر تسجيل مكافأة العملات دلوقتي.';
+          } else {
+            _claimNote = play.refusalNote ?? 'تعذر تسجيل مكافأة العملات دلوقتي.';
+          }
+        });
+      }
     } catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _claimNote = error is MobileSessionException &&
-                error.message.trim() == 'اللعبة غير معروفة.'
-            ? 'مكافأة العملات لسه بتتجهز على السيرفر، ونتيجتك ونجومك محفوظين.'
-            : error is MobileSessionException && error.message.trim().isNotEmpty
-                ? error.message
-                : 'تعذر تسجيل مكافأة العملات دلوقتي.';
-      });
+      if (mounted) {
+        setState(() {
+          _claimNote = error is MobileSessionException &&
+                  error.message.trim() == 'اللعبة غير معروفة.'
+              ? 'مكافأة العملات لسه بتتجهز على السيرفر، ونتيجتك ونجومك محفوظين.'
+              : error is MobileSessionException && error.message.trim().isNotEmpty
+                  ? error.message
+                  : 'تعذر تسجيل مكافأة العملات دلوقتي.';
+        });
+      }
     }
     try {
       final award = await widget.repository.awardGameStars(
@@ -408,17 +410,19 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
         level: level,
         stars: stars,
       );
-      if (!mounted) return;
-      setState(() {
-        _starsAwarded = (award['stars_awarded'] as num?)?.toInt();
-        _payoutPending = false;
-      });
+      if (mounted) {
+        setState(() {
+          _starsAwarded = (award['stars_awarded'] as num?)?.toInt();
+          _payoutPending = false;
+        });
+      }
     } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _starsNote = 'تعذر تسجيل النجوم دلوقتي.';
-        _payoutPending = false;
-      });
+      if (mounted) {
+        setState(() {
+          _starsNote = 'تعذر تسجيل النجوم دلوقتي.';
+          _payoutPending = false;
+        });
+      }
     }
   }
 

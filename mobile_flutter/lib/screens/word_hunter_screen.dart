@@ -343,32 +343,34 @@ class _WordHunterScreenState extends State<WordHunterScreen>
         game: wordHunterGameId,
         score: finalScore,
       );
-      if (!mounted) return;
-      setState(() {
-        if (play.ok) {
-          _earned = (coins: play.coinsAwarded, xp: play.xpAwarded);
-          _rewardNote = null;
-        } else {
-          _rewardNote =
-              play.refusalNote ?? 'تعذر تسجيل الجولة دلوقتي، ونتيجتك محفوظة.';
-        }
-      });
+      if (mounted) {
+        setState(() {
+          if (play.ok) {
+            _earned = (coins: play.coinsAwarded, xp: play.xpAwarded);
+            _rewardNote = null;
+          } else {
+            _rewardNote =
+                play.refusalNote ?? 'تعذر تسجيل الجولة دلوقتي، ونتيجتك محفوظة.';
+          }
+        });
+      }
     } catch (error) {
-      if (!mounted) return;
-      setState(() {
-        // The edge function refuses an unmigrated game id with this line;
-        // it means the same as the web's unknown_game note.
-        if (error is MobileSessionException &&
-            error.message.trim() == 'اللعبة غير معروفة.') {
-          _rewardNote =
-              'مكافأة العملات لسه بتتجهز على السيرفر، ونتيجتك ونجومك محفوظين.';
-        } else if (error is MobileSessionException &&
-            error.message.trim().isNotEmpty) {
-          _rewardNote = error.message;
-        } else {
-          _rewardNote = 'تعذر تسجيل الجولة دلوقتي، ونتيجتك محفوظة.';
-        }
-      });
+      if (mounted) {
+        setState(() {
+          // The edge function refuses an unmigrated game id with this line;
+          // it means the same as the web's unknown_game note.
+          if (error is MobileSessionException &&
+              error.message.trim() == 'اللعبة غير معروفة.') {
+            _rewardNote =
+                'مكافأة العملات لسه بتتجهز على السيرفر، ونتيجتك ونجومك محفوظين.';
+          } else if (error is MobileSessionException &&
+              error.message.trim().isNotEmpty) {
+            _rewardNote = error.message;
+          } else {
+            _rewardNote = 'تعذر تسجيل الجولة دلوقتي، ونتيجتك محفوظة.';
+          }
+        });
+      }
     }
 
     final stars = wordHunterStars(finalSolved);
@@ -380,10 +382,9 @@ class _WordHunterScreenState extends State<WordHunterScreen>
         stars: stars,
       );
     } catch (_) {
-      if (!mounted) return;
       // Fail soft in words only when nothing else already explained the
       // run; an earned-coins panel is not overwritten by a stars hiccup.
-      if (_rewardNote == null && _earned == null) {
+      if (mounted && _rewardNote == null && _earned == null) {
         setState(() => _rewardNote = 'تعذر تسجيل النجوم دلوقتي.');
       }
     }

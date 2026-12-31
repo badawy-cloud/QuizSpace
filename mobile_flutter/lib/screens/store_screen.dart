@@ -9,7 +9,10 @@
 // order in-app through the same reward_store_orders flow the web uses
 // (transfer + reference/receipt + admin review), and plan-gated rows the
 // member's plan does not cover route to billing instead of a web punt.
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../data/photo_cache.dart';
 import '../data/quizspace_repository.dart';
@@ -49,19 +52,31 @@ String _displayDescription(StoreItem item) =>
         ? item.descriptionAr.trim()
         : item.description.trim();
 
+String _egpLabel(double priceEgp) {
+  final value = priceEgp == priceEgp.roundToDouble()
+      ? priceEgp.toStringAsFixed(0)
+      : priceEgp.toStringAsFixed(2);
+  return '$value جنيه';
+}
+
 String _priceLabel(StoreItem item) {
+  // A points bundle is ordered by transfer: quote the pounds the sheet
+  // will ask for, even when a coins price is recorded beside it. With
+  // no pounds price recorded there is nothing honest to quote as free.
+  if (_isCashRow(item)) {
+    if (item.priceEgp > 0) return _egpLabel(item.priceEgp);
+    if (item.pricedInCoins) return '${item.priceCoins} عملة';
+    if (item.pricedInPoints) return '${item.pricePoints} نقطة';
+    return 'السعر لسه هيتحدد';
+  }
   if (item.pricedInCoins) return '${item.priceCoins} عملة';
   if (item.pricedInPoints) return '${item.pricePoints} نقطة';
-  if (item.pricedInCash) {
-    final value = item.priceEgp == item.priceEgp.roundToDouble()
-        ? item.priceEgp.toStringAsFixed(0)
-        : item.priceEgp.toStringAsFixed(2);
-    return '$value جنيه';
-  }
+  if (item.pricedInCash) return _egpLabel(item.priceEgp);
   return 'مجانًا';
 }
 
 IconData _priceIcon(StoreItem item) {
+  if (_isCashRow(item) && item.priceEgp > 0) return Icons.payments_rounded;
   if (item.pricedInCoins) return Icons.toll_rounded;
   if (item.pricedInPoints) return Icons.bolt_rounded;
   if (item.pricedInCash) return Icons.payments_rounded;
@@ -85,21 +100,50 @@ String _planLabel(String plan) => switch (plan.toLowerCase()) {
       _ => plan,
     };
 
-/// A cash row: priced in pounds, or a points bundle (the order flow's
-/// own item type). These order by transfer + review, in-app.
-bool _isCashRow(StoreItem item) =>
-    item.pricedInCash || item.type == 'points_bundle';
+/// A cash row: a points bundle, the only type the server's cash-order
+/// flow accepts. A non-bundle item priced in pounds must never reach
+/// the transfer sheet — the order would be refused after the member
+/// already transferred the money — so it takes the web door instead.
+bool _isCashRow(StoreItem item) => item.type == 'points_bundle';
 
 /// Why a row takes a different door, said out loud next to it — a cash
-/// order sheet, or billing for a plan the member does not hold yet.
+/// order sheet, the web store, a not-yet-open coins purchase, or
+/// billing for a plan the member does not hold yet.
 String? _doorReason(StoreItem item, int memberRank) {
   if (_isCashRow(item)) {
+    if (item.priceEgp <= 0) {
+      return 'الباقة دي لسه مالهاش سعر بالجنيه متسجل، فطلب التحويل مش متاح دلوقتي.';
+    }
     return 'بيتدفع تحويل وبعدها مراجعة من الإدارة، والنقاط بتتضاف بعد القبول.';
+  }
+  if (item.pricedInCash) {
+    return 'العنصر ده سعره بالجنيه، وشراؤه بيكمل من متجر الموقع مش من التطبيق.';
+  }
+  if (item.pricedInCoins) {
+    return 'الشراء بالعملات هيتفتح قريب، والعنصر ده لسه مش متاح للشراء من التطبيق.';
   }
   if (_planRank(item.minPlan) > memberRank) {
     return 'متاح لباقة ${_planLabel(item.minPlan)}. شوف الباقات واشترك من التطبيق.';
   }
   return null;
+}
+
+/// The web store, for a pounds-priced item the app cannot order.
+Future<void> _openWebStore(BuildContext context) async {
+  var opened = false;
+  try {
+    opened = await launchUrl(Uri.parse('https://quiz-space.live/#/store'),
+        mode: LaunchMode.externalApplication);
+  } catch (_) {
+    opened = false;
+  }
+  if (!context.mounted || opened) return;
+  ScaffoldMessenger.of(context).showSnackBar(
+    const SnackBar(
+      content:
+          Text('مقدرناش نفتح الموقع. افتح quiz-space.live من المتصفح وادخل المتجر.'),
+    ),
+  );
 }
 
 /// A server refusal in Arabic the member can act on. The edge function
@@ -332,6 +376,10 @@ class _StoreScreenState extends State<StoreScreen> {
   }
 
   void _openCashOrder(StoreItem item) {
+    // Only a points bundle with a recorded pounds price may open the
+    // transfer sheet; anything else would quote a price the server
+    // order flow will not honour.
+    if (!_isCashRow(item) || item.priceEgp <= 0) return;
     QsSheet.show<void>(
       context,
       builder: (_) => _CashOrderSheet(
@@ -489,6 +537,9 @@ class _StoreScreenState extends State<StoreScreen> {
 
   /// Tap a buyable row: the confirm sheet grows from the tapped control.
   void _openConfirm(BuildContext originContext, StoreItem item) {
+    // Coins-priced items stay on the shelf but cannot be bought in the
+    // app yet; the purchase call would not charge the coins price.
+    if (item.pricedInCoins) return;
     final box = originContext.findRenderObject() as RenderBox?;
     final size = MediaQuery.sizeOf(context);
     var origin = Alignment.bottomCenter;
@@ -1318,14 +1369,42 @@ class _ItemAction extends StatelessWidget {
       );
     }
     if (_isCashRow(item)) {
+      // No pounds price recorded: never quote a transfer of 0 جنيه.
+      final orderable = item.priceEgp > 0;
       return SizedBox(
         width: width,
         child: QsPrimaryButton(
-          label: 'اطلب بالتحويل',
+          label: orderable ? 'اطلب بالتحويل' : 'مش متاح دلوقتي',
           icon: Icons.payments_rounded,
           height: 44,
           busy: busy,
-          onPressed: busy ? null : onCashOrder,
+          onPressed: busy || !orderable ? null : onCashOrder,
+        ),
+      );
+    }
+    if (item.pricedInCash) {
+      // Pounds-priced but not a points bundle: the transfer order flow
+      // would refuse it, so the door is the web store, said out loud.
+      return SizedBox(
+        width: width,
+        child: QsGhostButton(
+          label: 'كمّل على الموقع',
+          icon: Icons.open_in_new_rounded,
+          height: 44,
+          onPressed: () => unawaited(_openWebStore(context)),
+        ),
+      );
+    }
+    if (item.pricedInCoins) {
+      // Visible on the shelf, not buyable in the app until the server
+      // charges the coins price; the row's reason line says why.
+      return SizedBox(
+        width: width,
+        child: const QsPrimaryButton(
+          label: 'هيتفتح قريب',
+          icon: Icons.toll_rounded,
+          height: 44,
+          onPressed: null,
         ),
       );
     }

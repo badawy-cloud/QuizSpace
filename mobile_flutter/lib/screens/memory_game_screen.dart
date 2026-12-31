@@ -253,22 +253,24 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
     try {
       final play = await widget.repository
           .claimMiniGamePlay(game: 'cosmic_match', score: score);
-      if (!current()) return;
-      setState(() {
-        if (play.ok) {
-          _play = play;
-        } else {
-          _claimNote = _refusalCopy(play);
-        }
-      });
+      if (current()) {
+        setState(() {
+          if (play.ok) {
+            _play = play;
+          } else {
+            _claimNote = _refusalCopy(play);
+          }
+        });
+      }
     } catch (error) {
-      if (!current()) return;
-      setState(() {
-        _claimNote = error is MobileSessionException &&
-                error.message.trim().isNotEmpty
-            ? error.message
-            : 'تعذر تسجيل مكافأة العملات دلوقتي، بس نتيجتك محفوظة وتقدر تلعب تاني.';
-      });
+      if (current()) {
+        setState(() {
+          _claimNote = error is MobileSessionException &&
+                  error.message.trim().isNotEmpty
+              ? error.message
+              : 'تعذر تسجيل مكافأة العملات دلوقتي، بس نتيجتك محفوظة وتقدر تلعب تاني.';
+        });
+      }
     }
 
     try {
@@ -277,19 +279,21 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
         level: level,
         stars: arcadeStarsPerRound,
       );
-      if (!current()) return;
-      setState(() {
-        _starsAwarded = (award['stars_awarded'] as num?)?.toInt() ?? 0;
-        _totalStars = (award['total_stars'] as num?)?.toInt();
-      });
+      if (current()) {
+        setState(() {
+          _starsAwarded = (award['stars_awarded'] as num?)?.toInt() ?? 0;
+          _totalStars = (award['total_stars'] as num?)?.toInt();
+        });
+      }
     } catch (error) {
-      if (!current()) return;
-      setState(() {
-        _starsNote =
-            error is MobileSessionException && error.message.trim().isNotEmpty
-                ? error.message
-                : 'تعذر تسجيل النجوم دلوقتي، بس مستواك اتفتح وتقدر تكمل لعب.';
-      });
+      if (current()) {
+        setState(() {
+          _starsNote =
+              error is MobileSessionException && error.message.trim().isNotEmpty
+                  ? error.message
+                  : 'تعذر تسجيل النجوم دلوقتي، بس مستواك اتفتح وتقدر تكمل لعب.';
+        });
+      }
     } finally {
       if (current()) setState(() => _awarding = false);
     }
