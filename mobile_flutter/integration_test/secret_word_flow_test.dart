@@ -72,14 +72,22 @@ class _StubRepository extends QuizSpaceRepository {
       SecretWordProgress.empty;
 
   @override
-  Future<SecretWordProgress?> clearSecretWordStage({
+  Future<SecretWordClearResult> clearSecretWordStage({
     required int stage,
     required int score,
     required int hintsUsed,
     required int wrongAttempts,
   }) async {
     clearedStages.add(stage);
-    return SecretWordProgress.empty.record(stage, 3);
+    // The one unified payout: coins, XP and stars from the clear itself.
+    return SecretWordClearResult(
+      ok: true,
+      progress: SecretWordProgress.empty.record(stage, 3),
+      coinsAwarded: 12,
+      xpAwarded: 30,
+      starsAwarded: 3,
+      totalStars: 42,
+    );
   }
 
   @override
@@ -300,11 +308,12 @@ void main() {
     await _mark('convert 26-stage-one-cleared', _convertOnce(binding));
     await _shoot(binding, '26-stage-one-cleared');
 
-    // The clear reached the ladder once, for stage one, and the play paid once.
+    // The clear reached the ladder once, for stage one, and paid once:
+    // no separate claim and no separate star award on top of it.
     expect(repository.clearedStages, [1],
         reason: 'the stage clear was not recorded once against the ladder');
-    expect(repository.plays, 1, reason: 'the play was paid more than once');
-    expect(repository.starsAwards, 1,
-        reason: 'the stars were awarded more than once');
+    expect(repository.plays, 0, reason: 'a separate claim would pay twice');
+    expect(repository.starsAwards, 0,
+        reason: 'a separate star award would pay twice');
   });
 }
