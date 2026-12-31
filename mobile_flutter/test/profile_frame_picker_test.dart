@@ -262,11 +262,7 @@ class _RecordingRepository extends QuizSpaceRepository {
       if (photoUrl != null) 'photoUrl': photoUrl,
       if (coverUrl != null) 'coverUrl': coverUrl,
       if (activeFrameId != null) 'activeFrameId': activeFrameId,
-      if (activeQuizFrameId != null) 'activeQuizFrameId': activeQuizFrameId,
     };
-    return {
-      'active_frame_id': activeFrameId ?? '',
-      'active_quiz_frame_id': activeQuizFrameId ?? '',
-    };
+    return {'active_frame_id': activeFrameId ?? ''};
   }
 }
