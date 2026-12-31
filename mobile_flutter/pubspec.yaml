@@ -103,7 +103,6 @@ flutter:
 dependency_overrides:
   workmanager_android: 0.9.0+2
   workmanager_apple: 0.9.0+2
-  workmanager_platform_interface: 0.9.0+2
 
 flutter_launcher_icons:
   android: true
