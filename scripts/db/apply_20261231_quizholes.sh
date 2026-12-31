@@ -100,7 +100,7 @@ begin
         if sqlerrm <> 'quiz_not_found' then raise; end if;
       end;
       begin
-        perform 1 from public.submit_quiz_attempt_v2(v_class, v_member, v_name, '{}'::jsonb, null, '', null, 'test-hole-key-0001');
+        perform 1 from public.submit_quiz_attempt_v2(v_class, v_member, v_name, '[]'::jsonb, null, '', null, 'test-hole-key-0001');
         raise exception 'submit_private_accepted';
       exception when others then
         if sqlerrm <> 'Quiz not found' then raise; end if;
@@ -115,7 +115,7 @@ begin
 
     -- Essay cap.
     begin
-      perform 1 from public.submit_quiz_attempt_v2(v_pub, v_member, v_name, '{}'::jsonb, null, '',
+      perform 1 from public.submit_quiz_attempt_v2(v_pub, v_member, v_name, '[]'::jsonb, null, '',
         jsonb_build_object('0', repeat('x', 60001)), 'test-hole-key-0002');
       raise exception 'essay_cap_accepted';
     exception when others then
@@ -123,7 +123,7 @@ begin
     end;
 
     -- Member public submit still works.
-    select id into v_id from public.submit_quiz_attempt_v2(v_pub, v_member, v_name, '{}'::jsonb, null, '', null, 'test-hole-key-0003');
+    select id into v_id from public.submit_quiz_attempt_v2(v_pub, v_member, v_name, '[]'::jsonb, null, '', null, 'test-hole-key-0003');
     if v_id is null then raise exception 'submit_public_null'; end if;
 
     -- H3: pending grade works once, second grade refused, self-grade refused.
@@ -157,20 +157,20 @@ begin
     perform set_config('request.jwt.claims', json_build_object('role', 'anon')::text, true);
     if v_class is not null then
       begin
-        perform 1 from public.submit_guest_quiz_attempt_v2(v_class, 'user-guest-ABC234', 'guest', '{}'::jsonb, 'test-guest-key-0001', null, '', null);
+        perform 1 from public.submit_guest_quiz_attempt_v2(v_class, 'user-guest-ABC234', 'guest', '[]'::jsonb, 'test-guest-key-0001', null, '', null);
         raise exception 'guest_private_accepted';
       exception when others then
         if sqlerrm <> 'Quiz not found' then raise; end if;
       end;
     end if;
     begin
-      perform 1 from public.submit_guest_quiz_attempt_v2(v_pub, 'user-guest-ABC234', 'guest', '{}'::jsonb, 'test-guest-key-0002', null, '',
+      perform 1 from public.submit_guest_quiz_attempt_v2(v_pub, 'user-guest-ABC234', 'guest', '[]'::jsonb, 'test-guest-key-0002', null, '',
         jsonb_build_object('0', repeat('x', 60001)));
       raise exception 'guest_essay_cap_accepted';
     exception when others then
       if sqlerrm not like '%طويلة%' then raise; end if;
     end;
-    select id into v_id from public.submit_guest_quiz_attempt_v2(v_pub, 'user-guest-ABC234', 'guest', '{}'::jsonb, 'test-guest-key-0003', null, '', null);
+    select id into v_id from public.submit_guest_quiz_attempt_v2(v_pub, 'user-guest-ABC234', 'guest', '[]'::jsonb, 'test-guest-key-0003', null, '', null);
     if v_id is null then raise exception 'guest_public_null'; end if;
 
     raise exception 'quizholes_test_rollback';
