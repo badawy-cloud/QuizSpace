@@ -39,10 +39,12 @@ export async function renderQuizSharePage(request: Request, env: Env): Promise<R
   let description = 'حل الاختبار الآن وشارك التحدي مع أصدقائك على Quiz Space.';
 
   // Only fetch the allow-listed title/description for a public quiz. Never expose
-  // questions or private daily payloads through this crawler-facing page.
+  // questions or private daily payloads through this crawler-facing page. The
+  // public filters live in the query itself: an unlisted, classroom or
+  // non-public-routed quiz returns no row, so its title never reaches a crawler.
   if (quizId && !quizId.startsWith('daily-')) {
     try {
-      const endpoint = `${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/quizzes?id=eq.${encodeURIComponent(quizId)}&select=title,description&limit=1`;
+      const endpoint = `${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/quizzes?id=eq.${encodeURIComponent(quizId)}&visibility=eq.public&distribution_routing=eq.public&classroom_id=is.null&select=title,description&limit=1`;
       const response = await fetch(endpoint, { headers: { apikey: env.SUPABASE_ANON_KEY } });
       if (response.ok) {
         const rows = await response.json() as Array<{ title?: string; description?: string }>;
