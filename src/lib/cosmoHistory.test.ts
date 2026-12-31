@@ -17,10 +17,10 @@ describe('recentHistoryForCosmo', () => {
   it('stops at the character budget and keeps the most recent text when a single message is too long', () => {
     const out = recentHistoryForCosmo([msg(1, 30_000)]);
     expect(out).toHaveLength(1);
-    expect(out[0].text.length).toBe(24_000);
+    expect(out[0].text.length).toBe(12_000);
   });
   it('never exceeds the budget across several messages', () => {
     const out = recentHistoryForCosmo([msg(1, 15_000), msg(2, 15_000), msg(3, 15_000)]);
-    expect(out.reduce((n, m) => n + m.text.length, 0)).toBeLessThanOrEqual(24_000);
+    expect(out.reduce((n, m) => n + m.text.length, 0)).toBeLessThanOrEqual(12_000);
   });
 });

@@ -512,6 +512,7 @@ export async function searchCosmoWeb(query: string): Promise<{ query: string; re
 // before any token arrives (model-level fallback already happened
 // server-side by then).
 export type CosmoStreamEvent =
+  | { kind: 'status'; stage: 'received' | 'queued' | 'waiting' }
   | { kind: 'tool'; name: string; status: 'running' | 'done' | 'error'; label?: string }
   | { kind: 'action'; action: { type: 'navigate'; page: string } | { type: 'quiz'; id: string } | { type: 'whiteboard'; topic: string } };
 
@@ -582,6 +583,7 @@ export async function askAIStream(
     if (dataStr === '[DONE]') return;
     try {
       const parsed = JSON.parse(dataStr);
+      if (parsed?.cosmo_status?.stage) { onCosmoEvent?.({ kind: 'status', stage: parsed.cosmo_status.stage }); return; }
       if (parsed?.cosmo_tool) { onCosmoEvent?.({ kind: 'tool', ...parsed.cosmo_tool }); return; }
       if (parsed?.cosmo_action) { onCosmoEvent?.({ kind: 'action', action: parsed.cosmo_action }); return; }
       const delta: string = parsed.choices?.[0]?.delta?.content || '';

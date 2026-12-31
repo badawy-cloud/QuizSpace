@@ -80,13 +80,27 @@ export function ThinkingRow({
   state = 'working',
   chips = [],
   attachmentName,
+  stage = null,
+  startedAt = null,
 }: {
   isAr: boolean;
   theme: CosmoPalette;
   state?: OrbState;
   chips?: CosmoToolChip[];
   attachmentName?: string | null;
+  /** Real server stage for this turn, when the stream reported one. */
+  stage?: 'received' | 'queued' | 'waiting' | null;
+  /** When the member hit send; drives the honest elapsed counter. */
+  startedAt?: number | null;
 }) {
+  const [elapsedS, setElapsedS] = React.useState(0);
+  React.useEffect(() => {
+    if (!startedAt) { setElapsedS(0); return; }
+    const tick = () => setElapsedS(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [startedAt]);
   // One line, in Cosmo's voice. The wait is a thought, not a system status: what it is doing
   // right now, and nothing it would have to take back when the answer lands.
   const labels: Record<OrbState, { ar: string; en: string }> = {
@@ -101,6 +115,20 @@ export function ThinkingRow({
     shaping: { ar: 'كوزمو بينسّق الإجابة…', en: 'Cosmo is laying it out…' },
   };
   const tasks = waitingTasks({ chips, attachmentName, isAr });
+  // Honest stages only: what the server actually reported, escalating by
+  // elapsed time so a long wait never looks like a frozen chat. Nothing
+  // here claims a step that did not happen.
+  const stageLabel = stage === 'received'
+    ? (isAr ? 'وصل سؤالك، بجهّزه…' : 'Got your question, preparing it…')
+    : stage === 'queued'
+      ? (isAr ? 'سؤالك في الطابور، دوره جاي…' : 'Your question is queued…')
+      : stage === 'waiting'
+        ? (elapsedS >= 60
+          ? (isAr ? 'لسه شغال على الرد، بياخد وقت أطول من المعتاد…' : 'Still working on the reply, taking longer than usual…')
+          : elapsedS >= 20
+            ? (isAr ? 'لسه شغال على الرد…' : 'Still working on the reply…')
+            : (isAr ? 'كوزمو بيكتب الرد…' : 'Cosmo is writing the reply…'))
+        : null;
   const accent = theme.IS_DARK ? ACCENT_CYAN : ACCENT;
 
   return (
@@ -114,7 +142,7 @@ export function ThinkingRow({
           <CosmoMascot state="thinking" size={76} />
           <div className="min-w-0 flex-1 pt-1.5">
             <ThoughtLine
-              label={isAr ? labels[state].ar : labels[state].en}
+              label={stageLabel ?? (isAr ? labels[state].ar : labels[state].en)}
               glyph="none"
               // A real colour, not `currentColor`: the shimmer paints the text with a gradient
               // built from --tl-color, and currentColor there resolves to the transparent the
@@ -124,6 +152,11 @@ export function ThinkingRow({
               fontSize={14}
               working
             />
+            {elapsedS >= 5 && (
+              <p className="mt-1 text-xs" style={{ color: theme.SUBTLE_TEXT }} aria-live="off">
+                {isAr ? `عدّى ${elapsedS} ثانية` : `${elapsedS}s elapsed`}
+              </p>
+            )}
             {tasks.length > 0 && (
               <ul className="mt-2 flex flex-col gap-1.5" aria-live="polite" aria-label={isAr ? 'خطوات كوزمو' : 'Cosmo steps'}>
                 {tasks.map(task => (

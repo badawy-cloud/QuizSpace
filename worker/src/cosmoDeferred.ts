@@ -27,7 +27,7 @@
  *     chats parallel and unmixed (agentPool.ts).
  */
 import type { Env } from './platform';
-import { anonymousConversationRef, composeGatewayMessage, memberRef } from './cosmoGateway';
+import { anonymousConversationRef, composeGatewayMessage, memberRef, personalMuseMode } from './cosmoGateway';
 import { readMemberPlanTier } from './aiDailyCaps';
 import { rehostLinks } from './deferredLinks';
 import { runInAgentPool } from './agentPool';
@@ -460,8 +460,10 @@ export async function pollDeferredReplies(
     if (!status || !status.ok) return;
     let body = (await status.json().catch(() => null)) as { status?: string; reply?: string; fallback?: boolean; delay_message?: unknown } | null;
     if (!body) return;
-    if (body.status !== 'done' && !body.fallback && body.status !== 'expired') {
+    if (body.status !== 'done' && !body.fallback && body.status !== 'expired' && !personalMuseMode(env)) {
       // Nobody external is coming: the pool agent answers this turn now.
+      // In personal-Muse mode this claim is forbidden: the owner's Muse
+      // answers through the gateway himself, and this cron only delivers.
       const pendingMessage = pendingById.get(state.gatewayId);
       if (pendingMessage) {
         const reply = await runInAgentPool(env, {

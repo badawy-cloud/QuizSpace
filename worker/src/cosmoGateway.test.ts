@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { anonymousConversationRef, composeGatewayMessage, cosmoPoolEligible, memberRef, tryCosmoGateway, MAX_GATEWAY_MESSAGE } from './cosmoGateway';
+import { anonymousConversationRef, composeGatewayMessage, cosmoPoolEligible, memberRef, tryCosmoGateway, MAX_CHAT_MESSAGE, MAX_GATEWAY_MESSAGE } from './cosmoGateway';
 import { resetAgentPoolForTests } from './agentPool';
 
 const env: any = { COSMO_GATEWAY_ENABLED: '1', COSMO_GATEWAY_URL: 'https://gateway.example', COSMO_GATEWAY_WAIT_MS: '4000', COSMO_USERREF_SECRET: 'test-secret' };
@@ -41,6 +41,19 @@ describe('Cosmo gateway', () => {
   it('caps composed context to the gateway limit', () => {
     expect(composeGatewayMessage('س'.repeat(5000), [{ role: 'user', content: 'x'.repeat(5000) }]).length)
       .toBeLessThanOrEqual(MAX_GATEWAY_MESSAGE);
+  });
+
+  it('keeps a chat envelope lean so the member is not waiting on reading time', () => {
+    const history = Array.from({ length: 12 }, (_, i) => ({
+      role: i % 2 ? 'assistant' : 'user',
+      content: `turn-${i + 1} ${'تفاصيل طويلة '.repeat(800)}`,
+    }));
+    const composed = composeGatewayMessage('اشرح النقطة دي باختصار', history);
+    expect(composed.length).toBeLessThanOrEqual(MAX_CHAT_MESSAGE);
+    // Newest turns survive; the instruction demands a direct, dialect-matched reply.
+    expect(composed).toContain('turn-12');
+    expect(composed).toContain('ابدأ بالإجابة نفسها');
+    expect(composed).toContain('رد بالمصري');
   });
 
   it('sends the full conversation context, all twelve turns, not a five-turn slice', () => {

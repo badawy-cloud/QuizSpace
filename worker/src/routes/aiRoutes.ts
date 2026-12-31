@@ -31,7 +31,7 @@ import { detectOutputLanguage, findLanguageMismatches, languageExamples, literal
 import { findStatementRows } from '../transcriptionQuestionShape';
 import { generateSectionText, isProviderBusy, mercury3Retired, providerMeetsTier, providerRetryAfterMs } from '../providerChain';
 import { runCosmoToolTurn } from '../cosmoToolTurn';
-import { tryCosmoGateway } from '../cosmoGateway';
+import { personalMuseMode, tryCosmoGateway } from '../cosmoGateway';
 import { startFlowJob, finishFlowJob, reportFlowJobProgress } from '../extractionFlowJob';
 import type { FlowJobInput } from '../extractionFlowJob';
 import { capRowsToPaperNumbering, dropFailedOptionRows } from '../extraction/scanRowLimits';
@@ -55,6 +55,18 @@ const SECTION_RETRY_DELAY_MS = 4_000;
 const SECTION_BUSY_DELAYS_MS = [5_000, 15_000, 40_000];
 // Sections go out one at a time with a short gap, so a seven-section file does not arrive as a burst.
 const SECTION_STAGGER_MS = 1_500;
+
+/**
+ * In personal-Muse mode a plain Cosmo turn is answered by the owner's Muse
+ * through the gateway or not at all: silently substituting a provider model
+ * after a long wait broke his design and double-counted the turn. The member
+ * gets the real cause instead, in Arabic, with nothing extra deducted.
+ */
+export function cosmoGatewayFailureText(reason: 'daily-limit' | 'timeout' | 'gateway-error' | undefined): string {
+  if (reason === 'daily-limit') return 'وصلت للحد اليومي لطلبات كوزمو على باقتك. الحد بيتجدد بعد منتصف الليل.';
+  if (reason === 'timeout') return 'كوزمو أخد وقت أطول من المعتاد ومكملش الرد المرة دي. ابعت سؤالك تاني وهيرد عليك.';
+  return 'كوزمو مش متاح دلوقتي لحظة. جرّب تبعت سؤالك تاني بعد شوية.';
+}
 import { logAiPerformance } from '../services/aiLogger';
 import { extractPowerPointText, decodeBase64Utf8 } from '../services/documentParsers';
 import { isWebSearchEnabled, searchWebWithTavily } from '../services/webSearchService';
@@ -2599,11 +2611,16 @@ export async function handleAiRoutes(
     // full context; tool/file/quiz turns and answer review keep their existing paths, and a pool
     // timeout or daily limit falls back to the current models below.
     if (!isAnswerReviewRequest && !hasAttachment && !detectFileIntent(body.prompt, false) && !detectQuizIntent(body.prompt) && !detectImageIntent(body.prompt) && !detectQuestionPagesIntent(body.prompt)) {
-      const gateway = await tryCosmoGateway(env, { prompt: body.prompt, history, conversationId: body.conversationId, userId: String(userId), explain: body.cosmoExplain === true });
+      let gatewayFailure: 'daily-limit' | 'timeout' | 'gateway-error' | undefined;
+      const gateway = await tryCosmoGateway(env, { prompt: body.prompt, history, conversationId: body.conversationId, userId: String(userId), explain: body.cosmoExplain === true }, { onFailure: reason => { gatewayFailure = reason; } });
       if (gateway) {
         meta.setAiOperation('cosmo_chat'); meta.setAiProvider(gateway.provider); meta.setAiModel(gateway.model);
         if (userId !== 'guest') await logAiPerformance(env, authHeader, { user_id: userId, operation: 'cosmo_chat', provider: gateway.provider, model: gateway.model, status: 'success', latency_ms: Date.now() - startTime });
         return json({ text: stripEmoji(gateway.text) }, 200, headers);
+      }
+      if (personalMuseMode(env)) {
+        meta.setAiOperation('cosmo_chat'); meta.setAiProvider('cosmo-gateway'); meta.setAiModel('agent-pool');
+        return json({ text: cosmoGatewayFailureText(gatewayFailure) }, 200, headers);
       }
     }
 
@@ -2836,19 +2853,23 @@ export async function handleAiRoutes(
             content: message.text.slice(0, 10_000),
           }))
       : [];
-    const reasoning_effort = await getAccountReasoningEffort(request, env, userId, body.effort);
-    const accountContext = await getCosmoAccountContext(request, env, userId);
+    meta.setAiOperation('cosmo_chat');
+    const isGuest = userId === 'guest' || userId === 'placeholder-user';
+    // Four independent reads used to run one after another before the turn
+    // even entered the gateway queue; the member paid for every serial
+    // round trip. They now run together.
+    const [reasoning_effort, accountContext, userContent, quota] = await Promise.all([
+      getAccountReasoningEffort(request, env, userId, body.effort),
+      getCosmoAccountContext(request, env, userId),
+      prepareCosmoUserContent(body, env, userId),
+      isGuest ? Promise.resolve(null) : checkCosmoQuota(env, userId, 'request', emailFromAuthHeader(authHeader)),
+    ]);
+    if (quota && !quota.ok) return json({ error: quota.message, code: quota.code }, quota.status, headers);
     const messages: any[] = [
       { role: 'system', content: buildCosmoSystemInstruction(body.systemInstruction, accountContext, body) + COSMO_TOOL_INSTRUCTION },
       ...history,
-      { role: 'user', content: await prepareCosmoUserContent(body, env, userId) },
+      { role: 'user', content: userContent },
     ];
-    meta.setAiOperation('cosmo_chat');
-    const isGuest = userId === 'guest' || userId === 'placeholder-user';
-    if (!isGuest) {
-      const quota = await checkCosmoQuota(env, userId, 'request', emailFromAuthHeader(authHeader));
-      if (!quota.ok) return json({ error: quota.message, code: quota.code }, quota.status, headers);
-    }
     const encoder = new TextEncoder();
     const stream = new ReadableStream({
       async start(controller) {
@@ -2866,12 +2887,31 @@ export async function handleAiRoutes(
           }
         }, COSMO_STREAM_KEEPALIVE_MS);
         try {
+          // Immediate, honest acknowledgement: the member sees the turn was
+          // received in the first frame instead of silent keepalives.
+          send({ cosmo_status: { stage: 'received' } });
           if (!hasCosmoAttachment(body) && !detectFileIntent(body.prompt, false) && !detectQuizIntent(body.prompt) && !detectImageIntent(body.prompt) && !detectQuestionPagesIntent(body.prompt)) {
-            const gateway = await tryCosmoGateway(env, { prompt: body.prompt, history, conversationId: body.conversationId, userId: String(userId), explain: body.cosmoExplain === true });
+            let gatewayFailure: 'daily-limit' | 'timeout' | 'gateway-error' | undefined;
+            const gateway = await tryCosmoGateway(
+              env,
+              { prompt: body.prompt, history, conversationId: body.conversationId, userId: String(userId), explain: body.cosmoExplain === true },
+              {
+                onProgress: stage => send({ cosmo_status: { stage } }),
+                onFailure: reason => { gatewayFailure = reason; },
+              },
+            );
             if (gateway) {
               meta.setAiProvider(gateway.provider); meta.setAiModel(gateway.model);
               if (userId !== 'guest') await logAiPerformance(env, authHeader, { user_id: userId, operation: 'cosmo_chat', provider: gateway.provider, model: gateway.model, status: 'success', latency_ms: Date.now() - startTime });
               send({ choices: [{ delta: { content: stripEmoji(gateway.text) } }] });
+              try { controller.enqueue(encoder.encode('data: [DONE]\n\n')); } catch { /* client gone */ }
+              return;
+            }
+            if (personalMuseMode(env)) {
+              // No silent model substitute after a long wait (owner design):
+              // the member hears the real cause and can resend.
+              meta.setAiProvider('cosmo-gateway'); meta.setAiModel('agent-pool');
+              send({ choices: [{ delta: { content: cosmoGatewayFailureText(gatewayFailure) } }] });
               try { controller.enqueue(encoder.encode('data: [DONE]\n\n')); } catch { /* client gone */ }
               return;
             }

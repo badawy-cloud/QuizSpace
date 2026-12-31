@@ -64,9 +64,21 @@ const CLAIM_RETRY_MS = 5_000;
 export const MAX_GATEWAY_MESSAGE = 28_000;
 const MAX_HISTORY_TURNS = 12;
 const MAX_PROMPT_CHARS = 6_000;
+/**
+ * A chat turn is not a file job: composing up to the 28k gateway ceiling
+ * made the answering agent read a small book before it could reply, and
+ * the member waited for all of it. Twelve turns still travel, but the
+ * whole envelope stays near 14k characters, newest turns kept fullest.
+ */
+export const MAX_CHAT_MESSAGE = 14_000;
 
 export function cosmoGatewayEnabled(env: Env): boolean {
   return env.COSMO_GATEWAY_ENABLED === '1' || env.COSMO_GATEWAY_ENABLED === 'true';
+}
+
+/** The owner's design: his personal Muse answers through the gateway, no model substitute. */
+export function personalMuseMode(env: Env): boolean {
+  return env.PERSONAL_MUSE_GATEWAY_MODE === '1' || env.PERSONAL_MUSE_GATEWAY_MODE === 'true';
 }
 
 /**
@@ -113,20 +125,28 @@ export function cosmoPoolEligible(prompt: string): boolean {
  */
 export function composeGatewayMessage(prompt: string, history: CosmoGatewayHistoryItem[] = []): string {
   const instruction = [
-    'أنت Cosmo AI، مساعد تعليمي داخل QuizSpace. أجب بلغة المستخدم بوضوح، من غير إيموجي، ولا تدّعِ فتح ملف أو بحث أو إنشاء شيء لم يحدث. أنت تقدر تولّد صور وتصاميم وملفات PDF بأدوات المنصة، فممنوع ترفض طلب صورة أو PDF بحجة إنك ما تقدرش.',
-    'سياق المحادثة اللي تحت ده هو محادثة واحدة بعينها: كمّل عليها وافتكر اللي اتقال فيها، وما تخلطش مع أي محادثة تانية.',
+    'أنت Cosmo AI، مساعد تعليمي داخل QuizSpace. أجب بلغة المستخدم ولهجته: لو كتب بالمصري رد بالمصري البسيط، ولو بالإنجليزي رد بالإنجليزي. من غير إيموجي، ولا تدّعِ فتح ملف أو بحث أو إنشاء شيء لم يحدث. أنت تقدر تولّد صور وتصاميم وملفات PDF بأدوات المنصة، فممنوع ترفض طلب صورة أو PDF بحجة إنك ما تقدرش.',
+    'ابدأ بالإجابة نفسها على طول: ممنوع مقدمات حشو زي «سؤال جميل» أو إعادة صياغة السؤال، وممنوع تختم بعرض مساعدة عام. خليك مختصر على قد السؤال، والتفصيل بس لو اتطلب أو الموضوع محتاجه فعلًا. الأرقام والتواريخ لازم تكون دقيقة، ولو مش متأكد قول كده صريح بدل ما تخمّن.',
+    'سياق المحادثة اللي تحت ده هو محادثة واحدة بعينها: كمّل عليها وافتكر اللي اتقال فيها، وما تخلطش مع أي محادثة تانية. لو فيه ملف مرفق أو نص ملف في الرسالة، هو موضوع الكلام: اشرح منه مباشرة وممنوع تسأل المستخدم الملف عن إيه.',
     'لو المستخدم طلب رد صوتي أو ملف PDF وعملته فعلًا، حط رابطه كرابط ماركداون بعنوان واضح زي [اسمع الشرح](https://example.com/a.mp3) أو [ملف PDF](https://example.com/a.pdf)، وما تحطش الرابط الخام لوحده أبدًا.',
     'تنسيق الإجابة: أهم مصطلح أو نتيجة بين ==كده== (واحد أو اتنين بالكتير)، والعناوين الفرعية بـ **غامق**، والقوائم بـ -، والمقارنات جدول ماركداون، وبدون HTML.',
   ].join('\n');
   const currentPrompt = prompt.trim();
   const current = `المستخدم: ${currentPrompt.slice(0, MAX_PROMPT_CHARS)}${currentPrompt.length > MAX_PROMPT_CHARS ? '\n[باقي الرسالة مقطوع لطولها]' : ''}`;
   const turns = history.slice(-MAX_HISTORY_TURNS)
-    .map(item => ({
-      label: item.role === 'assistant' || item.role === 'model' ? 'Cosmo' : 'المستخدم',
-      content: String(item.content || '').trim(),
-    }))
+    .map((item, index, all) => {
+      const raw = String(item.content || '').trim();
+      // The newest two turns carry the thread; older ones only need their
+      // substance. A 10k assistant summary from six turns ago is reading
+      // time the member pays for on every following turn.
+      const cap = index >= all.length - 2 ? 2_500 : 1_200;
+      return {
+        label: item.role === 'assistant' || item.role === 'model' ? 'Cosmo' : 'المستخدم',
+        content: raw.length > cap ? `${raw.slice(0, cap)}…` : raw,
+      };
+    })
     .filter(item => item.content.length > 0);
-  let budget = MAX_GATEWAY_MESSAGE - instruction.length - current.length - 64;
+  let budget = MAX_CHAT_MESSAGE - instruction.length - current.length - 64;
   const kept: string[] = [];
   let droppedOlder = false;
   for (let index = turns.length - 1; index >= 0; index -= 1) {
@@ -148,7 +168,7 @@ export function composeGatewayMessage(prompt: string, history: CosmoGatewayHisto
   const context = kept.length
     ? `سياق المحادثة${droppedOlder ? ' (أقدم جزء منها محذوف لطولها)' : ''}:\n${kept.join('\n')}`
     : '';
-  return [instruction, context, current].filter(Boolean).join('\n\n').slice(0, MAX_GATEWAY_MESSAGE);
+  return [instruction, context, current].filter(Boolean).join('\n\n').slice(0, MAX_CHAT_MESSAGE);
 }
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -160,6 +180,10 @@ export interface CosmoGatewayDeps {
   /** Test seam / alternative model. Receives the composed full-context message. */
   callModel?: ModelCall;
   media?: ReplyMediaDeps;
+  /** Real progress for the waiting member: queued at the gateway, then waiting on the answer. */
+  onProgress?: (stage: 'queued' | 'waiting') => void;
+  /** Why the turn came back empty, so the caller can say the real cause. */
+  onFailure?: (reason: 'daily-limit' | 'timeout' | 'gateway-error') => void;
 }
 
 export async function tryCosmoGateway(
@@ -177,17 +201,19 @@ export async function tryCosmoGateway(
   const nowFn = deps.nowFn ?? Date.now;
   const base = (env.COSMO_GATEWAY_URL || DEFAULT_GATEWAY_URL).replace(/\/$/, '');
   const configuredWait = Number(env.COSMO_GATEWAY_WAIT_MS);
-  const personalMuse = env.PERSONAL_MUSE_GATEWAY_MODE === '1' || env.PERSONAL_MUSE_GATEWAY_MODE === 'true';
+  const personalMuse = personalMuseMode(env);
   const maxWaitMs = personalMuse ? 240_000 : DEFAULT_WAIT_MS;
   const waitMs = Number.isFinite(configuredWait) && configuredWait >= 0 ? Math.min(configuredWait, maxWaitMs) : DEFAULT_WAIT_MS;
   const requestId = crypto.randomUUID();
   try {
-    const conversationRef = await anonymousConversationRef(input.userId, input.conversationId);
     const secret = String(env.COSMO_USERREF_SECRET || '').trim();
+    const [conversationRef, plan] = await Promise.all([
+      anonymousConversationRef(input.userId, input.conversationId),
+      readMemberPlanTier(env, input.userId).then(tier => tier ?? undefined),
+    ]);
     // Without the secret there is no safe way to name a member, so the turn stays anonymous rather than
     // sending the account id: the daily limit is coarser that way, the identity never leaves the worker.
     const userRef = secret ? await memberRef(secret, input.userId) : conversationRef;
-    const plan = await readMemberPlanTier(env, input.userId) ?? undefined;
     const message = composeGatewayMessage(input.prompt, input.history ?? []);
     const origin = String(env.WORKER_ORIGIN || DEFAULT_WORKER_ORIGIN).replace(/\/$/, '');
 
@@ -232,7 +258,7 @@ export async function tryCosmoGateway(
           message,
         }),
       });
-      if (!created.ok) return null;
+      if (!created.ok) { deps.onFailure?.(created.status === 429 ? 'daily-limit' : 'gateway-error'); return null; }
       const createdBody: any = await created.json().catch(() => null);
       const gatewayId = typeof createdBody?.id === 'string' ? createdBody.id : '';
       if (!gatewayId) return null;
@@ -241,6 +267,7 @@ export async function tryCosmoGateway(
       if (createdBody?.request_id && createdBody.request_id !== requestId) return null;
       if (createdBody?.uid && createdBody.uid !== userRef) return null;
       const readToken = typeof createdBody?.read_token === 'string' ? createdBody.read_token : '';
+      deps.onProgress?.('queued');
       const deadline = nowFn() + waitMs;
 
       const callModel: ModelCall = deps.callModel || (async prompt => {
@@ -256,8 +283,7 @@ export async function tryCosmoGateway(
       // it and we only poll. Without the assistant token there is no
       // self-claim and the turn waits for an external agent, as before.
       let answeredByPool = false;
-      const personalMuseMode = env.PERSONAL_MUSE_GATEWAY_MODE === '1' || env.PERSONAL_MUSE_GATEWAY_MODE === 'true';
-      while (!personalMuseMode && env.COSMO_ASSISTANT_TOKEN && nowFn() < deadline) {
+      while (!personalMuse && env.COSMO_ASSISTANT_TOKEN && nowFn() < deadline) {
         const claimed = await gatewayFetch('/v1/assistant/claim', {
           method: 'POST',
           headers: { 'content-type': 'application/json', authorization: `Bearer ${env.COSMO_ASSISTANT_TOKEN}` },
@@ -286,6 +312,7 @@ export async function tryCosmoGateway(
       void answeredByPool;
 
       const cycleMs = waitMs > DEFAULT_WAIT_MS ? 25_000 : 3_000;
+      deps.onProgress?.('waiting');
       while (true) {
         const asked = nowFn();
         const holdS = Math.max(0, Math.ceil(Math.min(cycleMs, deadline - asked) / 1000));
@@ -300,9 +327,9 @@ export async function tryCosmoGateway(
             if (body.uid && body.uid !== userRef) return null;
             return finish(body.reply, gatewayId);
           }
-          if (body?.fallback || body?.status === 'expired') return null;
+          if (body?.fallback || body?.status === 'expired') { deps.onFailure?.('timeout'); return null; }
         }
-        if (nowFn() >= deadline) return null;
+        if (nowFn() >= deadline) { deps.onFailure?.('timeout'); return null; }
         const rest = Math.min(cycleMs - (nowFn() - asked), deadline - nowFn());
         if (rest > 500) await sleepFn(rest);
       }

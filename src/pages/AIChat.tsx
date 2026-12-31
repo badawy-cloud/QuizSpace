@@ -170,7 +170,9 @@ type CosmoFileAction = Extract<CosmoUiAction, { type: 'file' }>;
  * otherwise send far more text than a short one, and a chat of one-line messages would send too little context.
  */
 const COSMO_HISTORY_MAX_MESSAGES = 12;
-const COSMO_HISTORY_MAX_CHARS = 24_000;
+// 12k, not 24k: the gateway envelope is capped near 14k anyway, so sending
+// more only made every turn upload and parse text that would be trimmed.
+const COSMO_HISTORY_MAX_CHARS = 12_000;
 
 export function recentHistoryForCosmo(messages: Array<{ role: string; text: string }>): Array<{ role: 'model' | 'user'; text: string }> {
   const out: Array<{ role: 'model' | 'user'; text: string }> = [];
@@ -465,6 +467,12 @@ export default function AIChat({
   const retryAttachmentRef = useRef<ChatAttachment | null>(null);
   const sendingRef = useRef(false);
   const [activityState, setActivityState] = useState<OrbState>('working');
+  // Real server progress for the current turn (received -> queued -> waiting),
+  // plus when the member hit send, so the waiting row can show honest elapsed
+  // time instead of one frozen line.
+  const [turnStage, setTurnStage] = useState<'received' | 'queued' | 'waiting' | null>(null);
+  const [turnStartedAt, setTurnStartedAt] = useState<number | null>(null);
+  const lastSendAtRef = useRef(0);
 
   // Sidebar & Conversations
   const [conversations, setConversations] = useState<AIChatConversation[]>([]);
@@ -550,7 +558,15 @@ export default function AIChat({
         console.warn('Cosmo server message poll failed', error);
       }
     };
-    const pollTimer = window.setInterval(pollForServerMessages, 20000);
+    // A deferred explanation lands as a server message: checking every
+    // 20s added up to 20 silent seconds after it was already written.
+    // Poll at 5s for three minutes after a send, then back off.
+    let tick = 0;
+    const pollTimer = window.setInterval(() => {
+      tick += 1;
+      if (Date.now() - lastSendAtRef.current > 180_000 && tick % 4 !== 0) return;
+      void pollForServerMessages();
+    }, 5000);
     return () => { stopped = true; window.clearInterval(pollTimer); };
   }, [userId, activeConversationId, isIncognito]);
 
@@ -748,6 +764,10 @@ export default function AIChat({
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
     setIsAnalyzing(true);
     setStreamingText('');
+    revealedCharsRef.current = 0;
+    setTurnStage(null);
+    setTurnStartedAt(Date.now());
+    lastSendAtRef.current = Date.now();
 
     let currentConvId = activeConversationId;
     const localData = readLocalChatData(userId);
@@ -921,7 +941,9 @@ export default function AIChat({
           setStreamingText(fullTextSoFar);
         },
         (event) => {
-          if (event.kind === 'tool') {
+          if (event.kind === 'status') {
+            setTurnStage(event.stage);
+          } else if (event.kind === 'tool') {
             const chips = liveToolsRef.current;
             if (event.status === 'running') chips.push({ name: event.name, status: 'running' });
             else {
@@ -1737,6 +1759,8 @@ export default function AIChat({
                       isAr={isAr}
                       theme={theme}
                       state={activityState}
+                      stage={turnStage}
+                      startedAt={turnStartedAt}
                       chips={liveTools}
                       attachmentName={activeFileAttachment?.name ?? selectedAttachment?.name ?? null}
                     />

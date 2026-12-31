@@ -43,10 +43,13 @@ export function useTypewriterBuffer(targetText: string, speedMs: number = 14, st
       if (currentLen < targetLen) {
         const delta = now - lastTime;
         const lag = targetLen - currentLen;
-        // Adaptive catch-up: if chunks arrive fast, consume more characters per frame
-        // One character per tick normally; only speed up when far behind so long replies still finish.
-        const charsToAdvance = lag > 600 ? 5 : lag > 300 ? 3 : lag > 120 ? 2 : 1;
-        const effectiveInterval = Math.max(4, speedMs / charsToAdvance);
+        // The reply usually arrives whole (the gateway answers at once),
+        // so a slow reveal is a second wait after the real one: a 2,000
+        // character answer used to take ~10 more seconds to finish
+        // "typing". Drain any backlog in about 700ms whatever its size;
+        // small live deltas still type at the gentle base speed.
+        const charsToAdvance = Math.max(1, Math.ceil(lag / 42));
+        const effectiveInterval = lag > 42 ? 16 : speedMs;
 
         if (delta >= effectiveInterval) {
           const nextLen = Math.min(targetLen, currentLen + charsToAdvance);

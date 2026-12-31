@@ -250,4 +250,29 @@ describe('deferred turns answered by the pool agent', () => {
     expect(result).toEqual({ checked: 1, delivered: 0, closed: 0 });
     expect(claimAttempted).toBe(false);
   });
+
+  it('never claims with a model in personal-Muse mode; the cron only delivers', async () => {
+    resetAgentPoolForTests();
+    const personalEnv = { ...env, COSMO_ASSISTANT_TOKEN: 'assistant-token', PERSONAL_MUSE_GATEWAY_MODE: '1' } as unknown as Env;
+    const created = new Date(Date.now() - 30_000).toISOString();
+    let claimAttempted = false;
+    let modelRan = false;
+    const { fetchFn } = fakeFetch({
+      pending: [pendingRow(created, { requestId: 'req-1' })],
+      gateway: () => ({ status: 'pending' }),
+      gatewayPending: [{
+        id: 'gw-1', message: 'اشرح الملف المرفق',
+        conversation_id: 'anon-1', request_id: 'req-1',
+      }],
+      onClaim: () => { claimAttempted = true; },
+    });
+    const result = await pollDeferredReplies(personalEnv, {
+      fetchFn,
+      now: () => Date.now(),
+      callModel: async () => { modelRan = true; return { text: 'should not run' }; },
+    });
+    expect(result).toEqual({ checked: 1, delivered: 0, closed: 0 });
+    expect(claimAttempted).toBe(false);
+    expect(modelRan).toBe(false);
+  });
 });
