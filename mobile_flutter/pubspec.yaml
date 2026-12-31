@@ -97,6 +97,14 @@ flutter:
 # splash and the sign-in screen draw (assets/quizspace-mark.png is that mark,
 # rasterised), so the first thing anyone sees is not an older logo than the one
 # on the screen behind it.
+# Federated workmanager subpackages must stay on the same 0.9.0+2 line:
+# unpinned, pub resolves newer apple/platform builds whose interfaces
+# no longer match each other and test compilation fails.
+dependency_overrides:
+  workmanager_android: 0.9.0+2
+  workmanager_apple: 0.9.0+2
+  workmanager_platform_interface: 0.9.0+2
+
 flutter_launcher_icons:
   android: true
   image_path: assets/quizspace-mark.png
