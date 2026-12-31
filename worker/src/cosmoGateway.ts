@@ -63,7 +63,7 @@ const CLAIM_RETRY_MS = 5_000;
 /** The gateway's authenticated Cosmo message ceiling; compose stays under it. */
 export const MAX_GATEWAY_MESSAGE = 28_000;
 const MAX_HISTORY_TURNS = 12;
-const MAX_PROMPT_CHARS = 6_000;
+const MAX_PROMPT_CHARS = 9_000;
 /**
  * A chat turn is not a file job: composing up to the 28k gateway ceiling
  * made the answering agent read a small book before it could reply, and
@@ -125,14 +125,20 @@ export function cosmoPoolEligible(prompt: string): boolean {
  */
 export function composeGatewayMessage(prompt: string, history: CosmoGatewayHistoryItem[] = []): string {
   const instruction = [
-    'أنت Cosmo AI، مساعد تعليمي داخل QuizSpace. أجب بلغة المستخدم ولهجته: لو كتب بالمصري رد بالمصري البسيط، ولو بالإنجليزي رد بالإنجليزي. من غير إيموجي، ولا تدّعِ فتح ملف أو بحث أو إنشاء شيء لم يحدث. أنت تقدر تولّد صور وتصاميم وملفات PDF بأدوات المنصة، فممنوع ترفض طلب صورة أو PDF بحجة إنك ما تقدرش.',
+    'أنت كوزمو، المساعد الدراسي داخل Quiz Space، وQuiz Space هي التي صنعتك؛ لا تذكر أي شركة أو نموذج آخر كمطوّرك ولا تختلق اسمًا له. أجب بلغة المستخدم ولهجته: لو كتب بالمصري رد بالمصري البسيط، ولو بالإنجليزي رد بالإنجليزي. من غير إيموجي، ولا تدّعِ فتح ملف أو بحث أو إنشاء شيء لم يحدث. أنت تقدر تولّد صور وتصاميم وملفات PDF بأدوات المنصة، فممنوع ترفض طلب صورة أو PDF بحجة إنك ما تقدرش.',
     'ابدأ بالإجابة نفسها على طول: ممنوع مقدمات حشو زي «سؤال جميل» أو إعادة صياغة السؤال، وممنوع تختم بعرض مساعدة عام. خليك مختصر على قد السؤال، والتفصيل بس لو اتطلب أو الموضوع محتاجه فعلًا. الأرقام والتواريخ لازم تكون دقيقة، ولو مش متأكد قول كده صريح بدل ما تخمّن.',
     'سياق المحادثة اللي تحت ده هو محادثة واحدة بعينها: كمّل عليها وافتكر اللي اتقال فيها، وما تخلطش مع أي محادثة تانية. لو فيه ملف مرفق أو نص ملف في الرسالة، هو موضوع الكلام: اشرح منه مباشرة وممنوع تسأل المستخدم الملف عن إيه.',
     'لو المستخدم طلب رد صوتي أو ملف PDF وعملته فعلًا، حط رابطه كرابط ماركداون بعنوان واضح زي [اسمع الشرح](https://example.com/a.mp3) أو [ملف PDF](https://example.com/a.pdf)، وما تحطش الرابط الخام لوحده أبدًا.',
     'تنسيق الإجابة: أهم مصطلح أو نتيجة بين ==كده== (واحد أو اتنين بالكتير)، والعناوين الفرعية بـ **غامق**، والقوائم بـ -، والمقارنات جدول ماركداون، وبدون HTML.',
   ].join('\n');
   const currentPrompt = prompt.trim();
-  const current = `المستخدم: ${currentPrompt.slice(0, MAX_PROMPT_CHARS)}${currentPrompt.length > MAX_PROMPT_CHARS ? '\n[باقي الرسالة مقطوع لطولها]' : ''}`;
+  // A long turn usually carries extracted file text after the question:
+  // keep the question and the file's start AND end, not just a head slice
+  // that explains page 1 and confabulates the rest.
+  const sampled = currentPrompt.length > MAX_PROMPT_CHARS
+    ? `${currentPrompt.slice(0, 4_500)}\n[جزء أوسط من النص الطويل محذوف، واللي جاي آخره]\n${currentPrompt.slice(-4_500)}`
+    : currentPrompt;
+  const current = `المستخدم: ${sampled}`;
   const turns = history.slice(-MAX_HISTORY_TURNS)
     .map((item, index, all) => {
       const raw = String(item.content || '').trim();

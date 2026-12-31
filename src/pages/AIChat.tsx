@@ -293,20 +293,6 @@ function buildDynamicSuggestions(userText: string, assistantText: string, isAr: 
   return suggestions.slice(0, 4);
 }
 
-function parseAiSuggestions(raw: string, isAr: boolean): QuickSuggestion[] {
-  try {
-    const cleaned = raw.replace(/```(?:json)?/gi, '').replace(/```/g, '').trim();
-    const parsed = JSON.parse(cleaned);
-    const items = Array.isArray(parsed) ? parsed : parsed.suggestions;
-    if (!Array.isArray(items)) return [];
-    return items
-      .map((item: any) => ({ label: String(item.label || item.title || ''), prompt: String(item.prompt || item.message || '') }))
-      .filter((item: QuickSuggestion) => item.label && item.prompt)
-      .slice(0, 4);
-  } catch {
-    return [];
-  }
-}
 
 interface AIChatProps {
   lang: 'ar' | 'en';
@@ -1010,15 +996,10 @@ export default function AIChat({
       const quizAttachment = activeFileAttachmentRef.current;
       setLiveTools([]);
 
-      const suggestionPrompt = `أنشئ 3 أو 4 اقتراحات قصيرة للخطوة التالية. أعد JSON فقط بهذا الشكل: {"suggestions":[{"label":"نص الزر","prompt":"الطلب الكامل"}]}.\n\nسؤال المستخدم:\n${userMsg.text}\n\nرد المساعد:\n${fullText}`;
-      void askAI(suggestionPrompt, { systemInstruction: 'أنت مولد اقتراحات واجهة ذكية. أعد JSON صالحًا فقط.' })
-        .then((suggestionReply) => {
-          const aiSuggestions = parseAiSuggestions(suggestionReply.text, isAr);
-          setQuickSuggestions(aiSuggestions.length ? aiSuggestions : buildDynamicSuggestions(userMsg.text, fullText, isAr));
-        })
-        .catch(() => {
-          setQuickSuggestions(buildDynamicSuggestions(userMsg.text, fullText, isAr));
-        });
+      // Suggestions are deterministic and local: asking the gateway for
+      // chips after every reply burned a second personal-Muse job, a wake
+      // and a daily-limit count, and queued ahead of the member's next turn.
+      setQuickSuggestions(buildDynamicSuggestions(userMsg.text, fullText, isAr));
 
       setStreamingText('');
 

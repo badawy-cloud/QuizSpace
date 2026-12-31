@@ -146,6 +146,8 @@ class _StreamingAnswerer implements CosmoAnswerer {
     List<CosmoAttachment> attachments = const [],
     CosmoCancellation? cancellation,
     CosmoChatOptions options = const CosmoChatOptions(),
+    String? conversationId,
+    String? clientMessageId,
     required void Function(String fullTextSoFar) onPartial,
   }) {
     _onPartial = onPartial;
@@ -199,6 +201,8 @@ class _FlakyAnswerer implements CosmoAnswerer {
     List<CosmoAttachment> attachments = const [],
     CosmoCancellation? cancellation,
     CosmoChatOptions options = const CosmoChatOptions(),
+    String? conversationId,
+    String? clientMessageId,
     required void Function(String fullTextSoFar) onPartial,
   }) async {
     asked += 1;

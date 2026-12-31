@@ -524,8 +524,12 @@ class _CosmoScreenState extends State<CosmoScreen> {
     final cancellation = CosmoCancellation();
     _cancellation = cancellation;
     try {
-      final history = _messages
-          .take(20)
+      // The newest twelve turns before this question. take(20) sent the
+      // OLDEST messages forever in a long chat, current question included,
+      // so Cosmo answered from the start of the conversation, not its end.
+      final prior = _messages.where((m) => !identical(m, userMessage)).toList();
+      final history = prior
+          .skip(prior.length > 12 ? prior.length - 12 : 0)
           .map((message) => {
                 'role': message.fromUser ? 'user' : 'model',
                 'text': message.text
@@ -533,6 +537,8 @@ class _CosmoScreenState extends State<CosmoScreen> {
           .toList(growable: false);
       final reply = await _ai.askRichStreaming(prompt,
           history: history,
+          conversationId: _conversationId.isEmpty ? null : _conversationId,
+          clientMessageId: 'app-${DateTime.now().millisecondsSinceEpoch}',
           attachments: sending,
           cancellation: cancellation,
           options: CosmoChatOptions(mode: _mode, webSearch: _webSearch),

@@ -13,11 +13,14 @@ interface WorkerError {
 // A 40-question JSON response may legitimately need more than a minute when
 // The Worker uses the configured two-provider routing. Keep the client alive long
 // enough for the Worker to finish instead of surfacing a false cancellation.
-const AI_REQUEST_TIMEOUT_MS = 150_000;
+// The gateway wait alone is 240s in personal-Muse mode; a shorter client
+// deadline aborted live turns and the fallback re-asked the same question
+// as a second job. The client now outlives the server wait.
+const AI_REQUEST_TIMEOUT_MS = 270_000;
 // How long the stream may go without a single byte before the connection is treated as dead. The route
 // sends a keepalive every 10s while a provider is thinking, so only a real dead connection reaches this.
 const AI_STREAM_TIMEOUT_MS = 60_000;
-const AI_STREAM_FALLBACK_TIMEOUT_MS = 30_000;
+const AI_STREAM_FALLBACK_TIMEOUT_MS = 270_000;
 // A file turn runs the provider chain once per tool round, so a working answer can legitimately take
 // minutes. This is the backstop that stops a stream which keeps dribbling bytes forever, not the
 // deadline that catches a failure: that one is the idle window above.
@@ -572,6 +575,7 @@ export async function askAIStream(
   }
   let response: Response;
   let fullText = '';
+  let serverAcceptedTurn = false;
 
   const consumeSseLine = (line: string) => {
     const trimmed = line.trim();
@@ -583,7 +587,7 @@ export async function askAIStream(
     if (dataStr === '[DONE]') return;
     try {
       const parsed = JSON.parse(dataStr);
-      if (parsed?.cosmo_status?.stage) { onCosmoEvent?.({ kind: 'status', stage: parsed.cosmo_status.stage }); return; }
+      if (parsed?.cosmo_status?.stage) { serverAcceptedTurn = true; onCosmoEvent?.({ kind: 'status', stage: parsed.cosmo_status.stage }); return; }
       if (parsed?.cosmo_tool) { onCosmoEvent?.({ kind: 'tool', ...parsed.cosmo_tool }); return; }
       if (parsed?.cosmo_action) { onCosmoEvent?.({ kind: 'action', action: parsed.cosmo_action }); return; }
       const delta: string = parsed.choices?.[0]?.delta?.content || '';
@@ -637,7 +641,7 @@ export async function askAIStream(
     if (streamTimedOut) {
       throw error;
     }
-    if (!fullText) {
+    if (!fullText && !serverAcceptedTurn) {
       return workerRequest<{ text: string }>('/api/ai/chat', { prompt, ...options }, AI_STREAM_FALLBACK_TIMEOUT_MS);
     }
     throw error;
@@ -649,9 +653,10 @@ export async function askAIStream(
     return { text: fullText };
   }
 
-  if (!fullText) {
+  if (!fullText && !serverAcceptedTurn) {
     return workerRequest<{ text: string }>('/api/ai/chat', { prompt, ...options }, AI_STREAM_FALLBACK_TIMEOUT_MS);
   }
+  if (!fullText) throw new Error('empty');
   return { text: fullText };
 }
 

@@ -76,6 +76,8 @@ class _Answerer implements CosmoAnswerer {
     List<CosmoAttachment> attachments = const [],
     CosmoCancellation? cancellation,
     CosmoChatOptions options = const CosmoChatOptions(),
+    String? conversationId,
+    String? clientMessageId,
     required void Function(String fullTextSoFar) onPartial,
   }) async {
     final reply = await askRich(prompt,

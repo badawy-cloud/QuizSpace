@@ -154,6 +154,8 @@ abstract class CosmoAnswerer {
     List<CosmoAttachment> attachments = const [],
     CosmoCancellation? cancellation,
     CosmoChatOptions options = const CosmoChatOptions(),
+    String? conversationId,
+    String? clientMessageId,
     required void Function(String fullTextSoFar) onPartial,
   }) async {
     final reply = await askRich(
@@ -341,6 +343,8 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
     List<CosmoAttachment> attachments = const [],
     CosmoCancellation? cancellation,
     CosmoChatOptions options = const CosmoChatOptions(),
+    String? conversationId,
+    String? clientMessageId,
     required void Function(String fullTextSoFar) onPartial,
   }) async {
     final prepared = await _prepareCosmo(
@@ -356,6 +360,8 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
         history: history,
         attachments: attachments,
         mode: prepared.mode,
+        conversationId: conversationId,
+        clientMessageId: clientMessageId,
         cancellation: cancellation,
       );
       onPartial(reply.text);
@@ -367,6 +373,8 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
         promptForCosmo: prepared.promptForCosmo,
         history: history,
         mode: prepared.mode,
+        conversationId: conversationId,
+        clientMessageId: clientMessageId,
         cancellation: cancellation,
         onPartial: onPartial,
       );
@@ -380,6 +388,8 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
         history: history,
         attachments: attachments,
         mode: prepared.mode,
+        conversationId: conversationId,
+        clientMessageId: clientMessageId,
         cancellation: cancellation,
       );
       onPartial(reply.text);
@@ -446,6 +456,8 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
     required List<Map<String, String>> history,
     required List<CosmoAttachment> attachments,
     required CosmoMode mode,
+    String? conversationId,
+    String? clientMessageId,
     CosmoCancellation? cancellation,
   }) async {
     // Pinned like the rest: the client is built from the shared root bundle, so
@@ -474,12 +486,14 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
         history: history,
         attachments: attachments,
         mode: mode,
+        conversationId: conversationId,
+        clientMessageId: clientMessageId,
       ))));
       // A file has to be read on the server before the answer starts (vision,
       // OCR, extraction), so the wait is longer than a text-only question.
       final response = await request
           .close()
-          .timeout(Duration(seconds: attachments.isEmpty ? 70 : 150));
+          .timeout(const Duration(seconds: 270));
       final raw = await response
           .transform(utf8.decoder)
           .join()
@@ -552,6 +566,8 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
     required String promptForCosmo,
     required List<Map<String, String>> history,
     required CosmoMode mode,
+    String? conversationId,
+    String? clientMessageId,
     CosmoCancellation? cancellation,
     required void Function(String fullTextSoFar) onPartial,
   }) async {
@@ -579,6 +595,8 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
         prompt: promptForCosmo,
         history: history,
         mode: mode,
+        conversationId: conversationId,
+        clientMessageId: clientMessageId,
       ))));
       final response =
           await request.close().timeout(const Duration(seconds: 30));
@@ -1697,6 +1715,8 @@ Map<String, Object?> cosmoRequestBody({
   required List<Map<String, String>> history,
   List<CosmoAttachment> attachments = const [],
   CosmoMode? mode,
+  String? conversationId,
+  String? clientMessageId,
 }) {
   return {
     'prompt': prompt.trim(),
@@ -1705,9 +1725,16 @@ Map<String, Object?> cosmoRequestBody({
     if (mode != null && mode.instruction.isNotEmpty)
       'systemInstruction': mode.instruction.trim(),
     'history': history
-        .take(20)
+        .skip(history.length > 12 ? history.length - 12 : 0)
         .map((item) => {'role': item['role'], 'text': item['text']})
         .toList(growable: false),
+    // The conversation lane: without it every app turn queued under a
+    // random gateway conversation, so same-chat turns could reorder and
+    // stored file text could never be recalled.
+    if (conversationId != null && conversationId.isNotEmpty)
+      'conversationId': conversationId,
+    if (clientMessageId != null && clientMessageId.isNotEmpty)
+      'clientMessageId': clientMessageId,
     'currentPage': 'mobile-cosmo',
     'siteStatus': 'QuizSpace Native Android',
     if (attachments.isNotEmpty) ...{
