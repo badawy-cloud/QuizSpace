@@ -41,7 +41,8 @@ sqlq "verify" "select
  (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname='purchase_reward_item' and p.prosrc like '%price_coins%' and p.prosrc like '%Not enough coins%') as purchase_charges_coins,
  (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname='record_coupon_usage_admin_for') as coupon_for_fn,
  (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname='approve_premium_request_for' and p.prosrc like '%record_coupon_usage_admin_for%') as approve_uses_for,
- (select pg_get_expr(polwithcheck, polrelid) from pg_policy where polname='classroom_students_insert_own') as classroom_insert_policy,
+ (select count(*) from pg_policy where polrelid='public.classroom_students'::regclass and polcmd='a') as classroom_insert_policies,
+ (select count(*) from public.users where is_admin and uid<>'00000000-0000-4000-8000-000000000001') as real_admins,
  (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname='protect_privileged_user_columns' and p.prosrc like '%verification_badge_granted_by_admin := OLD%') as badge_freeze,
  (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname in ('admin_actor_is_admin','admin_quiz_actor_is_admin','community_actor_is_admin','community_is_super_admin') and p.prosrc like '%00000000-0000-4000-8000-000000000001%') as bot_bypass_fns_after,
  (select coalesce(bool_or(is_admin), false) from public.users where uid='00000000-0000-4000-8000-000000000001') as bot_is_admin_after;"

@@ -366,11 +366,19 @@ GRANT EXECUTE ON FUNCTION public.approve_premium_request_for(TEXT, TEXT) TO serv
 --    themselves as co-moderator (31 Dec 2026 permissions rotation).
 --    Creator inserts (classroom_students_admin_write) are untouched.
 -- ---------------------------------------------------------------------------
+-- Self-join only via join_classroom_by_code (definer) / edge service_role;
+-- direct inserts are teacher/admin only, role constrained either way.
+DROP POLICY IF EXISTS classroom_students_insert_scoped ON public.classroom_students;
 DROP POLICY IF EXISTS classroom_students_insert_own ON public.classroom_students;
-CREATE POLICY classroom_students_insert_own ON public.classroom_students
-  FOR INSERT WITH CHECK (
-    auth.uid()::text = student_id
-    AND (role IS NULL OR role = 'student')
+DROP POLICY IF EXISTS classroom_students_admin_write ON public.classroom_students;
+DROP POLICY IF EXISTS classroom_students_insert_teacher_or_admin ON public.classroom_students;
+CREATE POLICY classroom_students_insert_teacher_or_admin
+  ON public.classroom_students FOR INSERT TO authenticated
+  WITH CHECK (
+    (EXISTS (SELECT 1 FROM public.classrooms c
+             WHERE c.id = class_id AND c.created_by = auth.uid()::text)
+     OR public.current_user_is_admin())
+    AND (role IS NULL OR role IN ('student','co-moderator'))
   );
 
 -- ---------------------------------------------------------------------------
@@ -410,6 +418,7 @@ BEGIN
     NEW.badge_tier := 'none'; NEW.name_color := 'default';
     NEW.badge_symbol := ''; NEW.badge_color := ''; NEW.active_frame_id := NULL;
     NEW.active_verification_badge_id := NULL;
+    NEW.active_quiz_frame_id := NULL;
     NEW.verification_badge_granted_by_admin := FALSE;
     RETURN NEW;
   END IF;
@@ -487,12 +496,12 @@ GRANT EXECUTE ON FUNCTION public.set_active_verification_badge(UUID) TO authenti
 
 -- ---------------------------------------------------------------------------
 -- 6) Bot pseudo-account: no hardcoded super-admin bypass. The Cosmo admin
---    row keeps working through users.is_admin (ensured below if the row
---    exists); the fixed uid alone no longer grants anything in SQL.
+--    row stays as DM sender identity; the fixed uid alone grants nothing.
 --    Cosmo gateway auth is token-based and does not use this uid.
 -- ---------------------------------------------------------------------------
-UPDATE public.users SET is_admin = true
-WHERE uid = '00000000-0000-4000-8000-000000000001' AND is_admin IS DISTINCT FROM true;
+-- (No is_admin grant: the row stays as DM sender identity only. Real admins
+-- authenticate as themselves; verified live 31 Dec: bot row exists, no
+-- auth.users row for it, co-moderators 0, badge grants 0.)
 
 CREATE OR REPLACE FUNCTION public.admin_actor_is_admin(p_actor_uid TEXT)
 RETURNS BOOLEAN LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
