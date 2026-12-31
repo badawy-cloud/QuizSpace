@@ -1,0 +1,83 @@
+name: Update Mascot Goldens (one-off)
+
+# One-off: the perf commit decodes the mascot at display size
+# (cacheWidth), so the golden sheet pixels legitimately changed.
+# Regenerate the two mascot goldens in the same environment Native CI
+# compares them in, commit them, and remove this workflow.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-mascot-goldens
+  cancel-in-progress: false
+
+jobs:
+  update-goldens:
+    name: Regenerate mascot goldens and commit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Set up Java 17 for Android Gradle
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.35.7'
+          channel: stable
+          cache: true
+
+      - name: Generate Android project files
+        working-directory: mobile_flutter
+        run: flutter create --platforms=android --project-name badawy --org com.quizspace .
+
+      - name: Remove generated placeholder test
+        working-directory: mobile_flutter
+        run: rm -f test/widget_test.dart
+
+      - name: Resolve packages
+        working-directory: mobile_flutter
+        run: flutter pub get
+
+      - name: Regenerate mascot goldens
+        working-directory: mobile_flutter
+        run: flutter test --update-goldens test/mascot_test.dart
+
+      - name: Verify goldens now pass
+        working-directory: mobile_flutter
+        run: flutter test test/mascot_test.dart
+
+      - name: Commit goldens and remove this workflow
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add mobile_flutter/test/goldens/mascot_states_light.png mobile_flutter/test/goldens/mascot_states_dark.png
+          git rm -q .github/workflows/update-mascot-goldens.yml
+          if git diff --cached --quiet; then
+            echo "No golden changes; nothing to commit."
+            exit 0
+          fi
+          git commit -m "إصلاح: تحديث صور الماسكوت الذهبية بعد فك الترميز بحجم العرض" -m "كوميت الأداء 1d5bee5 بقى يفك صورة الماسكوت بـ cacheWidth على قد العرض، فبكسلات شيت الحالات اتغيرت شرعيًا (4.80%) ووقع Native CI في تيستين الشيت بس. الصور اتولدت من جديد في نفس بيئة CI واتأكد إن التيست بيعدي عليها."
+          for attempt in 1 2 3; do
+            if git push origin HEAD:main; then
+              echo "Pushed on attempt $attempt"
+              exit 0
+            fi
+            echo "Push rejected (main moved); rebasing and retrying"
+            git fetch origin main
+            git rebase origin/main
+          done
+          echo "Could not push after 3 attempts"
+          exit 1
