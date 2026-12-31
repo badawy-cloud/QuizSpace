@@ -279,6 +279,13 @@ void main() {
 
   testWidgets('permissions rows keep 44dp actions on the ink ground',
       (tester) async {
+    // Statuses resolve as not-granted, so each row offers «السماح»; an
+    // unresolved status now shows a checking state instead.
+    const channel = MethodChannel('io.quizspace.mobile/permissions');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel,
+        (call) async => call.method == 'isGranted' ? false : null);
+    addTearDown(() => tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, null));
     await _render(tester, _permissionsOnSettingsGround(QsTokens.light),
         'tmp-permissions.png',
         theme: QsTheme.light(), width: 360);
