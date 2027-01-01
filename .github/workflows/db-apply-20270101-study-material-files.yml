@@ -1,0 +1,58 @@
+name: DB apply 20270101 study material files direct upload (one-off)
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'supabase/migrations/20270101190000_study_material_files.sql'
+      - '.github/workflows/db-apply-20270101-study-material-files.yml'
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply and verify
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          # Same shape as db-apply-20270101-study-hub-v3.yml. No secrets printed.
+          set -uo pipefail
+          ref=eqfrxrsstatryaetgerw
+          api="https://api.supabase.com/v1/projects/${ref}"
+          fail=0
+          sqlq() {
+            local label="$1" src="$2" is_file="${3:-0}" code
+            if [ "$is_file" = "1" ]; then jq -Rs '{query: .}' < "$src" > /tmp/body.json
+            else printf '%s' "$src" | jq -Rs '{query: .}' > /tmp/body.json; fi
+            code=$(curl -sS -o /tmp/m.out -w '%{http_code}' -X POST "${api}/database/query" \
+              -H "Authorization: Bearer ${SUPABASE_ACCESS_TOKEN}" -H 'Content-Type: application/json' \
+              --data @/tmp/body.json)
+            echo "HTTP ${code}  ${label}"; head -c 4000 /tmp/m.out; echo
+            case "$code" in 2*) ;; *) fail=1 ;; esac
+          }
+          echo "########## 1. apply 20270101190000"
+          sqlq "apply" supabase/migrations/20270101190000_study_material_files.sql 1
+          echo "########## 2. verify live"
+          sqlq "verify" "select jsonb_build_object(
+           'bucket_private_10mib', exists(select 1 from storage.buckets where id='study-material-files' and public=false and file_size_limit=10485760),
+           'bucket_mimes', (select allowed_mime_types @> array['application/pdf','application/msword','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.ms-excel','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','application/vnd.ms-powerpoint','application/vnd.openxmlformats-officedocument.presentationml.presentation','text/plain','text/markdown','image/jpeg','image/png','image/webp'] and cardinality(allowed_mime_types)=12 from storage.buckets where id='study-material-files'),
+           'bucket_no_storage_policies', not exists(select 1 from pg_policies where schemaname='storage' and tablename='objects' and (coalesce(qual,'') like '%study-material-files%' or coalesce(with_check,'') like '%study-material-files%')),
+           'file_columns', (select count(*) = 11 from information_schema.columns where table_schema='public' and table_name='study_materials' and column_name in ('file_storage_path','file_name','file_mime','file_size_bytes','file_status','file_uploaded_at','file_pending_path','file_pending_name','file_pending_mime','file_pending_size_bytes','file_pending_at')),
+           'file_path_unique', exists(select 1 from pg_constraint where conname='study_materials_file_storage_path_key' and conrelid='public.study_materials'::regclass and contype='u') and exists(select 1 from pg_constraint where conname='study_materials_file_pending_path_key' and conrelid='public.study_materials'::regclass and contype='u'),
+           'file_status_check', exists(select 1 from pg_constraint where conname='study_materials_file_status_check' and conrelid='public.study_materials'::regclass),
+           'limits_free', (public.study_limits(1)->>'max_file_bytes')::bigint = 10485760 and (public.study_limits(1)->>'file_storage_bytes')::bigint = 104857600 and (public.study_limits(1)->>'retention_days')::int = 7 and (public.study_limits(1)->>'materials_per_subject')::int = 10,
+           'limits_silver', (public.study_limits(2)->>'file_storage_bytes')::bigint = 524288000 and (public.study_limits(2)->>'retention_days')::int = 30,
+           'limits_gold', (public.study_limits(3)->>'file_storage_bytes')::bigint = 2147483648 and (public.study_limits(3)->>'retention_days')::int = 90,
+           'limits_diamond', (public.study_limits(4)->>'max_file_bytes')::bigint = 10485760 and (public.study_limits(4)->>'file_storage_bytes')::bigint = 8589934592 and (public.study_limits(4)->>'retention_days')::int = 365 and (public.study_limits(4)->>'materials_per_subject')::int = 1000,
+           'plan_features_storage', exists(select 1 from public.subscription_plans where id='silver' and array_to_string(features,' ') like '%500 ميجابايت%') and exists(select 1 from public.subscription_plans where id='gold' and array_to_string(features,' ') like '%2 جيجابايت%') and exists(select 1 from public.subscription_plans where id='diamond' and array_to_string(features,' ') like '%8 جيجابايت%'),
+           'file_rpcs_service_only', has_function_privilege('service_role','public.study_material_file_reserve_for(text,uuid,text,text,text,text,text,bigint,uuid)','execute') and has_function_privilege('service_role','public.study_material_file_pending_for(text,uuid)','execute') and has_function_privilege('service_role','public.study_material_file_finalize_for(text,uuid,bigint)','execute') and has_function_privilege('service_role','public.study_material_file_download_for(text,uuid)','execute') and has_function_privilege('service_role','public.study_material_file_cancel_for(text,uuid)','execute') and has_function_privilege('service_role','public.study_file_sweep_candidates()','execute') and has_function_privilege('service_role','public.study_file_expire_for(uuid)','execute') and has_function_privilege('service_role','public.study_file_referenced_paths()','execute') and not has_function_privilege('authenticated','public.study_material_file_reserve_for(text,uuid,text,text,text,text,text,bigint,uuid)','execute') and not has_function_privilege('authenticated','public.study_material_file_download_for(text,uuid)','execute') and not has_function_privilege('anon','public.study_material_file_reserve_for(text,uuid,text,text,text,text,text,bigint,uuid)','execute') and not has_function_privilege('authenticated','public.study_file_expire_for(uuid)','execute') and not has_function_privilege('anon','public.study_file_sweep_candidates()','execute'),
+           'hub_strips_paths', pg_get_functiondef('public.study_material_public_json(public.study_materials,integer)'::regprocedure) like '%- ''file_storage_path''%' and pg_get_functiondef('public.study_material_public_json(public.study_materials,integer)'::regprocedure) like '%- ''file_pending_path''%' and pg_get_functiondef('public.study_hub_get_for(text,text)'::regprocedure) like '%study_material_public_json%',
+           'hub_hides_pending', pg_get_functiondef('public.study_hub_get_for(text,text)'::regprocedure) like '%= ''pending'' AND m.file_storage_path IS NULL%',
+           'mime_ext_map', public.study_file_mime_ext('application/pdf')='pdf' and public.study_file_mime_ext('image/jpeg')='jpg' and public.study_file_mime_ext('text/markdown')='md' and public.study_file_mime_ext('application/zip') is null
+          ) as result;"
+          if ! jq -e '.[0].result | to_entries | all(.value == true)' /tmp/m.out > /dev/null; then
+            echo "VERIFY FAILED"; fail=1
+          fi
+          echo "fail=${fail}"; exit $fail
