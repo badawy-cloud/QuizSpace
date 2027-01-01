@@ -26,10 +26,21 @@ import {
 import { cosmoPoolEligible } from './cosmoGateway';
 
 const env = {
-  SUPABASE_URL: 'https://placeholder.supabase.co',
+  // A readable counter: web search fails closed when its daily cap cannot be
+  // read, so the fixture must answer the count and plan reads like Supabase.
+  SUPABASE_URL: 'https://x.supabase.co',
   SUPABASE_ANON_KEY: 'anon',
+  SUPABASE_SERVICE_ROLE_KEY: 'service',
   TAVILY_API_KEY: 'test-key',
 } as never;
+
+const supabaseStub = (url: string): Response | null => {
+  if (!String(url).includes('x.supabase.co')) return null;
+  if (String(url).includes('/rest/v1/users?')) {
+    return new Response(JSON.stringify([{ is_premium: false }]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }
+  return new Response('[]', { status: 200, headers: { 'content-range': '0-0/0' } });
+};
 
 const turn = (prompt: string, extra: Record<string, unknown> = {}) => runCosmoToolTurn({
   env,
@@ -98,6 +109,8 @@ describe('explicit web search', () => {
 
   it('runs the real search tool and answers with the source link', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      const counted = supabaseStub(url);
+      if (counted) return counted;
       if (String(url).includes('api.tavily.com')) {
         return new Response(JSON.stringify({
           results: [{ title: 'سعر الدولار اليوم', url: 'https://example.com/usd-egp', content: 'سعر الدولار مقابل الجنيه اليوم 50 جنيهًا في البنوك.' }],
@@ -128,6 +141,8 @@ describe('explicit web search', () => {
 
   it('names the provider cause instead of the generic unavailable line', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      const counted = supabaseStub(url);
+      if (counted) return counted;
       if (String(url).includes('api.tavily.com')) return new Response('quota', { status: 429 });
       return new Response('{}', { status: 200 });
     }));
@@ -147,6 +162,8 @@ describe('explicit web search', () => {
 
   it('the tool itself returns the named cause on a provider failure', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      const counted = supabaseStub(url);
+      if (counted) return counted;
       if (String(url).includes('api.tavily.com')) return new Response('down', { status: 503 });
       return new Response('[]', { status: 200, headers: { 'content-range': '0-0/0' } });
     }));

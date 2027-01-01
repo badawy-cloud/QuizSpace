@@ -19,6 +19,7 @@
 import {
   COSMO_ASK_TOPIC_TEXT,
   COSMO_MAX_TOOL_ROUNDS,
+  buildCosmoFileContentInstruction,
   buildCosmoImagePrompt,
   decideCosmoDeterministicRoute,
   detectConvertIntent,
@@ -29,6 +30,7 @@ import {
   detectQuestionPagesIntent,
   detectQuizIntent,
   detectWebSearchIntent,
+  fileFormatFromPrompt,
   fileRequestReferencesAttachment,
   hasPointableSubject,
   parseQuestionsFromText,
@@ -44,6 +46,21 @@ import {
 import type { CosmoAttachment, CosmoToolOutcome } from './cosmoTools';
 import type { Env } from './platform';
 import { generateWithProviderChain } from './providerChain';
+import { tryCosmoGateway } from './cosmoGateway';
+import { personalMuseFileMode } from './personalFileGate';
+
+/**
+ * Honest disclosure, in the reply itself and in the clients' UI text:
+ * image generation (SenseNova) and web search are external tools Cosmo
+ * invokes; Cosmo's own words in personal mode come through the personal
+ * Muse gateway, never from a provider model answering as Cosmo.
+ */
+export const COSMO_IMAGE_TOOL_DISCLOSURE_AR =
+  'ملحوظة صريحة: الصورة بتتولد بأداة صور خارجية (SenseNova) بيستدعيها كوزمو عند الحاجة.';
+export const COSMO_WEB_TOOL_DISCLOSURE_AR =
+  'ملحوظة صريحة: البحث في الويب أداة خارجية بيستدعيها كوزمو عند الحاجة، والإجابة مبنية على المصادر المذكورة.';
+export const COSMO_GATEWAY_UNAVAILABLE_AR =
+  'كوزمو مش متاح دلوقتي عبر بوابته الشخصية، ومش هنبدّله بنموذج تاني يرد باسمه. حاول تاني بعد شوية، ومفيش حاجة اتخصمت منك.';
 import { SEARCH_SYNTHESIS_INSTRUCTION, annotateEmbeddedSourceBlock, guardOfficialClaim, type SearchSource } from './cosmoSearchSources';
 
 export interface CosmoToolTurnEvent {
@@ -127,6 +144,16 @@ export async function runCosmoToolTurn(args: CosmoToolTurnArgs): Promise<CosmoTo
   } as any;
   // One state for the whole turn: read_file sets it and the edit tools read it, whichever round they run in.
   const state = { read: false };
+  // Personal-Muse mode (manager decision, 2027-01-01): reasoning and chat
+  // go through the personal Muse gateway only. Deterministic tools still
+  // run server-side (SenseNova image generation, web search, quiz handoff,
+  // office conversion); no provider model decides or answers as Cosmo.
+  const personal = personalMuseFileMode(env);
+  const historyForGateway = () => work
+    .filter((message: any) => (message.role === 'user' || message.role === 'assistant') && typeof message.content === 'string')
+    .slice(0, -1)
+    .slice(-12)
+    .map((message: any) => ({ role: message.role, content: message.content }));
   const requestTextForEarly = () => work.filter((message: any) => message.role === 'user').slice(-6)
     .map((message: any) => (typeof message.content === 'string' ? message.content : ''))
     .join('\n');
@@ -148,7 +175,7 @@ export async function runCosmoToolTurn(args: CosmoToolTurnArgs): Promise<CosmoTo
     emit({ cosmo_tool: { name: 'generate_image', status: outcome.ok ? 'done' : 'error', label: outcome.label } });
     if (outcome.action) emit({ cosmo_action: outcome.action });
     return {
-      text: outcome.action ? 'تمام! بدأت توليد الصورة، وهتظهر هنا أول ما تخلص.' : outcome.result,
+      text: outcome.action ? `تمام! بدأت توليد الصورة، وهتظهر هنا أول ما تخلص.\n\n${COSMO_IMAGE_TOOL_DISCLOSURE_AR}` : outcome.result,
       provider: 'deterministic', model: 'server-decision',
       used: outcome.ok ? ['generate_image'] : [],
       actions: outcome.action ? [outcome.action.type] : [],
@@ -163,7 +190,7 @@ export async function runCosmoToolTurn(args: CosmoToolTurnArgs): Promise<CosmoTo
     // none are parseable does the model get one forced tool-call round to
     // lift them from the attachment/context verbatim.
     let questions = parseQuestionsFromText(requestTextForEarly());
-    if (!questions.length) {
+    if (!questions.length && !personal) {
       const forced = await generateWithProviderChain(env as any, [
         ...work,
         { role: 'user', content: 'المستخدم طلب وضع الأسئلة في صور مصممة وتجميعها PDF، وأنت تقدر تنفذ ده بأداة design_question_pages. ممنوع الرفض وممنوع أي نص عادي. ردك كله نداء أداة واحد فقط: <tool_call>{"name":"design_question_pages","args":{"title":"عنوان قصير","questions":[{"text":"نص السؤال بالحرف من الملف/المحادثة","options":["اختيار"],"answer":"الإجابة إن وُجدت"}],"includeAnswers":' + String(includeAnswers) + '}}</tool_call> الأسئلة من الملف المرفق أو المحادثة كما هي بدون اختراع أو تغيير.' },
@@ -208,6 +235,42 @@ export async function runCosmoToolTurn(args: CosmoToolTurnArgs): Promise<CosmoTo
     && (hasPointableSubject(prompt) || fileRequestReferencesAttachment(prompt));
   if (fileRoute) {
     emit({ cosmo_tool: { name: 'create_file', status: 'running' } });
+    if (personal) {
+      // The file's content is reasoning: the personal Muse writes it through
+      // the gateway and the server wraps it into the same validated
+      // create_file action. No provider model writes as Cosmo.
+      const gateway = await tryCosmoGateway(env, {
+        prompt: `${buildCosmoFileContentInstruction(prompt)}\n\nطلب المستخدم وسياق المحادثة:\n${requestTextForEarly().slice(-6_000)}`,
+        history: historyForGateway(),
+        conversationId: args.conversationId,
+        userId,
+        explain: true,
+      });
+      let outcome: CosmoToolOutcome | null = null;
+      const content = sanitizeCosmoText(String(gateway?.text || ''))
+        .replace(/^```(?:markdown|md|text)?\s*\n?/i, '')
+        .replace(/\n?```\s*$/, '')
+        .trim()
+        .slice(0, 40_000);
+      if (content.length >= 80 && !parseToolCall(content)) {
+        const heading = /^#\s+(.+)$/m.exec(content)?.[1]?.replace(/[*_`]/g, '').trim();
+        outcome = await runCosmoTool(
+          { name: 'create_file', args: { format: fileFormatFromPrompt(prompt), title: (heading || prompt).slice(0, 120), content } },
+          { ...ctx, requestText: requestTextForEarly(), state },
+        );
+      }
+      emit({ cosmo_tool: { name: 'create_file', status: outcome?.action ? 'done' : 'error', label: outcome?.label } });
+      if (outcome?.action) emit({ cosmo_action: outcome.action });
+      return {
+        text: outcome?.action
+          ? fileDeliveryText(outcome.action)
+          : enforceFileTruth('', false, true, true, args.attachmentName || intentAttachment?.name || null, prompt),
+        provider: 'cosmo-gateway', model: 'personal-muse',
+        used: outcome?.ok ? ['create_file'] : [],
+        actions: outcome?.action ? [outcome.action.type] : [],
+        startedQuiz: false, madeFile: Boolean(outcome?.action), toolErrored: !outcome?.action, events,
+      };
+    }
     const delivered = await deliverFileViaTool(env as any, work, '', { ...ctx, requestText: requestTextForEarly(), state }, requestOptions);
     const outcome = delivered?.outcome;
     emit({ cosmo_tool: { name: 'create_file', status: outcome?.action ? 'done' : 'error', label: outcome?.label } });
@@ -280,11 +343,27 @@ export async function runCosmoToolTurn(args: CosmoToolTurnArgs): Promise<CosmoTo
     const sourcesText = sourceLines.length ? `\n\nالمصادر:\n${sourceLines.join('\n')}` : '';
     let answer = '';
     try {
-      const replied = await generateWithProviderChain(env as any, [
-        ...work,
-        { role: 'user', content: `أجب عن طلب المستخدم معتمدًا على نتائج البحث دي فقط، واذكر المصدر برابطه جنب المعلومة اللي جت منه، وميّز بين اللي في المصادر وأي استنتاج. لو النتائج مش كفاية للإجابة قول كده صريح بدل ما تخمّن.\n\n${sourceBlock.slice(0, 8000)}` },
-      ], requestOptions);
-      answer = sanitizeCosmoText(replied.text || '');
+      // Web search itself is an external tool Cosmo invokes; synthesising
+      // the answer is reasoning, so in personal mode the personal Muse
+      // does it through the gateway. If the gateway cannot answer, the
+      // sourced results stand on their own below — no provider substitute.
+      const synthesisPrompt = `أجب عن طلب المستخدم معتمدًا على نتائج البحث دي فقط، واذكر المصدر برابطه جنب المعلومة اللي جت منه، وميّز بين اللي في المصادر وأي استنتاج. لو النتائج مش كفاية للإجابة قول كده صريح بدل ما تخمّن.\n\nطلب المستخدم: ${prompt.slice(0, 1_000)}\n\n${sourceBlock.slice(0, 8000)}`;
+      if (personal) {
+        const gateway = await tryCosmoGateway(env, {
+          prompt: synthesisPrompt,
+          history: historyForGateway(),
+          conversationId: args.conversationId,
+          userId,
+          explain: true,
+        });
+        answer = sanitizeCosmoText(gateway?.text || '');
+      } else {
+        const replied = await generateWithProviderChain(env as any, [
+          ...work,
+          { role: 'user', content: synthesisPrompt },
+        ], requestOptions);
+        answer = sanitizeCosmoText(replied.text || '');
+      }
       if (parseToolCall(answer)) answer = '';
       // Backstop behind the citation rules: no official source, no
       // «بيانات رسمية من البنك المركزي» claim left standing uncorrected.
@@ -293,11 +372,74 @@ export async function runCosmoToolTurn(args: CosmoToolTurnArgs): Promise<CosmoTo
       console.warn('cosmo web search answer failed; returning sourced results', error);
     }
     return {
-      text: answer
+      text: `${answer
         ? (answer.includes('http') ? answer : `${answer}${sourcesText}`)
-        : `دي نتائج البحث اللي وصلت، والمصادر تحتها:${sourcesText}`,
+        : `دي نتائج البحث اللي وصلت، والمصادر تحتها:${sourcesText}`}\n\n${COSMO_WEB_TOOL_DISCLOSURE_AR}`,
       provider: 'deterministic', model: 'server-decision',
       used: ['web_search'], actions: [], startedQuiz: false, madeFile: false, toolErrored: false, events,
+    };
+  }
+
+  if (personal) {
+    // Everything past the deterministic routes is reasoning or chat: the
+    // personal Muse gateway only. Two deterministic tools still run
+    // server-side first — the quiz handoff and the local office-to-PDF
+    // conversion — because no model judgement is involved in either.
+    const quizIntent = shouldForceQuiz(prompt, args.attachmentName) ? detectQuizIntent(prompt) : null;
+    if (quizIntent) {
+      emit({ cosmo_tool: { name: 'generate_quiz', status: 'running' } });
+      const outcome = await runCosmoTool(
+        { name: 'generate_quiz', args: { ...quizIntent } },
+        { ...ctx, requestText: requestTextForEarly(), state },
+      );
+      emit({ cosmo_tool: { name: 'generate_quiz', status: outcome.ok ? 'done' : 'error', label: outcome.label } });
+      if (outcome.action) emit({ cosmo_action: outcome.action });
+      return {
+        text: outcome.action
+          ? `تمام! بدأت توليد الاختبار عن «${quizIntent.topic.slice(0, 80)}»، وهيظهر هنا أول ما يخلص.`
+          : outcome.result,
+        provider: 'deterministic', model: 'server-decision',
+        used: outcome.ok ? ['generate_quiz'] : [],
+        actions: outcome.action ? [outcome.action.type] : [],
+        startedQuiz: Boolean(outcome.action), madeFile: false, toolErrored: !outcome.ok, events,
+      };
+    }
+    if (intentAttachment && detectConvertIntent(prompt, intentAttachment)) {
+      emit({ cosmo_tool: { name: 'office_to_pdf', status: 'running' } });
+      const outcome = await runCosmoTool(
+        { name: 'office_to_pdf', args: {} },
+        { ...ctx, requestText: requestTextForEarly(), state },
+      );
+      emit({ cosmo_tool: { name: 'office_to_pdf', status: outcome.ok ? 'done' : 'error', label: outcome.label } });
+      if (outcome.action) emit({ cosmo_action: outcome.action });
+      const receipt = outcome.action && 'receipt' in outcome.action ? outcome.action.receipt : undefined;
+      return {
+        text: receipt || outcome.result,
+        provider: 'deterministic', model: 'server-decision',
+        used: outcome.ok ? ['office_to_pdf'] : [],
+        actions: outcome.action ? [outcome.action.type] : [],
+        startedQuiz: false, madeFile: Boolean(outcome.action), toolErrored: !outcome.ok, events,
+      };
+    }
+    const lastUser = [...work].reverse().find((message: any) => message.role === 'user' && typeof message.content === 'string');
+    const gateway = await tryCosmoGateway(env, {
+      prompt: `${intentAttachment ? 'طلب على ملف مرفق: لو الطلب تعديل أو تحويل على الملف نفسه ومش قادر تنفذه فعليًا من هنا، قول كده صريح وممنوع تدّعي إن ملفًا جديدًا اتعمل.\n\n' : ''}${String(lastUser?.content || prompt)}`,
+      history: historyForGateway(),
+      conversationId: args.conversationId,
+      userId,
+      explain: true,
+    });
+    if (gateway?.text?.trim()) {
+      return {
+        text: sanitizeCosmoText(gateway.text),
+        provider: 'cosmo-gateway', model: 'personal-muse',
+        used: [], actions: [], startedQuiz: false, madeFile: false, toolErrored: false, events,
+      };
+    }
+    return {
+      text: COSMO_GATEWAY_UNAVAILABLE_AR,
+      provider: 'cosmo-gateway', model: 'personal-muse',
+      used: [], actions: [], startedQuiz: false, madeFile: false, toolErrored: true, events,
     };
   }
 
@@ -391,7 +533,7 @@ export async function runCosmoToolTurn(args: CosmoToolTurnArgs): Promise<CosmoTo
     if (outcome.action) {
       emit({ cosmo_action: outcome.action });
       actionsRun.push(outcome.action.type);
-      result = { ...result, text: 'تمام! بدأت توليد الصورة، وهتظهر هنا أول ما تخلص.' };
+      result = { ...result, text: `تمام! بدأت توليد الصورة، وهتظهر هنا أول ما تخلص.\n\n${COSMO_IMAGE_TOOL_DISCLOSURE_AR}` };
     } else if (!outcome.ok) {
       result = { ...result, text: outcome.result };
     }

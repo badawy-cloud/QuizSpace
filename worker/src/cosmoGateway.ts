@@ -10,13 +10,12 @@
  * different conversations run in parallel in bounded pool slots
  * (agentPool.ts, and the gateway enforces the same bound on claims).
  *
- * Who answers: an isolated server-side pool agent claims the job and runs
- * the provider-chain model, exactly like extraction/generation jobs — the
- * external assistant (Instinct) is stopped, and a queue nobody claims is
- * just a 45-second wait before the fallback. If an external assistant
- * claims first, or the pool is busy, this turn queues and polls instead;
- * on timeout, daily-limit or any gateway failure it returns null and the
- * caller falls back to the current models honestly. Plan daily limits
+ * Who answers: the owner's personal Muse, through the gateway, and nobody
+ * else (manager decision, 2027-01-01). The worker never claims its own
+ * Cosmo job and never answers it with a provider-chain model: a turn the
+ * gateway cannot deliver returns null and the caller says so honestly in
+ * Arabic instead of substituting another model as Cosmo. (deps.callModel
+ * remains a test seam only; production passes none.) Plan daily limits
  * (free 10 / silver 50 / gold 150 / diamond 300) are counted once, in the
  * gateway, from the plan the worker read server-side.
  *
@@ -33,7 +32,6 @@
 import type { Env } from './platform';
 import { readMemberPlanTier } from './aiDailyCaps';
 import { runInAgentPool } from './agentPool';
-import { generateWithProviderChain } from './providerChain';
 import { decideCosmoDeterministicRoute } from './cosmoTools';
 import {
   AUDIO_REPLY_INSTRUCTION,
@@ -314,20 +312,12 @@ export async function tryCosmoGateway(
       deps.onProgress?.('queued');
       const deadline = nowFn() + waitMs;
 
-      const callModel: ModelCall = deps.callModel || (async prompt => {
-        const result = await generateWithProviderChain(env, [{ role: 'user', content: prompt }], {
-          timeoutMs: Math.max(5_000, deadline - nowFn()),
-          preferInception: true,
-        });
-        return { text: result.text, provider: `${result.provider}/${result.model}` };
-      });
-
-      // Claim as the isolated pool agent and answer. Pool-busy means queue
-      // and retry the claim; already-claimed means an external agent has
-      // it and we only poll. Without the assistant token there is no
-      // self-claim and the turn waits for an external agent, as before.
+      // No provider fallback and no worker self-claim in production: only an
+      // injected test model may claim here. The personal Muse claims the
+      // job himself; this worker only queues and polls for his reply.
+      const callModel = deps.callModel;
       let answeredByPool = false;
-      while (!personalMuse && env.COSMO_ASSISTANT_TOKEN && nowFn() < deadline) {
+      while (callModel && env.COSMO_ASSISTANT_TOKEN && nowFn() < deadline) {
         const claimed = await gatewayFetch('/v1/assistant/claim', {
           method: 'POST',
           headers: { 'content-type': 'application/json', authorization: `Bearer ${env.COSMO_ASSISTANT_TOKEN}` },
@@ -379,7 +369,7 @@ export async function tryCosmoGateway(
       }
     }, { timeoutMs: waitMs + 15_000, queueTimeoutMs: waitMs });
   } catch (error) {
-    console.warn('cosmo pool unavailable; falling back to current models', error);
+    console.warn('cosmo gateway unavailable; no provider substitute will answer as Cosmo', error);
     return null;
   }
 }

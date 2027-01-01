@@ -405,6 +405,10 @@ export async function deliverFileViaTool(
   ctx: CosmoToolContext,
   genOptions: Record<string, unknown>,
 ): Promise<{ outcome: CosmoToolOutcome; retryText: string } | null> {
+  // Personal-Muse mode: file content is written by the personal Muse through
+  // the gateway (cosmoToolTurn routes it there), never by a provider model
+  // answering as Cosmo. This guard is the backstop for every other caller.
+  if (personalMuseFileMode(env)) return null;
   const prompt = String(ctx.prompt || '');
   const instruction = buildCosmoFileContentInstruction(prompt);
   const standalone = isStandaloneCosmoFileRequest(prompt);
@@ -672,6 +676,9 @@ export async function recoverUnkeptPromise(
   acted: ActedThisTurn = {},
 ): Promise<{ text: string; tool?: string; label?: string; action?: CosmoAction } | null> {
   if (!promisesWorkWithoutActing(priorText, acted)) return null;
+  // Personal-Muse mode: no provider round may rescue the turn; the honest
+  // line stands instead of another model answering as Cosmo.
+  if (personalMuseFileMode(env)) return { text: COSMO_PROMISE_FAILED_TEXT };
   const asked = [...work, { role: 'assistant', content: priorText || '...' }, { role: 'user', content: COSMO_ACTION_NUDGE }];
   try {
     const retry = await generateWithProviderChain(env, asked, { timeoutMs: 60_000, ...genOptions } as never);
@@ -811,7 +818,7 @@ export async function runCosmoTool(call: CosmoToolCall, ctx: CosmoToolContext): 
       if (!isWebSearchEnabled(ctx.env)) return fail('البحث غير متاح', 'بحث الويب غير مفعّل حاليًا على السيرفر (مفتاح مزود البحث مش موجود)، فمش هقدر أجيب معلومة حديثة بمصدر دلوقتي.');
       // The same daily cap the /api/ai/search route counts, so the tool path cannot bypass it
       // when the client's own search already failed on quota.
-      const quota = await checkAiDailyCap(ctx.env, ctx.userId, 'web_search');
+      const quota = await checkAiDailyCap(ctx.env, ctx.userId, 'web_search', { failClosed: true });
       if (!quota.ok) return fail('وصلت لحد البحث اليومي', quota.message || 'وصلت للحد اليومي للبحث على الويب.');
       let results;
       try {
@@ -1298,6 +1305,10 @@ async function runCosmoToolLoop(
   genOptions: Record<string, unknown>,
   spec: { tools: readonly string[]; failedText: string; limitText: string; builtText: string; nudge: string },
 ): Promise<{ text: string; tool?: { name: string; status: 'done' | 'error'; label: string }; action?: CosmoAction }> {
+  // Personal-Muse mode: a provider model must not drive file tools or read
+  // the member's file. File work goes through the gateway; until a caller
+  // routes it there, this loop refuses honestly instead of substituting.
+  if (personalMuseFileMode(env)) return { text: PERSONAL_FILE_GATEWAY_UNAVAILABLE_AR };
   const state = { read: false };
   const toolCtx: CosmoToolContext = { ...ctx, state };
   let last: { name: string; status: 'done' | 'error'; label: string } | undefined;

@@ -22,7 +22,13 @@ const ctx = (a: any) => ({ env, request: new Request('https://w'), userId: 'u1',
 
 beforeEach(() => {
   replies.length = 0;
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => String(url).includes('/object/sign/') ? new Response(JSON.stringify({ signedURL: '/object/sign/b/p?token=t' })) : new Response('{}')));
+  // The file quota fails closed on an unreadable counter, so the stub
+  // answers its count read like Supabase instead of a bare {}.
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => String(url).includes('/object/sign/')
+    ? new Response(JSON.stringify({ signedURL: '/object/sign/b/p?token=t' }))
+    : String(url).includes('ai_performance_logs')
+      ? new Response('[]', { headers: { 'content-range': '0-0/0' } })
+      : new Response('{}')));
 });
 
 describe('edit loop', () => {

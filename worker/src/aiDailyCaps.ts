@@ -11,11 +11,10 @@
  * today's extraction_jobs rows (created today, whatever their status) instead of the extraction_job
  * log operation, which also keeps a finished job from being counted twice.
  *
- * When the counter cannot be read the request is allowed and the failure is logged loudly, the same
- * trade the Cosmo cap makes: an unreachable counter must not take the product down for everyone.
- * The expensive routes (extraction job creation, generate-from-transcription, image generation)
- * pass failClosed instead: there the cost of one uncounted request is a whole document or image
- * job, so an unreadable counter refuses with a retryable 503 rather than spending blind.
+ * When the counter cannot be read the request is refused with a retryable Arabic 503 and nothing
+ * is deducted (manager decision, 2027-01-01): an unreadable counter must never become an unlimited
+ * allowance, on any route. The failClosed option is kept for call-site compatibility; every kind
+ * fails closed now, whether the caller passes it or not.
  */
 import { isEffectivePaidMembership } from './auth';
 import type { Env } from './platform';
@@ -115,6 +114,9 @@ const PLAN_SCALED_CAPS: Partial<Record<AiCapKind, Record<AiPlanTier, number>>> =
 /**
  * The ceiling when the plan cannot be read: never Free's number, and never below what the kind
  * allowed before plans existed. A lookup failure must not demote a paying member.
+ * Images are the one exception (manager decision, 2027-01-01): image generation spends a shared
+ * external provider quota, so an unreadable plan is judged at the Free image ceiling (5), never
+ * at this floor — a plan-read failure must not hand a Free account 100 images.
  */
 const UNREADABLE_PLAN_FLOOR = 100;
 
@@ -122,7 +124,10 @@ const UNREADABLE_PLAN_FLOOR = 100;
 export function dailyCapFor(kind: AiCapKind, tier: AiPlanTier | null): number {
   const scaled = PLAN_SCALED_CAPS[kind];
   if (!scaled) return AI_DAILY_CAPS[kind];
-  if (!tier) return Math.max(UNREADABLE_PLAN_FLOOR, AI_DAILY_CAPS[kind]);
+  if (!tier) {
+    if (kind === 'image_generate') return scaled.free;
+    return Math.max(UNREADABLE_PLAN_FLOOR, AI_DAILY_CAPS[kind]);
+  }
   return scaled[tier];
 }
 
@@ -231,7 +236,7 @@ export function buildCapMessage(kind: AiCapKind, cap: number, used: number): str
 
 /** Shown when a fail-closed cap cannot read its counter: a retry, never a charge or a ban. */
 export const AI_CAP_UNAVAILABLE_MESSAGE =
-  'تعذر التحقق من حد الاستخدام اليومي دلوقتي بسبب مشكلة مؤقتة عندنا. حاول تاني بعد دقيقة.';
+  'تعذر التحقق من حد الاستخدام اليومي دلوقتي بسبب مشكلة مؤقتة عندنا، فمش هننفذ الطلب ومفيش حاجة اتخصمت منك. حاول تاني بعد دقيقة.';
 
 /**
  * One shape with optional fields rather than a discriminated union: this file is typechecked by more
@@ -295,8 +300,8 @@ async function countToday(env: Env, userId: string, kind: AiCapKind): Promise<nu
 }
 
 /**
- * Refuses a request that would go over its daily cap. Fails open, loudly, when it cannot count,
- * unless the caller passes failClosed for an expensive route (see the header).
+ * Refuses a request that would go over its daily cap. Fails closed, loudly, when it cannot count:
+ * a retryable Arabic 503, no provider call, and no deduction (see the header).
  */
 /**
  * Accounts listed in AI_CAP_BYPASS_USER_IDS skip the cap entirely. It is configuration, not a rule
@@ -327,12 +332,9 @@ export async function checkAiDailyCap(
   ]);
   const cap = dailyCapFor(kind, tier);
   if (used === null) {
-    if (options.failClosed) {
-      console.error('ai daily cap unavailable, refusing the expensive request (fail-closed)', { user_id: userId, kind });
-      return { ok: false, used: null, status: 503, code: `${kind}_cap_unavailable`, message: AI_CAP_UNAVAILABLE_MESSAGE };
-    }
-    console.error('ai daily cap unavailable, allowing the request (fail-open)', { user_id: userId, kind });
-    return { ok: true, used: null };
+    void options;
+    console.error('ai daily cap unavailable, refusing the request (fail-closed)', { user_id: userId, kind });
+    return { ok: false, used: null, status: 503, code: `${kind}_cap_unavailable`, message: AI_CAP_UNAVAILABLE_MESSAGE, cap, plan: tier };
   }
   if (used >= cap) {
     return { ok: false, status: 429, code: `${kind}_daily_limit`, message: buildCapMessage(kind, cap, used), cap, plan: tier };

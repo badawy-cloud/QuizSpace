@@ -26,6 +26,7 @@ export const COSMO_MAX_UPLOAD_B64 = Math.ceil(COSMO_MAX_UPLOAD_BYTES / 3) * 4;
 
 export const COSMO_LIMIT_REQUESTS_TEXT = `وصلت للحد اليومي لطلبات كوزمو (${COSMO_DAILY_REQUESTS} طلب في اليوم). الحد بيتجدد بعد منتصف الليل بتوقيت UTC. لو محتاج حاجة ضرورية دلوقتي، اختصر طلبك في رسالة واحدة.`;
 export const COSMO_LIMIT_FILES_TEXT = `وصلت للحد اليومي لإنشاء الملفات (${COSMO_DAILY_FILES} ملف في اليوم). الحد بيتجدد بعد منتصف الليل بتوقيت UTC، وكل ملف جديد بياخد من الحد.`;
+export const COSMO_QUOTA_UNAVAILABLE_TEXT = 'تعذر التحقق من حد استخدام كوزمو اليومي دلوقتي بسبب مشكلة مؤقتة عندنا، فمش هننفذ الطلب ومفيش حاجة اتخصمت منك. حاول تاني بعد دقيقة.';
 export const COSMO_LIMIT_UPLOAD_TEXT = `الملف أكبر من الحد المسموح للرفع (${Math.round(COSMO_MAX_UPLOAD_BYTES / (1024 * 1024))} ميجابايت). اضغط الملف أو ارفع جزءًا منه وحاول تاني.`;
 
 export interface CosmoUsage { requests: number; files: number; previews: number }
@@ -119,8 +120,9 @@ export async function isUnmeteredCosmoUser(env: Env, userId: string, email = '')
 export type QuotaVerdict = { ok: true; usage: CosmoUsage | null } | { ok: false; status: number; code: string; message: string };
 
 /**
- * Refuses a request that would go over a daily cap. When the count itself cannot be read the request is allowed and
- * the failure is logged: an unreachable counter must not take the assistant down for everyone.
+ * Refuses a request that would go over a daily cap. When the count itself cannot be read the
+ * request is refused with a retryable Arabic 503 and nothing is deducted (manager decision,
+ * 2027-01-01): an unreachable counter must never become an unlimited allowance.
  */
 export async function checkCosmoQuota(env: Env, userId: string, kind: 'request' | 'file' | 'preview', email = ''): Promise<QuotaVerdict> {
   // The admin account and the named test accounts are not metered: testing the product must not
@@ -130,14 +132,12 @@ export async function checkCosmoQuota(env: Env, userId: string, kind: 'request' 
   try {
     usage = await cosmoUsageToday(env, userId);
   } catch (error) {
-    console.error('cosmo quota count threw, failing open', { user_id: userId, kind, error });
+    console.error('cosmo quota count threw, failing closed', { user_id: userId, kind, error });
   }
   if (!usage) {
     // Loud on purpose: a sustained Supabase problem must show up as a burst of errors, not as silence.
-    if (env.SUPABASE_URL && !env.SUPABASE_URL.includes('placeholder')) {
-      console.error('cosmo quota unavailable, allowing the request (fail-open)', { user_id: userId, kind });
-    }
-    return { ok: true, usage: null };
+    console.error('cosmo quota unavailable, refusing the request (fail-closed)', { user_id: userId, kind });
+    return { ok: false, status: 503, code: 'cosmo_quota_unavailable', message: COSMO_QUOTA_UNAVAILABLE_TEXT };
   }
   if (kind === 'request' && usage.requests >= COSMO_DAILY_REQUESTS) {
     return { ok: false, status: 429, code: 'cosmo_daily_requests', message: COSMO_LIMIT_REQUESTS_TEXT };

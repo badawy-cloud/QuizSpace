@@ -2085,13 +2085,13 @@ export default function AIChat({
               <ShieldCheck className="mt-0.5 h-3 w-3 shrink-0 text-emerald-400 sm:mt-0 sm:h-3.5 sm:w-3.5" />
               <span className="sm:hidden">
                 {isAr
-                  ? 'ملفاتك تُحذف بعد استخراج المحتوى، ولا تُحفظ في قاعدة البيانات.'
-                  : 'Your files are deleted after extraction and never stored in the database.'}
+                  ? 'ملفاتك تُحذف بعد استخراج المحتوى، ولا تُحفظ في قاعدة البيانات. توليد الصور والبحث في الويب أدوات خارجية بيستدعيها كوزمو عند الحاجة.'
+                  : 'Your files are deleted after extraction and never stored in the database. Image generation and web search are external tools Cosmo invokes when needed.'}
               </span>
               <span className="hidden sm:inline">
                 {isAr
-                  ? 'خصوصية: الملفات تُرفع لسيرفراتنا لمعالجتها وتُحذف بعد استخراج المحتوى، ولا تُحفظ في قاعدة البيانات • المحادثة مرتبطة بحسابك.'
-                  : 'Privacy: files are uploaded for processing and deleted once their content is extracted; they are not kept in the database • Chats are tied to your account.'}
+                  ? 'خصوصية: الملفات تُرفع لسيرفراتنا لمعالجتها وتُحذف بعد استخراج المحتوى، ولا تُحفظ في قاعدة البيانات • المحادثة مرتبطة بحسابك • توليد الصور (SenseNova) والبحث في الويب أدوات خارجية بيستدعيها كوزمو عند الحاجة، وردود كوزمو نفسها بتيجي عبر بوابته الشخصية.'
+                  : 'Privacy: files are uploaded for processing and deleted once their content is extracted; they are not kept in the database • Chats are tied to your account • Image generation (SenseNova) and web search are external tools Cosmo invokes when needed; Cosmo’s own replies come through his personal gateway.'}
               </span>
             </div>
           </div>

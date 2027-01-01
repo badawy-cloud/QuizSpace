@@ -77,14 +77,31 @@ describe('checkAiDailyCap', () => {
     expect(verdict.code).toBe('generation_cap_unavailable');
   });
 
-  it('keeps failing open for the cheap routes when the counter cannot be read', async () => {
+  it('fails closed for every kind when the counter cannot be read, with no deduction', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    stubCounts({ ai_performance_logs: null });
+    for (const kind of ['answer_review', 'web_search', 'explain', 'essay_grade', 'quiz_title', 'quiz_classify', 'image_generate'] as const) {
+      resetPlanCacheForTests();
+      stubCounts({ ai_performance_logs: null });
+      // No failClosed flag passed: an unreadable counter is never unlimited.
+      const verdict = await checkAiDailyCap(env, 'user-1', kind);
+      expect(verdict.ok, kind).toBe(false);
+      expect(verdict.status, kind).toBe(503);
+      expect(verdict.code, kind).toBe(`${kind}_cap_unavailable`);
+      expect(verdict.message, kind).toContain('مفيش حاجة اتخصمت');
+      vi.unstubAllGlobals();
+    }
+  });
 
-    const verdict = await checkAiDailyCap(env, 'user-1', 'answer_review');
-
-    expect(verdict.ok).toBe(true);
-    expect(verdict.used).toBeNull();
+  it('judges images at the Free ceiling (5) when the plan cannot be read', async () => {
+    expect(dailyCapFor('image_generate', null)).toBe(5);
+    expect(dailyCapFor('image_generate', 'free')).toBe(5);
+    expect(dailyCapFor('image_generate', 'diamond')).toBe(40);
+    stubCounts({ ai_performance_logs: 5 }, null);
+    const verdict = await checkAiDailyCap(env, 'user-image-unreadable', 'image_generate', { failClosed: true });
+    expect(verdict.ok).toBe(false);
+    expect(verdict.cap).toBe(5);
+    expect(verdict.plan).toBeNull();
+    expect(verdict.code).toBe('image_generate_daily_limit');
   });
 
   it('caps answer_review, image generation, quiz title, classify and search on their own operations', async () => {

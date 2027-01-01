@@ -2811,7 +2811,9 @@ export async function handleAiRoutes(
         if (userId !== 'guest') await logAiPerformance(env, authHeader, { user_id: userId, operation: 'cosmo_chat', provider: gateway.provider, model: gateway.model, status: 'success', latency_ms: Date.now() - startTime });
         return json({ text: stripEmoji(gateway.text) }, 200, headers);
       }
-      if (personalMuseMode(env)) {
+      {
+        // No provider substitute answers as Cosmo (manager decision,
+        // 2027-01-01): a gateway failure is said honestly, in every mode.
         meta.setAiOperation('cosmo_chat'); meta.setAiProvider('cosmo-gateway'); meta.setAiModel('agent-pool');
         // A failed turn must leave a terminal log row with its real cause;
         // without one the admin log showed nothing for these failures.
@@ -2929,6 +2931,17 @@ export async function handleAiRoutes(
         currentModel = models[0];
         meta.setAiModel(currentModel);
       }
+    } else if (personalMuseMode(env)) {
+      // A Cosmo turn that reached here (tool-flavoured wording, no
+      // attachment) is still reasoning/chat: personal Muse gateway only,
+      // never a provider model answering as Cosmo.
+      let gatewayFailure: CosmoGatewayFailure;
+      const gateway = await tryCosmoGateway(env, { prompt: cosmoGatewayPrompt(body, preparedUserContent), history, conversationId: body.conversationId, userId: String(userId), explain: true }, { onFailure: reason => { gatewayFailure = reason; } });
+      text = gateway ? gateway.text : cosmoGatewayFailureText(gatewayFailure);
+      currentProvider = 'cosmo-gateway';
+      currentModel = 'personal-muse';
+      meta.setAiProvider(currentProvider);
+      meta.setAiModel(currentModel);
     } else {
       const result = await generateWithProviderChain(env, messages, { reasoning_effort, preferInception: true });
       text = result.text;
@@ -3123,7 +3136,7 @@ export async function handleAiRoutes(
               try { controller.enqueue(encoder.encode('data: [DONE]\n\n')); } catch { /* client gone */ }
               return;
             }
-            if (personalMuseMode(env)) {
+            {
               // No silent model substitute after a long wait (owner design):
               // the member hears the real cause and can resend.
               meta.setAiProvider('cosmo-gateway'); meta.setAiModel('agent-pool');
