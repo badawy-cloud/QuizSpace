@@ -104,10 +104,11 @@ begin
     insert into public.subscription_plans (id, name, price, duration_months, is_active, is_lifetime, priority_level)
     values ('test-annual', 'Test Annual', 100, 12, true, false, 99)
     on conflict (id) do update set duration_months = 12, is_active = true;
-    update public.users set is_lifetime = true, is_premium = true,
-      renewal_date = now() + interval '5 days' where uid = u;
     perform set_config('request.jwt.claim.sub', admin_uid, true);
     perform set_config('request.jwt.claims', json_build_object('sub',admin_uid,'role','authenticated')::text, true);
+    perform set_config('app.allow_subscription_update', 'on', true);
+    update public.users set is_lifetime = true, is_premium = true,
+      renewal_date = now() + interval '5 days' where uid = u;
     insert into public.premium_requests (id, user_id, name, email, plan_name, plan_id, status, payment_method)
     values ('test-games-req', u, 't', 't@t.t', 'Test Annual', 'test-annual', 'pending', 'instapay');
     perform public.approve_premium_request_for(admin_uid, 'test-games-req');
