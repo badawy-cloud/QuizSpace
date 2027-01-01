@@ -67,10 +67,23 @@ class _ProfileCustomizationScreenState
     });
     try {
       final profile = await widget.repository.loadOwnProfile();
+      // Pending onboarding answers are read before the form first
+      // builds: arriving after, they never reached the fields (no
+      // didUpdateWidget adopts them) and saving wrote empty
+      // gender/birthdate over the captured answers, then cleared them.
+      final pending = await const OnboardingStore()
+          .answersFor(widget.repository.currentUser?.email);
       if (!mounted) return;
       setState(() {
         _profile = profile;
         _loading = false;
+        if ((pending.gender.isNotEmpty || pending.birthdate.isNotEmpty) &&
+            profile.gender.isEmpty &&
+            profile.birthdate.isEmpty) {
+          _pendingOnboarding = pending;
+          _note =
+              'لقينا بيانات كتبتها وقت التسجيل على الجهاز. راجعها واحفظ عشان تتسجل في حسابك.';
+        }
       });
       // Sections fail soft on their own: a badge catalog that is not live
       // yet hides its picker, it never blocks the rest of the page.
@@ -82,18 +95,10 @@ class _ProfileCustomizationScreenState
           .loadStoreItems()
           .then((items) => items.where((item) => item.type == 'frame').toList())
           .catchError((_) => <StoreItem>[]);
-      final pending = await const OnboardingStore().answers();
       if (!mounted) return;
       setState(() {
         _badges = badges;
         _frames = frames;
-        if ((pending.gender.isNotEmpty || pending.birthdate.isNotEmpty) &&
-            profile.gender.isEmpty &&
-            profile.birthdate.isEmpty) {
-          _pendingOnboarding = pending;
-          _note =
-              'لقينا بيانات كتبتها وقت التسجيل على الجهاز. راجعها واحفظ عشان تتسجل في حسابك.';
-        }
       });
     } catch (error) {
       if (!mounted) return;
@@ -567,6 +572,12 @@ class _ProfileCustomizationViewState extends State<ProfileCustomizationView> {
     try {
       final result = await check(handle);
       if (!mounted) return;
+      // The field moved on while checking: this verdict names the old
+      // text, not what is written now.
+      if (qsNormalizeHandle(_handle.text) != handle) {
+        setState(() => _checkingHandle = false);
+        return;
+      }
       setState(() {
         _checkingHandle = false;
         _handleOk = result.available;
@@ -578,6 +589,10 @@ class _ProfileCustomizationViewState extends State<ProfileCustomizationView> {
       });
     } catch (error) {
       if (!mounted) return;
+      if (qsNormalizeHandle(_handle.text) != handle) {
+        setState(() => _checkingHandle = false);
+        return;
+      }
       setState(() {
         _checkingHandle = false;
         _handleOk = false;

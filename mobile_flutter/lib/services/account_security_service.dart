@@ -8,6 +8,7 @@
 // app accepts is one the website accepts, and the checklist wording
 // matches `passwordRequirementMessage('ar')`.
 import 'package:firebase_auth/firebase_auth.dart' as firebase;
+import 'package:google_sign_in/google_sign_in.dart';
 
 /// Minimum length from the web policy (`PASSWORD_MIN_LENGTH`).
 const int qsPasswordMinLength = 10;
@@ -104,7 +105,11 @@ String accountSecurityErrorMessage(String code, {required String fallback}) {
     'user-disabled' =>
       'الحساب غير متاح حاليًا. تواصل مع الدعم من صفحة الدعم الفني.',
     'invalid-email' => 'اكتب بريدًا إلكترونيًا صحيحًا، زي name@example.com',
-    'email-already-in-use' => 'البريد مسجّل بالفعل. بدّل إلى تسجيل الدخول.',
+    'email-already-in-use' =>
+      'البريد ده مستخدم في حساب تاني. جرّب بريدًا مختلفًا.',
+    'credential-already-in-use' =>
+      'حساب Google ده مرتبط بحساب تاني. اختار حساب Google مختلف أو سجّل بيه مباشرة.',
+    'provider-already-linked' => 'طريقة الدخول دي مرتبطة بحسابك بالفعل.',
     _ => fallback,
   };
 }
@@ -140,6 +145,24 @@ abstract interface class AccountSecurityService {
     required String email,
     required String password,
   });
+
+  /// Starts an email change: re-authenticates, then Firebase mails a
+  /// verification link to [newEmail]; the address changes only when
+  /// that link is tapped. [currentPassword] is required for password
+  /// accounts; Google accounts re-authenticate through Google.
+  Future<void> changeEmail({
+    required String newEmail,
+    String? currentPassword,
+  });
+
+  /// Adds email+password sign-in to an account that only has Google,
+  /// so the member is not locked to one provider.
+  Future<void> addPassword({required String newPassword});
+
+  /// Links the Google account the member picks to this account, so
+  /// both doors open the same account (the auth screen already
+  /// promises this after an account-exists refusal).
+  Future<void> linkGoogle();
 }
 
 class FirebaseAccountSecurityService implements AccountSecurityService {
@@ -269,11 +292,173 @@ class FirebaseAccountSecurityService implements AccountSecurityService {
       throw const AccountSecurityException(
           'تعذر إرسال رسالة التأكيد الآن. راجع اتصالك وحاول مرة أخرى.');
     } finally {
-      // Never leave the unverified session standing: the server
-      // refuses it and the shell would only show errors.
+      // Never leave the unverified session this call created
+      // standing: the server refuses it and the shell would only show
+      // errors. But a failed sign-in created nothing — signing out
+      // then would end whatever session already existed.
+      if (user != null) {
+        try {
+          await firebase.FirebaseAuth.instance.signOut();
+        } catch (_) {}
+      }
+    }
+  }
+
+  static bool _googleInitialized = false;
+
+  Future<firebase.AuthCredential> _googleCredential() async {
+    if (!_googleInitialized) {
+      const defined = String.fromEnvironment('GOOGLE_SERVER_CLIENT_ID');
+      final serverClientId = defined.isEmpty
+          ? '14310881484-jf8mf8hj33boe7jmc0lajp4fbi74nh12.apps.googleusercontent.com'
+          : defined;
+      await GoogleSignIn.instance.initialize(serverClientId: serverClientId);
+      _googleInitialized = true;
+    }
+    final googleUser = await GoogleSignIn.instance.authenticate();
+    final idToken = googleUser.authentication.idToken;
+    if (idToken == null || idToken.isEmpty) {
+      throw const AccountSecurityException(
+          'Google ما رجّعش رمز التحقق. حدّث التطبيق وحاول مرة أخرى.');
+    }
+    return firebase.GoogleAuthProvider.credential(idToken: idToken);
+  }
+
+  Future<firebase.User> _reauthenticated({
+    String? currentPassword,
+    required String fallback,
+  }) async {
+    final user = _user;
+    if (user == null) {
+      throw const AccountSecurityException(
+          'مفيش جلسة دخول نشطة. سجّل دخولك الأول ثم حاول مرة أخرى.');
+    }
+    try {
+      if (currentPassword != null && currentPassword.isNotEmpty) {
+        final email = user.email;
+        if (email == null || email.isEmpty) {
+          throw const AccountSecurityException(
+              'تعذر التأكد من حسابك دلوقتي. سجّل دخولك من جديد وحاول مرة أخرى.');
+        }
+        await user.reauthenticateWithCredential(
+          firebase.EmailAuthProvider.credential(
+              email: email, password: currentPassword),
+        );
+      } else if (user.providerData
+          .any((info) => info.providerId == 'google.com')) {
+        await user.reauthenticateWithCredential(await _googleCredential());
+      } else {
+        throw const AccountSecurityException(
+            'اكتب كلمة المرور الحالية للتأكد إنك صاحب الحساب.');
+      }
+    } on AccountSecurityException {
+      rethrow;
+    } on firebase.FirebaseAuthException catch (error) {
+      throw AccountSecurityException(
+          accountSecurityErrorMessage(error.code, fallback: fallback));
+    } on GoogleSignInException {
+      throw const AccountSecurityException(
+          'اتلغى اختيار حساب Google أو تعذر فتحه. حاول مرة أخرى.');
+    } catch (_) {
+      throw AccountSecurityException(fallback);
+    }
+    return user;
+  }
+
+  @override
+  Future<void> changeEmail({
+    required String newEmail,
+    String? currentPassword,
+  }) async {
+    final email = newEmail.trim();
+    if (!email.contains('@') || !email.contains('.')) {
+      throw const AccountSecurityException(
+          'اكتب بريدًا إلكترونيًا صحيحًا، زي name@example.com');
+    }
+    final user = await _reauthenticated(
+      currentPassword: currentPassword,
+      fallback: 'تعذر تغيير البريد الآن. راجع البيانات وحاول مرة أخرى.',
+    );
+    if (email.toLowerCase() == (user.email ?? '').toLowerCase()) {
+      throw const AccountSecurityException(
+          'ده بريدك الحالي بالفعل. اكتب بريدًا مختلفًا.');
+    }
+    try {
+      // The address changes only when the link mailed to the new
+      // address is tapped; until then the old email keeps working.
+      await user.verifyBeforeUpdateEmail(email);
+    } on firebase.FirebaseAuthException catch (error) {
+      throw AccountSecurityException(accountSecurityErrorMessage(
+        error.code,
+        fallback: 'تعذر تغيير البريد الآن. راجع البيانات وحاول مرة أخرى.',
+      ));
+    } catch (_) {
+      throw const AccountSecurityException(
+          'تعذر تغيير البريد الآن. راجع اتصالك وحاول مرة أخرى.');
+    }
+  }
+
+  @override
+  Future<void> addPassword({required String newPassword}) async {
+    final user = _user;
+    final email = user?.email;
+    if (user == null || email == null || email.isEmpty) {
+      throw const AccountSecurityException(
+          'مفيش جلسة دخول نشطة ببريد. سجّل دخولك الأول ثم حاول مرة أخرى.');
+    }
+    Future<void> link() => user.linkWithCredential(
+          firebase.EmailAuthProvider.credential(
+              email: email, password: newPassword),
+        );
+    try {
+      await link();
+    } on firebase.FirebaseAuthException catch (error) {
+      if (error.code != 'requires-recent-login') {
+        throw AccountSecurityException(accountSecurityErrorMessage(
+          error.code,
+          fallback: 'تعذر إضافة كلمة المرور الآن. حاول مرة أخرى.',
+        ));
+      }
+      // Stale session: prove it is really the owner, then link.
+      await _reauthenticated(
+        fallback: 'تعذر إضافة كلمة المرور الآن. حاول مرة أخرى.',
+      );
       try {
-        await firebase.FirebaseAuth.instance.signOut();
-      } catch (_) {}
+        await link();
+      } on firebase.FirebaseAuthException catch (retryError) {
+        throw AccountSecurityException(accountSecurityErrorMessage(
+          retryError.code,
+          fallback: 'تعذر إضافة كلمة المرور الآن. حاول مرة أخرى.',
+        ));
+      }
+    } catch (_) {
+      throw const AccountSecurityException(
+          'تعذر إضافة كلمة المرور الآن. راجع اتصالك وحاول مرة أخرى.');
+    }
+  }
+
+  @override
+  Future<void> linkGoogle() async {
+    final user = _user;
+    if (user == null) {
+      throw const AccountSecurityException(
+          'مفيش جلسة دخول نشطة. سجّل دخولك الأول ثم حاول مرة أخرى.');
+    }
+    try {
+      await user.linkWithCredential(await _googleCredential());
+    } on AccountSecurityException {
+      rethrow;
+    } on firebase.FirebaseAuthException catch (error) {
+      throw AccountSecurityException(accountSecurityErrorMessage(
+        error.code,
+        fallback: 'تعذر ربط حساب Google الآن. حاول مرة أخرى.',
+      ));
+    } on GoogleSignInException {
+      throw const AccountSecurityException(
+          'اتلغى اختيار حساب Google أو تعذر فتحه. حاول مرة أخرى.');
+    } catch (_) {
+      throw const AccountSecurityException(
+          'تعذر ربط حساب Google الآن. راجع اتصالك وحاول مرة أخرى.');
     }
   }
 }

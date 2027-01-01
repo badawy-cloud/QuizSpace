@@ -80,4 +80,47 @@ void main() {
           'Quiz Space backup - 2 quizzes - 4 questions - 2 attempts - 2026-12-20T12:05:00Z');
     });
   });
+  accountSecurityGateFailureTests();
+}
+
+void accountSecurityGateFailureTests() {
+  group('securityGateFailureState', () {
+    test('transient failure with no token fails closed', () {
+      final state = securityGateFailureState(
+          code: 'offline', message: 'مفيش اتصال', hasToken: false);
+      expect(state.unverified, isTrue);
+      expect(state.trusted, isFalse);
+      expect(state.unverifiedMessage, 'مفيش اتصال');
+    });
+
+    test('transient failure with a proven token keeps browsing', () {
+      final state = securityGateFailureState(
+          code: 'offline', message: 'مفيش اتصال', hasToken: true);
+      expect(state.unverified, isFalse);
+      expect(state.notReady, isTrue);
+    });
+
+    test('server not switched on never blocks, token or not', () {
+      final state = securityGateFailureState(
+          code: 'security_not_ready', message: 'لسه', hasToken: false);
+      expect(state.unverified, isFalse);
+      expect(state.notReady, isTrue);
+    });
+  });
+
+  group('per-account session tokens', () {
+    test('round-trips and keeps accounts apart', () {
+      final encoded = encodeSessionTokens({'uid-a': 'tok-a', 'uid-b': 'tok-b'});
+      final decoded = decodeSessionTokens(encoded);
+      expect(decoded, {'uid-a': 'tok-a', 'uid-b': 'tok-b'});
+    });
+
+    test('corrupt or empty storage reads as no tokens', () {
+      expect(decodeSessionTokens(null), isEmpty);
+      expect(decodeSessionTokens(''), isEmpty);
+      expect(decodeSessionTokens('not json'), isEmpty);
+      expect(decodeSessionTokens('[1,2]'), isEmpty);
+      expect(decodeSessionTokens('{"a":""}'), isEmpty);
+    });
+  });
 }

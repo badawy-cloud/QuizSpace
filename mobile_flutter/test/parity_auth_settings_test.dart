@@ -59,6 +59,24 @@ class _FakeSecurity implements AccountSecurityService {
     required String password,
   }) async =>
       credentialResends++;
+
+  String? changedEmailTo;
+  String? addedPassword;
+  int googleLinks = 0;
+
+  @override
+  Future<void> changeEmail({
+    required String newEmail,
+    String? currentPassword,
+  }) async =>
+      changedEmailTo = newEmail;
+
+  @override
+  Future<void> addPassword({required String newPassword}) async =>
+      addedPassword = newPassword;
+
+  @override
+  Future<void> linkGoogle() async => googleLinks++;
 }
 
 class _StubRepo extends QuizSpaceRepository {

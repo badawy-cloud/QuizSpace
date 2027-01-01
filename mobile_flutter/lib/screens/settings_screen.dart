@@ -190,6 +190,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
     'weekly': 'native_weekly_summary_enabled',
   };
 
+  /// The device cache is per account: unscoped keys showed the
+  /// previous account's switches as known values to the next account
+  /// on a shared phone, and a save in that window wrote them over.
+  String _scopedPrefKey(String base) {
+    final uid = widget.repository.currentUser?.uid ?? '';
+    return uid.isEmpty ? base : '$base:$uid';
+  }
+
   Future<void> _load() async {
     _applyPendingOnboardingName();
     // Version and patch answer immediately, on their own: they used to
@@ -203,7 +211,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     // copy is on its way.
     final cached = <String, bool?>{
       for (final entry in _prefKeys.entries)
-        entry.key: prefs?.getBool(entry.value),
+        entry.key: prefs?.getBool(_scopedPrefKey(entry.value)),
     };
     if (mounted && cached.values.every((value) => value != null)) {
       setState(() {
@@ -265,7 +273,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<bool> _cachePrefs(Map<String, bool> values) async {
     var ok = true;
     for (final entry in values.entries) {
-      ok = await _setPreference(_prefKeys[entry.key]!, entry.value) && ok;
+      ok = await _setPreference(
+              _scopedPrefKey(_prefKeys[entry.key]!), entry.value) &&
+          ok;
     }
     return ok;
   }
@@ -363,7 +373,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// silent: the profile screen remains the place to edit the name.
   Future<void> _applyPendingOnboardingName() async {
     try {
-      final name = await widget.onboardingStore.pendingName();
+      final name = await widget.onboardingStore
+          .pendingName(email: widget.repository.currentUser?.email);
       if (name == null) return;
       await widget.repository.updateOwnProfile(name: name);
       await widget.onboardingStore.clearPendingName();

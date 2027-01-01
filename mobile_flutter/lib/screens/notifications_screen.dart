@@ -25,17 +25,18 @@ DeepLinkTarget? notificationTarget(AppNotification item) {
   final resourceId = item.resourceId.trim();
   switch (item.resourceType.trim().toLowerCase()) {
     case 'quiz':
-      if (resourceId.isNotEmpty) {
+      if (isValidDeepLinkId(resourceId)) {
         return DeepLinkTarget(DeepLinkKind.quiz, resourceId);
       }
     case 'profile':
     case 'user':
     case 'member':
-      if (resourceId.isNotEmpty) {
+      if (isValidDeepLinkId(resourceId)) {
         return DeepLinkTarget(DeepLinkKind.profile, resourceId);
       }
     case 'offer':
-      return DeepLinkTarget(DeepLinkKind.offer, resourceId);
+      return DeepLinkTarget(
+          DeepLinkKind.offer, isValidDeepLinkId(resourceId) ? resourceId : '');
     case 'classroom':
     case 'class':
       // The resource id is the classroom's, not a join code; the shell
@@ -99,6 +100,15 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   /// Read once per load, so relative times in build() never read the clock.
   DateTime _now = DateTime.now();
 
+  /// One generation for every load/mutation: a slow older answer must
+  /// not overwrite newer state (a refresh landing after a dismiss
+  /// resurrected the row; a page landing after a refresh appended to
+  /// the fresh list and skipped rows).
+  int _generation = 0;
+  int _loadGeneration = 0;
+  String? _loadError;
+  DateTime? _lastOpenAt;
+
   @override
   void initState() {
     super.initState();
@@ -108,15 +118,18 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   void _publishUnread() => widget.onUnreadChanged?.call(_unread);
 
   Future<void> _load() async {
+    final generation = ++_generation;
+    final loadGeneration = ++_loadGeneration;
     if (mounted) {
       setState(() {
         _loading = true;
         _failed = false;
+        _loadError = null;
       });
     }
     try {
       final result = await widget.repository.loadNotifications();
-      if (!mounted) return;
+      if (!mounted || generation != _generation) return;
       setState(() {
         _items = result.items;
         _unread = result.unreadCount;
@@ -126,23 +139,38 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         _now = DateTime.now();
       });
       _publishUnread();
-    } catch (_) {
-      if (mounted) setState(() => _failed = true);
+    } catch (error) {
+      if (!mounted || generation != _generation) return;
+      setState(() {
+        _failed = true;
+        _loadError = arabicErrorOrFallback(error,
+            'يمكن الاتصال أو الخدمة لسه بتتفعّل على السيرفر. اتأكد من الإنترنت وجرّب تاني.');
+      });
     } finally {
-      if (mounted) setState(() => _loading = false);
+      // The latest load owns the spinner even if a mutation landed
+      // meanwhile and invalidated its result.
+      if (mounted && loadGeneration == _loadGeneration) {
+        setState(() => _loading = false);
+      }
     }
   }
 
   Future<void> _loadMore() async {
     if (_loadingMore) return;
+    final generation = _generation;
     setState(() => _loadingMore = true);
     try {
       final result = await widget.repository
           .loadNotifications(offset: _fetchedCount - _dismissedCount);
       if (!mounted) return;
+      if (generation != _generation) {
+        setState(() => _loadingMore = false);
+        return;
+      }
       setState(() {
         _fetchedCount += result.items.length;
         _hasMore = result.items.length >= 50;
+        _unread = result.unreadCount;
         final known = _items.map((row) => row.id).toSet();
         _items = [
           ..._items,
@@ -150,13 +178,22 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         ];
         _loadingMore = false;
       });
-    } catch (_) {
-      if (mounted) setState(() => _loadingMore = false);
+      _publishUnread();
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _loadingMore = false);
+      if (generation != _generation) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(arabicErrorOrFallback(
+              error, 'تعذر تحميل إشعارات أقدم دلوقتي. جرّب تاني.'))));
     }
   }
 
   Future<void> _markRead(AppNotification item) async {
-    if (item.isRead) return;
+    // Judge by the row as it stands now, not the captured copy: a
+    // second tap with the stale object decremented the badge twice.
+    final current = _items.where((row) => row.id == item.id).firstOrNull;
+    if (current == null || current.isRead) return;
     setState(() {
       _items = [
         for (final row in _items)
@@ -168,15 +205,28 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     try {
       await widget.repository.markNotificationRead(item.id);
     } catch (_) {
-      // The row stays read on screen; the next load reconciles with the
-      // server. Interrupting navigation for a read flag would be worse.
+      // The row stays read on screen (interrupting navigation for a
+      // read flag would be worse), but the badge must not keep a
+      // decrement the server never accepted: reconcile quietly.
+      if (mounted) {
+        try {
+          final result = await widget.repository.loadNotifications();
+          if (!mounted) return;
+          setState(() => _unread = result.unreadCount);
+          _publishUnread();
+        } catch (_) {}
+      }
     }
   }
 
   Future<void> _markAllRead() async {
     if (_unread == 0 || _markingAll) return;
-    final previousItems = _items;
+    _generation += 1;
     final previousUnread = _unread;
+    final wasUnreadIds = {
+      for (final row in _items)
+        if (!row.isRead) row.id
+    };
     setState(() {
       _markingAll = true;
       _items = [for (final row in _items) row.copyWith(isRead: true)];
@@ -185,47 +235,69 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     _publishUnread();
     try {
       await widget.repository.markAllNotificationsRead();
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
+      // Surgical rollback: only the rows this action flipped go back,
+      // so a dismiss that succeeded meanwhile stays dismissed.
       setState(() {
-        _items = previousItems;
-        _unread = previousUnread;
+        _items = [
+          for (final row in _items)
+            wasUnreadIds.contains(row.id) ? row.copyWith(isRead: false) : row
+        ];
+        // Restored rows still present, plus the unread beyond the
+        // loaded page that this action had also zeroed.
+        _unread += _items.where((row) => wasUnreadIds.contains(row.id)).length +
+            (previousUnread - wasUnreadIds.length);
       });
       _publishUnread();
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('تعذر تحديد الكل كمقروء دلوقتي. جرّب تاني.')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(arabicErrorOrFallback(
+              error, 'تعذر تحديد الكل كمقروء دلوقتي. جرّب تاني.'))));
     } finally {
       if (mounted) setState(() => _markingAll = false);
     }
   }
 
   Future<void> _dismiss(AppNotification item) async {
-    final previousItems = _items;
-    final previousUnread = _unread;
+    final index = _items.indexWhere((row) => row.id == item.id);
+    if (index < 0) return;
+    final current = _items[index];
+    _generation += 1;
     setState(() {
       _items = [
         for (final row in _items)
           if (row.id != item.id) row
       ];
-      if (!item.isRead && _unread > 0) _unread--;
+      if (!current.isRead && _unread > 0) _unread--;
     });
     _publishUnread();
     try {
       await widget.repository.dismissNotification(item.id);
       _dismissedCount += 1;
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
+      // Put only this row back, where it was; concurrent changes stay.
       setState(() {
-        _items = previousItems;
-        _unread = previousUnread;
+        if (!_items.any((row) => row.id == item.id)) {
+          final at = index > _items.length ? _items.length : index;
+          _items = [..._items]..insert(at, current);
+          if (!current.isRead) _unread++;
+        }
       });
       _publishUnread();
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('تعذر إخفاء الإشعار دلوقتي. جرّب تاني.')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(arabicErrorOrFallback(
+              error, 'تعذر إخفاء الإشعار دلوقتي. جرّب تاني.'))));
     }
   }
 
   void _open(AppNotification item) {
+    final now = DateTime.now();
+    if (_lastOpenAt != null &&
+        now.difference(_lastOpenAt!) < const Duration(milliseconds: 600)) {
+      return;
+    }
+    _lastOpenAt = now;
     _markRead(item);
     final target = notificationTarget(item);
     final router = widget.onOpenTarget;
@@ -259,6 +331,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       unreadCount: _unread,
       loading: _loading,
       failed: _failed,
+      loadError: _loadError,
       markingAll: _markingAll,
       now: _now,
       onRefresh: _load,
@@ -282,6 +355,7 @@ class NotificationsView extends StatelessWidget {
     required this.unreadCount,
     required this.loading,
     required this.failed,
+    this.loadError,
     required this.now,
     required this.onRefresh,
     required this.onOpen,
@@ -299,6 +373,7 @@ class NotificationsView extends StatelessWidget {
   final int unreadCount;
   final bool loading;
   final bool failed;
+  final String? loadError;
   final bool markingAll;
   final DateTime now;
   final Future<void> Function() onRefresh;
@@ -381,7 +456,7 @@ class NotificationsView extends StatelessWidget {
             else if (failed)
               QsErrorState(
                 title: 'تعذر تحميل الإشعارات',
-                body:
+                body: loadError ??
                     'يمكن الاتصال أو الخدمة لسه بتتفعّل على السيرفر. اتأكد من الإنترنت وجرّب تاني.',
                 onRetry: () => onRefresh(),
               )

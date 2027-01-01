@@ -67,6 +67,21 @@ class _QsSecurityGateState extends State<QsSecurityGate>
   int _approvalTicks = 0;
   DateTime? _lastRegisterAt;
 
+  /// Monotonic guards: register and approval polls overlap (init,
+  /// resume, heartbeat, push), and a slow older answer must not
+  /// overwrite a newer state — a stale needs-verification answer
+  /// landing after verification re-locked the gate, and a stale
+  /// approval list resurrected a dismissed request.
+  int _registerGeneration = 0;
+  int _pollGeneration = 0;
+  bool _registering = false;
+
+  /// An approval request tapped before this phone could answer it
+  /// (still registering, or itself unverified). Kept here, not only in
+  /// PushService, so a deep-link tap is not lost when the first poll
+  /// has to return early.
+  String? _pendingApprovalId;
+
   @override
   void initState() {
     super.initState();
@@ -82,6 +97,19 @@ class _QsSecurityGateState extends State<QsSecurityGate>
       if (_approvalTicks % 8 == 0 &&
           _state != null &&
           !_state!.needsVerification) {
+        unawaited(_register());
+      }
+      // Waiting on approval but the server handed out no challenge
+      // (rate-limited mint, trusted device appeared since): ask again
+      // once a minute instead of stranding the member on a numberless
+      // screen. The email channel is left alone — re-registering
+      // would flip the UI back to approval mid-code.
+      if (_approvalTicks % 4 == 0 &&
+          _state?.needsVerification == true &&
+          _channel == 'approval' &&
+          _matchNumber == null &&
+          !_denied &&
+          !_busy) {
         unawaited(_register());
       }
     });
@@ -105,6 +133,7 @@ class _QsSecurityGateState extends State<QsSecurityGate>
 
   void _onApprovalPush(String challengeId) {
     _dismissed.remove(challengeId);
+    _pendingApprovalId = challengeId;
     unawaited(_pollApprovals(preferredId: challengeId));
   }
 
@@ -136,17 +165,24 @@ class _QsSecurityGateState extends State<QsSecurityGate>
 
   Future<void> _register() async {
     _lastRegisterAt = DateTime.now();
+    final generation = ++_registerGeneration;
+    if (mounted) setState(() => _registering = true);
     try {
       final state = await _api.register();
-      if (!mounted) return;
+      if (!mounted || generation != _registerGeneration) return;
       if (state.revoked) {
         await widget.onSignOut();
         return;
       }
       setState(() {
         _state = state;
-        _channel = state.verificationChannel;
-        _matchNumber = state.matchNumber;
+        // A re-register while the member is mid-email-code must not
+        // flip the channel back to approval under their fingers.
+        if (_emailChallengeId == null) {
+          _channel = state.verificationChannel;
+          _matchNumber = state.matchNumber;
+        }
+        if (!state.needsVerification) _denied = false;
       });
       if (state.needsVerification &&
           _channel == 'approval' &&
@@ -164,19 +200,27 @@ class _QsSecurityGateState extends State<QsSecurityGate>
         unawaited(_sendEmailCode());
       }
       unawaited(_pollApprovals(
-          preferredId: PushService.pendingApprovalChallengeId));
+          preferredId:
+              _pendingApprovalId ?? PushService.pendingApprovalChallengeId));
     } on AccountSecurityApiException catch (error) {
+      if (!mounted || generation != _registerGeneration) return;
       if (error.code == 'account_deleted') {
         await widget.onSignOut();
         return;
       }
-      if (mounted) {
-        setState(() => _state = const SecurityGateState(
-              twoFactorEnabled: false,
-              trusted: true,
-              needsVerification: false,
-              notReady: true,
-            ));
+      // register() itself converts transient failures; anything still
+      // throwing here is unexpected, so fail closed with a retry door
+      // rather than opening the app on an unknown security state.
+      setState(() => _state = SecurityGateState(
+            twoFactorEnabled: false,
+            trusted: false,
+            needsVerification: false,
+            unverified: true,
+            unverifiedMessage: error.message,
+          ));
+    } finally {
+      if (mounted && generation == _registerGeneration) {
+        setState(() => _registering = false);
       }
     }
   }
@@ -197,6 +241,12 @@ class _QsSecurityGateState extends State<QsSecurityGate>
             if (!mounted || _state?.needsVerification != true) break;
             await Future<void>.delayed(const Duration(seconds: 2));
           }
+          // Still locked after five reads: resume polling the same
+          // challenge instead of stranding the member on the number
+          // screen with no live door but a code.
+          if (mounted && _state?.needsVerification == true) {
+            _startChallengePoll(challengeId);
+          }
         } else if (status == 'denied') {
           _pollTimer?.cancel();
           setState(() => _denied = true);
@@ -212,14 +262,19 @@ class _QsSecurityGateState extends State<QsSecurityGate>
 
   Future<void> _pollApprovals({String? preferredId}) async {
     final state = _state;
-    if (state == null || state.needsVerification || state.notReady) {
+    if (state == null ||
+        state.needsVerification ||
+        state.notReady ||
+        state.unverified) {
       // This phone cannot approve (it may be the one asking). Keep the
       // pending id: after verification the next poll can still answer it.
+      if (preferredId != null) _pendingApprovalId = preferredId;
       return;
     }
+    final generation = ++_pollGeneration;
     try {
       final approvals = await _api.pendingApprovals();
-      if (!mounted) return;
+      if (!mounted || generation != _pollGeneration) return;
       final live = approvals
           .where((item) =>
               item.expiresAt == null || item.expiresAt!.isAfter(DateTime.now()))
@@ -228,6 +283,7 @@ class _QsSecurityGateState extends State<QsSecurityGate>
       if (preferredId != null) {
         next = live.where((item) => item.id == preferredId).firstOrNull;
         PushService.clearPendingApproval(preferredId);
+        if (_pendingApprovalId == preferredId) _pendingApprovalId = null;
         if (next == null) {
           // The tapped request is gone: say so instead of opening home
           // as if nothing happened.
@@ -280,6 +336,7 @@ class _QsSecurityGateState extends State<QsSecurityGate>
   }
 
   Future<void> _submitCode() async {
+    if (_busy) return;
     final code = _code.trim().toUpperCase();
     if (code.length < 6) {
       setState(() => _error = 'اكتب الكود كامل الأول (6 خانات على الأقل).');
@@ -309,6 +366,7 @@ class _QsSecurityGateState extends State<QsSecurityGate>
   }
 
   Future<void> _sendEmailCode() async {
+    if (_busy) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -345,6 +403,7 @@ class _QsSecurityGateState extends State<QsSecurityGate>
   }
 
   Future<void> _switchToApproval() async {
+    if (_busy) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -373,7 +432,7 @@ class _QsSecurityGateState extends State<QsSecurityGate>
 
   Future<void> _resolveApproval({int? selected, bool deny = false}) async {
     final approval = _approval;
-    if (approval == null) return;
+    if (approval == null || _busy) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -399,6 +458,7 @@ class _QsSecurityGateState extends State<QsSecurityGate>
   }
 
   Future<void> _cancelDeletion() async {
+    if (_busy) return;
     setState(() => _busy = true);
     try {
       await _api.deletionCancel();
@@ -417,6 +477,14 @@ class _QsSecurityGateState extends State<QsSecurityGate>
   @override
   Widget build(BuildContext context) {
     final state = _state;
+    if (state != null && state.unverified) {
+      return _UnverifiedScreen(
+        message: state.unverifiedMessage,
+        busy: _registering,
+        onRetry: () => unawaited(_register()),
+        onSignOut: widget.onSignOut,
+      );
+    }
     if (state != null && state.needsVerification) {
       return _ChallengeScreen(
         state: state,
@@ -488,6 +556,70 @@ class _QsSecurityGateState extends State<QsSecurityGate>
             ),
           ),
       ],
+    );
+  }
+}
+
+/// Fail-closed door: the security check could not run and this
+/// installation has not proved itself before, so the app waits here
+/// with the real cause and a retry instead of opening unverified.
+class _UnverifiedScreen extends StatelessWidget {
+  const _UnverifiedScreen({
+    required this.message,
+    required this.busy,
+    required this.onRetry,
+    required this.onSignOut,
+  });
+
+  final String? message;
+  final bool busy;
+  final VoidCallback onRetry;
+  final Future<void> Function() onSignOut;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Scaffold(
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(QsSpace.md),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const SizedBox(height: QsSpace.lg),
+              QsIconTile(
+                  icon: Icons.phonelink_lock_outlined, tone: t.accent, size: 52),
+              const SizedBox(height: QsSpace.md),
+              Text('تعذر التأكد من أمان الجهاز', style: QsType.title(t)),
+              const SizedBox(height: QsSpace.xs),
+              Text(
+                'قبل ما نفتح حسابك لازم نتأكد إن الجهاز ده موثوق، '
+                'والتأكد ده ما كملش دلوقتي.',
+                style: QsType.small(t).copyWith(height: 1.6),
+              ),
+              if (message != null && message!.isNotEmpty) ...[
+                const SizedBox(height: QsSpace.sm),
+                QsAccountBanner(
+                    text: message!,
+                    color: t.brick,
+                    icon: Icons.error_outline_rounded),
+              ],
+              const SizedBox(height: QsSpace.md),
+              QsPrimaryButton(
+                label: 'حاول مرة أخرى',
+                icon: Icons.refresh_rounded,
+                busy: busy,
+                onPressed: busy ? null : onRetry,
+              ),
+              const SizedBox(height: QsSpace.sm),
+              TextButton(
+                onPressed: () => unawaited(onSignOut()),
+                child: const Text('تسجيل الخروج'),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

@@ -350,13 +350,13 @@ class QuizSpaceRepository {
       if (dedupeKey != null) 'dedupe_key': dedupeKey,
     };
     if (ConnectivityService.instance.isOffline &&
-        await _enqueueOffline(type, intent)) {
+        await _enqueueOffline(type, intent, ownerUid: uid)) {
       return;
     }
     try {
       await send();
     } on OfflineNetworkException {
-      if (!await _enqueueOffline(type, intent)) rethrow;
+      if (!await _enqueueOffline(type, intent, ownerUid: uid)) rethrow;
       return;
     }
     // The server accepted the newer intent: a stale queued copy of
@@ -372,7 +372,16 @@ class QuizSpaceRepository {
   Stream<firebase.User?> get authChanges =>
       firebase.FirebaseAuth.instance.authStateChanges();
 
-  firebase.User? get currentUser => firebase.FirebaseAuth.instance.currentUser;
+  /// Null before Firebase is ready (cold start, tests) instead of
+  /// throwing: callers asking "who is signed in" must not crash the
+  /// screen that asked.
+  firebase.User? get currentUser {
+    try {
+      return firebase.FirebaseAuth.instance.currentUser;
+    } catch (_) {
+      return null;
+    }
+  }
 
   /// The signed-in uid, or null before Firebase is ready (cold start, tests).
   String? get _currentUid {
@@ -2597,7 +2606,7 @@ class QuizSpaceRepository {
           'push_enabled': preferences.pushEnabled,
         },
         'dedupe_key': 'notification_prefs',
-      });
+      }, ownerUid: uid);
       if (!queued) rethrow;
       return preferences;
     }
@@ -2697,12 +2706,12 @@ class QuizSpaceRepository {
     await firebase.FirebaseAuth.instance.signInWithCredential(credential);
   }
 
-  Future<void> signOut() async {
-    // Nothing read for this account may answer for the next one: not the
-    // in-memory reads, and not what the device kept — the cached profile
-    // or the onboarding answers. The creator draft stays: it is stored
-    // per member now, so it can only ever be offered back to its owner,
-    // and signing out no longer destroys unfinished work.
+  /// Device copies of account state, dropped on sign-out. Run twice:
+  /// once before the push unbind (which can take seconds while still
+  /// signed in) and once after Firebase sign-out, because a read that
+  /// was in flight during that window would otherwise re-save the old
+  /// account's profile/onboarding/preferences after the first clear.
+  Future<void> _clearAccountDeviceState() async {
     _clearReadCaches();
     _inFlightReads.clear();
     // The platform gate carries this account's admin/suspension flags;
@@ -2716,10 +2725,27 @@ class QuizSpaceRepository {
       // account. The outbox stays: those runs were really played and
       // flush when their owner signs back in.
       await QuizOfflinePackStore.instance.clearAll();
+      // The notification-preference device cache is shown as known
+      // values in settings; the next account must not inherit them.
+      final prefs = await SharedPreferences.getInstance();
+      for (final key in prefs.getKeys().toList()) {
+        if (key.startsWith('native_') && key.endsWith('_enabled')) {
+          await prefs.remove(key);
+        }
+      }
     } catch (_) {
       // Clearing must never trap someone in an account they asked to leave;
       // the uid-scoped profile read still refuses another account's copy.
     }
+  }
+
+  Future<void> signOut() async {
+    // Nothing read for this account may answer for the next one: not the
+    // in-memory reads, and not what the device kept — the cached profile
+    // or the onboarding answers. The creator draft stays: it is stored
+    // per member now, so it can only ever be offered back to its owner,
+    // and signing out no longer destroys unfinished work.
+    await _clearAccountDeviceState();
     // Unbind this phone's push token while the Firebase user still exists:
     // both unregister calls authenticate as that user, so doing this after
     // sign-out (the old PushService.stop path) always threw and the phone
@@ -2742,14 +2768,20 @@ class QuizSpaceRepository {
                 .timeout(const Duration(seconds: 8));
           } catch (_) {}
         }
-        // Even if the server rows survive (offline sign-out), deleting the
-        // token makes them stale: FCM answers UNREGISTERED and the senders
-        // prune them. The next sign-in mints and registers a fresh token.
-        await FirebaseMessaging.instance
-            .deleteToken()
-            .timeout(const Duration(seconds: 5));
       } catch (_) {
         // Push cleanup must never trap someone in the account either.
+      } finally {
+        // Even if the server rows survive (offline sign-out, or
+        // getToken itself failed), deleting the token makes them
+        // stale: FCM answers UNREGISTERED and the senders prune them.
+        // The next sign-in mints and registers a fresh token. This
+        // used to sit after getToken in the same try, so a getToken
+        // timeout skipped the deletion entirely.
+        try {
+          await FirebaseMessaging.instance
+              .deleteToken()
+              .timeout(const Duration(seconds: 5));
+        } catch (_) {}
       }
     }
     try {
@@ -2759,6 +2791,9 @@ class QuizSpaceRepository {
       // not stop the Firebase sign-out below (the button looked dead).
     }
     await firebase.FirebaseAuth.instance.signOut();
+    // Second clear: anything an in-flight read re-saved while the
+    // unbind above was still signed in leaves now.
+    await _clearAccountDeviceState();
   }
 
   /// Verifies Firebase and lets the server resolve the legacy QuizSpace UID.
@@ -2784,15 +2819,23 @@ class QuizSpaceRepository {
     return _platformGate;
   }
 
-  void _rememberPlatformGate(PlatformGate gate) {
+  /// Stamped with the account that asked, captured before the request:
+  /// stamping whoever is signed in when the answer lands handed one
+  /// account's admin bypass (or suspension) to the next on a shared
+  /// phone when the switch happened mid-flight.
+  void _rememberPlatformGate(PlatformGate gate, String? ownerUid) {
+    if (ownerUid == null || ownerUid.isEmpty || _currentUid != ownerUid) {
+      return;
+    }
     _platformGate = gate;
-    _platformGateUid = _currentUid;
+    _platformGateUid = ownerUid;
   }
 
   /// Maintenance + suspension, fresh from the server. The gate screens'
   /// retry door calls this; a failure throws and the screen keeps its
   /// honest state instead of pretending the platform reopened.
   Future<PlatformGate> loadPlatformGate() async {
+    final uid = _currentUid;
     final payload = await _invokeParity('platform_gate',
         failure: 'تعذر التأكد من حالة المنصة دلوقتي. جرّب تاني.');
     final gate = _asMap(payload['platform']);
@@ -2801,7 +2844,7 @@ class QuizSpaceRepository {
           'تعذر التأكد من حالة المنصة دلوقتي. جرّب تاني.');
     }
     final parsed = PlatformGate.fromMap(gate);
-    _rememberPlatformGate(parsed);
+    _rememberPlatformGate(parsed, uid);
     return parsed;
   }
 
@@ -2916,9 +2959,14 @@ class QuizSpaceRepository {
   static const _profileStore = ProfileStore();
 
   Future<ProfileModel> loadOwnProfile() async {
+    // Captured before the request: the envelope is filed under whoever
+    // asked, never whoever is signed in when the answer lands.
+    final uid = _currentUid;
     final payload = await _invokeMobileSession();
     final gate = _asMap(payload['platform']);
-    if (gate != null) _rememberPlatformGate(PlatformGate.fromMap(gate));
+    if (gate != null) {
+      _rememberPlatformGate(PlatformGate.fromMap(gate), uid);
+    }
     final profile = _profileFromPayload(payload);
     if (profile == null) {
       throw const MobileSessionException(
@@ -2928,10 +2976,10 @@ class QuizSpaceRepository {
     // something true to draw while it asks again.
     final envelope = _asMap(payload['profile']);
     final appUid = (payload['app_user_uid'] ?? '').toString().trim();
-    if (envelope != null) {
+    if (envelope != null && uid != null && uid.isNotEmpty) {
       await _profileStore.save({
         'app_user_uid': appUid,
-        'owner_uid': _currentUid ?? appUid,
+        'owner_uid': uid,
         'profile': envelope,
       });
     }
@@ -3437,13 +3485,16 @@ class QuizSpaceRepository {
       throw const MobileSessionException(
           'مفيش حاجة تتعدّل. غيّر حاجة الأول وبعدين احفظ.');
     }
+    final uid = _currentUid;
     final payload =
         await _invokeMobileSession(action: 'update_profile', extra: extra);
     final user = _asMap(payload['user']);
     if (user == null) {
       throw const MobileSessionException('تعذر حفظ بيانات البروفايل.');
     }
-    await _profileStore.mergeUser(user, ownerUid: _currentUid);
+    // Filed under the account that edited, even if the phone switched
+    // accounts while the save was in flight.
+    await _profileStore.mergeUser(user, ownerUid: uid);
     return user;
   }
 
@@ -4347,9 +4398,12 @@ class QuizSpaceRepository {
             ? reason
             : (body['error'] ?? '').toString().trim();
         throw MobileSessionException(
-          serverMessage.isEmpty
-              ? 'تعذر تحميل حسابك الآن. تحقق من الإنترنت وحاول مرة أخرى.'
-              : serverMessage,
+          // The server's Arabic sentence when it sent one; a raw
+          // English refusal code must never reach the member.
+          serverMessage.isNotEmpty &&
+                  RegExp(r'[\u0600-\u06FF]').hasMatch(serverMessage)
+              ? serverMessage
+              : 'تعذر تحميل حسابك الآن. تحقق من الإنترنت وحاول مرة أخرى.',
           transient: httpResponse.statusCode >= 500,
         );
       }

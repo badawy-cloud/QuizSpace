@@ -408,20 +408,24 @@ class QsRecoveryPanel extends StatelessWidget {
 Future<void> showQsOnboardingSheet(
   BuildContext context, {
   required OnboardingStore store,
+  String email = '',
 }) {
   return QsSheet.show<void>(
     context,
     builder: (_) => Directionality(
       textDirection: TextDirection.rtl,
-      child: _OnboardingSheet(store: store),
+      child: _OnboardingSheet(store: store, email: email),
     ),
   );
 }
 
 class _OnboardingSheet extends StatefulWidget {
-  const _OnboardingSheet({required this.store});
+  const _OnboardingSheet({required this.store, this.email = ''});
 
   final OnboardingStore store;
+
+  /// The sign-up email the answers belong to (see OnboardingStore).
+  final String email;
 
   @override
   State<_OnboardingSheet> createState() => _OnboardingSheetState();
@@ -466,6 +470,7 @@ class _OnboardingSheetState extends State<_OnboardingSheet> {
     setState(() => _saving = true);
     final date = _birthdate;
     await widget.store.save(OnboardingAnswers(
+      email: widget.email,
       name: _nameController.text,
       gender: _gender,
       birthdate: date == null
@@ -476,6 +481,8 @@ class _OnboardingSheetState extends State<_OnboardingSheet> {
   }
 
   Future<void> _skip() async {
+    if (_saving) return;
+    _saving = true;
     await widget.store.skip();
     if (mounted) Navigator.of(context).pop();
   }

@@ -241,7 +241,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   String _errorText(Object error, String fallback) =>
-      error is MobileSessionException ? error.message : fallback;
+      arabicErrorOrFallback(error, fallback);
 
   Future<void> _signOut() async {
     final confirmed = await QsDialog.show<bool>(
@@ -251,7 +251,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
         onConfirm: () => Navigator.of(dialogContext).pop(true),
       ),
     );
-    if (confirmed == true) await widget.repository.signOut();
+    if (confirmed != true) return;
+    try {
+      await widget.repository.signOut();
+    } catch (_) {
+      _note('تعذر تسجيل الخروج دلوقتي. جرّب تاني.');
+    }
   }
 
   Future<void> _editProfile(ProfileModel profile) async {

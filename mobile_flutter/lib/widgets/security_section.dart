@@ -96,6 +96,12 @@ class _QsSecuritySectionState extends State<QsSecuritySection> {
             onInfoChanged: (next) => setState(() => _info = next),
           ),
           const SizedBox(height: QsSpace.sm),
+          _AccountLinksCard(
+            info: info,
+            service: widget.service,
+            onInfoChanged: (next) => setState(() => _info = next),
+          ),
+          const SizedBox(height: QsSpace.sm),
           if (info.hasPassword)
             _ChangePasswordCard(service: widget.service)
           else
@@ -544,6 +550,192 @@ class _ChangePasswordCardState extends State<_ChangePasswordCard> {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Change email, link Google, add a password: the doors that keep a
+/// member from being locked to one provider or one mistyped address.
+/// Every action re-authenticates in the service; the email itself
+/// changes only when the link mailed to the new address is tapped.
+class _AccountLinksCard extends StatefulWidget {
+  const _AccountLinksCard({
+    required this.info,
+    required this.service,
+    required this.onInfoChanged,
+  });
+
+  final AccountSecurityInfo info;
+  final AccountSecurityService service;
+  final ValueChanged<AccountSecurityInfo> onInfoChanged;
+
+  @override
+  State<_AccountLinksCard> createState() => _AccountLinksCardState();
+}
+
+class _AccountLinksCardState extends State<_AccountLinksCard> {
+  final _newEmailController = TextEditingController();
+  final _currentPasswordController = TextEditingController();
+  final _newPasswordController = TextEditingController();
+  bool _busy = false;
+  String? _error;
+  String? _notice;
+
+  @override
+  void dispose() {
+    _newEmailController.dispose();
+    _currentPasswordController.dispose();
+    _newPasswordController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _run(Future<void> Function() work, String notice) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = null;
+    });
+    try {
+      await work();
+      final next = await widget.service.snapshot();
+      if (!mounted) return;
+      if (next != null) widget.onInfoChanged(next);
+      setState(() => _notice = notice);
+    } on AccountSecurityException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'حصلت مشكلة غير متوقعة. حاول مرة أخرى.');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final info = widget.info;
+    final googleLinked = info.providerIds.contains('google.com');
+    return QsCard(
+      padding: const EdgeInsets.all(QsSpace.md),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              QsIconTile(icon: Icons.link_rounded, tone: t.accent, size: 38),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: Text('البريد وطرق الدخول',
+                    style: QsType.cardTitle(t).copyWith(fontSize: 15.5)),
+              ),
+            ],
+          ),
+          const SizedBox(height: QsSpace.md),
+          TextField(
+            controller: _newEmailController,
+            enabled: !_busy,
+            textDirection: TextDirection.ltr,
+            keyboardType: TextInputType.emailAddress,
+            autofillHints: const [AutofillHints.email],
+            decoration: const InputDecoration(
+              labelText: 'بريد جديد',
+              hintText: 'name@example.com',
+            ),
+          ),
+          if (info.hasPassword) ...[
+            const SizedBox(height: QsSpace.sm),
+            TextField(
+              controller: _currentPasswordController,
+              enabled: !_busy,
+              obscureText: true,
+              autofillHints: const [AutofillHints.password],
+              decoration: const InputDecoration(
+                labelText: 'كلمة المرور الحالية (للتأكيد)',
+              ),
+            ),
+          ],
+          const SizedBox(height: QsSpace.sm),
+          QsGhostButton(
+            label: 'تغيير البريد',
+            icon: Icons.alternate_email_rounded,
+            onPressed: _busy
+                ? null
+                : () => _run(
+                      () => widget.service.changeEmail(
+                        newEmail: _newEmailController.text,
+                        currentPassword: info.hasPassword
+                            ? _currentPasswordController.text
+                            : null,
+                      ),
+                      'اتبعت رابط تأكيد للبريد الجديد. البريد هيتغيّر أول ما تضغط الرابط، ولحد وقتها بريدك الحالي شغال.',
+                    ),
+          ),
+          if (!googleLinked) ...[
+            const SizedBox(height: QsSpace.sm),
+            QsGhostButton(
+              label: 'ربط حساب Google',
+              icon: Icons.account_circle_outlined,
+              onPressed: _busy
+                  ? null
+                  : () => _run(
+                        widget.service.linkGoogle,
+                        'اتربط حساب Google. تقدر تدخل بيه أو بالبريد وكلمة المرور، نفس الحساب.',
+                      ),
+            ),
+          ],
+          if (!info.hasPassword) ...[
+            const SizedBox(height: QsSpace.md),
+            TextField(
+              controller: _newPasswordController,
+              enabled: !_busy,
+              obscureText: true,
+              autofillHints: const [AutofillHints.newPassword],
+              decoration: const InputDecoration(
+                labelText: 'كلمة مرور جديدة للحساب',
+                hintText: qsPasswordRequirementMessage,
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: QsSpace.xs),
+            QsPasswordChecklist(password: _newPasswordController.text),
+            const SizedBox(height: QsSpace.sm),
+            QsGhostButton(
+              label: 'إضافة كلمة مرور',
+              icon: Icons.password_rounded,
+              onPressed: _busy
+                  ? null
+                  : () {
+                      if (!qsIsStrongPassword(_newPasswordController.text)) {
+                        setState(() => _error = qsPasswordRequirementMessage);
+                        return;
+                      }
+                      _run(
+                        () => widget.service.addPassword(
+                            newPassword: _newPasswordController.text),
+                        'اتضافت كلمة المرور. تقدر تدخل بالبريد وكلمة المرور أو بـ Google، نفس الحساب.',
+                      );
+                    },
+            ),
+          ],
+          if (_error != null) ...[
+            const SizedBox(height: QsSpace.sm),
+            QsAccountBanner(
+                text: _error!,
+                color: t.brick,
+                icon: Icons.error_outline_rounded),
+          ],
+          if (_notice != null) ...[
+            const SizedBox(height: QsSpace.sm),
+            QsAccountBanner(
+                text: _notice!,
+                color: t.success,
+                icon: Icons.verified_outlined),
+          ],
+        ],
       ),
     );
   }

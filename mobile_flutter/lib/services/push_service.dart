@@ -134,11 +134,48 @@ class PushService {
   int _registerAttempts = 0;
   bool _registered = false;
 
+  /// The account the token is currently bound to. A direct account
+  /// switch (no signed-out frame) used to leave the token bound to the
+  /// previous account: their pushes kept arriving, the new account got
+  /// none, until sign-out or relaunch.
+  String? _boundUid;
+
+  String? get _currentUid {
+    try {
+      return repository.currentUser?.uid;
+    } catch (_) {
+      return null;
+    }
+  }
+
   bool get isSupported => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
 
   Future<void> start() async {
-    if (_started || !isSupported) return;
+    if (!isSupported) return;
+    if (_started) {
+      // Already running: only an account switch needs work — rebind
+      // the same token to the new account and drop the previous
+      // account's pending approval request.
+      final uid = _currentUid;
+      if (uid != null && uid != _boundUid) {
+        _boundUid = uid;
+        _registered = false;
+        _generation += 1;
+        pendingApprovalChallengeId = null;
+        _bindRetryTimer?.cancel();
+        _registerRetryTimer?.cancel();
+        _bindAttempts = 0;
+        _registerAttempts = 0;
+        try {
+          await _register(await FirebaseMessaging.instance.getToken());
+        } catch (error) {
+          if (kDebugMode) debugPrint('push rebind failed: $error');
+        }
+      }
+      return;
+    }
     _started = true;
+    _boundUid = _currentUid;
     final generation = ++_generation;
     bool stale() => !_started || generation != _generation;
     try {
@@ -169,13 +206,18 @@ class PushService {
       // A half-finished start must not leak its listeners: the next start
       // would add a second onMessage listener and draw every push twice.
       if (kDebugMode) debugPrint('push start failed: $error\n$stack');
-      await _messageSubscription?.cancel();
-      await _openedSubscription?.cancel();
-      await _refreshSubscription?.cancel();
-      _messageSubscription = null;
-      _openedSubscription = null;
-      _refreshSubscription = null;
-      _started = false;
+      // Only this start's listeners: a newer start may already own the
+      // fields, and cancelling them would silence the new account.
+      if (generation == _generation) {
+        await _messageSubscription?.cancel();
+        await _openedSubscription?.cancel();
+        await _refreshSubscription?.cancel();
+        _messageSubscription = null;
+        _openedSubscription = null;
+        _refreshSubscription = null;
+        _started = false;
+        _boundUid = null;
+      }
     }
   }
 
@@ -200,16 +242,26 @@ class PushService {
     _started = false;
     _registered = false;
     _token = null;
+    _boundUid = null;
+    // The previous account's approval request must not greet the next
+    // account's gate as an expired notice.
+    pendingApprovalChallengeId = null;
     _bindRetryTimer?.cancel();
     _bindRetryTimer = null;
     _registerRetryTimer?.cancel();
     _registerRetryTimer = null;
-    await _refreshSubscription?.cancel();
-    await _openedSubscription?.cancel();
-    await _messageSubscription?.cancel();
+    // Capture before awaiting: a start() interleaved with this stop
+    // assigns fresh subscriptions to the same fields, and cancelling
+    // through the fields would kill the new account's listeners.
+    final refresh = _refreshSubscription;
+    final opened = _openedSubscription;
+    final message = _messageSubscription;
     _refreshSubscription = null;
     _openedSubscription = null;
     _messageSubscription = null;
+    await refresh?.cancel();
+    await opened?.cancel();
+    await message?.cancel();
     // The previous account's tray notifications leave with it.
     if (Platform.isAndroid) {
       try {
@@ -241,9 +293,14 @@ class PushService {
     final data = message.data;
     final approvalId = approvalChallengeIdFromPushData(data);
     if (approvalId != null) {
+      if (pushDataExpired(data)) {
+        // Dead on arrival: no overlay, and no tray copy either — its
+        // tap could only produce the expired notice.
+        return;
+      }
       // The gate opens the number choices at once; the tray copy below is
       // the record if the member dismisses the overlay.
-      if (!pushDataExpired(data)) noteApprovalRequest(approvalId);
+      noteApprovalRequest(approvalId);
     }
     if (!Platform.isAndroid) return;
     final notification = message.notification;
@@ -284,11 +341,18 @@ class PushService {
     if (!_started) return;
     _token = token;
     _bindAttempts = 0;
+    final generation = _generation;
+    final uid = _currentUid;
+    bool stale() =>
+        !_started || generation != _generation || _currentUid != uid;
     try {
       await repository.registerDeviceToken(token, platform: Platform.isIOS ? 'ios' : 'android');
+      if (stale()) return;
       _registered = true;
+      _boundUid = uid;
       _registerAttempts = 0;
     } catch (error) {
+      if (stale()) return;
       // A failed registration used to end here, debug-print only: sign in
       // offline and no push (approval included) arrives until next launch.
       // On a shared phone the token also stayed bound to the previous
@@ -297,6 +361,7 @@ class PushService {
       _registered = false;
       _scheduleRegisterRetry(token);
     }
+    if (stale()) return;
     await _bindToSecuritySession(token);
   }
 
@@ -323,11 +388,19 @@ class PushService {
   /// backoff instead of leaving the phone unreachable until next launch.
   Future<void> _bindToSecuritySession(String token) async {
     if (!_started || _token != token) return;
+    final generation = _generation;
+    final uid = _currentUid;
     try {
       await _securityApi.registerPushToken(token,
           platform: Platform.isIOS ? 'ios' : 'android');
+      if (!_started || generation != _generation || _currentUid != uid) {
+        return;
+      }
       _bindAttempts = 0;
     } catch (error) {
+      if (!_started || generation != _generation || _currentUid != uid) {
+        return;
+      }
       if (kDebugMode) debugPrint('push security bind failed: $error');
       _bindAttempts += 1;
       if (_bindAttempts > 6) return;

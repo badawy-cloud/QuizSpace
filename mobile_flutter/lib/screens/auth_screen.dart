@@ -109,6 +109,7 @@ class _AuthScreenState extends State<AuthScreen> {
   }
 
   Future<void> _signInWithGoogle() async {
+    if (_loading || _googleLoading) return;
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _googleLoading = true;
@@ -160,6 +161,7 @@ class _AuthScreenState extends State<AuthScreen> {
   /// Sends (or resends) the Firebase reset link. There is no code to
   /// type back — the link in the mail is the recovery.
   Future<void> _sendRecoveryLink() async {
+    if (_loading) return;
     final email = _emailController.text.trim();
     if (!email.contains('@') || !email.contains('.')) {
       setState(
@@ -174,7 +176,14 @@ class _AuthScreenState extends State<AuthScreen> {
       await widget.repository.sendPasswordReset(email: email);
       if (mounted) setState(() => _recoverySent = true);
     } on FirebaseAuthException catch (error) {
-      if (mounted) setState(() => _error = _firebaseErrorMessage(error.code));
+      if (!mounted) return;
+      if (error.code == 'user-not-found') {
+        // Same face as a sent link: whether this email has an account
+        // is not information the recovery door hands out.
+        setState(() => _recoverySent = true);
+      } else {
+        setState(() => _error = _firebaseErrorMessage(error.code));
+      }
     } catch (_) {
       if (mounted) {
         setState(() =>
@@ -189,6 +198,7 @@ class _AuthScreenState extends State<AuthScreen> {
   /// that counts, because the server re-reads the verified flag and
   /// refuses the session until the mail link has been tapped.
   Future<void> _checkVerified() async {
+    if (_loading) return;
     setState(() {
       _loading = true;
       _error = null;
@@ -216,6 +226,7 @@ class _AuthScreenState extends State<AuthScreen> {
   }
 
   Future<void> _resendVerification() async {
+    if (_loading) return;
     setState(() {
       _error = null;
       _success = null;
@@ -240,7 +251,8 @@ class _AuthScreenState extends State<AuthScreen> {
   /// apply, and never blocks the sign-in that just succeeded.
   Future<void> _applyPendingOnboardingName() async {
     try {
-      final name = await widget.onboardingStore.pendingName();
+      final name = await widget.onboardingStore
+          .pendingName(email: _emailController.text);
       if (name == null) return;
       await widget.repository.updateOwnProfile(name: name);
       await widget.onboardingStore.clearPendingName();
@@ -252,10 +264,12 @@ class _AuthScreenState extends State<AuthScreen> {
   Future<void> _maybeShowOnboarding() async {
     if (await widget.onboardingStore.isDone()) return;
     if (!mounted) return;
-    await showQsOnboardingSheet(context, store: widget.onboardingStore);
+    await showQsOnboardingSheet(context,
+        store: widget.onboardingStore, email: _emailController.text);
   }
 
   Future<void> _submit() async {
+    if (_loading || _googleLoading) return;
     if (!_formKey.currentState!.validate()) return;
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {

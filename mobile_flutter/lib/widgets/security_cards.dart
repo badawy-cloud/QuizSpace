@@ -74,6 +74,11 @@ class _QsUnifiedSecurityCardsState extends State<QsUnifiedSecurityCards> {
 
   Timer? _loadTimer;
 
+  /// Overlapping loads (init, after each action, retry) must not let
+  /// a slow older answer overwrite newer state — e.g. 2FA showing
+  /// enabled again after it was just disabled.
+  int _loadGeneration = 0;
+
   @override
   void dispose() {
     _loadTimer?.cancel();
@@ -84,11 +89,14 @@ class _QsUnifiedSecurityCardsState extends State<QsUnifiedSecurityCards> {
   }
 
   Future<void> _load() async {
+    final generation = ++_loadGeneration;
+    bool stale() => !mounted || generation != _loadGeneration;
     try {
       // A hung keystore/network must not leave the card spinning: after
       // the deadline it says the tools are still being switched on. A
       // plain Timer (cancelled on dispose) instead of Future.timeout,
       // whose timer outlives the widget in tests.
+      _loadTimer?.cancel();
       _loadTimer = Timer(const Duration(seconds: 6), () {
         // Never blank the cards once real state (or one-time recovery
         // codes from a just-finished enrollment) is on screen: those
@@ -101,6 +109,7 @@ class _QsUnifiedSecurityCardsState extends State<QsUnifiedSecurityCards> {
         }
       });
       final gate = await _api.register();
+      if (stale()) return;
       if (gate.revoked) {
         // This device was signed out from elsewhere: honour it here too
         // instead of misdiagnosing as "still activating".
@@ -109,8 +118,8 @@ class _QsUnifiedSecurityCardsState extends State<QsUnifiedSecurityCards> {
         return;
       }
       final result = await _api.sessions();
+      if (stale()) return;
       _loadTimer?.cancel();
-      if (!mounted) return;
       setState(() {
         _sessions = result.sessions;
         _twoFactorEnabled = result.twoFactorEnabled;
@@ -122,8 +131,8 @@ class _QsUnifiedSecurityCardsState extends State<QsUnifiedSecurityCards> {
         _loadError = null;
       });
     } on AccountSecurityApiException catch (error) {
+      if (stale()) return;
       _loadTimer?.cancel();
-      if (!mounted) return;
       if (error.code == 'session_revoked') {
         await widget.onSignOut?.call();
         return;
@@ -136,8 +145,8 @@ class _QsUnifiedSecurityCardsState extends State<QsUnifiedSecurityCards> {
         _loading = false;
       });
     } catch (_) {
+      if (stale()) return;
       _loadTimer?.cancel();
-      if (!mounted) return;
       setState(() {
         _notReady = !_everLoaded && _recoveryCodes.isEmpty;
         _loadError = _notReady ? null : 'حصلت مشكلة. حاول مرة أخرى.';

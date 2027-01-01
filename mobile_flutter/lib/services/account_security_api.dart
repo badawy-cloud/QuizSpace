@@ -40,6 +40,8 @@ class SecurityGateState {
     this.deletionDeleteAfter,
     this.notReady = false,
     this.revoked = false,
+    this.unverified = false,
+    this.unverifiedMessage,
   });
 
   final bool twoFactorEnabled;
@@ -62,6 +64,16 @@ class SecurityGateState {
 
   /// This installation was revoked from another device.
   final bool revoked;
+
+  /// The gate could not reach the server AND this installation holds no
+  /// session token for the signed-in account, so it cannot know whether
+  /// two-factor verification is owed. Fail closed with a retry door
+  /// instead of opening the app: a fresh device that blocks the security
+  /// endpoint must not walk past the second factor. An installation that
+  /// already holds a token (verified before) keeps offline browsing —
+  /// sensitive actions stay server-checked either way.
+  final bool unverified;
+  final String? unverifiedMessage;
 
   static SecurityGateState fromPayload(Map<String, dynamic> body) {
     final challenge = body['challenge'];
@@ -86,6 +98,56 @@ class SecurityGateState {
     );
   }
 }
+
+/// What a failed register means for the gate. [hasToken] is whether this
+/// installation already holds a session token for the signed-in account
+/// (it proved itself before). A server that is simply not switched on
+/// yet never blocks the app; a transient failure on an installation
+/// with no token fails closed, because whether two-factor is owed is
+/// exactly what the failed call was supposed to answer.
+SecurityGateState securityGateFailureState({
+  required String code,
+  required String message,
+  required bool hasToken,
+}) {
+  if (code == 'security_not_ready' || hasToken) {
+    return const SecurityGateState(
+      twoFactorEnabled: false,
+      trusted: true,
+      needsVerification: false,
+      notReady: true,
+    );
+  }
+  return SecurityGateState(
+    twoFactorEnabled: false,
+    trusted: false,
+    needsVerification: false,
+    unverified: true,
+    unverifiedMessage: message,
+  );
+}
+
+/// Per-account session tokens as stored in the keystore: one JSON map
+/// uid -> token, so two accounts sharing a phone never present (or
+/// overwrite) each other's device-session credential. Decoding is
+/// forgiving: a corrupt value reads as no tokens, never a crash.
+Map<String, String> decodeSessionTokens(String? raw) {
+  if (raw == null || raw.trim().isEmpty) return {};
+  try {
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map) return {};
+    return {
+      for (final entry in decoded.entries)
+        if (entry.key.toString().isNotEmpty &&
+            entry.value.toString().isNotEmpty)
+          entry.key.toString(): entry.value.toString(),
+    };
+  } catch (_) {
+    return {};
+  }
+}
+
+String encodeSessionTokens(Map<String, String> tokens) => jsonEncode(tokens);
 
 class DeviceSessionInfo {
   const DeviceSessionInfo({
@@ -162,24 +224,56 @@ class AccountSecurityApi {
     String? supabaseUrl,
     String? supabaseAnonKey,
     FlutterSecureStorage? storage,
+    String? Function()? currentUid,
   })  : _supabaseUrl = supabaseUrl ??
             const String.fromEnvironment('SUPABASE_URL'),
         _supabaseAnonKey = supabaseAnonKey ??
             const String.fromEnvironment('SUPABASE_ANON_KEY'),
-        _storage = storage ?? const FlutterSecureStorage();
+        _storage = storage ?? const FlutterSecureStorage(),
+        _currentUidOverride = currentUid;
 
   static final AccountSecurityApi instance = AccountSecurityApi();
 
   static const String _deviceKey = 'qs_security_device_id';
+
+  /// Legacy single-token key, from before tokens were kept per account.
+  /// It is presented only to register_session until a trusted answer
+  /// claims it for the signed-in account; it is never handed to another
+  /// account's calls.
   static const String _tokenKey = 'qs_security_session_token';
+  static const String _tokensKey = 'qs_security_session_tokens';
 
   final String _supabaseUrl;
   final String _supabaseAnonKey;
   final FlutterSecureStorage _storage;
+  final String? Function()? _currentUidOverride;
 
   String? _deviceId;
-  String? _sessionToken;
+  Map<String, String> _tokens = {};
+  String? _legacyToken;
   Future<void>? _loadFuture;
+
+  String? get _currentUid {
+    final override = _currentUidOverride;
+    if (override != null) return override();
+    try {
+      return firebase.FirebaseAuth.instance.currentUser?.uid;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// The token this installation may present for [uid]: that account's
+  /// own, never another account's. The legacy token counts only while
+  /// registering, until it is claimed.
+  String _tokenFor(String? uid, {bool forRegister = false}) {
+    if (uid != null && (_tokens[uid] ?? '').isNotEmpty) return _tokens[uid]!;
+    if (forRegister && (_legacyToken ?? '').isNotEmpty) return _legacyToken!;
+    return '';
+  }
+
+  bool _hasTokenFor(String? uid) =>
+      _tokenFor(uid, forRegister: true).isNotEmpty;
 
   /// Memoized: gate register, push bind and shell bootstrap all fire at
   /// sign-in, and the old flag was set before the first await, so
@@ -190,7 +284,8 @@ class AccountSecurityApi {
   Future<void> _doLoad() async {
     try {
       _deviceId = await _storage.read(key: _deviceKey);
-      _sessionToken = await _storage.read(key: _tokenKey);
+      _tokens = decodeSessionTokens(await _storage.read(key: _tokensKey));
+      _legacyToken = await _storage.read(key: _tokenKey);
     } catch (_) {
       // Keystore unavailable: in-memory identity for this run only.
     }
@@ -211,28 +306,57 @@ class AccountSecurityApi {
     return _deviceId!;
   }
 
+  /// The signed-in account's own session token, or empty. Another
+  /// account's token is never returned here, so the worker handshake
+  /// and the mobile session can no longer present the previous
+  /// account's credential after a switch on a shared phone.
   Future<String> sessionToken() async {
     await _load();
-    return _sessionToken ?? '';
+    return _tokenFor(_currentUid);
   }
 
-  Future<void> _keepToken(Object? token) async {
-    if (token is String && token.isNotEmpty) {
-      _sessionToken = token;
-      try {
-        await _storage.write(key: _tokenKey, value: token);
-      } catch (_) {}
+  Future<void> _persistTokens() async {
+    try {
+      await _storage.write(
+          key: _tokensKey, value: encodeSessionTokens(_tokens));
+    } catch (_) {}
+  }
+
+  Future<void> _keepToken(Object? token, String? uid) async {
+    if (token is String && token.isNotEmpty && uid != null && uid.isNotEmpty) {
+      _tokens = {..._tokens, uid: token};
+      await _persistTokens();
     }
   }
 
-  /// After revocation: drop the token and rotate the device id so the next
-  /// deliberate sign-in registers as a fresh device.
+  /// A trusted register answer proves the legacy token belongs to the
+  /// signed-in account: file it under that account and drop the legacy
+  /// slot, so it can never be presented for anyone else again.
+  Future<void> _claimLegacyToken(String? uid) async {
+    final legacy = _legacyToken;
+    if (legacy == null || legacy.isEmpty || uid == null || uid.isEmpty) {
+      return;
+    }
+    _legacyToken = null;
+    if ((_tokens[uid] ?? '').isEmpty) {
+      _tokens = {..._tokens, uid: legacy};
+      await _persistTokens();
+    }
+    try {
+      await _storage.delete(key: _tokenKey);
+    } catch (_) {}
+  }
+
+  /// After revocation: drop every token and rotate the device id so the
+  /// next deliberate sign-in registers as a fresh device.
   Future<void> forgetInstallation() async {
-    _sessionToken = null;
+    _tokens = {};
+    _legacyToken = null;
     _loadFuture = null;
     _deviceId = null;
     try {
       await _storage.delete(key: _tokenKey);
+      await _storage.delete(key: _tokensKey);
       await _storage.delete(key: _deviceKey);
     } catch (_) {}
     await _load();
@@ -273,7 +397,10 @@ class AccountSecurityApi {
       request.add(utf8.encode(jsonEncode({
         'action': action,
         'device_id': _deviceId,
-        'session_token': _sessionToken ?? '',
+        // Only this account's own token; the legacy slot rides along
+        // solely while registering, until a trusted answer claims it.
+        'session_token':
+            _tokenFor(user.uid, forRegister: action == 'register_session'),
         ...extra,
       })));
       final httpResponse =
@@ -288,12 +415,18 @@ class AccountSecurityApi {
         if (decoded is Map) body = Map<String, dynamic>.from(decoded);
       }
       if (httpResponse.statusCode < 200 || httpResponse.statusCode >= 300) {
+        // The server's Arabic sentence when it sent one; an English
+        // refusal code must never reach the member raw.
+        final serverError = body['error']?.toString().trim() ?? '';
         throw AccountSecurityApiException(
           body['code']?.toString() ?? 'server_error',
-          body['error']?.toString() ?? 'حصلت مشكلة. حاول مرة أخرى.',
+          serverError.isNotEmpty &&
+                  RegExp(r'[\u0600-\u06FF]').hasMatch(serverError)
+              ? serverError
+              : 'حصلت مشكلة. حاول مرة أخرى.',
         );
       }
-      await _keepToken(body['session_token']);
+      await _keepToken(body['session_token'], user.uid);
       return body;
     } on AccountSecurityApiException {
       rethrow;
@@ -317,9 +450,16 @@ class AccountSecurityApi {
     }
   }
 
-  /// Heartbeat + gate check. Never blocks the app while the server side is
-  /// not switched on yet; a revoked installation is reported, not hidden.
+  /// Heartbeat + gate check. Never blocks the app while the server side
+  /// is not switched on yet, and an installation that already proved
+  /// itself keeps browsing through a transient failure; a revoked
+  /// installation is reported, not hidden. But a transient failure on
+  /// an installation holding no token for this account fails closed
+  /// (see [SecurityGateState.unverified]): opening the app there would
+  /// let a fresh device skip the second factor by blocking this
+  /// endpoint, and sensitive actions are server-checked either way.
   Future<SecurityGateState> register() async {
+    final uid = _currentUid;
     try {
       final body = await call('register_session', {
         'platform': Platform.isIOS ? 'ios' : 'android',
@@ -327,7 +467,11 @@ class AccountSecurityApi {
             Platform.isIOS ? 'iPhone · تطبيق Quiz Space' : 'Android · تطبيق Quiz Space',
         'location': DateTime.now().timeZoneName,
       });
-      return SecurityGateState.fromPayload(body);
+      final state = SecurityGateState.fromPayload(body);
+      if (state.trusted && !state.needsVerification) {
+        await _claimLegacyToken(uid);
+      }
+      return state;
     } on AccountSecurityApiException catch (error) {
       if (error.code == 'session_revoked') {
         await forgetInstallation();
@@ -339,20 +483,21 @@ class AccountSecurityApi {
         );
       }
       if (error.code == 'account_deleted') rethrow;
-      return const SecurityGateState(
-        twoFactorEnabled: false,
-        trusted: true,
-        needsVerification: false,
-        notReady: true,
+      await _load();
+      return securityGateFailureState(
+        code: error.code,
+        message: error.message,
+        hasToken: _hasTokenFor(uid),
       );
     } catch (_) {
-      // Firebase/keystore unavailable (or any surprise): never block
-      // the app on the security heartbeat.
-      return const SecurityGateState(
-        twoFactorEnabled: false,
-        trusted: true,
-        needsVerification: false,
-        notReady: true,
+      // Firebase/keystore unavailable (or any surprise): same rule as a
+      // transient failure — a proven installation browses on, an
+      // unproven one waits at the retry door.
+      await _load();
+      return securityGateFailureState(
+        code: 'server_error',
+        message: 'تعذر التأكد من أمان الجهاز دلوقتي. حاول مرة أخرى.',
+        hasToken: _hasTokenFor(uid),
       );
     }
   }
@@ -449,7 +594,16 @@ class AccountSecurityApi {
 
   Future<bool> revokeSession(String sessionId) async {
     final body = await call('revoke_session', {'session_id': sessionId});
-    return body['was_current'] == true;
+    final wasCurrent = body['was_current'] == true;
+    if (wasCurrent) {
+      // Ending your own session revokes this installation server-side;
+      // keeping its device id would make the next deliberate sign-in
+      // read session_revoked and sign straight back out, so the member
+      // had to sign in twice. Rotate now, exactly as a remote
+      // revocation does when the gate notices it.
+      await forgetInstallation();
+    }
+    return wasCurrent;
   }
 
   Future<void> revokeOthers() async {

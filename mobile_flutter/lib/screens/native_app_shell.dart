@@ -510,6 +510,8 @@ class _NativeAppShellState extends State<NativeAppShell>
         repository: widget.repository,
         onOpenTarget: _openTarget,
         onUnreadChanged: (count) {
+          // The inbox's own count wins over any badge load in flight.
+          _unreadLoadGeneration += 1;
           if (mounted && count != _unreadNotifications) {
             setState(() => _unreadNotifications = count);
           }
@@ -616,10 +618,12 @@ class _NativeAppShellState extends State<NativeAppShell>
     final duplicate = rawLink == _lastHandledLink &&
         _lastHandledAt != null &&
         now.difference(_lastHandledAt!) < const Duration(seconds: 3);
+    // Consume the pending copy even on the duplicate/unknown path:
+    // leaving it set replayed the link under the next account.
+    DeepLinkService.instance.consumePendingIfMatches(rawLink);
     if (target == null || duplicate || !mounted) return;
     _lastHandledLink = rawLink;
     _lastHandledAt = now;
-    DeepLinkService.instance.consumePendingIfMatches(rawLink);
     _openTarget(target);
   }
 
@@ -689,10 +693,17 @@ class _NativeAppShellState extends State<NativeAppShell>
     }
   }
 
+  int _unreadLoadGeneration = 0;
+
   Future<void> _loadUnreadNotifications() async {
+    final generation = ++_unreadLoadGeneration;
     try {
       final count = await widget.repository.loadUnreadNotificationCount();
-      if (mounted) setState(() => _unreadNotifications = count);
+      // Out-of-order answers must not resurrect a badge the inbox
+      // already cleared.
+      if (mounted && generation == _unreadLoadGeneration) {
+        setState(() => _unreadNotifications = count);
+      }
     } catch (_) {
       // No badge rather than a wrong one; the inbox itself reports the
       // failure with a retry when opened.
@@ -735,6 +746,7 @@ class _NativeAppShellState extends State<NativeAppShell>
       repository: widget.repository,
       onOpenTarget: _openTarget,
       onUnreadChanged: (count) {
+        _unreadLoadGeneration += 1;
         if (mounted && count != _unreadNotifications) {
           setState(() => _unreadNotifications = count);
         }
@@ -894,6 +906,7 @@ class _NativeAppShellState extends State<NativeAppShell>
         id == 'billing' ||
         id == 'community' ||
         id == 'messages' ||
+        id == 'notifications' ||
         id == 'classrooms') {
       _visitCounts[id] = (_visitCounts[id] ?? 0) + 1;
     }
@@ -993,7 +1006,14 @@ class _NativeAppShellState extends State<NativeAppShell>
 
   Future<void> _signOut() async {
     Navigator.of(context).pop();
-    await widget.repository.signOut();
+    try {
+      await widget.repository.signOut();
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('تعذر تسجيل الخروج دلوقتي. جرّب تاني.')));
+      }
+    }
   }
 
   bool _onScroll(ScrollNotification notification) {

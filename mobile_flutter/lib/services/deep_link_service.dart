@@ -112,6 +112,10 @@ String? _validId(String? value, {int maxLength = 128}) {
   return id;
 }
 
+/// The same id shape parsed links must pass, for callers building a
+/// target from stored columns instead of a link.
+bool isValidDeepLinkId(String value) => _validId(value) != null;
+
 bool _isChallenge(Map<String, String> params) =>
     (params['challenge'] ?? '').toLowerCase() == 'true';
 
@@ -236,9 +240,17 @@ DeepLinkTarget? parseDeepLink(String rawLink) {
     final cleaned = [
       for (final part in fragments) part.split('?').first,
     ].where((part) => part.trim().isNotEmpty).toList(growable: false);
-    final fragmentQuery = uri.fragment.contains('?')
-        ? Uri.splitQueryString(uri.fragment.split('?').sublist(1).join('?'))
-        : const <String, String>{};
+    // A malformed fragment query (`?x=%`) made splitQueryString throw,
+    // breaking the never-throws contract; it simply names no place.
+    Map<String, String> fragmentQuery = const {};
+    if (uri.fragment.contains('?')) {
+      try {
+        fragmentQuery =
+            Uri.splitQueryString(uri.fragment.split('?').sublist(1).join('?'));
+      } catch (_) {
+        return null;
+      }
+    }
     final target =
         _targetFromSegments(cleaned, challenge: _isChallenge(fragmentQuery));
     if (target != null) return target;

@@ -28,12 +28,21 @@ class OnboardingAnswers {
     this.name = '',
     this.gender = '',
     this.birthdate = '',
+    this.email = '',
   });
 
   final String name;
   final String gender;
   final String birthdate;
+
+  /// The sign-up email these answers belong to. They are captured
+  /// while signed out (email not yet verified), so without the stamp
+  /// they applied to whoever signed in next on a shared phone —
+  /// renaming that account to the previous sign-up's name.
+  final String email;
 }
+
+String _normalizeEmail(String? email) => (email ?? '').trim().toLowerCase();
 
 class OnboardingStore {
   const OnboardingStore();
@@ -43,6 +52,7 @@ class OnboardingStore {
   static const _genderKey = 'qs_onboarding_gender';
   static const _birthdateKey = 'qs_onboarding_birthdate';
   static const _pendingNameKey = 'qs_onboarding_pending_name';
+  static const _emailKey = 'qs_onboarding_email';
 
   Future<SharedPreferences?> _prefs() async {
     try {
@@ -62,6 +72,7 @@ class OnboardingStore {
     final prefs = await _prefs();
     if (prefs == null) return;
     await prefs.setBool(_doneKey, true);
+    await prefs.setString(_emailKey, _normalizeEmail(answers.email));
     await prefs.setString(_nameKey, answers.name.trim());
     await prefs.setString(_genderKey, answers.gender);
     await prefs.setString(_birthdateKey, answers.birthdate);
@@ -82,12 +93,36 @@ class OnboardingStore {
       name: prefs?.getString(_nameKey) ?? '',
       gender: prefs?.getString(_genderKey) ?? '',
       birthdate: prefs?.getString(_birthdateKey) ?? '',
+      email: prefs?.getString(_emailKey) ?? '',
     );
   }
 
+  /// Answers for [email] only. A mismatch means they belong to a
+  /// different sign-up on this device: they are dropped, never
+  /// applied. Legacy answers captured before the stamp existed carry
+  /// no email and are honoured once, as before.
+  Future<OnboardingAnswers> answersFor(String? email) async {
+    final stored = await answers();
+    if (stored.email.isEmpty) return stored;
+    if (stored.email == _normalizeEmail(email)) return stored;
+    await clearAnswers();
+    return const OnboardingAnswers();
+  }
+
   /// The display name still waiting for a verified session, if any.
-  Future<String?> pendingName() async {
-    final name = (await _prefs())?.getString(_pendingNameKey)?.trim();
+  /// When [email] is given and the answers were stamped for a
+  /// different sign-up, the pending name is dropped instead of
+  /// renaming the wrong account.
+  Future<String?> pendingName({String? email}) async {
+    final prefs = await _prefs();
+    final stamped = prefs?.getString(_emailKey) ?? '';
+    if (email != null &&
+        stamped.isNotEmpty &&
+        stamped != _normalizeEmail(email)) {
+      await clearAnswers();
+      return null;
+    }
+    final name = prefs?.getString(_pendingNameKey)?.trim();
     return (name == null || name.isEmpty) ? null : name;
   }
 
@@ -105,6 +140,7 @@ class OnboardingStore {
     await prefs?.remove(_genderKey);
     await prefs?.remove(_birthdateKey);
     await prefs?.remove(_pendingNameKey);
+    await prefs?.remove(_emailKey);
   }
 
   /// Drops the captured answers once they live on the account (the
@@ -116,5 +152,6 @@ class OnboardingStore {
     await prefs?.remove(_genderKey);
     await prefs?.remove(_birthdateKey);
     await prefs?.remove(_pendingNameKey);
+    await prefs?.remove(_emailKey);
   }
 }
