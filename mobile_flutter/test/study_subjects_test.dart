@@ -116,6 +116,8 @@ class _FakeRepo extends QuizSpaceRepository {
   final List<({String materialId, String quizId})> links = [];
   String? addedSubjectName;
   Object? upsertError;
+  final List<String> fileCalls = [];
+  Object? uploadError;
 
   @override
   Future<({StudyHubData data, Map<String, dynamic> payload})> loadStudyHub({
@@ -166,6 +168,67 @@ class _FakeRepo extends QuizSpaceRepository {
   }
 
   @override
+  Future<StudyFileReservation> reserveStudyFile({
+    required String subjectId,
+    required StudyMaterialType materialType,
+    required String title,
+    String? note,
+    required String fileName,
+    required String mimeType,
+    required int sizeBytes,
+    String? materialId,
+  }) async {
+    fileCalls.add('reserve:$fileName:$sizeBytes:${materialId ?? 'new'}');
+    return const StudyFileReservation(
+        materialId: _lectureId, uploadUrl: 'https://upload.invalid/x');
+  }
+
+  @override
+  Future<void> uploadStudyFileBytes({
+    required String uploadUrl,
+    required List<int> bytes,
+    required String mimeType,
+    required void Function(double fraction) onProgress,
+  }) async {
+    fileCalls.add('put:${bytes.length}');
+    onProgress(0.5);
+    if (uploadError != null) throw uploadError!;
+    onProgress(1);
+  }
+
+  @override
+  Future<void> finalizeStudyFile(String materialId) async =>
+      fileCalls.add('finalize:$materialId');
+
+  @override
+  Future<void> cancelStudyFile(String materialId) async =>
+      fileCalls.add('cancel:$materialId');
+
+  @override
+  Future<StudyFileDownloadInfo> studyFileDownloadUrl(String materialId) async {
+    fileCalls.add('download-url:$materialId');
+    return const StudyFileDownloadInfo(
+        url: 'https://download.invalid/x',
+        fileName: 'anatomy.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 4);
+  }
+
+  @override
+  Future<({StudyFileDownloadInfo info, List<int> bytes})>
+      downloadStudyFileBytes(String materialId) async {
+    fileCalls.add('download-bytes:$materialId');
+    return (
+      info: const StudyFileDownloadInfo(
+          url: 'https://download.invalid/x',
+          fileName: 'anatomy.pdf',
+          mimeType: 'application/pdf',
+          sizeBytes: 4),
+      bytes: const [37, 80, 68, 70],
+    );
+  }
+
+  @override
   Future<void> linkStudyMaterialQuiz({
     required String materialId,
     required String quizId,
@@ -176,6 +239,7 @@ class _FakeRepo extends QuizSpaceRepository {
 
 class _FakeCosmo extends CosmoAnswerer {
   String? lastPrompt;
+  List<CosmoAttachment> lastAttachments = const [];
 
   @override
   Future<String> ask(
@@ -186,6 +250,7 @@ class _FakeCosmo extends CosmoAnswerer {
     CosmoChatOptions options = const CosmoChatOptions(),
   }) async {
     lastPrompt = prompt;
+    lastAttachments = attachments;
     return 'شرح العظام بالمصري: الفكرة الأساسية…';
   }
 }
@@ -272,6 +337,98 @@ void main() {
           contains('10 عنصر'));
       expect(isStudyLimitCode('study_subject_over_plan'), isTrue);
       expect(isStudyLimitCode('not_found'), isFalse);
+    });
+  });
+
+  group('study file', () {
+    test('file object parses; legacy name-only row stays legacy', () {
+      final payload = _payload();
+      final materials = payload['materials'] as List;
+      (materials[0] as Map).addAll(<String, dynamic>{
+        'kind': 'file',
+        'source_ref': 'anatomy.pdf',
+        'file': {
+          'name': 'anatomy.pdf',
+          'mime': 'application/pdf',
+          'size': 2048,
+          'ready': true,
+        },
+        'visible_until': '2027-01-08T00:00:00Z',
+      });
+      (materials[1] as Map).addAll(<String, dynamic>{
+        'kind': 'file',
+        'source_ref': 'old-name.pdf',
+        'file': null,
+      });
+      final data = StudyHubData.fromPayload(payload);
+      final lecture = data.subjects.single.lectures.single;
+      expect(lecture.file?.name, 'anatomy.pdf');
+      expect(lecture.file?.mime, 'application/pdf');
+      expect(lecture.file?.size, 2048);
+      expect(lecture.hasReadyFile, isTrue);
+      expect(lecture.visibleUntil, isNotNull);
+      expect(lecture.copyWith(clearFile: true).file, isNull);
+      expect(
+          lecture
+              .copyWith(file: lecture.file!.copyWith(ready: false))
+              .hasReadyFile,
+          isFalse);
+      final section = data.subjects.single.sections.single;
+      expect(section.file, isNull);
+      expect(section.isLegacyFile, isTrue);
+    });
+
+    test('validation: supported types, 10 MiB ceiling, Arabic errors', () {
+      for (final name in [
+        'a.pdf', 'a.doc', 'a.docx', 'a.xls', 'a.xlsx', 'a.ppt',
+        'a.pptx', 'a.txt', 'a.md', 'a.jpg', 'a.png', 'a.webp',
+      ]) {
+        expect(CosmoAttachments.studyFileError(name, 1024), isNull,
+            reason: name);
+      }
+      expect(CosmoAttachments.studyFileError('a.pdf', 10 * 1024 * 1024),
+          isNull);
+      expect(CosmoAttachments.studyFileError('a.pdf', 10 * 1024 * 1024 + 1),
+          contains('10 ميجابايت'));
+      expect(CosmoAttachments.studyFileError('a.zip', 10), contains('مش مدعوم'));
+      expect(CosmoAttachments.studyFileError('a.pdf', 0), contains('فاضي'));
+    });
+
+    test('upload reserves, PUTs with progress, finalizes; failure cancels',
+        () async {
+      final repo = _FakeRepo();
+      final controller = _controller(repo);
+      await controller.start();
+      final subject = controller.data!.subjects.single;
+      final picked = CosmoAttachments.fromBytes('anatomy.pdf', [1, 2, 3, 4]);
+      final progress = <double>[];
+      final ok = await controller.uploadMaterialFile(
+        subject: subject,
+        type: StudyMaterialType.lecture,
+        title: 'تشريح',
+        picked: picked,
+        bytes: const [1, 2, 3, 4],
+        onProgress: progress.add,
+      );
+      expect(ok.error, isNull);
+      expect(progress, [0.5, 1.0]);
+      expect(repo.fileCalls,
+          ['reserve:anatomy.pdf:4:new', 'put:4', 'finalize:$_lectureId']);
+
+      repo.fileCalls.clear();
+      repo.uploadError =
+          const MobileSessionException('تعذر رفع الملف. اتأكد من الاتصال.');
+      final failed = await controller.uploadMaterialFile(
+        subject: subject,
+        existing: subject.lectures.single,
+        type: StudyMaterialType.lecture,
+        title: 'تشريح',
+        picked: picked,
+        bytes: const [1, 2, 3, 4],
+      );
+      expect(failed.error, contains('تعذر رفع الملف'));
+      expect(repo.fileCalls.last, 'cancel:$_lectureId');
+      controller.dispose();
     });
   });
 
@@ -473,6 +630,52 @@ void main() {
       await tester.pumpAndSettle();
       expect(repo.toggles.length, togglesBefore + 1);
       expect(repo.toggles.last, (materialId: _sectionId, completed: true));
+      controller.dispose();
+    });
+
+    testWidgets('ready file card: افتح/نزّل + محفوظ حتى; explain attaches it',
+        (tester) async {
+      tester.view.physicalSize = const Size(900, 3200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      final repo = _FakeRepo();
+      final materials = repo.payload['materials'] as List;
+      (materials[0] as Map).addAll(<String, dynamic>{
+        'kind': 'file',
+        'source_ref': 'anatomy.pdf',
+        'file': {
+          'name': 'anatomy.pdf',
+          'mime': 'application/pdf',
+          'size': 2048,
+          'ready': true,
+        },
+        'visible_until':
+            DateTime.now().add(const Duration(days: 7)).toIso8601String(),
+      });
+      final controller = _controller(repo);
+      await controller.start();
+      final cosmo = _FakeCosmo();
+      await tester.pumpWidget(_host(StudySubjectDetailScreen(
+        controller: controller,
+        subjectId: _subjectId,
+        onOpenQuiz: (_) {},
+        cosmoAnswerer: cosmo,
+      )));
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('المحاضرة 1'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('anatomy.pdf'), findsOneWidget);
+      expect(find.textContaining('محفوظ حتى'), findsOneWidget);
+      expect(find.text('افتح'), findsOneWidget);
+      expect(find.text('نزّل'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('اشرحلي بكوزمو'));
+      await tester.tap(find.text('اشرحلي بكوزمو'));
+      await tester.pumpAndSettle();
+      expect(repo.fileCalls, contains('download-bytes:$_lectureId'));
+      expect(cosmo.lastAttachments.single.name, 'anatomy.pdf');
+      expect(cosmo.lastPrompt, isNot(contains('مش مرفق')));
       controller.dispose();
     });
   });

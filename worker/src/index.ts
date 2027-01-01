@@ -51,6 +51,7 @@ import { requirePaidAssistant } from './paidGate';
 import { checkAiDailyCap } from './aiDailyCaps';
 import { refundFileUse, reserveFileUse } from './fileUseGate';
 import { handleQuizClassifyRoutes } from './routes/quizClassifyRoutes';
+import { handleStudyFileRoutes, sweepStudyFiles } from './studyFiles';
 import { classifyPendingQuizzes, recordSweepRun } from './quizClassification';
 
 // Stamped into /healthz so the running worker can be identified from outside, without
@@ -404,6 +405,10 @@ async function handlerCore(request: Request, env: Env, _ctx: WorkerExecutionCont
     if (extractionRouteResponse) return extractionRouteResponse;
     const classifyRouteResponse = await handleQuizClassifyRoutes(routeContext);
     if (classifyRouteResponse) return classifyRouteResponse;
+    // «مذاكرتي» file upload/download: quota-gated by plan in the RPCs, not
+    // paid-assistant work, so these paths stay out of PAID_AI_PATHS.
+    const studyFileRouteResponse = await handleStudyFileRoutes(routeContext);
+    if (studyFileRouteResponse) return studyFileRouteResponse;
     const cosmoRouteResponse = await handleCosmoRoutes(routeContext);
     if (cosmoRouteResponse) return cosmoRouteResponse;
 
@@ -740,6 +745,11 @@ export default {
       .then(cleaned => { if (cleaned) console.log('Cosmo attachment text expired', cleaned); })
       .catch(error => console.error('Cosmo attachment text cleanup failed', error)));
     ctx.waitUntil(deleteStaleExtractionUploads(env).catch(error => console.error('Extraction upload sweep failed', error)));
+    // «مذاكرتي» files: prune ancient study metadata, delete expired /
+    // stale-pending file objects, reclaim unreferenced bucket objects.
+    ctx.waitUntil(sweepStudyFiles(env)
+      .then(result => { if (result.expired || result.pendingCleared || result.orphansDeleted || result.orphanScanTruncated) console.log('Study file sweep', JSON.stringify(result)); })
+      .catch(error => console.error('Study file sweep failed', error)));
     ctx.waitUntil(expireLapsedSubscriptions(env).catch(error => console.error('Subscription expiry sweep failed', error)));
     ctx.waitUntil(processDueAccountDeletions(env).catch(error => console.error('Account deletion sweep failed', error)));
     // Every quiz that is still filed as عام gets a real subject here, whichever path created it.

@@ -4656,6 +4656,283 @@ class QuizSpaceRepository {
     }, failure: 'تعذر فك ارتباط الاختبار دلوقتي. جرّب تاني.');
   }
 
+  // --- Study-hub file upload: the worker reserves a material + signed
+  // upload URL, the bytes go straight to storage (chunked PUT, the
+  // ExtractionService pattern), then finalize marks the file ready.
+  // Auth is the worker door MobileAiService uses: Firebase ID token
+  // plus the device handshake headers, over the pinned client.
+
+  static const _studyWorkerUrl = String.fromEnvironment('AI_WORKER_URL');
+
+  Future<StudyFileReservation> reserveStudyFile({
+    required String subjectId,
+    required StudyMaterialType materialType,
+    required String title,
+    String? note,
+    required String fileName,
+    required String mimeType,
+    required int sizeBytes,
+    String? materialId,
+  }) async {
+    final payload = await _studyFileWorkerPost('/api/ai/study-file/reserve', {
+      'subject_id': subjectId.trim(),
+      'material_type': materialType.wire,
+      'title': title.trim(),
+      'note': note,
+      'file_name': fileName,
+      'mime_type': mimeType,
+      'size_bytes': sizeBytes,
+      if (materialId != null && materialId.isNotEmpty)
+        'material_id': materialId,
+    });
+    final reservation = StudyFileReservation.fromMap(payload);
+    if (reservation.materialId.isEmpty || reservation.uploadUrl.isEmpty) {
+      throw const MobileSessionException(
+        'تعذر تجهيز رفع الملف. حاول مرة أخرى.',
+      );
+    }
+    return reservation;
+  }
+
+  /// Chunked PUT to the signed URL so the form shows real progress;
+  /// x-upsert:false — a reserved path is written once, never replaced
+  /// silently (replacing a file reserves a fresh path).
+  Future<void> uploadStudyFileBytes({
+    required String uploadUrl,
+    required List<int> bytes,
+    required String mimeType,
+    required void Function(double fraction) onProgress,
+  }) async {
+    AppIntegrityGuard.ensureGenuine();
+    final client = createPinnedHttpClient(
+      connectionTimeout: const Duration(seconds: 10),
+    );
+    try {
+      final request = await client
+          .putUrl(Uri.parse(uploadUrl))
+          .timeout(const Duration(seconds: 15));
+      request.headers
+        ..set(HttpHeaders.contentTypeHeader, mimeType)
+        ..set('x-upsert', 'false');
+      request.contentLength = bytes.length;
+      const chunkSize = 64 * 1024;
+      var sent = 0;
+      while (sent < bytes.length) {
+        final end = math.min(sent + chunkSize, bytes.length);
+        request.add(bytes.sublist(sent, end));
+        sent = end;
+        onProgress(sent / bytes.length);
+        await request.flush().catchError((Object _) {});
+      }
+      final response = await request.close().timeout(
+        const Duration(seconds: 120),
+      );
+      await response.drain<void>();
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw const MobileSessionException(
+          'تعذر رفع الملف. اتأكد من الاتصال وحاول مرة أخرى.',
+        );
+      }
+      onProgress(1);
+    } on MobileSessionException {
+      rethrow;
+    } on TimeoutException {
+      throw const MobileSessionException('رفع الملف اتأخر. جرّب اتصالًا أفضل.');
+    } on SocketException {
+      throw const MobileSessionException(
+        'تعذر رفع الملف. اتأكد من الاتصال وحاول مرة أخرى.',
+      );
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<void> finalizeStudyFile(String materialId) async {
+    await _studyFileWorkerPost('/api/ai/study-file/finalize', {
+      'material_id': materialId.trim(),
+    });
+  }
+
+  /// Best-effort cleanup of a reservation whose upload/finalize failed,
+  /// so no half-saved material or orphan bytes linger.
+  Future<void> cancelStudyFile(String materialId) async {
+    await _studyFileWorkerPost('/api/ai/study-file/cancel', {
+      'material_id': materialId.trim(),
+    });
+  }
+
+  Future<StudyFileDownloadInfo> studyFileDownloadUrl(String materialId) async {
+    final payload = await _studyFileWorkerPost(
+      '/api/ai/study-file/download-url',
+      {'material_id': materialId.trim()},
+    );
+    final info = StudyFileDownloadInfo.fromMap(payload);
+    if (info.url.isEmpty) {
+      throw const MobileSessionException(
+        'الملف ده مش محفوظ دلوقتي — يمكن مدة حفظه خلصت. ارفعه تاني من تعديل العنصر.',
+        code: 'study_file_missing',
+      );
+    }
+    return info;
+  }
+
+  /// The saved bytes themselves, for «اشرحلي» (Cosmo attachment) and
+  /// «اعملّي اختبار» (creator initialDocument). Capped at the same
+  /// 10 MiB the upload enforced, so a corrupt/oversized object is
+  /// refused instead of ballooning memory.
+  Future<({StudyFileDownloadInfo info, List<int> bytes})>
+  downloadStudyFileBytes(String materialId) async {
+    final info = await studyFileDownloadUrl(materialId);
+    if (info.sizeBytes > 10 * 1024 * 1024) {
+      throw const MobileSessionException(
+        'حجم الملف أكبر من 10 ميجابايت، فمش هنقدر نبعته لكوزمو أو الاختبار. افتحه من زرار «افتح».',
+      );
+    }
+    final client = createPinnedHttpClient(
+      connectionTimeout: const Duration(seconds: 10),
+    );
+    try {
+      final request = await client
+          .getUrl(Uri.parse(info.url))
+          .timeout(const Duration(seconds: 15));
+      final response = await request.close().timeout(
+        const Duration(seconds: 120),
+      );
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        await response.drain<void>();
+        throw const MobileSessionException(
+          'الملف ده مش محفوظ دلوقتي — يمكن مدة حفظه خلصت. ارفعه تاني من تعديل العنصر.',
+          code: 'study_file_missing',
+        );
+      }
+      final bytes = <int>[];
+      await for (final chunk in response.timeout(const Duration(seconds: 60))) {
+        bytes.addAll(chunk);
+        if (bytes.length > 10 * 1024 * 1024) {
+          throw const MobileSessionException(
+            'حجم الملف أكبر من 10 ميجابايت، فمش هنقدر نبعته لكوزمو أو الاختبار. افتحه من زرار «افتح».',
+          );
+        }
+      }
+      if (bytes.isEmpty) {
+        throw const MobileSessionException(
+          'الملف المحفوظ وصل فاضي. ارفعه تاني من تعديل العنصر.',
+        );
+      }
+      return (info: info, bytes: bytes);
+    } on MobileSessionException {
+      rethrow;
+    } on TimeoutException {
+      throw const MobileSessionException(
+        'تنزيل الملف اتأخر. جرّب اتصالًا أفضل.',
+      );
+    } on SocketException {
+      throw const MobileSessionException(
+        'تعذر تنزيل الملف. اتأكد من الاتصال وحاول مرة أخرى.',
+      );
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<Map<String, dynamic>> _studyFileWorkerPost(
+    String path,
+    Map<String, Object?> body,
+  ) async {
+    AppIntegrityGuard.ensureGenuine();
+    if (_studyWorkerUrl.trim().isEmpty) {
+      throw const MobileSessionException(
+        'خدمة حفظ الملفات غير مضبوطة في نسخة التطبيق الحالية.',
+      );
+    }
+    final user = currentUser;
+    if (user == null) {
+      throw const MobileSessionException('سجّل الدخول أولًا لحفظ ملف.');
+    }
+    final String? token;
+    try {
+      token = await user.getIdToken(true);
+    } catch (_) {
+      throw const MobileSessionException(
+        'تعذر تأمين الجلسة. تحقق من الإنترنت وسجّل الدخول مرة أخرى لو استمرت المشكلة.',
+      );
+    }
+    if (token == null || token.isEmpty) {
+      throw const MobileSessionException(
+        'تعذر تأمين الجلسة. سجّل الدخول مرة أخرى.',
+      );
+    }
+    final client = createPinnedHttpClient(
+      connectionTimeout: const Duration(seconds: 10),
+    );
+    try {
+      final endpoint = Uri.parse(
+        '${_studyWorkerUrl.replaceFirst(RegExp(r'/+$'), '')}$path',
+      );
+      final request = await client
+          .postUrl(endpoint)
+          .timeout(const Duration(seconds: 10));
+      await attachWorkerDeviceHeaders(request.headers);
+      request.headers
+        ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
+        ..set(HttpHeaders.contentTypeHeader, 'application/json')
+        ..set(HttpHeaders.acceptHeader, 'application/json');
+      request.add(utf8.encode(jsonEncode(body)));
+      final response = await request.close().timeout(
+        const Duration(seconds: 60),
+      );
+      final raw = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 10));
+      Map<String, dynamic> payload = const {};
+      if (raw.trim().isNotEmpty) {
+        try {
+          final decoded = jsonDecode(raw);
+          if (decoded is Map) payload = Map<String, dynamic>.from(decoded);
+        } on FormatException {
+          // A non-JSON refusal is mapped by status below.
+        }
+      }
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        final code = (payload['code'] ?? '').toString().trim();
+        final serverMessage = (payload['message'] ?? payload['error'] ?? '')
+            .toString()
+            .trim();
+        final arabic = RegExp(r'[\u0600-\u06FF]').hasMatch(serverMessage);
+        throw MobileSessionException(
+          arabic
+              ? serverMessage
+              : switch (response.statusCode) {
+                  401 => 'انتهت الجلسة. سجّل الدخول مرة أخرى.',
+                  404 || 410 =>
+                    'الملف ده مش محفوظ دلوقتي — يمكن مدة حفظه خلصت. ارفعه تاني من تعديل العنصر.',
+                  413 =>
+                    'حجم الملف لازم يكون 10 ميجابايت أو أقل. اضغطه أو ارفع جزءًا منه.',
+                  429 => 'طلبات كتير في وقت قصير. استنى دقيقة وجرّب تاني.',
+                  _ =>
+                    'تعذر حفظ الملف دلوقتي. جرّب تاني، ولو استمرت كلّم الدعم.',
+                },
+          code: code.isEmpty ? null : code,
+        );
+      }
+      return payload;
+    } on MobileSessionException {
+      rethrow;
+    } on TimeoutException {
+      throw const MobileSessionException(
+        'خدمة حفظ الملفات اتأخرت. حاول مرة أخرى.',
+      );
+    } on SocketException {
+      throw const OfflineNetworkException(
+        'تعذر الوصول لخدمة حفظ الملفات. اتأكد من الاتصال.',
+      );
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+
   /// Saves an explanation Cosmo already produced (generation stays on
   /// the Cosmo gateway and counts against its daily limit), attached
   /// to its material.

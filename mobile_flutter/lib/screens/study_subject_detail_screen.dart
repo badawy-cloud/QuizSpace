@@ -2,6 +2,9 @@
 // its own Cosmo explanations, its own linked quizzes and its
 // مكتمل/غير مكتمل tick. Nothing here is shared between materials —
 // that separation is the whole point of the structure.
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -10,6 +13,7 @@ import '../design/qs_tokens.dart';
 import '../design/qs_widgets.dart';
 import '../models/profile_models.dart';
 import '../models/study_subjects_models.dart';
+import '../services/cosmo_attachments.dart';
 import '../services/mobile_ai_service.dart';
 import '../services/study_subjects_controller.dart';
 import 'quiz_creator_screen.dart';
@@ -47,6 +51,7 @@ class _StudySubjectDetailScreenState extends State<StudySubjectDetailScreen> {
   ({String text, bool upgrade})? _notice;
   final Set<String> _expanded = {};
   final Set<String> _explaining = {};
+  final Set<String> _fileBusy = {};
 
   StudySubjectsController get _controller => widget.controller;
 
@@ -102,12 +107,29 @@ class _StudySubjectDetailScreenState extends State<StudySubjectDetailScreen> {
     try {
       final answerer = widget.cosmoAnswerer ?? MobileAiService();
       final note = (material.note ?? '').trim();
+      // A saved file rides along as a real Cosmo attachment; a legacy
+      // name-only row says so in the prompt instead of pretending.
+      var attachments = const <CosmoAttachment>[];
+      if (material.hasReadyFile) {
+        final downloaded =
+            await _controller.downloadMaterialFileBytes(material);
+        attachments = [
+          CosmoAttachments.fromBytes(
+            downloaded.info.fileName.isNotEmpty
+                ? downloaded.info.fileName
+                : material.file!.name,
+            downloaded.bytes,
+          ),
+        ];
+        if (!mounted) return;
+      }
       final reply = await answerer.ask(
         'اشرحلي ${material.type.label} «${material.title}» من مادة '
         '«${subject.name}» شرح مذاكرة واضح بالمصري: الفكرة الأساسية، '
         'أهم النقط اللي بتيجي في الامتحان، ومثال سريع.'
         '${note.isEmpty ? '' : '\nملاحظتي عنها: $note'}'
-        '${material.kind == 'file' ? '\n(الملف نفسه مش مرفق، اشرح الموضوع من عنوانه وملاحظتي.)' : ''}',
+        '${attachments.isNotEmpty ? '\n(الملف المرفق هو ${material.type.label} نفسه، اشرح من محتواه.)' : material.kind == 'file' ? '\n(الملف نفسه مش مرفق، اشرح الموضوع من عنوانه وملاحظتي.)' : ''}',
+        attachments: attachments,
         options: const CosmoChatOptions(mode: CosmoMode.instant),
       );
       if (!mounted) return;
@@ -156,6 +178,32 @@ class _StudySubjectDetailScreenState extends State<StudySubjectDetailScreen> {
   /// Create a quiz for this material through the existing create flow;
   /// when it publishes, it links itself back to the material.
   Future<void> _createQuiz(StudySubject subject, StudyMaterial material) async {
+    if (_fileBusy.contains(material.id)) return;
+    // A saved file opens in the creator already loaded, so its
+    // questions come from the file itself; the created quiz still
+    // links back below. A download refusal is said, not skipped.
+    ({String name, Uint8List bytes})? document;
+    if (material.hasReadyFile) {
+      setState(() => _fileBusy.add(material.id));
+      try {
+        final downloaded =
+            await _controller.downloadMaterialFileBytes(material);
+        document = (
+          name: downloaded.info.fileName.isNotEmpty
+              ? downloaded.info.fileName
+              : material.file!.name,
+          bytes: Uint8List.fromList(downloaded.bytes),
+        );
+      } catch (error) {
+        if (mounted) {
+          _showNotice(_fileErrorText(error), false);
+        }
+        return;
+      } finally {
+        if (mounted) setState(() => _fileBusy.remove(material.id));
+      }
+      if (!mounted) return;
+    }
     ({String id, String title})? created;
     await Navigator.of(context).push(
       QsRoute(
@@ -163,6 +211,7 @@ class _StudySubjectDetailScreenState extends State<StudySubjectDetailScreen> {
           appBar: AppBar(title: Text('اختبار على ${material.title}')),
           body: QuizCreatorScreen(
             repository: _controller.repository,
+            initialDocument: document,
             initialTitle: 'اختبار ${material.title}',
             initialCategory: subject.name,
             onQuizCreated: (quiz) => created = quiz,
@@ -281,6 +330,43 @@ class _StudySubjectDetailScreenState extends State<StudySubjectDetailScreen> {
       if (!opened && mounted) {
         _showNotice('مش قادرين نفتح الرابط ده دلوقتي: $ref', false);
       }
+    }
+  }
+
+  String _fileErrorText(Object error) {
+    final message = error.toString().replaceFirst('Exception: ', '');
+    return RegExp(r'[\u0600-\u06FF]').hasMatch(message)
+        ? message
+        : 'تعذر الوصول للملف دلوقتي. اتأكد من الاتصال وجرّب تاني.';
+  }
+
+  /// «افتح/نزّل»: a fresh signed URL, opened externally — the browser
+  /// or viewer app shows/downloads it; nothing is cached in the app.
+  Future<void> _openFile(StudyMaterial material) async {
+    if (_fileBusy.contains(material.id)) return;
+    if (!material.hasReadyFile) {
+      _showNotice(
+        'الملف ده مش محفوظ هنا — العنصر اتسجل باسمه بس. '
+        'عدّل العنصر وارفع الملف عشان يتحفظ ويتفتح من هنا.',
+        false,
+      );
+      return;
+    }
+    setState(() => _fileBusy.add(material.id));
+    try {
+      final info = await _controller.studyFileDownloadUrl(material);
+      final uri = Uri.tryParse(info.url);
+      var opened = false;
+      if (uri != null && (uri.scheme == 'https' || uri.scheme == 'http')) {
+        opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      }
+      if (!opened && mounted) {
+        _showNotice('مش قادرين نفتح الملف دلوقتي. جرّب تاني بعد لحظة.', false);
+      }
+    } catch (error) {
+      if (mounted) _showNotice(_fileErrorText(error), false);
+    } finally {
+      if (mounted) setState(() => _fileBusy.remove(material.id));
     }
   }
 
@@ -542,6 +628,8 @@ class _StudySubjectDetailScreenState extends State<StudySubjectDetailScreen> {
               expanded: _expanded.contains(material.id),
               pending: _controller.isPending(material.id),
               explaining: _explaining.contains(material.id),
+              fileBusy: _fileBusy.contains(material.id),
+              fileExpired: material.fileExpiredAt(DateTime.now()),
               cosmoPerDay: limits?.cosmoPerDay,
               onToggleExpanded: () => setState(() {
                 if (!_expanded.remove(material.id)) {
@@ -559,6 +647,7 @@ class _StudySubjectDetailScreenState extends State<StudySubjectDetailScreen> {
                 if (mounted) studyResultOk(result, _showNotice);
               },
               onOpenRef: () => _openMaterialRef(material),
+              onOpenFile: () => _openFile(material),
               onEdit: () => _editMaterial(subject, material),
               onDelete: () => _deleteMaterial(material),
               onDeleteExplanation: (explanation) async {
@@ -634,6 +723,8 @@ class _MaterialCard extends StatelessWidget {
     required this.expanded,
     required this.pending,
     required this.explaining,
+    required this.fileBusy,
+    required this.fileExpired,
     required this.cosmoPerDay,
     required this.onToggleExpanded,
     required this.onToggleCompleted,
@@ -643,6 +734,7 @@ class _MaterialCard extends StatelessWidget {
     required this.onOpenQuiz,
     required this.onUnlinkQuiz,
     required this.onOpenRef,
+    required this.onOpenFile,
     required this.onEdit,
     required this.onDelete,
     required this.onDeleteExplanation,
@@ -652,6 +744,8 @@ class _MaterialCard extends StatelessWidget {
   final bool expanded;
   final bool pending;
   final bool explaining;
+  final bool fileBusy;
+  final bool fileExpired;
   final int? cosmoPerDay;
   final VoidCallback onToggleExpanded;
   final VoidCallback onToggleCompleted;
@@ -661,6 +755,7 @@ class _MaterialCard extends StatelessWidget {
   final ValueChanged<String> onOpenQuiz;
   final ValueChanged<StudyLinkedQuiz> onUnlinkQuiz;
   final VoidCallback onOpenRef;
+  final VoidCallback onOpenFile;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
   final ValueChanged<StudyExplanation> onDeleteExplanation;
@@ -758,19 +853,21 @@ class _MaterialCard extends StatelessWidget {
                   style: QsType.small(t).copyWith(height: 1.6)),
               const SizedBox(height: QsSpace.sm),
             ],
-            if ((material.sourceRef ?? '').trim().isNotEmpty &&
-                material.kind != 'quiz') ...[
+            if (material.kind == 'file') ...[
+              _MaterialFileBlock(
+                material: material,
+                busy: fileBusy,
+                expired: fileExpired,
+                onOpenFile: onOpenFile,
+              ),
+              const SizedBox(height: QsSpace.sm),
+            ] else if ((material.sourceRef ?? '').trim().isNotEmpty &&
+                material.kind == 'link') ...[
               InkWell(
-                onTap: material.kind == 'link' ? onOpenRef : null,
+                onTap: onOpenRef,
                 child: Row(
                   children: [
-                    Icon(
-                      material.kind == 'link'
-                          ? Icons.link_rounded
-                          : Icons.attach_file_rounded,
-                      size: 18,
-                      color: t.inkSoft,
-                    ),
+                    Icon(Icons.link_rounded, size: 18, color: t.inkSoft),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
@@ -778,17 +875,13 @@ class _MaterialCard extends StatelessWidget {
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: QsType.small(t).copyWith(
-                          color:
-                              material.kind == 'link' ? studyTurquoise : t.ink,
-                          decoration: material.kind == 'link'
-                              ? TextDecoration.underline
-                              : null,
+                          color: studyTurquoise,
+                          decoration: TextDecoration.underline,
                         ),
                       ),
                     ),
-                    if (material.kind == 'link')
-                      Icon(Icons.open_in_new_rounded,
-                          size: 16, color: t.inkFaint),
+                    Icon(Icons.open_in_new_rounded,
+                        size: 16, color: t.inkFaint),
                   ],
                 ),
               ),
@@ -926,6 +1019,112 @@ class _MaterialCard extends StatelessWidget {
           ],
         ],
       ),
+    );
+  }
+}
+
+/// The saved-file row inside a material card: name/size, «محفوظ حتى»
+/// and افتح/نزّل when the server holds the file; an honest notice
+/// when it does not (legacy name-only row, not ready, or expired).
+class _MaterialFileBlock extends StatelessWidget {
+  const _MaterialFileBlock({
+    required this.material,
+    required this.busy,
+    required this.expired,
+    required this.onOpenFile,
+  });
+
+  final StudyMaterial material;
+  final bool busy;
+  final bool expired;
+  final VoidCallback onOpenFile;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final file = material.file;
+    final name = (file?.name.isNotEmpty ?? false)
+        ? file!.name
+        : (material.sourceRef ?? '').trim();
+    final until = material.visibleUntil?.toLocal();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        InkWell(
+          onTap: material.hasReadyFile && !expired && !busy
+              ? onOpenFile
+              : null,
+          child: Row(
+            children: [
+              Icon(Icons.attach_file_rounded, size: 18, color: t.inkSoft),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  [
+                    if (name.isNotEmpty) name else 'ملف',
+                    if (file != null && file.sizeLabel.isNotEmpty)
+                      file.sizeLabel,
+                  ].join(' • '),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: QsType.small(t).copyWith(
+                    color: material.hasReadyFile && !expired
+                        ? studyTurquoise
+                        : t.ink,
+                    decoration: material.hasReadyFile && !expired
+                        ? TextDecoration.underline
+                        : null,
+                  ),
+                ),
+              ),
+              if (material.hasReadyFile && !expired)
+                Icon(Icons.open_in_new_rounded, size: 16, color: t.inkFaint),
+            ],
+          ),
+        ),
+        const SizedBox(height: 6),
+        if (material.hasReadyFile && !expired) ...[
+          Text(
+            until == null
+                ? 'الملف محفوظ مربوط بالعنصر ده.'
+                : 'محفوظ حتى ${until.day}/${until.month}/${until.year}',
+            style: QsType.micro(t),
+          ),
+          const SizedBox(height: QsSpace.sm),
+          Row(
+            children: [
+              Expanded(
+                child: QsQuietButton(
+                  label: busy ? 'بنجهّز الملف…' : 'افتح',
+                  icon: Icons.open_in_new_rounded,
+                  height: 44,
+                  onPressed: busy ? null : onOpenFile,
+                ),
+              ),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: QsGhostButton(
+                  label: 'نزّل',
+                  icon: Icons.download_rounded,
+                  height: 44,
+                  onPressed: busy ? null : onOpenFile,
+                ),
+              ),
+            ],
+          ),
+        ] else
+          Text(
+            expired
+                ? 'مدة حفظ الملف خلصت، فمش متاح للفتح دلوقتي. '
+                    'ارفعه تاني من «عدّل العنصر» عشان يرجع محفوظ.'
+                : file != null
+                    ? 'الملف لسه مش جاهز أو مش محفوظ دلوقتي. '
+                        'ارفعه تاني من «عدّل العنصر».'
+                    : 'العنصر ده اتسجل باسم ملف بس، والملف نفسه مش محفوظ هنا. '
+                        'عدّل العنصر وارفع الملف عشان يتحفظ ويتفتح من هنا.',
+            style: QsType.small(t).copyWith(color: t.brick, height: 1.6),
+          ),
+      ],
     );
   }
 }
@@ -1210,6 +1409,15 @@ class _MaterialFormSheetState extends State<_MaterialFormSheet> {
   String? _error;
   bool _errorUpgrade = false;
   bool _saving = false;
+  bool _picking = false;
+  CosmoAttachment? _picked;
+  double? _uploadProgress;
+
+  bool get _existingReadyFile => widget.existing?.hasReadyFile ?? false;
+  bool get _legacyFile =>
+      widget.existing != null &&
+      widget.existing!.kind == 'file' &&
+      !_existingReadyFile;
 
   @override
   void dispose() {
@@ -1217,6 +1425,33 @@ class _MaterialFormSheetState extends State<_MaterialFormSheet> {
     _refController.dispose();
     _noteController.dispose();
     super.dispose();
+  }
+
+  Future<void> _pickFile() async {
+    if (_picking || _saving) return;
+    setState(() => _picking = true);
+    try {
+      final picked = await CosmoAttachments.pick();
+      if (!mounted || picked == null) return;
+      final error =
+          CosmoAttachments.studyFileError(picked.name, picked.sizeBytes);
+      setState(() {
+        _picked = error == null ? picked : null;
+        _error = error;
+        _errorUpgrade = false;
+        // Title autofill from the file name, only over an empty field.
+        if (error == null && _titleController.text.trim().isEmpty) {
+          final dot = picked.name.lastIndexOf('.');
+          final stem = dot > 0 ? picked.name.substring(0, dot) : picked.name;
+          _titleController.text =
+              stem.replaceAll(RegExp(r'[_-]+'), ' ').trim();
+        }
+      });
+    } on CosmoAttachmentException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } finally {
+      if (mounted) setState(() => _picking = false);
+    }
   }
 
   Future<void> _save() async {
@@ -1231,30 +1466,61 @@ class _MaterialFormSheetState extends State<_MaterialFormSheet> {
       setState(() => _error = 'الرابط لازم يبدأ بـ https:// عشان يتفتح بأمان.');
       return;
     }
+    if (_kind == 'file' && _picked == null && !_existingReadyFile) {
+      setState(() => _error = _legacyFile
+          ? 'العنصر ده كان متسجل باسم ملف بس. اختر الملف نفسه عشان يتحفظ هنا.'
+          : 'اختر ملفًا الأول عشان يترفع ويتحفظ مربوط بالعنصر ده.');
+      return;
+    }
     setState(() {
       _saving = true;
       _error = null;
+      _uploadProgress = _kind == 'file' && _picked != null ? 0 : null;
     });
     final existing = widget.existing;
-    final result = existing == null
-        ? await widget.controller.addMaterial(
-            subject: widget.subject,
-            type: _type,
-            kind: _kind,
-            title: title,
-            sourceRef: _kind == 'note' || ref.isEmpty ? null : ref,
-            note: note.isEmpty ? null : note,
-          )
-        : await widget.controller.updateMaterial(
-            material: existing,
-            type: _type,
-            kind: _kind,
-            title: title,
-            sourceRef: _kind == 'note' || ref.isEmpty ? null : ref,
-            note: note.isEmpty ? null : note,
-          );
+    final StudyWriteResult result;
+    if (_kind == 'file' && _picked != null) {
+      result = await widget.controller.uploadMaterialFile(
+        subject: widget.subject,
+        existing: existing,
+        type: _type,
+        title: title,
+        note: note.isEmpty ? null : note,
+        picked: _picked!,
+        bytes: base64Decode(_picked!.data),
+        onProgress: (fraction) {
+          if (mounted) setState(() => _uploadProgress = fraction);
+        },
+      );
+    } else if (existing == null) {
+      result = await widget.controller.addMaterial(
+        subject: widget.subject,
+        type: _type,
+        kind: _kind,
+        title: title,
+        sourceRef: _kind == 'link' ? ref : null,
+        note: note.isEmpty ? null : note,
+      );
+    } else {
+      result = await widget.controller.updateMaterial(
+        material: existing,
+        type: _type,
+        kind: _kind,
+        title: title,
+        // Keeping the saved file: metadata only, its name stays the ref.
+        sourceRef: switch (_kind) {
+          'link' => ref,
+          'file' => existing.file?.name ?? existing.sourceRef,
+          _ => null,
+        },
+        note: note.isEmpty ? null : note,
+      );
+    }
     if (!mounted) return;
-    setState(() => _saving = false);
+    setState(() {
+      _saving = false;
+      _uploadProgress = null;
+    });
     if (studyResultOk(result, widget.onNotice)) {
       Navigator.of(context).pop();
     } else {
@@ -1314,19 +1580,99 @@ class _MaterialFormSheetState extends State<_MaterialFormSheet> {
             ),
             if (_kind == 'file') ...[
               const SizedBox(height: QsSpace.md),
-              StudyField(
-                label: 'اسم الملف',
-                controller: _refController,
-                hint: 'مثال: anatomy-lecture-3.pdf',
-                maxLength: 500,
+              if (_legacyFile && _picked == null) ...[
+                Text(
+                  'العنصر ده كان متسجل باسم «${widget.existing!.sourceRef ?? ''}» بس، '
+                  'والملف نفسه مش محفوظ. اختر الملف عشان يتحفظ هنا ويتفتح '
+                  'ويتبعت لكوزمو والاختبار.',
+                  style:
+                      QsType.small(t).copyWith(color: t.brick, height: 1.6),
+                ),
+                const SizedBox(height: QsSpace.sm),
+              ],
+              if (_picked != null)
+                Row(
+                  children: [
+                    const QsIconTile(
+                        icon: Icons.attach_file_rounded, size: 36),
+                    const SizedBox(width: QsSpace.sm),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(_picked!.name,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: QsType.body(t)),
+                          Text(_picked!.sizeLabel, style: QsType.micro(t)),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: _saving
+                          ? null
+                          : () => setState(() => _picked = null),
+                      icon: const Icon(Icons.close_rounded, size: 20),
+                      color: t.inkFaint,
+                      tooltip: 'شيل الملف المختار',
+                    ),
+                  ],
+                )
+              else if (_existingReadyFile)
+                Row(
+                  children: [
+                    const QsIconTile(
+                        icon: Icons.attach_file_rounded, size: 36),
+                    const SizedBox(width: QsSpace.sm),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(widget.existing!.file!.name,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: QsType.body(t)),
+                          Text(
+                            [
+                              if (widget.existing!.file!.sizeLabel.isNotEmpty)
+                                widget.existing!.file!.sizeLabel,
+                              'محفوظ — اختر ملفًا تاني لو عايز تستبدله',
+                            ].join(' • '),
+                            style: QsType.micro(t),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              const SizedBox(height: QsSpace.sm),
+              QsQuietButton(
+                label: _picking
+                    ? 'بنفتح اختيار الملفات…'
+                    : _picked != null || _existingReadyFile
+                        ? 'استبدل الملف'
+                        : 'اختر ملفًا',
+                icon: Icons.upload_file_rounded,
+                height: 46,
+                onPressed: _picking || _saving ? null : _pickFile,
               ),
               const SizedBox(height: 6),
               Text(
-                'الملف نفسه بيترفع من مسار الإنشاء أو كوزمو وبيتمسح بعد '
-                '3 ساعات/3 أيام، وهنا بيتحفظ اسمه وملاحظتك عنه مربوطين '
-                'بالعنصر ده.',
+                'الملف بيترفع ويتحفظ مربوط بالعنصر ده لحد نهاية مدة '
+                'حفظ باقتك، وتقدر تفتحه وتنزّله وتشرحه بكوزمو وتعمل '
+                'عليه اختبار. المدعوم: PDF وWord وExcel وPowerPoint '
+                'ونص وصور، لحد 10 ميجابايت.',
                 style: QsType.micro(t).copyWith(height: 1.6),
               ),
+              if (_uploadProgress != null) ...[
+                const SizedBox(height: QsSpace.sm),
+                QsProgressBar(
+                  value: (_uploadProgress! * 100).round(),
+                  total: 100,
+                  remainingLabel:
+                      'بنرفع الملف… ${(_uploadProgress! * 100).round()}%',
+                ),
+              ],
             ],
             if (_kind == 'link') ...[
               const SizedBox(height: QsSpace.md),
@@ -1370,12 +1716,13 @@ class _MaterialFormSheetState extends State<_MaterialFormSheet> {
                   : 'احفظ التعديل',
               icon: Icons.add_rounded,
               busy: _saving,
-              onPressed: _save,
+              onPressed: _saving || _picking ? null : _save,
             ),
             const SizedBox(height: QsSpace.sm),
             QsGhostButton(
               label: 'إلغاء',
-              onPressed: () => Navigator.of(context).pop(),
+              onPressed:
+                  _saving ? null : () => Navigator.of(context).pop(),
             ),
           ],
         ),

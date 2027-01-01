@@ -14,6 +14,7 @@ import 'package:flutter/foundation.dart';
 import '../data/quizspace_repository.dart';
 import '../models/study_subjects_models.dart';
 import 'connectivity_service.dart';
+import 'cosmo_attachments.dart';
 import 'study_subjects_store.dart';
 
 /// What a write wants the screen to say: nothing, or an Arabic line
@@ -367,6 +368,78 @@ class StudySubjectsController extends ChangeNotifier {
                 sourceRef: sourceRef,
                 note: note,
               ));
+
+  /// Save a kind=file material with a real upload: reserve → chunked
+  /// PUT (progress to the form) → finalize, then re-read the hub.
+  /// [existing] replaces that material's file in place; a failure
+  /// after reserve cancels the reservation best-effort so nothing
+  /// half-saved lingers.
+  Future<StudyWriteResult> uploadMaterialFile({
+    required StudySubject subject,
+    StudyMaterial? existing,
+    required StudyMaterialType type,
+    required String title,
+    String? note,
+    required CosmoAttachment picked,
+    required List<int> bytes,
+    void Function(double fraction)? onProgress,
+  }) async {
+    final busyKey = 'material-file-${existing?.id ?? subject.id}';
+    if (_busyKeys.contains(busyKey)) return studyWriteOk;
+    try {
+      CosmoAttachments.validateStudyFile(picked.name, bytes.length);
+    } on CosmoAttachmentException catch (error) {
+      return (error: error.message, upgrade: false);
+    }
+    _busyKeys.add(busyKey);
+    _notify();
+    String? reservedId;
+    try {
+      final reservation = await repository.reserveStudyFile(
+        subjectId: subject.id,
+        materialType: type,
+        title: title,
+        note: note,
+        fileName: picked.name,
+        mimeType: picked.mimeType,
+        sizeBytes: bytes.length,
+        materialId: existing?.id,
+      );
+      reservedId = reservation.materialId;
+      await repository.uploadStudyFileBytes(
+        uploadUrl: reservation.uploadUrl,
+        bytes: bytes,
+        mimeType: picked.mimeType,
+        onProgress: onProgress ?? (_) {},
+      );
+      await repository.finalizeStudyFile(reservation.materialId);
+    } catch (error) {
+      if (reservedId != null) {
+        try {
+          await repository.cancelStudyFile(reservedId);
+        } catch (_) {
+          // Best-effort: the original failure is the one to report.
+        }
+      }
+      _busyKeys.remove(busyKey);
+      _notify();
+      return _resultFor(error);
+    }
+    _busyKeys.remove(busyKey);
+    await _load();
+    return studyWriteOk;
+  }
+
+  /// Signed URL for «افتح/نزّل». Throws MobileSessionException with
+  /// Arabic copy (expired/missing included) for the screen to show.
+  Future<StudyFileDownloadInfo> studyFileDownloadUrl(StudyMaterial material) =>
+      repository.studyFileDownloadUrl(material.id);
+
+  /// Saved bytes for «اشرحلي»/«اعملّي اختبار». Same error contract.
+  Future<({StudyFileDownloadInfo info, List<int> bytes})>
+  downloadMaterialFileBytes(StudyMaterial material) =>
+      repository.downloadStudyFileBytes(material.id);
+
 
   Future<StudyWriteResult> deleteMaterial(StudyMaterial material) => _write(
       'material-delete-${material.id}',

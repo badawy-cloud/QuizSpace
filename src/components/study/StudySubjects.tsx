@@ -1,20 +1,22 @@
 import React from 'react';
 import {
-  Archive, BookOpen, Calculator, Check, ChevronDown, Code2, Dumbbell, FileText,
+  Archive, BookOpen, Calculator, Check, ChevronDown, Code2, Download, Dumbbell, FileText,
   FlaskConical, Globe2, HeartPulse, Languages, Leaf, Link2, ListChecks, Loader2,
   MoreHorizontal, Music, NotebookPen, Palette, Pencil, Play, Plus, Scale,
-  Sparkles, Trash2, X,
+  Sparkles, Trash2, Upload, X,
 } from 'lucide-react';
 import { askAI } from '../../services/aiWorkerClient';
 import {
   addStudyExplanation, addStudyMaterial, clearPendingQuizLink, deleteStudyExplanation,
-  deleteStudyMaterial, deleteStudySubject, fetchStudyHub, groupMaterialsByType,
+  deleteStudyMaterial, deleteStudySubject, fetchStudyFileBytes, fetchStudyHub,
+  formatStudyFileSize, groupMaterialsByType,
   isLimitError, linkStudyMaterialQuiz, MATERIAL_TYPE_LABEL, progressOf,
   readPendingQuizLink, rememberPendingQuizLink, setStudyMaterialCompleted,
-  setStudyMonthFocus, STUDY_COLORS, STUDY_ICON_KEYS, StudyHubError,
-  studyErrorMessage, TIER_LABEL, unlinkStudyMaterialQuiz, updateStudyMaterial,
-  upsertStudySubject,
-  type StudyHubData, type StudyMaterial, type StudyMaterialKind,
+  setStudyMonthFocus, stashStudyQuizFile, STUDY_COLORS, STUDY_FILE_ACCEPT,
+  STUDY_ICON_KEYS, StudyHubError, studyErrorMessage, studyFileToAttachment,
+  studyTitleFromFileName, TIER_LABEL, unlinkStudyMaterialQuiz, updateStudyMaterial,
+  uploadStudyMaterialFile, upsertStudySubject, validateStudyFile,
+  type StudyHubData, type StudyMaterial, type StudyMaterialFile, type StudyMaterialKind,
   type StudyMaterialType, type StudySubject,
 } from '../../lib/studyHubV2';
 import type { Quiz, QuizCompletion } from '../../types';
@@ -69,11 +71,25 @@ export default function StudySubjects({ userId, quizzes, completions, onStartQui
   const [materialForm, setMaterialForm] = React.useState<null | {
     subjectId: string; editingId: string | null; materialType: StudyMaterialType;
     kind: StudyMaterialKind; title: string; sourceRef: string; note: string;
+    /** Newly picked file to upload on submit (replace when editing). */
+    pickedFile: File | null;
+    fileError: string;
+    uploading: boolean;
+    uploadPercent: number | null;
+    dragActive: boolean;
+    /** The ready stored file of the material being edited, if any. */
+    existingFile: StudyMaterialFile | null;
+    existingVisibleUntil: string | null;
+    /** Legacy name-only file (no bytes stored) awaiting a real upload. */
+    legacyFileName: string | null;
   }>(null);
+  const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const [fileAction, setFileAction] = React.useState<null | { materialId: string; action: 'open' | 'download' }>(null);
+  const [quizPrepId, setQuizPrepId] = React.useState<string | null>(null);
   const [focusDraft, setFocusDraft] = React.useState<string | null>(null);
   const [explain, setExplain] = React.useState<null | {
     subject: StudySubject; material: StudyMaterial;
-    state: 'asking' | 'done' | 'failed'; text: string; saved: boolean;
+    state: 'asking' | 'done' | 'failed'; text: string; saved: boolean; errorText: string;
   }>(null);
   const [busy, setBusy] = React.useState(false);
 
@@ -99,7 +115,11 @@ export default function StudySubjects({ userId, quizzes, completions, onStartQui
 
   const fail = (err: unknown) => {
     const code = err instanceof StudyHubError ? err.code : 'unknown';
-    setNotice({ text: studyErrorMessage(code, hub?.limits ?? null), upgrade: isLimitError(code) });
+    const arabic = err instanceof StudyHubError ? err.arabicMessage : null;
+    setNotice({
+      text: arabic ?? studyErrorMessage(code, hub?.limits ?? null),
+      upgrade: isLimitError(code),
+    });
   };
 
   const run = async (action: () => Promise<void>, success?: string) => {
@@ -161,27 +181,148 @@ export default function StudySubjects({ userId, quizzes, completions, onStartQui
     explanationsOf(subjectId).filter((e) => !e.material_id);
 
   const askExplain = async (subject: StudySubject, material: StudyMaterial) => {
-    setExplain({ subject, material, state: 'asking', text: '', saved: false });
+    setExplain({ subject, material, state: 'asking', text: '', saved: false, errorText: '' });
     try {
-      const { text } = await askAI(
-        `اشرحلي ${MATERIAL_TYPE_LABEL[material.material_type]} «${material.title}» من مادة «${subject.name}» شرح مذاكرة واضح بالمصري: الفكرة الأساسية، أهم النقط اللي بتيجي في الامتحان، ومثال سريع.`,
-        { currentPage: 'study-hub' },
-      );
+      // A ready stored file is explained FROM ITS BYTES: download them and
+      // attach to askAI in Cosmo's own attachment shape. If the download
+      // fails we say so — never silently explain from the title alone.
+      let attachment: Awaited<ReturnType<typeof studyFileToAttachment>> | undefined;
+      let prompt = `اشرحلي ${MATERIAL_TYPE_LABEL[material.material_type]} «${material.title}» من مادة «${subject.name}» شرح مذاكرة واضح بالمصري: الفكرة الأساسية، أهم النقط اللي بتيجي في الامتحان، ومثال سريع.`;
+      if (material.kind === 'file' && material.file?.ready) {
+        const { file } = await fetchStudyFileBytes(material.id);
+        attachment = await studyFileToAttachment(file);
+        prompt = `اشرحلي من الملف المرفق «${file.name}» — ده ${MATERIAL_TYPE_LABEL[material.material_type]} «${material.title}» من مادة «${subject.name}». اقرأ الملف نفسه واشرح محتواه شرح مذاكرة واضح بالمصري: الفكرة الأساسية، أهم النقط اللي بتيجي في الامتحان، ومثال سريع من الملف.`;
+      }
+      const { text } = await askAI(prompt, {
+        currentPage: 'study-hub',
+        ...(attachment ? { attachment } : {}),
+      });
       if (!text?.trim()) throw new Error('empty');
-      setExplain({ subject, material, state: 'done', text: text.trim(), saved: false });
-    } catch {
-      setExplain({ subject, material, state: 'failed', text: '', saved: false });
+      setExplain({ subject, material, state: 'done', text: text.trim(), saved: false, errorText: '' });
+    } catch (err) {
+      setExplain({
+        subject, material, state: 'failed', text: '', saved: false,
+        errorText: err instanceof StudyHubError ? (err.arabicMessage ?? '') : '',
+      });
     }
   };
 
-  const startCreateQuiz = (subject: StudySubject, material: StudyMaterial) => {
+  const startCreateQuiz = async (subject: StudySubject, material: StudyMaterial) => {
     rememberPendingQuizLink({
       subjectId: subject.id, subjectName: subject.name,
       materialId: material.id, materialTitle: material.title,
       startedAt: new Date().toISOString(),
     });
+    if (material.kind === 'file' && material.file?.ready) {
+      // The actual stored file goes to the create-from-file page (module
+      // handoff; QuizCreator takes it on mount) so count/types/instruction
+      // are still the member's own choices on the normal user path.
+      setQuizPrepId(material.id);
+      setNotice(null);
+      try {
+        const { file } = await fetchStudyFileBytes(material.id);
+        stashStudyQuizFile({ file, subjectName: subject.name, materialTitle: material.title });
+        try {
+          // Existing one-shot hint QuizCreator reads: lands on generate-file
+          // (it re-points image files to generate-image itself).
+          localStorage.setItem('quizspace_create_mode', 'ocr');
+          localStorage.removeItem('quiz_prefill_topic');
+        } catch { /* blocked: chooser still opens, handoff still held */ }
+        onNavigate('create');
+      } catch (err) {
+        clearPendingQuizLink();
+        fail(err);
+      } finally {
+        setQuizPrepId(null);
+      }
+      return;
+    }
     try { localStorage.setItem('quiz_prefill_topic', `${subject.name} — ${material.title}`); } catch { /* blocked */ }
     onNavigate('create');
+  };
+
+  /** افتح: signed URL -> blob -> object URL in a new tab (real bytes). */
+  const openStudyFile = async (material: StudyMaterial) => {
+    const win = window.open('', '_blank');
+    setFileAction({ materialId: material.id, action: 'open' });
+    setNotice(null);
+    try {
+      const { file } = await fetchStudyFileBytes(material.id);
+      const url = URL.createObjectURL(file);
+      if (win) {
+        win.location.href = url;
+      } else {
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.target = '_blank';
+        anchor.rel = 'noreferrer';
+        anchor.click();
+      }
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (err) {
+      win?.close();
+      fail(err);
+    } finally {
+      setFileAction(null);
+    }
+  };
+
+  /** نزّل: same bytes, saved under the stored file name. */
+  const downloadStudyFile = async (material: StudyMaterial) => {
+    setFileAction({ materialId: material.id, action: 'download' });
+    setNotice(null);
+    try {
+      const { file } = await fetchStudyFileBytes(material.id);
+      const url = URL.createObjectURL(file);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = file.name;
+      anchor.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (err) {
+      fail(err);
+    } finally {
+      setFileAction(null);
+    }
+  };
+
+  const openMaterialForm = (subjectId: string, materialType: StudyMaterialType, material?: StudyMaterial) => {
+    setMaterialForm({
+      subjectId,
+      editingId: material?.id ?? null,
+      materialType: material?.material_type ?? materialType,
+      kind: material?.kind ?? 'file',
+      title: material?.title ?? '',
+      sourceRef: material?.source_ref ?? '',
+      note: material?.note ?? '',
+      pickedFile: null,
+      fileError: '',
+      uploading: false,
+      uploadPercent: null,
+      dragActive: false,
+      existingFile: material?.file?.ready ? material.file : null,
+      existingVisibleUntil: material?.file?.ready ? material.visible_until : null,
+      legacyFileName: material && material.kind === 'file' && !material.file?.ready
+        ? (material.file?.name || material.source_ref || null)
+        : null,
+    });
+  };
+
+  const pickStudyFile = (picked: File | null) => {
+    if (!picked) return;
+    const validation = validateStudyFile(picked);
+    setMaterialForm((current) => {
+      if (!current) return current;
+      if (!validation.ok) return { ...current, pickedFile: null, fileError: validation.error };
+      return {
+        ...current,
+        pickedFile: picked,
+        fileError: '',
+        // Title autofill from the file name, only while the member hasn't
+        // typed one of their own.
+        title: current.title.trim() ? current.title : studyTitleFromFileName(picked.name),
+      };
+    });
   };
 
   /** Optimistic مكتمل/غير مكتمل: flip locally (progress rolls up at once),
@@ -343,7 +484,7 @@ export default function StudySubjects({ userId, quizzes, completions, onStartQui
             </a>
           )}
           <button type="button" aria-label={`تعديل ${material.title}`}
-            onClick={() => setMaterialForm({ subjectId: subject.id, editingId: material.id, materialType: material.material_type, kind: material.kind, title: material.title, sourceRef: material.source_ref ?? '', note: material.note ?? '' })}
+            onClick={() => openMaterialForm(subject.id, material.material_type, material)}
             className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800">
             <Pencil className="h-4 w-4" />
           </button>
@@ -357,6 +498,40 @@ export default function StudySubjects({ userId, quizzes, completions, onStartQui
             <Trash2 className="h-4 w-4" />
           </button>
         </div>
+
+        {material.kind === 'file' && (
+          material.file?.ready ? (
+            <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl bg-[#007472]/5 p-2.5 dark:bg-slate-900/60">
+              <FileText className="h-4 w-4 shrink-0 text-[#007472] dark:text-[#2AC3BB]" />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm font-black text-slate-900 dark:text-white" dir="auto">{material.file.name}</span>
+                <span className="block text-[11px] font-bold text-slate-400">
+                  {formatStudyFileSize(material.file.size)} · محفوظ حتى {fmtDate(material.visible_until)}
+                </span>
+              </span>
+              <button type="button" disabled={fileAction?.materialId === material.id}
+                onClick={() => void openStudyFile(material)}
+                className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl bg-[#007472] px-3.5 text-xs font-black text-white hover:bg-[#005E5C] disabled:opacity-50">
+                {fileAction?.materialId === material.id && fileAction.action === 'open'
+                  ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                افتح
+              </button>
+              <button type="button" disabled={fileAction?.materialId === material.id}
+                onClick={() => void downloadStudyFile(material)}
+                className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl border border-[#007472]/40 px-3.5 text-xs font-black text-[#007472] hover:bg-[#007472]/10 disabled:opacity-50 dark:text-[#2AC3BB]">
+                {fileAction?.materialId === material.id && fileAction.action === 'download'
+                  ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+                نزّل
+              </button>
+            </div>
+          ) : (
+            <p className="mt-3 rounded-xl bg-amber-50 p-2.5 text-xs font-bold leading-6 text-amber-900 dark:bg-amber-500/10 dark:text-amber-200">
+              {material.file
+                ? `الملف «${material.file.name}» لسه مش جاهز عندنا — ارفع الملف من تعديل عشان يتحفظ هنا فعلًا.`
+                : `الملف ده محفوظ بالاسم بس${material.source_ref ? ` («${material.source_ref}»)` : ''} من قبل ما الرفع المباشر يبقى موجود — ارفع الملف نفسه من تعديل عشان تقدر تفتحه وتنزّله وتشرحه وتعمل منه اختبار.`}
+            </p>
+          )
+        )}
 
         {/* شروحات ال{typeLabel} دي */}
         <div className="mt-3 border-t border-dashed border-[#E7DDCE] pt-3 dark:border-slate-800">
@@ -412,9 +587,12 @@ export default function StudySubjects({ userId, quizzes, completions, onStartQui
               اختبارات ال{typeLabel} ({material.quizzes.length})
             </span>
             <span className="ms-auto flex flex-wrap gap-2">
-              <button type="button" onClick={() => startCreateQuiz(subject, material)}
-                className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-[#EE8361] px-3.5 text-xs font-black text-[#14100c] hover:brightness-110">
-                <ListChecks className="h-4 w-4" /> اعملّي اختبار
+              <button type="button" disabled={quizPrepId === material.id}
+                onClick={() => void startCreateQuiz(subject, material)}
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-[#EE8361] px-3.5 text-xs font-black text-[#14100c] hover:brightness-110 disabled:opacity-50">
+                {quizPrepId === material.id
+                  ? <><Loader2 className="h-4 w-4 animate-spin" /> بنجيب الملف…</>
+                  : <><ListChecks className="h-4 w-4" /> اعملّي اختبار</>}
               </button>
               <button type="button" aria-expanded={linkPicker?.materialId === material.id}
                 onClick={() => setLinkPicker(linkPicker?.materialId === material.id ? null : { materialId: material.id, quizId: '' })}
@@ -503,7 +681,8 @@ export default function StudySubjects({ userId, quizzes, completions, onStartQui
           «اشرحلي» بيتحسب طلب كوزمو من حدّك اليومي ({limits.cosmo_per_day} في باقة {TIER_LABEL[limits.tier]})،
           و«اعملّي اختبار» بيروح لمسار الإنشاء العادي بنفس حدود الملفات اليومية ({limits.files_per_day} مرة).
           الشروحات والعناصر محفوظة {limits.retention_days} يوم في باقتك، وحد المادة {limits.materials_per_subject} عنصر
-          و{limits.explanations_per_subject} شرح.
+          و{limits.explanations_per_subject} شرح. والملف اللي بترفعه جوّه المحاضرة/السكشن بيتحفظ فعلًا عندنا
+          ومكتوب عليه «محفوظ حتى» تاريخه — تفتحه وتنزّله و«اشرحلي» بيقراه نفسه و«اعملّي اختبار» بيولّد منه.
         </p>
         <div className="mt-4 flex gap-2" role="tablist" aria-label="محاضرات وسكاشن المادة">
           {tabs.map((tab) => (
@@ -530,7 +709,7 @@ export default function StudySubjects({ userId, quizzes, completions, onStartQui
             </div>
           )}
           <button type="button" disabled={busy}
-            onClick={() => setMaterialForm({ subjectId: subject.id, editingId: null, materialType: detailTab, kind: 'note', title: '', sourceRef: '', note: '' })}
+            onClick={() => openMaterialForm(subject.id, detailTab)}
             className="mt-4 inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#007472] px-5 text-sm font-black text-white hover:bg-[#005E5C] disabled:opacity-50">
             <Plus className="h-4 w-4" /> ضيف {MATERIAL_TYPE_LABEL[detailTab]} ({mats.length}/{limits.materials_per_subject})
           </button>
@@ -716,14 +895,19 @@ export default function StudySubjects({ userId, quizzes, completions, onStartQui
           </div>
           {explain.state === 'asking' && (
             <p className="mt-3 flex items-center gap-2 text-sm font-bold text-slate-600 dark:text-slate-300">
-              <Loader2 className="h-5 w-5 animate-spin" /> كوزمو بيجهز الشرح… ده بيتحسب طلب من حدّك اليومي ({limits.cosmo_per_day}).
+              <Loader2 className="h-5 w-5 animate-spin" />
+              {explain.material.kind === 'file' && explain.material.file?.ready
+                ? `بنبعت ملف «${explain.material.file.name}» لكوزمو يقراه ويشرح منه…`
+                : 'كوزمو بيجهز الشرح…'}
+              {' '}ده بيتحسب طلب من حدّك اليومي ({limits.cosmo_per_day}).
             </p>
           )}
           {explain.state === 'failed' && (
             <div className="mt-3">
               <p className="text-sm font-bold leading-7 text-slate-600 dark:text-slate-300" role="alert">
-                كوزمو ما قدرش يرد المرة دي — ممكن يكون حدّك اليومي ({limits.cosmo_per_day} طلب) خلص، أو الاتصال وقع.
-                ما اتحفظش شرح فاضي، وموادك زي ما هي.
+                {explain.errorText
+                  ? `${explain.errorText} ما اتعملش شرح من العنوان بس — الشرح لازم يبقى من الملف نفسه.`
+                  : `كوزمو ما قدرش يرد المرة دي — ممكن يكون حدّك اليومي (${limits.cosmo_per_day} طلب) خلص، أو الاتصال وقع. ما اتحفظش شرح فاضي، وموادك زي ما هي.`}
               </p>
               <button type="button" onClick={() => void askExplain(explain.subject, explain.material)}
                 className="mt-3 min-h-11 rounded-xl bg-[#007472] px-5 text-sm font-black text-white hover:bg-[#005E5C]">
@@ -825,26 +1009,74 @@ export default function StudySubjects({ userId, quizzes, completions, onStartQui
           onSubmit={(e) => {
             e.preventDefault();
             const form = materialForm;
-            void run(async () => {
-              if (form.editingId) {
-                // In-place update: explanations, quiz links and completion stay.
-                await updateStudyMaterial({
-                  materialId: form.editingId, kind: form.kind, materialType: form.materialType,
-                  title: form.title.trim(), sourceRef: form.sourceRef.trim() || null,
-                  note: form.note.trim() || null,
+            if (form.uploading) return;
+            if (form.kind === 'file' && !form.pickedFile && !form.existingFile && !form.legacyFileName) {
+              setMaterialForm({ ...form, fileError: 'اختر ملف الأول — اسحبه هنا أو دوس على مكان الرفع.' });
+              return;
+            }
+            setBusy(true);
+            setNotice(null);
+            void (async () => {
+              try {
+                if (form.kind === 'file' && form.pickedFile) {
+                  // reserve -> PUT bytes (real %) -> finalize; failure cancels
+                  // the pending upload server-side (see uploadStudyMaterialFile).
+                  setMaterialForm((current) => (current
+                    ? { ...current, uploading: true, uploadPercent: 0, fileError: '' }
+                    : current));
+                  await uploadStudyMaterialFile({
+                    subjectId: form.subjectId,
+                    materialType: form.materialType,
+                    title: form.title.trim(),
+                    note: form.note.trim() || null,
+                    file: form.pickedFile,
+                    materialId: form.editingId,
+                  }, (percent) => setMaterialForm((current) => (current
+                    ? { ...current, uploadPercent: percent }
+                    : current)));
+                } else if (form.editingId) {
+                  // Metadata-only edit (incl. ready file kept as-is, legacy
+                  // name kept): explanations, quiz links, completion stay.
+                  await updateStudyMaterial({
+                    materialId: form.editingId, kind: form.kind, materialType: form.materialType,
+                    title: form.title.trim(),
+                    // For kind=file this preserves the stored reference
+                    // untouched; the file itself only changes via replace.
+                    sourceRef: form.sourceRef.trim() || null,
+                    note: form.note.trim() || null,
+                  });
+                } else {
+                  await addStudyMaterial({
+                    subjectId: form.subjectId, kind: form.kind, materialType: form.materialType,
+                    title: form.title.trim(), sourceRef: form.sourceRef.trim() || null,
+                    note: form.note.trim() || null,
+                  });
+                }
+                setDetailTab(form.materialType);
+                setMaterialForm(null);
+                await reload();
+                setNotice({
+                  text: form.kind === 'file' && form.pickedFile
+                    ? (form.editingId
+                      ? 'اترفع الملف الجديد واستبدل القديم — هتلاقيه في الكارت محفوظ حتى تاريخه.'
+                      : `اترفعت ال${MATERIAL_TYPE_LABEL[form.materialType]} بملفها — هتلاقي جواها الشرح والاختبارات وزر افتح/نزّل.`)
+                    : form.editingId
+                      ? `اتعدلت ال${MATERIAL_TYPE_LABEL[form.materialType]}.`
+                      : `اتضافت ال${MATERIAL_TYPE_LABEL[form.materialType]} — هتلاقي جواها الشرح والاختبارات.`,
+                  upgrade: false,
                 });
-              } else {
-                await addStudyMaterial({
-                  subjectId: form.subjectId, kind: form.kind, materialType: form.materialType,
-                  title: form.title.trim(), sourceRef: form.sourceRef.trim() || null,
-                  note: form.note.trim() || null,
-                });
+              } catch (err) {
+                setMaterialForm((current) => (current
+                  ? {
+                    ...current, uploading: false, uploadPercent: null,
+                    fileError: err instanceof StudyHubError ? (err.arabicMessage ?? '') : '',
+                  }
+                  : current));
+                fail(err);
+              } finally {
+                setBusy(false);
               }
-              setDetailTab(form.materialType);
-              setMaterialForm(null);
-            }, materialForm.editingId
-              ? `اتعدلت ال${MATERIAL_TYPE_LABEL[materialForm.materialType]}.`
-              : `اتضافت ال${MATERIAL_TYPE_LABEL[materialForm.materialType]} — هتلاقي جواها الشرح والاختبارات.`);
+            })();
           }}>
           <h3 className="text-base font-black text-slate-900 dark:text-white">
             {materialForm.editingId ? 'تعديل' : 'إضافة'} {MATERIAL_TYPE_LABEL[materialForm.materialType]} في المادة
@@ -852,9 +1084,9 @@ export default function StudySubjects({ userId, quizzes, completions, onStartQui
           <span className="mb-1.5 mt-4 block text-xs font-black text-slate-500 dark:text-slate-400">دي محاضرة ولا سكشن؟</span>
           <div className="flex flex-wrap gap-2" role="group" aria-label="محاضرة ولا سكشن">
             {(['lecture', 'section'] as StudyMaterialType[]).map((type) => (
-              <button key={type} type="button" aria-pressed={materialForm.materialType === type}
+              <button key={type} type="button" disabled={materialForm.uploading} aria-pressed={materialForm.materialType === type}
                 onClick={() => setMaterialForm({ ...materialForm, materialType: type })}
-                className={`min-h-11 rounded-xl px-5 text-sm font-black ${materialForm.materialType === type ? 'bg-[#007472] text-white' : 'border border-[#E7DDCE] text-slate-600 dark:border-slate-700 dark:text-slate-300'}`}>
+                className={`min-h-11 rounded-xl px-5 text-sm font-black disabled:opacity-50 ${materialForm.materialType === type ? 'bg-[#007472] text-white' : 'border border-[#E7DDCE] text-slate-600 dark:border-slate-700 dark:text-slate-300'}`}>
                 {MATERIAL_TYPE_LABEL[type]}
               </button>
             ))}
@@ -864,9 +1096,19 @@ export default function StudySubjects({ userId, quizzes, completions, onStartQui
             {(materialForm.kind === 'quiz' ? [...ADDABLE_KINDS, 'quiz' as StudyMaterialKind] : ADDABLE_KINDS).map((kind) => {
               const { label, Icon } = KIND_META[kind];
               return (
-                <button key={kind} type="button" aria-pressed={materialForm.kind === kind}
-                  onClick={() => setMaterialForm({ ...materialForm, kind, sourceRef: kind === materialForm.kind ? materialForm.sourceRef : '' })}
-                  className={`inline-flex min-h-11 items-center gap-2 rounded-xl px-4 text-sm font-black ${materialForm.kind === kind ? 'bg-[#007472] text-white' : 'border border-[#E7DDCE] text-slate-600 dark:border-slate-700 dark:text-slate-300'}`}>
+                <button key={kind} type="button" disabled={materialForm.uploading} aria-pressed={materialForm.kind === kind}
+                  onClick={() => {
+                    if (kind === materialForm.kind) return;
+                    if (kind !== 'file' && materialForm.existingFile
+                      && !window.confirm('العنصر ده ليه ملف محفوظ. لو غيّرت نوعه الملف هيتفك منه. تكمل؟')) return;
+                    setMaterialForm({
+                      ...materialForm, kind,
+                      sourceRef: kind === 'file' ? materialForm.sourceRef : '',
+                      pickedFile: kind === 'file' ? materialForm.pickedFile : null,
+                      fileError: '',
+                    });
+                  }}
+                  className={`inline-flex min-h-11 items-center gap-2 rounded-xl px-4 text-sm font-black disabled:opacity-50 ${materialForm.kind === kind ? 'bg-[#007472] text-white' : 'border border-[#E7DDCE] text-slate-600 dark:border-slate-700 dark:text-slate-300'}`}>
                   <Icon className="h-4 w-4" /> {label}
                 </button>
               );
@@ -880,14 +1122,14 @@ export default function StudySubjects({ userId, quizzes, completions, onStartQui
               <span className="mb-1.5 block text-xs font-black text-slate-500 dark:text-slate-400">
                 عنوان ال{MATERIAL_TYPE_LABEL[materialForm.materialType]}
               </span>
-              <input autoFocus required maxLength={200} value={materialForm.title}
+              <input autoFocus required maxLength={200} value={materialForm.title} disabled={materialForm.uploading}
                 onChange={(e) => setMaterialForm({ ...materialForm, title: e.target.value })}
                 placeholder={materialForm.materialType === 'lecture' ? 'مثال: محاضرة 3 — عضلات الطرف الأمامي' : 'مثال: سكشن 2 — تشريح عملي'} className={inputCls} />
             </label>
             {materialForm.kind === 'quiz' && (
               <label className="block">
                 <span className="mb-1.5 block text-xs font-black text-slate-500 dark:text-slate-400">الاختبار المرتبط (عنصر قديم)</span>
-                <select required value={materialForm.sourceRef}
+                <select required value={materialForm.sourceRef} disabled={materialForm.uploading}
                   onChange={(e) => setMaterialForm({ ...materialForm, sourceRef: e.target.value })} className={inputCls}>
                   <option value="">— اختر —</option>
                   {ownQuizzes.map((q) => <option key={q.id} value={q.id}>{q.title}</option>)}
@@ -897,32 +1139,137 @@ export default function StudySubjects({ userId, quizzes, completions, onStartQui
             {materialForm.kind === 'link' && (
               <label className="block">
                 <span className="mb-1.5 block text-xs font-black text-slate-500 dark:text-slate-400">الرابط (https)</span>
-                <input required type="url" pattern="https://.*" dir="ltr" value={materialForm.sourceRef}
+                <input required type="url" pattern="https://.*" dir="ltr" value={materialForm.sourceRef} disabled={materialForm.uploading}
                   onChange={(e) => setMaterialForm({ ...materialForm, sourceRef: e.target.value })}
                   placeholder="https://…" className={inputCls} />
               </label>
             )}
-            {materialForm.kind === 'file' && (
-              <p className="self-end text-xs font-bold leading-6 text-slate-500 dark:text-slate-400">
-                الملف نفسه بيترفع من مسار الإنشاء أو كوزمو (بيتمسح بعد 3 ساعات/3 أيام)، وهنا بتحفظ اسمه وملاحظتك عنه عشان يفضل مربوط بال{MATERIAL_TYPE_LABEL[materialForm.materialType]}.
-              </p>
-            )}
           </div>
+
+          {materialForm.kind === 'file' && (
+            <div className="mt-4">
+              <input ref={fileInputRef} type="file" accept={STUDY_FILE_ACCEPT} className="hidden"
+                aria-label="اختر ملف المذاكرة"
+                onChange={(e) => {
+                  pickStudyFile(e.target.files?.[0] ?? null);
+                  e.target.value = '';
+                }} />
+              {materialForm.legacyFileName && !materialForm.pickedFile && (
+                <p className="mb-3 rounded-xl bg-amber-50 p-3 text-xs font-bold leading-6 text-amber-900 dark:bg-amber-500/10 dark:text-amber-200">
+                  الملف ده كان محفوظ بالاسم بس («{materialForm.legacyFileName}») من قبل الرفع المباشر.
+                  ارفع الملف نفسه هنا عشان يتحفظ عندنا فعلًا وتقدر تفتحه وتنزّله وتشرحه وتعمل منه اختبار.
+                </p>
+              )}
+              {materialForm.pickedFile ? (
+                <div className="rounded-2xl border border-[#007472]/40 bg-[#007472]/5 p-4 dark:bg-slate-900/60">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <FileText className="h-5 w-5 shrink-0 text-[#007472] dark:text-[#2AC3BB]" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-black text-slate-900 dark:text-white" dir="auto">{materialForm.pickedFile.name}</span>
+                      <span className="block text-[11px] font-bold text-slate-400">
+                        {formatStudyFileSize(materialForm.pickedFile.size)}
+                        {materialForm.existingFile
+                          ? ' · هيستبدل الملف المحفوظ الحالي بعد ما الرفع يخلص'
+                          : ` · هيتحفظ ${limits.retention_days} يوم في باقتك`}
+                      </span>
+                    </span>
+                    <button type="button" disabled={materialForm.uploading}
+                      onClick={() => fileInputRef.current?.click()}
+                      className="min-h-11 shrink-0 rounded-xl border border-[#007472]/40 px-4 text-xs font-black text-[#007472] hover:bg-[#007472]/10 disabled:opacity-50 dark:text-[#2AC3BB]">
+                      استبدال
+                    </button>
+                    <button type="button" disabled={materialForm.uploading}
+                      onClick={() => setMaterialForm({ ...materialForm, pickedFile: null, fileError: '' })}
+                      className="min-h-11 shrink-0 rounded-xl border border-[#E7DDCE] px-4 text-xs font-black text-slate-500 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800">
+                      شيل الملف
+                    </button>
+                  </div>
+                  {materialForm.uploading && (
+                    <div className="mt-3">
+                      <div className="h-2.5 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800" role="progressbar"
+                        aria-valuenow={materialForm.uploadPercent ?? 0} aria-valuemin={0} aria-valuemax={100}
+                        aria-label="تقدم رفع الملف">
+                        <div className="h-full rounded-full bg-[#007472] transition-all dark:bg-[#2AC3BB]"
+                          style={{ width: `${materialForm.uploadPercent ?? 0}%` }} />
+                      </div>
+                      <p className="mt-1.5 text-xs font-black text-[#007472] dark:text-[#2AC3BB]" role="status">
+                        بيترفع… {materialForm.uploadPercent ?? 0}%
+                      </p>
+                    </div>
+                  )}
+                </div>
+              ) : materialForm.existingFile ? (
+                <div className="rounded-2xl border border-[#E7DDCE] bg-[#FCF6EE] p-4 dark:border-slate-800 dark:bg-slate-900/60">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <FileText className="h-5 w-5 shrink-0 text-[#007472] dark:text-[#2AC3BB]" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-black text-slate-900 dark:text-white" dir="auto">{materialForm.existingFile.name}</span>
+                      <span className="block text-[11px] font-bold text-slate-400">
+                        {formatStudyFileSize(materialForm.existingFile.size)}
+                        {materialForm.existingVisibleUntil && ` · محفوظ حتى ${fmtDate(materialForm.existingVisibleUntil)}`}
+                      </span>
+                    </span>
+                    <button type="button" disabled={materialForm.uploading}
+                      onClick={() => fileInputRef.current?.click()}
+                      className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl border border-[#007472]/40 px-4 text-xs font-black text-[#007472] hover:bg-[#007472]/10 disabled:opacity-50 dark:text-[#2AC3BB]">
+                      <Upload className="h-4 w-4" /> استبدال الملف
+                    </button>
+                  </div>
+                  <p className="mt-2 text-[11px] font-bold leading-5 text-slate-400">
+                    الملف المحفوظ ما بيتمسحش لوحده — استبدله بملف جديد، أو امسح العنصر كله من الكارت.
+                  </p>
+                </div>
+              ) : (
+                <button type="button" disabled={materialForm.uploading}
+                  onClick={() => fileInputRef.current?.click()}
+                  onDragOver={(e) => { e.preventDefault(); setMaterialForm({ ...materialForm, dragActive: true }); }}
+                  onDragLeave={() => setMaterialForm({ ...materialForm, dragActive: false })}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setMaterialForm((current) => (current ? { ...current, dragActive: false } : current));
+                    pickStudyFile(e.dataTransfer.files?.[0] ?? null);
+                  }}
+                  className={`flex min-h-32 w-full flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed p-5 text-center transition disabled:opacity-50 ${materialForm.dragActive ? 'border-[#007472] bg-[#007472]/10' : 'border-[#007472]/40 bg-[#007472]/5 hover:bg-[#007472]/10'}`}>
+                  <Upload className="h-8 w-8 text-[#007472] dark:text-[#2AC3BB]" />
+                  <span className="text-sm font-black text-slate-900 dark:text-white">
+                    اسحب ملف ال{MATERIAL_TYPE_LABEL[materialForm.materialType]} هنا أو دوس للاختيار
+                  </span>
+                  <span className="text-xs font-bold leading-6 text-slate-500 dark:text-slate-400">
+                    PDF أو Word أو Excel أو PowerPoint أو نص (txt/md) أو صورة (jpg/png/webp) — لحد 10 ميجا.
+                    الملف بيتحفظ عندنا {limits.retention_days} يوم في باقتك ومكتوب عليه «محفوظ حتى».
+                  </span>
+                </button>
+              )}
+              {materialForm.fileError && (
+                <p className="mt-3 rounded-xl bg-rose-50 p-3 text-sm font-bold leading-7 text-rose-700 dark:bg-rose-500/10 dark:text-rose-300" role="alert">
+                  {materialForm.fileError}
+                </p>
+              )}
+            </div>
+          )}
+
           <label className="mt-4 block">
             <span className="mb-1.5 block text-xs font-black text-slate-500 dark:text-slate-400">
               {materialForm.kind === 'note' ? 'نص الملاحظة' : 'ملاحظة (اختياري)'}
             </span>
-            <textarea rows={3} maxLength={2000} value={materialForm.note}
+            <textarea rows={3} maxLength={2000} value={materialForm.note} disabled={materialForm.uploading}
               onChange={(e) => setMaterialForm({ ...materialForm, note: e.target.value })}
               placeholder="أهم ما في المحاضرة/السكشن ده…" className={`${inputCls} py-2.5 leading-7`} />
           </label>
           <div className="mt-5 flex gap-2">
-            <button type="submit" disabled={busy || !materialForm.title.trim()}
-              className="min-h-11 rounded-xl bg-[#007472] px-6 text-sm font-black text-white hover:bg-[#005E5C] disabled:opacity-50">
-              {materialForm.editingId ? 'احفظ التعديل' : `ضيف ال${MATERIAL_TYPE_LABEL[materialForm.materialType]}`}
+            <button type="submit"
+              disabled={busy || materialForm.uploading || !materialForm.title.trim()
+                || (materialForm.kind === 'file' && !materialForm.pickedFile
+                  && !materialForm.existingFile && !materialForm.legacyFileName)}
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#007472] px-6 text-sm font-black text-white hover:bg-[#005E5C] disabled:opacity-50">
+              {materialForm.uploading
+                ? <><Loader2 className="h-4 w-4 animate-spin" /> بيترفع… {materialForm.uploadPercent ?? 0}%</>
+                : materialForm.kind === 'file' && materialForm.pickedFile
+                  ? (materialForm.editingId ? 'ارفع واستبدل الملف' : `ارفع وضيف ال${MATERIAL_TYPE_LABEL[materialForm.materialType]}`)
+                  : materialForm.editingId ? 'احفظ التعديل' : `ضيف ال${MATERIAL_TYPE_LABEL[materialForm.materialType]}`}
             </button>
-            <button type="button" onClick={() => setMaterialForm(null)}
-              className="min-h-11 rounded-xl border border-[#E7DDCE] px-5 text-sm font-black dark:border-slate-700">إلغاء</button>
+            <button type="button" disabled={materialForm.uploading} onClick={() => setMaterialForm(null)}
+              className="min-h-11 rounded-xl border border-[#E7DDCE] px-5 text-sm font-black disabled:opacity-50 dark:border-slate-700">إلغاء</button>
           </div>
         </form>
       )}

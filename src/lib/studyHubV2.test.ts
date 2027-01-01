@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
-  groupMaterialsByType, isLimitError, normalizeStudyHub, progressOf,
-  studyErrorMessage,
+  clearStudyQuizFile, formatStudyFileSize, groupMaterialsByType, isLimitError,
+  normalizeStudyHub, normalizeStudyMaterialFile, peekStudyQuizFile, progressOf,
+  stashStudyQuizFile, STUDY_FILE_MAX_BYTES, studyErrorMessage,
+  studyTitleFromFileName, takeStudyQuizFile, validateStudyFile,
   type StudyHubData, type StudyLimits, type StudyMaterial,
 } from './studyHubV2';
 
@@ -36,7 +38,7 @@ const mat = (
   id, subject_id: 's', kind: 'note', material_type: materialType, title: id,
   source_ref: null, note: null, completed,
   completed_at: completed ? '2027-01-01T00:00:00Z' : null,
-  created_at: '', visible_until: '', explanations: [], quizzes: [],
+  created_at: '', visible_until: '', file: null, explanations: [], quizzes: [],
 });
 
 describe('progressOf (v3: completed materials / total)', () => {
@@ -102,5 +104,107 @@ describe('normalizeStudyHub', () => {
     expect(hub.materials[0].explanations.map((e) => e.id)).toEqual(['e1']);
     expect(hub.subjects[0].progress.materials_total).toBe(1);
     expect(hub.usage.material_quizzes).toBe(0);
+  });
+});
+
+describe('validateStudyFile (direct study upload gate)', () => {
+  it('accepts every promised type and names its mime', () => {
+    const cases: Array<[string, string, string]> = [
+      ['lecture.pdf', 'application/pdf', 'application/pdf'],
+      ['lecture.doc', 'application/msword', 'application/msword'],
+      ['lecture.docx', '', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+      ['sheet.xls', 'application/vnd.ms-excel', 'application/vnd.ms-excel'],
+      ['sheet.xlsx', '', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+      ['slides.ppt', 'application/vnd.ms-powerpoint', 'application/vnd.ms-powerpoint'],
+      ['slides.pptx', '', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'],
+      ['notes.txt', 'text/plain', 'text/plain'],
+      ['notes.md', '', 'text/markdown'],
+      ['scan.jpg', 'image/jpeg', 'image/jpeg'],
+      ['scan.png', 'image/png', 'image/png'],
+      ['scan.webp', 'image/webp', 'image/webp'],
+    ];
+    for (const [name, type, mimeType] of cases) {
+      expect(validateStudyFile({ name, size: 1024, type })).toMatchObject({ ok: true, mimeType });
+    }
+  });
+  it('refuses other types in Arabic, naming what is allowed', () => {
+    const result = validateStudyFile({ name: 'archive.zip', size: 1024, type: 'application/zip' });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain('مش مدعوم');
+    expect(validateStudyFile({ name: 'noextension', size: 1024 }).ok).toBe(false);
+  });
+  it('refuses a mime that contradicts the extension instead of relabeling', () => {
+    const result = validateStudyFile({ name: 'lecture.pdf', size: 1024, type: 'image/png' });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain('مش مطابق');
+  });
+  it('enforces the exact 10MiB cap and refuses empty files', () => {
+    expect(validateStudyFile({ name: 'a.pdf', size: STUDY_FILE_MAX_BYTES, type: 'application/pdf' }).ok).toBe(true);
+    const over = validateStudyFile({ name: 'a.pdf', size: STUDY_FILE_MAX_BYTES + 1, type: 'application/pdf' });
+    expect(over.ok).toBe(false);
+    if (!over.ok) expect(over.error).toContain('10 ميجا');
+    expect(validateStudyFile({ name: 'a.pdf', size: 0, type: 'application/pdf' }).ok).toBe(false);
+  });
+});
+
+describe('normalizeStudyMaterialFile + hub file field', () => {
+  it('keeps a ready file and defaults malformed fields safely', () => {
+    expect(normalizeStudyMaterialFile({ name: 'a.pdf', mime: 'application/pdf', size: 2048, ready: true }))
+      .toEqual({ name: 'a.pdf', mime: 'application/pdf', size: 2048, ready: true });
+    expect(normalizeStudyMaterialFile({ name: 'a.pdf' }))
+      .toEqual({ name: 'a.pdf', mime: '', size: 0, ready: false });
+  });
+  it('legacy/absent/malformed file becomes null (name-only, no fake bytes)', () => {
+    expect(normalizeStudyMaterialFile(null)).toBeNull();
+    expect(normalizeStudyMaterialFile(undefined)).toBeNull();
+    expect(normalizeStudyMaterialFile({ ready: true })).toBeNull();
+    expect(normalizeStudyMaterialFile('a.pdf')).toBeNull();
+  });
+  it('normalizeStudyHub carries file through and nulls the legacy shape', () => {
+    const raw = {
+      month: '2027-01', rank: 1, tier: 'free', limits: free, retention_days: 7,
+      usage: { subjects: 1, materials: 2, explanations: 0, material_quizzes: 0 },
+      month_focus: null, subjects: [], explanations: [],
+      materials: [
+        {
+          id: 'm1', subject_id: 's', kind: 'file', material_type: 'lecture', title: 'محاضرة 1',
+          source_ref: null, note: null, completed: false, completed_at: null,
+          created_at: '', visible_until: '2027-01-08T00:00:00Z',
+          file: { name: 'lec1.pdf', mime: 'application/pdf', size: 4096, ready: true },
+          explanations: [], quizzes: [],
+        },
+        {
+          id: 'm2', subject_id: 's', kind: 'file', material_type: 'lecture', title: 'محاضرة قديمة',
+          source_ref: 'old-lecture.pdf', note: null, completed: false, completed_at: null,
+          created_at: '', visible_until: '2027-01-08T00:00:00Z',
+          explanations: [], quizzes: [],
+        },
+      ],
+    } as unknown as StudyHubData;
+    const hub = normalizeStudyHub(raw);
+    expect(hub.materials[0].file).toEqual({ name: 'lec1.pdf', mime: 'application/pdf', size: 4096, ready: true });
+    expect(hub.materials[1].file).toBeNull();
+    expect(hub.materials[1].source_ref).toBe('old-lecture.pdf');
+  });
+});
+
+describe('study file helpers', () => {
+  it('formats sizes in Arabic units', () => {
+    expect(formatStudyFileSize(512)).toContain('بايت');
+    expect(formatStudyFileSize(2048)).toContain('كيلوبايت');
+    expect(formatStudyFileSize(3 * 1024 * 1024)).toContain('ميجا');
+  });
+  it('prefills the title from the file name without its extension', () => {
+    expect(studyTitleFromFileName('محاضرة التشريح 3.pdf')).toBe('محاضرة التشريح 3');
+    expect(studyTitleFromFileName('archive.tar.gz')).toBe('archive.tar');
+  });
+  it('hands the actual File over exactly once', () => {
+    clearStudyQuizFile();
+    const file = new File(['bytes'], 'lec.pdf', { type: 'application/pdf' });
+    stashStudyQuizFile({ file, subjectName: 'تشريح', materialTitle: 'محاضرة 1' });
+    expect(peekStudyQuizFile()?.file).toBe(file);
+    expect(takeStudyQuizFile()?.file).toBe(file);
+    expect(takeStudyQuizFile()).toBeNull();
+    expect(peekStudyQuizFile()).toBeNull();
   });
 });

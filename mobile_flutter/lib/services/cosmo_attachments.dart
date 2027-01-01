@@ -110,6 +110,31 @@ abstract final class CosmoAttachments {
   static bool isSupported(String name) =>
       _mimeByExtension.containsKey(extensionOf(name));
 
+  /// Why a study-hub file cannot be saved, in Arabic, or null when it
+  /// can. Same extensions and 10 MiB ceiling as [pick], so the form
+  /// can refuse before reserve is ever called.
+  static String? studyFileError(String name, int sizeBytes) {
+    if (!isSupported(name)) {
+      return 'نوع الملف ده مش مدعوم. المدعوم: PDF وWord وExcel '
+          'وPowerPoint ونص (txt/md) وصور (jpg/png/webp).';
+    }
+    if (sizeBytes <= 0) {
+      return 'الملف ده فاضي. اختر ملفًا فيه محتوى وجرّب تاني.';
+    }
+    if (sizeBytes > maxBytes) {
+      return 'حجم الملف لازم يكون 10 ميجابايت أو أقل. '
+          'اضغطه أو ارفع جزءًا منه.';
+    }
+    return null;
+  }
+
+  /// [studyFileError] as a throw, for the upload path.
+  static void validateStudyFile(String name, int sizeBytes) {
+    final error = studyFileError(name, sizeBytes);
+    if (error != null) throw CosmoAttachmentException(error);
+  }
+
+
   /// The attachment for bytes the app already has, checked against the same
   /// ceiling as a picked file. The picker ends here, and so does the UAT run.
   static CosmoAttachment fromBytes(String name, List<int> bytes) {

@@ -125,6 +125,104 @@ enum StudyMaterialType {
       value?.toString() == 'section' ? section : lecture;
 }
 
+/// The stored file behind a kind=file material, as study_hub_get
+/// reports it. Legacy rows have no [StudyMaterial.file] at all — only
+/// a name in source_ref — and must never read as a saved file.
+class StudyMaterialFile {
+  const StudyMaterialFile({
+    required this.name,
+    this.mime = '',
+    this.size = 0,
+    this.ready = false,
+  });
+
+  final String name;
+  final String mime;
+  final int size;
+  final bool ready;
+
+  String get sizeLabel {
+    if (size >= 1024 * 1024) {
+      final mb = size / (1024 * 1024);
+      return '${mb.toStringAsFixed(mb >= 10 ? 0 : 1)} م.ب';
+    }
+    if (size > 0) return '${(size / 1024).ceil()} ك.ب';
+    return '';
+  }
+
+  StudyMaterialFile copyWith({
+    String? name,
+    String? mime,
+    int? size,
+    bool? ready,
+  }) =>
+      StudyMaterialFile(
+        name: name ?? this.name,
+        mime: mime ?? this.mime,
+        size: size ?? this.size,
+        ready: ready ?? this.ready,
+      );
+
+  static StudyMaterialFile? parse(Object? value) {
+    if (value is! Map) return null;
+    final map = Map<String, dynamic>.from(value);
+    final name = _text(map['name'] ?? map['file_name']);
+    if (name.isEmpty) return null;
+    return StudyMaterialFile(
+      name: name,
+      mime: _text(map['mime'] ?? map['mime_type']),
+      size: _int(map['size'] ?? map['size_bytes'], 0),
+      ready: map['ready'] == true || _text(map['status']) == 'ready',
+    );
+  }
+}
+
+/// reserve's answer: where the bytes go, and the material they belong to.
+class StudyFileReservation {
+  const StudyFileReservation({
+    required this.materialId,
+    required this.uploadUrl,
+    this.path = '',
+  });
+
+  final String materialId;
+  final String uploadUrl;
+  final String path;
+
+  factory StudyFileReservation.fromMap(Map<String, dynamic> map) =>
+      StudyFileReservation(
+        materialId: _text(map['material_id']),
+        uploadUrl: _text(map['upload_url']),
+        path: _text(map['path']),
+      );
+}
+
+/// download-url's answer: a short-lived signed URL plus the file facts.
+class StudyFileDownloadInfo {
+  const StudyFileDownloadInfo({
+    required this.url,
+    this.fileName = '',
+    this.mimeType = '',
+    this.sizeBytes = 0,
+    this.visibleUntil,
+  });
+
+  final String url;
+  final String fileName;
+  final String mimeType;
+  final int sizeBytes;
+  final DateTime? visibleUntil;
+
+  factory StudyFileDownloadInfo.fromMap(Map<String, dynamic> map) =>
+      StudyFileDownloadInfo(
+        url: _text(map['url']),
+        fileName: _text(map['file_name'] ?? map['name']),
+        mimeType: _text(map['mime_type'] ?? map['mime']),
+        sizeBytes: _int(map['size_bytes'] ?? map['size'], 0),
+        visibleUntil: _date(map['visible_until']),
+      );
+}
+
 /// One material inside a subject: a file/note/link the member named,
 /// with its own explanations, its own quizzes and its completion tick.
 class StudyMaterial {
@@ -135,6 +233,7 @@ class StudyMaterial {
     this.kind = 'note',
     required this.title,
     this.sourceRef,
+    this.file,
     this.note,
     this.completed = false,
     this.completedAt,
@@ -152,6 +251,10 @@ class StudyMaterial {
   final String kind;
   final String title;
   final String? sourceRef;
+
+  /// The saved file, when the server holds one; null on legacy
+  /// name-only rows and on note/link materials.
+  final StudyMaterialFile? file;
   final String? note;
   final bool completed;
   final DateTime? completedAt;
@@ -159,6 +262,16 @@ class StudyMaterial {
   final DateTime? visibleUntil;
   final List<StudyExplanation> explanations;
   final List<StudyLinkedQuiz> quizzes;
+
+  /// A file the member can actually open/download right now.
+  bool get hasReadyFile => kind == 'file' && (file?.ready ?? false);
+
+  /// kind=file but nothing saved behind the name (legacy row, or an
+  /// upload that never finished / already expired server-side).
+  bool get isLegacyFile => kind == 'file' && !hasReadyFile;
+
+  bool fileExpiredAt(DateTime now) =>
+      hasReadyFile && visibleUntil != null && !visibleUntil!.isAfter(now);
 
   String get kindLabel => switch (kind) {
         'file' => 'ملف',
@@ -168,6 +281,8 @@ class StudyMaterial {
       };
 
   StudyMaterial copyWith({
+    StudyMaterialFile? file,
+    bool clearFile = false,
     bool? completed,
     DateTime? completedAt,
     bool clearCompletedAt = false,
@@ -181,6 +296,7 @@ class StudyMaterial {
         kind: kind,
         title: title,
         sourceRef: sourceRef,
+        file: clearFile ? null : (file ?? this.file),
         note: note,
         completed: completed ?? this.completed,
         completedAt:
@@ -217,6 +333,7 @@ class StudyMaterial {
       kind: kind,
       title: _text(map['title']),
       sourceRef: sourceRef,
+      file: StudyMaterialFile.parse(map['file']),
       note: _textOrNull(map['note']),
       completed: map['completed'] == true,
       completedAt: _date(map['completed_at']),
@@ -413,6 +530,7 @@ class StudyHubData {
       materialsById[material.id] = existing == null
           ? material
           : material.copyWith(
+              file: material.file ?? existing.file,
               explanations: material.explanations.isNotEmpty
                   ? material.explanations
                   : existing.explanations,
@@ -538,6 +656,16 @@ String studyHubErrorMessage(String? code, StudyLimits? limits) {
     'validation' =>
       'البيانات اللي اتبعتت مش صحيحة. راجع العنوان والرابط وجرّب تاني.',
     'rate_limited' => 'طلبات كتير في وقت قصير. استنى دقيقة وجرّب تاني.',
+    'study_file_limit' =>
+      'وصلت لحد الملفات المحفوظة في باقة $tier. رقّي باقتك أو امسح ملف قديم.',
+    'study_file_expired' || 'study_file_missing' =>
+      'الملف ده مش محفوظ دلوقتي — يمكن مدة حفظه خلصت. ارفعه تاني من تعديل العنصر.',
+    'study_file_not_ready' =>
+      'الملف لسه مش جاهز. استنى لحظة وجرّب تاني، أو ارفعه تاني من تعديل العنصر.',
+    'study_file_too_large' =>
+      'حجم الملف لازم يكون 10 ميجابايت أو أقل. اضغطه أو ارفع جزءًا منه.',
+    'study_file_unsupported' =>
+      'نوع الملف ده مش مدعوم. المدعوم: PDF وWord وExcel وPowerPoint ونص وصور.',
     _ => 'حصلت مشكلة وما اتحفظش حاجة. جرّب تاني، ولو استمرت كلّم الدعم.',
   };
 }

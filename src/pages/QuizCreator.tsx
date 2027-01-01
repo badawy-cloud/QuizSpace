@@ -60,6 +60,7 @@ import {
   type CreateMethodSlug,
 } from '../lib/createMethod';
 import { resolveAppBasePath } from '../lib/appRoute';
+import { peekStudyQuizFile, takeStudyQuizFile } from '../lib/studyHubV2';
 import { applySourceAnswerKey, applyVerifiedAnswerReviews, normalizeSingleQuestionReviewResponse } from '../lib/extractedAnswerReview';
 import { mergeExtractedRows } from '../lib/mergeExtractedQuestions';
 import { PageRequestPacer } from '../lib/pageRequestPacer';
@@ -2091,6 +2092,45 @@ ${JSON.stringify(questionsForModel, null, 2)}${sourceContext ? `\n\nمقتطف �
       processSelectedFile(file);
     }
   };
+
+  // «اعملّي اختبار» from «مذاكرتي»: the stored study file itself was handed
+  // over in module memory (studyHubV2 stash) and this page was opened via
+  // the generate-from-file door. Take the file into the normal picker state
+  // — count/types/instruction stay the member's choices here. An image
+  // study file belongs on the generate-from-image page, so re-point there
+  // first and take the handoff once that page is the route.
+  const studyHandoffTakenRef = React.useRef(false);
+  React.useEffect(() => {
+    if (quizToEdit || studyHandoffTakenRef.current) return;
+    if (routeMethodSlug !== 'generate-file' && routeMethodSlug !== 'generate-image') return;
+    const handoff = peekStudyQuizFile();
+    if (!handoff) return;
+    const isImage = handoff.file.type.startsWith('image/');
+    if (isImage && routeMethodSlug !== 'generate-image') {
+      navigateCreate('generate-image', {}, true);
+      return;
+    }
+    if (!isImage && routeMethodSlug !== 'generate-file') {
+      navigateCreate('generate-file', {}, true);
+      return;
+    }
+    // The route effect sets sourceKind in the same commit the slug changes;
+    // wait for it to match or processSelectedFile would refuse the file as
+    // belonging to the other page.
+    if (isImage && sourceKind !== 'image') return;
+    if (!isImage && sourceKind !== 'file') return;
+    studyHandoffTakenRef.current = true;
+    const taken = takeStudyQuizFile();
+    if (!taken) return;
+    processSelectedFile(taken.file);
+    setTitle((current) => current.trim() ? current : `${taken.subjectName} — ${taken.materialTitle}`);
+    setFileCustomPrompt((current) => current.trim()
+      ? current
+      : `الاختبار ده من مادة «${taken.subjectName}» — «${taken.materialTitle}». ركّز على محتوى الملف المرفق نفسه.`);
+    // processSelectedFile is re-created per render; the ref guard makes this
+    // one-shot per mount, keyed on the route arriving at a file page.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [routeMethodSlug, sourceKind, quizToEdit, navigateCreate]);
 
   // Call Direct Document Upload & AI Processing (Fast & Powerful Files API with Sequential Batch extraction)
   const handleProcessDocument = async (modeOverride?: 'literal' | 'generate') => {
