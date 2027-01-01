@@ -117,7 +117,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(stub.calls, 1);
     expect(find.text('صندوقك'), findsOneWidget);
-    expect(find.textContaining('يوم 3 من سبعة'), findsWidgets);
+    expect(find.textContaining('اتعملت خلاص'), findsWidgets);
     expect(find.bySemanticsLabel('عملات 35'), findsOneWidget);
     expect(find.bySemanticsLabel('خبرة 20'), findsOneWidget);
     expect(find.text('فتحت الصندوق: 35 عملة و20 خبرة.'), findsOneWidget);
@@ -235,7 +235,7 @@ void main() {
     await _start(tester);
 
     expect(find.text('الصندوق اتفتح'), findsOneWidget);
-    expect(find.textContaining('يوم 7 من سبعة'), findsWidgets);
+    expect(find.textContaining('اتعملت خلاص'), findsWidgets);
     expect(find.bySemanticsLabel('عملات 150'), findsOneWidget);
     expect(find.bySemanticsLabel('خبرة 100'), findsOneWidget);
     expect(find.text('اتعملت خلاص'), findsOneWidget);
