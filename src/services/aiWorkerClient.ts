@@ -498,7 +498,7 @@ export interface AiChatMessage {
 
 export async function askAI(
   prompt: string,
-  options: { model?: string; systemInstruction?: string; history?: AiChatMessage[]; image?: { data: string; mimeType: string }; attachment?: AiChatAttachment; attachments?: AiChatAttachment[]; currentPage?: string; siteStatus?: string; expectedAnswerCount?: number; effort?: string } = {},
+  options: { model?: string; systemInstruction?: string; history?: AiChatMessage[]; image?: { data: string; mimeType: string }; attachment?: AiChatAttachment; attachments?: AiChatAttachment[]; currentPage?: string; siteStatus?: string; expectedAnswerCount?: number; effort?: string; noStore?: boolean } = {},
 ): Promise<{ text: string }> {
   try {
     return await workerRequest<{ text: string }>('/api/ai/chat', { prompt, ...options });
@@ -531,7 +531,7 @@ export type CosmoStreamEvent =
 
 export async function askAIStream(
   prompt: string,
-  options: { systemInstruction?: string; history?: AiChatMessage[]; image?: { data: string; mimeType: string }; attachment?: AiChatAttachment; attachments?: AiChatAttachment[]; ocrText?: string; currentPage?: string; siteStatus?: string; effort?: string; signal?: AbortSignal; conversationId?: string; clientMessageId?: string },
+  options: { systemInstruction?: string; history?: AiChatMessage[]; image?: { data: string; mimeType: string }; attachment?: AiChatAttachment; attachments?: AiChatAttachment[]; ocrText?: string; currentPage?: string; siteStatus?: string; effort?: string; signal?: AbortSignal; conversationId?: string; clientMessageId?: string; noStore?: boolean },
   onChunk: (deltaText: string, fullTextSoFar: string) => void,
   onCosmoEvent?: (event: CosmoStreamEvent) => void,
 ): Promise<{ text: string }> {

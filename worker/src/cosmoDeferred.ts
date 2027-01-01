@@ -476,8 +476,14 @@ export async function pollDeferredReplies(
       }
       return;
     }
+    // Trusted server bearer: with ENFORCE_READ_TOKEN on, a tokenless poll is
+    // refused, and this cron cannot hold the per-message read token without
+    // persisting it. The gateway accepts the assistant bearer for polling.
     const status = await gatewayFetch(env, fetchFn)(
       `/v1/messages/${encodeURIComponent(state.gatewayId)}`,
+      env.COSMO_ASSISTANT_TOKEN
+        ? { headers: { authorization: `Bearer ${env.COSMO_ASSISTANT_TOKEN}` } }
+        : undefined,
     ).catch(() => null);
     if (!status || !status.ok) return;
     let body = (await status.json().catch(() => null)) as { status?: string; reply?: string; fallback?: boolean; delay_message?: unknown } | null;

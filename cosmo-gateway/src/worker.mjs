@@ -231,7 +231,10 @@ function publicView(m) {
 async function sweep(env) {
   const t = now();
   for (const [k, m] of await storeList(env, 'msg:')) {
-    if (m.status === 'done' && t > (m.replied_at || m.created_at) + DONE_RETENTION_MS) await storeDelete(env, k);
+    // Incognito (no_store) turns: the done reply is deleted on first read
+    // (below); if nobody reads it, five minutes is the ceiling, not thirty.
+    const doneRetention = m.no_store ? 5 * 60 * 1000 : DONE_RETENTION_MS;
+    if (m.status === 'done' && t > (m.replied_at || m.created_at) + doneRetention) await storeDelete(env, k);
     else if (m.status !== 'done' && t > m.expires_at + 60000) await storeDelete(env, k);
   }
   const curBucket = Math.floor(t / 60000);
@@ -251,7 +254,13 @@ export async function handle(req, env = {}) {
 
   if (path === '/health') {
     if (req.method !== 'GET') return json({ error: 'method_not_allowed' }, 405);
-    return json({ ok: true, service: 'cosmo-gateway', version: '2.3.0-agent-pool', pool_concurrency: poolConcurrency(env) });
+    return json({
+      ok: true, service: 'cosmo-gateway', version: '2.3.0-agent-pool', pool_concurrency: poolConcurrency(env),
+      // Enforcement state is not a secret; exposing it lets the owner verify
+      // the flags are really on without reading secret values.
+      enforce_claim_token: env.ENFORCE_CLAIM_TOKEN === '1',
+      enforce_read_token: env.ENFORCE_READ_TOKEN === '1',
+    });
   }
 
   // Wake signal for the owner's Muse hook: counts only, never ids or
@@ -358,6 +367,10 @@ export async function handle(req, env = {}) {
       id: crypto.randomUUID(), message, kind, request_id: requestId,
       user_ref: userRef, conversation_id: conversationId,
       status: 'pending', reply: null, claimed_until: null, claim_token_hash: null,
+      // Incognito turn: honoured only from the authenticated QuizSpace
+      // worker, which sets it from the member's no-store flag. The queue
+      // entry is then deleted on first done-read (poll below).
+      no_store: clientAuthenticated && body?.no_store === true,
       read_token_hash: await sha256Hex(readToken),
       created_at: now(), expires_at: now() + (FILE_KINDS.has(kind) ? FILE_TTL_MS : TTL_MS),
     };
@@ -376,7 +389,14 @@ export async function handle(req, env = {}) {
     // When the client presents a read token it must match; enforcement is
     // switched on with ENFORCE_READ_TOKEN=1 once the client sends it.
     const presented = req.headers.get('x-read-token');
-    if (m.read_token_hash && (presented || env.ENFORCE_READ_TOKEN === '1')) {
+    // A trusted server bearer (the QuizSpace worker's CLIENT_TOKEN, or the
+    // assistant token) may poll without the per-message read token: the
+    // deferred-reply cron creates the job in one invocation and polls it in
+    // another, so it cannot hold the read token without persisting it.
+    // Members hold neither secret, so enforcement against them is unchanged.
+    const trustedBearer = (await tokenOk(bearer(req), env.CLIENT_TOKEN))
+      || (await tokenOk(bearer(req), env.ASSISTANT_TOKEN));
+    if (!trustedBearer && m.read_token_hash && (presented || env.ENFORCE_READ_TOKEN === '1')) {
       if (!presented || (await sha256Hex(presented)) !== m.read_token_hash) {
         return json({ error: 'unauthorized' }, 401);
       }
@@ -391,7 +411,17 @@ export async function handle(req, env = {}) {
     }
     if (m.status !== 'done' && now() > m.expires_at + 60000) await storeDelete(env, `msg:${m.id}`);
     const all = (await storeList(env, 'msg:')).map(([, v]) => v);
-    return json({ ...publicView(m), pool: poolStats(env, all) });
+    const view = { ...publicView(m), pool: poolStats(env, all) };
+    // Incognito: the first read that delivers the reply is also the delete.
+    // Nothing of the turn (prompt, reply, idempotency read-token copy)
+    // stays in the queue afterwards.
+    if (m.no_store && m.status === 'done') {
+      await storeDelete(env, `msg:${m.id}`);
+      for (const [k, v] of await storeList(env, 'idem:')) {
+        if (v?.id === m.id) await storeDelete(env, k);
+      }
+    }
+    return json(view);
   }
 
   // Assistant-only endpoints
@@ -515,6 +545,12 @@ export async function handle(req, env = {}) {
         if (!presentedClaim || (await sha256Hex(presentedClaim)) !== m.claim_token_hash) {
           return json({ error: 'bad_claim_token' }, 403);
         }
+      }
+      // Enforcement also closes the never-claimed door: with the flag on, a
+      // reply to a job nobody claimed is refused, so every reply is tied to
+      // exactly one claim (and its lease/pool slot).
+      if (env.ENFORCE_CLAIM_TOKEN === '1' && !m.claim_token_hash) {
+        return json({ error: 'claim_required' }, 403);
       }
       if (typeof body.reply !== 'string') return json({ error: 'reply_required' }, 400);
       const reply = body.reply.trim();

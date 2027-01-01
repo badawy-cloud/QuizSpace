@@ -32,6 +32,7 @@ import { COSMO_LIMIT_FILES_TEXT, checkCosmoQuota, emailFromAuthHeader, logCosmoF
 import { apiFailureFrom } from './apiFailure';
 import { checkAiDailyCap } from './aiDailyCaps';
 import { submitImageJob, IMAGE_PROMPT_MAX } from './providerImages';
+import { recordImageJob } from './imageJobOwnership';
 import { logAiPerformance } from './services/aiLogger';
 
 export const COSMO_MAX_TOOL_ROUNDS = 10;
@@ -53,7 +54,7 @@ export type CosmoAction =
   | (CosmoFileActionBase & { format: 'txt' | 'md' | 'pdf' | 'csv'; content: string; textPdf?: boolean })
   | (CosmoFileActionBase & { format: 'pdf' | 'docx' | 'xlsx' | 'pptx'; link: { url: string; path: string; expiresAt: string } })
   | (CosmoFileActionBase & { format: 'pdf'; chart: CosmoChartSpec })
-  | { type: 'image'; jobId: string; keyIndex: number; prompt: string; caption: string }
+  | { type: 'image'; jobId: string; keyIndex: number; prompt: string; caption: string; noStore?: boolean }
   | { type: 'question_pages'; title: string; questions: Array<{ text: string; options?: string[]; answer?: string }>; includeAnswers: boolean };
 
 export interface CosmoToolCall { name: string; args: Record<string, unknown> }
@@ -719,6 +720,8 @@ export interface CosmoToolContext {
    * Only a request that carries a file can be handed off: a job needs a source in storage.
    */
   quizJobHandoff?: boolean;
+  /** Incognito turn: no stored bytes, no server-queue handoff. */
+  noStore?: boolean;
   conversationId?: string;
   clientMessageId?: string;
   /** The caller's Authorization header, for the database work the handoff does. */
@@ -888,6 +891,9 @@ export async function runCosmoTool(call: CosmoToolCall, ctx: CosmoToolContext): 
       if (!quota.ok) return fail('وصلت لحد الصور اليومي', quota.message || 'وصلت للحد اليومي لإنشاء الصور بالذكاء الاصطناعي.');
       try {
         const submitted = await submitImageJob(ctx.env, prompt);
+        // Ownership record before the job id reaches the client: the poll
+        // endpoint trusts this row, never the id alone.
+        await recordImageJob(ctx.env, { userId: ctx.userId, jobId: submitted.jobId, keyIndex: submitted.keyIndex, noStore: ctx.noStore });
         await logAiPerformance(ctx.env, ctx.authHeader || '', {
           user_id: ctx.userId, operation: 'image_generate', provider: submitted.provider,
           model: submitted.model, status: 'success', latency_ms: 0,
@@ -895,7 +901,7 @@ export async function runCosmoTool(call: CosmoToolCall, ctx: CosmoToolContext): 
         return {
           ok: true, label: 'ببدأ توليد الصورة',
           result: 'بدأ توليد الصورة، وهتظهر كبطاقة صورة في المحادثة أول ما تخلص (ممكن تاخد دقيقة). أخبر المستخدم بجملة واحدة.',
-          action: { type: 'image', jobId: submitted.jobId, keyIndex: submitted.keyIndex, prompt, caption },
+          action: { type: 'image', jobId: submitted.jobId, keyIndex: submitted.keyIndex, prompt, caption, ...(ctx.noStore ? { noStore: true } : {}) },
         };
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
@@ -977,6 +983,8 @@ export async function runCosmoTool(call: CosmoToolCall, ctx: CosmoToolContext): 
       };
     }
     if (name === 'pdf_pages' || name === 'pdf_fill_form') {
+      // These deliver through a stored file + signed link; incognito stores nothing.
+      if (ctx.noStore) return fail('محادثة مؤقتة', 'الأداة دي بتحتاج تخزّن الملف الناتج على السيرفر علشان تسلّمه، والمحادثة المؤقتة ما بتخزّنش حاجة. اخرج من المؤقتة واطلبها تاني. ما اتعملش أي ملف.');
       const att = ctx.attachment;
       if (!att || !isPdfFile(att.name, att.mimeType)) {
         return fail('الأداة للملفات PDF', 'الأدوات دي بتشتغل على ملف PDF مرفق في المحادثة، ومفيش ملف PDF مرفق دلوقتي.');
@@ -1108,6 +1116,7 @@ export async function runCosmoTool(call: CosmoToolCall, ctx: CosmoToolContext): 
       if (name === 'edit_xlsx' && kind !== 'xlsx') return fail('الأداة غلط', 'الملف المرفق ليس Excel، استخدم الأداة المناسبة لنوعه.');
       if (name === 'edit_pptx' && kind !== 'pptx') return fail('الأداة غلط', 'الملف المرفق ليس PowerPoint، استخدم الأداة المناسبة لنوعه.');
       // Default deny: without a read in this conversation there is no edit, whichever path called the tool.
+      if (ctx.noStore) return fail('محادثة مؤقتة', 'تعديل الملفات بيسلّم النسخة المعدّلة من تخزين السيرفر، والمحادثة المؤقتة ما بتخزّنش حاجة. اخرج من المؤقتة واطلب التعديل تاني. لم يحدث أي تعديل.');
       if (!ctx.state?.read) return fail('اقرأ الملف أولًا', 'لازم تنادي read_file وتقرأ الملف قبل أي تعديل. لم يحدث أي تعديل.');
       if (!cosmoFilesConfigured(ctx.env)) return fail('تخزين الملفات غير متاح', 'تخزين الملفات المعدّلة غير مفعّل حاليًا.');
       const quota = await checkCosmoQuota(ctx.env, ctx.userId, 'file', emailFromAuthHeader(ctx.request.headers.get('Authorization')));

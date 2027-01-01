@@ -144,6 +144,40 @@ const auth = t => ({ authorization: `Bearer ${t}` });
   await r.json();
   r = await call(env, 'POST', '/v1/assistant/reply', { id: created.id, reply: 'x' }, auth(env.ASSISTANT_TOKEN));
   assert(r.status === 403, 'ENFORCE_CLAIM_TOKEN blocks tokenless reply');
+  // Trusted server bearer polls without the read token (deferred cron);
+  // a member holds neither secret.
+  r = await call(env, 'GET', `/v1/messages/${created.id}`, null, auth(env.ASSISTANT_TOKEN));
+  assert(r.status === 200, 'assistant bearer poll allowed under ENFORCE_READ_TOKEN');
+  r = await call(env, 'GET', `/v1/messages/${created.id}`, null, auth('member-guess'));
+  assert(r.status === 401, 'unknown bearer still blocked under ENFORCE_READ_TOKEN');
+  // Never-claimed reply is refused under enforcement.
+  r = await call(env, 'POST', '/v1/messages', { message: 'unclaimed' });
+  const unclaimed = await r.json();
+  r = await call(env, 'POST', '/v1/assistant/reply', { id: unclaimed.id, reply: 'x' }, auth(env.ASSISTANT_TOKEN));
+  const unclaimedBody = await r.json();
+  assert(r.status === 403 && unclaimedBody.error === 'claim_required', 'ENFORCE_CLAIM_TOKEN blocks unclaimed reply');
+}
+
+// --- incognito no_store: deleted on first done-read ---
+{
+  const env = makeEnv({ CLIENT_TOKEN: 'client-secret-not-real', ENFORCE_READ_TOKEN: '1', ENFORCE_CLAIM_TOKEN: '1' });
+  const h = auth('client-secret-not-real');
+  let r = await call(env, 'POST', '/v1/messages', { message: 'secret turn', no_store: true }, h);
+  const created = await r.json();
+  assert(r.status === 201 && env._store.get(`msg:${created.id}`)?.no_store === true, 'no_store recorded from authenticated client');
+  r = await call(env, 'POST', '/v1/assistant/claim', { id: created.id }, auth(env.ASSISTANT_TOKEN));
+  const claim = await r.json();
+  r = await call(env, 'POST', '/v1/assistant/reply', { id: created.id, reply: 'جواب مؤقت', claim_token: claim.claim_token }, auth(env.ASSISTANT_TOKEN));
+  assert(r.status === 200, 'no_store reply with claim_token ok');
+  r = await call(env, 'GET', `/v1/messages/${created.id}`, null, { 'x-read-token': created.read_token });
+  const done = await r.json();
+  assert(done.status === 'done' && done.reply.includes('مؤقت'), 'no_store reply delivered on first read');
+  assert(!env._store.has(`msg:${created.id}`), 'no_store message deleted after first done-read');
+  r = await call(env, 'GET', `/v1/messages/${created.id}`, null, { 'x-read-token': created.read_token });
+  assert(r.status === 404, 'no_store message gone on second read');
+  // Unauthenticated create cannot set no_store (and is refused outright here).
+  r = await call(env, 'POST', '/v1/messages', { message: 'x', no_store: true });
+  assert(r.status === 401, 'unauthenticated no_store create refused when CLIENT_TOKEN set');
 }
 
 // --- per-package daily limits (plan trusted only from authenticated client) ---

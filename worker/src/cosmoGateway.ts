@@ -218,7 +218,7 @@ export interface CosmoGatewayDeps {
 
 export async function tryCosmoGateway(
   env: Env,
-  input: { prompt: string; history?: CosmoGatewayHistoryItem[]; conversationId?: unknown; userId: string; explain?: boolean },
+  input: { prompt: string; history?: CosmoGatewayHistoryItem[]; conversationId?: unknown; userId: string; explain?: boolean; noStore?: boolean },
   deps: CosmoGatewayDeps = {},
 ): Promise<CosmoGatewayResult | null> {
   if (!cosmoGatewayEnabled(env) || !input.prompt.trim()) return null;
@@ -249,6 +249,8 @@ export async function tryCosmoGateway(
 
     const finish = async (reply: string, gatewayId: string): Promise<CosmoGatewayResult> => {
       let text = normalizeReplyMediaLinks(reply.trim());
+      // Incognito: no spoken-audio file is stored for the reply either.
+      if (input.noStore) return { text, provider: 'cosmo-gateway', model: 'agent-pool', requestId, gatewayId };
       if (wantsAudioReply(input.prompt)) {
         text = await enrichReplyWithAudio(env, { userId: input.userId, text, origin }, deps.media);
       } else if (wantsPdfReply(input.prompt)) {
@@ -285,6 +287,9 @@ export async function tryCosmoGateway(
           conversation_id: conversationRef,
           user_ref: userRef,
           plan,
+          // Incognito: the gateway deletes the queue entry on first
+          // done-read instead of retaining the reply.
+          ...(input.noStore ? { no_store: true } : {}),
           message,
         }),
       });

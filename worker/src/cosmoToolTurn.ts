@@ -68,6 +68,8 @@ export interface CosmoToolTurnArgs {
   reasoning_effort?: 'low' | 'medium' | 'high';
   /** The client asked the server to own the quiz job (quizJobHandoff), with the ids that key it. */
   quizJobHandoff?: boolean;
+  /** Incognito turn: tools must not store bytes or hand jobs to server queues. */
+  noStore?: boolean;
   conversationId?: string;
   clientMessageId?: string;
   /** Needed by the handoff's database work, and by the inline start when the queue refuses. */
@@ -117,6 +119,7 @@ export async function runCosmoToolTurn(args: CosmoToolTurnArgs): Promise<CosmoTo
     attachment: args.attachment,
     attachments: args.attachments,
     quizJobHandoff: args.quizJobHandoff,
+    noStore: args.noStore,
     conversationId: args.conversationId,
     clientMessageId: args.clientMessageId,
     authHeader: args.authHeader,

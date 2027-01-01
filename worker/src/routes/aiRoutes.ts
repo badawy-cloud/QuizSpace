@@ -124,6 +124,8 @@ import { signSourceFile, uploadSourceFile } from '../cosmoQuizHandoff';
 import { COSMO_CONVERT_INSTRUCTION, COSMO_EDIT_INSTRUCTION, COSMO_MAX_TOOL_ROUNDS, COSMO_PDF_INSTRUCTION, COSMO_TOOL_INSTRUCTION, detectEditIntent, detectConvertIntent, detectPdfIntent, runCosmoEditLoop, runCosmoConvertLoop, runCosmoPdfLoop, COSMO_FILE_DONE_TEXT, fileDeliveryText, deliverFileViaTool, detectFileIntent, isStandaloneCosmoFileRequest, detectQuizIntent, detectImageIntent, detectQuestionPagesIntent, enforceFileTruth, parseToolCall, recoverUnkeptPromise, runCosmoTool, detectWebSearchIntent, webSearchFailureText } from '../cosmoTools';
 import { json, routePath, type RouteContext, type RouteResult, isAuthenticated } from '../routes';
 import { IMAGE_PROMPT_MAX, readImageJob, submitImageJob } from '../providerImages';
+import { ownedImageJobKeyIndex, recordImageJob } from '../imageJobOwnership';
+import { applyNoStoreToBody, isNoStoreRequest } from '../cosmoNoStore';
 
 type Provider = 'inception';
 
@@ -606,7 +608,8 @@ export async function prepareCosmoUserContent(body: any, env: Env, userId: strin
   }
   const extracted: ExtractedTextSink = [];
   const content = await buildCosmoUserContent(body, env, extracted);
-  const conversationId = typeof body?.conversationId === 'string' ? body.conversationId : '';
+  // No-store turns neither remember the file's text nor reload a stored one.
+  const conversationId = !isNoStoreRequest(body) && typeof body?.conversationId === 'string' ? body.conversationId : '';
   if (extracted.length) {
     if (conversationId) {
       const clientMessageId = typeof body?.clientMessageId === 'string' ? body.clientMessageId : undefined;
@@ -779,6 +782,9 @@ export async function handleAiRoutes(
 ): Promise<RouteResult> {
   const path = routePath(context.request);
   const { request, env, headers, userId, authHeader, startTime } = context;
+  // Incognito: strip the thread identity up front so no branch below can
+  // write this turn into a conversation, remember its file, or defer it.
+  const noStore = applyNoStoreToBody(body);
 
   if (path === '/api/ai/generate-from-transcription') {
     if (!isAuthenticated(userId)) return json({ error: 'Authentication required' }, 401, headers);
@@ -2426,6 +2432,9 @@ export async function handleAiRoutes(
       // Returns at once with a job id: the client shows a placeholder and asks for the status, so no request waits
       // minutes for an image.
       const submitted = await submitImageJob(env, prompt);
+      // Ownership first: a job with no record could never be polled safely,
+      // so a failed record fails the submit instead of leaking the job id.
+      await recordImageJob(env, { userId: String(userId), jobId: submitted.jobId, keyIndex: submitted.keyIndex, noStore });
       // Counted at submit, when the provider cost is committed, not when the image lands.
       await logAiPerformance(env, authHeader, {
         user_id: userId,
@@ -2450,9 +2459,15 @@ export async function handleAiRoutes(
       return json({ error: 'Authentication required' }, 401, headers);
     }
     const jobId = typeof body.jobId === 'string' ? body.jobId.trim() : '';
-    const keyIndex = Number(body.keyIndex);
-    if (!jobId || jobId.length > 128 || !Number.isInteger(keyIndex) || keyIndex < 1 || keyIndex > 64) {
+    if (!jobId || jobId.length > 128) {
       return json({ error: 'Invalid image job request', code: 'image_job_invalid' }, 400, headers);
+    }
+    // Ownership, not possession of the id: only the member who submitted
+    // the job may poll it, with the key index recorded at submit. Unknown,
+    // foreign, and expired jobs share one generic answer.
+    const keyIndex = await ownedImageJobKeyIndex(env, { userId: String(userId), jobId });
+    if (keyIndex === null) {
+      return json({ error: 'الصورة دي مش موجودة أو انتهت. جرّب تولّدها من جديد.', code: 'image_job_not_found' }, 404, headers);
     }
     try {
       // Polled with the key that submitted the job: the job lives on that key's account.
@@ -2460,7 +2475,9 @@ export async function handleAiRoutes(
       // Cosmo chat retention: copy the finished image into our private bucket with a signed
       // 3-day link, so the card never exposes the provider CDN link and the bytes die with
       // the chat-file window. If storage is unavailable the provider url is the fallback.
-      if (status.status === 'succeeded' && status.url && cosmoFilesConfigured(env)) {
+      // Incognito: the bytes are not copied into our bucket; the provider
+      // link is returned for this turn only and nothing is kept server-side.
+      if (status.status === 'succeeded' && status.url && !noStore && cosmoFilesConfigured(env)) {
         try {
           const img = await fetch(status.url, { signal: AbortSignal.timeout(20_000) });
           if (img.ok) {
@@ -2639,7 +2656,10 @@ export async function handleAiRoutes(
     const audioInput = attachmentInputs.find(item => String(item?.mimeType || '').startsWith('audio/'));
     const hasFileTurn = hasAttachment || Boolean(audioInput);
     let deferReason = 'not-attachment';
-    if (!hasFileTurn) deferReason = 'no-attachment';
+    // Incognito never defers: a deferred turn is a stored row plus a stored
+    // file. The turn answers synchronously below instead.
+    if (noStore) deferReason = 'no-store';
+    else if (!hasFileTurn) deferReason = 'no-attachment';
     else if (isAnswerReviewRequest) deferReason = 'answer-review';
     else if (detectFileIntent(body.prompt, false)) deferReason = 'file-intent';
     else if (detectQuizIntent(body.prompt)) deferReason = 'quiz-intent';
@@ -2785,7 +2805,7 @@ export async function handleAiRoutes(
     // failure and the member got the generic unavailable line (live 2026-12-31, dollar search).
     if (!isAnswerReviewRequest && !hasAttachment && !detectFileIntent(body.prompt, false) && !detectQuizIntent(body.prompt) && !detectImageIntent(body.prompt) && !detectQuestionPagesIntent(body.prompt) && (body.cosmoExplain === true || cosmoPoolEligible(body.prompt))) {
       let gatewayFailure: CosmoGatewayFailure;
-      const gateway = await tryCosmoGateway(env, { prompt: cosmoGatewayPrompt(body, preparedUserContent), history, conversationId: body.conversationId, userId: String(userId), explain: body.cosmoExplain === true }, { onFailure: reason => { gatewayFailure = reason; } });
+      const gateway = await tryCosmoGateway(env, { prompt: cosmoGatewayPrompt(body, preparedUserContent), history, conversationId: body.conversationId, userId: String(userId), explain: body.cosmoExplain === true, noStore }, { onFailure: reason => { gatewayFailure = reason; } });
       if (gateway) {
         meta.setAiOperation('cosmo_chat'); meta.setAiProvider(gateway.provider); meta.setAiModel(gateway.model);
         if (userId !== 'guest') await logAiPerformance(env, authHeader, { user_id: userId, operation: 'cosmo_chat', provider: gateway.provider, model: gateway.model, status: 'success', latency_ms: Date.now() - startTime });
@@ -2803,7 +2823,7 @@ export async function handleAiRoutes(
     {
       let att = attachmentInputs[0] ?? null;
       // "edit the Word file you just made", with nothing attached: load the caller's own latest generated file.
-      if (!att && typeof body.prompt === 'string' && refersToMadeFile(body.prompt) && userId !== 'guest' && userId !== 'placeholder-user') {
+      if (!noStore && !att && typeof body.prompt === 'string' && refersToMadeFile(body.prompt) && userId !== 'guest' && userId !== 'placeholder-user') {
         try {
           const last = await latestCosmoFile(env, userId);
           if (last) {
@@ -2845,7 +2865,8 @@ export async function handleAiRoutes(
           attachments: attachmentInputs,
           reasoning_effort,
           // The handoff is opt-in per request, and it needs the ids that make one message one job.
-          quizJobHandoff: true,
+          quizJobHandoff: !noStore,
+          noStore,
           conversationId: typeof body.conversationId === 'string' ? body.conversationId : '',
           clientMessageId: typeof body.clientMessageId === 'string' ? body.clientMessageId : '',
           authHeader,
@@ -2938,7 +2959,7 @@ export async function handleAiRoutes(
       const requestText = messages.filter((message: any) => message.role === 'user').slice(-4)
         .map((message: any) => (typeof message.content === 'string' ? message.content : ''))
         .join('\n');
-      const toolCtx = { env, request, userId: String(userId), isGuest: userId === 'guest' || userId === 'placeholder-user', requestText, prompt: typeof body.prompt === 'string' ? body.prompt : '', attachment: attachmentInputs[0], attachments: attachmentInputs };
+      const toolCtx = { env, request, userId: String(userId), isGuest: userId === 'guest' || userId === 'placeholder-user', requestText, prompt: typeof body.prompt === 'string' ? body.prompt : '', attachment: attachmentInputs[0], attachments: attachmentInputs, noStore };
       const own = parseToolCall(text);
       const delivered = own?.name === 'create_file'
         ? { outcome: await runCosmoTool(own, toolCtx) }
@@ -2968,7 +2989,8 @@ export async function handleAiRoutes(
             userId: String(userId),
             isGuest: userId === 'guest' || userId === 'placeholder-user',
             attachment: attachmentInputs[0] ?? null,
-            quizJobHandoff: true,
+            quizJobHandoff: !noStore,
+            noStore,
             conversationId: typeof body.conversationId === 'string' ? body.conversationId : '',
             clientMessageId: typeof body.clientMessageId === 'string' ? body.clientMessageId : '',
             authHeader,
@@ -3086,7 +3108,7 @@ export async function handleAiRoutes(
             let gatewayFailure: CosmoGatewayFailure;
             const gateway = await tryCosmoGateway(
               env,
-              { prompt: cosmoGatewayPrompt(body, userContent), history, conversationId: body.conversationId, userId: String(userId), explain: body.cosmoExplain === true },
+              { prompt: cosmoGatewayPrompt(body, userContent), history, conversationId: body.conversationId, userId: String(userId), explain: body.cosmoExplain === true, noStore },
               {
                 onProgress: stage => send({ cosmo_status: { stage } }),
                 onFailure: reason => { gatewayFailure = reason; },
@@ -3125,7 +3147,8 @@ export async function handleAiRoutes(
             // no file, and the web-search cap log had no auth header to write with.
             attachment: cosmoAttachmentList(body)[0],
             attachments: cosmoAttachmentList(body),
-            quizJobHandoff: true,
+            quizJobHandoff: !noStore,
+            noStore,
             conversationId: typeof body.conversationId === 'string' ? body.conversationId : '',
             clientMessageId: typeof body.clientMessageId === 'string' ? body.clientMessageId : '',
             authHeader,

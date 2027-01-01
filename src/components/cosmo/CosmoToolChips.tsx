@@ -12,7 +12,7 @@ export type CosmoUiAction =
   | { type: 'whiteboard'; topic: string }
   | { type: 'generate_quiz'; topic: string; amount: number; difficulty: string; mode: 'generate' | 'extract' }
   | { type: 'file'; format: 'txt' | 'md' | 'pdf' | 'csv' | 'docx' | 'xlsx'; title: string; content?: string; link?: CosmoFileLink; building?: boolean; chart?: CosmoChartSpec; textPdf?: boolean; contentOmitted?: boolean }
-  | { type: 'image'; jobId: string; keyIndex: number; prompt: string; caption: string; link?: CosmoFileLink; url?: string }
+  | { type: 'image'; jobId: string; keyIndex: number; prompt: string; caption: string; link?: CosmoFileLink; url?: string; noStore?: boolean }
   | { type: 'question_pages'; title: string; questions: Array<{ text: string; options?: string[]; answer?: string }>; includeAnswers: boolean };
 
 
@@ -190,6 +190,9 @@ function CosmoImageCard({ image, theme, isAr }: { image: Extract<CosmoUiAction, 
         if (!preview) { setPreviewSrc(originalUrl); return; }
         objectUrl = URL.createObjectURL(preview);
         setPreviewSrc(objectUrl);
+        // Incognito: the preview stays in memory for this turn; nothing is
+        // uploaded or cached.
+        if (image.noStore) return;
         const stored = await uploadCosmoPreview(preview);
         if (stored) {
           try {
@@ -216,7 +219,7 @@ function CosmoImageCard({ image, theme, isAr }: { image: Extract<CosmoUiAction, 
         const [{ fetchWithAuth }, { getApiUrl }] = await Promise.all([import('../../lib/authFetch'), import('../../lib/origin')]);
         const res = await fetchWithAuth(getApiUrl('/api/ai/image/job'), {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ jobId: image.jobId, keyIndex: image.keyIndex }),
+          body: JSON.stringify({ jobId: image.jobId, keyIndex: image.keyIndex, ...(image.noStore ? { noStore: true } : {}) }),
         });
         const data = await res.json().catch(() => ({})) as { status?: string; url?: string; link?: CosmoFileLink; error?: string };
         if (!alive) return;

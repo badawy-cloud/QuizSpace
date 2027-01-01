@@ -8,6 +8,16 @@ workers_dev = true
 # claimed agent jobs (extraction/generation/Cosmo) run at once; the rest
 # stay pending in the queue. Keep in step with the worker's value.
 AGENT_POOL_CONCURRENCY = "16"
+# Token enforcement ON (2027-01-01): a reply must present the claim_token
+# issued at claim (unclaimed replies are refused), and polling a message
+# must present its read_token (or a trusted server bearer: CLIENT_TOKEN /
+# ASSISTANT_TOKEN, which members never hold). Every live caller already
+# presents its token: cosmoGateway/gatewayNormalize long-poll with
+# x-read-token and reply with claim_token, cosmoDeferred replies with
+# claim_token and polls with the assistant bearer, and the owner's Muse
+# helper claims before replying.
+ENFORCE_CLAIM_TOKEN = "1"
+ENFORCE_READ_TOKEN = "1"
 
 [[durable_objects.bindings]]
 name = "COSMO_QUEUE"
