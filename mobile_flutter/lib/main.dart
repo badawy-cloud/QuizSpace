@@ -123,6 +123,7 @@ Future<void> main() async {
                 'sb-${Uri.parse(supabaseUrl).host.split('.').first}-auth-token'),
       ),
     );
+    await QsMotionPref.instance.load();
     runApp(QuizSpaceApp(themePref: themePref));
   } catch (_) {
     runApp(QuizSpaceApp(configurationMissing: true, themePref: themePref));
