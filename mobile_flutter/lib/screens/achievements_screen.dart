@@ -32,6 +32,10 @@ class _AchievementsScreenState extends State<AchievementsScreen> {
   bool _loading = true;
   String? _error;
 
+  /// Generation guard: a pull-refresh racing an earlier load must not
+  /// let the older answer land last on this kept-alive tab.
+  int _loadGeneration = 0;
+
   @override
   void initState() {
     super.initState();
@@ -39,23 +43,30 @@ class _AchievementsScreenState extends State<AchievementsScreen> {
   }
 
   Future<void> _load() async {
+    final generation = ++_loadGeneration;
     if (mounted) {
       setState(() {
-        _loading = true;
+        _loading = _profile == null;
         _error = null;
       });
     }
     try {
       final profile = await widget.repository.loadOwnProfile();
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _profile = profile;
         _loading = false;
       });
-    } catch (_) {
-      if (!mounted) return;
+    } catch (error) {
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
-        _error = 'مش قادرين نجيب إنجازاتك دلوقتي. اتأكد من الاتصال وجرّب تاني.';
+        // A failed refresh keeps the shelf already on screen; the
+        // error page is only for a first load with nothing to show.
+        _error = _profile == null
+            ? (error is MobileSessionException
+                ? error.message
+                : 'مش قادرين نجيب إنجازاتك دلوقتي. اتأكد من الاتصال وجرّب تاني.')
+            : null;
         _loading = false;
       });
     }
@@ -68,6 +79,7 @@ class _AchievementsScreenState extends State<AchievementsScreen> {
       loading: _loading,
       errorMessage: _error,
       onRetry: _load,
+      onRefresh: _load,
     );
   }
 }
@@ -80,12 +92,16 @@ class AchievementsView extends StatelessWidget {
     required this.loading,
     required this.errorMessage,
     required this.onRetry,
+    this.onRefresh,
   });
 
   final ProfileModel? profile;
   final bool loading;
   final String? errorMessage;
   final VoidCallback onRetry;
+
+  /// Pull-to-refresh; null in captures, which render one fixed state.
+  final Future<void> Function()? onRefresh;
 
   static const _padding = EdgeInsetsDirectional.fromSTEB(
       QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.xl);
@@ -100,15 +116,20 @@ class AchievementsView extends StatelessWidget {
     }
     final me = profile;
     if (errorMessage != null || me == null) {
-      return ListView(
-        padding: _padding,
-        children: [
-          QsErrorState(
-            title: 'تعذّر تحميل الإنجازات',
-            body: errorMessage ?? 'مش قادرين نجيب إنجازاتك دلوقتي. جرّب تاني.',
-            onRetry: onRetry,
-          ),
-        ],
+      return _refreshable(
+        context,
+        ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: _padding,
+          children: [
+            QsErrorState(
+              title: 'تعذّر تحميل الإنجازات',
+              body:
+                  errorMessage ?? 'مش قادرين نجيب إنجازاتك دلوقتي. جرّب تاني.',
+              onRetry: onRetry,
+            ),
+          ],
+        ),
       );
     }
 
@@ -124,10 +145,13 @@ class AchievementsView extends StatelessWidget {
       return badge.progressFraction > best.progressFraction ? badge : best;
     });
 
-    return ListView(
-      padding: _padding,
-      children: [
-        QsRise(
+    return _refreshable(
+      context,
+      ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: _padding,
+        children: [
+          QsRise(
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -231,16 +255,31 @@ class AchievementsView extends StatelessWidget {
                   ),
               ],
             );
-          },
+            },
+          ),
+          ],
         ),
-      ],
+    );
+  }
+
+  /// Kept-alive tab: badges earned elsewhere show on pull, like the
+  /// sibling tabs, instead of waiting for a fresh shell.
+  Widget _refreshable(BuildContext context, Widget list) {
+    final refresh = onRefresh;
+    if (refresh == null) return list;
+    final t = context.qs;
+    return RefreshIndicator(
+      onRefresh: refresh,
+      color: t.accent,
+      backgroundColor: t.paperRaised,
+      child: list,
     );
   }
 
   static int _bestPercent(ProfileModel profile) => profile.completions
       .map((c) => c.totalQuestions == 0
           ? 0
-          : ((c.score / c.totalQuestions) * 100).round())
+          : ((c.score / c.totalQuestions) * 100).round().clamp(0, 100))
       .reduce((a, b) => a > b ? a : b);
 }
 
@@ -468,17 +507,33 @@ class _StatTile extends StatelessWidget {
 }
 
 /// The next goal, named, with its one action: open the badge's own sheet.
-class _NextBadgeCard extends StatelessWidget {
+class _NextBadgeCard extends StatefulWidget {
   const _NextBadgeCard({required this.badge});
 
   final QsBadge badge;
 
   @override
+  State<_NextBadgeCard> createState() => _NextBadgeCardState();
+}
+
+class _NextBadgeCardState extends State<_NextBadgeCard> {
+  /// A double tap on this card must not stack two badge sheets.
+  bool _sheetOpen = false;
+
+  void _openBadge() {
+    if (_sheetOpen) return;
+    _sheetOpen = true;
+    showBadgeDetailSheet(context, widget.badge)
+        .whenComplete(() => _sheetOpen = false);
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final badge = widget.badge;
     final t = context.qs;
     return QsCard(
       borderColor: t.brass,
-      onTap: () => showBadgeDetailSheet(context, badge),
+      onTap: _openBadge,
       semanticLabel:
           'الشارة الجاية: ${badge.title}. ${badge.progressLabel}. اضغط لتعرف إزاي تكسبها',
       padding: const EdgeInsets.all(QsSpace.md),
@@ -546,18 +601,34 @@ class _AllBadgesCard extends StatelessWidget {
 
 /// One badge on the shelf. The whole card is the tap target (well past
 /// 44dp) and opens the shared detail sheet, locked or not.
-class _BadgeCard extends StatelessWidget {
+class _BadgeCard extends StatefulWidget {
   const _BadgeCard({required this.badge});
 
   final QsBadge badge;
 
   @override
+  State<_BadgeCard> createState() => _BadgeCardState();
+}
+
+class _BadgeCardState extends State<_BadgeCard> {
+  /// A double tap on this card must not stack two badge sheets.
+  bool _sheetOpen = false;
+
+  void _openBadge() {
+    if (_sheetOpen) return;
+    _sheetOpen = true;
+    showBadgeDetailSheet(context, widget.badge)
+        .whenComplete(() => _sheetOpen = false);
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final badge = widget.badge;
     final t = context.qs;
     final on = badge.unlocked;
     return QsPressable(
       borderRadius: QsRadius.card,
-      onTap: () => showBadgeDetailSheet(context, badge),
+      onTap: _openBadge,
       semanticLabel:
           'شارة ${badge.title}، ${on ? 'مفتوحة' : 'مقفولة'}. ${badge.progressLabel}. اضغط للتفاصيل',
       child: Container(

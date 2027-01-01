@@ -87,27 +87,43 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     });
   }
 
+  /// Bumped on every admin-signal change, so a slow [_loadViewer] that
+  /// started before a demotion cannot re-grant admin when it lands.
+  int _adminRevision = 0;
+
   void _onAdminAccessChanged() {
-    final confirmed = widget.repository.confirmedAdminAccess;
-    if (!mounted || confirmed == null || confirmed == _adminConfirmed) {
-      return;
-    }
+    _adminRevision++;
+    // A null confirmed answer is a revocation (sign-out, account
+    // switch, or a signal for another account), not "keep the old
+    // flag": fail closed until the server confirms a role again.
+    final confirmed = widget.repository.confirmedAdminAccess ?? false;
+    if (!mounted || confirmed == _adminConfirmed) return;
     setState(() => _adminConfirmed = confirmed);
   }
 
   Future<void> _loadViewer() async {
+    final uid = widget.repository.currentUser?.uid ?? '';
+    bool sameAccount() =>
+        uid.isEmpty || (widget.repository.currentUser?.uid ?? '') == uid;
     try {
       final cached = await widget.repository.cachedOwnProfile();
-      if (mounted && cached != null) setState(() => _viewer = cached);
+      if (mounted && cached != null && sameAccount()) {
+        setState(() => _viewer = cached);
+      }
     } catch (_) {
       // No copy on this device: no card actions until the account is known.
     }
+    final revisionAtStart = _adminRevision;
     try {
       final fresh = await widget.repository.loadOwnProfile();
-      if (mounted) {
+      if (mounted && sameAccount()) {
         setState(() {
           _viewer = fresh;
-          _adminConfirmed = fresh.isAdmin;
+          // Only adopt the profile's role when no newer admin signal
+          // landed while this read was in flight; the signal wins.
+          if (_adminRevision == revisionAtStart) {
+            _adminConfirmed = fresh.isAdmin;
+          }
         });
       }
     } catch (_) {
@@ -204,13 +220,36 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     }
   }
 
+  /// One navigation at a time from this page: a double tap on a card,
+  /// a door, a creator name or an edit pencil must not stack two
+  /// routes (or two sheets) before the first one covers the page.
+  Future<void> _pushOnce(Future<void> Function() open) async {
+    if (_navBusy) return;
+    _navBusy = true;
+    try {
+      await open();
+    } finally {
+      _navBusy = false;
+    }
+  }
+
   void _showTakers(QuizModel quiz) {
-    QsSheet.show<void>(context,
+    _pushOnce(() => QsSheet.show<void>(context,
         builder: (_) =>
-            QuizTakersSheet(repository: widget.repository, quiz: quiz));
+            QuizTakersSheet(repository: widget.repository, quiz: quiz)));
   }
 
   Future<void> _edit(QuizModel quiz) async {
+    if (_navBusy) return;
+    _navBusy = true;
+    try {
+      await _editOnce(quiz);
+    } finally {
+      _navBusy = false;
+    }
+  }
+
+  Future<void> _editOnce(QuizModel quiz) async {
     // Your own quiz is edited in your own editor: the creator screen opens with
     // it loaded and saves it back through the server as the maker, and the list
     // is re-read on the way back so a renamed quiz shows its new name.
@@ -284,6 +323,15 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
 
   int _loadGeneration = 0;
 
+  /// The server's page ceiling is 40; a full page means there may be
+  /// more behind «عرض المزيد», so the first page is never presented
+  /// as the whole bank. The offset advances by each page as fetched
+  /// (before client dedupe), so a shifted window cannot stall it.
+  static const _pageSize = 40;
+  bool _hasMore = false;
+  bool _loadingMore = false;
+  int _nextOffset = 0;
+
   Future<void> _load() async {
     if (!mounted) return;
     // Generation guard: a slow earlier search must not overwrite a
@@ -295,10 +343,12 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     });
     try {
       final quizzes = await widget.repository
-          .loadPublicQuizzes(search: _searchController.text, limit: 40);
+          .loadPublicQuizzes(search: _searchController.text, limit: _pageSize);
       if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _quizzes = quizzes;
+        _nextOffset = quizzes.length;
+        _hasMore = quizzes.length >= _pageSize;
       });
     } catch (error) {
       if (mounted && generation == _loadGeneration) {
@@ -311,25 +361,50 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     }
   }
 
+  Future<void> _loadMore() async {
+    if (_loadingMore || !_hasMore) return;
+    final generation = _loadGeneration;
+    setState(() => _loadingMore = true);
+    try {
+      final page = await widget.repository.loadPublicQuizzes(
+          search: _searchController.text,
+          limit: _pageSize,
+          offset: _nextOffset);
+      if (!mounted || generation != _loadGeneration) return;
+      setState(() {
+        final known = _quizzes.map((quiz) => quiz.id).toSet();
+        _quizzes = [
+          ..._quizzes,
+          ...page.where((quiz) => !known.contains(quiz.id)),
+        ];
+        _nextOffset += page.length;
+        _hasMore = page.length >= _pageSize;
+        _loadingMore = false;
+      });
+    } catch (error) {
+      if (!mounted || generation != _loadGeneration) return;
+      setState(() => _loadingMore = false);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(error is MobileSessionException
+              ? error.message
+              : 'تعذر تحميل المزيد دلوقتي. جرّب تاني.')));
+    }
+  }
+
   void _open(QuizModel quiz) {
-    // A double tap must not stack two solve screens.
-    if (_navBusy) return;
-    _navBusy = true;
-    Navigator.of(context)
-        .push(QsRoute(
+    _pushOnce(() => Navigator.of(context).push(QsRoute(
           builder: (_) =>
               QuizSolveScreen(repository: widget.repository, quizId: quiz.id),
-        ))
-        .whenComplete(() => _navBusy = false);
+        )));
   }
 
   void _openCreator(QuizModel quiz) {
     if (quiz.creatorId.isEmpty) return;
     if (_isMine(quiz)) return;
-    Navigator.of(context).push(QsRoute(
-      builder: (_) => PublicProfileScreen(
-          repository: widget.repository, userId: quiz.creatorId),
-    ));
+    _pushOnce(() => Navigator.of(context).push(QsRoute(
+          builder: (_) => PublicProfileScreen(
+              repository: widget.repository, userId: quiz.creatorId),
+        )));
   }
 
   @override
@@ -359,9 +434,10 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
               icon: Icons.timer_outlined,
               title: 'امتحان تجريبي',
               body: 'أسئلة من الاختبارات العامة بوقت وتصحيح فوري',
-              onTap: () => Navigator.of(context).push(QsRoute(
-                builder: (_) => MockExamScreen(repository: widget.repository),
-              )),
+              onTap: () => _pushOnce(() => Navigator.of(context).push(QsRoute(
+                    builder: (_) =>
+                        MockExamScreen(repository: widget.repository),
+                  ))),
             ),
           ),
           const SizedBox(width: QsSpace.sm),
@@ -370,10 +446,10 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
               icon: Icons.sports_kabaddi_outlined,
               title: 'تحدي المعرفة',
               body: 'تحدي مباشر ضد صاحبك بكود دعوة',
-              onTap: () => Navigator.of(context).push(QsRoute(
-                builder: (_) =>
-                    KnowledgeDuelScreen(repository: widget.repository),
-              )),
+              onTap: () => _pushOnce(() => Navigator.of(context).push(QsRoute(
+                    builder: (_) =>
+                        KnowledgeDuelScreen(repository: widget.repository),
+                  ))),
             ),
           ),
         ],
@@ -456,7 +532,8 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
               Icon(Icons.approval_outlined, size: 16, color: t.accent),
               const SizedBox(width: 6),
               Text(
-                '${qsIsolate('${quizzes.length}')} اختبار قدامك',
+                '${qsIsolate('${quizzes.length}')} اختبار قدامك'
+                '${_hasMore ? '، وفيه أكتر تحت' : ''}',
                 style: QsType.micro(t)
                     .copyWith(color: t.inkSoft, fontWeight: FontWeight.w800),
               ),
@@ -506,10 +583,19 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       child: ListView.builder(
         padding: EdgeInsets.fromLTRB(QsSpace.page, QsSpace.lg, QsSpace.page,
             QsSpace.bottomBarClearanceFor(context)),
-        itemCount: header.length + (showCards ? quizzes.length : 0),
+        itemCount: header.length +
+            (showCards ? quizzes.length + (_hasMore ? 1 : 0) : 0),
         itemBuilder: (context, index) {
           if (index < header.length) return header[index];
           final i = index - header.length;
+          if (i >= quizzes.length) {
+            return QsShowMoreButton(
+              hasMore: _hasMore,
+              loading: _loadingMore,
+              onPressed: _loadMore,
+              label: 'عرض المزيد من الاختبارات',
+            );
+          }
           final ranked = quizzes[i];
           return QsRise(
             key: ValueKey('discover-quiz-${ranked.quiz.id}'),

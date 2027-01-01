@@ -18,8 +18,10 @@ import '../models/parity_depth3_models.dart';
 import '../models/profile_models.dart';
 
 /// Percent of one attempt, 0 when it somehow has no questions.
+/// Clamped: a stored score above its question count (a re-graded or
+/// partially migrated row) must never print over 100%.
 int analyticsPercent(CompletionModel item) => item.totalQuestions > 0
-    ? (item.score / item.totalQuestions * 100).round()
+    ? (item.score / item.totalQuestions * 100).round().clamp(0, 100)
     : 0;
 
 /// The trend line's points: the latest [count] attempts, oldest first.
@@ -58,6 +60,11 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
   ProfileModel? _profile;
   bool _loading = true;
   bool _failed = false;
+  String? _failedMessage;
+
+  /// Generation guard: pull-refresh/retry while an earlier load is in
+  /// flight must not let the older answer land last.
+  int _loadGeneration = 0;
 
   /// Depth reads fail soft beside the summary: a refused category table
   /// never takes the trend and buckets down with it.
@@ -66,6 +73,15 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
   List<TeacherQuiz> _teacherQuizzes = const [];
   bool _teacherHasMore = false;
   bool _loadingMoreTeacher = false;
+
+  /// Raw server offset for the teacher list: advances by each page as
+  /// fetched, before dedupe. Offsetting by the deduped length instead
+  /// re-read the same window forever when a page held duplicates.
+  int _teacherNextOffset = 0;
+
+  /// Why the teacher list could not be read, shown with a retry
+  /// instead of the section silently vanishing.
+  String? _teacherListError;
   TeacherQuizProgress? _teacherProgress;
   String? _teacherQuizId;
   bool _teacherLoading = false;
@@ -78,55 +94,68 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
   }
 
   Future<void> _load() async {
+    final generation = ++_loadGeneration;
     if (mounted) {
       setState(() {
-        _loading = true;
+        _loading = _profile == null;
         _failed = false;
+        _failedMessage = null;
       });
     }
     // Depth and teacher reads are independent of the profile, so they
     // start now instead of after it; both fail soft on their own.
-    _loadDepth();
+    _loadDepth(generation);
     try {
       final profile = await widget.repository.loadOwnProfile();
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _profile = profile;
         _loading = false;
       });
-    } catch (_) {
-      if (!mounted) return;
+    } catch (error) {
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
-        _failed = true;
+        // Keep the last good numbers on a failed refresh; only a
+        // first load with nothing to show becomes the error page.
+        _failed = _profile == null;
+        _failedMessage = error is MobileSessionException
+            ? error.message
+            : 'مش قادرين نجيب أرقامك دلوقتي. اتأكد من الاتصال وجرّب تاني.';
         _loading = false;
       });
     }
   }
 
-  Future<void> _loadDepth() async {
+  Future<void> _loadDepth(int generation) async {
+    bool current() => mounted && generation == _loadGeneration;
     Future<void> depth() async {
       try {
         final result = await widget.repository.loadAnalyticsDepth();
-        if (!mounted) return;
+        if (!current()) return;
         setState(() {
           _depth = result;
           _depthFailed = false;
         });
       } catch (_) {
-        if (mounted) setState(() => _depthFailed = true);
+        if (current()) setState(() => _depthFailed = true);
       }
     }
 
     Future<void> teacher() async {
       try {
         final quizzes = await widget.repository.loadTeacherQuizzes();
-        if (!mounted) return;
+        if (!current()) return;
         setState(() {
           _teacherQuizzes = quizzes;
+          _teacherNextOffset = quizzes.length;
           _teacherHasMore = quizzes.length >= 100;
+          _teacherListError = null;
         });
-      } catch (_) {
-        // No teacher section rather than a wrong one; the summary stands.
+      } catch (error) {
+        if (!current()) return;
+        setState(() => _teacherListError = error is MobileSessionException
+            ? error.message
+            : 'تعذر تحميل اختباراتك دلوقتي. اتأكد من الاتصال وجرّب تاني.');
       }
     }
 
@@ -135,27 +164,39 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
 
   Future<void> _loadMoreTeacherQuizzes() async {
     if (_loadingMoreTeacher) return;
+    final generation = _loadGeneration;
     setState(() => _loadingMoreTeacher = true);
     try {
       final page = await widget.repository
-          .loadTeacherQuizzes(offset: _teacherQuizzes.length);
-      if (!mounted) return;
+          .loadTeacherQuizzes(offset: _teacherNextOffset);
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         final known = _teacherQuizzes.map((quiz) => quiz.id).toSet();
         _teacherQuizzes = [
           ..._teacherQuizzes,
           ...page.where((quiz) => !known.contains(quiz.id)),
         ];
+        _teacherNextOffset += page.length;
         _teacherHasMore = page.length >= 100;
+        _teacherListError = null;
         _loadingMoreTeacher = false;
       });
-    } catch (_) {
-      if (mounted) setState(() => _loadingMoreTeacher = false);
+    } catch (error) {
+      if (!mounted || generation != _loadGeneration) return;
+      setState(() {
+        _loadingMoreTeacher = false;
+        _teacherListError = error is MobileSessionException
+            ? error.message
+            : 'تعذر تحميل باقي اختباراتك دلوقتي. جرّب تاني.';
+      });
     }
   }
 
+  int _teacherProgressGeneration = 0;
+
   Future<void> _openTeacherQuiz(String quizId) async {
     if (_teacherLoading) return;
+    final generation = ++_teacherProgressGeneration;
     setState(() {
       _teacherQuizId = quizId;
       _teacherLoading = true;
@@ -163,13 +204,13 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     });
     try {
       final progress = await widget.repository.loadTeacherQuizProgress(quizId);
-      if (!mounted) return;
+      if (!mounted || generation != _teacherProgressGeneration) return;
       setState(() {
         _teacherProgress = progress;
         _teacherLoading = false;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || generation != _teacherProgressGeneration) return;
       setState(() {
         _teacherLoading = false;
         _teacherError = error is MobileSessionException
@@ -197,6 +238,9 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
       teacherHasMore: _teacherHasMore,
       loadingMoreTeacher: _loadingMoreTeacher,
       onLoadMoreTeacher: _loadMoreTeacherQuizzes,
+      teacherListError: _teacherListError,
+      failedMessage: _failedMessage,
+      onRefresh: _load,
     );
   }
 }
@@ -221,6 +265,9 @@ class AnalyticsView extends StatelessWidget {
     this.teacherHasMore = false,
     this.loadingMoreTeacher = false,
     this.onLoadMoreTeacher,
+    this.teacherListError,
+    this.failedMessage,
+    this.onRefresh,
   });
 
   final ProfileModel? profile;
@@ -243,6 +290,15 @@ class AnalyticsView extends StatelessWidget {
   final bool loadingMoreTeacher;
   final VoidCallback? onLoadMoreTeacher;
 
+  /// Why the teacher list failed to load; shown with a retry.
+  final String? teacherListError;
+
+  /// The real cause behind [failed], when the server named one.
+  final String? failedMessage;
+
+  /// Pull-to-refresh; null in captures, which render one fixed state.
+  final Future<void> Function()? onRefresh;
+
   static const _padding = EdgeInsetsDirectional.fromSTEB(
       QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.xl);
 
@@ -254,6 +310,20 @@ class AnalyticsView extends StatelessWidget {
     return QsPaper(child: _content(context));
   }
 
+  /// Kept-alive tab: numbers go stale while the member solves
+  /// elsewhere, so the page answers pull-to-refresh like its siblings.
+  Widget _refreshable(BuildContext context, Widget list) {
+    final refresh = onRefresh;
+    if (refresh == null) return list;
+    final t = context.qs;
+    return RefreshIndicator(
+      onRefresh: refresh,
+      color: t.accent,
+      backgroundColor: t.paperRaised,
+      child: list,
+    );
+  }
+
   Widget _content(BuildContext context) {
     if (loading) {
       return ListView(
@@ -262,22 +332,30 @@ class AnalyticsView extends StatelessWidget {
       );
     }
     if (failed) {
-      return ListView(
-        padding: _padding,
-        children: [
-          QsErrorState(
-            title: 'تعذّر تحميل التحليلات',
-            body: 'مش قادرين نجيب أرقامك دلوقتي. اتأكد من الاتصال وجرّب تاني.',
-            onRetry: onRetry,
-          ),
-        ],
+      return _refreshable(
+        context,
+        ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: _padding,
+          children: [
+            QsErrorState(
+              title: 'تعذّر تحميل التحليلات',
+              body: failedMessage ??
+                  'مش قادرين نجيب أرقامك دلوقتي. اتأكد من الاتصال وجرّب تاني.',
+              onRetry: onRetry,
+            ),
+          ],
+        ),
       );
     }
     final me = profile;
     if (me == null || me.completions.isEmpty) {
-      if (teacherQuizzes.isNotEmpty) {
-        return ListView(
-          padding: _padding,
+      if (teacherQuizzes.isNotEmpty || teacherListError != null) {
+        return _refreshable(
+          context,
+          ListView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: _padding,
           children: [
             if (Navigator.of(context).canPop()) const _BackRow(),
             const QsSectionHeader(
@@ -296,15 +374,21 @@ class AnalyticsView extends StatelessWidget {
               hasMore: teacherHasMore,
               loadingMore: loadingMoreTeacher,
               onLoadMore: onLoadMoreTeacher,
+              listError: teacherListError,
+              onRetryList: onRetry,
             ),
-          ],
+            ],
+          ),
         );
       }
-      return ListView(
-        padding: _padding,
-        children: [
-          if (Navigator.of(context).canPop()) const _BackRow(),
-          QsEmptyState(
+      return _refreshable(
+        context,
+        ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: _padding,
+          children: [
+            if (Navigator.of(context).canPop()) const _BackRow(),
+            QsEmptyState(
             icon: Icons.insights_rounded,
             title: 'لسه مفيش أرقام نقرأها',
             body:
@@ -313,13 +397,16 @@ class AnalyticsView extends StatelessWidget {
               label: 'حدّث التحليلات',
               icon: Icons.refresh_rounded,
               expand: false,
-              onPressed: onRetry,
+                onPressed: onRetry,
+              ),
             ),
+            ],
           ),
-        ],
-      );
+        );
     }
-    return _AnalyticsBody(
+    return _refreshable(
+      context,
+      _AnalyticsBody(
       profile: me,
       depth: depth,
       depthFailed: depthFailed,
@@ -329,10 +416,12 @@ class AnalyticsView extends StatelessWidget {
       teacherLoading: teacherLoading,
       teacherError: teacherError,
       onOpenTeacherQuiz: onOpenTeacherQuiz,
-      teacherHasMore: teacherHasMore,
-      loadingMoreTeacher: loadingMoreTeacher,
-      onLoadMoreTeacher: onLoadMoreTeacher,
-      onRetry: onRetry,
+        teacherHasMore: teacherHasMore,
+        loadingMoreTeacher: loadingMoreTeacher,
+        onLoadMoreTeacher: onLoadMoreTeacher,
+        teacherListError: teacherListError,
+        onRetry: onRetry,
+      ),
     );
   }
 }
@@ -366,6 +455,7 @@ class _AnalyticsBody extends StatelessWidget {
     this.teacherHasMore = false,
     this.loadingMoreTeacher = false,
     this.onLoadMoreTeacher,
+    this.teacherListError,
     this.onRetry,
   });
 
@@ -381,6 +471,7 @@ class _AnalyticsBody extends StatelessWidget {
   final bool teacherHasMore;
   final bool loadingMoreTeacher;
   final VoidCallback? onLoadMoreTeacher;
+  final String? teacherListError;
   final VoidCallback? onRetry;
 
   @override
@@ -390,12 +481,14 @@ class _AnalyticsBody extends StatelessWidget {
         completions.fold<int>(0, (sum, item) => sum + item.totalQuestions);
     final totalCorrect =
         completions.fold<int>(0, (sum, item) => sum + item.score);
-    final overall =
-        totalQuestions > 0 ? (totalCorrect / totalQuestions * 100).round() : 0;
+    final overall = totalQuestions > 0
+        ? (totalCorrect / totalQuestions * 100).round().clamp(0, 100)
+        : 0;
     final trend = analyticsTrendPercents(completions);
     final buckets = analyticsScoreBuckets(completions);
 
     return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
       padding: AnalyticsView._padding,
       children: [
         if (Navigator.of(context).canPop()) const _BackRow(),
@@ -466,7 +559,7 @@ class _AnalyticsBody extends StatelessWidget {
           const SizedBox(height: QsSpace.lg),
           _DepthFailedNote(onRetry: onRetry),
         ],
-        if (teacherQuizzes.isNotEmpty) ...[
+        if (teacherQuizzes.isNotEmpty || teacherListError != null) ...[
           const SizedBox(height: QsSpace.lg),
           _TeacherSection(
             quizzes: teacherQuizzes,
@@ -478,6 +571,8 @@ class _AnalyticsBody extends StatelessWidget {
             hasMore: teacherHasMore,
             loadingMore: loadingMoreTeacher,
             onLoadMore: onLoadMoreTeacher,
+            listError: teacherListError,
+            onRetryList: onRetry,
           ),
         ],
         const SizedBox(height: QsSpace.lg),
@@ -1132,7 +1227,10 @@ class _DepthFailedNote extends StatelessWidget {
             ),
           ),
           if (onRetry != null)
-            QsGhostButton(label: 'حاول تاني', onPressed: onRetry),
+            SizedBox(
+              width: 120,
+              child: QsGhostButton(label: 'حاول تاني', onPressed: onRetry),
+            ),
         ],
       ),
     );
@@ -1207,6 +1305,8 @@ class _TeacherSection extends StatelessWidget {
     this.hasMore = false,
     this.loadingMore = false,
     this.onLoadMore,
+    this.listError,
+    this.onRetryList,
   });
 
   final List<TeacherQuiz> quizzes;
@@ -1218,6 +1318,11 @@ class _TeacherSection extends StatelessWidget {
   final bool hasMore;
   final bool loadingMore;
   final VoidCallback? onLoadMore;
+
+  /// The teacher list itself failed: say why, offer the retry, and
+  /// keep any rows already loaded below the note.
+  final String? listError;
+  final VoidCallback? onRetryList;
 
   @override
   Widget build(BuildContext context) {
@@ -1231,6 +1336,25 @@ class _TeacherSection extends StatelessWidget {
               'اختر اختبارًا من اختباراتك عشان تشوف مين خلّص ونتيجة كل طالب.',
         ),
         const SizedBox(height: QsSpace.md),
+        if (listError != null) ...[
+          QsCard(
+            padding: const EdgeInsets.all(QsSpace.md),
+            child: Row(
+              children: [
+                Icon(Icons.cloud_off_rounded, size: 20, color: t.brick),
+                const SizedBox(width: QsSpace.sm),
+                Expanded(child: Text(listError!, style: QsType.small(t))),
+                if (onRetryList != null)
+                  SizedBox(
+                    width: 120,
+                    child: QsGhostButton(
+                        label: 'حاول تاني', onPressed: onRetryList),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: QsSpace.md),
+        ],
         Wrap(
           spacing: QsSpace.sm,
           runSpacing: QsSpace.sm,

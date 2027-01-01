@@ -41,6 +41,16 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
   final Set<String> _busy = {};
   bool _loading = true;
   Timer? _ticker;
+  bool _navBusy = false;
+
+  /// Per-section load generation: the newest read of a section wins.
+  /// Without it a slow pull-refresh started before a claim landed
+  /// after the claim's own re-read and visually un-claimed the reward.
+  final Map<String, int> _sectionGeneration = {};
+
+  /// Deadlines already auto-reloaded once, so a server still answering
+  /// with the old deadline cannot spin a reload loop every tick.
+  final Set<String> _expiryReloaded = {};
 
   /// Clock for the two countdown cards only. The labels are
   /// minute-grained («بعد ٣ ساعات و٥ دقائق»), so the old one-second
@@ -82,8 +92,30 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
     _ticker = Timer(delay, () {
       if (!mounted) return;
       _now.value = DateTime.now();
+      _reloadIfExpired();
       _scheduleTick();
     });
+  }
+
+  /// Cairo midnight (or the slot's cooldown end) passing while this
+  /// kept-alive tab sits open must fetch the new day: before, the
+  /// countdown hit zero and the box stayed «اتفتح النهارده» with a
+  /// dead button until a manual pull-refresh. One quiet reload per
+  /// deadline; the fresh deadlines re-arm the ticker.
+  void _reloadIfExpired() {
+    final now = DateTime.now();
+    var expired = false;
+    for (final entry in {
+      'box': _box?.nextAvailableAt,
+      'slot': _slot?.nextAvailableAt,
+    }.entries) {
+      final deadline = entry.value;
+      if (deadline == null || deadline.isAfter(now)) continue;
+      if (_expiryReloaded.add('${entry.key}:${deadline.toIso8601String()}')) {
+        expired = true;
+      }
+    }
+    if (expired) _loadAll(quiet: true);
   }
 
   @override
@@ -93,38 +125,39 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
     super.dispose();
   }
 
-  Future<void> _guard(String section, Future<void> Function() read) async {
+  /// Reads one section; only the newest read of that section may
+  /// apply its answer or move its failed flag.
+  Future<void> _guard<T>(
+      String section, Future<T> Function() read, void Function(T) apply) async {
+    final generation = (_sectionGeneration[section] ?? 0) + 1;
+    _sectionGeneration[section] = generation;
+    bool current() =>
+        mounted && _sectionGeneration[section] == generation;
     try {
-      await read();
-      _failed.remove(section);
+      final value = await read();
+      if (!current()) return;
+      setState(() {
+        apply(value);
+        _failed.remove(section);
+      });
     } catch (_) {
-      _failed.add(section);
+      if (current()) setState(() => _failed.add(section));
     }
   }
 
-  Future<void> _loadAll() async {
-    if (mounted) setState(() => _loading = true);
+  Future<void> _loadAll({bool quiet = false}) async {
+    if (mounted && !quiet) setState(() => _loading = true);
     await Future.wait([
-      _guard('summary', () async {
-        final summary = await widget.repository.loadRewardsSummary();
-        if (mounted) setState(() => _summary = summary);
-      }),
-      _guard('weekly', () async {
-        final weekly = await widget.repository.loadWeeklyTasks();
-        if (mounted) setState(() => _weekly = weekly);
-      }),
-      _guard('vip', () async {
-        final vip = await widget.repository.loadVipWeeklyLeaderboard();
-        if (mounted) setState(() => _vip = vip);
-      }),
-      _guard('box', () async {
-        final box = await widget.repository.loadDailyBoxStatus();
-        if (mounted) setState(() => _box = box);
-      }),
-      _guard('slot', () async {
-        final slot = await widget.repository.loadDailyQuizSlot();
-        if (mounted) setState(() => _slot = slot);
-      }),
+      _guard('summary', widget.repository.loadRewardsSummary,
+          (summary) => _summary = summary),
+      _guard('weekly', widget.repository.loadWeeklyTasks,
+          (weekly) => _weekly = weekly),
+      _guard('vip', widget.repository.loadVipWeeklyLeaderboard,
+          (vip) => _vip = vip),
+      _guard('box', widget.repository.loadDailyBoxStatus,
+          (box) => _box = box),
+      _guard('slot', widget.repository.loadDailyQuizSlot,
+          (slot) => _slot = slot),
     ]);
     if (mounted) setState(() => _loading = false);
     // Deadlines are known now: fresh clock, tick timed to them.
@@ -147,10 +180,8 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
       if (result.claimed) {
         _note(
             'استلمت ${result.points} نقطة و${result.coins} عملة من «${challenge.name}».');
-        await _guard('summary', () async {
-          final summary = await widget.repository.loadRewardsSummary();
-          if (mounted) setState(() => _summary = summary);
-        });
+        await _guard('summary', widget.repository.loadRewardsSummary,
+            (summary) => _summary = summary);
       } else if (result.reason == 'not_complete') {
         _note('التحدي لسه ما كملش. كمّله الأول وبعدين استلم المكافأة.');
       } else {
@@ -176,14 +207,10 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
         _note(
             'استلمت ${result.points} نقطة و${result.coins} عملة من «${task.name}».');
         await Future.wait([
-          _guard('weekly', () async {
-            final weekly = await widget.repository.loadWeeklyTasks();
-            if (mounted) setState(() => _weekly = weekly);
-          }),
-          _guard('summary', () async {
-            final summary = await widget.repository.loadRewardsSummary();
-            if (mounted) setState(() => _summary = summary);
-          }),
+          _guard('weekly', widget.repository.loadWeeklyTasks,
+              (weekly) => _weekly = weekly),
+          _guard('summary', widget.repository.loadRewardsSummary,
+              (summary) => _summary = summary),
         ]);
       } else if (result.reason == 'not_complete') {
         _note('المهمة لسه ما كملتش الأسبوع ده.');
@@ -215,14 +242,10 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
             'صندوق النهارده اتفتح خلاص. بيفتح تاني بعد نص الليل بتوقيت القاهرة.');
       }
       await Future.wait([
-        _guard('box', () async {
-          final box = await widget.repository.loadDailyBoxStatus();
-          if (mounted) setState(() => _box = box);
-        }),
-        _guard('summary', () async {
-          final summary = await widget.repository.loadRewardsSummary();
-          if (mounted) setState(() => _summary = summary);
-        }),
+        _guard('box', widget.repository.loadDailyBoxStatus,
+            (box) => _box = box),
+        _guard('summary', widget.repository.loadRewardsSummary,
+            (summary) => _summary = summary),
       ]);
     } on MobileSessionException catch (error) {
       _note(error.message);
@@ -236,22 +259,36 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
     }
   }
 
+  /// One navigation at a time: a double tap must not stack two
+  /// sheets or two routes before the first covers the page.
+  Future<void> _pushOnce(Future<void> Function() open) async {
+    if (_navBusy) return;
+    _navBusy = true;
+    try {
+      await open();
+    } finally {
+      _navBusy = false;
+    }
+  }
+
   void _showOdds() {
-    QsSheet.show<void>(
-      context,
-      builder: (_) => _OddsSheet(repository: widget.repository),
-    );
+    _pushOnce(() => QsSheet.show<void>(
+          context,
+          builder: (_) => _OddsSheet(repository: widget.repository),
+        ));
   }
 
   void _showLedger() {
-    QsSheet.show<void>(
-      context,
-      builder: (_) => _LedgerSheet(repository: widget.repository),
-    );
+    _pushOnce(() => QsSheet.show<void>(
+          context,
+          builder: (_) => _LedgerSheet(repository: widget.repository),
+        ));
   }
 
   Future<void> _refreshDaily() async {
     if (!_busy.add('slot')) return;
+    // This write supersedes any slot read still in flight.
+    _sectionGeneration['slot'] = (_sectionGeneration['slot'] ?? 0) + 1;
     setState(() {});
     try {
       final slot = await widget.repository.refreshDailyQuiz();
@@ -274,7 +311,16 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
 
   Future<void> _openDaily() async {
     final slot = _slot;
-    if (slot == null || !slot.hasQuiz) return;
+    if (slot == null || !slot.hasQuiz || _navBusy) return;
+    _navBusy = true;
+    try {
+      await _openDailyOnce(slot);
+    } finally {
+      _navBusy = false;
+    }
+  }
+
+  Future<void> _openDailyOnce(DailyQuizSlot slot) async {
     await Navigator.of(context).push(QsRoute(
       builder: (_) =>
           QuizSolveScreen(repository: widget.repository, quizId: slot.quizId!),
@@ -283,23 +329,19 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
     // Back from the solve: the slot may now be answered and cooling
     // down, and the balance moved.
     await Future.wait([
-      _guard('slot', () async {
-        final fresh = await widget.repository.loadDailyQuizSlot();
-        if (mounted) setState(() => _slot = fresh);
-      }),
-      _guard('summary', () async {
-        final summary = await widget.repository.loadRewardsSummary();
-        if (mounted) setState(() => _summary = summary);
-      }),
+      _guard('slot', widget.repository.loadDailyQuizSlot,
+          (fresh) => _slot = fresh),
+      _guard('summary', widget.repository.loadRewardsSummary,
+          (summary) => _summary = summary),
     ]);
     if (mounted) setState(() {});
   }
 
   void _openProfile(String userId) {
-    Navigator.of(context).push(QsRoute(
-      builder: (_) =>
-          PublicProfileScreen(repository: widget.repository, userId: userId),
-    ));
+    _pushOnce(() => Navigator.of(context).push(QsRoute(
+          builder: (_) => PublicProfileScreen(
+              repository: widget.repository, userId: userId),
+        )));
   }
 
   @override
@@ -324,9 +366,12 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
       onRefreshDaily: _refreshDaily,
       onOpenDaily: _openDaily,
       onOpenProfile: _openProfile,
-      onOpenRewardsDepth: () => Navigator.of(context).push(QsRoute(
-        builder: (_) => RewardsDepthScreen(repository: widget.repository),
-      )),
+      onOpenRewardsDepth: () => _pushOnce(() => Navigator.of(context).push(
+            QsRoute(
+              builder: (_) =>
+                  RewardsDepthScreen(repository: widget.repository),
+            ),
+          )),
     );
   }
 }
@@ -1149,6 +1194,12 @@ class _OddsSheetState extends State<_OddsSheet> {
   }
 
   Future<void> _load() async {
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _failed = false;
+      });
+    }
     try {
       final odds = await widget.repository.loadDailyBoxOdds();
       if (mounted) setState(() => _odds = odds);
@@ -1161,7 +1212,8 @@ class _OddsSheetState extends State<_OddsSheet> {
 
   @override
   Widget build(BuildContext context) {
-    return OddsSheetView(odds: _odds, loading: _loading, failed: _failed);
+    return OddsSheetView(
+        odds: _odds, loading: _loading, failed: _failed, onRetry: _load);
   }
 }
 
@@ -1172,14 +1224,18 @@ class OddsSheetView extends StatelessWidget {
     required this.odds,
     required this.loading,
     required this.failed,
+    this.onRetry,
   });
 
   final DailyBoxOdds? odds;
   final bool loading;
   final bool failed;
+  final Future<void> Function()? onRetry;
 
-  String _percent(double value) =>
-      value == value.roundToDouble() ? '${value.round()}%' : '$value%';
+  String _percent(double raw) {
+    final value = raw.clamp(0, 100).toDouble();
+    return value == value.roundToDouble() ? '${value.round()}%' : '$value%';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1202,7 +1258,9 @@ class OddsSheetView extends StatelessWidget {
             if (loading)
               const QsCatalogSkeleton(cards: 2, label: 'نحسب الاحتمالات…')
             else if (failed || current == null)
-              const _SectionNote(text: 'الاحتمالات لسه بتتفعّل على السيرفر.')
+              _SectionNote(
+                  text: 'تعذر تحميل الاحتمالات دلوقتي. جرّب تاني.',
+                  onRetry: onRetry)
             else ...[
               for (final rarity in current.rarities)
                 Padding(
@@ -1287,6 +1345,12 @@ class _LedgerSheetState extends State<_LedgerSheet> {
   bool _failed = false;
   bool _hasMore = false;
 
+  /// Raw server offset: advances by each page as fetched, before
+  /// dedupe, so a window shifted by a new movement cannot stall
+  /// «حمّل أكتر» or re-read the same rows forever.
+  int _nextOffset = 0;
+  int _loadGeneration = 0;
+
   @override
   void initState() {
     super.initState();
@@ -1294,38 +1358,64 @@ class _LedgerSheetState extends State<_LedgerSheet> {
   }
 
   Future<void> _load() async {
+    final generation = ++_loadGeneration;
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _failed = false;
+      });
+    }
     try {
       final page = await widget.repository.loadRewardLedger(limit: 20);
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
-        _entries = page.entries;
+        _entries = _deduped(page.entries);
+        _nextOffset = page.entries.length;
         _hasMore = page.hasMore;
       });
     } catch (_) {
-      if (mounted) setState(() => _failed = true);
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _failed = true);
+      }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _loading = false);
+      }
     }
+  }
+
+  /// One row per movement id, first wins: a duplicated server row (or
+  /// an overlapping page) must not print the same movement twice.
+  static List<RewardLedgerEntry> _deduped(List<RewardLedgerEntry> rows) {
+    final seen = <String>{};
+    return [
+      for (final row in rows)
+        if (row.id.isEmpty || seen.add(row.id)) row,
+    ];
   }
 
   Future<void> _loadMore() async {
     if (_loadingMore || !_hasMore) return;
+    final generation = _loadGeneration;
     setState(() => _loadingMore = true);
     try {
       final page = await widget.repository
-          .loadRewardLedger(offset: _entries.length, limit: 20);
-      if (!mounted) return;
+          .loadRewardLedger(offset: _nextOffset, limit: 20);
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
-        _entries = [..._entries, ...page.entries];
+        _entries = _deduped([..._entries, ...page.entries]);
+        _nextOffset += page.entries.length;
         _hasMore = page.hasMore;
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('تعذر تحميل باقي السجل. جرّب تاني.')),
       );
     } finally {
-      if (mounted) setState(() => _loadingMore = false);
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _loadingMore = false);
+      }
     }
   }
 
@@ -1338,6 +1428,7 @@ class _LedgerSheetState extends State<_LedgerSheet> {
       failed: _failed,
       hasMore: _hasMore,
       onLoadMore: _loadMore,
+      onRetry: _load,
     );
   }
 }
@@ -1352,6 +1443,7 @@ class LedgerSheetView extends StatelessWidget {
     required this.failed,
     required this.hasMore,
     required this.onLoadMore,
+    this.onRetry,
   });
 
   final List<RewardLedgerEntry> entries;
@@ -1360,6 +1452,7 @@ class LedgerSheetView extends StatelessWidget {
   final bool failed;
   final bool hasMore;
   final VoidCallback onLoadMore;
+  final Future<void> Function()? onRetry;
 
   @override
   Widget build(BuildContext context) {
@@ -1381,7 +1474,9 @@ class LedgerSheetView extends StatelessWidget {
             if (loading)
               const QsCatalogSkeleton(cards: 3, label: 'نفتح السجل…')
             else if (failed)
-              const _SectionNote(text: 'سجل النقاط لسه بيتفعّل على السيرفر.')
+              _SectionNote(
+                  text: 'تعذر تحميل سجل النقاط دلوقتي. جرّب تاني.',
+                  onRetry: onRetry)
             else if (entries.isEmpty)
               const _SectionNote(
                   text: 'لسه مفيش حركات. أول مكافأة تكسبها هتتسجل هنا.')
