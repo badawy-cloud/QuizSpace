@@ -54,6 +54,9 @@ export default function AdminGuard({ userId, children }: AdminGuardProps) {
   }, [isAuthorized, isChecking]);
 
   if (isAuthorized === null || isChecking) return null;
+  // Never render the admin surface for a non-admin: the redirect effect
+  // above only changes the URL, it does not unmount these children.
+  if (!isAuthorized) return null;
 
   return <>{children}</>;
 }

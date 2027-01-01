@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { getMobileBootstrap, getUserId, isEffectivePaidMembership, SupabaseConfigurationError } from './auth';
+import { getMobileBootstrap, getUserId, isEffectivePaidMembership, isUnconfirmedEmailIdentity, SupabaseConfigurationError } from './auth';
 import type { Env } from './platform';
 
 const env = {
@@ -135,5 +135,15 @@ describe('the identity bridge', () => {
     } finally {
       globalThis.fetch = original;
     }
+  });
+});
+
+describe('unconfirmed email identity', () => {
+  it('blocks email/password accounts that never confirmed, allows confirmed and OAuth', () => {
+    expect(isUnconfirmedEmailIdentity({ app_metadata: { provider: 'email' } })).toBe(true);
+    expect(isUnconfirmedEmailIdentity({ identities: [{ provider: 'email' }] })).toBe(true);
+    expect(isUnconfirmedEmailIdentity({ app_metadata: { provider: 'email' }, email_confirmed_at: '2026-12-01T00:00:00Z' })).toBe(false);
+    expect(isUnconfirmedEmailIdentity({ app_metadata: { provider: 'google' } })).toBe(false);
+    expect(isUnconfirmedEmailIdentity(null)).toBe(false);
   });
 });

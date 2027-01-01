@@ -47,6 +47,19 @@ export async function getMobileBootstrap(request: Request, env: Env): Promise<Mo
   }
 }
 
+/**
+ * An email/password account whose address was never confirmed must not be
+ * treated as signed in by the worker: the web shell signs such a session out
+ * locally, but a raw token still reached Cosmo unmetered. OAuth identities
+ * arrive confirmed by their provider and are unaffected.
+ */
+export function isUnconfirmedEmailIdentity(user: Record<string, unknown> | null | undefined): boolean {
+  if (!user || user.email_confirmed_at) return false;
+  const meta = user.app_metadata as Record<string, unknown> | undefined;
+  const identities = Array.isArray(user.identities) ? user.identities as Array<Record<string, unknown>> : [];
+  return meta?.provider === 'email' || identities.some((identity) => identity.provider === 'email');
+}
+
 export async function getUserId(request: Request, env: Env): Promise<string | null> {
   const authorization = request.headers.get('Authorization');
   if (!authorization?.startsWith('Bearer ')) return null;
@@ -55,7 +68,8 @@ export async function getUserId(request: Request, env: Env): Promise<string | nu
     headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: authorization },
   }, 10_000);
   if (response.ok) {
-    const user = await response.json() as { id?: unknown };
+    const user = await response.json() as { id?: unknown } & Record<string, unknown>;
+    if (isUnconfirmedEmailIdentity(user)) return null;
     return typeof user?.id === 'string' ? user.id : null;
   }
   const mobile = await getMobileBootstrap(request, env);

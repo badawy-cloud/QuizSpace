@@ -134,9 +134,30 @@ Deno.serve(async (req) => {
       if (!post || post.author_id !== user.id || !Number.isFinite(postCreatedAt) || Date.now() - postCreatedAt < 0 || Date.now() - postCreatedAt > 5 * 60_000) {
         return new Response('Post notification is not authorized', { status: 403, headers: corsHeaders });
       }
+      // One member must not broadcast to everyone on every post, and the
+      // same fresh post must not be replayed inside its 5-minute window:
+      // cap community broadcasts at 3 posts/hour/author and dedupe replays
+      // against the push events already sent for this exact message.
+      const { count: recentPosts } = await adminClient.from('community_posts')
+        .select('id', { count: 'exact', head: true })
+        .eq('author_id', user.id)
+        .gte('created_at', new Date(Date.now() - 60 * 60_000).toISOString());
+      if ((recentPosts ?? 0) > 3) {
+        return new Response(JSON.stringify({ sent: 0, deviceSent: 0, removed: 0, rate_limited: true }), {
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
       title = '🌐 منشور جديد في المجتمع';
       message = `${String(post.author_name || 'QuizSpace').slice(0, 120)}: ${String(post.text || '').slice(0, 360)}`;
       url = '/#/community';
+      const { data: alreadySent } = await adminClient.from('push_notification_events')
+        .select('id').eq('category', 'community').eq('body', message)
+        .gte('created_at', new Date(Date.now() - 10 * 60_000).toISOString()).limit(1);
+      if (alreadySent?.length) {
+        return new Response(JSON.stringify({ sent: 0, deviceSent: 0, removed: 0, deduplicated: true }), {
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
       const { data: users, error: usersError } = await adminClient.from('users').select('uid').neq('uid', user.id);
       if (usersError) throw usersError;
       recipientIds = (users || []).map((row: any) => row.uid);

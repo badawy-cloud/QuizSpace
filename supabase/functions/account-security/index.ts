@@ -554,6 +554,9 @@ async function registerSession(ctx: Ctx, identity: Identity, request: Request, b
     });
   }
 
+  // Approval is the live channel now: a pending email code for this session
+  // dies, so the two channels never run together (one channel at a time).
+  await expirePendingChannel(ctx, String(session.id), "email");
   // Number-matching approval challenge, reused while still fresh so polling
   // clients do not mint a new number every heartbeat.
   const { data: existing } = await ctx.client.from("qs_login_challenges").select("*")
@@ -719,6 +722,7 @@ async function requestApproval(ctx: Ctx, identity: Identity, request: Request, b
     .eq("device_session_id", found.session.id).eq("kind", "approval").eq("status", "pending")
     .gt("expires_at", now).order("created_at", { ascending: false }).limit(1);
   let challenge = (existing as Row[] | null)?.[0] ?? null;
+  if (challenge) await expirePendingChannel(ctx, String(found.session.id), "email");
   if (!challenge) {
     if (await recentChallengeCount(ctx, identity.uid, "approval") >= CHANNEL_HOURLY_LIMIT) {
       return fail("rate_limited", 429, "طلبت موافقات كتير. استنى شوية وحاول تاني.");
@@ -771,9 +775,10 @@ async function pollChallenge(ctx: Ctx, identity: Identity, body: Row): Promise<R
   if (challenge.status === "approved") {
     // Consume it in the same step: a second poll must not trust again and
     // rotate the session token out from under the register that follows.
-    await ctx.client.from("qs_login_challenges")
+    const { data: consumed } = await ctx.client.from("qs_login_challenges")
       .update({ status: "consumed", resolved_at: new Date().toISOString() })
-      .eq("id", challenge.id).eq("status", "approved");
+      .eq("id", challenge.id).eq("status", "approved").select("id");
+    if (!consumed?.length) return response({ status: "consumed" });
     const token = await trustSession(ctx, identity, found.session);
     return response({ status: "approved", trusted: true, session_token: token });
   }
@@ -806,8 +811,10 @@ async function resolveApproval(ctx: Ctx, identity: Identity, body: Row): Promise
     return fail("challenge_missing", 404, "طلب الموافقة انتهى أو مش موجود.");
   }
   if (body.deny === true) {
-    await ctx.client.from("qs_login_challenges")
-      .update({ status: "denied", resolved_at: new Date().toISOString() }).eq("id", challenge.id);
+    const { data: denied } = await ctx.client.from("qs_login_challenges")
+      .update({ status: "denied", resolved_at: new Date().toISOString() })
+      .eq("id", challenge.id).eq("status", "pending").select("id");
+    if (!denied?.length) return fail("challenge_missing", 404, "طلب الموافقة انتهى أو مش موجود.");
     return response({ status: "denied" });
   }
   const selected = Number(body.selected_number);
@@ -819,8 +826,10 @@ async function resolveApproval(ctx: Ctx, identity: Identity, body: Row): Promise
     }).eq("id", challenge.id);
     return fail("wrong_number", 400, "الرقم ده مش اللي ظاهر على الجهاز التاني. راجع الرقم وحاول تاني.");
   }
-  await ctx.client.from("qs_login_challenges")
-    .update({ status: "approved", resolved_at: new Date().toISOString() }).eq("id", challenge.id);
+  const { data: approved } = await ctx.client.from("qs_login_challenges")
+    .update({ status: "approved", resolved_at: new Date().toISOString() })
+    .eq("id", challenge.id).eq("status", "pending").select("id");
+  if (!approved?.length) return fail("challenge_missing", 404, "طلب الموافقة انتهى أو مش موجود.");
   return response({ status: "approved" });
 }
 
@@ -906,6 +915,7 @@ async function totpEnrollConfirm(ctx: Ctx, identity: Identity, body: Row): Promi
   const session = await requireTrusted(ctx, identity, body);
   if (session instanceof Response) return session;
   const security = await securityRow(ctx, identity.uid);
+  if (locked(security)) return fail("locked", 429, "محاولات كثيرة غلط. استنى 15 دقيقة وحاول تاني.");
   if (!security || typeof security.pending_secret_enc !== "string" ||
     !security.pending_expires_at ||
     new Date(String(security.pending_expires_at)).getTime() <= Date.now()) {
@@ -940,6 +950,9 @@ async function totpEnrollConfirm(ctx: Ctx, identity: Identity, body: Row): Promi
 async function totpDisable(ctx: Ctx, identity: Identity, body: Row): Promise<Response> {
   const session = await requireTrusted(ctx, identity, body);
   if (session instanceof Response) return session;
+  if (locked(await securityRow(ctx, identity.uid))) {
+    return fail("locked", 429, "محاولات كثيرة غلط. استنى 15 دقيقة وحاول تاني.");
+  }
   if (!await verifySecondFactor(ctx, identity.uid, str(body.code, 32))) {
     await recordFailure(ctx, identity.uid);
     return fail("invalid_code", 400, "الكود غير صحيح. الإيقاف محتاج كود حالي من تطبيق المصادقة أو كود استرداد.");
@@ -963,6 +976,7 @@ async function recoveryRegenerate(ctx: Ctx, identity: Identity, body: Row): Prom
   const session = await requireTrusted(ctx, identity, body);
   if (session instanceof Response) return session;
   const security = await securityRow(ctx, identity.uid);
+  if (locked(security)) return fail("locked", 429, "محاولات كثيرة غلط. استنى 15 دقيقة وحاول تاني.");
   if (security?.totp_enabled !== true || typeof security.totp_secret_enc !== "string" ||
     !await verifyTotp(await decryptSecret(security.totp_secret_enc), str(body.code, 16))) {
     await recordFailure(ctx, identity.uid);
@@ -991,6 +1005,7 @@ async function deletionRequest(ctx: Ctx, identity: Identity, body: Row): Promise
     return fail("email_mismatch", 400, "اكتب بريد الحساب بالظبط للتأكيد.");
   }
   const security = await securityRow(ctx, identity.uid);
+  if (locked(security)) return fail("locked", 429, "محاولات كثيرة غلط. استنى 15 دقيقة وحاول تاني.");
   if (security?.totp_enabled === true &&
     !await verifySecondFactor(ctx, identity.uid, str(body.code, 32))) {
     await recordFailure(ctx, identity.uid);
