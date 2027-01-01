@@ -4038,3 +4038,18 @@ html[data-motion='reduced'] .wb-page img[class*="object-cover"]{transition:none!
 html[data-motion='reduced'] [class*="animate-"],html[data-motion='off'] [class*="animate-"]{animation-duration:.01ms!important;animation-iteration-count:1!important}
 html[data-motion='off'] *,html[data-motion='off'] *::before,html[data-motion='off'] *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
 @media(max-width:820px){.wb-app::after{display:none}.wb-page::after{display:none}.quizspace-header-bar,.liquid-bottom-nav__inner{backdrop-filter:blur(8px)!important;-webkit-backdrop-filter:blur(8px)!important}}
+
+/* Sidebar light cards (2027-01-02 screenshot: profile name pale beige on
+   white). Sidebar is a black band in both modes; every card inside it gets
+   an explicit dark surface + cream ink, never blanket cream on white. */
+.liquid-sidebar .sidebar-profile-card,.liquid-sidebar .sidebar-light-card,.liquid-sidebar .sidebar-plan-card{background:#1d1d24!important;border:1px solid var(--qs-sidebar-border)!important;color:var(--qs-sidebar-text)!important;box-shadow:none!important;backdrop-filter:none!important}
+.liquid-sidebar .sidebar-profile-card:hover{background:#26262f!important}
+.liquid-sidebar .sidebar-profile-card :is(p,span,div),.liquid-sidebar .sidebar-light-card :is(p,span,div),.liquid-sidebar .sidebar-plan-card :is(p,span,div){color:var(--qs-sidebar-text)!important}
+.liquid-sidebar .sidebar-profile-card p,.liquid-sidebar .sidebar-plan-card p:last-of-type{color:var(--qs-sidebar-muted)!important}
+.liquid-sidebar .sidebar-plan-card .text-amber-800,.liquid-sidebar .sidebar-plan-card .dark\:text-amber-300{color:#fcd34d!important}
+.liquid-sidebar .sidebar-search-input{background:#fff!important;color:#101014!important}
+.liquid-sidebar .sidebar-search-input::placeholder{color:#4b5563!important;opacity:1}
+.liquid-sidebar :is(button[class*="bg-[#EE8361]"],button[class*="from-amber-500"]){color:#14100c!important}
+.liquid-sidebar :is(button[class*="bg-[#EE8361]"],button[class*="from-amber-500"]) :is(span,svg){color:#14100c!important}
+.liquid-sidebar button[class*="text-rose-600"]{color:#fda4af!important}
+.liquid-sidebar button[class*="text-rose-600"] svg{color:#fda4af!important}
