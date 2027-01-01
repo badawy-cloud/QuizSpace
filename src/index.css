@@ -4053,3 +4053,7 @@ html[data-motion='off'] *,html[data-motion='off'] *::before,html[data-motion='of
 .liquid-sidebar :is(button[class*="bg-[#EE8361]"],button[class*="from-amber-500"]) :is(span,svg){color:#14100c!important}
 .liquid-sidebar button[class*="text-rose-600"]{color:#fda4af!important}
 .liquid-sidebar button[class*="text-rose-600"] svg{color:#fda4af!important}
+
+/* Real motion assets (Spline/Lottie), lazy + lite-gated */
+html[data-motion='reduced'] .motion-assets,html[data-motion='off'] .motion-assets{display:none!important}
+@media(max-width:640px){.motion-asset-spline{display:none}}
