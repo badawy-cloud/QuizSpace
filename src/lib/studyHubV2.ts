@@ -1,13 +1,22 @@
 /**
- * «مذاكرتي» v2 — monthly subjects/materials/explanations client.
- * Server (migration 20270101160000) is the only source of truth for caps and
- * retention; this module only calls the RPCs and translates their stable
- * error codes into honest Arabic messages with the exact numbers.
+ * «مذاكرتي» v3 — subject مادة → lecture/section materials (محاضرة/سكشن),
+ * each with its OWN explanations, its OWN linked quizzes, and a completion
+ * toggle rolling up to the subject %. Server (migrations 20270101160000 +
+ * 20270101180000) is the only source of truth for caps and retention; this
+ * module only calls the RPCs and translates their stable error codes into
+ * honest Arabic messages with the exact numbers.
  */
 import { supabase } from './supabaseClient';
 
 export type StudyTier = 'free' | 'silver' | 'gold' | 'diamond';
 export type StudyMaterialKind = 'file' | 'quiz' | 'note' | 'link';
+/** محاضرة | سكشن — a subject may have lectures only. */
+export type StudyMaterialType = 'lecture' | 'section';
+
+export const MATERIAL_TYPE_LABEL: Record<StudyMaterialType, string> = {
+  lecture: 'محاضرة',
+  section: 'سكشن',
+};
 
 export interface StudyLimits {
   tier: StudyTier;
@@ -20,6 +29,16 @@ export interface StudyLimits {
   images_per_day: number;
 }
 
+export interface StudySubjectProgress {
+  materials_total: number;
+  materials_completed: number;
+  lectures_total: number;
+  lectures_completed: number;
+  sections_total: number;
+  sections_completed: number;
+  percent: number;
+}
+
 export interface StudySubject {
   id: string;
   name: string;
@@ -30,17 +49,33 @@ export interface StudySubject {
   sort_order: number;
   archived: boolean;
   created_at: string;
+  progress: StudySubjectProgress;
+}
+
+/** A quiz linked under one material (study_material_quizzes). */
+export interface StudyMaterialQuiz {
+  quiz_id: string;
+  title: string;
+  is_own: boolean;
+  linked_at: string;
 }
 
 export interface StudyMaterial {
   id: string;
   subject_id: string;
   kind: StudyMaterialKind;
+  material_type: StudyMaterialType;
   title: string;
   source_ref: string | null;
   note: string | null;
+  completed: boolean;
+  completed_at: string | null;
   created_at: string;
   visible_until: string;
+  /** This material's own saved explanations (retention-visible). */
+  explanations: StudyExplanation[];
+  /** This material's own linked quizzes. */
+  quizzes: StudyMaterialQuiz[];
 }
 
 export interface StudyExplanation {
@@ -60,7 +95,7 @@ export interface StudyHubData {
   tier: StudyTier;
   limits: StudyLimits;
   retention_days: number;
-  usage: { subjects: number; materials: number; explanations: number };
+  usage: { subjects: number; materials: number; explanations: number; material_quizzes: number };
   month_focus: { focus: string; goal_quizzes: number | null } | null;
   subjects: StudySubject[];
   materials: StudyMaterial[];
@@ -143,7 +178,36 @@ export function isLimitError(code: string): boolean {
 export async function fetchStudyHub(month?: string): Promise<StudyHubData> {
   const { data, error } = await supabase.rpc('study_hub_get', { p_month: month ?? null });
   throwIfError(error);
-  return data as StudyHubData;
+  return normalizeStudyHub(data as StudyHubData);
+}
+
+/**
+ * Fill v3 fields defensively so the UI never crashes if it loads against a
+ * pre-v3 payload (rollout order): materials default to lecture/incomplete,
+ * nested explanations derive from the top-level list, subject progress
+ * derives from the materials themselves.
+ */
+export function normalizeStudyHub(raw: StudyHubData): StudyHubData {
+  const explanations = raw.explanations ?? [];
+  const materials = (raw.materials ?? []).map((m) => ({
+    ...m,
+    material_type: m.material_type === 'section' ? 'section' as const : 'lecture' as const,
+    completed: m.completed === true,
+    completed_at: m.completed_at ?? null,
+    explanations: m.explanations ?? explanations.filter((e) => e.material_id === m.id),
+    quizzes: m.quizzes ?? [],
+  }));
+  const subjects = (raw.subjects ?? []).map((s) => ({
+    ...s,
+    progress: s.progress ?? progressOf(materials.filter((m) => m.subject_id === s.id)),
+  }));
+  return {
+    ...raw,
+    subjects,
+    materials,
+    explanations,
+    usage: { ...raw.usage, material_quizzes: raw.usage?.material_quizzes ?? 0 },
+  };
 }
 
 export async function upsertStudySubject(input: {
@@ -177,16 +241,83 @@ export async function deleteStudySubject(id: string): Promise<void> {
 export async function addStudyMaterial(input: {
   subjectId: string;
   kind: StudyMaterialKind;
+  materialType: StudyMaterialType;
   title: string;
   sourceRef: string | null;
   note: string | null;
-}): Promise<void> {
-  const { error } = await supabase.rpc('study_material_add', {
+}): Promise<StudyMaterial> {
+  const { data, error } = await supabase.rpc('study_material_add', {
     p_subject_id: input.subjectId,
     p_kind: input.kind,
     p_title: input.title,
     p_source_ref: input.sourceRef,
     p_note: input.note,
+    p_material_type: input.materialType,
+  });
+  throwIfError(error);
+  const row = data as StudyMaterial;
+  return {
+    ...row,
+    material_type: row.material_type === 'section' ? 'section' : 'lecture',
+    completed: row.completed === true,
+    completed_at: row.completed_at ?? null,
+    explanations: row.explanations ?? [],
+    quizzes: row.quizzes ?? [],
+  };
+}
+
+/** In-place edit — keeps the material's explanations, quiz links, completion. */
+export async function updateStudyMaterial(input: {
+  materialId: string;
+  kind: StudyMaterialKind;
+  materialType: StudyMaterialType;
+  title: string;
+  sourceRef: string | null;
+  note: string | null;
+}): Promise<void> {
+  const { error } = await supabase.rpc('study_material_update', {
+    p_material_id: input.materialId,
+    p_kind: input.kind,
+    p_title: input.title,
+    p_source_ref: input.sourceRef,
+    p_note: input.note,
+    p_material_type: input.materialType,
+  });
+  throwIfError(error);
+}
+
+/** مكتمل/غير مكتمل toggle for one material; returns the server row. */
+export async function setStudyMaterialCompleted(
+  materialId: string,
+  completed: boolean,
+): Promise<{ completed: boolean; completed_at: string | null }> {
+  const { data, error } = await supabase.rpc('study_material_set_completed', {
+    p_material_id: materialId,
+    p_completed: completed,
+  });
+  throwIfError(error);
+  const row = data as { completed?: boolean; completed_at?: string | null };
+  return { completed: row.completed === true, completed_at: row.completed_at ?? null };
+}
+
+/** Link an existing quiz (own or public — server-validated) to a material. */
+export async function linkStudyMaterialQuiz(
+  materialId: string,
+  quizId: string,
+): Promise<{ linked: boolean; alreadyLinked: boolean; title: string }> {
+  const { data, error } = await supabase.rpc('study_material_quiz_link', {
+    p_material_id: materialId,
+    p_quiz_id: quizId,
+  });
+  throwIfError(error);
+  const row = data as { linked?: boolean; already_linked?: boolean; title?: string };
+  return { linked: row.linked === true, alreadyLinked: row.already_linked === true, title: row.title ?? '' };
+}
+
+export async function unlinkStudyMaterialQuiz(materialId: string, quizId: string): Promise<void> {
+  const { error } = await supabase.rpc('study_material_quiz_unlink', {
+    p_material_id: materialId,
+    p_quiz_id: quizId,
   });
   throwIfError(error);
 }
@@ -228,19 +359,37 @@ export async function setStudyMonthFocus(month: string, focus: string, goalQuizz
   throwIfError(error);
 }
 
-/** Progress = share of linked quizzes the member has actually solved. */
-export function subjectProgress(
-  materials: StudyMaterial[],
-  solvedQuizIds: ReadonlySet<string>,
-): { linkedQuizzes: number; solvedQuizzes: number; percent: number } {
-  const quizIds = materials
-    .filter((m) => m.kind === 'quiz' && m.source_ref)
-    .map((m) => m.source_ref as string);
-  const solved = quizIds.filter((id) => solvedQuizIds.has(id)).length;
+/**
+ * Subject progress = completed materials / total materials (the v3 model),
+ * split by محاضرات/سكاشن. The server sends the same counts in
+ * subject.progress; this derives them from a material list when needed
+ * (optimistic completion toggles, pre-v3 payloads).
+ */
+export function progressOf(materials: StudyMaterial[]): StudySubjectProgress {
+  const count = (type: StudyMaterialType | null, doneOnly: boolean) => materials.filter(
+    (m) => (type === null || m.material_type === type) && (!doneOnly || m.completed),
+  ).length;
+  const total = count(null, false);
+  const done = count(null, true);
   return {
-    linkedQuizzes: quizIds.length,
-    solvedQuizzes: solved,
-    percent: quizIds.length ? Math.round((solved / quizIds.length) * 100) : 0,
+    materials_total: total,
+    materials_completed: done,
+    lectures_total: count('lecture', false),
+    lectures_completed: count('lecture', true),
+    sections_total: count('section', false),
+    sections_completed: count('section', true),
+    percent: total ? Math.round((done / total) * 100) : 0,
+  };
+}
+
+/** Materials of one subject split into محاضرات / سكاشن, newest first kept. */
+export function groupMaterialsByType(materials: StudyMaterial[]): {
+  lectures: StudyMaterial[];
+  sections: StudyMaterial[];
+} {
+  return {
+    lectures: materials.filter((m) => m.material_type !== 'section'),
+    sections: materials.filter((m) => m.material_type === 'section'),
   };
 }
 
@@ -250,6 +399,9 @@ const PENDING_KEY = 'quiz_study_pending_quiz_link';
 export interface PendingQuizLink {
   subjectId: string;
   subjectName: string;
+  /** The material the new quiz belongs to (v3: quizzes live under a material). */
+  materialId: string;
+  materialTitle: string;
   startedAt: string;
 }
 
@@ -262,7 +414,7 @@ export function readPendingQuizLink(): PendingQuizLink | null {
     const raw = localStorage.getItem(PENDING_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as PendingQuizLink;
-    return parsed.subjectId && parsed.startedAt ? parsed : null;
+    return parsed.subjectId && parsed.materialId && parsed.startedAt ? parsed : null;
   } catch {
     return null;
   }

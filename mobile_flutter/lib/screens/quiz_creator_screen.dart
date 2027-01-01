@@ -235,6 +235,9 @@ class QuizCreatorScreen extends StatefulWidget {
     this.aiGenerator,
     this.classroomId,
     this.classroomName,
+    this.initialTitle,
+    this.initialCategory,
+    this.onQuizCreated,
     this.titleSuggester,
     this.classifier,
     this.draftStore = const CreatorDraftStore(),
@@ -279,6 +282,16 @@ class QuizCreatorScreen extends StatefulWidget {
   /// the server checks the classroom is the maker's own.
   final String? classroomId;
   final String? classroomName;
+
+  /// «مذاكرتي» context: a quiz created for one محاضرة/سكشن opens with
+  /// the material's title and the subject as its category, and when it
+  /// publishes [onQuizCreated] hands it back so the caller can link it
+  /// to that material, then this screen pops instead of resetting.
+  /// While set, the create draft is neither offered nor autosaved, so
+  /// the member's own half-written quiz is never displaced.
+  final String? initialTitle;
+  final String? initialCategory;
+  final ValueChanged<({String id, String title})>? onQuizCreated;
 
   /// Who suggests a title / classifies after publish. Null in the app,
   /// where the worker service answers; a test hands in its own.
@@ -374,6 +387,12 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
   @override
   void initState() {
     super.initState();
+    final initialTitle = widget.initialTitle?.trim() ?? '';
+    if (initialTitle.isNotEmpty) _titleController.text = initialTitle;
+    final initialCategory = widget.initialCategory?.trim() ?? '';
+    if (initialCategory.isNotEmpty) {
+      _categoryController.text = initialCategory;
+    }
     // An edit, a handed-in document and a handed-in generated quiz have
     // already chosen their source; only a fresh create starts at the
     // chooser.
@@ -411,6 +430,9 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
   }
 
   Future<void> _offerDraftRestore() async {
+    // A «مذاكرتي» material quiz keeps its own context; the member's
+    // saved create draft waits for the plain create door.
+    if (widget.onQuizCreated != null) return;
     final draft = await widget.draftStore.load(memberId: _extraction.memberId);
     if (!mounted || draft == null) return;
     // Only offer over a still-blank form; typed work is never displaced.
@@ -455,7 +477,7 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
   /// Debounced local autosave of the create form. The draft is the form
   /// exactly as typed, essays and model answers included.
   void _scheduleAutosave() {
-    if (_isEditing) return;
+    if (_isEditing || widget.onQuizCreated != null) return;
     _autosaveTimer?.cancel();
     _autosaveTimer = Timer(const Duration(milliseconds: 800), () {
       if (!mounted) return;
@@ -631,8 +653,12 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
         // restorable draft after the clear below.
         _autosaveTimer?.cancel();
         // Published: the autosave has done its job, and classification is
-        // the worker's fire-and-forget (its sweep is the guarantee).
-        await widget.draftStore.clear(memberId: _extraction.memberId);
+        // the worker's fire-and-forget (its sweep is the guarantee). A
+        // «مذاكرتي» material quiz never owned the create draft, so it
+        // leaves the member's saved one alone.
+        if (widget.onQuizCreated == null) {
+          await widget.draftStore.clear(memberId: _extraction.memberId);
+        }
         final classify =
             widget.classifier ?? MobileAiService().requestQuizClassification;
         unawaited(classify(quiz.id));
@@ -671,6 +697,14 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       );
       if (!mounted) return;
       if (_isEditing) {
+        Navigator.of(context).pop();
+        return;
+      }
+      final onQuizCreated = widget.onQuizCreated;
+      if (onQuizCreated != null) {
+        // Back to the material that asked for this quiz, which links
+        // it; resetting here would strand the member in the creator.
+        onQuizCreated((id: quiz.id, title: quiz.title));
         Navigator.of(context).pop();
         return;
       }

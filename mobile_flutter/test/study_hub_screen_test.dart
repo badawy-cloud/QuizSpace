@@ -12,6 +12,7 @@ import 'package:quizspace_mobile/models/inbox_models.dart';
 import 'package:quizspace_mobile/models/parity_depth3_models.dart';
 import 'package:quizspace_mobile/models/parity_depth_models.dart';
 import 'package:quizspace_mobile/models/profile_models.dart';
+import 'package:quizspace_mobile/models/study_subjects_models.dart';
 import 'package:quizspace_mobile/screens/study_hub_screen.dart';
 import 'package:quizspace_mobile/services/cosmo_attachments.dart';
 import 'package:quizspace_mobile/services/mobile_ai_service.dart';
@@ -22,6 +23,21 @@ class _Stub extends QuizSpaceRepository {
   _Stub()
       : super(
             supabaseUrl: 'https://offline.invalid', supabaseAnonKey: 'offline');
+
+  @override
+  Future<({StudyHubData data, Map<String, dynamic> payload})> loadStudyHub({
+    String? month,
+  }) async {
+    final payload = <String, dynamic>{
+      'month': month ?? '2027-01',
+      'limits': {'tier': 'free', 'subjects_per_month': 3},
+      'usage': {'subjects': 0, 'materials': 0, 'explanations': 0},
+      'subjects': [],
+      'materials': [],
+      'explanations': [],
+    };
+    return (data: StudyHubData.fromPayload(payload), payload: payload);
+  }
 
   @override
   Future<ProfileModel> loadOwnProfile() async => const ProfileModel(
@@ -160,6 +176,11 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('مذاكرتي'), findsWidgets);
+    // Subjects shelf sits above the timetable.
+    expect(find.text('هتذاكر إيه الشهر ده؟'), findsOneWidget);
+    expect(find.textContaining('مواد الشهر 0/3'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('النهاردة هتذاكر:'), 200,
+        scrollable: _verticalScrollable());
     expect(find.text('النهاردة هتذاكر:'), findsOneWidget);
     expect(find.textContaining('راجع بنك الأخطاء'), findsWidgets);
     // Weakest subject (كيمياء 40%) leads today's quizzes.
@@ -169,7 +190,10 @@ void main() {
 
     // Tick today's first item and confirm it landed in the store.
     final checkbox = find.byType(Checkbox).first;
+    await tester.scrollUntilVisible(checkbox, 200,
+        scrollable: _verticalScrollable());
     await tester.ensureVisible(checkbox);
+    await tester.pumpAndSettle();
     await tester.tap(checkbox);
     await tester.pumpAndSettle();
     final saved = await StudyPlanStore().load('uid-1');

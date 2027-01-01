@@ -2405,17 +2405,22 @@ async function studyTimetable(
   return { done_item: row };
 }
 
-// --- Study hub v2 («مذاكرتي»): monthly subjects/materials/explanations -----
-// Storage + plan caps/retention live in the DB RPCs (20270101160000); this
-// layer only validates shape and passes the verified actor uid. AI
-// explanation generation stays on the Cosmo gateway and quiz creation on
-// the create path — nothing here generates member content.
+// --- Study hub v2/v3 («مذاكرتي»): subject → lecture/section materials,
+// each with its own explanations + linked quizzes + completion ----------
+// Storage + plan caps/retention live in the DB RPCs (20270101160000,
+// 20270101180000); this layer only validates shape and passes the verified
+// actor uid. AI explanation generation stays on the Cosmo gateway and quiz
+// creation on the create path — nothing here generates member content.
 const STUDY_HUB_ACTIONS = [
   "study_hub_get",
   "study_subject_upsert",
   "study_subject_delete",
   "study_material_add",
+  "study_material_update",
   "study_material_delete",
+  "study_material_set_completed",
+  "study_material_quiz_link",
+  "study_material_quiz_unlink",
   "study_explanation_add",
   "study_explanation_delete",
   "study_month_focus_set",
@@ -2492,10 +2497,16 @@ async function studyHubInner(
   if (action === "study_material_add") {
     const subjectId = studyUuid(body.subject_id);
     const kind = boundedString(body.kind, 10);
+    // v3: محاضرة/سكشن. Absent (old clients) defaults to lecture, matching
+    // the RPC default; anything else is a validation error, never coerced.
+    const materialType = body.material_type == null
+      ? "lecture"
+      : boundedString(body.material_type, 10);
     const title = studyText(body.title, 200);
     const sourceRef = body.source_ref == null ? null : studyText(body.source_ref, 500);
     const note = body.note == null ? null : studyText(body.note, 2000);
     if (!subjectId || !["file", "quiz", "note", "link"].includes(kind)
+      || !["lecture", "section"].includes(materialType)
       || !title?.trim()
       || (body.source_ref != null && sourceRef === null)
       || (body.note != null && note === null)) {
@@ -2508,8 +2519,66 @@ async function studyHubInner(
       p_title: title,
       p_source_ref: sourceRef,
       p_note: note,
+      p_material_type: materialType,
     }));
     return { material: saved };
+  }
+  if (action === "study_material_update") {
+    const materialId = studyUuid(body.material_id);
+    const kind = boundedString(body.kind, 10);
+    const materialType = body.material_type == null
+      ? "lecture"
+      : boundedString(body.material_type, 10);
+    const title = studyText(body.title, 200);
+    const sourceRef = body.source_ref == null ? null : studyText(body.source_ref, 500);
+    const note = body.note == null ? null : studyText(body.note, 2000);
+    if (!materialId || !["file", "quiz", "note", "link"].includes(kind)
+      || !["lecture", "section"].includes(materialType)
+      || !title?.trim()
+      || (body.source_ref != null && sourceRef === null)
+      || (body.note != null && note === null)) {
+      throw new Error("validation");
+    }
+    const saved = asObject(await rpcFor(context, "study_material_update_for", {
+      p_actor_uid: appUid,
+      p_material_id: materialId,
+      p_kind: kind,
+      p_title: title,
+      p_source_ref: sourceRef,
+      p_note: note,
+      p_material_type: materialType,
+    }));
+    return { material: saved };
+  }
+  if (action === "study_material_set_completed") {
+    const materialId = studyUuid(body.material_id);
+    if (!materialId || typeof body.completed !== "boolean") {
+      throw new Error("validation");
+    }
+    const saved = asObject(await rpcFor(context, "study_material_set_completed_for", {
+      p_actor_uid: appUid,
+      p_material_id: materialId,
+      p_completed: body.completed,
+    }));
+    return { material: saved };
+  }
+  if (action === "study_material_quiz_link" || action === "study_material_quiz_unlink") {
+    const materialId = studyUuid(body.material_id);
+    const quizId = studyText(body.quiz_id, 200);
+    if (!materialId || !quizId?.trim()) {
+      throw new Error("validation");
+    }
+    return asObject(await rpcFor(
+      context,
+      action === "study_material_quiz_link"
+        ? "study_material_quiz_link_for"
+        : "study_material_quiz_unlink_for",
+      {
+        p_actor_uid: appUid,
+        p_material_id: materialId,
+        p_quiz_id: quizId.trim(),
+      },
+    ));
   }
   if (action === "study_explanation_add") {
     const subjectId = studyUuid(body.subject_id);

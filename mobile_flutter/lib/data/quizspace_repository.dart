@@ -20,6 +20,7 @@ import '../models/parity_depth3_models.dart';
 import '../models/parity_depth3b_models.dart';
 import '../models/parity_models.dart';
 import '../models/reward_models.dart';
+import '../models/study_subjects_models.dart';
 import '../models/cosmo_history_models.dart';
 import '../models/profile_models.dart';
 import '../models/quiz_models.dart';
@@ -75,7 +76,8 @@ class NotificationPreferences {
 }
 
 class MobileSessionException implements Exception {
-  const MobileSessionException(this.message, {this.transient = false});
+  const MobileSessionException(this.message,
+      {this.transient = false, this.code});
 
   final String message;
 
@@ -83,6 +85,12 @@ class MobileSessionException implements Exception {
   /// truncated reply) rather than a judgement on the request: an
   /// idempotent claim may queue and replay instead of losing its reward.
   final bool transient;
+
+  /// The server's stable refusal code (`study_subject_limit`, …) when
+  /// it sent one. [message] stays Arabic for the member; the code lets
+  /// a screen that knows the exact caps word the refusal precisely
+  /// (the upgrade message) instead of showing the generic line.
+  final String? code;
 
   @override
   String toString() => message;
@@ -592,6 +600,7 @@ class QuizSpaceRepository {
     'analytics_depth',
     'teacher_quizzes',
     'teacher_quiz_progress',
+    'study_hub_get',
   };
 
   /// How long the catalog / offers / categories reads may answer from
@@ -1119,8 +1128,12 @@ class QuizSpaceRepository {
   }) async {
     try {
       return await _invokeMobileSession(action: action, extra: extra);
+    } on OfflineNetworkException {
+      // No server answer at all: callers that queue (the «مذاكرتي»
+      // completion ticks) must see the offline type, not a refusal.
+      rethrow;
     } on MobileSessionException catch (error) {
-      throw MobileSessionException(switch (error.message) {
+      throw MobileSessionException(switch (error.code ?? error.message) {
         'not_available' =>
           'القسم ده لسه بيتفعّل على السيرفر. جرّب تاني بعد شوية.',
         'validation' => 'البيانات اللي اتبعتت مش صحيحة. راجعها وجرّب تاني.',
@@ -1136,7 +1149,7 @@ class QuizSpaceRepository {
         'coupon_used_up' ||
         'coupon_not_for_plan' ||
         'coupon_already_used' =>
-          couponReasonLabel(error.message),
+          couponReasonLabel(error.code ?? error.message),
         'too_many_pending' =>
           'عندك طلبات لسه قيد المراجعة. استنى نتيجتها الأول وبعدين ابعت طلب جديد.',
         'trial_unavailable' =>
@@ -1204,8 +1217,21 @@ class QuizSpaceRepository {
           'العضو ده وصل لحد الإحالات الشهر ده (٥). جرّب أول الشهر الجاي.',
         'referral_not_found' => 'الكود ده مش معروف. راجعه من صاحبك وجرّب تاني.',
         'season_full' => 'الموسم اكتمل عدد أعضائه. استنى الموسم الجاي.',
+        // «مذاكرتي» plan caps: the screen re-words these with the exact
+        // numbers from the hub payload (studyHubErrorMessage); this is
+        // the honest line when it cannot.
+        'study_subject_limit' =>
+          'وصلت لحد مواد الشهر في باقتك. رقّي باقتك عشان تضيف مواد أكتر، أو أرشف مادة خلصتها.',
+        'study_material_limit' =>
+          'وصلت لحد المحاضرات والسكاشن داخل المادة في باقتك. رقّي باقتك أو امسح عنصر قديم.',
+        'study_explanation_limit' =>
+          'وصلت لحد الشروحات المحفوظة داخل المادة في باقتك. رقّي باقتك أو امسح شرح قديم.',
+        'study_subject_over_plan' =>
+          'المادة دي برّه حد باقتك الحالية، فهي للقراءة بس دلوقتي. رقّي باقتك عشان ترجع تضيف فيها.',
+        'study_quiz_limit' =>
+          'وصلت لحد الاختبارات المرتبطة في باقتك. رقّي باقتك أو فك ارتباط اختبار قديم.',
         _ => error.message,
-      });
+      }, transient: error.transient, code: error.code);
     }
   }
 
@@ -4503,6 +4529,170 @@ class QuizSpaceRepository {
     return TeacherQuizProgress.fromPayload(payload);
   }
 
+  // --- «مذاكرتي» subjects: مادة → محاضرات/سكاشن, each material with
+  // its own explanations and quizzes. Caps/retention are the server's;
+  // refusals arrive as typed codes on MobileSessionException.code and
+  // the screen words them with the exact limits (studyHubErrorMessage).
+
+  /// The month's subjects tree plus limits/usage/month focus. Returns
+  /// the raw payload too so the screen can cache exactly what the
+  /// server sent for offline viewing.
+  Future<({StudyHubData data, Map<String, dynamic> payload})> loadStudyHub({
+    String? month,
+  }) async {
+    final payload = await _invokeParity('study_hub_get',
+        extra: {if (month != null) 'month': month},
+        failure: 'تعذر تحميل موادك دلوقتي. جرّب تاني.');
+    return (data: StudyHubData.fromPayload(payload), payload: payload);
+  }
+
+  /// Creates (no [subjectId]) or edits/archives a subject. The whole
+  /// row travels every time — the upsert has no partial form — so the
+  /// caller passes the subject's current values for what it keeps.
+  Future<void> upsertStudySubject({
+    String? subjectId,
+    required String name,
+    required String targetMonth,
+    String? examDate,
+    String colorKey = 'turquoise',
+    String iconKey = 'book',
+    int sortOrder = 0,
+    bool archived = false,
+  }) async {
+    await _invokeParity('study_subject_upsert', extra: {
+      'subject_id': subjectId,
+      'name': name.trim(),
+      'target_month': targetMonth,
+      'exam_date': examDate,
+      'color_key': colorKey,
+      'icon_key': iconKey,
+      'sort_order': sortOrder,
+      'archived': archived,
+    }, failure: 'تعذر حفظ المادة دلوقتي. جرّب تاني.');
+  }
+
+  Future<void> deleteStudySubject(String subjectId) async {
+    await _invokeParity('study_subject_delete',
+        extra: {'subject_id': subjectId.trim()},
+        failure: 'تعذر حذف المادة دلوقتي. جرّب تاني.');
+  }
+
+  /// Adds a محاضرة/سكشن to a subject. [kind] is file|note|link and
+  /// [sourceRef] carries the file name or the https link, [note] the
+  /// member's own words about it.
+  Future<void> addStudyMaterial({
+    required String subjectId,
+    required StudyMaterialType materialType,
+    required String kind,
+    required String title,
+    String? sourceRef,
+    String? note,
+  }) async {
+    await _invokeParity('study_material_add', extra: {
+      'subject_id': subjectId.trim(),
+      'material_type': materialType.wire,
+      'kind': kind,
+      'title': title.trim(),
+      'source_ref': sourceRef,
+      'note': note,
+    }, failure: 'تعذر إضافة العنصر دلوقتي. جرّب تاني.');
+  }
+
+  /// Edits a material in place (title/type/kind/ref/note); its
+  /// explanations, quiz links and completion tick stay attached.
+  Future<void> updateStudyMaterial({
+    required String materialId,
+    required StudyMaterialType materialType,
+    required String kind,
+    required String title,
+    String? sourceRef,
+    String? note,
+  }) async {
+    await _invokeParity('study_material_update', extra: {
+      'material_id': materialId.trim(),
+      'material_type': materialType.wire,
+      'kind': kind,
+      'title': title.trim(),
+      'source_ref': sourceRef,
+      'note': note,
+    }, failure: 'تعذر تعديل العنصر دلوقتي. جرّب تاني.');
+  }
+
+  Future<void> deleteStudyMaterial(String materialId) async {
+    await _invokeParity('study_material_delete',
+        extra: {'material_id': materialId.trim()},
+        failure: 'تعذر حذف العنصر دلوقتي. جرّب تاني.');
+  }
+
+  /// The مكتمل/غير مكتمل tick. Idempotent — replaying the same value
+  /// is a no-op — which is what lets the offline queue retry safely.
+  Future<void> setStudyMaterialCompleted({
+    required String materialId,
+    required bool completed,
+  }) async {
+    await _invokeParity('study_material_set_completed', extra: {
+      'material_id': materialId.trim(),
+      'completed': completed,
+    }, failure: 'تعذر حفظ علامة الإكمال دلوقتي. جرّب تاني.');
+  }
+
+  Future<void> linkStudyMaterialQuiz({
+    required String materialId,
+    required String quizId,
+  }) async {
+    await _invokeParity('study_material_quiz_link', extra: {
+      'material_id': materialId.trim(),
+      'quiz_id': quizId.trim(),
+    }, failure: 'تعذر ربط الاختبار دلوقتي. جرّب تاني.');
+  }
+
+  Future<void> unlinkStudyMaterialQuiz({
+    required String materialId,
+    required String quizId,
+  }) async {
+    await _invokeParity('study_material_quiz_unlink', extra: {
+      'material_id': materialId.trim(),
+      'quiz_id': quizId.trim(),
+    }, failure: 'تعذر فك ارتباط الاختبار دلوقتي. جرّب تاني.');
+  }
+
+  /// Saves an explanation Cosmo already produced (generation stays on
+  /// the Cosmo gateway and counts against its daily limit), attached
+  /// to its material.
+  Future<void> addStudyExplanation({
+    required String subjectId,
+    String? materialId,
+    required String title,
+    required String bodyMd,
+    String sourceKind = 'cosmo',
+  }) async {
+    await _invokeParity('study_explanation_add', extra: {
+      'subject_id': subjectId.trim(),
+      'material_id': materialId,
+      'title': title.trim(),
+      'body_md': bodyMd,
+      'source_kind': sourceKind,
+    }, failure: 'تعذر حفظ الشرح دلوقتي. جرّب تاني.');
+  }
+
+  Future<void> deleteStudyExplanation(String explanationId) async {
+    await _invokeParity('study_explanation_delete',
+        extra: {'explanation_id': explanationId.trim()},
+        failure: 'تعذر حذف الشرح دلوقتي. جرّب تاني.');
+  }
+
+  Future<void> setStudyMonthFocus({
+    required String month,
+    required String focus,
+    int? goalQuizzes,
+  }) async {
+    await _invokeParity('study_month_focus_set', extra: {
+      'month': month,
+      'focus': focus.trim(),
+      'goal_quizzes': goalQuizzes,
+    }, failure: 'تعذر حفظ تركيز الشهر دلوقتي. جرّب تاني.');
+  }
+
   /// The one door to the session function. Reads on [_readActions]
   /// dedupe while in flight (see [_dedupeRead]); everything else —
   /// writes, payments, claims — always makes its own request.
@@ -4611,6 +4801,12 @@ class QuizSpaceRepository {
         final serverMessage = reason.isNotEmpty
             ? reason
             : (body['error'] ?? '').toString().trim();
+        // A stable refusal code (`study_subject_limit`, …) rides along
+        // as [MobileSessionException.code] so screens can word it with
+        // their exact numbers; it never becomes the member's message.
+        final code = RegExp(r'^[a-z][a-z0-9_]*$').hasMatch(serverMessage)
+            ? serverMessage
+            : null;
         throw MobileSessionException(
           // The server's Arabic sentence when it sent one; a raw
           // English refusal code must never reach the member.
@@ -4619,6 +4815,7 @@ class QuizSpaceRepository {
               ? serverMessage
               : 'تعذر تحميل حسابك الآن. تحقق من الإنترنت وحاول مرة أخرى.',
           transient: httpResponse.statusCode >= 500,
+          code: code,
         );
       }
       return body;

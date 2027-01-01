@@ -1,0 +1,457 @@
+// State + writes for «مذاكرتي» subjects, shared by the hub section and
+// the subject detail screen so both always read the same tree.
+//
+// Completion ticks are optimistic and offline-safe: a tick made with
+// no connection is persisted per account and retried when the hub
+// opens or connectivity returns. On conflict the server wins — a
+// queued tick whose material the server changed after it was queued
+// (completed_at newer than the queue time, different value), deleted,
+// or refused is dropped and the server's state stands.
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import '../data/quizspace_repository.dart';
+import '../models/study_subjects_models.dart';
+import 'connectivity_service.dart';
+import 'study_subjects_store.dart';
+
+/// What a write wants the screen to say: nothing, or an Arabic line
+/// and whether it is a plan-cap refusal that earns the upgrade door.
+typedef StudyWriteResult = ({String? error, bool upgrade});
+
+const StudyWriteResult studyWriteOk = (error: null, upgrade: false);
+
+class StudySubjectsController extends ChangeNotifier {
+  StudySubjectsController({
+    required this.repository,
+    required String uid,
+    required this.month,
+    StudySubjectsStore? store,
+    ConnectivityService? connectivity,
+  })  : _uid = uid,
+        _store = store ?? StudySubjectsStore(),
+        _connectivity = connectivity ?? ConnectivityService.instance;
+
+  final QuizSpaceRepository repository;
+
+  /// The month being shown, `YYYY-MM` (Cairo, from the hub's today).
+  final String month;
+  final StudySubjectsStore _store;
+  final ConnectivityService _connectivity;
+
+  String _uid;
+  String get uid => _uid;
+
+  StudyHubData? _data;
+  StudyHubData? get data => _data;
+
+  bool _loading = true;
+  bool get loading => _loading;
+
+  /// True while what is on screen is the cached copy, not a live answer.
+  bool _fromCache = false;
+  bool get fromCache => _fromCache;
+  DateTime? _cachedAt;
+  DateTime? get cachedAt => _cachedAt;
+
+  String? _loadError;
+  String? get loadError => _loadError;
+
+  final Set<String> _busyKeys = {};
+  bool isBusy(String key) => _busyKeys.contains(key);
+  bool get anyBusy => _busyKeys.isNotEmpty;
+
+  Map<String, PendingCompletion> _pending = {};
+  int get pendingCount => _pending.length;
+  bool isPending(String materialId) => _pending.containsKey(materialId);
+
+  bool _started = false;
+  bool _disposed = false;
+  int _loadGeneration = 0;
+
+  /// First open: cached copy first (offline viewing), then live, with
+  /// the pending queue reconciled against whatever the server says.
+  Future<void> start() async {
+    if (_started) return;
+    _started = true;
+    _connectivity.online.addListener(_onConnectivity);
+    await _load();
+  }
+
+  /// The account settled after first frame (Firebase was not ready):
+  /// drop everything of the previous identity and load as this one.
+  Future<void> setUid(String uid) async {
+    if (uid.trim().isEmpty || uid == _uid) return;
+    _uid = uid;
+    _data = null;
+    _pending = {};
+    _fromCache = false;
+    _cachedAt = null;
+    _loadError = null;
+    _loading = true;
+    _notify();
+    if (_started) await _load();
+  }
+
+  void _onConnectivity() {
+    if (_connectivity.isOnline && _pending.isNotEmpty) {
+      unawaited(_load());
+    }
+  }
+
+  Future<void> refresh() => _load();
+
+  Future<void> _load() async {
+    final generation = ++_loadGeneration;
+    final uid = _uid;
+    if (_data == null) {
+      _pending = await _store.loadPending(uid);
+      final cached = await _store.loadCache(uid);
+      if (_disposed || generation != _loadGeneration || uid != _uid) return;
+      if (cached != null) {
+        _data = _withPendingOverlay(StudyHubData.fromPayload(cached.payload));
+        _fromCache = true;
+        _cachedAt = cached.savedAt;
+        _loading = false;
+        _notify();
+      }
+    }
+    try {
+      final result = await repository.loadStudyHub(month: month);
+      if (_disposed || generation != _loadGeneration || uid != _uid) return;
+      var data = result.data;
+      var payloadToCache = result.payload;
+      // Reconcile the queue against the server's truth before sending
+      // anything: already-matching ticks are done, ticks the server
+      // moved past are dropped (server wins), the rest are sent.
+      final toSend = <String, PendingCompletion>{};
+      var queueChanged = false;
+      for (final entry in _pending.entries) {
+        final material = data.materialById(entry.key);
+        if (material == null) {
+          queueChanged = true; // deleted on the server; nothing to tick
+        } else if (material.completed == entry.value.completed) {
+          queueChanged = true; // it landed (or was set elsewhere)
+        } else if (material.completedAt != null &&
+            material.completedAt!.isAfter(entry.value.queuedAt)) {
+          queueChanged = true; // server changed it after we queued
+        } else {
+          toSend[entry.key] = entry.value;
+        }
+      }
+      if (toSend.isNotEmpty) {
+        final sent = <String>[];
+        for (final entry in toSend.entries) {
+          try {
+            await repository.setStudyMaterialCompleted(
+              materialId: entry.key,
+              completed: entry.value.completed,
+            );
+            sent.add(entry.key);
+          } on OfflineNetworkException {
+            break; // still offline; the rest stay queued
+          } catch (_) {
+            // The server refused this tick (deleted, over plan…):
+            // drop it, the server's state stands.
+            sent.add(entry.key);
+          }
+        }
+        if (_disposed || uid != _uid) return;
+        for (final id in sent) {
+          _pending.remove(id);
+        }
+        queueChanged = true;
+        if (sent.isNotEmpty && _pending.length < toSend.length) {
+          // Read the server's final word after our writes.
+          try {
+            final again = await repository.loadStudyHub(month: month);
+            if (!_disposed && uid == _uid) {
+              data = again.data;
+              payloadToCache = again.payload;
+            }
+          } catch (_) {
+            // Keep the pre-write copy with the overlay below.
+          }
+        }
+      }
+      if (queueChanged) {
+        // Whatever is still queued is exactly the unsent remainder.
+        _pending = {
+          for (final entry in _pending.entries)
+            if (toSend.containsKey(entry.key)) entry.key: entry.value,
+        };
+        unawaited(_store.savePending(uid, _pending));
+      }
+      if (_disposed || generation != _loadGeneration || uid != _uid) return;
+      _data = _withPendingOverlay(data);
+      _fromCache = false;
+      _cachedAt = null;
+      _loadError = null;
+      _loading = false;
+      unawaited(_store.saveCache(uid, payloadToCache));
+      _notify();
+    } catch (error) {
+      if (_disposed || generation != _loadGeneration || uid != _uid) return;
+      _loading = false;
+      if (_data == null) {
+        _loadError = _messageFor(error,
+            fallback: 'تعذر تحميل موادك دلوقتي. اتأكد من الاتصال وجرّب تاني.');
+      }
+      // With a cached copy on screen the section labels it as such;
+      // no error banner over data the member can still use.
+      _notify();
+    }
+  }
+
+  StudyHubData _withPendingOverlay(StudyHubData data) {
+    var result = data;
+    for (final entry in _pending.entries) {
+      final material = result.materialById(entry.key);
+      if (material != null && material.completed != entry.value.completed) {
+        result = result.withMaterial(material.copyWith(
+          completed: entry.value.completed,
+          clearCompletedAt: !entry.value.completed,
+        ));
+      }
+    }
+    return result;
+  }
+
+  /// The مكتمل/غير مكتمل tick: optimistic at once, persisted, then
+  /// sent. Offline keeps it queued; a server refusal reverts it.
+  Future<StudyWriteResult> toggleCompleted(StudyMaterial material) async {
+    final data = _data;
+    if (data == null) return studyWriteOk;
+    final next = !material.completed;
+    _pending = {
+      ..._pending,
+      material.id: PendingCompletion(completed: next, queuedAt: DateTime.now()),
+    };
+    _data = data.withMaterial(material.copyWith(
+      completed: next,
+      completedAt: next ? DateTime.now() : null,
+      clearCompletedAt: !next,
+    ));
+    _notify();
+    await _store.savePending(_uid, _pending);
+    try {
+      await repository.setStudyMaterialCompleted(
+        materialId: material.id,
+        completed: next,
+      );
+      // Only clear the queue entry if a newer tick has not replaced it.
+      if (_pending[material.id]?.completed == next) {
+        _pending = {..._pending}..remove(material.id);
+        unawaited(_store.savePending(_uid, _pending));
+        _notify();
+      }
+      return studyWriteOk;
+    } on OfflineNetworkException {
+      // Queued: it sends itself when the connection returns.
+      return (
+        error:
+            'مفيش اتصال دلوقتي — العلامة محفوظة على جهازك وهتتبعت أول ما النت يرجع.',
+        upgrade: false,
+      );
+    } catch (error) {
+      if (_pending[material.id]?.completed == next) {
+        _pending = {..._pending}..remove(material.id);
+        unawaited(_store.savePending(_uid, _pending));
+        // Server wins: put the tick back the way the server has it.
+        final current = _data?.materialById(material.id);
+        if (current != null && _data != null) {
+          _data = _data!.withMaterial(current.copyWith(
+            completed: material.completed,
+            completedAt: material.completedAt,
+            clearCompletedAt: material.completedAt == null,
+          ));
+        }
+        _notify();
+      }
+      return _resultFor(error);
+    }
+  }
+
+  Future<StudyWriteResult> _write(
+    String busyKey,
+    Future<void> Function() action,
+  ) async {
+    if (_busyKeys.contains(busyKey)) return studyWriteOk;
+    _busyKeys.add(busyKey);
+    _notify();
+    try {
+      await action();
+    } catch (error) {
+      _busyKeys.remove(busyKey);
+      _notify();
+      return _resultFor(error);
+    }
+    _busyKeys.remove(busyKey);
+    // The server is the truth for caps, ordering and progress counts:
+    // re-read after every write instead of patching locally.
+    await _load();
+    return studyWriteOk;
+  }
+
+  Future<StudyWriteResult> upsertSubject({
+    StudySubject? existing,
+    required String name,
+    String? examDate,
+    required String colorKey,
+    required String iconKey,
+    bool? archived,
+  }) =>
+      _write(
+          'subject-save',
+          () => repository.upsertStudySubject(
+                subjectId: existing?.id,
+                name: name,
+                targetMonth: existing?.targetMonth ?? month,
+                examDate: examDate,
+                colorKey: colorKey,
+                iconKey: iconKey,
+                sortOrder: existing?.sortOrder ?? 0,
+                archived: archived ?? existing?.archived ?? false,
+              ));
+
+  Future<StudyWriteResult> setSubjectArchived(
+          StudySubject subject, bool archived) =>
+      upsertSubject(
+        existing: subject,
+        name: subject.name,
+        examDate: subject.examDate,
+        colorKey: subject.colorKey,
+        iconKey: subject.iconKey,
+        archived: archived,
+      );
+
+  Future<StudyWriteResult> deleteSubject(StudySubject subject) => _write(
+      'subject-delete-${subject.id}',
+      () => repository.deleteStudySubject(subject.id));
+
+  Future<StudyWriteResult> addMaterial({
+    required StudySubject subject,
+    required StudyMaterialType type,
+    required String kind,
+    required String title,
+    String? sourceRef,
+    String? note,
+  }) =>
+      _write(
+          'material-add',
+          () => repository.addStudyMaterial(
+                subjectId: subject.id,
+                materialType: type,
+                kind: kind,
+                title: title,
+                sourceRef: sourceRef,
+                note: note,
+              ));
+
+  Future<StudyWriteResult> updateMaterial({
+    required StudyMaterial material,
+    required StudyMaterialType type,
+    required String kind,
+    required String title,
+    String? sourceRef,
+    String? note,
+  }) =>
+      _write(
+          'material-update-${material.id}',
+          () => repository.updateStudyMaterial(
+                materialId: material.id,
+                materialType: type,
+                kind: kind,
+                title: title,
+                sourceRef: sourceRef,
+                note: note,
+              ));
+
+  Future<StudyWriteResult> deleteMaterial(StudyMaterial material) => _write(
+      'material-delete-${material.id}',
+      () => repository.deleteStudyMaterial(material.id));
+
+  Future<StudyWriteResult> addExplanation({
+    required StudySubject subject,
+    required StudyMaterial material,
+    required String title,
+    required String bodyMd,
+  }) =>
+      _write(
+          'explanation-add-${material.id}',
+          () => repository.addStudyExplanation(
+                subjectId: subject.id,
+                materialId: material.id,
+                title: title,
+                bodyMd: bodyMd,
+              ));
+
+  Future<StudyWriteResult> deleteExplanation(StudyExplanation explanation) =>
+      _write('explanation-delete-${explanation.id}',
+          () => repository.deleteStudyExplanation(explanation.id));
+
+  Future<StudyWriteResult> linkQuiz({
+    required StudyMaterial material,
+    required String quizId,
+  }) =>
+      _write(
+          'quiz-link-${material.id}',
+          () => repository.linkStudyMaterialQuiz(
+              materialId: material.id, quizId: quizId));
+
+  Future<StudyWriteResult> unlinkQuiz({
+    required StudyMaterial material,
+    required String quizId,
+  }) =>
+      _write(
+          'quiz-unlink-${material.id}-$quizId',
+          () => repository.unlinkStudyMaterialQuiz(
+              materialId: material.id, quizId: quizId));
+
+  Future<StudyWriteResult> setMonthFocus(String focus) => _write(
+      'month-focus',
+      () => repository.setStudyMonthFocus(
+            month: month,
+            focus: focus,
+            goalQuizzes: _data?.goalQuizzes,
+          ));
+
+  StudyWriteResult _resultFor(Object error) {
+    if (error is OfflineNetworkException) {
+      return (
+        error:
+            'مفيش اتصال دلوقتي، فما اتحفظش حاجة. جرّب تاني أول ما النت يرجع.',
+        upgrade: false,
+      );
+    }
+    final code = error is MobileSessionException ? error.code : null;
+    if (code != null) {
+      return (
+        error: studyHubErrorMessage(code, _data?.limits),
+        upgrade: isStudyLimitCode(code),
+      );
+    }
+    return (error: _messageFor(error), upgrade: false);
+  }
+
+  String _messageFor(Object error, {String? fallback}) {
+    if (error is MobileSessionException) {
+      final code = error.code;
+      if (code != null) return studyHubErrorMessage(code, _data?.limits);
+      if (error.message.trim().isNotEmpty) return error.message;
+    }
+    return fallback ?? 'حصلت مشكلة وما اتحفظش حاجة. جرّب تاني.';
+  }
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _connectivity.online.removeListener(_onConnectivity);
+    super.dispose();
+  }
+}

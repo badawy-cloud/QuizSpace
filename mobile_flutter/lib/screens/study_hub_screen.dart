@@ -1,5 +1,6 @@
-// «مذاكرتي» — the student hub: «جدول المذاكرة» and «ملفاتي» in one
-// destination near «اختباراتي».
+// «مذاكرتي» — the student hub: «مواد الشهر» (مادة → محاضرات/سكاشن,
+// each material with its own explanations and quizzes) above
+// «جدول المذاكرة» and «ملفاتي», in one destination near «اختباراتي».
 //
 // The plan is deterministic (see study_planner.dart): built from the
 // member's own + saved quizzes, the error-bank count and per-category
@@ -25,14 +26,19 @@ import '../models/inbox_models.dart';
 import '../models/parity_depth3_models.dart';
 import '../models/parity_depth_models.dart';
 import '../models/profile_models.dart';
+import '../models/study_subjects_models.dart';
 import '../services/mobile_ai_service.dart';
 import '../services/study_plan_store.dart';
 import '../services/study_planner.dart';
+import '../services/study_subjects_controller.dart';
 import '../widgets/parity_widgets.dart';
+import 'billing_screen.dart';
 import 'daily_tasks_screen.dart';
 import 'error_bank_screen.dart';
 import 'mock_exam_screen.dart';
 import 'quiz_solve_screen.dart';
+import 'study_subject_detail_screen.dart';
+import 'study_subjects_section.dart';
 
 class StudyHubScreen extends StatefulWidget {
   const StudyHubScreen({
@@ -71,6 +77,14 @@ class _StudyHubScreenState extends State<StudyHubScreen> {
   late final String _todayKey =
       widget.todayKeyOverride ?? cairoTodayKey(DateTime.now().toUtc());
 
+  /// Subjects of the Cairo month the hub opened in; shared with the
+  /// subject detail screen so both read the same tree.
+  late final StudySubjectsController _subjects = StudySubjectsController(
+    repository: widget.repository,
+    uid: widget.uidOverride ?? widget.repository.currentUser?.uid ?? '',
+    month: _todayKey.substring(0, 7),
+  );
+
   String _uid = '';
   StudyHubState _state = const StudyHubState();
   bool _stateLoaded = false;
@@ -95,7 +109,45 @@ class _StudyHubScreenState extends State<StudyHubScreen> {
   void initState() {
     super.initState();
     _uid = widget.uidOverride ?? widget.repository.currentUser?.uid ?? '';
+    unawaited(_subjects.start());
     _bootstrap();
+  }
+
+  @override
+  void dispose() {
+    _subjects.dispose();
+    super.dispose();
+  }
+
+  void _openSubject(StudySubject subject) {
+    Navigator.of(context).push(
+      QsRoute(
+        builder: (_) => StudySubjectDetailScreen(
+          controller: _subjects,
+          subjectId: subject.id,
+          onOpenQuiz: _openQuiz,
+          cosmoAnswerer: widget.cosmoAnswerer,
+          ownQuizzes: _profile?.createdQuizzes ?? const [],
+          onUpgrade: _openBilling,
+        ),
+      ),
+    );
+  }
+
+  void _openBilling() {
+    final hook = widget.onNavigateTab;
+    if (hook != null) {
+      hook('billing');
+      return;
+    }
+    Navigator.of(context).push(
+      QsRoute(
+        builder: (_) => Scaffold(
+          appBar: AppBar(title: const Text('الباقات')),
+          body: BillingScreen(repository: widget.repository),
+        ),
+      ),
+    );
   }
 
   Future<void> _bootstrap() async {
@@ -137,6 +189,7 @@ class _StudyHubScreenState extends State<StudyHubScreen> {
     // at first frame; the saved plan is per-uid, so settle it now.
     if (_uid.isEmpty && profile != null && profile.id.isNotEmpty) {
       _uid = profile.id;
+      unawaited(_subjects.setUid(_uid));
       final saved = await _store.load(_uid);
       if (!mounted || generation != _loadGeneration) return;
       if (saved.plan != null || saved.hasSnapshot) _state = saved;
@@ -394,7 +447,9 @@ class _StudyHubScreenState extends State<StudyHubScreen> {
     final t = context.qs;
     return QsPaper(
       child: RefreshIndicator(
-        onRefresh: _load,
+        onRefresh: () async {
+          await Future.wait([_load(), _subjects.refresh()]);
+        },
         color: t.accent,
         backgroundColor: t.paperRaised,
         child: ListView(
@@ -409,9 +464,15 @@ class _StudyHubScreenState extends State<StudyHubScreen> {
             const ParityHeader(
               icon: Icons.school_rounded,
               title: 'مذاكرتي',
-              subtitle: 'جدول أسبوعك وملفاتك، من اختباراتك وأخطائك ونتائجك.',
+              subtitle: 'مواد شهرك بمحاضراتها وسكاشنها، وجدول أسبوعك وملفاتك.',
             ),
             const SizedBox(height: QsSpace.md),
+            StudySubjectsSection(
+              controller: _subjects,
+              onOpenSubject: _openSubject,
+              onUpgrade: _openBilling,
+            ),
+            const SizedBox(height: QsSpace.lg),
             QsSegmentedTabs(
               labels: const ['جدول المذاكرة', 'ملفاتي'],
               icons: const [Icons.calendar_month_rounded, Icons.folder_rounded],

@@ -1,0 +1,567 @@
+// «مذاكرتي» subjects (v3): مادة → محاضرات/سكاشن, and every material
+// carries its own saved Cosmo explanations and its own linked quizzes,
+// plus a مكتمل/غير مكتمل toggle the subject progress is counted from.
+//
+// The parser is deliberately tolerant about where the server nests
+// things: v2 answered flat top-level `materials[]`/`explanations[]`
+// (subject_id/material_id on each row), v3 nests `explanations[]` and
+// `quizzes[]` inside each material and adds material_type/completed.
+// Both shapes — and a mix — parse to the same tree, deduped by id, so
+// the app keeps working whichever side of the rollout answers.
+library;
+
+/// Plan caps + retention, as the server sends them (study_limits).
+class StudyLimits {
+  const StudyLimits({
+    this.tier = 'free',
+    this.subjectsPerMonth = 3,
+    this.materialsPerSubject = 10,
+    this.explanationsPerSubject = 20,
+    this.retentionDays = 7,
+    this.cosmoPerDay = 10,
+    this.filesPerDay = 3,
+    this.imagesPerDay = 5,
+  });
+
+  final String tier;
+  final int subjectsPerMonth;
+  final int materialsPerSubject;
+  final int explanationsPerSubject;
+  final int retentionDays;
+  final int cosmoPerDay;
+  final int filesPerDay;
+  final int imagesPerDay;
+
+  String get tierLabel => switch (tier) {
+        'silver' => 'الفضية',
+        'gold' => 'الذهبية',
+        'diamond' => 'الماسية',
+        _ => 'البداية (مجانية)',
+      };
+
+  factory StudyLimits.fromMap(Map<String, dynamic> map) => StudyLimits(
+        tier: _text(map['tier'], 'free'),
+        subjectsPerMonth: _int(map['subjects_per_month'], 3),
+        materialsPerSubject: _int(map['materials_per_subject'], 10),
+        explanationsPerSubject: _int(map['explanations_per_subject'], 20),
+        retentionDays: _int(map['retention_days'], 7),
+        cosmoPerDay: _int(map['cosmo_per_day'], 10),
+        filesPerDay: _int(map['files_per_day'], 3),
+        imagesPerDay: _int(map['images_per_day'], 5),
+      );
+}
+
+/// One saved explanation, attached to its material (or, for v2 rows
+/// saved against the whole subject, to the subject with no material).
+class StudyExplanation {
+  const StudyExplanation({
+    required this.id,
+    required this.subjectId,
+    this.materialId,
+    required this.title,
+    required this.bodyMd,
+    this.sourceKind = 'cosmo',
+    this.createdAt,
+    this.visibleUntil,
+  });
+
+  final String id;
+  final String subjectId;
+  final String? materialId;
+  final String title;
+  final String bodyMd;
+  final String sourceKind;
+  final DateTime? createdAt;
+  final DateTime? visibleUntil;
+
+  factory StudyExplanation.fromMap(Map<String, dynamic> map) =>
+      StudyExplanation(
+        id: _text(map['id']),
+        subjectId: _text(map['subject_id']),
+        materialId: _textOrNull(map['material_id']),
+        title: _text(map['title']),
+        bodyMd: _text(map['body_md'] ?? map['body']),
+        sourceKind: _text(map['source_kind'], 'cosmo'),
+        createdAt: _date(map['created_at']),
+        visibleUntil: _date(map['visible_until']),
+      );
+}
+
+/// A quiz linked to one material.
+class StudyLinkedQuiz {
+  const StudyLinkedQuiz({
+    required this.quizId,
+    required this.title,
+    this.category = '',
+    this.questionsCount = 0,
+  });
+
+  final String quizId;
+  final String title;
+  final String category;
+  final int questionsCount;
+
+  factory StudyLinkedQuiz.fromMap(Map<String, dynamic> map) => StudyLinkedQuiz(
+        quizId: _text(map['quiz_id'] ?? map['id']),
+        title: _text(map['title'] ?? map['quiz_title'], 'اختبار'),
+        category: _text(map['category']),
+        questionsCount:
+            _int(map['questions_count'] ?? map['question_count'], 0),
+      );
+}
+
+/// محاضرة or سكشن — the two shelves inside a subject.
+enum StudyMaterialType {
+  lecture('lecture', 'محاضرة', 'محاضرات'),
+  section('section', 'سكشن', 'سكاشن');
+
+  const StudyMaterialType(this.wire, this.label, this.pluralLabel);
+
+  final String wire;
+  final String label;
+  final String pluralLabel;
+
+  static StudyMaterialType parse(Object? value) =>
+      value?.toString() == 'section' ? section : lecture;
+}
+
+/// One material inside a subject: a file/note/link the member named,
+/// with its own explanations, its own quizzes and its completion tick.
+class StudyMaterial {
+  const StudyMaterial({
+    required this.id,
+    required this.subjectId,
+    this.type = StudyMaterialType.lecture,
+    this.kind = 'note',
+    required this.title,
+    this.sourceRef,
+    this.note,
+    this.completed = false,
+    this.completedAt,
+    this.createdAt,
+    this.visibleUntil,
+    this.explanations = const [],
+    this.quizzes = const [],
+  });
+
+  final String id;
+  final String subjectId;
+  final StudyMaterialType type;
+
+  /// file | note | link (quiz only on legacy v2 rows).
+  final String kind;
+  final String title;
+  final String? sourceRef;
+  final String? note;
+  final bool completed;
+  final DateTime? completedAt;
+  final DateTime? createdAt;
+  final DateTime? visibleUntil;
+  final List<StudyExplanation> explanations;
+  final List<StudyLinkedQuiz> quizzes;
+
+  String get kindLabel => switch (kind) {
+        'file' => 'ملف',
+        'link' => 'رابط',
+        'quiz' => 'اختبار',
+        _ => 'ملاحظة',
+      };
+
+  StudyMaterial copyWith({
+    bool? completed,
+    DateTime? completedAt,
+    bool clearCompletedAt = false,
+    List<StudyExplanation>? explanations,
+    List<StudyLinkedQuiz>? quizzes,
+  }) =>
+      StudyMaterial(
+        id: id,
+        subjectId: subjectId,
+        type: type,
+        kind: kind,
+        title: title,
+        sourceRef: sourceRef,
+        note: note,
+        completed: completed ?? this.completed,
+        completedAt:
+            clearCompletedAt ? null : (completedAt ?? this.completedAt),
+        createdAt: createdAt,
+        visibleUntil: visibleUntil,
+        explanations: explanations ?? this.explanations,
+        quizzes: quizzes ?? this.quizzes,
+      );
+
+  factory StudyMaterial.fromMap(Map<String, dynamic> map) {
+    final kind = _text(map['kind'], 'note');
+    final sourceRef = _textOrNull(map['source_ref']);
+    final quizzes = <StudyLinkedQuiz>[
+      for (final raw in _rows(map['quizzes']))
+        if (StudyLinkedQuiz.fromMap(raw).quizId.isNotEmpty)
+          StudyLinkedQuiz.fromMap(raw),
+    ];
+    // A v2 quiz material IS the link (kind=quiz, source_ref=quiz id):
+    // surface it as a linked quiz so it opens like a v3 one.
+    if (quizzes.isEmpty &&
+        kind == 'quiz' &&
+        sourceRef != null &&
+        sourceRef.isNotEmpty) {
+      quizzes.add(StudyLinkedQuiz(
+        quizId: sourceRef,
+        title: _text(map['title'], 'اختبار'),
+      ));
+    }
+    return StudyMaterial(
+      id: _text(map['id']),
+      subjectId: _text(map['subject_id']),
+      type: StudyMaterialType.parse(map['material_type'] ?? map['type']),
+      kind: kind,
+      title: _text(map['title']),
+      sourceRef: sourceRef,
+      note: _textOrNull(map['note']),
+      completed: map['completed'] == true,
+      completedAt: _date(map['completed_at']),
+      createdAt: _date(map['created_at']),
+      visibleUntil: _date(map['visible_until']),
+      explanations: [
+        for (final raw in _rows(map['explanations']))
+          if (_text(raw['id']).isNotEmpty) StudyExplanation.fromMap(raw),
+      ],
+      quizzes: quizzes,
+    );
+  }
+}
+
+/// One مادة of the month, with its materials already nested.
+class StudySubject {
+  const StudySubject({
+    required this.id,
+    required this.name,
+    required this.targetMonth,
+    this.examDate,
+    this.colorKey = 'turquoise',
+    this.iconKey = 'book',
+    this.sortOrder = 0,
+    this.archived = false,
+    this.materials = const [],
+    this.subjectExplanations = const [],
+  });
+
+  final String id;
+  final String name;
+  final String targetMonth;
+  final String? examDate;
+  final String colorKey;
+  final String iconKey;
+  final int sortOrder;
+  final bool archived;
+  final List<StudyMaterial> materials;
+
+  /// v2 explanations saved against the whole subject (no material).
+  final List<StudyExplanation> subjectExplanations;
+
+  List<StudyMaterial> get lectures => [
+        for (final m in materials)
+          if (m.type == StudyMaterialType.lecture) m,
+      ];
+
+  List<StudyMaterial> get sections => [
+        for (final m in materials)
+          if (m.type == StudyMaterialType.section) m,
+      ];
+
+  int get completedCount => materials.where((m) => m.completed).length;
+
+  /// Subject progress: share of its materials marked مكتمل.
+  int get progressPercent =>
+      materials.isEmpty ? 0 : (completedCount * 100 / materials.length).round();
+
+  int get explanationsCount =>
+      subjectExplanations.length +
+      materials.fold(0, (sum, m) => sum + m.explanations.length);
+
+  int get quizzesCount => materials.fold(0, (sum, m) => sum + m.quizzes.length);
+
+  StudySubject copyWith({
+    List<StudyMaterial>? materials,
+    List<StudyExplanation>? subjectExplanations,
+  }) =>
+      StudySubject(
+        id: id,
+        name: name,
+        targetMonth: targetMonth,
+        examDate: examDate,
+        colorKey: colorKey,
+        iconKey: iconKey,
+        sortOrder: sortOrder,
+        archived: archived,
+        materials: materials ?? this.materials,
+        subjectExplanations: subjectExplanations ?? this.subjectExplanations,
+      );
+
+  factory StudySubject.fromMap(Map<String, dynamic> map) => StudySubject(
+        id: _text(map['id']),
+        name: _text(map['name']),
+        targetMonth: _text(map['target_month']),
+        examDate: _textOrNull(map['exam_date']),
+        colorKey: _text(map['color_key'], 'turquoise'),
+        iconKey: _text(map['icon_key'], 'book'),
+        sortOrder: _int(map['sort_order'], 0),
+        archived: map['archived'] == true,
+      );
+}
+
+/// The whole study_hub_get payload, parsed into the subject tree.
+class StudyHubData {
+  const StudyHubData({
+    required this.month,
+    this.rank = 1,
+    required this.limits,
+    this.retentionDays = 7,
+    this.usageSubjects = 0,
+    this.usageMaterials = 0,
+    this.usageExplanations = 0,
+    this.monthFocus = '',
+    this.goalQuizzes,
+    this.subjects = const [],
+  });
+
+  final String month;
+  final int rank;
+  final StudyLimits limits;
+  final int retentionDays;
+  final int usageSubjects;
+  final int usageMaterials;
+  final int usageExplanations;
+  final String monthFocus;
+  final int? goalQuizzes;
+  final List<StudySubject> subjects;
+
+  List<StudySubject> get activeSubjects => [
+        for (final s in subjects)
+          if (!s.archived) s
+      ];
+
+  List<StudySubject> get archivedSubjects => [
+        for (final s in subjects)
+          if (s.archived) s
+      ];
+
+  StudySubject? subjectById(String id) {
+    for (final subject in subjects) {
+      if (subject.id == id) return subject;
+    }
+    return null;
+  }
+
+  StudyMaterial? materialById(String id) {
+    for (final subject in subjects) {
+      for (final material in subject.materials) {
+        if (material.id == id) return material;
+      }
+    }
+    return null;
+  }
+
+  StudyHubData copyWith({List<StudySubject>? subjects}) => StudyHubData(
+        month: month,
+        rank: rank,
+        limits: limits,
+        retentionDays: retentionDays,
+        usageSubjects: usageSubjects,
+        usageMaterials: usageMaterials,
+        usageExplanations: usageExplanations,
+        monthFocus: monthFocus,
+        goalQuizzes: goalQuizzes,
+        subjects: subjects ?? this.subjects,
+      );
+
+  /// Returns a copy with one material replaced (optimistic toggles).
+  StudyHubData withMaterial(StudyMaterial updated) => copyWith(subjects: [
+        for (final subject in subjects)
+          if (subject.id == updated.subjectId)
+            subject.copyWith(materials: [
+              for (final material in subject.materials)
+                material.id == updated.id ? updated : material,
+            ])
+          else
+            subject,
+      ]);
+
+  factory StudyHubData.fromPayload(Map<String, dynamic> payload) {
+    final limitsRaw = payload['limits'];
+    final limits = limitsRaw is Map
+        ? StudyLimits.fromMap(Map<String, dynamic>.from(limitsRaw))
+        : const StudyLimits();
+    final usage = payload['usage'] is Map
+        ? Map<String, dynamic>.from(payload['usage'] as Map)
+        : const <String, dynamic>{};
+    final focus = payload['month_focus'] is Map
+        ? Map<String, dynamic>.from(payload['month_focus'] as Map)
+        : const <String, dynamic>{};
+
+    // Materials: flat top-level rows plus any nested under a subject,
+    // merged by id (the nested copy wins — it is the newer shape).
+    final materialsById = <String, StudyMaterial>{};
+    void addMaterial(Map<String, dynamic> raw, {String? subjectId}) {
+      final material = StudyMaterial.fromMap({
+        ...raw,
+        if (_text(raw['subject_id']).isEmpty && subjectId != null)
+          'subject_id': subjectId,
+      });
+      if (material.id.isEmpty) return;
+      final existing = materialsById[material.id];
+      materialsById[material.id] = existing == null
+          ? material
+          : material.copyWith(
+              explanations: material.explanations.isNotEmpty
+                  ? material.explanations
+                  : existing.explanations,
+              quizzes: material.quizzes.isNotEmpty
+                  ? material.quizzes
+                  : existing.quizzes,
+            );
+    }
+
+    for (final raw in _rows(payload['materials'])) {
+      addMaterial(raw);
+    }
+
+    // Explanations: flat rows attach by material_id (or to the subject
+    // when they have none); nested ones already rode in on materials.
+    final flatExplanations = <StudyExplanation>[
+      for (final raw in _rows(payload['explanations']))
+        if (_text(raw['id']).isNotEmpty) StudyExplanation.fromMap(raw),
+    ];
+    // Quizzes may also arrive flat with a material_id.
+    final flatQuizzes = <String, List<StudyLinkedQuiz>>{};
+    for (final raw in _rows(payload['quizzes'])) {
+      final materialId = _text(raw['material_id']);
+      final quiz = StudyLinkedQuiz.fromMap(raw);
+      if (materialId.isEmpty || quiz.quizId.isEmpty) continue;
+      flatQuizzes.putIfAbsent(materialId, () => []).add(quiz);
+    }
+
+    final subjects = <StudySubject>[];
+    for (final raw in _rows(payload['subjects'])) {
+      final subject = StudySubject.fromMap(raw);
+      if (subject.id.isEmpty) continue;
+      for (final nested in _rows(raw['materials'])) {
+        addMaterial(nested, subjectId: subject.id);
+      }
+      subjects.add(subject);
+    }
+
+    final assembled = <StudySubject>[];
+    for (final subject in subjects) {
+      final materials = <StudyMaterial>[];
+      for (final material in materialsById.values) {
+        if (material.subjectId != subject.id) continue;
+        var merged = material;
+        final extraExplanations = [
+          for (final e in flatExplanations)
+            if (e.materialId == material.id &&
+                !merged.explanations.any((x) => x.id == e.id))
+              e,
+        ];
+        if (extraExplanations.isNotEmpty) {
+          merged = merged.copyWith(
+              explanations: [...merged.explanations, ...extraExplanations]);
+        }
+        final extraQuizzes = [
+          for (final q in flatQuizzes[material.id] ?? const <StudyLinkedQuiz>[])
+            if (!merged.quizzes.any((x) => x.quizId == q.quizId)) q,
+        ];
+        if (extraQuizzes.isNotEmpty) {
+          merged =
+              merged.copyWith(quizzes: [...merged.quizzes, ...extraQuizzes]);
+        }
+        materials.add(merged);
+      }
+      // Oldest first inside a shelf reads like the course order; the
+      // server sends newest first, so sort by creation when known.
+      materials.sort((a, b) {
+        final at = a.createdAt, bt = b.createdAt;
+        if (at == null || bt == null) return 0;
+        return at.compareTo(bt);
+      });
+      assembled.add(subject.copyWith(
+        materials: materials,
+        subjectExplanations: [
+          for (final e in flatExplanations)
+            if (e.subjectId == subject.id &&
+                (e.materialId == null || e.materialId!.isEmpty))
+              e,
+        ],
+      ));
+    }
+
+    return StudyHubData(
+      month: _text(payload['month']),
+      rank: _int(payload['rank'], 1),
+      limits: limits,
+      retentionDays: _int(payload['retention_days'], limits.retentionDays),
+      usageSubjects:
+          _int(usage['subjects'], assembled.where((s) => !s.archived).length),
+      usageMaterials: _int(usage['materials'], materialsById.length),
+      usageExplanations: _int(usage['explanations'], flatExplanations.length),
+      monthFocus: _text(focus['focus']),
+      goalQuizzes: focus['goal_quizzes'] is num
+          ? (focus['goal_quizzes'] as num).round()
+          : null,
+      subjects: assembled,
+    );
+  }
+}
+
+/// True for the server refusals that mean «رقّي باقتك».
+bool isStudyLimitCode(String? code) =>
+    code != null &&
+    (code.endsWith('_limit') || code == 'study_subject_over_plan');
+
+/// Arabic copy for a study-hub server code, with the exact cap when the
+/// limits are known — the same wording the web shows.
+String studyHubErrorMessage(String? code, StudyLimits? limits) {
+  final tier = limits?.tierLabel ?? 'باقتك';
+  return switch (code) {
+    'study_subject_limit' =>
+      'وصلت لحد مواد الشهر في باقة $tier: ${limits?.subjectsPerMonth ?? ''} مادة. رقّي باقتك عشان تضيف مواد أكتر، أو أرشف مادة خلصتها.',
+    'study_material_limit' =>
+      'وصلت لحد المحاضرات والسكاشن داخل المادة في باقة $tier: ${limits?.materialsPerSubject ?? ''} عنصر. رقّي باقتك أو امسح عنصر قديم.',
+    'study_explanation_limit' =>
+      'وصلت لحد الشروحات المحفوظة داخل المادة في باقة $tier: ${limits?.explanationsPerSubject ?? ''} شرح. رقّي باقتك أو امسح شرح قديم.',
+    'study_subject_over_plan' =>
+      'المادة دي برّه أول ${limits?.subjectsPerMonth ?? ''} مادة في باقة $tier الحالية، فهي للقراءة بس دلوقتي. رقّي باقتك عشان ترجع تضيف فيها.',
+    'study_quiz_limit' =>
+      'وصلت لحد الاختبارات المرتبطة في باقة $tier. رقّي باقتك أو فك ارتباط اختبار قديم.',
+    'not_found' =>
+      'الحاجة دي مش موجودة أو مش بتاعتك، فما اتحفظتش. حدّث القائمة وجرّب تاني.',
+    'validation' =>
+      'البيانات اللي اتبعتت مش صحيحة. راجع العنوان والرابط وجرّب تاني.',
+    'rate_limited' => 'طلبات كتير في وقت قصير. استنى دقيقة وجرّب تاني.',
+    _ => 'حصلت مشكلة وما اتحفظش حاجة. جرّب تاني، ولو استمرت كلّم الدعم.',
+  };
+}
+
+String _text(Object? value, [String fallback = '']) {
+  final text = value?.toString().trim() ?? '';
+  return text.isEmpty ? fallback : text;
+}
+
+String? _textOrNull(Object? value) {
+  final text = value?.toString().trim() ?? '';
+  return text.isEmpty ? null : text;
+}
+
+int _int(Object? value, int fallback) => value is num
+    ? value.round()
+    : int.tryParse(value?.toString() ?? '') ?? fallback;
+
+DateTime? _date(Object? value) =>
+    value == null ? null : DateTime.tryParse(value.toString());
+
+List<Map<String, dynamic>> _rows(Object? value) => value is List
+    ? [
+        for (final row in value)
+          if (row is Map) Map<String, dynamic>.from(row),
+      ]
+    : const [];
