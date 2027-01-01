@@ -2355,6 +2355,52 @@ async function claimWeeklyTask(
   }
 }
 
+// --- Study hub («مذاكرتي») ---------------------------------------------------
+// The timetable is built by the deterministic planner (web src/lib/studyPlan.ts,
+// mirrored in the app); the server only stores it and the done marks. Actor is
+// always the verified uid; the *_for twins are service_role-only in the DB.
+async function studyTimetable(
+  context: ServiceContext,
+  appUid: string,
+  action: "study_timetable_get" | "study_timetable_save" | "study_timetable_set_done",
+  body: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  await parityRateLimit(context, appUid, action, action === "study_timetable_get" ? 120 : 60, 60);
+  if (action === "study_timetable_get") {
+    const data = asObject(await rpcFor(context, "study_timetable_get_for", { p_actor_uid: appUid }));
+    return { timetable: data.timetable ?? null, done: asRows(data.done) };
+  }
+  if (action === "study_timetable_save") {
+    const minutes = Number(body.minutes_per_day);
+    const startDate = boundedString(body.start_date, 10);
+    const examDate = body.exam_date == null ? null : boundedString(body.exam_date, 10);
+    const plan = body.plan;
+    if (![30, 60, 90].includes(minutes)
+      || !/^\d{4}-\d{2}-\d{2}$/.test(startDate)
+      || (examDate !== null && !/^\d{4}-\d{2}-\d{2}$/.test(examDate))
+      || !plan || typeof plan !== "object" || Array.isArray(plan)
+      || JSON.stringify(plan).length > 131072) {
+      throw new Error("validation");
+    }
+    const saved = asObject(await rpcFor(context, "study_timetable_save_for", {
+      p_actor_uid: appUid,
+      p_minutes_per_day: minutes,
+      p_exam_date: examDate,
+      p_start_date: startDate,
+      p_plan: plan,
+    }));
+    return { timetable: saved };
+  }
+  const itemId = boundedString(body.item_id, 200);
+  if (!itemId || typeof body.done !== "boolean") throw new Error("validation");
+  const row = asObject(await rpcFor(context, "study_timetable_set_done_for", {
+    p_actor_uid: appUid,
+    p_item_id: itemId,
+    p_done: body.done,
+  }));
+  return { done_item: row };
+}
+
 async function loadVipWeeklyLeaderboard(
   context: ServiceContext,
   appUid: string,
@@ -9644,6 +9690,10 @@ Deno.serve(async (request: Request) => {
 
     if (action === "weekly_task_claim") {
       return response(await claimWeeklyTask(context, identity.uid, body));
+    }
+
+    if (action === "study_timetable_get" || action === "study_timetable_save" || action === "study_timetable_set_done") {
+      return response(await studyTimetable(context, identity.uid, action, body));
     }
 
     if (action === "vip_weekly_leaderboard") {

@@ -46,6 +46,7 @@ import 'quiz_library_screen.dart';
 import 'quiz_solve_screen.dart';
 import 'settings_screen.dart';
 import 'store_screen.dart';
+import 'study_hub_screen.dart';
 import 'arcade_screen.dart';
 import 'support_screen.dart';
 import 'whiteboard_screen.dart';
@@ -109,6 +110,7 @@ const _drawerGroups = <(String, List<String>)>[
       'categories',
       'create',
       'my-quizzes',
+      'study-hub',
       'bookmarks',
       'classrooms'
     ]
@@ -154,6 +156,7 @@ const _searchKeywords = <String, String>{
   'categories': 'مواد موضوعات',
   'create': 'صناعة جديد اسئلة',
   'my-quizzes': 'مكتبتي اختباراتي',
+  'study-hub': 'مذاكرة جدول ملفاتي خطة اسبوع',
   'bookmarks': 'محفوظة مفضلة',
   'classrooms': 'فصل معلم طلاب',
   'community': 'منشورات ناس',
@@ -333,6 +336,21 @@ class _NativeAppShellState extends State<NativeAppShell>
       selectedIcon: Icons.menu_book_rounded,
       page: QuizLibraryScreen(
           repository: widget.repository, onOpenQuiz: _openQuiz),
+    ),
+    _ShellTab(
+      id: 'study-hub',
+      label: 'مذاكرتي',
+      title: 'مذاكرتي',
+      // Both glyphs already ship in the release (menu_book on
+      // «اختباراتي», school in the classrooms): a Shorebird patch must
+      // not introduce a new icon glyph.
+      icon: Icons.menu_book_outlined,
+      selectedIcon: Icons.school_rounded,
+      page: StudyHubScreen(
+        repository: widget.repository,
+        onOpenQuiz: _openQuiz,
+        onNavigateTab: _select,
+      ),
     ),
     _ShellTab(
       id: 'bookmarks',
@@ -911,6 +929,7 @@ class _NativeAppShellState extends State<NativeAppShell>
     // the first load of the session returned — zeros included — after
     // solving or publishing elsewhere.
     if (id == 'landing' ||
+        id == 'study-hub' ||
         id == 'bookmarks' ||
         id == 'daily-tasks' ||
         id == 'offers' ||

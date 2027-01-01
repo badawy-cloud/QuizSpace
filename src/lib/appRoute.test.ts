@@ -35,6 +35,13 @@ describe('resolveActiveTab', () => {
       expect(resolveActiveTab(sp(), { pathname: path, hash: '' })).toBe('auth');
     }
   });
+  it('resolves the study hub («مذاكرتي») by tab, dashboard path and alias', () => {
+    expect(resolveActiveTab(sp('tab=study-hub'), { pathname: '/', hash: '' })).toBe('study-hub');
+    expect(resolveActiveTab(sp(), { pathname: '/dashboard/study-hub', hash: '' })).toBe('study-hub');
+    expect(resolveActiveTab(sp(), { pathname: '/study-hub', hash: '' })).toBe('study-hub');
+    expect(resolveActiveTab(sp(), { pathname: '/', hash: '#/dashboard/study' })).toBe('study-hub');
+    expect(canonicalPathForTab('study-hub')).toBe('dashboard/study-hub');
+  });
   it('falls back to landing and not-found', () => {
     expect(resolveActiveTab(sp(), { pathname: '/', hash: '' })).toBe('landing');
     expect(resolveActiveTab(sp(), { pathname: '/', hash: '#/definitely-not-a-tab' })).toBe('not-found');

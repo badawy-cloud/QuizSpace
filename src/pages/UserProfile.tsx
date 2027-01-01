@@ -692,7 +692,7 @@ export default function UserProfile({
       setCouponCode('');
       await loadProfile();
       if (onPremiumStatusChange) {
-        onPremiumStatusChange(true, 'Diamond Elite VIP');
+        onPremiumStatusChange(true, 'Diamond — Maximum Use');
       }
     } catch (err: any) {
       showToast('error', err?.message || (isAr ? 'فشل تفعيل الكوبون.' : 'Redemption failed.'));

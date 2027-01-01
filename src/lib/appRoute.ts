@@ -9,7 +9,7 @@ type SearchParamsLike = { get(name: string): string | null };
 
 // Pure route parsing extracted from App.tsx. Behavior is unchanged.
 
-export const KNOWN_TABS = new Set(['landing', 'explore', 'categories', 'community', 'classrooms', 'bookmarks', 'achievements', 'leaderboard', 'analytics', 'billing', 'notifications', 'create', 'profile', 'customization', 'aichat', 'whiteboard', 'my-quizzes', 'settings', 'support', 'admin', 'store', 'rewards', 'offers']);
+export const KNOWN_TABS = new Set(['landing', 'explore', 'categories', 'community', 'classrooms', 'bookmarks', 'achievements', 'leaderboard', 'analytics', 'billing', 'notifications', 'create', 'profile', 'customization', 'aichat', 'whiteboard', 'my-quizzes', 'study-hub', 'settings', 'support', 'admin', 'store', 'rewards', 'offers']);
 // Routes that are not dashboard screens but are still real: the quiz resolver renders from the
 // quiz id, the single offer screen from its slug, and not-found has its own screen. The app's own
 // offer links carry `tab=offer` in the query, and the query is read before the hash, so leaving
@@ -28,6 +28,7 @@ const TAB_ALIASES: Record<string, string> = {
   solving: 'my-quizzes',
   creating: 'create',
   membership: 'billing',
+  study: 'study-hub',
 };
 
 // Clean public paths (Cloudflare/Apple lesson: the URL is the taxonomy).
@@ -135,8 +136,7 @@ export function resolveActiveTab(searchParams: SearchParamsLike, loc: RouteLocat
     return 'auth';
   }
   if (pathParts[0]) {
-    const knownTabs = new Set(['landing', 'explore', 'categories', 'community', 'classrooms', 'bookmarks', 'achievements', 'leaderboard', 'analytics', 'billing', 'notifications', 'create', 'profile', 'customization', 'aichat', 'whiteboard', 'my-quizzes', 'settings', 'support', 'admin', 'store', 'rewards', 'offers']);
-    return knownTabs.has(pathParts[0]) ? pathParts[0] : 'not-found';
+    return KNOWN_TABS.has(pathParts[0]) ? pathParts[0] : 'not-found';
   }
 
   // Check hash
@@ -176,8 +176,7 @@ export function resolveActiveTab(searchParams: SearchParamsLike, loc: RouteLocat
       return 'landing';
     }
     if (parts[0]) {
-      const knownTabs = new Set(['landing', 'explore', 'categories', 'community', 'classrooms', 'bookmarks', 'achievements', 'leaderboard', 'analytics', 'billing', 'notifications', 'create', 'profile', 'customization', 'aichat', 'whiteboard', 'my-quizzes', 'settings', 'support', 'admin', 'store', 'rewards', 'offers']);
-      return knownTabs.has(parts[0]) ? parts[0] : 'not-found';
+      return KNOWN_TABS.has(parts[0]) ? parts[0] : 'not-found';
     }
   }
 
@@ -264,7 +263,7 @@ export function resolveAppBasePath(pathname: string, hostname: string, viteBase:
   return base.endsWith('/') ? base : base + '/';
 }
 
-const SHARED_FRAME_TABS = new Set(['landing', 'profile', 'create', 'community', 'settings', 'my-quizzes', 'billing']);
+const SHARED_FRAME_TABS = new Set(['landing', 'profile', 'create', 'community', 'settings', 'my-quizzes', 'study-hub', 'billing']);
 
 /** Tabs that render inside the shared content frame (other screens use their own surface). */
 export function usesSharedFrameTab(tab: string, hasActiveQuiz: boolean): boolean {

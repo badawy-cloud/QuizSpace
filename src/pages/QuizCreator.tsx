@@ -631,7 +631,7 @@ export default function QuizCreator({
       return (
         <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-xs font-black text-emerald-400 shadow-[0_0_15px_rgba(16,185,129,0.25)] motion-safe:animate-pulse">
           <Star className="w-3 h-3 text-emerald-400 motion-safe:animate-spin" style={{ animationDuration: '3s' }} />
-          <span>{isAr ? 'توليد غير محدود' : 'Unlimited Generation'}</span>
+          <span>{isAr ? (userPlan === 'Gold' ? 'باقتك الذهبية: لحد 600 استخدام ملف في اليوم' : 'باقتك الماسية: لحد 1200 استخدام ملف في اليوم') : (userPlan === 'Gold' ? 'Gold plan: up to 600 file uses a day' : 'Diamond plan: up to 1200 file uses a day')}</span>
         </span>
       );
     }
@@ -664,8 +664,8 @@ export default function QuizCreator({
           </h4>
           <p className="text-xs text-slate-300 max-w-sm mx-auto leading-relaxed">
             {isAr
-              ? 'المجاني له 3 استخدامات ملف في اليوم (استخراج أو توليد من ملف). رقّي باقتك عشان تزود الحد اليومي: الفضية 50 مرة في اليوم، والذهبية والماسية بلا حدود عملية.'
-              : 'Free includes 3 file uses a day (extraction or generation from a file). Upgrade to raise the daily limit: Silver 50 a day, Gold and Diamond effectively unlimited.'}
+              ? 'المجاني له 3 استخدامات ملف في اليوم (استخراج أو توليد من ملف). رقّي باقتك عشان تزود الحد اليومي: الفضية 50 مرة في اليوم، والذهبية 600، والماسية 1200.'
+              : 'Free includes 3 file uses a day (extraction or generation from a file). Upgrade to raise the daily limit: Silver 50 a day, Gold 600, Diamond 1200.'}
           </p>
         </div>
 

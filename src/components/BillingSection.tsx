@@ -61,7 +61,7 @@ export function BillingSection({ userId, userEmail, lang, isPremium, userName = 
   const plans = [
     {
       id: 'free',
-      name: isAr ? 'الباقة المجانية' : 'Free Tier',
+      name: isAr ? 'المجانية — البداية' : 'Free — Starter',
       tierLabel: isAr ? 'Free' : 'Free',
       price: isAr ? 'مجاناً' : 'Free',
       priceNum: 0,
@@ -71,23 +71,25 @@ export function BillingSection({ userId, userEmail, lang, isPremium, userName = 
       badgeColor: 'bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-700 dark:text-slate-200 dark:border-slate-600',
       spotlight: null,
       description: isAr
-        ? 'مثالية لاستكشاف المنصة والمشاركة في الاختبارات العامة.'
-        : 'Perfect for exploring and participating in public community quizzes.',
+        ? 'ابدأ مجانًا: حلّ الاختبارات، أنشئ اختباراتك، والعب واكسب نقاطًا.'
+        : 'Start free: solve quizzes, create your own, play and earn points.',
       features: isAr ? [
-        'حل الاختبارات العامة ومسابقات المجتمع',
+        'حل وإنشاء الاختبارات بلا حد لعدد الاختبارات',
         'استخراج أو توليد أسئلة من ملف 3 مرات في اليوم',
-        'طباعة وتصدير ورقة الأسئلة PDF بجودة عادية',
-        'تخصيص الملف الشخصي ومتجر النقاط'
+        'توليد صور بالذكاء الاصطناعي 5 صور في اليوم',
+        'الألعاب والعملات والنجوم والمهام اليومية مفتوحة دائمًا',
+        'بنك الأخطاء والمحفوظة وجدول المذاكرة وملفاتي'
       ] : [
-        'Take public quizzes & community challenges',
+        'Solve and create quizzes with no quiz-count limit',
         'Extract or generate questions from a file 3 times a day',
-        'Standard PDF export & question printing',
-        'Profile customization & points store'
+        'AI image generation: 5 images a day',
+        'Games, coins, stars and daily missions always open',
+        'Error bank, bookmarks, study timetable and My Files'
       ]
     },
     {
       id: 'silver',
-      name: isAr ? 'الباقة الفضية' : 'Silver Scholar',
+      name: isAr ? 'الفضية — للطالب' : 'Silver — for Students',
       tierLabel: isAr ? 'Silver' : 'Silver',
       price: isAr ? '150 ج.م' : '150 EGP',
       priceNum: 150,
@@ -97,23 +99,23 @@ export function BillingSection({ userId, userEmail, lang, isPremium, userName = 
       badgeColor: 'bg-teal-600/10 text-teal-700 border-teal-600/30 dark:bg-teal-600/20 dark:text-teal-300 dark:border-teal-500/40',
       spotlight: null,
       description: isAr
-        ? 'للطلاب المتميزين الباحثين عن إجابات تفصيلية ومساعد ذكي لا محدود.'
-        : 'For ambitious students needing AI assistance and detailed solutions.',
+        ? 'للطالب اللي بيذاكر كل يوم: كوزمو معاك وحدود أوسع بكتير من المجاني.'
+        : 'For students who study daily: Cosmo by your side and much wider limits.',
       features: isAr ? [
-        'المساعد كوزمو الشخصي (AI Assistant) بلا حدود',
-        'استخراج أو توليد أسئلة من ملف لحد 50 مرة في اليوم',
-        'تحميل تقارير حلول الاختبارات المفصلة بصيغة PDF',
-        'إطار بروفايل فضي حصري وخصم 10% في متجر النقاط'
+        'المساعد كوزمو: 50 طلب ذكاء اصطناعي في اليوم',
+        'استخراج أو توليد أسئلة من ملف 50 مرة في اليوم',
+        'توليد صور بالذكاء الاصطناعي 10 صور في اليوم',
+        'كل مزايا المجانية: الألعاب والنجوم وبنك الأخطاء وجدول المذاكرة'
       ] : [
-        'Unlimited AI Personal Assistant access',
-        'Extract or generate questions from a file up to 50 times a day',
-        'Download student Q&A detailed PDF reports',
-        'Exclusive Silver profile frame & 10% store discount'
+        'Cosmo assistant: 50 AI requests a day',
+        'Extract or generate questions from a file 50 times a day',
+        'AI image generation: 10 images a day',
+        'Everything in Free: games, stars, error bank and study timetable'
       ]
     },
     {
       id: 'gold',
-      name: isAr ? 'الباقة الذهبية للمعلمين' : 'Educator Gold',
+      name: isAr ? 'الذهبية — للمعلم والطالب الجاد' : 'Gold — Teachers & Serious Students',
       tierLabel: isAr ? 'Gold' : 'Gold',
       price: isAr ? '300 ج.م' : '300 EGP',
       priceNum: 300,
@@ -130,53 +132,55 @@ export function BillingSection({ userId, userEmail, lang, isPremium, userName = 
         classes: 'border-amber-500/40 bg-amber-500/10 text-amber-900 dark:border-amber-400/40 dark:bg-amber-400/10 dark:text-amber-100',
       },
       description: isAr
-        ? 'الحل الأمثل للمعلمين والمعلمات لإدارة الفصول وإصدار الشهادات.'
-        : 'The complete toolkit for teachers to manage classes and certify students.',
+        ? 'حدود كبيرة وسبورة ذكية تشرح أي موضوع بالكتابة والرسم والصوت.'
+        : 'Big limits plus the AI whiteboard that explains any topic with writing, drawing and voice.',
       features: isAr ? [
-        'توليد لا محدود بالذكاء الاصطناعي لكافة أنواع الملفات والكتب',
-        'لوحات متصدرين مخصصة لفصولك وحصصك الدراسية',
-        'تحكم كامل بزمن الاختبارات وإصدار شهادات معتمدة',
-        'تقارير تفصيلية لكل صف وشعبة مع تحليل الإجابات',
-        'إطار بروفايل ذهبي متحرك وشارة معلم معتمد'
+        'المساعد كوزمو: 150 طلب ذكاء اصطناعي في اليوم، بمستوى جهد متوسط',
+        'استخراج أو توليد أسئلة من ملف 600 مرة في اليوم',
+        'توليد صور بالذكاء الاصطناعي 20 صورة في اليوم',
+        'السبورة الذكية: شرح بالكتابة والرسم والصوت',
+        'كل مزايا الفضية'
       ] : [
-        'Unlimited AI generation across all file formats',
-        'Custom private Class Leaderboards for your students',
-        'Full countdown timer customization with certified badges',
-        'Detailed score reports per student and section',
-        'Animated Gold profile frame & verified educator badge'
+        'Cosmo assistant: 150 AI requests a day, medium effort level',
+        'Extract or generate questions from a file 600 times a day',
+        'AI image generation: 20 images a day',
+        'AI whiteboard lessons with writing, drawing and voice',
+        'Everything in Silver'
       ]
     },
     {
       id: 'diamond',
-      name: isAr ? 'الباقة الماسية للمؤسسات' : 'Diamond Elite VIP',
+      name: isAr ? 'الماسية — لأقصى استخدام' : 'Diamond — Maximum Use',
       tierLabel: isAr ? 'Diamond' : 'Diamond',
       price: isAr ? '1,500 ج.م' : '1,500 EGP',
       priceNum: 1500,
       duration: isAr ? 'شهرياً' : '/mo',
       accentColor: 'cyan',
-      badge: isAr ? 'مدارس ومؤسسات' : 'Schools & VIP',
+      badge: isAr ? 'أعلى حدود' : 'Highest limits',
       badgeColor: 'bg-gradient-to-r from-cyan-500 to-teal-500 text-white border-cyan-400 shadow-md shadow-cyan-500/20',
       spotlight: {
         badge: isAr ? 'ميزة حصرية' : 'Exclusive',
         title: isAr ? 'السبورة الذكية بالذكاء الاصطناعي' : 'AI Whiteboard lessons',
         desc: isAr
-          ? 'السبورة التفاعلية متاحة لكل مقاعد مؤسستك، بالكتابة والرسم والصوت.'
-          : 'Interactive whiteboard lessons for every seat in your institution, with handwriting, drawing and voice.',
+          ? 'شرح أي ملف أو موضوع على سبورة تفاعلية بالكتابة والرسم والصوت.'
+          : 'Any file or topic explained on an interactive board with handwriting, drawing and voice.',
         classes: 'border-cyan-500/40 bg-cyan-500/10 text-cyan-900 dark:border-cyan-400/40 dark:bg-cyan-400/10 dark:text-cyan-100',
       },
       description: isAr
-        ? 'للمدارس والمراكز التعليمية مع تقارير Excel المباشرة ودعم فني خاص.'
-        : 'For schools and academies needing multi-seat access and Excel analytics.',
+        ? 'أعلى حدود على المنصة وأعلى مستوى جهد لكوزمو، للي بيستخدمها بكثافة كل يوم.'
+        : 'The highest limits on the platform and Cosmo\'s top effort level, for heavy daily use.',
       features: isAr ? [
-        'استخراج وتوليد من الملفات بلا حدود عملية',
-        'تصدير محاولات كل اختبار إلى ملف Excel أو PDF',
-        'تحليل ذكاء اصطناعي متقدم لفجوات التعلم لكل طالب',
-        'إطار بروفايل ماسي نابض ودعم فني خاص 24/7'
+        'المساعد كوزمو: 300 طلب ذكاء اصطناعي في اليوم، بأعلى مستوى جهد',
+        'استخراج أو توليد أسئلة من ملف 1200 مرة في اليوم',
+        'توليد صور بالذكاء الاصطناعي 40 صورة في اليوم',
+        'السبورة الذكية: شرح بالكتابة والرسم والصوت',
+        'كل مزايا الذهبية'
       ] : [
-        'File extraction and generation with no practical limit',
-        "Export each quiz's attempts to Excel or PDF",
-        'AI detailed learning gap analytics for schools',
-        'Pulsing Diamond profile frame & 24/7 dedicated support'
+        'Cosmo assistant: 300 AI requests a day, highest effort level',
+        'Extract or generate questions from a file 1200 times a day',
+        'AI image generation: 40 images a day',
+        'AI whiteboard lessons with writing, drawing and voice',
+        'Everything in Gold'
       ]
     }
   ];
@@ -725,8 +729,8 @@ export function BillingSection({ userId, userEmail, lang, isPremium, userName = 
           </h2>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1 max-w-2xl leading-relaxed">
             {isAr
-              ? 'اختر الباقة المناسبة لاحتياجاتك، وانطلق في الفضاء التعليمي بالذكاء الاصطناعي مع لوحات متقدمة للمعلمين وتوليد غير محدود.'
-              : 'Choose the best plan for your needs and unlock unlimited AI quiz generation, class leaderboards, and PDF exports.'}
+              ? 'كل باقة مكتوب فيها بالظبط اللي هتاخده: حدود كوزمو والملفات والصور اليومية، والسبورة الذكية من الذهبية.'
+              : 'Every plan lists exactly what you get: daily Cosmo, file and image limits, and the AI whiteboard from Gold.'}
           </p>
         </div>
 
@@ -1019,14 +1023,14 @@ export function BillingSection({ userId, userEmail, lang, isPremium, userName = 
                 </span>
                 <p className="mt-1 text-sm sm:text-base font-black text-emerald-700 dark:text-emerald-300">
                   {currentIsPremium
-                    ? (isAr ? 'توليد لا محدود ومساعد فوري' : 'Unlimited AI Generation')
-                    : (isAr ? '3 اختبارات بالـ AI أسبوعياً' : '3 AI Quizzes / Week')}
+                    ? (isAr ? 'كوزمو حسب حد باقتك اليومي' : 'Cosmo within your daily plan limit')
+                    : (isAr ? '3 استخدامات ملف في اليوم' : '3 file uses a day')}
                 </p>
               </div>
               <p className="mt-2 text-xs text-slate-600 dark:text-slate-300 font-bold">
                 {currentIsPremium
-                  ? (isAr ? 'تصدير PDF مفصل وتقارير' : 'Detailed PDF solutions')
-                  : (isAr ? 'تصدير PDF عادي' : 'Standard exports')}
+                  ? (isAr ? 'حدود الملفات والصور حسب الباقة' : 'File and image limits per plan')
+                  : (isAr ? '5 صور ذكاء اصطناعي في اليوم' : '5 AI images a day')}
               </p>
             </div>
 

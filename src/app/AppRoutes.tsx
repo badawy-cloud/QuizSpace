@@ -38,6 +38,7 @@ const LazyWhiteboardPage = lazyWithRetry(() => import('../pages/WhiteboardPage')
 const LazyClassrooms = lazyWithRetry(() => import('../components/Classrooms'), 'classrooms');
 const LazyOffers = lazyWithRetry(() => import('../pages/Offers'), 'offers');
 const LazyStorePage = lazyWithRetry(() => import('../pages/StorePage'), 'store');
+const LazyStudyHub = lazyWithRetry(() => import('../pages/StudyHub'), 'study-hub');
 
 export interface AppRoutesProps {
   mainContainerRef: React.RefObject<HTMLElement | null>;
@@ -279,6 +280,20 @@ export default function AppRoutes(props: AppRoutesProps) {
                   onShareQuiz={handleShareQuiz}
                   fetchQuizzesList={fetchQuizzesList}
                   userEmail={userEmail}
+                />
+              )}
+
+              {activeTab === 'study-hub' && (
+                <LazyStudyHub
+                  userId={userId}
+                  lang={lang}
+                  quizzes={quizzes}
+                  completions={completions}
+                  isLoadingQuizzes={isLoadingQuizzes}
+                  authIsAuthenticated={authIsAuthenticated}
+                  onStartQuiz={handleStartQuiz}
+                  onNavigate={handleSetTab}
+                  onRequireSignIn={() => { setAuthModalMode('login'); setIsAuthModalOpen(true); }}
                 />
               )}
 

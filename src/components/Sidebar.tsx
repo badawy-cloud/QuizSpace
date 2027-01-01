@@ -40,7 +40,7 @@ interface SidebarProps {
 // trailing «المزيد» group instead of vanishing (see groupedMenu below).
 const NAV_GROUPS: Array<{ id: string; ar: string; en: string; items: string[] }> = [
   { id: 'start', ar: 'ابدأ', en: 'Start', items: ['landing', 'explore', 'categories'] },
-  { id: 'learn', ar: 'اختباراتي وتعلّمي', en: 'My learning', items: ['create', 'my-quizzes', 'classrooms', 'bookmarks'] },
+  { id: 'learn', ar: 'اختباراتي وتعلّمي', en: 'My learning', items: ['create', 'my-quizzes', 'study-hub', 'classrooms', 'bookmarks'] },
   { id: 'progress', ar: 'تقدّمي', en: 'My progress', items: ['analytics', 'leaderboard', 'achievements', 'rewards'] },
   { id: 'tools', ar: 'أدوات ومجتمع', en: 'Tools & community', items: ['aichat', 'whiteboard', 'community', 'store'] },
   { id: 'account', ar: 'حسابي', en: 'Account', items: ['customization', 'billing', 'settings', 'support', 'admin'] },
@@ -129,6 +129,7 @@ export default function Sidebar({
     { id: 'categories', label: isAr ? 'التصنيفات' : 'Categories' },
     { id: 'create', label: isAr ? 'إنشاء اختبار' : 'Create Quiz' },
     { id: 'my-quizzes', label: isAr ? 'اختباراتي' : 'My Quizzes' },
+    { id: 'study-hub', label: isAr ? 'مذاكرتي' : 'My Study Hub' },
     { id: 'classrooms', label: isAr ? 'الفصول الدراسية' : 'Classrooms' },
     { id: 'analytics', label: isAr ? 'لوحة التحليلات' : 'Analytics' },
     { id: 'leaderboard', label: isAr ? 'لوحة المتصدرين' : 'Leaderboard' },
@@ -171,6 +172,8 @@ export default function Sidebar({
         return <SugaryIcon name="sparkles" size={size} className={className} />;
       case 'my-quizzes':
         return <SugaryIcon name="book" size={size} className={className} />;
+      case 'study-hub':
+        return <SugaryIcon name="graduation-cap" size={size} className={className} />;
       case 'classrooms':
         return <SugaryIcon name="classroom" size={size} className={className} />;
       case 'analytics':
@@ -503,7 +506,7 @@ export default function Sidebar({
                 </div>
                 <div>
                   <p className="text-amber-800 dark:text-amber-300 font-extrabold text-[10px]">
-                    {isAr ? 'الباقة الماسية الفاخرة (القصوى)' : 'Diamond Elite VIP Member'}
+                    {isAr ? 'الماسية — لأقصى استخدام' : 'Diamond — Maximum Use'}
                   </p>
                   <p className="text-[9px] text-slate-600 dark:text-slate-400 leading-normal font-bold hidden sm:block mt-0.5">
                     {isAr ? 'نشكرك على ثقتك الغالية وشراكتك في نجاح Quiz Space! ' : 'Thank you for your support and partnership! '}
@@ -518,7 +521,7 @@ export default function Sidebar({
                 <Crown className="w-4 h-4 mx-auto text-amber-500 animate-pulse" />
                 <div>
                   <p className="text-slate-900 dark:text-white font-black text-[10px] sm:text-xs">
-                    {isAr ? 'أنت في الباقة الذهبية' : 'Active: Educator Gold'}
+                    {isAr ? 'الذهبية — للمعلم والطالب الجاد' : 'Gold — Teachers & Serious Students'}
                   </p>
                   <p className="text-[9px] text-slate-600 dark:text-slate-400 leading-normal font-medium hidden sm:block mt-0.5">
                     {isAr ? 'اصعد بصلاحياتك لتشمل تصدير excel للمدارس.' : 'Upgrade your tier to export class scores to Excel.'}
@@ -540,7 +543,7 @@ export default function Sidebar({
                 <Medal className="w-4 h-4 mx-auto text-slate-400 animate-pulse" />
                 <div>
                   <p className="text-slate-900 dark:text-white font-black text-[10px] sm:text-xs">
-                    {isAr ? 'أنت في الباقة الفضية' : 'Active: Student Silver'}
+                    {isAr ? 'الفضية — للطالب' : 'Silver — for Students'}
                   </p>
                   <p className="text-[9px] text-slate-600 dark:text-slate-400 leading-normal font-medium hidden sm:block mt-0.5">
                     {isAr ? 'احصل على ميزات طباعة تقارير الإجابات PDF.' : 'Unlock downloading professional PDF analysis.'}

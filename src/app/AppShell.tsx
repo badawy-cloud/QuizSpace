@@ -217,7 +217,7 @@ export default function AppShell(props: AppShellProps) {
             <nav className="mx-auto grid w-full max-w-6xl grid-cols-2 gap-8 px-4 text-start sm:px-6 md:grid-cols-4 lg:px-8" aria-label={lang === 'ar' ? 'خريطة الموقع' : 'Site map'}>
               {([
                 [lang === 'ar' ? 'العب' : 'Play', [['explore', lang === 'ar' ? 'الاختبارات' : 'Quizzes'], ['categories', lang === 'ar' ? 'التصنيفات' : 'Categories'], ['leaderboard', lang === 'ar' ? 'المتصدرون' : 'Leaderboard'], ['rewards', lang === 'ar' ? 'الألعاب والمكافآت' : 'Games & rewards']]],
-                [lang === 'ar' ? 'أنشئ' : 'Create', [['create', lang === 'ar' ? 'أنشئ اختبارًا' : 'Create a quiz'], ['my-quizzes', lang === 'ar' ? 'اختباراتي' : 'My quizzes'], ['classrooms', lang === 'ar' ? 'الفصول' : 'Classrooms'], ['aichat', 'Cosmo']]],
+                [lang === 'ar' ? 'أنشئ' : 'Create', [['create', lang === 'ar' ? 'أنشئ اختبارًا' : 'Create a quiz'], ['my-quizzes', lang === 'ar' ? 'اختباراتي' : 'My quizzes'], ['study-hub', lang === 'ar' ? 'مذاكرتي' : 'My study hub'], ['classrooms', lang === 'ar' ? 'الفصول' : 'Classrooms'], ['aichat', 'Cosmo']]],
                 [lang === 'ar' ? 'المنصة' : 'Platform', [['billing', lang === 'ar' ? 'الأسعار' : 'Pricing'], ['store', lang === 'ar' ? 'المتجر' : 'Store'], ['community', lang === 'ar' ? 'المجتمع' : 'Community'], ['support', lang === 'ar' ? 'المساعدة' : 'Help']]],
                 [lang === 'ar' ? 'الحساب' : 'Account', [['profile', lang === 'ar' ? 'حسابي' : 'My account'], ['bookmarks', lang === 'ar' ? 'المحفوظة' : 'Saved'], ['achievements', lang === 'ar' ? 'إنجازاتي' : 'Achievements'], ['settings', lang === 'ar' ? 'الإعدادات' : 'Settings']]],
               ] as Array<[string, Array<[string, string]>]>).map(([group, links]) => (

@@ -1,0 +1,50 @@
+name: DB apply 20270101 study hub timetables + plan names (one-off)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply and verify
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          # Same shape as scripts/db/apply_20270101_*.sh, inlined so this
+          # one-off ships as a single workflow file. No secrets printed.
+          set -uo pipefail
+          ref=eqfrxrsstatryaetgerw
+          api="https://api.supabase.com/v1/projects/${ref}"
+          fail=0
+          sqlq() {
+            local label="$1" src="$2" is_file="${3:-0}" code
+            if [ "$is_file" = "1" ]; then jq -Rs '{query: .}' < "$src" > /tmp/body.json
+            else printf '%s' "$src" | jq -Rs '{query: .}' > /tmp/body.json; fi
+            code=$(curl -sS -o /tmp/m.out -w '%{http_code}' -X POST "${api}/database/query" \
+              -H "Authorization: Bearer ${SUPABASE_ACCESS_TOKEN}" -H 'Content-Type: application/json' \
+              --data @/tmp/body.json)
+            echo "HTTP ${code}  ${label}"; head -c 4000 /tmp/m.out; echo
+            case "$code" in 2*) ;; *) fail=1 ;; esac
+          }
+          echo "########## 1. apply 20270101120000"
+          sqlq "apply" supabase/migrations/20270101120000_study_timetables.sql 1
+          echo "########## 2. verify live"
+          sqlq "verify" "select jsonb_build_object(
+           'timetables_table', to_regclass('public.study_timetables') is not null,
+           'done_table', to_regclass('public.study_timetable_done') is not null,
+           'rls_enabled', (select bool_and(relrowsecurity) from pg_class where oid in ('public.study_timetables'::regclass, 'public.study_timetable_done'::regclass)),
+           'own_policies', (select count(*) = 2 from pg_policies where schemaname='public' and tablename in ('study_timetables','study_timetable_done') and qual like '%auth.uid()%'),
+           'anon_no_table_select', not has_table_privilege('anon','public.study_timetables','select') and not has_table_privilege('anon','public.study_timetable_done','select'),
+           'web_rpc_authenticated', has_function_privilege('authenticated','public.study_timetable_get()','execute') and has_function_privilege('authenticated','public.study_timetable_save(integer,date,date,jsonb)','execute') and has_function_privilege('authenticated','public.study_timetable_set_done(text,boolean)','execute'),
+           'web_rpc_not_anon', not has_function_privilege('anon','public.study_timetable_get()','execute'),
+           'for_twins_service_only', has_function_privilege('service_role','public.study_timetable_get_for(text)','execute') and not has_function_privilege('authenticated','public.study_timetable_get_for(text)','execute') and not has_function_privilege('authenticated','public.study_timetable_save_for(text,integer,date,date,jsonb)','execute') and not has_function_privilege('authenticated','public.study_timetable_set_done_for(text,text,boolean)','execute'),
+           'silver_truthful', exists(select 1 from public.subscription_plans where id='silver' and name='Silver — for Students' and name_ar='الفضية — للطالب' and price=150 and duration_months=1 and features @> ARRAY['المساعد كوزمو: 50 طلب ذكاء اصطناعي في اليوم']),
+           'gold_truthful', exists(select 1 from public.subscription_plans where id='gold' and name='Gold — Teachers & Serious Students' and name_ar='الذهبية — للمعلم والطالب الجاد' and price=300 and duration_months=1 and features @> ARRAY['كوزمو 150 طلب/يوم بمستوى جهد متوسط']),
+           'diamond_truthful', exists(select 1 from public.subscription_plans where id='diamond' and name='Diamond — Maximum Use' and name_ar='الماسية — لأقصى استخدام' and price=1500 and duration_months=1 and features @> ARRAY['كوزمو 300 طلب/يوم بأعلى مستوى جهد'])
+          ) as result;"
+          if ! jq -e '.[0].result | to_entries | all(.value == true)' /tmp/m.out > /dev/null; then
+            echo "VERIFY FAILED"; fail=1
+          fi
+          echo "fail=${fail}"; exit $fail

@@ -49,6 +49,7 @@ const _shellTabs = {
   'categories',
   'create',
   'my-quizzes',
+  'study-hub',
   'bookmarks',
   'classrooms',
   'community',

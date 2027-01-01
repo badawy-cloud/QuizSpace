@@ -108,30 +108,30 @@ export default function AdminSubscriptions({
   const [mockPlans, setMockPlans] = useState<SubscriptionPlan[]>([
     {
       id: "silver",
-      name: isAr ? "الباقة الفضية" : "Silver Plan",
-      price: 4.99,
+      name: isAr ? "الفضية — للطالب" : "Silver — for Students",
+      price: 150,
       durationMonths: 1,
-      features: ["Basic features"],
+      features: ["كوزمو 50 طلب/يوم","ملفات 50/يوم","صور 10/يوم"],
       badgeStyle: "pro",
       badgeColor: "#c0c0c0",
       priorityLevel: 1,
     },
     {
       id: "gold",
-      name: isAr ? "الباقة الذهبية" : "Gold Plan",
-      price: 9.99,
+      name: isAr ? "الذهبية — للمعلم والطالب الجاد" : "Gold — Teachers & Serious Students",
+      price: 300,
       durationMonths: 1,
-      features: ["Advanced features"],
+      features: ["كوزمو 150 طلب/يوم","ملفات 600/يوم","صور 20/يوم","السبورة الذكية"],
       badgeStyle: "premium",
       badgeColor: "#f59e0b",
       priorityLevel: 2,
     },
     {
       id: "diamond",
-      name: isAr ? "الباقة الماسية" : "Diamond Plan",
-      price: 49.99,
-      durationMonths: 12,
-      features: ["All features unlocked"],
+      name: isAr ? "الماسية — لأقصى استخدام" : "Diamond — Maximum Use",
+      price: 1500,
+      durationMonths: 1,
+      features: ["كوزمو 300 طلب/يوم بأعلى جهد","ملفات 1200/يوم","صور 40/يوم","السبورة الذكية"],
       badgeStyle: "founder",
       badgeColor: "#8b5cf6",
       priorityLevel: 3,
@@ -2378,9 +2378,9 @@ export default function AdminSubscriptions({
               </label>
               <div className="flex flex-wrap gap-4 bg-slate-950/60 p-4 rounded-2xl border border-slate-800">
                 {[
-                  { id: 'silver', label: isAr ? 'الباقة الفضية (Silver)' : 'Silver Scholar', color: 'text-slate-300' },
-                  { id: 'gold', label: isAr ? 'الباقة الذهبية (Gold)' : 'Educators Gold', color: 'text-amber-400' },
-                  { id: 'diamond', label: isAr ? 'الباقة الماسية (Diamond)' : 'Diamond Elite VIP', color: 'text-cyan-400' }
+                  { id: 'silver', label: isAr ? 'الفضية — للطالب (Silver)' : 'Silver — for Students', color: 'text-slate-300' },
+                  { id: 'gold', label: isAr ? 'الذهبية — للمعلم والطالب الجاد (Gold)' : 'Gold — Teachers & Serious Students', color: 'text-amber-400' },
+                  { id: 'diamond', label: isAr ? 'الماسية — لأقصى استخدام (Diamond)' : 'Diamond — Maximum Use', color: 'text-cyan-400' }
                 ].map((p) => {
                   const isChecked = newApplicablePlans.includes(p.id);
                   return (

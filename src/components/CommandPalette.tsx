@@ -15,6 +15,7 @@ const COMMANDS: PaletteCommand[] = [
   { id: 'home', tab: 'landing', icon: LayoutDashboard, ar: 'لوحة البداية', en: 'Dashboard', hint: 'G H' },
   { id: 'create', tab: 'create', icon: BrainCircuit, ar: 'إنشاء اختبار بالذكاء الاصطناعي', en: 'Create an AI quiz', hint: 'G C' },
   { id: 'quizzes', tab: 'my-quizzes', icon: BookOpen, ar: 'اختباراتي', en: 'My quizzes', hint: 'G Q' },
+  { id: 'study-hub', tab: 'study-hub', icon: GraduationCap, ar: 'مذاكرتي', en: 'My study hub', hint: 'G M' },
   { id: 'analytics', tab: 'analytics', icon: BarChart3, ar: 'التقدم والتحليلات', en: 'Progress & analytics', hint: 'G A' },
   { id: 'profile', tab: 'profile', icon: UserRound, ar: 'الملف الشخصي', en: 'Profile', hint: 'G P' },
   { id: 'settings', tab: 'settings', icon: Settings, ar: 'الإعدادات', en: 'Settings', hint: 'G S' },

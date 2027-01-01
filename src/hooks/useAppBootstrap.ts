@@ -66,7 +66,7 @@ export function useAppBootstrap({ onQuizDetected, fetchQuizzesList, activeTab, a
     // plus the public-profile fan-out behind it were two sequential round trips in front of the
     // first question (2.1 s and 1.4 s on a cold load) for data the player never shows. The
     // catalogue is fetched when the reader leaves the player for a screen that draws one.
-    const catalogRoutes = new Set(['landing', 'explore', 'categories', 'my-quizzes', 'analytics', 'classrooms', 'bookmarks', 'achievements', 'leaderboard']);
+    const catalogRoutes = new Set(['landing', 'explore', 'categories', 'my-quizzes', 'study-hub', 'analytics', 'classrooms', 'bookmarks', 'achievements', 'leaderboard']);
     if (catalogRoutes.has(activeTab)) void fetchQuizzesList();
   }, [activeTab, fetchQuizzesList]);
 }
