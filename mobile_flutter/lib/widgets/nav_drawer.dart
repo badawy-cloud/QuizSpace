@@ -436,7 +436,7 @@ class _DrawerRow extends StatelessWidget {
         color: stamped
             ? t.paperDeep
             : selected
-                ? t.ink.withValues(alpha: t.isDark ? .14 : .08)
+                ? const Color(0xFFC8F169)
                 : Colors.transparent,
         borderRadius: BorderRadius.circular(QsRadius.tile),
         border: Border.all(
@@ -453,7 +453,7 @@ class _DrawerRow extends StatelessWidget {
           Icon(
             selected ? destination.selectedIcon : destination.icon,
             size: 21,
-            color: selected || stamped ? t.accent : t.inkSoft,
+            color: selected ? const Color(0xFF101014) : stamped ? t.accent : t.inkSoft,
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -464,7 +464,7 @@ class _DrawerRow extends StatelessWidget {
               style: QsType.body(t).copyWith(
                 fontSize: 14.5,
                 fontWeight: selected ? FontWeight.w900 : FontWeight.w600,
-                color: t.ink,
+                color: selected ? const Color(0xFF101014) : t.ink,
               ),
             ),
           ),
