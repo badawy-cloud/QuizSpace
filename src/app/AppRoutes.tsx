@@ -120,7 +120,7 @@ export default function AppRoutes(props: AppRoutesProps) {
   const playerStats = playerStatsProp ?? playerStatsFromUserStats(userStats);
 
   return (
-    <main id="main-content" ref={mainContainerRef} tabIndex={-1} className={`${isCosmoTab ? 'theme-page flex-1 w-full p-0 overflow-hidden min-h-0' : (isNotFoundTab ? 'flex-1 w-full min-h-0 p-0 relative z-10' : (usesSharedFrame ? 'page-ground flex-1 w-full px-0 pb-8 pt-2 relative z-10' : 'flex-1 w-full min-h-[100dvh] p-0 relative z-10'))}`}>
+    <main id="main-content" data-tab={activeTab} ref={mainContainerRef} tabIndex={-1} className={`wb-page ${isCosmoTab ? 'theme-page flex-1 w-full p-0 overflow-hidden min-h-0' : (isNotFoundTab ? 'flex-1 w-full min-h-0 p-0 relative z-10' : (usesSharedFrame ? 'page-ground flex-1 w-full px-0 pb-8 pt-2 relative z-10' : 'flex-1 w-full min-h-[100dvh] p-0 relative z-10'))}`}>
 
         {/* Dynamic screen display selection routing */}
         {activeQuizId ? (

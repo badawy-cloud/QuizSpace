@@ -96,7 +96,7 @@ export default function AppShell(props: AppShellProps) {
 
       <div
         data-app-scroll-root=""
-        className={`light-readable-ui theme-page min-h-dvh w-full max-w-none overflow-x-hidden ${isCosmoTab ? 'h-dvh overflow-hidden' : ''}`}
+        className={`wb-app light-readable-ui theme-page min-h-dvh w-full max-w-none overflow-x-hidden ${isCosmoTab ? 'h-dvh overflow-hidden' : ''}`}
       >
         <PremiumCursor />
 
@@ -212,7 +212,7 @@ export default function AppShell(props: AppShellProps) {
 
           {/* Footer copyright — hidden on the Cosmo chat page so the chat
               surface stays edge-to-edge under the fixed header */}
-          <footer className={`theme-surface w-full border-t py-10 text-xs theme-muted font-medium print:hidden transition-colors ${isCosmoTab ? 'hidden' : ''}`}>
+          <footer className={`wb-footer theme-surface w-full border-t py-10 text-xs theme-muted font-medium print:hidden transition-colors ${isCosmoTab ? 'hidden' : ''}`}>
             {/* Footer as sitemap, grouped by intent (Cloudflare/Apple). */}
             <nav className="mx-auto grid w-full max-w-6xl grid-cols-2 gap-8 px-4 text-start sm:px-6 md:grid-cols-4 lg:px-8" aria-label={lang === 'ar' ? 'خريطة الموقع' : 'Site map'}>
               {([
