@@ -279,11 +279,12 @@ void main() {
         for (final group in drawer.groups)
           for (final d in group.destinations) d.id,
       ];
-      expect(ids.length, 28);
-      expect(ids.toSet().length, 28, reason: 'no destination twice');
+      expect(ids.length, 29);
+      expect(ids.toSet().length, 29, reason: 'no destination twice');
       expect(
           ids,
           containsAll([
+            'study-hub',
             'bookmarks',
             'classrooms',
             'community',
@@ -325,7 +326,7 @@ void main() {
         for (final group in drawer.groups)
           for (final d in group.destinations) d.id,
       ];
-      expect(ids.length, 27);
+      expect(ids.length, 28);
       expect(ids, isNot(contains('admin')));
       expect(find.text('لوحة الإدارة'), findsNothing);
     });
