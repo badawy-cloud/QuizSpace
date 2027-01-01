@@ -101,8 +101,8 @@ begin
     end;
 
     -- Approval: catalog duration (12 months) and lifetime preserved.
-    insert into public.subscription_plans (id, name, price, duration_months, is_active, is_lifetime)
-    values ('test-annual', 'Test Annual', 100, 12, true, false)
+    insert into public.subscription_plans (id, name, price, duration_months, is_active, is_lifetime, priority_level)
+    values ('test-annual', 'Test Annual', 100, 12, true, false, 99)
     on conflict (id) do update set duration_months = 12, is_active = true;
     update public.users set is_lifetime = true, is_premium = true,
       renewal_date = now() + interval '5 days' where uid = u;
