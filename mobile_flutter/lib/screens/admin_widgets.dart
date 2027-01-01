@@ -53,6 +53,182 @@ InputDecoration adminFieldDecoration(
 String adminErrorText(Object error, String fallback) =>
     error is MobileSessionException ? error.message : fallback;
 
+/// Whether [error] is the server saying this account is not an admin:
+/// the raw code before translation, or the translated sentence the
+/// repository hands the screens. Forms that stay mounted after it
+/// (broadcast) lock themselves on this; the guard below closes the
+/// screen itself.
+bool isAdminAccessLost(Object error) =>
+    error is MobileSessionException &&
+    (error.message == 'admin_required' ||
+        error.message == 'forbidden' ||
+        error.message.startsWith('الصلاحية الإدارية مطلوبة'));
+
+/// The stale-queue notice: a refresh failed while rows from the last
+/// good read are still on screen. The rows stay visible for context,
+/// their action buttons lock, and this banner says why — silently
+/// keeping actionable stale rows was the old behaviour.
+class AdminStaleBanner extends StatelessWidget {
+  const AdminStaleBanner({super.key, required this.onRetry, this.message});
+
+  final VoidCallback onRetry;
+
+  /// Overrides the stale-rows wording (access lost reads differently).
+  final String? message;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Container(
+      padding: const EdgeInsets.symmetric(
+          horizontal: QsSpace.md, vertical: QsSpace.sm),
+      decoration: BoxDecoration(
+        color: t.paperRaised,
+        borderRadius: BorderRadius.circular(QsRadius.tile),
+        border: Border.all(color: t.brick),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.error_rounded, size: 20, color: t.brick),
+          const SizedBox(width: QsSpace.sm),
+          Expanded(
+            child: Text(
+              message ??
+                  'التحديث فشل، فاللي شايفه من آخر قراءة ناجحة وأزراره مقفولة لحد ما التحديث ينجح.',
+              style: QsType.small(t)
+                  .copyWith(fontWeight: FontWeight.w800, height: 1.5),
+            ),
+          ),
+          const SizedBox(width: QsSpace.sm),
+          SizedBox(
+            width: 96,
+            child: QsGhostButton(
+              label: 'حدّث',
+              icon: Icons.refresh_rounded,
+              height: 40,
+              onPressed: onRetry,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Wraps every admin screen. The shell guards its own admin tab, but a
+/// pushed admin route (overview from the profile, a queue, the essay
+/// detail, the editor from discover) sits on the root navigator and
+/// used to survive demotion, sign-out and account switch with its
+/// loaded payment/report/essay rows still visible and tappable. This
+/// guard listens to the repository's admin-access signal: the moment
+/// the role is revoked — confirmed demotion, an `admin_required`
+/// answer, sign-out, or another account signing in — the child is
+/// replaced by a closed door and the route (with any sheet above it)
+/// pops back to the shell. A screen opened while the role is already
+/// known-revoked never renders its rows at all.
+class AdminAccessGuard extends StatefulWidget {
+  const AdminAccessGuard(
+      {super.key, required this.repository, required this.child});
+
+  final QuizSpaceRepository repository;
+  final Widget child;
+
+  @override
+  State<AdminAccessGuard> createState() => _AdminAccessGuardState();
+}
+
+class _AdminAccessGuardState extends State<AdminAccessGuard> {
+  /// The account that opened this screen, captured at mount. A signal
+  /// naming a different account is a switch, whatever role it carries.
+  late final String _ownerUid = widget.repository.currentUser?.uid ?? '';
+  bool _popScheduled = false;
+  bool _rechecking = false;
+
+  bool get _revoked {
+    final state = widget.repository.adminAccess.value;
+    if (state == null) return false;
+    if (_ownerUid.isNotEmpty &&
+        state.uid.isNotEmpty &&
+        state.uid != _ownerUid) {
+      return true;
+    }
+    return !state.isAdmin;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    widget.repository.adminAccess.addListener(_onAccessChanged);
+    if (_revoked) _schedulePop();
+  }
+
+  @override
+  void dispose() {
+    widget.repository.adminAccess.removeListener(_onAccessChanged);
+    super.dispose();
+  }
+
+  void _onAccessChanged() {
+    if (!mounted) return;
+    setState(() {});
+    if (_revoked) _schedulePop();
+  }
+
+  /// Pops this screen's route and anything stacked above it (a
+  /// confirm/reason/receipt sheet opened from the admin screen carries
+  /// the same rows), leaving unrelated routes below it alone. The
+  /// shell's own admin tab is the first route: nothing pops there, the
+  /// closed-door view below stands until the shell evicts the tab.
+  void _schedulePop() {
+    if (_popScheduled) return;
+    _popScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _popScheduled = false;
+      if (!mounted || !_revoked) return;
+      final navigator = Navigator.maybeOf(context);
+      final route = ModalRoute.of(context);
+      if (navigator == null || route == null || route.isFirst) return;
+      navigator.popUntil((candidate) => candidate == route);
+      if (navigator.canPop()) navigator.pop();
+    });
+  }
+
+  /// The closed door's retry: ask the server for the role again. A
+  /// re-promotion reopens the screen in place; anything else keeps it
+  /// closed, honestly.
+  Future<void> _recheck() async {
+    if (_rechecking) return;
+    setState(() => _rechecking = true);
+    try {
+      final profile = await widget.repository.loadOwnProfile();
+      widget.repository.noteAdminAccess(
+          widget.repository.currentUser?.uid ?? '', profile.isAdmin);
+    } catch (_) {
+      // Still unknown: the door stays closed and the retry stays live.
+    } finally {
+      if (mounted) setState(() => _rechecking = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_revoked) return widget.child;
+    return AdminQueueScaffold(
+      title: 'لوحة الإدارة',
+      child: Padding(
+        padding: const EdgeInsets.all(QsSpace.page),
+        child: QsErrorState(
+          title: 'القسم ده للإدارة بس',
+          body:
+              'صلاحية الإدارة مش مؤكدة للحساب الحالي، فالقائمة دي اتقفلت. لو الصلاحية رجعت، حدّث التأكيد من هنا.',
+          onRetry: _recheck,
+          retrying: _rechecking,
+        ),
+      ),
+    );
+  }
+}
+
 /// The queue page frame: paper, back at the start side, refresh.
 class AdminQueueScaffold extends StatelessWidget {
   const AdminQueueScaffold({
@@ -457,7 +633,7 @@ class _ReceiptImage extends StatelessWidget {
         return broken();
       }
     }
-    if (receipt.startsWith('https://') || receipt.startsWith('http://')) {
+    if (isAdminReceiptUrl(receipt)) {
       return Image.network(receipt,
           // Decoded at screen width, not at camera size. No disk cache:
           // a payment receipt does not belong in the photo cache.
@@ -469,4 +645,19 @@ class _ReceiptImage extends StatelessWidget {
     }
     return broken();
   }
+}
+
+
+/// A receipt image URL the admin viewer may fetch: https only. The
+/// stored value is server data, and a plain-http receipt would travel
+/// (and could be swapped) in the clear; anything else — http, a
+/// lookalike scheme, a relative path — renders the honest broken-image
+/// note instead of fetching. Data URLs are handled by the viewer
+/// itself and are not URLs for this check.
+bool isAdminReceiptUrl(String receipt) {
+  final uri = Uri.tryParse(receipt.trim());
+  return uri != null &&
+      uri.scheme == 'https' &&
+      uri.host.isNotEmpty &&
+      uri.userInfo.isEmpty;
 }

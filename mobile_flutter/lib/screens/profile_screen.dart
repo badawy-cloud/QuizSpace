@@ -185,6 +185,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
   Object? _error;
   bool _loading = true;
 
+  /// The admin door opens only on a server-confirmed role for the
+  /// signed-in account — never on the cached profile, which a demoted
+  /// (or offline) account still carries on the device. Seeded from the
+  /// repository's confirmed signal, kept live by its listener so a
+  /// promotion/demotion shows on this kept-alive page without waiting
+  /// for a resume, and settled by every fresh profile read.
+  bool _adminConfirmed = false;
+
   ProfileImageKind? _uploadKind;
   double _uploadFraction = 0;
   bool _cancelUpload = false;
@@ -193,7 +201,23 @@ class _ProfileScreenState extends State<ProfileScreen> {
   @override
   void initState() {
     super.initState();
+    _adminConfirmed = widget.repository.confirmedAdminAccess ?? false;
+    widget.repository.adminAccess.addListener(_onAdminAccessChanged);
     _load();
+  }
+
+  @override
+  void dispose() {
+    widget.repository.adminAccess.removeListener(_onAdminAccessChanged);
+    super.dispose();
+  }
+
+  void _onAdminAccessChanged() {
+    final confirmed = widget.repository.confirmedAdminAccess;
+    if (!mounted || confirmed == null || confirmed == _adminConfirmed) {
+      return;
+    }
+    setState(() => _adminConfirmed = confirmed);
   }
 
   Future<void> _load() async {
@@ -224,6 +248,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         setState(() {
           _profile = profile;
           _error = null;
+          _adminConfirmed = profile.isAdmin;
         });
       }
     } catch (error) {
@@ -455,6 +480,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       onSignOut: _signOut,
       onAnalytics: () => _open(AnalyticsScreen(repository: widget.repository)),
       onSettings: () => _open(SettingsScreen(repository: widget.repository)),
+      showAdminDoor: _adminConfirmed,
       onAdmin: () => _open(AdminOverviewScreen(repository: widget.repository)),
       onPermissions: () => QsSheet.show<void>(
         context,
@@ -486,6 +512,7 @@ class ProfileView extends StatefulWidget {
     this.onAnalytics,
     this.onSettings,
     this.onAdmin,
+    this.showAdminDoor,
     this.onPermissions,
     this.uploadKind,
     this.uploadFraction = 0,
@@ -506,6 +533,11 @@ class ProfileView extends StatefulWidget {
   final VoidCallback? onAnalytics;
   final VoidCallback? onSettings;
   final VoidCallback? onAdmin;
+
+  /// Whether the admin door shows. The screen passes the
+  /// server-confirmed role; null (capture tests of the pure view)
+  /// falls back to the profile's own flag.
+  final bool? showAdminDoor;
   final VoidCallback? onPermissions;
 
   /// Which image is uploading right now, if any, and how far it got.
@@ -628,10 +660,12 @@ class _ProfileViewState extends State<ProfileView> {
                       index: 7,
                       child: Column(
                         children: [
-                          if (profile.isAdmin) ...[
+                          if (widget.showAdminDoor ?? profile.isAdmin) ...[
                             _MenuRow(
                               icon: Icons.admin_panel_settings_outlined,
-                              label: 'لوحة السوبر أدمن',
+                              // One admin flag on the server, no super
+                              // tier: the door says what it is.
+                              label: 'لوحة الإدارة',
                               stamped: true,
                               onTap: widget.onAdmin,
                             ),

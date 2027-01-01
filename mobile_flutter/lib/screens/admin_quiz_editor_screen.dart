@@ -6,6 +6,7 @@ import '../design/qs_motion.dart';
 import '../design/qs_tokens.dart';
 import '../design/qs_widgets.dart';
 import '../models/profile_models.dart';
+import 'admin_widgets.dart';
 
 /// The longest quiz time the editor accepts, in minutes. The value is
 /// minutes everywhere in the app (the solve screen multiplies by 60);
@@ -17,7 +18,7 @@ const int _maxTimeMinutes = 600;
 /// How many keyless questions one page of the problems list shows.
 const int _problemsPageSize = 8;
 
-/// One question while the super admin edits it.
+/// One question while the admin edits it.
 class _AdminQuestion {
   _AdminQuestion({
     required this.id,
@@ -443,6 +444,14 @@ class _AdminQuizEditorScreenState extends State<AdminQuizEditorScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Revocation closes the editor even mid-edit: unsaved admin edits
+    // cannot be saved by a demoted account anyway, and the loaded
+    // questions/keys must not stay on screen.
+    return AdminAccessGuard(
+        repository: widget.repository, child: _buildEditor(context));
+  }
+
+  Widget _buildEditor(BuildContext context) {
     final needsFix = _questions.where((question) => question.needsFix).length;
     final objective = _questions.where((question) => !question.isEssay).length;
     return PopScope(

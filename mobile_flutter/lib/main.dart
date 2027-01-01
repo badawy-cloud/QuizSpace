@@ -265,6 +265,13 @@ class _AuthGateState extends State<_AuthGate> with WidgetsBindingObserver {
   void _onAuthChanged(firebase.User? user) {
     if (!mounted) return;
     final wasAdmitted = _admitted(_user);
+    // Pushed admin routes live on the root navigator, above the shell
+    // swap below: a sign-out or a direct switch to another account
+    // must close them (rows and sheets included) before the new
+    // account's shell reads its own role.
+    if (_user?.uid != user?.uid) {
+      _repository.revokeAdminAccess(user?.uid ?? '');
+    }
     // The pending badge counts only the signed-in account's events.
     OfflineQueue.instance.setActiveOwner(_admitted(user) ? user!.uid : null);
     if (!_admitted(user)) {

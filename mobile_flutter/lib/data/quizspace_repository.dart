@@ -793,9 +793,23 @@ class QuizSpaceRepository {
     Map<String, dynamic>? extra,
     required String failure,
   }) async {
+    // Captured before the request, like the platform gate stamp: an
+    // answer that lands after an account switch describes the account
+    // that asked, and noteAdminAccess drops it for the new holder.
+    final uid = _currentUid ?? '';
     try {
-      return await _invokeMobileSession(action: action, extra: extra);
+      final payload =
+          await _invokeMobileSession(action: action, extra: extra);
+      // The server accepted an admin action: that is a confirmed role
+      // answer, and open admin screens may stay.
+      noteAdminAccess(uid, true);
+      return payload;
     } on MobileSessionException catch (error) {
+      if (error.message == 'admin_required' || error.message == 'forbidden') {
+        // Demoted (or never an admin): every open admin screen closes
+        // on this signal instead of keeping its loaded rows actionable.
+        noteAdminAccess(uid, false);
+      }
       throw MobileSessionException(switch (error.message) {
         'admin_required' ||
         'forbidden' =>
@@ -2900,6 +2914,9 @@ class QuizSpaceRepository {
     // Second clear: anything an in-flight read re-saved while the
     // unbind above was still signed in leaves now.
     await _clearAccountDeviceState();
+    // Pushed admin routes outlive the shell swap on the root navigator;
+    // this closes them (and their sheets) with the account.
+    revokeAdminAccess('');
   }
 
   /// Verifies Firebase and lets the server resolve the legacy QuizSpace UID.
@@ -2913,10 +2930,58 @@ class QuizSpaceRepository {
   /// be applied to whoever signs in next on a shared phone.
   String? _platformGateUid;
 
+  /// The server's latest word on whether the signed-in account is an
+  /// admin (`users.is_admin` — the only admin flag the server has; there
+  /// is no super-admin field to read). The confirmed flag is true only
+  /// when a server answer said so (profile bootstrap, platform gate, an
+  /// admin action accepted or refused as `admin_required`); a sign-out
+  /// or a direct account switch records an unconfirmed revocation
+  /// instead, so admin screens already on the navigation stack close at
+  /// once without the shell mistaking "not asked yet" for "member".
+  /// Null until the first answer of either kind.
+  final ValueNotifier<({String uid, bool isAdmin, bool confirmed})?>
+      adminAccess = ValueNotifier(null);
+
+  /// Records a server-confirmed role for [uid]. A late answer for an
+  /// account that is no longer signed in is dropped: it must not hand
+  /// the previous account's role to whoever holds the phone now.
+  void noteAdminAccess(String uid, bool isAdmin) {
+    final current = _currentUid;
+    if (uid.isNotEmpty &&
+        current != null &&
+        current.isNotEmpty &&
+        current != uid) {
+      return;
+    }
+    adminAccess.value = (uid: uid, isAdmin: isAdmin, confirmed: true);
+  }
+
+  /// Closes every open admin screen without claiming a role answer:
+  /// sign-out and account switch revoke first and ask later.
+  void revokeAdminAccess(String uid) {
+    adminAccess.value = (uid: uid, isAdmin: false, confirmed: false);
+  }
+
+  /// The confirmed role for the signed-in account, or null when no
+  /// server answer for this account has landed yet. Doors that open
+  /// admin screens read this, never a cached profile.
+  bool? get confirmedAdminAccess {
+    final state = adminAccess.value;
+    if (state == null || !state.confirmed) return null;
+    final current = _currentUid;
+    if (state.uid.isNotEmpty &&
+        current != null &&
+        current.isNotEmpty &&
+        state.uid != current) {
+      return null;
+    }
+    return state.isAdmin;
+  }
+
   /// The last platform gate bootstrap (or [loadPlatformGate]) reported
   /// for the currently signed-in account. Null until the first read
-  /// lands for this account; the shell treats null as open, exactly as
-  /// the web treats an unread maintenance flag.
+  /// lands for this account; the shell fails closed on a bootstrap
+  /// failure that is not a plain loss of connection.
   PlatformGate? get lastPlatformGate {
     final uid = _currentUid;
     if (uid != null && uid.isNotEmpty && _platformGateUid != uid) {
@@ -2951,6 +3016,7 @@ class QuizSpaceRepository {
     }
     final parsed = PlatformGate.fromMap(gate);
     _rememberPlatformGate(parsed, uid);
+    if (uid != null && uid.isNotEmpty) noteAdminAccess(uid, parsed.isAdmin);
     return parsed;
   }
 
@@ -3072,12 +3138,19 @@ class QuizSpaceRepository {
     final gate = _asMap(payload['platform']);
     if (gate != null) {
       _rememberPlatformGate(PlatformGate.fromMap(gate), uid);
+    } else {
+      // Bootstrap without the platform gate must not read as "platform
+      // open": ask for the gate explicitly and let a failure surface,
+      // so the shell can fail closed instead of waving a suspended or
+      // maintenance-blocked account through.
+      await loadPlatformGate();
     }
     final profile = _profileFromPayload(payload);
     if (profile == null) {
       throw const MobileSessionException(
           'بيانات الحساب غير مكتملة. حاول مرة أخرى.');
     }
+    if (uid != null && uid.isNotEmpty) noteAdminAccess(uid, profile.isAdmin);
     // The device keeps what the server just said, so the next cold start has
     // something true to draw while it asks again.
     final envelope = _asMap(payload['profile']);

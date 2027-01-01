@@ -27,6 +27,10 @@ class _AdminEssayQueueScreenState extends State<AdminEssayQueueScreen> {
   bool _loading = true;
   String? _error;
 
+  /// A refresh failed over rows from the last good read: they stay for
+  /// context, locked (see AdminStaleBanner).
+  bool _stale = false;
+
   @override
   void initState() {
     super.initState();
@@ -46,12 +50,16 @@ class _AdminEssayQueueScreenState extends State<AdminEssayQueueScreen> {
         setState(() {
           _attempts = attempts;
           _error = null;
+          _stale = false;
         });
       }
     } catch (error) {
-      if (mounted && _attempts.isEmpty) {
-        setState(() => _error = adminErrorText(error,
-            'تعذر تحميل قائمة التصحيح. اسحب لتحت أو اضغط إعادة المحاولة.'));
+      if (mounted) {
+        setState(() {
+          _error = adminErrorText(error,
+              'تعذر تحميل قائمة التصحيح. اسحب لتحت أو اضغط إعادة المحاولة.');
+          _stale = _attempts.isNotEmpty;
+        });
       }
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -73,6 +81,11 @@ class _AdminEssayQueueScreenState extends State<AdminEssayQueueScreen> {
 
   @override
   Widget build(BuildContext context) {
+    return AdminAccessGuard(
+        repository: widget.repository, child: _buildQueue(context));
+  }
+
+  Widget _buildQueue(BuildContext context) {
     final t = context.qs;
     return AdminQueueScaffold(
       title: 'تصحيح المقالي',
@@ -106,6 +119,10 @@ class _AdminEssayQueueScreenState extends State<AdminEssayQueueScreen> {
                           count: _attempts.length,
                         ),
                       ),
+                      if (_stale) ...[
+                        const SizedBox(height: QsSpace.md),
+                        AdminStaleBanner(onRetry: _load),
+                      ],
                       const SizedBox(height: QsSpace.md),
                       if (_attempts.isEmpty)
                         const QsRise(
@@ -123,7 +140,8 @@ class _AdminEssayQueueScreenState extends State<AdminEssayQueueScreen> {
                             index: i + 1,
                             child: _AttemptCard(
                               attempt: _attempts[i],
-                              onTap: () => _open(_attempts[i]),
+                              onTap:
+                                  _stale ? null : () => _open(_attempts[i]),
                             ),
                           ),
                           if (i < _attempts.length - 1)
@@ -140,7 +158,7 @@ class _AttemptCard extends StatelessWidget {
   const _AttemptCard({required this.attempt, required this.onTap});
 
   final AdminEssayAttempt attempt;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -234,6 +252,10 @@ class _AdminEssayDetailScreenState extends State<AdminEssayDetailScreen> {
   bool _loading = true;
   bool _submitting = false;
   String? _error;
+
+  /// A refresh failed over the loaded attempt: the student's words stay
+  /// readable, the grade form locks (see AdminStaleBanner).
+  bool _stale = false;
   String? _scoreError;
 
   @override
@@ -261,6 +283,7 @@ class _AdminEssayDetailScreenState extends State<AdminEssayDetailScreen> {
       if (mounted) {
         setState(() {
           _detail = detail;
+          _stale = false;
           _scoreController.text = '${detail.attempt.score}';
           if (_feedbackController.text.isEmpty) {
             _feedbackController.text = detail.creatorFeedback;
@@ -269,8 +292,11 @@ class _AdminEssayDetailScreenState extends State<AdminEssayDetailScreen> {
       }
     } catch (error) {
       if (mounted) {
-        setState(() => _error =
-            adminErrorText(error, 'تعذر فتح المحاولة دي. ارجع وحاول تاني.'));
+        setState(() {
+          _error =
+              adminErrorText(error, 'تعذر فتح المحاولة دي. ارجع وحاول تاني.');
+          _stale = _detail != null;
+        });
       }
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -319,6 +345,11 @@ class _AdminEssayDetailScreenState extends State<AdminEssayDetailScreen> {
 
   @override
   Widget build(BuildContext context) {
+    return AdminAccessGuard(
+        repository: widget.repository, child: _buildDetail(context));
+  }
+
+  Widget _buildDetail(BuildContext context) {
     final t = context.qs;
     final detail = _detail;
     return AdminQueueScaffold(
@@ -347,6 +378,10 @@ class _AdminEssayDetailScreenState extends State<AdminEssayDetailScreen> {
                             '${detail.attempt.quizTitle} — إجابات مقالية مستنية درجة نهائية، والدرجة الموضوعية الحالية مكتوبة في نموذج الرصد تحت.',
                       ),
                     ),
+                    if (_stale) ...[
+                      const SizedBox(height: QsSpace.md),
+                      AdminStaleBanner(onRetry: _load),
+                    ],
                     const SizedBox(height: QsSpace.md),
                     if (!detail.isPending) ...[
                       QsCard(
@@ -395,6 +430,7 @@ class _AdminEssayDetailScreenState extends State<AdminEssayDetailScreen> {
                           feedbackController: _feedbackController,
                           scoreError: _scoreError,
                           submitting: _submitting,
+                          locked: _stale,
                           onSubmit: _submit,
                         ),
                       ),
@@ -559,6 +595,7 @@ class _GradeForm extends StatelessWidget {
     required this.feedbackController,
     required this.scoreError,
     required this.submitting,
+    this.locked = false,
     required this.onSubmit,
   });
 
@@ -567,6 +604,10 @@ class _GradeForm extends StatelessWidget {
   final TextEditingController feedbackController;
   final String? scoreError;
   final bool submitting;
+
+  /// Stale detail (refresh failed): the form locks without pretending
+  /// a submission is in flight.
+  final bool locked;
   final VoidCallback onSubmit;
 
   @override
@@ -633,7 +674,7 @@ class _GradeForm extends StatelessWidget {
             label: 'اعتمد الدرجة',
             icon: Icons.rate_review_rounded,
             busy: submitting,
-            onPressed: submitting ? null : onSubmit,
+            onPressed: submitting || locked ? null : onSubmit,
           ),
         ],
       ),

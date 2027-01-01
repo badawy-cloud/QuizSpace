@@ -46,8 +46,25 @@ class _CommunityScreenState extends State<CommunityScreen> {
   @override
   void initState() {
     super.initState();
+    // Kept alive by the shell: a promotion/demotion confirmed anywhere
+    // (shell profile read, an admin action) updates the viewer-insights
+    // door here at once, not at the next resume or feed reload.
+    _isAdmin = widget.repository.confirmedAdminAccess ?? false;
+    widget.repository.adminAccess.addListener(_onAdminAccessChanged);
     _load();
     _loadOwn();
+  }
+
+  @override
+  void dispose() {
+    widget.repository.adminAccess.removeListener(_onAdminAccessChanged);
+    super.dispose();
+  }
+
+  void _onAdminAccessChanged() {
+    final confirmed = widget.repository.confirmedAdminAccess;
+    if (!mounted || confirmed == null || confirmed == _isAdmin) return;
+    setState(() => _isAdmin = confirmed);
   }
 
   Future<void> _loadOwn() async {

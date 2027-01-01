@@ -11,7 +11,10 @@ import '../design/qs_motion.dart';
 import '../design/qs_tokens.dart';
 import '../design/qs_widgets.dart';
 
-enum PlatformGateKind { maintenance, suspension }
+/// [unknown]: bootstrap failed and the gate state could not be read at
+/// all. The shell fails closed here rather than treating an unread
+/// gate as an open platform.
+enum PlatformGateKind { maintenance, suspension, unknown }
 
 /// One gate state, pure for captures. [onRetry] re-reads the platform
 /// gate; when the platform reopens the shell swaps this screen away.
@@ -37,6 +40,7 @@ class PlatformGateView extends StatelessWidget {
   final String? retryNote;
 
   bool get _maintenance => kind == PlatformGateKind.maintenance;
+  bool get _unknown => kind == PlatformGateKind.unknown;
 
   @override
   Widget build(BuildContext context) {
@@ -70,7 +74,9 @@ class PlatformGateView extends StatelessWidget {
                             child: QsIconTile(
                               icon: _maintenance
                                   ? Icons.construction_rounded
-                                  : Icons.block_rounded,
+                                  : _unknown
+                                      ? Icons.cloud_off_rounded
+                                      : Icons.block_rounded,
                               size: 60,
                               tone: _maintenance ? null : t.brick,
                             ),
@@ -79,14 +85,18 @@ class PlatformGateView extends StatelessWidget {
                           Text(
                             _maintenance
                                 ? 'المنصة تحت الصيانة حاليًا'
-                                : 'حسابك موقوف حاليًا',
+                                : _unknown
+                                    ? 'مش قادرين نتأكد من حالة المنصة'
+                                    : 'حسابك موقوف حاليًا',
                             style: QsType.title(t),
                           ),
                           const SizedBox(height: 8),
                           Text(
                             _maintenance
                                 ? 'بنعمل على تحسين QuizSpace. حسابك واختباراتك ونقاطك محفوظة زي ما هي، جرّب تاني بعد شوية.'
-                                : 'إدارة المنصة أوقفت الحساب ده، فمش هتقدر تستخدم التطبيق دلوقتي. لو شايف إن ده حصل بالغلط، كلّم الدعم وهنراجع الحالة معاك.',
+                                : _unknown
+                                    ? 'التطبيق مقدرش يقرأ حالة المنصة وحسابك من الخادم، فمش هنفتح على تخمين. اتأكد من الاتصال وجرّب تاني، وحسابك وبياناتك محفوظة زي ما هي.'
+                                    : 'إدارة المنصة أوقفت الحساب ده، فمش هتقدر تستخدم التطبيق دلوقتي. لو شايف إن ده حصل بالغلط، كلّم الدعم وهنراجع الحالة معاك.',
                             style: QsType.body(t),
                           ),
                           if (retryNote != null) ...[
@@ -106,7 +116,7 @@ class PlatformGateView extends StatelessWidget {
                           ],
                           const SizedBox(height: QsSpace.lg),
                           QsPrimaryButton(
-                            label: _maintenance
+                            label: _maintenance || _unknown
                                 ? 'جرّب تاني'
                                 : 'اتأكد من حالة الحساب',
                             icon: Icons.refresh_rounded,

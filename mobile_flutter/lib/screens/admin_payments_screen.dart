@@ -26,6 +26,10 @@ class _AdminPaymentsScreenState extends State<AdminPaymentsScreen> {
   List<AdminStoreOrder> _orders = const [];
   bool _loading = true;
   String? _error;
+
+  /// A refresh failed over rows from the last good read: they stay for
+  /// context with their buttons locked (see AdminStaleBanner).
+  bool _stale = false;
   final Set<String> _busy = <String>{};
 
   @override
@@ -51,12 +55,18 @@ class _AdminPaymentsScreenState extends State<AdminPaymentsScreen> {
           _requests = results[0] as List<AdminPaymentRequest>;
           _orders = results[1] as List<AdminStoreOrder>;
           _error = null;
+          _stale = false;
         });
       }
     } catch (error) {
-      if (mounted && _requests.isEmpty && _orders.isEmpty) {
-        setState(() => _error = adminErrorText(error,
-            'تعذر تحميل طلبات الدفع. اسحب لتحت أو اضغط إعادة المحاولة.'));
+      if (mounted) {
+        setState(() {
+          _error = adminErrorText(error,
+              'تعذر تحميل طلبات الدفع. اسحب لتحت أو اضغط إعادة المحاولة.');
+          // Rows on screen are now stale, not current: lock their
+          // buttons instead of silently keeping them actionable.
+          _stale = _requests.isNotEmpty || _orders.isNotEmpty;
+        });
       }
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -181,6 +191,11 @@ class _AdminPaymentsScreenState extends State<AdminPaymentsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    return AdminAccessGuard(
+        repository: widget.repository, child: _buildQueue(context));
+  }
+
+  Widget _buildQueue(BuildContext context) {
     final t = context.qs;
     return AdminQueueScaffold(
       title: 'اعتماد المدفوعات',
@@ -214,6 +229,10 @@ class _AdminPaymentsScreenState extends State<AdminPaymentsScreen> {
                           count: _requests.length + _orders.length,
                         ),
                       ),
+                      if (_stale) ...[
+                        const SizedBox(height: QsSpace.md),
+                        AdminStaleBanner(onRetry: _load),
+                      ],
                       const SizedBox(height: QsSpace.md),
                       QsRise(
                         index: 1,
@@ -242,6 +261,7 @@ class _AdminPaymentsScreenState extends State<AdminPaymentsScreen> {
                               child: _PaymentCard(
                                 request: _requests[i],
                                 busy: _busy.contains(_requests[i].id),
+                                locked: _stale,
                                 onReceipt: () => showAdminReceipt(
                                   context,
                                   repository: widget.repository,
@@ -271,6 +291,7 @@ class _AdminPaymentsScreenState extends State<AdminPaymentsScreen> {
                               child: _StoreOrderCard(
                                 order: _orders[i],
                                 busy: _busy.contains(_orders[i].id),
+                                locked: _stale,
                                 onReceipt: () => showAdminReceipt(
                                   context,
                                   repository: widget.repository,
@@ -305,6 +326,7 @@ class _PaymentCard extends StatelessWidget {
   const _PaymentCard({
     required this.request,
     required this.busy,
+    this.locked = false,
     required this.onReceipt,
     required this.onApprove,
     required this.onReject,
@@ -312,6 +334,9 @@ class _PaymentCard extends StatelessWidget {
 
   final AdminPaymentRequest request;
   final bool busy;
+
+  /// Stale row (refresh failed): buttons lock without a busy spinner.
+  final bool locked;
   final VoidCallback onReceipt;
   final VoidCallback onApprove;
   final VoidCallback onReject;
@@ -379,7 +404,7 @@ class _PaymentCard extends StatelessWidget {
               label: 'شوف صورة الإيصال',
               icon: Icons.receipt_long_rounded,
               height: 46,
-              onPressed: busy ? null : onReceipt,
+              onPressed: busy || locked ? null : onReceipt,
             )
           else
             Text(
@@ -397,7 +422,7 @@ class _PaymentCard extends StatelessWidget {
                   icon: Icons.verified_rounded,
                   height: 48,
                   busy: busy,
-                  onPressed: busy ? null : onApprove,
+                  onPressed: busy || locked ? null : onApprove,
                 ),
               ),
               const SizedBox(width: QsSpace.sm),
@@ -406,7 +431,7 @@ class _PaymentCard extends StatelessWidget {
                   label: 'ارفض بسبب',
                   icon: Icons.cancel_rounded,
                   height: 48,
-                  onPressed: busy ? null : onReject,
+                  onPressed: busy || locked ? null : onReject,
                 ),
               ),
             ],
@@ -421,6 +446,7 @@ class _StoreOrderCard extends StatelessWidget {
   const _StoreOrderCard({
     required this.order,
     required this.busy,
+    this.locked = false,
     required this.onReceipt,
     required this.onApprove,
     required this.onReject,
@@ -428,6 +454,9 @@ class _StoreOrderCard extends StatelessWidget {
 
   final AdminStoreOrder order;
   final bool busy;
+
+  /// Stale row (refresh failed): buttons lock without a busy spinner.
+  final bool locked;
   final VoidCallback onReceipt;
   final VoidCallback onApprove;
   final VoidCallback onReject;
@@ -482,7 +511,7 @@ class _StoreOrderCard extends StatelessWidget {
               label: 'شوف صورة الإيصال',
               icon: Icons.receipt_long_rounded,
               height: 46,
-              onPressed: busy ? null : onReceipt,
+              onPressed: busy || locked ? null : onReceipt,
             )
           else
             Text(
@@ -498,7 +527,7 @@ class _StoreOrderCard extends StatelessWidget {
                   icon: Icons.verified_rounded,
                   height: 48,
                   busy: busy,
-                  onPressed: busy ? null : onApprove,
+                  onPressed: busy || locked ? null : onApprove,
                 ),
               ),
               const SizedBox(width: QsSpace.sm),
@@ -507,7 +536,7 @@ class _StoreOrderCard extends StatelessWidget {
                   label: 'ارفض بسبب',
                   icon: Icons.cancel_rounded,
                   height: 48,
-                  onPressed: busy ? null : onReject,
+                  onPressed: busy || locked ? null : onReject,
                 ),
               ),
             ],

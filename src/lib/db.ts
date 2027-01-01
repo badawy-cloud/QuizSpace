@@ -684,6 +684,34 @@ export async function toggleFollowUser(
   }
 }
 
+/**
+ * Public profile fields for other members. The users table itself is
+ * self-or-admin (20270101060000_roles_hardening.sql): email/phone/birthdate
+ * must never be readable cross-user, so cross-user reads go through
+ * get_public_profiles_by_ids, which returns only public columns. Until that
+ * migration lands the RPC is missing, so fall back to the old direct read of
+ * the same public columns; after it lands the direct read returns nothing
+ * for other members and the RPC is the only path that works.
+ */
+async function getPublicProfilesByIds(ids: string[]): Promise<any[] | null> {
+  const clean = [...new Set(ids.filter((id) => typeof id === 'string' && id.length > 0))].slice(0, 100);
+  if (clean.length === 0) return [];
+  try {
+    const { data, error } = await supabase.rpc('get_public_profiles_by_ids', { p_ids: clean });
+    if (!error && Array.isArray(data)) return data;
+  } catch {
+    // RPC not deployed yet; direct-read fallback below.
+  }
+  const publicColumns = 'uid, custom_id, name, photo_url, is_premium, plan_name, bio, location, cover_url, active_frame_id, active_quiz_frame_id, frame_photo_pan, badge_tier, name_color, badge_color, badge_symbol, xp, created_at, renewal_date, is_lifetime, is_founder';
+  const byUid = await supabase.from('users').select(publicColumns).in('uid', clean);
+  if (byUid.error) return null;
+  if (byUid.data && byUid.data.length > 0) return byUid.data;
+  // A profile URL may carry the @handle instead of the uid.
+  const byHandle = await supabase.from('users').select(publicColumns).in('custom_id', clean);
+  if (byHandle.error || !byHandle.data) return null;
+  return byHandle.data;
+}
+
 export async function getFollowersList(userId: string): Promise<Array<{ id: string; name: string; photoURL: string; customId?: string }>> {
   if (!isSupabaseConfigured || !userId) return [];
   try {
@@ -694,11 +722,8 @@ export async function getFollowersList(userId: string): Promise<Array<{ id: stri
       .limit(60);
     if (error || !followRows || followRows.length === 0) return [];
     const ids = followRows.map((r: any) => r.follower_id);
-    const { data: users, error: uErr } = await supabase
-      .from('users')
-      .select('uid, name, photo_url, custom_id')
-      .in('uid', ids);
-    if (uErr || !users) return [];
+    const users = await getPublicProfilesByIds(ids);
+    if (!users) return [];
     return users.map((u: any) => ({
       id: u.uid,
       name: u.name || 'Member',
@@ -720,11 +745,8 @@ export async function getFollowingList(userId: string): Promise<Array<{ id: stri
       .limit(60);
     if (error || !followRows || followRows.length === 0) return [];
     const ids = followRows.map((r: any) => r.following_id);
-    const { data: users, error: uErr } = await supabase
-      .from('users')
-      .select('uid, name, photo_url, custom_id')
-      .in('uid', ids);
-    if (uErr || !users) return [];
+    const users = await getPublicProfilesByIds(ids);
+    if (!users) return [];
     return users.map((u: any) => ({
       id: u.uid,
       name: u.name || 'Member',
@@ -2491,15 +2513,12 @@ async function getUserProfileStatsUncached(userId: string): Promise<UserStats> {
       userError = publicProfile.error;
     }
 
-    // 4. Fallback: direct public columns read
+    // 4. Fallback: public columns only, via get_public_profiles_by_ids
+    // (the users table itself is self-or-admin; see getPublicProfilesByIds).
     if (!userRow) {
-      const directPublic = await supabase
-        .from('users')
-        .select('uid, custom_id, name, photo_url, is_premium, plan_name, bio, location, cover_url, active_frame_id, active_quiz_frame_id, frame_photo_pan, badge_tier, name_color, badge_color, xp, created_at')
-        .or(`uid.eq.${userId},custom_id.eq.${userId}`)
-        .maybeSingle();
-      if (directPublic.data) {
-        userRow = directPublic.data;
+      const publicRows = await getPublicProfilesByIds([userId]);
+      if (publicRows && publicRows.length > 0) {
+        userRow = publicRows[0];
       }
     }
 
@@ -2507,20 +2526,19 @@ async function getUserProfileStatsUncached(userId: string): Promise<UserStats> {
     // placement, so a visitor would read a centred photo while the owner sees their own. One column,
     // read only when a frame is actually worn.
     if (userRow && userRow.active_frame_id && userRow.frame_photo_pan === undefined) {
-      const { data: panRow } = await supabase
-        .from('users')
-        .select('frame_photo_pan')
-        .eq('uid', userRow.uid)
-        .maybeSingle();
-      if (panRow) userRow.frame_photo_pan = panRow.frame_photo_pan ?? null;
+      const panRows = await getPublicProfilesByIds([userRow.uid]);
+      if (panRows && panRows.length > 0) userRow.frame_photo_pan = panRows[0].frame_photo_pan ?? null;
     }
 
     // The public profile RPC does not return the membership dates. Another member's card needs to know whether the plan
     // is still live, so read just those columns (readable for signed-in visitors); on failure leave them unset.
     if (userRow?.uid && !('renewal_date' in userRow)) {
       try {
-        const dates = await supabase.from('users').select('renewal_date, is_lifetime, is_founder').eq('uid', userRow.uid).maybeSingle();
-        if (dates.data) userRow = { ...userRow, ...dates.data };
+        const dateRows = await getPublicProfilesByIds([userRow.uid]);
+        if (dateRows && dateRows.length > 0) {
+          const { renewal_date, is_lifetime, is_founder } = dateRows[0];
+          userRow = { ...userRow, renewal_date, is_lifetime, is_founder };
+        }
       } catch {
         // keep the public row as is
       }
@@ -4918,6 +4936,10 @@ export async function updateUserSubscription(userId: string, isPremium: boolean,
 
 export async function updateAdminUserSuspension(userId: string, isSuspended: boolean): Promise<void> {
   if (!isSupabaseConfigured) throw new Error('Supabase is not configured; cannot update account status.');
+  // The protect trigger silently freezes another admin's row; say so plainly
+  // instead of reporting a suspension that never happened.
+  const { data: target } = await supabase.from('users').select('is_admin').eq('uid', userId).maybeSingle();
+  if (target?.is_admin) throw new Error('لا يمكن إيقاف حساب مشرف من هنا');
   const { error } = await supabase
     .from('users')
     .update({ is_suspended: isSuspended, updated_at: new Date().toISOString() })

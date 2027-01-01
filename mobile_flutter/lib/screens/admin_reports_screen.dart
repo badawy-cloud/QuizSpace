@@ -24,6 +24,10 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
   List<AdminContentReport> _reports = const [];
   bool _loading = true;
   String? _error;
+
+  /// A refresh failed over rows from the last good read: they stay for
+  /// context with their buttons locked (see AdminStaleBanner).
+  bool _stale = false;
   final Set<String> _busy = <String>{};
 
   @override
@@ -45,12 +49,16 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
         setState(() {
           _reports = reports;
           _error = null;
+          _stale = false;
         });
       }
     } catch (error) {
-      if (mounted && _reports.isEmpty) {
-        setState(() => _error = adminErrorText(
-            error, 'تعذر تحميل البلاغات. اسحب لتحت أو اضغط إعادة المحاولة.'));
+      if (mounted) {
+        setState(() {
+          _error = adminErrorText(
+              error, 'تعذر تحميل البلاغات. اسحب لتحت أو اضغط إعادة المحاولة.');
+          _stale = _reports.isNotEmpty;
+        });
       }
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -117,6 +125,11 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    return AdminAccessGuard(
+        repository: widget.repository, child: _buildQueue(context));
+  }
+
+  Widget _buildQueue(BuildContext context) {
     final t = context.qs;
     return AdminQueueScaffold(
       title: 'بلاغات المحتوى',
@@ -150,6 +163,10 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
                           count: _reports.length,
                         ),
                       ),
+                      if (_stale) ...[
+                        const SizedBox(height: QsSpace.md),
+                        AdminStaleBanner(onRetry: _load),
+                      ],
                       const SizedBox(height: QsSpace.md),
                       if (_reports.isEmpty)
                         const QsRise(
@@ -168,6 +185,7 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
                             child: _ReportCard(
                               report: _reports[i],
                               busy: _busy.contains(_reports[i].id),
+                              locked: _stale,
                               onKeep: () => _resolve(_reports[i],
                                   reviewed: true, deleteTarget: false),
                               onDismiss: () => _resolve(_reports[i],
@@ -190,6 +208,7 @@ class _ReportCard extends StatelessWidget {
   const _ReportCard({
     required this.report,
     required this.busy,
+    this.locked = false,
     required this.onKeep,
     required this.onDismiss,
     required this.onDelete,
@@ -197,6 +216,9 @@ class _ReportCard extends StatelessWidget {
 
   final AdminContentReport report;
   final bool busy;
+
+  /// Stale row (refresh failed): buttons lock without a busy spinner.
+  final bool locked;
   final VoidCallback onKeep;
   final VoidCallback onDismiss;
   final VoidCallback onDelete;
@@ -278,7 +300,7 @@ class _ReportCard extends StatelessWidget {
               icon: Icons.delete_forever_rounded,
               height: 48,
               busy: busy,
-              onPressed: busy ? null : onDelete,
+              onPressed: busy || locked ? null : onDelete,
             ),
             const SizedBox(height: QsSpace.sm),
           ],
@@ -289,7 +311,7 @@ class _ReportCard extends StatelessWidget {
                   label: 'المحتوى سليم',
                   icon: Icons.task_alt_rounded,
                   height: 48,
-                  onPressed: busy ? null : onKeep,
+                  onPressed: busy || locked ? null : onKeep,
                 ),
               ),
               const SizedBox(width: QsSpace.sm),
@@ -298,7 +320,7 @@ class _ReportCard extends StatelessWidget {
                   label: 'تجاهل',
                   icon: Icons.visibility_off_rounded,
                   height: 48,
-                  onPressed: busy ? null : onDismiss,
+                  onPressed: busy || locked ? null : onDismiss,
                 ),
               ),
             ],

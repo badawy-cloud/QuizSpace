@@ -274,6 +274,14 @@ class _NativeAppShellState extends State<NativeAppShell>
   bool _gateRetrying = false;
   String? _gateNote;
 
+  /// Bootstrap failed for a reason other than losing the connection
+  /// and no gate answer has ever landed for this account: the shell
+  /// fails closed on the gate screen instead of treating "unknown" as
+  /// "platform open" for a possibly suspended/maintenance-blocked
+  /// account. A plain offline failure does not set this — offline mode
+  /// is a feature, and every server action still refuses on its own.
+  bool _gateUnknown = false;
+
   /// The first-run tour is offered once per shell, after the profile
   /// lands and only past the post-register onboarding, so it never
   /// stacks on the onboarding sheet or a gate screen.
@@ -572,6 +580,7 @@ class _NativeAppShellState extends State<NativeAppShell>
         _visited.add(index);
       }
     }
+    widget.repository.adminAccess.addListener(_onAdminAccessChanged);
     _loadHeaderProfile();
     _loadUnreadNotifications();
     _loadUnreadMessages();
@@ -590,6 +599,7 @@ class _NativeAppShellState extends State<NativeAppShell>
 
   @override
   void dispose() {
+    widget.repository.adminAccess.removeListener(_onAdminAccessChanged);
     WidgetsBinding.instance.removeObserver(this);
     _deepLinkSubscription?.cancel();
     _pushArrivalSubscription?.cancel();
@@ -847,6 +857,7 @@ class _NativeAppShellState extends State<NativeAppShell>
       if (!mounted) return;
       setState(() {
         _gate = gate;
+        _gateUnknown = false;
         _gateRetrying = false;
         _gateNote = gate.maintenanceBlocks
             ? 'لسه الصيانة شغالة. جرّب تاني بعد شوية.'
@@ -907,6 +918,7 @@ class _NativeAppShellState extends State<NativeAppShell>
         id == 'community' ||
         id == 'messages' ||
         id == 'notifications' ||
+        id == 'profile' ||
         id == 'classrooms') {
       _visitCounts[id] = (_visitCounts[id] ?? 0) + 1;
     }
@@ -933,10 +945,43 @@ class _NativeAppShellState extends State<NativeAppShell>
     if (_tabs[previous].id == 'profile') _loadHeaderProfile();
   }
 
+  /// A role confirmed anywhere (an admin action refused as
+  /// admin_required, a profile read on another surface) settles the
+  /// shell too: the drawer door and the kept-alive admin tab follow
+  /// at once, not at the next resume. Unconfirmed revocations
+  /// (sign-out/switch) are not role answers and are ignored here.
+  void _onAdminAccessChanged() {
+    final confirmed = widget.repository.confirmedAdminAccess;
+    if (!mounted || confirmed == null) return;
+    if (confirmed == _isAdmin && _roleKnown) return;
+    final wasAdmin = _isAdmin;
+    setState(() {
+      _isAdmin = confirmed;
+      _roleKnown = true;
+    });
+    if (wasAdmin && !confirmed) _evictAdminTab();
+  }
+
+  /// Leaves the admin tab and drops its kept-alive state, so loaded
+  /// admin rows are not left on screen or one tap away after demotion.
+  void _evictAdminTab() {
+    final adminIndex = _tabs.indexWhere((tab) => tab.id == 'admin');
+    if (_tabs[_selectedIndex].id == 'admin') _select('landing');
+    if (mounted && adminIndex >= 0) {
+      setState(() {
+        _visited.remove(adminIndex);
+        if (_fadingIndex == adminIndex) _fadingIndex = null;
+      });
+    }
+  }
+
   Future<void> _loadHeaderProfile() async {
     try {
       final profile = await widget.repository.loadOwnProfile();
       if (!mounted) return;
+      // The freshest role answer, shared with every admin door/guard.
+      widget.repository.noteAdminAccess(
+          widget.repository.currentUser?.uid ?? '', profile.isAdmin);
       final wasAdmin = _isAdmin;
       setState(() {
         _coverUrl = profile.coverUrl.isEmpty ? null : profile.coverUrl;
@@ -951,6 +996,7 @@ class _NativeAppShellState extends State<NativeAppShell>
                 : 'مجاني';
         _isAdmin = profile.isAdmin;
         _roleKnown = true;
+        _gateUnknown = false;
         _ownId = profile.id;
         // The profile just read is the freshest role answer: fold it
         // into the gate so a demotion also ends the maintenance /
@@ -959,19 +1005,7 @@ class _NativeAppShellState extends State<NativeAppShell>
         _gate = gate?.copyWith(
             isAdmin: profile.isAdmin, isSuspended: profile.isSuspended);
       });
-      if (wasAdmin && !profile.isAdmin) {
-        // Demoted while the admin page was open (or kept alive behind
-        // another tab): leave it and drop its state, so already-loaded
-        // admin rows are not left on screen or one tap away.
-        final adminIndex = _tabs.indexWhere((tab) => tab.id == 'admin');
-        if (_tabs[_selectedIndex].id == 'admin') _select('landing');
-        if (mounted && adminIndex >= 0) {
-          setState(() {
-            _visited.remove(adminIndex);
-            if (_fadingIndex == adminIndex) _fadingIndex = null;
-          });
-        }
-      }
+      if (wasAdmin && !profile.isAdmin) _evictAdminTab();
       if (_pendingAdminOpen) {
         _pendingAdminOpen = false;
         if (profile.isAdmin) {
@@ -981,7 +1015,13 @@ class _NativeAppShellState extends State<NativeAppShell>
         }
       }
       _maybeOfferTour(profile.onboarded);
-    } catch (_) {
+    } catch (error) {
+      // Bootstrap failure with no gate answer ever landed: fail closed
+      // unless the connection itself is down (offline mode stays
+      // usable; the server still refuses every action on its own).
+      if (mounted && _gate == null && error is! OfflineNetworkException) {
+        setState(() => _gateUnknown = true);
+      }
       // The chrome keeps the plain silhouette; the account screen reports
       // the error if the session itself is broken. A pending admin door
       // is settled honestly: the role could not be confirmed, which is
@@ -1084,13 +1124,16 @@ class _NativeAppShellState extends State<NativeAppShell>
   @override
   Widget build(BuildContext context) {
     final gate = _gate;
-    if (gate != null && (gate.maintenanceBlocks || gate.suspensionBlocks)) {
+    if (_gateUnknown ||
+        (gate != null && (gate.maintenanceBlocks || gate.suspensionBlocks))) {
       return Directionality(
         textDirection: TextDirection.rtl,
         child: PlatformGateView(
-          kind: gate.suspensionBlocks
-              ? PlatformGateKind.suspension
-              : PlatformGateKind.maintenance,
+          kind: _gateUnknown
+              ? PlatformGateKind.unknown
+              : gate!.suspensionBlocks
+                  ? PlatformGateKind.suspension
+                  : PlatformGateKind.maintenance,
           retrying: _gateRetrying,
           retryNote: _gateNote,
           onRetry: _retryGate,

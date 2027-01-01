@@ -11,6 +11,7 @@ import 'admin_essay_screen.dart';
 import 'admin_payments_screen.dart';
 import 'admin_quiz_editor_screen.dart';
 import 'admin_reports_screen.dart';
+import 'admin_widgets.dart';
 
 /// How many keyless questions one page of the worklist shows. The server
 /// returns up to fifty; the rest wait behind «عرض المزيد» instead of
@@ -36,7 +37,9 @@ const List<(String, String)> _webOnlyAreas = [
   ('إصدارات التطبيق', 'نشر ومتابعة نسخ الأندرويد'),
 ];
 
-/// The super admin's home screen: the platform numbers, and the work that is
+/// The admin's home screen (the server has one admin flag,
+/// `users.is_admin` — no super-admin tier to name): the platform
+/// numbers, and the work that is
 /// actually waiting. A keyless objective question is the one admin job the
 /// server cannot settle by itself, so the list sits here and opens the editor
 /// on the quiz it belongs to.
@@ -55,6 +58,10 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
   List<Map<String, dynamic>> _problems = const [];
   bool _loading = true;
   String? _error;
+
+  /// A refresh failed over the last good numbers: they stay, labelled
+  /// stale, instead of silently posing as current.
+  bool _stale = false;
   String? _problemsError;
   int _visibleProblems = _problemsPageSize;
 
@@ -79,13 +86,17 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
         setState(() {
           _overview = overview;
           _error = null;
+          _stale = false;
         });
       }
     } catch (error) {
-      if (mounted && _overview == null) {
-        setState(() => _error = error is MobileSessionException
-            ? error.message
-            : 'تعذر تحميل لوحة الإدارة. اسحب لتحت أو اضغط إعادة المحاولة.');
+      if (mounted) {
+        setState(() {
+          _error = error is MobileSessionException
+              ? error.message
+              : 'تعذر تحميل لوحة الإدارة. اسحب لتحت أو اضغط إعادة المحاولة.';
+          _stale = _overview != null;
+        });
       }
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -153,10 +164,15 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
 
   @override
   Widget build(BuildContext context) {
+    return AdminAccessGuard(
+        repository: widget.repository, child: _buildOverview(context));
+  }
+
+  Widget _buildOverview(BuildContext context) {
     final t = context.qs;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('لوحة السوبر أدمن'),
+        title: const Text('لوحة الإدارة'),
         leading: IconButton(
           onPressed: () => Navigator.of(context).maybePop(),
           tooltip: 'رجوع',
@@ -193,6 +209,10 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
                           QsSpace.page, QsSpace.lg, QsSpace.page, 32),
                       children: [
                         QsRise(index: 0, child: _OverviewHeader()),
+                        if (_stale) ...[
+                          const SizedBox(height: QsSpace.md),
+                          AdminStaleBanner(onRetry: _load),
+                        ],
                         const SizedBox(height: QsSpace.md),
                         QsRise(
                             index: 1, child: _MetricRow(overview: _overview)),

@@ -56,10 +56,15 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
 
   static const _filtersStore = ExploreFiltersStore();
 
-  /// The signed-in account, for the card actions: who they are, and whether they
-  /// moderate. Read from the device's copy first so the buttons are there on the
-  /// first frame, then confirmed by a real read.
+  /// The signed-in account, for the card actions: who they are. Read
+  /// from the device's copy first so the maker's own buttons are there
+  /// on the first frame, then confirmed by a real read. Moderation is
+  /// NOT read from that copy: a demoted account's cache still says
+  /// admin, so [_adminConfirmed] carries the server-confirmed role
+  /// only, seeded from the repository signal and kept live by its
+  /// listener on this kept-alive page.
   ProfileModel? _viewer;
+  bool _adminConfirmed = false;
 
   /// Saved-quiz state for the card bookmark buttons. Until the server
   /// answers, cards draw no save button rather than a lying one.
@@ -71,6 +76,8 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   @override
   void initState() {
     super.initState();
+    _adminConfirmed = widget.repository.confirmedAdminAccess ?? false;
+    widget.repository.adminAccess.addListener(_onAdminAccessChanged);
     _load();
     _restoreFilters();
     _loadSignals();
@@ -78,6 +85,14 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     _bookmarks.load(() {
       if (mounted) setState(() {});
     });
+  }
+
+  void _onAdminAccessChanged() {
+    final confirmed = widget.repository.confirmedAdminAccess;
+    if (!mounted || confirmed == null || confirmed == _adminConfirmed) {
+      return;
+    }
+    setState(() => _adminConfirmed = confirmed);
   }
 
   Future<void> _loadViewer() async {
@@ -89,7 +104,12 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     }
     try {
       final fresh = await widget.repository.loadOwnProfile();
-      if (mounted) setState(() => _viewer = fresh);
+      if (mounted) {
+        setState(() {
+          _viewer = fresh;
+          _adminConfirmed = fresh.isAdmin;
+        });
+      }
     } catch (_) {
       // The cached answer, or none, stands.
     }
@@ -129,7 +149,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
 
   /// The same conditions the web's card uses: a signed-in account may act on a
   /// quiz it made, and an admin may act on any. Nothing is offered otherwise.
-  bool _canModerate(QuizModel quiz) => _viewer?.isAdmin == true;
+  bool _canModerate(QuizModel quiz) => _adminConfirmed;
 
   /// One gate for the card actions. The maker on his own quiz, an admin on any,
   /// and nobody else. Which editor the pencil opens is decided in [_edit], not
@@ -215,6 +235,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
 
   @override
   void dispose() {
+    widget.repository.adminAccess.removeListener(_onAdminAccessChanged);
     _debounce?.cancel();
     _searchController.dispose();
     super.dispose();

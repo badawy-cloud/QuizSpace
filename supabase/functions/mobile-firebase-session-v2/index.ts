@@ -428,9 +428,9 @@ async function loadQuizDetails(
       || boundedString(classroom.data?.[0]?.created_by, MAX_UID_LENGTH) === appUid;
   }
   if (!mayEnter) {
-    const me = await context.client.from("users").select("is_admin")
+    const me = await context.client.from("users").select("is_admin, is_suspended")
       .eq("uid", appUid).limit(1);
-    mayEnter = me.data?.[0]?.is_admin === true;
+    mayEnter = me.data?.[0]?.is_admin === true && me.data?.[0]?.is_suspended !== true;
   }
   if (!mayEnter) throw new Error("quiz_not_found");
 
@@ -729,9 +729,9 @@ async function removeBookmark(context: ServiceContext, appUid: string, body: Rec
 /// auth.uid() the service role does not have. Admin-only rows
 /// (type = 'admin_alert') never reach a non-admin, as on the web.
 async function notificationScope(context: ServiceContext, appUid: string): Promise<boolean> {
-  const admin = await context.client.from("users").select("is_admin").eq("uid", appUid).limit(1);
+  const admin = await context.client.from("users").select("is_admin, is_suspended").eq("uid", appUid).limit(1);
   if (admin.error) throw new Error("notifications_failed");
-  return admin.data?.[0]?.is_admin === true;
+  return admin.data?.[0]?.is_admin === true && admin.data?.[0]?.is_suspended !== true;
 }
 
 async function loadNotifications(context: ServiceContext, appUid: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -5375,8 +5375,10 @@ async function socialUserRow(
 
 function socialIsAdmin(row: Record<string, unknown> | null, _uid: string): boolean {
   // No hardcoded super-admin uid (31 Dec 2026): the Cosmo admin row works
-  // through users.is_admin like every other admin.
-  return row?.is_admin === true;
+  // through users.is_admin like every other admin. A suspended admin is not
+  // an admin actor (20270101060000_roles_hardening.sql); every row passed
+  // here selects is_suspended alongside is_admin.
+  return row?.is_admin === true && row?.is_suspended !== true;
 }
 
 /// Writes refuse a suspended account the way the web's moderation expects;
@@ -5387,7 +5389,7 @@ async function requireSocialWriter(
 ): Promise<Record<string, unknown>> {
   const row = await socialUserRow(context, appUid);
   if (!row) throw new Error("not_found");
-  if (row.is_suspended === true && !socialIsAdmin(row, appUid)) {
+  if (row.is_suspended === true) {
     throw new Error("suspended");
   }
   return row;
@@ -6260,9 +6262,9 @@ async function requireAdmin(
   appUid: string,
 ): Promise<void> {
   const admin = await context.client
-    .from("users").select("is_admin").eq("uid", appUid).limit(1);
+    .from("users").select("is_admin, is_suspended").eq("uid", appUid).limit(1);
   if (admin.error || admin.data?.length !== 1 ||
-      admin.data[0].is_admin !== true) {
+      admin.data[0].is_admin !== true || admin.data[0].is_suspended === true) {
     throw new Error("admin_required");
   }
 }

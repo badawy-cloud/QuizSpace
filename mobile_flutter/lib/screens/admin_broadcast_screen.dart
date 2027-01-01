@@ -31,6 +31,16 @@ class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
   bool _sending = false;
   bool _toggling = false;
 
+  /// The server said this account is not an admin: the form and the
+  /// maintenance switch lock at once. The guard closes the screen on
+  /// the same signal; this keeps it unusable even in the frame before
+  /// the pop, and if the route cannot pop.
+  bool _accessLost = false;
+
+  /// Settings refresh failed over the last good read: the switch locks
+  /// rather than flipping a state it can no longer see.
+  bool _settingsStale = false;
+
   @override
   void initState() {
     super.initState();
@@ -51,11 +61,20 @@ class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
     });
     try {
       final settings = await widget.repository.loadAdminPlatformSettings();
-      if (mounted) setState(() => _settings = settings);
+      if (mounted) {
+        setState(() {
+          _settings = settings;
+          _settingsStale = false;
+        });
+      }
     } catch (error) {
       if (mounted) {
-        setState(() => _settingsError =
-            adminErrorText(error, 'تعذر تحميل حالة المنصة دلوقتي. جرّب تاني.'));
+        setState(() {
+          _settingsError =
+              adminErrorText(error, 'تعذر تحميل حالة المنصة دلوقتي. جرّب تاني.');
+          _settingsStale = _settings != null;
+          if (isAdminAccessLost(error)) _accessLost = true;
+        });
       }
     } finally {
       if (mounted) setState(() => _settingsLoading = false);
@@ -65,7 +84,7 @@ class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
   Future<void> _send() async {
     final title = _titleController.text.trim();
     final body = _bodyController.text.trim();
-    if (title.isEmpty || body.isEmpty || _sending) return;
+    if (title.isEmpty || body.isEmpty || _sending || _accessLost) return;
     final confirmed = await showAdminConfirm(
       context,
       title: 'إرسال لكل الأعضاء؟',
@@ -85,6 +104,7 @@ class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
       adminSnack(context, 'اتبعت الإشعار ووصل لـ$recipients عضو.');
     } catch (error) {
       if (mounted) {
+        if (isAdminAccessLost(error)) setState(() => _accessLost = true);
         adminSnack(context,
             adminErrorText(error, 'تعذر إرسال الإشعار دلوقتي. جرّب تاني.'));
       }
@@ -94,7 +114,7 @@ class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
   }
 
   Future<void> _toggleMaintenance(bool enabled) async {
-    if (_toggling) return;
+    if (_toggling || _accessLost || _settingsStale) return;
     final confirmed = await showAdminConfirm(
       context,
       title: enabled ? 'تشغيل وضع الصيانة؟' : 'إيقاف وضع الصيانة؟',
@@ -118,6 +138,7 @@ class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
               : 'وضع الصيانة وقف، المنصة متاحة.');
     } catch (error) {
       if (mounted) {
+        if (isAdminAccessLost(error)) setState(() => _accessLost = true);
         adminSnack(context,
             adminErrorText(error, 'تعذر تبديل وضع الصيانة دلوقتي. جرّب تاني.'));
       }
@@ -128,6 +149,11 @@ class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
 
   @override
   Widget build(BuildContext context) {
+    return AdminAccessGuard(
+        repository: widget.repository, child: _buildBroadcast(context));
+  }
+
+  Widget _buildBroadcast(BuildContext context) {
     return AdminQueueScaffold(
       title: 'البث والصيانة',
       onRefresh: _loadSettings,
@@ -143,6 +169,14 @@ class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
                   'إشعار عام يوصل كل الأعضاء، ومفتاح صيانة يقفل الموقع وقت الشغل عليه. الاتنين بيتنفذوا على الخادم وبيتسجلوا باسمك.',
             ),
           ),
+          if (_accessLost) ...[
+            const SizedBox(height: QsSpace.md),
+            AdminStaleBanner(
+              onRetry: _loadSettings,
+              message:
+                  'الخادم قال إن الحساب ده مش مشرف، فالبث والصيانة اتقفلوا هنا.',
+            ),
+          ],
           const SizedBox(height: QsSpace.md),
           QsRise(index: 1, child: _broadcastCard(context)),
           const SizedBox(height: QsSpace.md),
@@ -187,6 +221,7 @@ class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
                   children: [
                     TextField(
                       controller: _titleController,
+                      enabled: !_accessLost,
                       maxLength: 120,
                       style:
                           QsType.body(t).copyWith(fontWeight: FontWeight.w800),
@@ -199,6 +234,7 @@ class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
                     const SizedBox(height: QsSpace.sm),
                     TextField(
                       controller: _bodyController,
+                      enabled: !_accessLost,
                       maxLines: 4,
                       minLines: 3,
                       maxLength: 800,
@@ -214,7 +250,8 @@ class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
                       label: 'راجع وابعت للكل',
                       icon: Icons.campaign_rounded,
                       busy: _sending,
-                      onPressed: ready && !_sending ? _send : null,
+                      onPressed:
+                          ready && !_sending && !_accessLost ? _send : null,
                     ),
                   ],
                 );
@@ -296,10 +333,26 @@ class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
                 ),
                 Switch(
                   value: settings.maintenanceMode,
-                  onChanged: _toggling ? null : _toggleMaintenance,
+                  onChanged: _toggling || _accessLost || _settingsStale
+                      ? null
+                      : _toggleMaintenance,
                 ),
               ],
             ),
+            if (_settingsStale) ...[
+              const SizedBox(height: QsSpace.sm),
+              Text(
+                'آخر تحديث لحالة المنصة فشل، فالمفتاح مقفول لحد ما الحالة تتقرأ من جديد.',
+                style: QsType.small(t).copyWith(height: 1.5),
+              ),
+              const SizedBox(height: QsSpace.sm),
+              QsGhostButton(
+                label: 'حدّث الحالة',
+                icon: Icons.refresh_rounded,
+                height: 46,
+                onPressed: _loadSettings,
+              ),
+            ],
             const Divider(),
             AdminFact(
               label: 'تسجيل الأعضاء',

@@ -159,16 +159,16 @@ void main() {
     expect(find.text('الإعدادات'), findsOneWidget);
     expect(find.text('إدارة الصلاحيات'), findsOneWidget);
     expect(find.text('تسجيل الخروج'), findsOneWidget);
-    expect(find.text('لوحة السوبر أدمن'), findsNothing);
+    expect(find.text('لوحة الإدارة'), findsNothing);
   });
 
   testWidgets('admin sees the stamped admin row', (tester) async {
     await tester.pumpWidget(host(view(me(admin: true))));
     await tester.pump(const Duration(milliseconds: 700));
-    await tester.scrollUntilVisible(find.text('لوحة السوبر أدمن'), 200,
+    await tester.scrollUntilVisible(find.text('لوحة الإدارة'), 200,
         scrollable: find.byType(Scrollable).first);
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('لوحة السوبر أدمن'), findsOneWidget);
+    expect(find.text('لوحة الإدارة'), findsOneWidget);
   });
 
   testWidgets('unknown frame and broken cover fail soft', (tester) async {
