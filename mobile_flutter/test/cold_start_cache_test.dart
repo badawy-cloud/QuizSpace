@@ -137,7 +137,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
     await tester.pump(const Duration(seconds: 5));
 
-    expect(find.text('خطة الماسية'), findsOneWidget,
+    expect(find.text('عضو مميز'), findsOneWidget,
         reason: 'the cached plan is not on screen');
     expect(find.text('الخطة المجانية'), findsNothing,
         reason: 'a paying account was painted as Free');

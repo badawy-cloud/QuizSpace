@@ -95,6 +95,12 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
   /// would hand that background time back as free solving time.
   DateTime? _deadline;
 
+  /// Ticks left, counted alongside the deadline: whichever runs out
+  /// first closes the paper. The deadline catches background time the
+  /// ticker never saw; the tick count keeps the clock honest when the
+  /// wall clock itself is what moved.
+  int _ticksLeft = 0;
+
   /// The attempt stored but its written answers did not
   /// (`essays_stored == false`): the result screen keeps a resubmit
   /// door open, reusing [_attemptKey] so nothing double-counts.
@@ -197,11 +203,13 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
       return;
     }
     _deadline = DateTime.now().add(Duration(seconds: _remainingSeconds));
+    _ticksLeft = _remainingSeconds;
     _ticker = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (!mounted) {
         timer.cancel();
         return;
       }
+      if (_ticksLeft > 0) _ticksLeft--;
       _syncClock();
     });
   }
@@ -213,13 +221,15 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
     final deadline = _deadline;
     if (deadline == null || _timeExpired || _result != null) return;
     final left = deadline.difference(DateTime.now());
-    if (left <= Duration.zero) {
+    if (left <= Duration.zero || _ticksLeft <= 0) {
       _expire();
       return;
     }
     // Round up: 0:01 stays on the ring until the deadline itself, so the
     // display never reads zero while an answer is still accepted.
-    final seconds = (left.inMilliseconds + 999) ~/ 1000;
+    final deadlineSeconds = (left.inMilliseconds + 999) ~/ 1000;
+    final seconds =
+        deadlineSeconds < _ticksLeft ? deadlineSeconds : _ticksLeft;
     if (mounted && seconds != _remainingSeconds) {
       setState(() => _remainingSeconds = seconds);
     }
