@@ -909,6 +909,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 // order the member picked in.
                 rise(_AppearanceCard(pref: pref, enabled: !_savingDraft)),
                 const SizedBox(height: QsSpace.xl),
+                rise(const _GroupHeader(
+                  icon: Icons.speed_rounded,
+                  title: 'تقليل الأنيميشن',
+                  subtitle: 'حسب الجهاز بيخفف لوحده على الهواتف الضعيفة.',
+                )),
+                const SizedBox(height: QsSpace.sm),
+                rise(const _MotionModeCard()),
+                const SizedBox(height: QsSpace.xl),
               ],
               rise(const _GroupHeader(
                 icon: Icons.apps_rounded,
@@ -1977,6 +1985,44 @@ class _DoorRow extends StatelessWidget {
               ),
             ),
             Icon(Icons.chevron_left_rounded, color: t.inkFaint),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MotionModeCard extends StatelessWidget {
+  const _MotionModeCard();
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return ListenableBuilder(
+      listenable: QsMotionPref.instance,
+      builder: (context, _) => QsCard(
+        padding: const EdgeInsets.all(QsSpace.md),
+        child: Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final (mode, label) in const [
+              (QsMotionMode.auto, 'حسب الجهاز'),
+              (QsMotionMode.full, 'كامل'),
+              (QsMotionMode.reduced, 'مخفف'),
+              (QsMotionMode.off, 'إيقاف'),
+            ])
+              ChoiceChip(
+                label: Text(label),
+                selected: QsMotionPref.instance.mode == mode,
+                selectedColor: const Color(0xFFC8F169),
+                labelStyle: TextStyle(
+                  fontWeight: FontWeight.w800,
+                  color: QsMotionPref.instance.mode == mode
+                      ? const Color(0xFF101014)
+                      : t.ink,
+                ),
+                onSelected: (_) => QsMotionPref.instance.setMode(mode),
+              ),
           ],
         ),
       ),
