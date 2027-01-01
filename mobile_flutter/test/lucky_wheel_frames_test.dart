@@ -108,7 +108,7 @@ Future<void> _render(WidgetTester tester, {required bool dark}) async {
   for (var i = 0; i < 58; i++) {
     await tester.pump(const Duration(milliseconds: 100));
   }
-  expect(find.text('جايزة النهاردة'), findsOneWidget);
+  expect(find.text('جائزتك'), findsOneWidget);
   await _shoot(tester, 'wheel-end-$suffix.png');
   await tester.pump(const Duration(milliseconds: 1800));
 }
