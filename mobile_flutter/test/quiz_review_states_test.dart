@@ -106,7 +106,7 @@ void main() {
 
     expect(find.text('إجابة صحيحة', skipOffstage: false), findsOneWidget);
     expect(find.text('إجابة غير صحيحة', skipOffstage: false), findsOneWidget);
-    expect(find.text('في انتظار التصحيح', skipOffstage: false), findsOneWidget);
+    expect(find.text('مفيش إجابة', skipOffstage: false), findsOneWidget);
     expect(find.text('مش متأكدين من الإجابة', skipOffstage: false), findsOneWidget);
 
     // Nothing was turned into a wrong answer that the server never called wrong.
@@ -179,7 +179,7 @@ void main() {
 
     expect(find.text('في انتظار التصحيح', skipOffstage: false), findsOneWidget);
     expect(find.text('إجابة غير صحيحة', skipOffstage: false), findsNothing);
-    expect(find.text('مش متأكدين من الإجابة', skipOffstage: false), findsNWidgets(3));
+    expect(find.text('مفيش إجابة', skipOffstage: false), findsNWidgets(3));
   });
 
   test('the review payload reads the site\'s own shape', () {

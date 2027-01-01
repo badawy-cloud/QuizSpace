@@ -25,7 +25,8 @@ class MockExamScreen extends StatefulWidget {
 
 enum _Phase { setup, running, result }
 
-class _MockExamScreenState extends State<MockExamScreen> {
+class _MockExamScreenState extends State<MockExamScreen>
+    with WidgetsBindingObserver {
   List<MockExamSubject> _subjects = const [];
   int _allCount = 0;
   bool _loading = true;
@@ -42,6 +43,13 @@ class _MockExamScreenState extends State<MockExamScreen> {
   int _index = 0;
   int _secondsLeft = 0;
   Timer? _timer;
+
+  /// Wall-clock deadline for the running exam. The old tick-counted
+  /// clock paused whenever the app was backgrounded (timers stop), so
+  /// leaving the app handed back free minutes; remaining time is now
+  /// always derived from this instant, including on resume.
+  DateTime? _deadline;
+  int _loadGeneration = 0;
   bool _starting = false;
   bool _scoring = false;
 
@@ -54,13 +62,24 @@ class _MockExamScreenState extends State<MockExamScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadSubjects();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Timers do not run in the background; the deadline does. On the
+    // way back, re-derive the clock at once instead of waiting for
+    // the next tick — an exam whose time ran out while the app was
+    // away expires (and submits) immediately on resume.
+    if (state == AppLifecycleState.resumed) _syncClock();
   }
 
   int get _available => _subject == '__all__'
@@ -72,13 +91,14 @@ class _MockExamScreenState extends State<MockExamScreen> {
   int get _effectiveCount => mockExamClampCount(_count, _available);
 
   Future<void> _loadSubjects() async {
+    final generation = ++_loadGeneration;
     setState(() {
-      _loading = true;
+      _loading = _subjects.isEmpty && _allCount == 0;
       _error = null;
     });
     try {
       final loaded = await widget.repository.loadMockExamSubjects();
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _subjects = loaded.subjects;
         _allCount = loaded.allQuestionCount;
@@ -88,17 +108,25 @@ class _MockExamScreenState extends State<MockExamScreen> {
         }
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
+      final message = error is MobileSessionException
+          ? error.message
+          : 'تعذر تحميل مواد الامتحان التجريبي. تحقق من الاتصال وحاول مرة أخرى.';
       setState(() {
         _loading = false;
-        _error = error is MobileSessionException
-            ? error.message
-            : 'تعذر تحميل مواد الامتحان التجريبي. تحقق من الاتصال وحاول مرة أخرى.';
+        // A failed refresh keeps the setup already on screen; only a
+        // first load with nothing to show gets the full error state.
+        if (_subjects.isEmpty && _allCount == 0) {
+          _error = message;
+        } else {
+          _runError = message;
+        }
       });
     }
   }
 
   void _pickSubject(String subject) {
+    if (_starting) return;
     setState(() {
       _subject = subject;
       if (!_minutesTouched) {
@@ -108,6 +136,7 @@ class _MockExamScreenState extends State<MockExamScreen> {
   }
 
   void _pickCount(int count) {
+    if (_starting) return;
     setState(() {
       _count = count;
       if (!_minutesTouched) {
@@ -135,6 +164,7 @@ class _MockExamScreenState extends State<MockExamScreen> {
         _result = null;
         _phase = _Phase.running;
         _secondsLeft = (_minutes < 1 ? 1 : _minutes) * 60;
+        _deadline = DateTime.now().add(Duration(seconds: _secondsLeft));
         _timeExpired = false;
         _starting = false;
       });
@@ -153,19 +183,31 @@ class _MockExamScreenState extends State<MockExamScreen> {
   void _startTimer() {
     _timer?.cancel();
     if (_secondsLeft <= 0) return;
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted) return;
-      if (_secondsLeft <= 1) {
-        _timer?.cancel();
-        setState(() {
-          _secondsLeft = 0;
-          _timeExpired = true;
-        });
-        _finish();
-      } else {
-        setState(() => _secondsLeft--);
-      }
+    _timer = Timer.periodic(const Duration(milliseconds: 250), (_) {
+      _syncClock();
     });
+  }
+
+  /// Re-derive the remaining time from the deadline. Called by the
+  /// ticker and on resume; expiry freezes answers and submits once
+  /// (a scoring already in flight is left to land on its own).
+  void _syncClock() {
+    if (!mounted || _phase != _Phase.running) return;
+    final deadline = _deadline;
+    if (deadline == null) return;
+    final left = mockExamSecondsUntil(deadline, DateTime.now());
+    if (left > 0) {
+      if (left != _secondsLeft) setState(() => _secondsLeft = left);
+      return;
+    }
+    _timer?.cancel();
+    if (!_timeExpired || _secondsLeft != 0) {
+      setState(() {
+        _secondsLeft = 0;
+        _timeExpired = true;
+      });
+    }
+    if (!_scoring) _finish();
   }
 
   Future<void> _finish() async {
@@ -186,6 +228,7 @@ class _MockExamScreenState extends State<MockExamScreen> {
       );
       if (!mounted) return;
       _timer?.cancel();
+      _deadline = null;
       setState(() {
         _result = result;
         _phase = _Phase.result;
@@ -193,8 +236,18 @@ class _MockExamScreenState extends State<MockExamScreen> {
       });
     } catch (error) {
       if (!mounted) return;
+      // If the deadline passed while scoring was in flight, the retry
+      // is resubmit-as-is: answers stay frozen past the limit.
+      final deadline = _deadline;
+      final expired =
+          deadline != null && !DateTime.now().isBefore(deadline);
+      if (expired) _timer?.cancel();
       setState(() {
         _scoring = false;
+        if (expired) {
+          _secondsLeft = 0;
+          _timeExpired = true;
+        }
         _runError = error is MobileSessionException
             ? error.message
             : 'تعذر تصحيح الامتحان دلوقتي. إجاباتك لسه هنا، دوس تسليم تاني.';
@@ -204,6 +257,7 @@ class _MockExamScreenState extends State<MockExamScreen> {
 
   void _reset() {
     _timer?.cancel();
+    _deadline = null;
     setState(() {
       _phase = _Phase.setup;
       _session = null;
@@ -240,13 +294,17 @@ class _MockExamScreenState extends State<MockExamScreen> {
       scoring: _scoring,
       result: _result,
       runError: _runError,
+      timeExpired: _timeExpired,
       onRetryLoad: _loadSubjects,
       onPickSubject: _pickSubject,
       onPickCount: _pickCount,
-      onMinutesChanged: (minutes) => setState(() {
-        _minutes = minutes.clamp(1, 180);
-        _minutesTouched = true;
-      }),
+      onMinutesChanged: (minutes) {
+        if (_starting) return;
+        setState(() {
+          _minutes = minutes.clamp(1, 180);
+          _minutesTouched = true;
+        });
+      },
       onStart: _start,
       onAnswer: (questionIndex, optionIndex) {
         // Frozen while scoring is in flight (the snapshot already
@@ -254,7 +312,11 @@ class _MockExamScreenState extends State<MockExamScreen> {
         if (_phase != _Phase.running || _scoring || _timeExpired) return;
         setState(() => _answers[questionIndex] = optionIndex);
       },
-      onGoTo: (index) => setState(() => _index = index),
+      onGoTo: (index) {
+        final total = _session?.questions.length ?? 0;
+        if (total == 0) return;
+        setState(() => _index = index.clamp(0, total - 1));
+      },
       onFinish: _finish,
       onReset: _reset,
     );
@@ -263,8 +325,10 @@ class _MockExamScreenState extends State<MockExamScreen> {
 
 enum MockExamPhase { setup, running, result }
 
-/// Pure view for the capture harness and tests.
-class MockExamView extends StatelessWidget {
+/// Pure view for the capture harness and tests. Stateful only for
+/// its own one-at-a-time guards (unanswered-submit confirmation,
+/// paper copy); every exam fact still arrives from the screen.
+class MockExamView extends StatefulWidget {
   const MockExamView({
     super.key,
     required this.loading,
@@ -285,6 +349,7 @@ class MockExamView extends StatelessWidget {
     required this.scoring,
     required this.result,
     required this.runError,
+    this.timeExpired = false,
     required this.onRetryLoad,
     required this.onPickSubject,
     required this.onPickCount,
@@ -314,6 +379,7 @@ class MockExamView extends StatelessWidget {
   final bool scoring;
   final MockExamResult? result;
   final String? runError;
+  final bool timeExpired;
   final VoidCallback onRetryLoad;
   final ValueChanged<String> onPickSubject;
   final ValueChanged<int> onPickCount;
@@ -327,9 +393,85 @@ class MockExamView extends StatelessWidget {
   static const _countChoices = [5, 10, 20, 30];
 
   @override
+  State<MockExamView> createState() => _MockExamViewState();
+}
+
+class _MockExamViewState extends State<MockExamView> {
+  bool _confirmOpen = false;
+  bool _copying = false;
+
+  // Field shorthands so the view body reads as it did when stateless.
+  bool get loading => widget.loading;
+  String? get error => widget.error;
+  List<MockExamSubject> get subjects => widget.subjects;
+  int get allCount => widget.allCount;
+  String get subject => widget.subject;
+  int get count => widget.count;
+  int get minutes => widget.minutes;
+  int get available => widget.available;
+  int get effectiveCount => widget.effectiveCount;
+  MockExamPhase get phase => widget.phase;
+  List<MockExamQuestion> get questions => widget.questions;
+  Map<int, int> get answers => widget.answers;
+  int get index => widget.index;
+  int get secondsLeft => widget.secondsLeft;
+  bool get starting => widget.starting;
+  bool get scoring => widget.scoring;
+  MockExamResult? get result => widget.result;
+  String? get runError => widget.runError;
+  bool get timeExpired => widget.timeExpired;
+  VoidCallback get onRetryLoad => widget.onRetryLoad;
+  ValueChanged<String> get onPickSubject => widget.onPickSubject;
+  ValueChanged<int> get onPickCount => widget.onPickCount;
+  ValueChanged<int> get onMinutesChanged => widget.onMinutesChanged;
+  VoidCallback get onStart => widget.onStart;
+  void Function(int, int) get onAnswer => widget.onAnswer;
+  ValueChanged<int> get onGoTo => widget.onGoTo;
+  VoidCallback get onFinish => widget.onFinish;
+  VoidCallback get onReset => widget.onReset;
+
+  /// Manual submit with blanks left asks first — an accidental tap
+  /// used to hand in a half-empty paper with no way back. The clock
+  /// expiring (or a frozen resubmit after expiry) never asks.
+  Future<void> _requestFinish() async {
+    if (scoring || _confirmOpen) return;
+    final unanswered = questions.length -
+        answers.keys.where((i) => i >= 0 && i < questions.length).length;
+    if (unanswered <= 0 || timeExpired) {
+      onFinish();
+      return;
+    }
+    _confirmOpen = true;
+    try {
+      final confirmed = await QsDialog.show<bool>(
+        context,
+        builder: (_) => _UnansweredSubmitDialog(unanswered: unanswered),
+      );
+      if (confirmed == true && mounted) onFinish();
+    } finally {
+      _confirmOpen = false;
+    }
+  }
+
+  Future<void> _copyPaper(MockExamResult scored) async {
+    if (_copying) return;
+    _copying = true;
+    try {
+      await copyMockExamPaper(questions: questions, result: scored);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('اتنسخت النسخة الورقية')),
+        );
+      }
+    } finally {
+      _copying = false;
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return QsPaper(
-      child: ListView(
+    final list = ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsetsDirectional.fromSTEB(
             QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.xl),
         children: [
@@ -357,7 +499,16 @@ class MockExamView extends StatelessWidget {
               MockExamPhase.result => _resultView(context),
             },
         ],
-      ),
+    );
+    return QsPaper(
+      // Pull-to-refresh only on setup (stale subject counts); during
+      // the exam a stray pull must never reload anything.
+      child: phase == MockExamPhase.setup && !loading
+          ? RefreshIndicator(
+              onRefresh: () async => onRetryLoad(),
+              child: list,
+            )
+          : list,
     );
   }
 
@@ -372,9 +523,9 @@ class MockExamView extends StatelessWidget {
       );
     }
     final choices = [
-      for (final choice in _countChoices)
+      for (final choice in MockExamView._countChoices)
         if (choice <= available) choice,
-      if (available > 0 && available < 30 && !_countChoices.contains(available))
+      if (available > 0 && available < 30 && !MockExamView._countChoices.contains(available))
         available,
     ];
     return QsCard(
@@ -484,7 +635,9 @@ class MockExamView extends StatelessWidget {
     if (questions.isEmpty) return const SizedBox.shrink();
     final currentIndex = index.clamp(0, questions.length - 1);
     final current = questions[currentIndex];
-    final answeredCount = answers.length;
+    final answeredCount = answers.keys
+        .where((i) => i >= 0 && i < questions.length)
+        .length;
     final urgent = secondsLeft <= 60;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -582,7 +735,7 @@ class MockExamView extends StatelessWidget {
                       label: scoring ? 'بيتصحح…' : 'إنهاء وتسليم',
                       icon: scoring ? null : Icons.fact_check_rounded,
                       busy: scoring,
-                      onPressed: scoring ? null : onFinish,
+                      onPressed: scoring ? null : _requestFinish,
                     ),
             ),
           ],
@@ -592,7 +745,7 @@ class MockExamView extends StatelessWidget {
           QsGhostButton(
             label: scoring ? 'بيتصحح…' : 'إنهاء وتسليم دلوقتي',
             icon: Icons.fact_check_rounded,
-            onPressed: scoring ? null : onFinish,
+            onPressed: scoring ? null : _requestFinish,
           ),
         ],
         const SizedBox(height: QsSpace.md),
@@ -627,7 +780,10 @@ class MockExamView extends StatelessWidget {
         QsCard(
           child: Row(
             children: [
-              QsScoreRing(percent: scored.percent, caption: 'نتيجتك', size: 118),
+              QsScoreRing(
+                  percent: scored.percent.clamp(0, 100),
+                  caption: 'نتيجتك',
+                  size: 118),
               const SizedBox(width: QsSpace.md),
               Expanded(
                 child: Column(
@@ -636,11 +792,11 @@ class MockExamView extends StatelessWidget {
                     Text('نتيجة الامتحان التجريبي', style: QsType.cardTitle(t)),
                     const SizedBox(height: 4),
                     Text(
-                      'صحيحة: ${scored.correct} من ${scored.total}',
+                      'صحيحة: ${scored.correct.clamp(0, scored.total < 0 ? 0 : scored.total)} من ${scored.total < 0 ? 0 : scored.total}',
                       style: QsType.small(t),
                     ),
                     Text(
-                      'خاطئة: ${scored.wrong} · بدون إجابة: ${scored.unanswered}',
+                      'خاطئة: ${scored.wrong < 0 ? 0 : scored.wrong} · بدون إجابة: ${scored.unanswered < 0 ? 0 : scored.unanswered}',
                       style: QsType.small(t),
                     ),
                   ],
@@ -659,14 +815,7 @@ class MockExamView extends StatelessWidget {
         QsGhostButton(
           label: 'انسخ نسخة ورقية مع مفتاح الإجابات',
           icon: Icons.content_copy_rounded,
-          onPressed: () async {
-            await copyMockExamPaper(questions: questions, result: scored);
-            if (context.mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('اتنسخت النسخة الورقية')),
-              );
-            }
-          },
+          onPressed: _copying ? null : () => _copyPaper(scored),
         ),
         const SizedBox(height: QsSpace.lg),
         const QsSectionHeader(
@@ -1024,27 +1173,87 @@ class _RunError extends StatelessWidget {
   }
 }
 
-/// Copies the exam as a paper sheet (questions, then the answer key when
-/// scored) — the phone's stand-in for the web's print button.
-Future<void> copyMockExamPaper({
+class _UnansweredSubmitDialog extends StatelessWidget {
+  const _UnansweredSubmitDialog({required this.unanswered});
+
+  final int unanswered;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('لسه فيه أسئلة فاضية', style: QsType.title(t)),
+        const SizedBox(height: QsSpace.sm),
+        Text(
+          'فيه $unanswered سؤال من غير إجابة. لو سلّمت دلوقتي هيتحسبوا بدون إجابة ومش هينفع ترجع تعدّل.',
+          style: QsType.small(t).copyWith(height: 1.6),
+        ),
+        const SizedBox(height: QsSpace.lg),
+        QsPrimaryButton(
+          label: 'ارجع أكمل',
+          onPressed: () => Navigator.of(context).pop(false),
+        ),
+        const SizedBox(height: QsSpace.sm),
+        QsGhostButton(
+          label: 'سلّم برضه',
+          onPressed: () => Navigator.of(context).pop(true),
+        ),
+      ],
+    );
+  }
+}
+
+/// Seconds left until [deadline] at [now], rounded up so a fresh
+/// minute reads as a full minute; never negative. The exam clock is
+/// derived from the deadline, so background time counts against it.
+int mockExamSecondsUntil(DateTime deadline, DateTime now) {
+  final millis = deadline.difference(now).inMilliseconds;
+  if (millis <= 0) return 0;
+  return (millis + 999) ~/ 1000;
+}
+
+/// The exam as a paper sheet (questions, then the answer key when
+/// scored). Options past the eight Arabic letters fall back to their
+/// number, and an out-of-range correct index prints «—» instead of
+/// crashing the copy (both happened with server-dealt papers).
+String mockExamPaperText({
   required List<MockExamQuestion> questions,
   MockExamResult? result,
-}) async {
+}) {
   const letters = ['أ', 'ب', 'ج', 'د', 'هـ', 'و', 'ز', 'ح'];
+  String mark(int optionIndex) =>
+      optionIndex >= 0 && optionIndex < letters.length
+          ? letters[optionIndex]
+          : '${optionIndex + 1}';
   final buffer = StringBuffer('امتحان تجريبي\n');
   for (var i = 0; i < questions.length; i++) {
     buffer.writeln('\n${i + 1}. ${questions[i].text}');
     for (var j = 0; j < questions[i].options.length; j++) {
-      buffer.writeln('   ${letters[j]}) ${questions[i].options[j]}');
+      buffer.writeln('   ${mark(j)}) ${questions[i].options[j]}');
     }
   }
   if (result != null) {
     buffer.writeln('\nمفتاح الإجابات');
     for (var i = 0; i < result.review.length; i++) {
       final correctIndex = result.review[i].correctIndex;
-      buffer.writeln(
-          '${i + 1}: ${correctIndex == null ? '—' : letters[correctIndex]}');
+      final inRange = correctIndex != null &&
+          correctIndex >= 0 &&
+          i < questions.length &&
+          correctIndex < questions[i].options.length;
+      buffer.writeln('${i + 1}: ${inRange ? mark(correctIndex) : '—'}');
     }
   }
-  await Clipboard.setData(ClipboardData(text: buffer.toString()));
+  return buffer.toString();
 }
+
+/// Copies the exam as a paper sheet — the phone's stand-in for the
+/// web's print button.
+Future<void> copyMockExamPaper({
+  required List<MockExamQuestion> questions,
+  MockExamResult? result,
+}) =>
+    Clipboard.setData(ClipboardData(
+        text: mockExamPaperText(questions: questions, result: result)));

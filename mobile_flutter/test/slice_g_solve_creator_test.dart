@@ -88,7 +88,7 @@ void main() {
       'flashcards flip to the answer, page both ways, and score nothing',
       (tester) async {
     var selects = 0;
-    final answers = <String?>[null, null];
+    final answers = <String?>['القاهرة', null];
     await _openSolve(tester,
         quiz: _quiz(), answers: answers, onSelect: (_) => selects++);
 
@@ -121,7 +121,7 @@ void main() {
 
     // Studying recorded nothing.
     expect(selects, 0);
-    expect(answers, [null, null]);
+    expect(answers, ['القاهرة', null]);
     expect(tester.takeException(), isNull);
   });
 

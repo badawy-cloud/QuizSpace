@@ -62,7 +62,8 @@ class QuizSolveScreen extends StatefulWidget {
   State<QuizSolveScreen> createState() => _QuizSolveScreenState();
 }
 
-class _QuizSolveScreenState extends State<QuizSolveScreen> {
+class _QuizSolveScreenState extends State<QuizSolveScreen>
+    with WidgetsBindingObserver {
   QuizDetailModel? _quiz;
   List<String?> _answers = const [];
 
@@ -87,6 +88,21 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
   Map<String, dynamic>? _result;
   Timer? _ticker;
   int _remainingSeconds = 0;
+
+  /// The wall-clock moment the paper closes. The countdown is derived
+  /// from this deadline, never counted tick by tick: Android suspends
+  /// timers while the app sits in the background, and a tick counter
+  /// would hand that background time back as free solving time.
+  DateTime? _deadline;
+
+  /// The attempt stored but its written answers did not
+  /// (`essays_stored == false`): the result screen keeps a resubmit
+  /// door open, reusing [_attemptKey] so nothing double-counts.
+  bool _essaysNotStored = false;
+
+  /// One exit dialog at a time: the «خروج» button and the system back
+  /// both land in [_confirmExit], and a double tap stacked two dialogs.
+  bool _exitDialogOpen = false;
   // One key per solve attempt. A retry of this attempt reuses it, so a save that
   // landed on the server but timed out here returns the stored completion
   // instead of writing a second one and paying the points twice.
@@ -121,13 +137,23 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _load();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _ticker?.cancel();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Back from the background: the ticker may have been suspended the
+    // whole time, so settle the clock against the deadline at once —
+    // including expiring (and auto-submitting) if it passed out there.
+    if (state == AppLifecycleState.resumed) _syncClock();
   }
 
   Future<void> _load() async {
@@ -166,23 +192,52 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
 
   void _startTimer() {
     _ticker?.cancel();
-    if (_remainingSeconds <= 0) return;
+    if (_remainingSeconds <= 0) {
+      _deadline = null;
+      return;
+    }
+    _deadline = DateTime.now().add(Duration(seconds: _remainingSeconds));
     _ticker = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (!mounted) {
         timer.cancel();
         return;
       }
-      if (_remainingSeconds <= 1) {
-        timer.cancel();
-        setState(() {
-          _remainingSeconds = 0;
-          _timeExpired = true;
-        });
-        _submit();
-        return;
-      }
-      setState(() => _remainingSeconds -= 1);
+      _syncClock();
     });
+  }
+
+  /// Recomputes the remaining time from the deadline. Called every tick,
+  /// on resume, and before any answer is accepted, so time spent in the
+  /// background counts against the paper exactly like foreground time.
+  void _syncClock() {
+    final deadline = _deadline;
+    if (deadline == null || _timeExpired || _result != null) return;
+    final left = deadline.difference(DateTime.now());
+    if (left <= Duration.zero) {
+      _expire();
+      return;
+    }
+    // Round up: 0:01 stays on the ring until the deadline itself, so the
+    // display never reads zero while an answer is still accepted.
+    final seconds = (left.inMilliseconds + 999) ~/ 1000;
+    if (mounted && seconds != _remainingSeconds) {
+      setState(() => _remainingSeconds = seconds);
+    }
+  }
+
+  void _expire() {
+    if (_timeExpired) return;
+    _ticker?.cancel();
+    if (mounted) {
+      setState(() {
+        _remainingSeconds = 0;
+        _timeExpired = true;
+      });
+    } else {
+      _remainingSeconds = 0;
+      _timeExpired = true;
+    }
+    _submit();
   }
 
   void _selectAnswer(String answer, [int? tappedIndex]) {
@@ -190,6 +245,7 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
     // behaves: the choice is fixed, the feedback is fixed with it, and a later
     // tap cannot change either. Daily quizzes are the exception on the site and
     // are handled where the option colours are drawn.
+    _syncClock();
     if (_timeExpired || _submitting) return;
     if (_answers[_page] != null) return;
     final question = _quiz?.questions[_page];
@@ -240,17 +296,39 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
     }
     var answered = false;
     try {
+      final question = _quiz?.questions[page];
       final check = await widget.repository.checkAnswer(
         quizId: widget.quizId,
-        questionIndex: page,
-        selectedIndex: selectedIndex,
+        // Server positions: a filtered-out malformed question or a
+        // compacted blank option shifts local pages/options, and the
+        // server must be asked about the row it actually stored.
+        questionIndex: question?.serverIndex ?? page,
+        selectedIndex: question?.serverOptionIndex(selectedIndex) ??
+            selectedIndex,
       );
       if (check != null) {
         answered = true;
         if (mounted) {
           setState(() {
             _verdicts[page] = check.correct;
-            if (check.hasReveal) _reveals[page] = check;
+            if (check.hasReveal) {
+              // The reveal index counts server option positions; the
+              // screen paints local (compacted) positions.
+              final localReveal = check.correctIndex == null ||
+                      question == null
+                  ? check.correctIndex
+                  : question.originalOptionIndexes
+                      .indexOf(check.correctIndex!);
+              _reveals[page] = QuizAnswerCheck(
+                correct: check.correct,
+                correctIndex:
+                    localReveal != null && localReveal >= 0
+                        ? localReveal
+                        : null,
+                correctAnswer: check.correctAnswer,
+                explanation: check.explanation,
+              );
+            }
           });
         }
       }
@@ -282,6 +360,7 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
   Future<void> _next() async {
     final quiz = _quiz;
     if (quiz == null) return;
+    _syncClock();
     // Time is out and the automatic submit did not land: this button
     // is the retry, from whichever page the clock stopped on — an
     // unanswered page must not trap the attempt with no way to save.
@@ -308,6 +387,7 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
   }
 
   void _answerEssay(int page, String text) {
+    _syncClock();
     if (_timeExpired || _submitting) return;
     if (page < 0 || page >= _answers.length) return;
     final wasAnswered = _answers[page] != null;
@@ -335,7 +415,9 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
         index++) {
       if (!quiz.questions[index].isEssay) continue;
       final written = (_answers[index] ?? '').trim();
-      if (written.isNotEmpty) essays[index] = written;
+      if (written.isNotEmpty) {
+        essays[quiz.questions[index].serverIndex ?? index] = written;
+      }
     }
     return essays;
   }
@@ -345,9 +427,25 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
     if (quiz == null || _submitting) return;
     setState(() => _submitting = true);
     try {
+      // Answers in server positions: filtered-out malformed questions
+      // keep their slot as null so every later answer stays on its row.
+      final alignedAnswers = <String?>[
+        for (var i = 0; i < quiz.questions.length; i++)
+          i < _answers.length ? _answers[i] : null,
+      ];
+      var serverLength = quiz.questions.length;
+      for (final question in quiz.questions) {
+        final position = (question.serverIndex ?? -1) + 1;
+        if (position > serverLength) serverLength = position;
+      }
+      final serverAnswers = List<String?>.filled(serverLength, null);
+      for (var i = 0; i < quiz.questions.length; i++) {
+        serverAnswers[quiz.questions[i].serverIndex ?? i] =
+            alignedAnswers[i];
+      }
       final result = await widget.repository.submitQuizAttempt(
         quizId: quiz.id,
-        answers: _answers,
+        answers: serverAnswers,
         clientAttemptKey: _attemptKey,
         essayAnswers: _essayAnswers(),
       );
@@ -356,6 +454,13 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
       setState(() {
         _result = result;
         _submitting = false;
+        // A queued offline attempt carries its essay answers in the
+        // outbox with it, so only a stored attempt that reports the
+        // essays missing keeps the resubmit door open — and only when
+        // something was actually written.
+        _essaysNotStored = result['queued_offline'] != true &&
+            result['essays_stored'] == false &&
+            _essayAnswers().isNotEmpty;
       });
       if (result['queued_offline'] == true) {
         // Solved with no connection: the score above is the phone's
@@ -371,13 +476,14 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
         );
         return;
       }
-      if (result['essays_stored'] == false) {
+      if (_essaysNotStored) {
         // The attempt landed, the written answers did not. Say so instead of
-        // showing a review that looks like the student wrote nothing.
+        // showing a review that looks like the student wrote nothing, and
+        // point at the resubmit door the result screen now keeps open.
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text(
-              'المحاولة اتحفظت، بس الإجابة المقالية مش متسجلة. ابعت الاختبار تاني.',
+              'المحاولة اتحفظت، بس الإجابة المقالية مش متسجلة. دوس «ابعت الإجابة المقالية تاني» تحت النتيجة.',
             ),
           ),
         );
@@ -448,11 +554,15 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
         final key = item.keyIndex;
         if (key == null) continue;
         final chosen = index < _answers.length ? _answers[index] : null;
-        if (chosen == null) continue;
-        final chosenIndex = _selectedIndexes[index] ??
-            quiz.questions[index].options.indexOf(chosen);
-        if (chosenIndex < 0) continue;
-        verdicts[index] = chosenIndex == key;
+        // An unanswered question still earns its reveal in the review:
+        // the attempt is stored, so withholding the right answer only
+        // punishes the learner who ran out of time. Only the verdict
+        // needs a pick.
+        final chosenIndex = chosen == null
+            ? -1
+            : _selectedIndexes[index] ??
+                quiz.questions[index].options.indexOf(chosen);
+        if (chosenIndex >= 0) verdicts[index] = chosenIndex == key;
         // The review carries the same reveal the check does; keeping it here
         // means a question answered before a check could land still shows its
         // right answer and explanation in the report.
@@ -495,11 +605,15 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
   /// draft — so a stray tap on «خروج» or the system back asks first
   /// once anything is answered. An untouched paper exits silently.
   Future<void> _confirmExit() async {
+    if (_exitDialogOpen) return;
     if (!_hasUnsavedAnswers) {
       Navigator.of(context).pop();
       return;
     }
-    final leave = await showDialog<bool>(
+    _exitDialogOpen = true;
+    final bool? leave;
+    try {
+      leave = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('تخرج من الاختبار؟'),
@@ -517,7 +631,10 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
           ),
         ],
       ),
-    );
+      );
+    } finally {
+      _exitDialogOpen = false;
+    }
     if (leave == true && mounted) Navigator.of(context).pop();
   }
 
@@ -603,6 +720,12 @@ class _QuizSolveScreenState extends State<QuizSolveScreen> {
           ),
         ),
         challenge: widget.challenge,
+        essaysNotStored: _essaysNotStored,
+        resubmitting: _submitting,
+        // Same attempt, same key: the server returns the stored
+        // completion and stores the written answers with it instead
+        // of writing a second attempt.
+        onResubmitEssays: _submit,
         onExit: () => Navigator.of(context).pop(),
       );
     }
@@ -760,6 +883,19 @@ class _QuizSolveViewState extends State<QuizSolveView> {
         _flipped = false;
       }
     });
+  }
+
+  @override
+  void didUpdateWidget(covariant QuizSolveView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // The clock ran out while studying the deck: cards mode hides the
+    // bottom bar, so an auto-submit that failed would trap the attempt
+    // with no retry door. Land back on «حل», where the bar is the
+    // submit retry from any page.
+    if (widget.timeExpired && !oldWidget.timeExpired && _mode == 1) {
+      _mode = 0;
+      _flipped = false;
+    }
   }
 
   void _moveCard(int delta) {
@@ -992,7 +1128,10 @@ class _QuizSolveViewState extends State<QuizSolveView> {
                       : _SolveBody(key: const ValueKey('solve'), view: widget),
                 ),
               ),
-              if (!inCards) _SolveBottomBar(view: widget),
+              // Expired time keeps the bar even in cards mode: it is the
+              // submit retry, and hiding it traps a failed auto-submit.
+              if (!inCards || widget.timeExpired)
+                _SolveBottomBar(view: widget),
             ],
           ),
         ),
@@ -1252,6 +1391,10 @@ class _SolveBody extends StatelessWidget {
                         ? (view.answers[page] ?? '')
                         : '',
                     onChanged: view.onEssayChanged,
+                    // After expiry (or while saving) keystrokes would be
+                    // discarded by the screen; the field must say so by
+                    // refusing them, not by silently eating them.
+                    enabled: !view.timeExpired && !view.submitting,
                   ),
                 for (var i = 0; i < question.options.length; i++)
                   Padding(
@@ -1797,6 +1940,12 @@ class _FlashcardsDeck extends StatelessWidget {
   /// still the server's alone.
   String? _revealedAnswer(QuizQuestionModel question) {
     if (question.isEssay) return null;
+    // The entered quiz's offline pack carries the key on the device, so
+    // the model here may hold correctIndex/correctAnswer before the
+    // learner has answered anything. Flipping the card must not print
+    // that key for an unanswered question — the reveal is earned by
+    // answering first, in «حل», and only then may the deck show it.
+    if (index >= answers.length || answers[index] == null) return null;
     // Daily quizzes are server-only until the submission is verified:
     // the deck must not become a side door to the key.
     if (quiz.id.trim().toLowerCase().startsWith('daily-')) return null;
@@ -2295,6 +2444,9 @@ class QuizResultView extends StatefulWidget {
     this.onRateQuestion,
     this.onOpenErrorBank,
     this.challenge = false,
+    this.essaysNotStored = false,
+    this.resubmitting = false,
+    this.onResubmitEssays,
   });
 
   /// The attempt answered a friend's challenge link; the share text
@@ -2338,6 +2490,18 @@ class QuizResultView extends StatefulWidget {
   /// questions were just filed.
   final VoidCallback? onOpenErrorBank;
 
+  /// The attempt stored but its written answers did not. The result
+  /// keeps a resubmit door instead of telling the learner to resend
+  /// from a screen that no longer exists.
+  final bool essaysNotStored;
+
+  /// A resubmit is in flight; the door shows it and refuses a second tap.
+  final bool resubmitting;
+
+  /// Resends the same attempt (same client attempt key upstream), so
+  /// the written answers land on the stored completion.
+  final Future<void> Function()? onResubmitEssays;
+
   @override
   State<QuizResultView> createState() => _QuizResultViewState();
 }
@@ -2366,21 +2530,50 @@ class _QuizResultViewState extends State<QuizResultView> {
     });
   }
 
-  int get _score => int.tryParse('${widget.result['score'] ?? 0}') ?? 0;
+  /// Result numbers arrive as ints, doubles or strings depending on the
+  /// door they came through ('7.0' included): parse through double so a
+  /// decimal spelling never reads as zero.
+  static int _resultInt(Object? value) {
+    if (value is num) return value.round();
+    return double.tryParse('${value ?? ''}'.trim())?.round() ?? 0;
+  }
+
+  int get _score {
+    final raw = _resultInt(widget.result['score']);
+    if (raw < 0) return 0;
+    // A score above its own denominator is a counting bug upstream,
+    // never something to print («8 من أصل 6»).
+    final total = _total;
+    return total > 0 && raw > total ? total : raw;
+  }
+
+  int get _reportedTotal => _resultInt(widget.result['total_questions']);
 
   int get _total {
-    final parsed =
-        int.tryParse('${widget.result['total_questions'] ?? 0}') ?? 0;
+    final parsed = _reportedTotal;
     return parsed > 0 ? parsed : widget.quiz.questions.length;
   }
 
   /// A written answer nobody has graded yet. While one exists there is no final
   /// score to print, so the screen says that instead of a number the person
-  /// would read as their mark.
-  bool get _hasPendingEssay => widget.essayQuestions.isNotEmpty;
+  /// would read as their mark. A blank essay is not pending anything:
+  /// nobody will ever grade an empty page, so it must not hold the
+  /// result at «بانتظار التصحيح» forever.
+  bool get _hasPendingEssay => widget.essayQuestions.any(
+        (index) =>
+            index < widget.answers.length &&
+            (widget.answers[index] ?? '').trim().isNotEmpty,
+      );
 
   /// What the objective part can honestly claim: the questions that had a key.
   int get _objectiveTotal {
+    // A queued offline result already reports the objective count as
+    // its total (the pack's local score excludes essays); subtracting
+    // the essays again printed «8 من أصل 6». Only a server total,
+    // which counts every question, needs the subtraction.
+    if (widget.result['queued_offline'] == true && _reportedTotal > 0) {
+      return _reportedTotal;
+    }
     final objective = _total - widget.essayQuestions.length;
     return objective < 0 ? 0 : objective;
   }
@@ -2563,10 +2756,13 @@ class _QuizResultViewState extends State<QuizResultView> {
                                         semanticsLabel: '$_score',
                                       ),
                                       const SizedBox(width: 6),
-                                      Text(
+                                      Flexible(
+                                        child: Text(
                                           'من أصل $_objectiveTotal صحيح في الجزء الموضوعي',
+                                          textAlign: TextAlign.center,
                                           style: QsType.small(t),
                                         ),
+                                      ),
                                     ],
                                   ),
                                 ],
@@ -2628,6 +2824,50 @@ class _QuizResultViewState extends State<QuizResultView> {
                                 ),
                             ),
                           ),
+                          if (widget.essaysNotStored &&
+                              widget.onResubmitEssays != null) ...[
+                            const SizedBox(height: QsSpace.lg),
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(QsSpace.md),
+                              decoration: BoxDecoration(
+                                color: t.brick.withValues(
+                                  alpha: t.isDark ? .18 : .10,
+                                ),
+                                borderRadius:
+                                    BorderRadius.circular(QsRadius.tile),
+                                border: Border.all(
+                                  color: t.brick.withValues(alpha: .4),
+                                ),
+                              ),
+                              child: Column(
+                                crossAxisAlignment:
+                                    CrossAxisAlignment.stretch,
+                                children: [
+                                  Text(
+                                    'المحاولة اتحفظت، بس إجابتك المقالية لسه مش متسجلة. ابعتها تاني من هنا — نفس المحاولة، مش هتتحسب مرتين.',
+                                    textAlign: TextAlign.center,
+                                    style: QsType.small(t).copyWith(
+                                      color: t.ink,
+                                      fontWeight: FontWeight.w700,
+                                      height: 1.6,
+                                    ),
+                                  ),
+                                  const SizedBox(height: QsSpace.sm),
+                                  QsPrimaryButton(
+                                    label: widget.resubmitting
+                                        ? 'بيتبعت…'
+                                        : 'ابعت الإجابة المقالية تاني',
+                                    icon: Icons.send_rounded,
+                                    busy: widget.resubmitting,
+                                    onPressed: widget.resubmitting
+                                        ? null
+                                        : () => widget.onResubmitEssays!(),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
                           const SizedBox(height: QsSpace.lg),
                           QsGhostButton(
                             label: _reviewOpen
@@ -2791,8 +3031,12 @@ class _ReviewCard extends StatelessWidget {
         ? -1
         : chosenIndex ?? question.options.indexOf(chosen);
     final correct = verdict == true;
-    final pending = essay && verdict == null;
-    final unknown = verdict == null && !essay;
+    final wroteEssay = (answer ?? '').trim().isNotEmpty;
+    // A blank essay waits for nobody: it is unanswered, not pending.
+    final pending = essay && verdict == null && wroteEssay;
+    final blankEssay = essay && verdict == null && !wroteEssay;
+    final unanswered = !essay && chosen == null;
+    final unknown = verdict == null && !essay && !unanswered;
     // The right option, from the server's reveal only.
     final rawRevealed = reveal?.correctIndex;
     final revealedIndex = rawRevealed != null &&
@@ -2814,25 +3058,29 @@ class _ReviewCard extends StatelessWidget {
         (correctAnswer ?? '').isNotEmpty ? correctAnswer! : revealText;
     final label = pending
         ? 'في انتظار التصحيح'
-        : unknown
-            ? 'مش متأكدين من الإجابة'
-            : correct
-                ? 'إجابة صحيحة'
-                : 'إجابة غير صحيحة';
+        : blankEssay || unanswered
+            ? 'مفيش إجابة'
+            : unknown
+                ? 'مش متأكدين من الإجابة'
+                : correct
+                    ? 'إجابة صحيحة'
+                    : 'إجابة غير صحيحة';
     final tone = pending
         ? t.accent
-        : unknown
+        : blankEssay || unanswered || unknown
             ? t.inkSoft
             : correct
                 ? t.success
                 : t.brick;
     final icon = pending
         ? Icons.hourglass_top_rounded
-        : unknown
-            ? Icons.help_outline_rounded
-            : correct
-                ? Icons.check_circle_rounded
-                : Icons.cancel_rounded;
+        : blankEssay || unanswered
+            ? Icons.remove_circle_outline_rounded
+            : unknown
+                ? Icons.help_outline_rounded
+                : correct
+                    ? Icons.check_circle_rounded
+                    : Icons.cancel_rounded;
     return QsCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2923,7 +3171,9 @@ class _ReviewCard extends StatelessWidget {
                 ],
               ),
             ),
-          if (verdict == false && revealText.isNotEmpty) ...[
+          // Wrong or never answered: after submit the right answer is
+          // the learner's to read either way.
+          if (verdict != true && revealText.isNotEmpty) ...[
             const SizedBox(height: QsSpace.sm),
             _AnswerRevealNote(correctAnswer: revealText, explanation: ''),
           ],
@@ -2968,11 +3218,16 @@ class _EssayField extends StatefulWidget {
     required this.page,
     required this.initialText,
     this.onChanged,
+    this.enabled = true,
   });
 
   final int page;
   final String initialText;
   final void Function(int page, String text)? onChanged;
+
+  /// False once the clock ran out or the attempt is saving: the text
+  /// stays readable, but nothing typed here could be kept.
+  final bool enabled;
 
   @override
   State<_EssayField> createState() => _EssayFieldState();
@@ -3005,14 +3260,18 @@ class _EssayFieldState extends State<_EssayField> {
         const SizedBox(height: QsSpace.sm),
         TextField(
           controller: _controller,
+          enabled: widget.enabled,
           minLines: 4,
           maxLines: 10,
           maxLength: 4000,
           textDirection: TextDirection.rtl,
           onChanged: (value) => widget.onChanged?.call(widget.page, value),
-          decoration: const InputDecoration(
+          decoration: InputDecoration(
             hintText: 'اكتب إجابتك هنا…',
             alignLabelWithHint: true,
+            helperText: widget.enabled
+                ? null
+                : 'الوقت خلص، والإجابة اتقفلت على اللي اتكتب.',
           ),
         ),
       ],
@@ -3145,7 +3404,8 @@ String resultShareText({
   String quizId = '',
   bool challenge = false,
 }) {
-  final percent = total > 0 ? (score * 100 / total).round() : 0;
+  final percent =
+      total > 0 ? (score * 100 / total).round().clamp(0, 100) : 0;
   final link = quizId.isEmpty
       ? ''
       : ' ${quizChallengeUrl(quizId, challenge: challenge)}';
@@ -3197,9 +3457,11 @@ String printableResultHtml({
     final essay = essayQuestions.contains(index) || question.isEssay;
     final verdict = verdicts[index];
     final state = essay
-        ? '<span class="wait">في انتظار التصحيح</span>'
+        ? ((answer ?? '').trim().isEmpty
+            ? 'مفيش إجابة مكتوبة'
+            : '<span class="wait">في انتظار التصحيح</span>')
         : verdict == null
-            ? 'مش متأكدين من الإجابة'
+            ? (answer == null ? 'مفيش إجابة' : 'مش متأكدين من الإجابة')
             : verdict
                 ? '<span class="ok">إجابة صحيحة</span>'
                 : '<span class="bad">إجابة غير صحيحة</span>';
@@ -3290,8 +3552,9 @@ class _ResultShareSheetState extends State<_ResultShareSheet> {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final percent =
-        widget.total > 0 ? (widget.score * 100 / widget.total).round() : 0;
+    final percent = widget.total > 0
+        ? (widget.score * 100 / widget.total).round().clamp(0, 100)
+        : 0;
     return SingleChildScrollView(
       child: Column(
         mainAxisSize: MainAxisSize.min,

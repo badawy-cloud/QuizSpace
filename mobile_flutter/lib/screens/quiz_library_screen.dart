@@ -7,6 +7,8 @@
 // adds no dependency silently — so sharing is a [QsSheet] carrying the
 // quiz's public URL with copy-link (clipboard) and open-in-browser
 // (url_launcher, already a dependency) actions.
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -41,80 +43,210 @@ class _QuizLibraryScreenState extends State<QuizLibraryScreen> {
 
   /// Saved-quiz state for the card bookmark buttons, same wiring as
   /// discover: no button until the server answers.
-  late final BookmarkToggle _bookmarks = BookmarkToggle(widget.repository);
+  late BookmarkToggle _bookmarks = BookmarkToggle(widget.repository);
   Object? _error;
   bool _loading = true;
+  int _loadGeneration = 0;
+  Future<void>? _loadInFlight;
+  StreamSubscription<dynamic>? _authSubscription;
+  String? _knownUid;
+
+  /// Quizzes deleted during this screen's life; a stale refresh
+  /// snapshot must never resurrect them.
+  final Set<String> _deletedIds = {};
+  final Set<String> _deleting = {};
+  bool _sheetOpen = false;
+  bool _dialogOpen = false;
+  bool _editBusy = false;
+  DateTime? _lastOpenAt;
+
+  String? get _currentUid {
+    try {
+      final uid = widget.repository.currentUser?.uid;
+      return (uid == null || uid.isEmpty) ? null : uid;
+    } catch (_) {
+      return null;
+    }
+  }
 
   @override
   void initState() {
     super.initState();
+    _knownUid = _currentUid;
+    // The shell is keyed by uid, so an account switch normally
+    // recreates this screen; this listener is the belt to that
+    // brace for any host that keeps it mounted across accounts —
+    // the previous member's quizzes must never stay on screen.
+    try {
+      _authSubscription = widget.repository.authChanges.listen((user) {
+        final uid = (user?.uid ?? '').isEmpty ? null : user!.uid;
+        if (uid == _knownUid) return;
+        _knownUid = uid;
+        _resetForAccount();
+      }, onError: (_) {});
+    } catch (_) {
+      _authSubscription = null;
+    }
     _load();
+    _loadBookmarks();
+  }
+
+  @override
+  void didUpdateWidget(QuizLibraryScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.repository != widget.repository) {
+      _bookmarks = BookmarkToggle(widget.repository);
+      _knownUid = _currentUid;
+      _resetForAccount();
+    }
+  }
+
+  @override
+  void dispose() {
+    _authSubscription?.cancel();
+    super.dispose();
+  }
+
+  void _resetForAccount() {
+    _loadGeneration++;
+    _loadInFlight = null;
+    _deletedIds.clear();
+    _bookmarks.reset();
+    if (!mounted) return;
+    setState(() {
+      _profile = null;
+      _error = null;
+      _loading = true;
+    });
+    _load(force: true);
+    _loadBookmarks();
+  }
+
+  void _loadBookmarks() {
     _bookmarks.load(() {
       if (mounted) setState(() {});
     });
   }
 
-  int _loadGeneration = 0;
-
-  Future<void> _load() async {
+  Future<void> _load({bool force = false}) {
+    // Duplicate refresh taps coalesce onto the in-flight load;
+    // forced loads (account switch, edit/delete return) supersede.
+    final inFlight = _loadInFlight;
+    if (inFlight != null && !force) return inFlight;
     final generation = ++_loadGeneration;
+    // A bookmark load that failed earlier gets another chance on
+    // every refresh instead of hiding the save buttons for good.
+    if (!_bookmarks.ready) _loadBookmarks();
     if (mounted) {
       setState(() {
         _loading = _profile == null;
-        _error = null;
+        if (_profile == null) _error = null;
       });
     }
+    final future = () async {
+      try {
+        final profile = await widget.repository.loadOwnProfile();
+        if (mounted && generation == _loadGeneration) {
+          setState(() {
+            _profile = profile;
+            _error = null;
+          });
+        }
+      } catch (error) {
+        if (mounted && generation == _loadGeneration) {
+          // With a list already on screen the error becomes a
+          // banner over it (see the view), never a full error
+          // hiding the member's quizzes.
+          setState(() => _error = error);
+        }
+      } finally {
+        if (mounted && generation == _loadGeneration) {
+          setState(() => _loading = false);
+        }
+        if (generation == _loadGeneration) _loadInFlight = null;
+      }
+    }();
+    _loadInFlight = future;
+    return future;
+  }
+
+  void _openQuiz(String quizId) {
+    final hook = widget.onOpenQuiz;
+    if (hook == null) return;
+    // Duplicate card taps stacked two solve routes; the shell hook
+    // gives no future to await, so it is debounced.
+    final now = DateTime.now();
+    if (_lastOpenAt != null &&
+        now.difference(_lastOpenAt!) < const Duration(milliseconds: 800)) {
+      return;
+    }
+    _lastOpenAt = now;
+    hook(quizId);
+  }
+
+  Future<void> _showTakers(QuizModel quiz) async {
+    if (_sheetOpen) return;
+    _sheetOpen = true;
     try {
-      final profile = await widget.repository.loadOwnProfile();
-      if (mounted && generation == _loadGeneration) {
-        setState(() => _profile = profile);
-      }
-    } catch (error) {
-      if (mounted && generation == _loadGeneration) {
-        setState(() => _error = error);
-      }
+      await QsSheet.show<void>(context,
+          builder: (_) =>
+              QuizTakersSheet(repository: widget.repository, quiz: quiz));
     } finally {
-      if (mounted && generation == _loadGeneration) {
-        setState(() => _loading = false);
-      }
+      _sheetOpen = false;
     }
   }
 
-  void _showTakers(QuizModel quiz) {
-    QsSheet.show<void>(context,
-        builder: (_) =>
-            QuizTakersSheet(repository: widget.repository, quiz: quiz));
-  }
-
-  void _share(QuizModel quiz) {
-    QsSheet.show<void>(context, builder: (_) => QuizShareSheet(quiz: quiz));
+  Future<void> _share(QuizModel quiz) async {
+    if (_sheetOpen) return;
+    _sheetOpen = true;
+    try {
+      await QsSheet.show<void>(context,
+          builder: (_) => QuizShareSheet(quiz: quiz));
+    } finally {
+      _sheetOpen = false;
+    }
   }
 
   /// The maker's own editor, exactly as Discover opens it: the creator
   /// screen with the quiz loaded, and the list re-read on the way back.
   Future<void> _edit(QuizModel quiz) async {
-    await Navigator.of(context).push(QsRoute(
-      builder: (_) => Scaffold(
-        body: QuizCreatorScreen(
-            repository: widget.repository, initialQuizId: quiz.id),
-      ),
-    ));
-    if (mounted) _load();
+    if (_editBusy) return;
+    _editBusy = true;
+    try {
+      await Navigator.of(context).push(QsRoute(
+        builder: (_) => Scaffold(
+          body: QuizCreatorScreen(
+              repository: widget.repository, initialQuizId: quiz.id),
+        ),
+      ));
+    } finally {
+      _editBusy = false;
+    }
+    if (mounted) _load(force: true);
   }
 
   Future<void> _delete(QuizModel quiz) async {
-    final confirmed = await QsDialog.show<bool>(
-      context,
-      builder: (_) => _DeleteQuizDialog(quiz: quiz),
-    );
+    if (_dialogOpen || _deleting.contains(quiz.id)) return;
+    _dialogOpen = true;
+    final bool? confirmed;
+    try {
+      confirmed = await QsDialog.show<bool>(
+        context,
+        builder: (_) => _DeleteQuizDialog(quiz: quiz),
+      );
+    } finally {
+      _dialogOpen = false;
+    }
     if (confirmed != true || !mounted) return;
+    if (!_deleting.add(quiz.id)) return;
     try {
       final deleted = await widget.repository.deleteQuiz(quiz.id);
       if (!mounted) return;
       if (deleted) {
+        _deletedIds.add(quiz.id);
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text('اتحذف «${quiz.title}».')));
-        _load();
+        _load(force: true);
       } else {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
             content: Text('مقدرناش نحذفه. يمكن مش من اختباراتك.')));
@@ -125,6 +257,8 @@ class _QuizLibraryScreenState extends State<QuizLibraryScreen> {
           content: Text(error is MobileSessionException
               ? error.message
               : 'الحذف مش متاح دلوقتي، جرّب تاني.')));
+    } finally {
+      _deleting.remove(quiz.id);
     }
   }
 
@@ -139,7 +273,8 @@ class _QuizLibraryScreenState extends State<QuizLibraryScreen> {
               ? (_error as MobileSessionException).message
               : 'تعذر تحميل اختباراتك. تحقق من الاتصال وحاول مرة أخرى.'),
       onRefresh: _load,
-      onOpenQuiz: widget.onOpenQuiz,
+      hiddenQuizIds: _deletedIds,
+      onOpenQuiz: widget.onOpenQuiz == null ? null : _openQuiz,
       onShowTakers: _showTakers,
       onShare: _share,
       onEdit: _edit,
@@ -171,6 +306,7 @@ class QuizLibraryView extends StatefulWidget {
     this.onDelete,
     this.bookmarkedIds,
     this.onToggleBookmark,
+    this.hiddenQuizIds = const {},
   });
 
   final ProfileModel? profile;
@@ -188,6 +324,10 @@ class QuizLibraryView extends StatefulWidget {
   final Set<String>? bookmarkedIds;
   final ValueChanged<QuizModel>? onToggleBookmark;
 
+  /// Deleted this session; filtered out even if a stale profile
+  /// snapshot still carries them.
+  final Set<String> hiddenQuizIds;
+
   @override
   State<QuizLibraryView> createState() => _QuizLibraryViewState();
 }
@@ -202,8 +342,25 @@ class _QuizLibraryViewState extends State<QuizLibraryView> {
     super.dispose();
   }
 
+  @override
+  void didUpdateWidget(QuizLibraryView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // A different member's profile must not inherit the previous
+    // member's search text.
+    if (oldWidget.profile?.id != widget.profile?.id) {
+      _searchController.clear();
+      _query = '';
+    }
+  }
+
+  List<QuizModel> get _allQuizzes => [
+        for (final quiz
+            in widget.profile?.createdQuizzes ?? const <QuizModel>[])
+          if (!widget.hiddenQuizIds.contains(quiz.id)) quiz,
+      ];
+
   List<QuizModel> get _visible {
-    final all = widget.profile?.createdQuizzes ?? const <QuizModel>[];
+    final all = _allQuizzes;
     final query = _query.trim().toLowerCase();
     if (query.isEmpty) return all;
     return all.where((quiz) {
@@ -225,7 +382,7 @@ class _QuizLibraryViewState extends State<QuizLibraryView> {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final quizzes = widget.profile?.createdQuizzes ?? const <QuizModel>[];
+    final quizzes = _allQuizzes;
     final visible = _visible;
     final searching = _query.trim().isNotEmpty;
     return QsPaper(
@@ -234,6 +391,7 @@ class _QuizLibraryViewState extends State<QuizLibraryView> {
         color: t.accent,
         backgroundColor: t.paperRaised,
         child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(
               QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.xl),
           children: [
@@ -296,9 +454,13 @@ class _QuizLibraryViewState extends State<QuizLibraryView> {
               ),
             ),
             const SizedBox(height: QsSpace.lg),
+            if (widget.errorMessage != null && widget.profile != null) ...[
+              _RefreshErrorBanner(message: widget.errorMessage!),
+              const SizedBox(height: QsSpace.md),
+            ],
             if (widget.loading)
               const QsCatalogSkeleton(cards: 3)
-            else if (widget.errorMessage != null)
+            else if (widget.errorMessage != null && widget.profile == null)
               QsErrorState(
                   title: 'تعذر تحميل اختباراتك',
                   body: widget.errorMessage!,
@@ -373,6 +535,39 @@ class _QuizLibraryViewState extends State<QuizLibraryView> {
   }
 }
 
+class _RefreshErrorBanner extends StatelessWidget {
+  const _RefreshErrorBanner({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Container(
+      padding: const EdgeInsets.all(QsSpace.md),
+      decoration: BoxDecoration(
+        color: t.brick.withValues(alpha: t.isDark ? .16 : .10),
+        borderRadius: BorderRadius.circular(QsRadius.tile),
+        border: Border.all(color: t.brick.withValues(alpha: .45)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.error_outline_rounded, size: 19, color: t.brick),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'تعذر تحديث اختباراتك، والقائمة اللي شايفها آخر نسخة وصلت. $message',
+              style: QsType.small(t).copyWith(
+                  color: t.brick, fontWeight: FontWeight.w800, height: 1.6),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// The share sheet: the quiz's public link, copyable in one tap, openable
 /// in the browser. No platform share package exists in the app today, so
 /// this is the honest share door until one is approved.
@@ -387,9 +582,18 @@ class QuizShareSheet extends StatefulWidget {
 
 class _QuizShareSheetState extends State<QuizShareSheet> {
   bool _copied = false;
+  bool _copying = false;
+  bool _opening = false;
 
   Future<void> _copy() async {
-    await Clipboard.setData(ClipboardData(text: quizShareUrl(widget.quiz)));
+    if (_copying) return;
+    _copying = true;
+    try {
+      await Clipboard.setData(
+          ClipboardData(text: quizShareUrl(widget.quiz)));
+    } finally {
+      _copying = false;
+    }
     if (!mounted) return;
     setState(() => _copied = true);
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -397,8 +601,15 @@ class _QuizShareSheetState extends State<QuizShareSheet> {
   }
 
   Future<void> _open() async {
-    final uri = Uri.parse(quizShareUrl(widget.quiz));
-    final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    if (_opening) return;
+    _opening = true;
+    final bool opened;
+    try {
+      final uri = Uri.parse(quizShareUrl(widget.quiz));
+      opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } finally {
+      _opening = false;
+    }
     if (!opened && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text('مش قادرين نفتح الرابط دلوقتي. انسخه وجرّب.')));

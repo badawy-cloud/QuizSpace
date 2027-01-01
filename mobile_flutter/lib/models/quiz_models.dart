@@ -8,6 +8,8 @@ class QuizQuestionModel {
     this.correctIndex,
     this.explanation = '',
     this.imageUrl = '',
+    this.serverIndex,
+    this.originalOptionIndexes = const [],
   });
 
   /// The question's own id, when the quiz was stored with one. Editing a quiz
@@ -31,6 +33,34 @@ class QuizQuestionModel {
   final int? correctIndex;
   final String explanation;
   final String imageUrl;
+
+  /// This question's position in the server's stored list. Malformed
+  /// questions are filtered out locally, so the on-screen page and the
+  /// server position differ whenever one was dropped; checks, essay keys
+  /// and the submitted answers list must speak server positions.
+  final int? serverIndex;
+
+  /// Original position of each surviving option, parallel to [options]:
+  /// blank options are compacted out locally but the server counts them.
+  final List<int> originalOptionIndexes;
+
+  int serverOptionIndex(int localIndex) =>
+      localIndex >= 0 && localIndex < originalOptionIndexes.length
+          ? originalOptionIndexes[localIndex]
+          : localIndex;
+
+  QuizQuestionModel withServerIndex(int index) => QuizQuestionModel(
+        id: id,
+        type: type,
+        text: text,
+        options: options,
+        correctAnswer: correctAnswer,
+        correctIndex: correctIndex,
+        explanation: explanation,
+        imageUrl: imageUrl,
+        serverIndex: index,
+        originalOptionIndexes: originalOptionIndexes,
+      );
 
   factory QuizQuestionModel.fromMap(Map<String, dynamic> map) {
     final rawOptions = map['options'];
@@ -74,6 +104,7 @@ class QuizQuestionModel {
       correctIndex: resolvedIndex,
       explanation: (map['explanation'] ?? '').toString().trim(),
       imageUrl: (map['imageUrl'] ?? map['image_url'] ?? '').toString().trim(),
+      originalOptionIndexes: originalPositions,
     );
   }
 
@@ -131,11 +162,15 @@ class QuizDetailModel {
   factory QuizDetailModel.fromMap(Map<String, dynamic> map) {
     final rawQuestions = map['questions'];
     final questions = rawQuestions is List
-        ? rawQuestions
-            .whereType<Map>()
-            .map((item) => QuizQuestionModel.fromMap(Map<String, dynamic>.from(item)))
+        ? [
+            for (var index = 0; index < rawQuestions.length; index++)
+              if (rawQuestions[index] is Map)
+                QuizQuestionModel.fromMap(
+                  Map<String, dynamic>.from(rawQuestions[index] as Map),
+                ).withServerIndex(index),
+          ]
             // A written question has no options by definition: it is kept, not
-            // filtered out as malformed.
+            // filtered out as malformed. Survivors keep their server position.
             .where((item) => item.text.isNotEmpty && (item.options.length >= 2 || item.isEssay))
             .toList(growable: false)
         : const <QuizQuestionModel>[];
