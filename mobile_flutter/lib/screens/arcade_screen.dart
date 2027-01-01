@@ -12,6 +12,7 @@
 // its line, it never blocks the lobby or invents a zero. [ArcadeView] stays
 // pure and callback-driven, taking plain nullable values, so captures and
 // tests render it without a repository.
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -58,6 +59,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
   /// first stage asked the bank to pay for the wrong level.
   int? _secretNextStage;
   bool _opening = false;
+  Timer? _settleReloadTimer;
   int _reloadGeneration = 0;
   int? _missingCleared;
   int? _memoryCleared;
@@ -173,8 +175,16 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
     await _reload();
     // A settle that was still in flight when the member left lands
     // after this read; one delayed re-read catches its coins/stars.
-    await Future<void>.delayed(const Duration(seconds: 3));
-    if (mounted) await _reload();
+    _settleReloadTimer?.cancel();
+    _settleReloadTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted) unawaited(_reload());
+    });
+  }
+
+  @override
+  void dispose() {
+    _settleReloadTimer?.cancel();
+    super.dispose();
   }
 
   int? _continueLevel(int? cleared, int total) =>
