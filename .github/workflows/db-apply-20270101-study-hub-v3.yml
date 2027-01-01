@@ -1,0 +1,56 @@
+name: DB apply 20270101 study hub v3 lecture/section materials (one-off)
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'supabase/migrations/20270101180000_study_hub_v3_materials.sql'
+      - '.github/workflows/db-apply-20270101-study-hub-v3.yml'
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply and verify
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          # Same shape as db-apply-20270101-study-hub-v2.yml. No secrets printed.
+          set -uo pipefail
+          ref=eqfrxrsstatryaetgerw
+          api="https://api.supabase.com/v1/projects/${ref}"
+          fail=0
+          sqlq() {
+            local label="$1" src="$2" is_file="${3:-0}" code
+            if [ "$is_file" = "1" ]; then jq -Rs '{query: .}' < "$src" > /tmp/body.json
+            else printf '%s' "$src" | jq -Rs '{query: .}' > /tmp/body.json; fi
+            code=$(curl -sS -o /tmp/m.out -w '%{http_code}' -X POST "${api}/database/query" \
+              -H "Authorization: Bearer ${SUPABASE_ACCESS_TOKEN}" -H 'Content-Type: application/json' \
+              --data @/tmp/body.json)
+            echo "HTTP ${code}  ${label}"; head -c 4000 /tmp/m.out; echo
+            case "$code" in 2*) ;; *) fail=1 ;; esac
+          }
+          echo "########## 1. apply 20270101180000"
+          sqlq "apply" supabase/migrations/20270101180000_study_hub_v3_materials.sql 1
+          echo "########## 2. verify live"
+          sqlq "verify" "select jsonb_build_object(
+           'material_columns', (select count(*) = 3 from information_schema.columns where table_schema='public' and table_name='study_materials' and column_name in ('material_type','completed','completed_at')),
+           'material_type_check', exists(select 1 from pg_constraint where conname='study_materials_material_type_check' and conrelid='public.study_materials'::regclass),
+           'quiz_links_table', to_regclass('public.study_material_quizzes') is not null,
+           'quiz_links_rls', (select relrowsecurity from pg_class where oid='public.study_material_quizzes'::regclass),
+           'quiz_links_own_select', (select count(*) = 1 from pg_policies where schemaname='public' and tablename='study_material_quizzes' and cmd='SELECT' and qual like '%auth.uid()%'),
+           'anon_nothing', not has_table_privilege('anon','public.study_material_quizzes','select'),
+           'authenticated_no_direct_write', not has_table_privilege('authenticated','public.study_material_quizzes','insert') and not has_table_privilege('authenticated','public.study_material_quizzes','delete'),
+           'web_rpc_authenticated', has_function_privilege('authenticated','public.study_material_add(uuid,text,text,text,text,text)','execute') and has_function_privilege('authenticated','public.study_material_update(uuid,text,text,text,text,text)','execute') and has_function_privilege('authenticated','public.study_material_set_completed(uuid,boolean)','execute') and has_function_privilege('authenticated','public.study_material_quiz_link(uuid,text)','execute') and has_function_privilege('authenticated','public.study_material_quiz_unlink(uuid,text)','execute'),
+           'web_rpc_not_anon', not has_function_privilege('anon','public.study_material_set_completed(uuid,boolean)','execute') and not has_function_privilege('anon','public.study_material_quiz_link(uuid,text)','execute'),
+           'for_twins_service_only', has_function_privilege('service_role','public.study_material_add_for(text,uuid,text,text,text,text,text)','execute') and has_function_privilege('service_role','public.study_material_update_for(text,uuid,text,text,text,text,text)','execute') and has_function_privilege('service_role','public.study_material_set_completed_for(text,uuid,boolean)','execute') and has_function_privilege('service_role','public.study_material_quiz_link_for(text,uuid,text)','execute') and has_function_privilege('service_role','public.study_material_quiz_unlink_for(text,uuid,text)','execute') and not has_function_privilege('authenticated','public.study_material_set_completed_for(text,uuid,boolean)','execute') and not has_function_privilege('authenticated','public.study_material_quiz_link_for(text,uuid,text)','execute') and not has_function_privilege('authenticated','public.study_material_quiz_unlink_for(text,uuid,text)','execute'),
+           'old_add_signature_gone', to_regprocedure('public.study_material_add(uuid,text,text,text,text)') is null and to_regprocedure('public.study_material_add_for(text,uuid,text,text,text,text)') is null,
+           'limits_unchanged_free', public.study_limits(1) = '{\"tier\":\"free\",\"subjects_per_month\":3,\"materials_per_subject\":10,\"explanations_per_subject\":20,\"retention_days\":7,\"cosmo_per_day\":10,\"files_per_day\":3,\"images_per_day\":5}'::jsonb,
+           'limits_unchanged_diamond', (public.study_limits(4)->>'subjects_per_month')::int = 100 and (public.study_limits(4)->>'materials_per_subject')::int = 1000 and (public.study_limits(4)->>'explanations_per_subject')::int = 2000 and (public.study_limits(4)->>'retention_days')::int = 365
+          ) as result;"
+          if ! jq -e '.[0].result | to_entries | all(.value == true)' /tmp/m.out > /dev/null; then
+            echo "VERIFY FAILED"; fail=1
+          fi
+          echo "fail=${fail}"; exit $fail
