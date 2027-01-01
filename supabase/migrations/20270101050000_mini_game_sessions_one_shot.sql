@@ -325,10 +325,13 @@ BEGIN
     RAISE EXCEPTION 'mini_game_plays: row belongs to another user'
       USING ERRCODE = '42501';
   END IF;
-  IF new.game_id = 'spin_wheel' AND (
-       public.one_shot_claimed(new.user_id::text, 'lucky_wheel')
-       OR EXISTS (SELECT 1 FROM public.mini_game_plays p
-                  WHERE p.user_id = new.user_id AND p.game_id = 'spin_wheel')
+  -- Prior spin plays only: the claim core inserts the one-shot guard
+  -- before this row, so checking the guard here would refuse the very
+  -- claim that just took it. Wheel-first is refused by the core's
+  -- guard pre-check; this trigger is the backstop for a second spin row.
+  IF new.game_id = 'spin_wheel' AND EXISTS (
+       SELECT 1 FROM public.mini_game_plays p
+       WHERE p.user_id = new.user_id AND p.game_id = 'spin_wheel'
      ) THEN
     RAISE EXCEPTION 'mini_game_plays: daily limit reached for %', new.game_id
       USING ERRCODE = 'P0001';
