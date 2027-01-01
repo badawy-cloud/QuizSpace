@@ -44,29 +44,51 @@ class ExtractionJobStore {
     String fileName = '',
     String extractionMode = 'literal',
   }) async {
-    if (jobId.trim().isEmpty) return;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      keyFor(memberId),
-      jsonEncode({
-        'id': jobId.trim(),
-        'name': fileName,
-        'mode': extractionMode == 'generate' ? 'generate' : 'literal',
-      }),
-    );
+    if (jobId.trim().isEmpty || memberId.trim().isEmpty) return;
+    // Never throw into the flow that just paid for the job: a storage
+    // failure here is exactly the loss this store exists to prevent,
+    // and crashing the caller on top of it helps nobody.
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        keyFor(memberId),
+        jsonEncode({
+          'id': jobId.trim(),
+          'name': fileName,
+          'mode': extractionMode == 'generate' ? 'generate' : 'literal',
+          'saved_at_ms': DateTime.now().millisecondsSinceEpoch,
+        }),
+      );
+    } catch (_) {}
   }
 
   /// The stored job, or null when there is none or what is stored cannot be
   /// read. A broken value is not worth an error on the member's screen.
   Future<StoredExtractionJob?> read(String memberId) async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(keyFor(memberId));
+    if (memberId.trim().isEmpty) return null;
+    final String? raw;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      raw = prefs.getString(keyFor(memberId));
+    } catch (_) {
+      return null;
+    }
     if (raw == null || raw.trim().isEmpty) return null;
     try {
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return null;
       final id = (decoded['id'] ?? '').toString().trim();
       if (id.isEmpty) return null;
+      // The worker keeps creation files for at most 3 hours; a job
+      // older than that (plus slack) is dead, and resuming it only
+      // sends the member to a failure. Jobs stored before the
+      // timestamp existed read as fresh once, then age out.
+      final savedAtMs = decoded['saved_at_ms'];
+      if (savedAtMs is num &&
+          DateTime.now().millisecondsSinceEpoch - savedAtMs >
+              const Duration(hours: 4).inMilliseconds) {
+        return null;
+      }
       return StoredExtractionJob(
         id: id,
         fileName: (decoded['name'] ?? '').toString(),
@@ -80,7 +102,10 @@ class ExtractionJobStore {
   }
 
   Future<void> clear(String memberId) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(keyFor(memberId));
+    if (memberId.trim().isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(keyFor(memberId));
+    } catch (_) {}
   }
 }

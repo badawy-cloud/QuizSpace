@@ -52,7 +52,14 @@ class CachedPhoto extends ImageProvider<CachedPhoto> {
       }
     }
     final fetched = await PhotoCache.instance.fetch(key.url);
-    return decode(await ui.ImmutableBuffer.fromUint8List(fetched));
+    try {
+      return await decode(await ui.ImmutableBuffer.fromUint8List(fetched));
+    } catch (_) {
+      // A 200 that is not an image must not stay cached: every cold
+      // start would re-read it, fail, and refetch it forever.
+      await PhotoCache.instance.discard(key.url);
+      rethrow;
+    }
   }
 
   @override
@@ -200,8 +207,13 @@ class PhotoCache {
   }
 
   /// The cached bytes for [url], or null when it has never been stored.
-  Future<Uint8List?> read(String url) async {
+  Future<Uint8List?> read(String rawUrl) async {
     try {
+      // Resolve exactly as fetch does: site-relative preset paths
+      // were stored under the absolute URL and read under the raw
+      // one, so they never hit the cache and re-downloaded on every
+      // cold start.
+      final url = qsAbsoluteAssetUrl(rawUrl);
       final dir = await _directory();
       final file = _fileFor(dir, url);
       if (!file.existsSync()) return null;
@@ -216,10 +228,10 @@ class PhotoCache {
     }
   }
 
-  Future<void> discard(String url) async {
+  Future<void> discard(String rawUrl) async {
     try {
       final dir = await _directory();
-      final file = _fileFor(dir, url);
+      final file = _fileFor(dir, qsAbsoluteAssetUrl(rawUrl));
       if (file.existsSync()) await file.delete();
     } catch (_) {
       // Nothing to do: a stale file is dropped by the trim.
@@ -249,6 +261,13 @@ class PhotoCache {
       final response =
           await client.get(uri).timeout(const Duration(seconds: 20));
       if (response.statusCode != 200 || response.bodyBytes.isEmpty) {
+        throw NetworkImageLoadException(
+            statusCode: response.statusCode, uri: uri);
+      }
+      // A photo URL is user-controlled: an allowed host can still
+      // serve an enormous file, and buffering/caching it unbounded
+      // fills the disk the trim is supposed to bound.
+      if (response.bodyBytes.length > 8 * 1024 * 1024) {
         throw NetworkImageLoadException(
             statusCode: response.statusCode, uri: uri);
       }

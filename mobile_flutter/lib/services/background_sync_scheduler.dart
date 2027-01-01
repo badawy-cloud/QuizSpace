@@ -25,6 +25,7 @@ class BackgroundSyncScheduler {
 
   static bool _initialized = false;
   static Future<void>? _initializing;
+  static void Function()? _dispatcher;
 
   /// Registers the periodic pass (15 minutes is Android's floor for
   /// periodic work) and remembers that expedited requests may be
@@ -35,6 +36,7 @@ class BackgroundSyncScheduler {
     // Coalesce concurrent launches, and let scheduleExpedited wait
     // for this instead of registering work before WorkManager is up
     // (which threw, was swallowed, and lost the expedited pass).
+    _dispatcher = callbackDispatcher;
     return _initializing ??= _initialize(callbackDispatcher);
   }
 
@@ -69,7 +71,15 @@ class BackgroundSyncScheduler {
     unawaited(() async {
       final initializing = _initializing;
       if (initializing != null) await initializing;
-      if (!_initialized) return;
+      // One failed initialize at launch used to disable background
+      // sync for the whole session silently: retry it here, where
+      // work is actually being asked for.
+      if (!_initialized) {
+        final dispatcher = _dispatcher;
+        if (dispatcher == null) return;
+        await initialize(dispatcher);
+        if (!_initialized) return;
+      }
       try {
         await Workmanager().registerOneOffTask(
           expeditedUniqueName,

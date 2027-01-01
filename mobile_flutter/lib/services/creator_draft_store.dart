@@ -105,10 +105,17 @@ class CreatorDraftStore {
   }
 
   Future<void> save(CreatorDraft draft, {String memberId = ''}) async {
+    // No member, no slot: a draft written under a shared 'local' key
+    // (uid momentarily null at creator open) would be invisible to
+    // its owner later and visible to the next null-uid session.
+    if (memberId.trim().isEmpty) return;
     final prefs = await _prefs();
     if (prefs == null) return;
     if (!draft.hasContent) {
       await prefs.remove(keyFor(memberId));
+      // A cleared form must not resurrect the legacy draft on the
+      // next load.
+      await prefs.remove(legacyKey);
       return;
     }
     await prefs.setString(keyFor(memberId), jsonEncode(draft.toJson()));
@@ -128,6 +135,7 @@ class CreatorDraftStore {
   }
 
   Future<CreatorDraft?> load({String memberId = ''}) async {
+    if (memberId.trim().isEmpty) return null;
     final prefs = await _prefs();
     if (prefs == null) return null;
     final own = _decode(prefs.getString(keyFor(memberId)));

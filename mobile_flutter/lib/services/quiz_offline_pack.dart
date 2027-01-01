@@ -97,7 +97,15 @@ class QuizOfflinePack {
       final chosen = i < answers.length ? answers[i] : null;
       if (chosen == null) continue;
       final options = all[i]['options'];
-      if (options is List && options.indexOf(chosen) == key) score++;
+      // Score by the correct option's text, not by the first index
+      // carrying the chosen text: duplicate option texts made a
+      // correct pick on the second copy score 0 while the per-tap
+      // verdict (by index) said correct.
+      if (options is List &&
+          key < options.length &&
+          options[key].toString() == chosen) {
+        score++;
+      }
     }
     return (score: score, total: total);
   }
@@ -140,6 +148,18 @@ class QuizOfflinePackStore {
   static const Duration maxAge = Duration(days: 7);
 
   final SharedPreferences? _injectedPrefs;
+
+  /// Serializes save/clear: concurrent saves read-modify-wrote the
+  /// index and the loser's pack became an orphan the shelf bound
+  /// never evicted, and a save interleaved with sign-out's clear
+  /// wrote the answer key back after the purge.
+  Future<void> _mutationChain = Future<void>.value();
+
+  Future<T> _serialized<T>(Future<T> Function() op) {
+    final result = _mutationChain.then((_) => op());
+    _mutationChain = result.then<void>((_) {}, onError: (_) {});
+    return result;
+  }
 
   /// Decoded packs, keyed by (quizId, ownerUid), each kept beside the
   /// exact stored string it was decoded from. The verdict path loads
@@ -206,13 +226,19 @@ class QuizOfflinePackStore {
     ]);
   }
 
-  Future<void> save(QuizOfflinePack pack) async {
+  Future<void> save(QuizOfflinePack pack) =>
+      _serialized(() => _save(pack));
+
+  Future<void> _save(QuizOfflinePack pack) async {
     final prefs = await _prefs();
     final raw = _encode(jsonEncode(pack.toMap()));
     final stored = await prefs.setString('$_packPrefix${pack.quizId}', raw);
     // Whatever was decoded for this quiz before — any account — is
     // stale the moment a new pack lands (or fails to).
     _forgetQuiz(pack.quizId);
+    // A refused write must not mutate the index or evict a real pack
+    // to make room for one that never landed.
+    if (!stored) return;
     final index = await _index(prefs);
     index.remove(pack.quizId);
     index.add(pack.quizId);
@@ -233,7 +259,7 @@ class QuizOfflinePackStore {
     // serving it from memory skips the first decode too. Only when it
     // actually landed — a refused write must not leave a key in memory
     // that preferences never accepted.
-    if (stored) _remember(raw, pack);
+    _remember(raw, pack);
   }
 
   /// The pack for [quizId] if this account entered it recently enough.
@@ -297,7 +323,9 @@ class QuizOfflinePackStore {
   }
 
   /// Sign-out takes every key off the phone with it.
-  Future<void> clearAll() async {
+  Future<void> clearAll() => _serialized(_clearAll);
+
+  Future<void> _clearAll() async {
     // Memory first: even if a preferences write below fails, no
     // decoded key survives sign-out in this process.
     _cache.clear();

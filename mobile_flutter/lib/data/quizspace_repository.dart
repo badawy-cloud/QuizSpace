@@ -32,6 +32,7 @@ import '../services/offline_queue.dart';
 import '../services/quiz_offline_pack.dart';
 import '../services/onboarding_store.dart';
 import '../services/profile_store.dart';
+import '../services/creator_draft_store.dart';
 
 class AdminOverview {
   const AdminOverview(
@@ -151,6 +152,10 @@ class QuizSpaceRepository {
 
   void _onConnectivityChanged() {
     if (!ConnectivityService.instance.isOnline) return;
+    // Whatever changed while the road was closed (a plan bought on
+    // the web, an offer ending) must not be answered by a TTL copy
+    // from before the outage.
+    _clearReadCaches();
     final uid = _currentUid;
     if (uid != null && uid.isNotEmpty) {
       unawaited(OfflineQueue.instance.flush(uid, force: true));
@@ -179,8 +184,14 @@ class QuizSpaceRepository {
         // with the original outcome instead of paying twice. The old
         // behaviour dropped the event here and lost real rewards.
         return OfflineFlushOutcome.retryLater;
-      } on MobileSessionException {
-        return OfflineFlushOutcome.retryLaterCounted;
+      } on MobileSessionException catch (error) {
+        // A transient stumble (5xx, truncated reply) is the road, not
+        // a judgement on the event: counting it toward the drop
+        // ceiling deleted real results during a server outage, as
+        // force flushes on every resume burned the ceiling.
+        return error.transient
+            ? OfflineFlushOutcome.retryLater
+            : OfflineFlushOutcome.retryLaterCounted;
       }
     });
     queue.registerHandler('game_stars', (event) async {
@@ -199,8 +210,14 @@ class QuizSpaceRepository {
         // the server answers with the original outcome instead of paying
         // the completion's stars twice.
         return OfflineFlushOutcome.retryLater;
-      } on MobileSessionException {
-        return OfflineFlushOutcome.retryLaterCounted;
+      } on MobileSessionException catch (error) {
+        // A transient stumble (5xx, truncated reply) is the road, not
+        // a judgement on the event: counting it toward the drop
+        // ceiling deleted real results during a server outage, as
+        // force flushes on every resume burned the ceiling.
+        return error.transient
+            ? OfflineFlushOutcome.retryLater
+            : OfflineFlushOutcome.retryLaterCounted;
       }
     });
     queue.registerHandler('secret_word_clear', (event) async {
@@ -218,8 +235,14 @@ class QuizSpaceRepository {
         return OfflineFlushOutcome.done;
       } on OfflineNetworkException {
         return OfflineFlushOutcome.retryLater;
-      } on MobileSessionException {
-        return OfflineFlushOutcome.retryLaterCounted;
+      } on MobileSessionException catch (error) {
+        // A transient stumble (5xx, truncated reply) is the road, not
+        // a judgement on the event: counting it toward the drop
+        // ceiling deleted real results during a server outage, as
+        // force flushes on every resume burned the ceiling.
+        return error.transient
+            ? OfflineFlushOutcome.retryLater
+            : OfflineFlushOutcome.retryLaterCounted;
       }
     });
     queue.registerHandler('quiz_attempt', (event) async {
@@ -250,8 +273,14 @@ class QuizSpaceRepository {
       } on OfflineNetworkException {
         // The attempt key makes this replay idempotent on the server.
         return OfflineFlushOutcome.retryLater;
-      } on MobileSessionException {
-        return OfflineFlushOutcome.retryLaterCounted;
+      } on MobileSessionException catch (error) {
+        // A transient stumble (5xx, truncated reply) is the road, not
+        // a judgement on the event: counting it toward the drop
+        // ceiling deleted real results during a server outage, as
+        // force flushes on every resume burned the ceiling.
+        return error.transient
+            ? OfflineFlushOutcome.retryLater
+            : OfflineFlushOutcome.retryLaterCounted;
       }
     });
 
@@ -266,8 +295,14 @@ class QuizSpaceRepository {
         return OfflineFlushOutcome.done;
       } on OfflineNetworkException {
         return OfflineFlushOutcome.retryLater;
-      } on MobileSessionException {
-        return OfflineFlushOutcome.retryLaterCounted;
+      } on MobileSessionException catch (error) {
+        // A transient stumble (5xx, truncated reply) is the road, not
+        // a judgement on the event: counting it toward the drop
+        // ceiling deleted real results during a server outage, as
+        // force flushes on every resume burned the ceiling.
+        return error.transient
+            ? OfflineFlushOutcome.retryLater
+            : OfflineFlushOutcome.retryLaterCounted;
       }
     }
 
@@ -313,8 +348,9 @@ class QuizSpaceRepository {
         ? ownerUid
         : _currentUid;
     if (uid == null || uid.isEmpty) return false;
-    await OfflineQueue.instance
+    final queued = await OfflineQueue.instance
         .enqueue(type: type, ownerUid: uid, payload: payload, id: id);
+    if (queued == null) return false;
     // If the app closes before the connection returns, Android's
     // expedited work is what still lands this when it does.
     BackgroundSyncScheduler.scheduleExpedited();
@@ -346,6 +382,7 @@ class QuizSpaceRepository {
       String type, Map<String, dynamic> payload, Future<void> Function() send,
       {String? dedupeKey}) async {
     final uid = _currentUid;
+    final startedAtMs = DateTime.now().millisecondsSinceEpoch;
     final intent = {
       ...payload,
       if (dedupeKey != null) 'dedupe_key': dedupeKey,
@@ -361,9 +398,17 @@ class QuizSpaceRepository {
       return;
     }
     // The server accepted the newer intent: a stale queued copy of
-    // the same thing must not flush later and overwrite it.
+    // the same thing must not flush later and overwrite it. Only
+    // copies queued before this send began are stale — a newer
+    // intent queued while it was in flight is the member's latest
+    // word and survives. If the stale copy is already sending, it
+    // cannot be recalled, so this intent queues behind it and lands
+    // last instead of being overwritten by it.
     if (dedupeKey != null && uid != null && uid.isNotEmpty) {
-      await OfflineQueue.instance.removeByDedupeKey(uid, dedupeKey);
+      final conflict = await OfflineQueue.instance.removeByDedupeKey(
+          uid, dedupeKey,
+          enqueuedBeforeMs: startedAtMs);
+      if (conflict) await _enqueueOffline(type, intent, ownerUid: uid);
     }
   }
 
@@ -2361,6 +2406,9 @@ class QuizSpaceRepository {
   /// stars those levels paid, from the same ledger rows the web reads. Null
   /// when the server sends no progress; callers fail soft and open level one.
   Future<GameProgress?> loadGameProgress(String game) async {
+    // Captured before the request: the cache slot is the asker's,
+    // never whoever is signed in when the answer lands.
+    final uid = _currentUid;
     try {
       final payload =
           await _invokeMobileSession(action: 'game_progress', extra: {
@@ -2369,7 +2417,7 @@ class QuizSpaceRepository {
       final progress = _asMap(payload['progress']);
       if (progress == null) return null;
       final parsed = GameProgress.fromMap(progress);
-      unawaited(_cacheGameProgress(game, parsed));
+      unawaited(_cacheGameProgress(game, parsed, uid));
       return parsed;
     } on OfflineNetworkException {
       // Offline the game opens where the member left off, from the last
@@ -2380,8 +2428,8 @@ class QuizSpaceRepository {
     }
   }
 
-  Future<void> _cacheGameProgress(String game, GameProgress progress) async {
-    final uid = _currentUid;
+  Future<void> _cacheGameProgress(
+      String game, GameProgress progress, String? uid) async {
     if (uid == null || uid.isEmpty) return;
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -2624,12 +2672,28 @@ class QuizSpaceRepository {
   Future<NotificationPreferences> saveNotificationPreferences(
       NotificationPreferences preferences) async {
     final uid = _currentUid;
+    final startedAtMs = DateTime.now().millisecondsSinceEpoch;
     try {
       final saved = await _saveNotificationPreferencesNow(preferences);
-      // A queued older choice must not overwrite this accepted one.
+      // A queued older choice must not overwrite this accepted one;
+      // a newer choice queued during this send survives, and a stale
+      // choice already sending is answered by re-queueing this one
+      // behind it.
       if (uid != null && uid.isNotEmpty) {
-        await OfflineQueue.instance
-            .removeByDedupeKey(uid, 'notification_prefs');
+        final conflict = await OfflineQueue.instance.removeByDedupeKey(
+            uid, 'notification_prefs',
+            enqueuedBeforeMs: startedAtMs);
+        if (conflict) {
+          await _enqueueOffline('notification_prefs', {
+            'preferences': {
+              'email_alerts': preferences.emailAlerts,
+              'rank_updates': preferences.rankUpdates,
+              'weekly_reports': preferences.weeklyReports,
+              'push_enabled': preferences.pushEnabled,
+            },
+            'dedupe_key': 'notification_prefs',
+          }, ownerUid: uid);
+        }
       }
       return saved;
     } on OfflineNetworkException {
@@ -2762,6 +2826,11 @@ class QuizSpaceRepository {
       // account. The outbox stays: those runs were really played and
       // flush when their owner signs back in.
       await QuizOfflinePackStore.instance.clearAll();
+      // The pre-scoping creator draft slot has no owner: left standing
+      // it would be claimed by the next account to open the creator.
+      // Per-member drafts stay for their owner.
+      final draftPrefs = await SharedPreferences.getInstance();
+      await draftPrefs.remove(CreatorDraftStore.legacyKey);
       // The notification-preference device cache is shown as known
       // values in settings; the next account must not inherit them.
       final prefs = await SharedPreferences.getInstance();
@@ -3060,24 +3129,42 @@ class QuizSpaceRepository {
       }
     });
 
-    final snapshot = <String, dynamic>{
-      'at_ms': DateTime.now().millisecondsSinceEpoch,
-    };
+    // Merge into the previous snapshot instead of replacing it: a
+    // pass where only some reads land must not erase the fields the
+    // last complete pass stored, and a pass where none land must
+    // not stamp a fresh at_ms over an empty shell.
+    final snapshot = <String, dynamic>{};
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      final raw = prefs.getString('qs_sync_snapshot_$uid');
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          snapshot.addAll(Map<String, dynamic>.from(decoded));
+        }
+      }
+    } catch (_) {}
+    var snapshotLanded = 0;
     await attempt(() async {
       final balance = await loadRewardBalance();
       snapshot['coins'] = balance.coins;
+      snapshotLanded++;
       snapshot['stars'] = balance.stars;
       if (balance.points != null) snapshot['points'] = balance.points;
     });
     await attempt(() async {
       snapshot['unread_notifications'] = await loadUnreadNotificationCount();
+      snapshotLanded++;
     });
     await attempt(() async {
       snapshot['unread_messages'] = await loadDmUnreadCount();
+      snapshotLanded++;
     });
     await attempt(() async {
       final history = await loadCosmoHistory();
       snapshot['cosmo_conversation_id'] = history.conversationId;
+      snapshotLanded++;
       snapshot['cosmo_messages'] = [
         for (final message in history.messages)
           {
@@ -3087,7 +3174,8 @@ class QuizSpaceRepository {
           },
       ];
     });
-    if (_currentUid == uid) {
+    if (_currentUid == uid && snapshotLanded > 0) {
+      snapshot['at_ms'] = DateTime.now().millisecondsSinceEpoch;
       try {
         final prefs = await SharedPreferences.getInstance();
         await prefs.setString('qs_sync_snapshot_$uid', jsonEncode(snapshot));
@@ -3829,6 +3917,11 @@ class QuizSpaceRepository {
     final attemptKey = (clientAttemptKey ?? '').trim().isEmpty
         ? newQuizAttemptKey()
         : clientAttemptKey!.trim();
+    // The attempt belongs to whoever solved it, captured now: if the
+    // send hangs and the phone switches accounts before it fails,
+    // the queued attempt must still be the solver's, not the next
+    // account's.
+    final ownerUid = _currentUid;
     // Daily quizzes never queue offline and never show a provisional
     // local score: the server alone grades them, while connected.
     final isDaily = normalizedQuizId.toLowerCase().startsWith('daily-');
@@ -3840,6 +3933,7 @@ class QuizSpaceRepository {
         essayAnswers: essayAnswers,
         rating: rating,
         feedback: feedback,
+        ownerUid: ownerUid,
       );
       if (queued != null) return queued;
     }
@@ -3867,6 +3961,7 @@ class QuizSpaceRepository {
         essayAnswers: essayAnswers,
         rating: rating,
         feedback: feedback,
+        ownerUid: ownerUid,
       );
       if (queued != null) return queued;
       rethrow;
@@ -3883,6 +3978,7 @@ class QuizSpaceRepository {
     required Map<int, String> essayAnswers,
     int? rating,
     String feedback = '',
+    String? ownerUid,
   }) async {
     final stored = await _enqueueOffline('quiz_attempt', {
       'quiz_id': quizId,
@@ -3894,11 +3990,11 @@ class QuizSpaceRepository {
         for (final entry in essayAnswers.entries) '${entry.key}': entry.value,
       },
       'dedupe_key': 'quiz_attempt_$attemptKey',
-    });
+    }, ownerUid: ownerUid);
     if (!stored) return null;
     var score = 0;
     var total = 0;
-    final uid = _currentUid;
+    final uid = ownerUid;
     if (uid != null && uid.isNotEmpty) {
       final pack = await QuizOfflinePackStore.instance.load(quizId, uid);
       if (pack != null) {

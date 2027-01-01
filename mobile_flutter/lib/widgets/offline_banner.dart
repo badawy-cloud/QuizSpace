@@ -96,7 +96,12 @@ class _OfflineBannerState extends State<OfflineBanner>
               PositionedDirectional(
                 start: 14,
                 top: MediaQuery.paddingOf(context).top + 8,
-                child: _ConnectivityIcon(offline: offline, queue: _queue),
+                // The pill sits over the header's first control (the
+                // drawer menu in RTL, back on pushed routes): it must
+                // never swallow that tap while it floats there.
+                child: IgnorePointer(
+                  child: _ConnectivityIcon(offline: offline, queue: _queue),
+                ),
               ),
           ],
         );
@@ -118,8 +123,10 @@ class _ConnectivityIcon extends StatelessWidget {
       valueListenable: queue.pendingCount,
       builder: (context, pending, _) {
         final label = offline
-            ? 'بدون اتصال بالإنترنت${pending > 0 ? ' — $pending نتيجة محفوظة هتتزامن عند عودة الاتصال' : ''}'
-            : 'رجع الاتصال بالإنترنت — بنزامن نتائجك المحفوظة';
+            ? 'بدون اتصال بالإنترنت${pending > 0 ? ' — $pending حاجة محفوظة على الجهاز هتتزامن عند عودة الاتصال' : ''}'
+            : pending > 0
+                ? 'رجع الاتصال بالإنترنت — بنزامن المحفوظ على الجهاز'
+                : 'رجع الاتصال بالإنترنت';
         return Semantics(
           liveRegion: true,
           label: label,

@@ -40,6 +40,13 @@ class ConnectivityService {
   /// overwrite what the report just proved.
   int _generation = 0;
 
+  /// When real traffic last proved the road closed. A site probe
+  /// answering moments later does not prove the API road is open
+  /// (the site and Supabase fail independently), so it must not flip
+  /// the state back and force-flush the outbox into the same wall
+  /// every few seconds.
+  DateTime? _offlineReportedAt;
+
   static const Duration _offlineInterval = Duration(seconds: 6);
   static const Duration _onlineInterval = Duration(seconds: 25);
 
@@ -77,8 +84,22 @@ class ConnectivityService {
       reachable = false;
     }
     // A real request landed (or failed) while this probe was out:
-    // believe the traffic, not the older probe.
-    if (generation != _generation) return isOnline;
+    // believe the traffic, not the older probe — but keep the probe
+    // loop scheduled, or a discarded probe ends it for good.
+    if (generation != _generation) {
+      _schedule();
+      return isOnline;
+    }
+    final reportedAt = _offlineReportedAt;
+    if (reachable &&
+        isOffline &&
+        reportedAt != null &&
+        DateTime.now().difference(reportedAt) <
+            const Duration(seconds: 10)) {
+      _schedule();
+      return false;
+    }
+    if (reachable) _offlineReportedAt = null;
     _set(reachable);
     return reachable;
   }
@@ -87,6 +108,7 @@ class ConnectivityService {
   /// let the probe loop find the moment the connection comes back.
   void reportOffline() {
     _generation++;
+    _offlineReportedAt = DateTime.now();
     _set(false);
   }
 
@@ -94,6 +116,7 @@ class ConnectivityService {
   /// last probe said.
   void reportOnline() {
     _generation++;
+    _offlineReportedAt = null;
     _set(true);
   }
 
@@ -119,7 +142,11 @@ class ConnectivityService {
           .timeout(const Duration(seconds: 6));
       final response =
           await request.close().timeout(const Duration(seconds: 6));
-      await response.drain<void>();
+      // No timeout here used to freeze connectivity for the process
+      // lifetime: a proxy holding the HEAD response open left the
+      // in-flight probe pending forever and every later check
+      // returned that same hung future.
+      await response.drain<void>().timeout(const Duration(seconds: 6));
       // Any HTTP answer at all means the road to the server is open;
       // the status is the server's business, not the connection's.
       return true;

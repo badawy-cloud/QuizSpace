@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -294,6 +295,92 @@ void main() {
       final pending = await queue.pendingFor('u1');
       expect(pending.length, OfflineQueue.maxEvents);
       expect(pending.where((event) => event.type == 'quiz_attempt').length, 1);
+    });
+
+    test('concurrent enqueues both survive', () async {
+      await Future.wait([
+        queue.enqueue(
+            type: 'bookmark_add',
+            ownerUid: 'u1',
+            payload: {'quiz_id': 'a', 'dedupe_key': 'bookmark_a'}),
+        queue.enqueue(
+            type: 'bookmark_add',
+            ownerUid: 'u1',
+            payload: {'quiz_id': 'b', 'dedupe_key': 'bookmark_b'}),
+        queue.enqueue(
+            type: 'quiz_attempt',
+            ownerUid: 'u1',
+            payload: {'quiz_id': 'c', 'dedupe_key': 'quiz_attempt_c'}),
+      ]);
+      expect((await queue.pendingFor('u1')).length, 3);
+    });
+
+    test('one malformed row loses only itself, original kept as backup',
+        () async {
+      await prefs.setString(
+          'qs_offline_queue_v1',
+          jsonEncode([
+            {
+              'id': 'ok-1',
+              'type': 'quiz_attempt',
+              'owner_uid': 'u1',
+              'payload': {'quiz_id': 'q1'},
+              'created_at_ms': '123',
+              'attempts': '2',
+            },
+            {'id': '', 'type': '', 'owner_uid': '', 'payload': {}},
+            'garbage',
+          ]));
+      final revived = OfflineQueue(prefs: prefs);
+      final pending = await revived.pendingFor('u1');
+      expect(pending.length, 1);
+      expect(pending.single.id, 'ok-1');
+      expect(pending.single.attempts, 2);
+      expect(prefs.getString('qs_offline_queue_v1_backup'), isNotNull);
+    });
+
+    test('removeByDedupeKey spares intents queued after the send began',
+        () async {
+      await prefs.setString(
+          'qs_offline_queue_v1',
+          jsonEncode([
+            {
+              'id': 'old',
+              'type': 'bookmark_add',
+              'owner_uid': 'u1',
+              'payload': {'quiz_id': 'q1', 'dedupe_key': 'bookmark_q1'},
+              'created_at_ms': 1000,
+            },
+            {
+              'id': 'new',
+              'type': 'bookmark_remove',
+              'owner_uid': 'u1',
+              'payload': {'quiz_id': 'q1', 'dedupe_key': 'bookmark_q1'},
+              'created_at_ms': 3000,
+            },
+          ]));
+      final revived = OfflineQueue(prefs: prefs);
+      // The online add began at 2000 and landed: the stale queued add
+      // goes, the newer queued remove (the member's latest word)
+      // survives.
+      await revived.removeByDedupeKey('u1', 'bookmark_q1',
+          enqueuedBeforeMs: 2000);
+      final pending = await revived.pendingFor('u1');
+      expect(pending.map((e) => e.id), ['new']);
+    });
+
+    test('an unknown event type backs off instead of pinning the queue',
+        () async {
+      await queue.enqueue(
+          type: 'from_a_newer_build', ownerUid: 'u1', payload: {});
+      await queue.flush('u1', force: true);
+      var pending = await queue.pendingFor('u1');
+      expect(pending.length, 1);
+      expect(pending.single.attempts, 1);
+      // Force flushes do not burn the unknown type while it backs off.
+      await queue.flush('u1', force: true);
+      pending = await queue.pendingFor('u1');
+      expect(pending.single.attempts, 1);
     });
 
     test('backoff doubles to a fifteen-minute ceiling', () {

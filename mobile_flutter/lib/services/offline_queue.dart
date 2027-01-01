@@ -77,12 +77,17 @@ class OfflineEvent {
       type: type,
       ownerUid: ownerUid,
       payload: Map<String, dynamic>.from(payload),
-      createdAtMs: (map['created_at_ms'] as num?)?.toInt() ?? 0,
-      attempts: (map['attempts'] as num?)?.toInt() ?? 0,
-      failures: (map['failures'] as num?)?.toInt() ?? 0,
-      nextAttemptAtMs: (map['next_attempt_at_ms'] as num?)?.toInt() ?? 0,
+      createdAtMs: _asInt(map['created_at_ms']),
+      attempts: _asInt(map['attempts']),
+      failures: _asInt(map['failures']),
+      nextAttemptAtMs: _asInt(map['next_attempt_at_ms']),
     );
   }
+
+  /// A counter stored as a string (an older build, a hand-edited row)
+  /// must not throw and take the whole outbox down with it.
+  static int _asInt(Object? value) =>
+      value is num ? value.toInt() : int.tryParse('${value ?? ''}') ?? 0;
 }
 
 /// What a flush attempt decided about one event.
@@ -133,6 +138,25 @@ class OfflineQueue {
   final Map<String, OfflineEventHandler> _handlers = {};
   List<OfflineEvent>? _events;
   bool _flushing = false;
+
+  /// Serializes every load-modify-save of the outbox in this isolate.
+  /// Two concurrent enqueues used to each load their own copy of the
+  /// list, append, and save the whole thing — the second save erased
+  /// the first event. Handler sends stay outside the lock; only the
+  /// bookkeeping around them is serialized.
+  Future<void> _mutationChain = Future<void>.value();
+
+  Future<T> _serialized<T>(Future<T> Function() op) {
+    final result = _mutationChain.then((_) => op());
+    _mutationChain = result.then<void>((_) {}, onError: (_) {});
+    return result;
+  }
+
+  /// Events whose handler is sending right now, by id. A dedupe
+  /// removal that meets one of these cannot stop the stale send, so
+  /// it reports the conflict and the caller re-queues the newer
+  /// intent to land after it.
+  final Set<String> _inFlightIds = {};
 
   /// Flushes asked for while a pass was already running, by owner,
   /// with whether any of them forced. A single "again" flag used to
@@ -229,21 +253,40 @@ class OfflineQueue {
     final raw = prefs.getString(_storageKey);
     final events = <OfflineEvent>[];
     if (raw != null && raw.isNotEmpty) {
+      var droppedRows = false;
       try {
         final decoded = jsonDecode(raw);
         if (decoded is List) {
           for (final row in decoded) {
-            if (row is Map) {
-              final event =
-                  OfflineEvent.fromMap(Map<String, dynamic>.from(row));
-              if (event != null) events.add(event);
+            // One malformed row loses only itself, never the whole
+            // outbox queued behind it.
+            try {
+              if (row is Map) {
+                final event =
+                    OfflineEvent.fromMap(Map<String, dynamic>.from(row));
+                if (event != null) {
+                  events.add(event);
+                  continue;
+                }
+              }
+              droppedRows = true;
+            } catch (_) {
+              droppedRows = true;
             }
           }
+        } else {
+          droppedRows = true;
         }
       } catch (_) {
-        // A corrupted outbox must not take the app down with it; the
-        // runs it held are lost, which is the same place they were
-        // before offline mode existed.
+        droppedRows = true;
+      }
+      if (droppedRows) {
+        // Keep the unreadable original beside the queue before the
+        // next save overwrites it, so what was lost stays inspectable
+        // instead of vanishing silently.
+        try {
+          await prefs.setString('${_storageKey}_backup', raw);
+        } catch (_) {}
       }
     }
     _events = events;
@@ -251,29 +294,45 @@ class OfflineQueue {
     return events;
   }
 
-  Future<void> _save() async {
+  /// False when the platform refused the write: callers that promised
+  /// the member «محفوظة» must hear about it instead of the banner
+  /// counting an event that never reached the disk.
+  Future<bool> _save() async {
     final events = _events ?? const <OfflineEvent>[];
-    pendingCount.value = _countPending(events);
     final prefs = await _prefs();
-    await prefs.setString(
+    final stored = await prefs.setString(
         _storageKey, jsonEncode([for (final e in events) e.toMap()]));
+    if (stored) pendingCount.value = _countPending(events);
+    return stored;
   }
 
   /// Queues one intent. A payload carrying a `dedupe_key` replaces any
   /// waiting event with the same key for the same account, so re-saving
   /// one quiz attempt offline never queues it twice.
-  Future<OfflineEvent> enqueue({
+  /// Null when the event could not be kept (the outbox is full of
+  /// more important results, or the write was refused): the caller
+  /// must surface that instead of telling the member it saved.
+  Future<OfflineEvent?> enqueue({
     required String type,
     required String ownerUid,
     required Map<String, dynamic> payload,
     String? id,
-  }) async {
-    // Reload unless a flush in this isolate owns the list: the
-    // background isolate may have flushed or queued since this
-    // isolate cached the outbox, and saving the stale cache would
-    // resurrect judged events (a bookmark re-added after removal)
-    // or erase ones the background pass just queued.
-    final events = await _load(reload: !_flushing);
+  }) =>
+      _serialized(() => _enqueue(type, ownerUid, payload, id));
+
+  Future<OfflineEvent?> _enqueue(
+    String type,
+    String ownerUid,
+    Map<String, dynamic> payload,
+    String? id,
+  ) async {
+    // Always reload: the background isolate may have flushed or
+    // queued since this isolate cached the outbox, and saving the
+    // stale cache would resurrect judged events (a bookmark re-added
+    // after removal) or erase ones the background pass just queued.
+    // A flush in this isolate no longer blocks this — its outcome
+    // bookkeeping reloads and merges the same way.
+    final events = await _load(reload: true);
     final dedupeKey = (payload['dedupe_key'] ?? '').toString();
     if (dedupeKey.isNotEmpty) {
       events.removeWhere((event) =>
@@ -292,39 +351,74 @@ class OfflineQueue {
     );
     events.add(event);
     while (events.length > maxEvents) {
-      // The least important intent drops first, oldest among those:
-      // a flood of housekeeping must not evict a quiz result the
-      // member is waiting on just because it queued earlier.
-      var victim = 0;
-      for (var i = 1; i < events.length; i++) {
-        if (events[i].priority > events[victim].priority) victim = i;
+      // The least important intent drops first, oldest among those,
+      // and one account's flood evicts its own intents before another
+      // account's: a housekeeping burst must not evict a quiz result
+      // the member is waiting on, whoever queued it.
+      var victim = -1;
+      for (var i = 0; i < events.length; i++) {
+        if (identical(events[i], event)) continue;
+        if (victim < 0 ||
+            events[i].priority > events[victim].priority ||
+            (events[i].priority == events[victim].priority &&
+                events[victim].ownerUid != ownerUid &&
+                events[i].ownerUid == ownerUid)) {
+          victim = i;
+        }
+      }
+      if (victim < 0 || events[victim].priority < event.priority) {
+        // Everything waiting matters more than this intent: refuse it
+        // honestly instead of evicting a result — or silently
+        // evicting the intent itself while reporting it saved.
+        events.remove(event);
+        return null;
       }
       events.removeAt(victim);
     }
-    await _save();
+    if (!await _save()) {
+      events.remove(event);
+      pendingCount.value = _countPending(events);
+      return null;
+    }
     return event;
   }
 
   /// Mints an idempotency key for a send that may need queueing.
   static String newEventId() => _newId();
 
-  Future<List<OfflineEvent>> pendingFor(String ownerUid) async {
-    final events = await _load(reload: !_flushing);
-    return events.where((event) => event.ownerUid == ownerUid).toList();
-  }
+  Future<List<OfflineEvent>> pendingFor(String ownerUid) =>
+      _serialized(() async {
+        final events = await _load(reload: true);
+        return events.where((event) => event.ownerUid == ownerUid).toList();
+      });
 
   /// Drops a waiting intent that a successful online send just made
   /// stale (the same dedupe key): without this, an old queued
   /// bookmark/preference change flushes later and overwrites the
   /// newer choice the server already accepted.
-  Future<void> removeByDedupeKey(String ownerUid, String dedupeKey) async {
-    if (ownerUid.isEmpty || dedupeKey.isEmpty) return;
-    final events = await _load(reload: !_flushing);
-    final before = events.length;
-    events.removeWhere((event) =>
-        event.ownerUid == ownerUid &&
-        (event.payload['dedupe_key'] ?? '').toString() == dedupeKey);
-    if (events.length != before) await _save();
+  /// True when a matching stale intent is already sending: removing
+  /// its row cannot recall it, so the caller re-queues the newer
+  /// intent to land after the stale one. [enqueuedBeforeMs] limits
+  /// the removal to intents queued before the caller's send began —
+  /// a newer intent queued while that send was in flight (the member
+  /// changed their mind again) must survive it.
+  Future<bool> removeByDedupeKey(String ownerUid, String dedupeKey,
+      {int? enqueuedBeforeMs}) async {
+    if (ownerUid.isEmpty || dedupeKey.isEmpty) return false;
+    return _serialized(() async {
+      final events = await _load(reload: true);
+      bool matches(OfflineEvent event) =>
+          event.ownerUid == ownerUid &&
+          (event.payload['dedupe_key'] ?? '').toString() == dedupeKey &&
+          (enqueuedBeforeMs == null ||
+              event.createdAtMs <= enqueuedBeforeMs);
+      final conflict = events.any(
+          (event) => matches(event) && _inFlightIds.contains(event.id));
+      final before = events.length;
+      events.removeWhere(matches);
+      if (events.length != before) await _save();
+      return conflict;
+    });
   }
 
   /// Sends every due event for [ownerUid], highest priority then
@@ -360,44 +454,78 @@ class OfflineQueue {
 
   Future<int> _flushPass(String ownerUid, {required bool force}) async {
     var judged = 0;
-    final events = await _load(reload: true);
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
-    final due = events
-        .where((event) =>
-            event.ownerUid == ownerUid &&
-            (force || event.nextAttemptAtMs <= nowMs))
-        .toList()
-      ..sort((a, b) {
-        final byPriority = a.priority.compareTo(b.priority);
-        return byPriority != 0
-            ? byPriority
-            : a.createdAtMs.compareTo(b.createdAtMs);
-      });
+    final due = await _serialized(() async {
+      final events = await _load(reload: true);
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      return events
+          .where((event) =>
+              event.ownerUid == ownerUid &&
+              (force || event.nextAttemptAtMs <= nowMs))
+          .toList()
+        ..sort((a, b) {
+          final byPriority = a.priority.compareTo(b.priority);
+          return byPriority != 0
+              ? byPriority
+              : a.createdAtMs.compareTo(b.createdAtMs);
+        });
+    });
     for (final event in due) {
-      final handler = _handlers[event.type];
-      if (handler == null) continue;
       // Signed out or switched account mid-pass: stop here, leaving
       // the rest untouched and uncounted. Sending on would present
       // the new account's token for the old account's results.
       if (!_ownerActive(ownerUid)) break;
+      final handler = _handlers[event.type];
+      if (handler == null) {
+        // A type this build does not know (queued by a newer build
+        // before a downgrade) must not pin the badge and the
+        // background retry loop forever: it backs off on its own
+        // clock — force flushes do not burn it — and drops after a
+        // long ceiling if no build ever claims it.
+        if (event.nextAttemptAtMs >
+            DateTime.now().millisecondsSinceEpoch) {
+          continue;
+        }
+        await _applyOutcome(event, OfflineFlushOutcome.retryLaterCounted,
+            dropAfterAttempts: 50);
+        continue;
+      }
       OfflineFlushOutcome outcome;
+      _inFlightIds.add(event.id);
       try {
         outcome = await handler(event);
       } catch (_) {
-        outcome = OfflineFlushOutcome.retryLater;
+        // A handler that throws outside its own mapping (a payload
+        // whose shape drifted) is a poison event, not a closed road:
+        // count it so it eventually drops instead of retrying forever.
+        outcome = OfflineFlushOutcome.retryLaterCounted;
+      } finally {
+        _inFlightIds.remove(event.id);
       }
-      final current = _events;
-      if (current == null) break;
+      if (await _applyOutcome(event, outcome) &&
+          outcome == OfflineFlushOutcome.done) {
+        judged++;
+      }
+    }
+    return judged;
+  }
+
+  /// Applies one event's outcome to the stored outbox, reloading and
+  /// merging first: events queued by the other isolate (or this one)
+  /// while the handler was sending survive the save, and an event
+  /// removed or replaced meanwhile is left alone. Returns whether the
+  /// event was still there to judge.
+  Future<bool> _applyOutcome(OfflineEvent event, OfflineFlushOutcome outcome,
+      {int dropAfterAttempts = maxAttempts}) {
+    return _serialized(() async {
+      final current = await _load(reload: true);
       final index = current.indexWhere((e) => e.id == event.id);
-      if (index < 0) continue;
+      if (index < 0) return false;
       // The backoff clock starts when this event actually failed,
       // not when the pass began: a long pass used to leave the
       // first failures already due with no timer armed for them.
       final failedAtMs = DateTime.now().millisecondsSinceEpoch;
       switch (outcome) {
         case OfflineFlushOutcome.done:
-          current.removeAt(index);
-          judged++;
         case OfflineFlushOutcome.drop:
           current.removeAt(index);
         case OfflineFlushOutcome.retryLater:
@@ -406,15 +534,17 @@ class OfflineQueue {
         case OfflineFlushOutcome.retryLaterCounted:
           final retried =
               current[index].retried(counted: true, nowMs: failedAtMs);
-          if (retried.attempts > maxAttempts) {
+          if (retried.attempts > dropAfterAttempts) {
             current.removeAt(index);
           } else {
             current[index] = retried;
           }
       }
+      // A refused write here replays the event next pass; every
+      // handler is idempotent, so that costs a resend, not a result.
       await _save();
-    }
-    return judged;
+      return true;
+    });
   }
 
   /// Arms one foreground timer for the earliest event that can
@@ -449,9 +579,7 @@ class OfflineQueue {
   /// Sign-out keeps the outbox (the runs were really played) but the
   /// next account never sees them counted as its own; they flush when
   /// their owner signs back in.
-  Future<void> refreshCount() async {
-    await _load(reload: !_flushing);
-  }
+  Future<void> refreshCount() => _serialized(() => _load(reload: true));
 
   static String _newId() {
     final random = math.Random.secure();
