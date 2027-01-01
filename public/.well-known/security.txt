@@ -1,0 +1,4 @@
+Contact: https://www.quiz-space.live/legal/contact
+Expires: 2027-12-31T23:59:59.000Z
+Preferred-Languages: ar, en
+Canonical: https://www.quiz-space.live/.well-known/security.txt
