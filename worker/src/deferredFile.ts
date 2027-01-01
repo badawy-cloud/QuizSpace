@@ -79,6 +79,10 @@ export function newDeferredFileKey(userId: string, extension = ''): string {
 const TYPE_BY_EXTENSION: Record<string, string> = {
   mp3: 'audio/mpeg', mpeg: 'audio/mpeg', mp4: 'audio/mp4', m4a: 'audio/mp4', ogg: 'audio/ogg', wav: 'audio/wav', webm: 'audio/webm',
   pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', txt: 'text/plain',
+  csv: 'text/csv', md: 'text/markdown',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 };
 
 export function contentTypeForKey(key: string, storedType?: string | null): string {
@@ -125,6 +129,14 @@ export async function storeDeferredFile(
     'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/x-m4a': 'm4a',
     'audio/ogg': 'ogg', 'audio/wav': 'wav', 'audio/x-wav': 'wav',
     'audio/webm': 'webm', 'application/pdf': 'pdf',
+    // A tool job's result must land under its real extension: the clients
+    // key their file/image cards on it, and the subtype fallback below
+    // would name a Word result «.vnd.openxmlformats-…» instead of «.docx».
+    'text/plain': 'txt', 'text/csv': 'csv', 'text/markdown': 'md',
+    'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
   };
   const extension = EXTENSION_BY_TYPE[String(contentType).split(';')[0].trim().toLowerCase()]
     || String(contentType).split('/').pop() || '';

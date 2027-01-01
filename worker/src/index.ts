@@ -251,7 +251,10 @@ async function handlerCore(request: Request, env: Env, _ctx: WorkerExecutionCont
     const allowed = new Set([
       'audio/mpeg', 'audio/mp4', 'audio/ogg', 'audio/wav', 'audio/webm',
       'application/pdf', 'image/png', 'image/jpeg', 'image/webp', 'text/plain',
+      'text/csv', 'text/markdown',
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     ]);
     if (!allowed.has(type)) return json({ error: 'type_not_allowed', type }, 415, headers);
     // This door sits before the AI body limiter, so it reads through the same

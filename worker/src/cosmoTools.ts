@@ -412,6 +412,13 @@ export async function deliverFileViaTool(
   const prompt = String(ctx.prompt || '');
   const instruction = buildCosmoFileContentInstruction(prompt);
   const standalone = isStandaloneCosmoFileRequest(prompt);
+  // Personal mode: a file made FROM the member's file is the personal
+  // Muse's gateway work, never this provider round with the prepared file
+  // text in `work`. A standalone topic request carries no file and keeps
+  // working; the routes send the from-file case to the gateway job.
+  if (personalMuseFileMode(ctx.env) && !standalone && (ctx.attachment || (ctx.attachments && ctx.attachments.length))) {
+    return null;
+  }
   // A standalone request is delivered without the attachment anywhere in reach: no bytes for the
   // tools to point at, and no history or extracted-file text in the context for the model to
   // mistake for the subject. The instruction quotes the member's own request, which is the topic.

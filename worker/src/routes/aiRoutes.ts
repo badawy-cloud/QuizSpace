@@ -32,7 +32,8 @@ import { findStatementRows } from '../transcriptionQuestionShape';
 import { generateSectionText, isProviderBusy, mercury3Retired, providerMeetsTier, providerRetryAfterMs } from '../providerChain';
 import { runCosmoToolTurn } from '../cosmoToolTurn';
 import { cosmoPoolEligible, personalMuseMode, tryCosmoGateway } from '../cosmoGateway';
-import { PERSONAL_FILE_GATEWAY_UNAVAILABLE_AR, SCANNED_OCR_UNAVAILABLE_AR, scannedOcrUnavailableError } from '../personalFileGate';
+import { PERSONAL_FILE_GATEWAY_UNAVAILABLE_AR, PERSONAL_FILE_LOGIN_AR, PERSONAL_FILE_NOSTORE_AR, PERSONAL_FILE_REUPLOAD_AR, SCANNED_OCR_UNAVAILABLE_AR, scannedOcrUnavailableError } from '../personalFileGate';
+import { buildPersonalToolJobPrompt, classifyPersonalToolTurn, type PersonalToolJobFile } from '../cosmoPersonalToolRoute';
 import { startFlowJob, finishFlowJob, reportFlowJobProgress } from '../extractionFlowJob';
 import type { FlowJobInput } from '../extractionFlowJob';
 import { capRowsToPaperNumbering, dropFailedOptionRows } from '../extraction/scanRowLimits';
@@ -112,7 +113,7 @@ import { reviewLessonStep, reviewLessonText } from '../lessonTextReview';
 import { parseTtsRequest, synthesizeMunsit } from '../munsitTts';
 import { synthesizeSpeechify } from '../speechifyTts';
 import { parseAudioUpload, transcribeWhisper } from '../whisperStt';
-import { COSMO_LIMIT_UPLOAD_TEXT, checkCosmoQuota, emailFromAuthHeader, uploadTooLarge } from '../cosmoQuota';
+import { COSMO_LIMIT_UPLOAD_TEXT, checkCosmoQuota, emailFromAuthHeader, logCosmoFileGenerated, uploadTooLarge } from '../cosmoQuota';
 import { canReadQuizForEssayGrade } from '../essayGradeAccess';
 import { checkAiDailyCap } from '../aiDailyCaps';
 import { refundFileUse, reserveFileUse, validFileUseKey } from '../fileUseGate';
@@ -121,7 +122,7 @@ import { createDeferredReply } from '../cosmoDeferred';
 import { wantsAudioReply, wantsPdfReply } from '../cosmoReplyMedia';
 import { DEFERRED_FILE_LIFETIME_MS, deferredFilePath, signFileToken, storeDeferredFile } from '../deferredFile';
 import { signSourceFile, uploadSourceFile } from '../cosmoQuizHandoff';
-import { COSMO_CONVERT_INSTRUCTION, COSMO_EDIT_INSTRUCTION, COSMO_MAX_TOOL_ROUNDS, COSMO_PDF_INSTRUCTION, COSMO_TOOL_INSTRUCTION, detectEditIntent, detectConvertIntent, detectPdfIntent, runCosmoEditLoop, runCosmoConvertLoop, runCosmoPdfLoop, COSMO_FILE_DONE_TEXT, fileDeliveryText, deliverFileViaTool, detectFileIntent, isStandaloneCosmoFileRequest, detectQuizIntent, detectImageIntent, detectQuestionPagesIntent, enforceFileTruth, parseToolCall, recoverUnkeptPromise, runCosmoTool, detectWebSearchIntent, webSearchFailureText } from '../cosmoTools';
+import { COSMO_CONVERT_INSTRUCTION, COSMO_EDIT_INSTRUCTION, COSMO_MAX_TOOL_ROUNDS, COSMO_PDF_INSTRUCTION, COSMO_TOOL_INSTRUCTION, detectEditIntent, detectConvertIntent, detectPdfIntent, runCosmoEditLoop, runCosmoConvertLoop, runCosmoPdfLoop, COSMO_FILE_DONE_TEXT, fileDeliveryText, deliverFileViaTool, detectFileIntent, isStandaloneCosmoFileRequest, detectQuizIntent, detectImageIntent, detectQuestionPagesIntent, enforceFileTruth, parseQuestionsFromText, parseToolCall, recoverUnkeptPromise, runCosmoTool, detectWebSearchIntent, webSearchFailureText } from '../cosmoTools';
 import { json, routePath, type RouteContext, type RouteResult, isAuthenticated } from '../routes';
 import { IMAGE_PROMPT_MAX, readImageJob, submitImageJob } from '../providerImages';
 import { ownedImageJobKeyIndex, recordImageJob } from '../imageJobOwnership';
@@ -769,6 +770,222 @@ export function questionPaperSignal(text: string): PaperSignal {
 
 export function looksLikeQuestionPaper(text: string): boolean {
   return questionPaperSignal(text).literal;
+}
+
+
+export interface PersonalFileTurnOutcome {
+  text: string;
+  action?: unknown;
+  tool?: { name: string; status: 'done' | 'error'; label?: string };
+  /** A deferred gateway job was accepted; its result arrives as a follow-up message. */
+  deferred?: boolean;
+}
+
+const MADE_FILE_MIME: Record<string, string> = {
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  pdf: 'application/pdf',
+};
+
+/**
+ * One member-file turn in personal-Muse mode, decided before any model sees
+ * it (cosmoPersonalToolRoute.ts). Returns the finished turn, 'sanitize' for
+ * a non-file tool turn that may run once the file text is stripped out, or
+ * null when no member file is involved and the existing paths decide.
+ * Deterministic server tools (quiz handoff, office-to-PDF, designed question
+ * pages from parsed questions) run directly because they call no model;
+ * everything needing judgement over the file becomes one deferred gateway
+ * job the personal Muse does himself, returning text or an uploaded file
+ * through the assistant upload door. No branch here sends member file
+ * content to an external provider, and a gateway failure is the honest
+ * Arabic sentence, never a silent provider substitute.
+ */
+export async function runPersonalFileTurn(args: {
+  env: Env;
+  request: Request;
+  userId: string;
+  isGuest: boolean;
+  body: any;
+  history: Array<{ role: string; content: string }>;
+  preparedContent: unknown;
+  attachments: Array<{ data: string; mimeType: string; name: string }>;
+  /** The caller's latest Cosmo-made file, when the turn points at it and nothing is attached. */
+  madeAttachment?: { data: string; mimeType: string; name: string } | null;
+  authHeader: string;
+  executionCtx?: { waitUntil(promise: Promise<unknown>): void };
+}): Promise<PersonalFileTurnOutcome | 'sanitize' | null> {
+  const { env, body } = args;
+  if (!personalMuseMode(env)) return null;
+  const prompt = typeof body?.prompt === 'string' ? body.prompt : '';
+  // The legacy body.image shape is still a member file, however it arrived.
+  const legacyImage = !args.attachments.length && body?.image && typeof body.image.data === 'string' && body.image.data
+    ? [{ data: body.image.data, mimeType: typeof body.image.mimeType === 'string' ? body.image.mimeType : 'image/png', name: 'image' }]
+    : [];
+  const attachments = args.attachments.length ? args.attachments : legacyImage;
+  const att = attachments[0] ?? args.madeAttachment ?? null;
+  const prepared = typeof args.preparedContent === 'string' ? args.preparedContent : '';
+  const classification = classifyPersonalToolTurn({
+    prompt,
+    attachment: att ? { name: att.name, mimeType: att.mimeType || MADE_FILE_MIME[att.name.split('.').pop()?.toLowerCase() || ''] || '' } : null,
+    hasStoredFileText: !attachments.length && cosmoPreparedHasAttachmentText(prepared),
+  });
+  if (classification.route === 'pass') return null;
+  if (classification.route === 'non-file-tool') return 'sanitize';
+  if (classification.route === 'reupload') return { text: PERSONAL_FILE_REUPLOAD_AR };
+  if (args.isGuest) return { text: PERSONAL_FILE_LOGIN_AR };
+
+  const toolCtx = {
+    env,
+    request: args.request,
+    userId: args.userId,
+    isGuest: false,
+    prompt,
+    requestText: prompt,
+    attachment: att ?? undefined,
+    attachments: attachments.length ? attachments : att ? [att] : undefined,
+    // Incognito never hands a quiz job to the server queue (it stores the
+    // source file); the client-side quiz action still runs.
+    quizJobHandoff: !(body?.noStore === true || body?.incognito === true),
+    noStore: body?.noStore === true || body?.incognito === true,
+    conversationId: typeof body?.conversationId === 'string' ? body.conversationId : '',
+    clientMessageId: typeof body?.clientMessageId === 'string' ? body.clientMessageId : '',
+    authHeader: args.authHeader,
+    executionCtx: args.executionCtx,
+  } as any;
+
+  if (classification.route === 'quiz') {
+    const intent = detectQuizIntent(prompt);
+    if (!intent) return { text: PERSONAL_FILE_GATEWAY_UNAVAILABLE_AR };
+    const outcome = await runCosmoTool({ name: 'generate_quiz', args: { ...intent } }, toolCtx);
+    const fileName = (att?.name || '').trim().slice(0, 60);
+    return {
+      text: outcome.action
+        ? `تمام! بدأت توليد الاختبار ${fileName ? `من ملف «${fileName}»` : `عن «${intent.topic.slice(0, 80)}»`}، وهيظهر هنا أول ما يخلص.`
+        : outcome.result,
+      action: outcome.action,
+      tool: { name: 'generate_quiz', status: outcome.ok ? 'done' : 'error', label: outcome.label },
+    };
+  }
+
+  if (classification.route === 'convert') {
+    const quota = await checkCosmoQuota(env, args.userId, 'file', emailFromAuthHeader(args.authHeader));
+    if (!quota.ok) return { text: quota.message };
+    const outcome = await runCosmoTool({ name: 'office_to_pdf', args: {} }, toolCtx);
+    if (outcome.action) await logCosmoFileGenerated(env, args.authHeader, args.userId).catch(() => undefined);
+    const receipt = (outcome.action as { receipt?: string } | undefined)?.receipt;
+    return {
+      text: receipt || outcome.result,
+      action: outcome.action,
+      tool: { name: 'office_to_pdf', status: outcome.ok ? 'done' : 'error', label: outcome.label },
+    };
+  }
+
+  if (classification.route === 'question-pages') {
+    // Questions already readable in the prepared text are designed locally;
+    // only when none parse does the turn become a gateway job, instead of
+    // the old forced provider round over the member's file text.
+    const fromPrepared = parseQuestionsFromText(prepared);
+    const questions = fromPrepared.length
+      ? fromPrepared
+      : parseQuestionsFromText(args.history.filter(m => m.role === 'user').map(m => m.content).join('\n'));
+    if (questions.length) {
+      const includeAnswers = /(مع\s*(?:الإجابات|الاجابات|الحلول)|بالإجابات|بالاجابات|with answers)/i.test(prompt);
+      const titleMatch = /(?:بعنوان|عنوانها|اسمها)\s*[:«"]?\s*([^\n،.]{2,80})/.exec(prompt);
+      const title = (titleMatch?.[1] || att?.name.replace(/\.[^.]+$/, '') || 'أسئلة مصممة').slice(0, 120);
+      const outcome = await runCosmoTool(
+        { name: 'design_question_pages', args: { title, questions, includeAnswers } },
+        toolCtx,
+      );
+      return {
+        text: outcome.action
+          ? `تمام! صممت ${questions.length} سؤال في صور صفحات وملف PDF واحد${includeAnswers ? ' والإجابات في صفحة منفصلة أخيرة' : ' (أسئلة بس، من غير إجابات)'}، وهيظهروا هنا.`
+          : outcome.result,
+        action: outcome.action,
+        tool: { name: 'design_question_pages', status: outcome.ok ? 'done' : 'error', label: outcome.label },
+      };
+    }
+  }
+
+  // Gateway job: edit / PDF page work / a file or image made from the file /
+  // a summary or plain question about it. The daily caps the deterministic
+  // tools enforce are checked before the job starts; the charge itself is
+  // logged when the result lands (cosmoDeferred.ts), so a failed job costs
+  // the member nothing.
+  // Incognito promises nothing is saved, and a gateway file job is delivered
+  // as a saved follow-up message: refuse honestly instead of storing, and
+  // never fall back to an external provider for the file.
+  if (body?.noStore === true || body?.incognito === true) return { text: PERSONAL_FILE_NOSTORE_AR };
+  const conversationId = typeof body?.conversationId === 'string' ? body.conversationId : '';
+  if (!conversationId) return { text: PERSONAL_FILE_GATEWAY_UNAVAILABLE_AR };
+  if (classification.producesFile) {
+    const quota = await checkCosmoQuota(env, args.userId, 'file', emailFromAuthHeader(args.authHeader));
+    if (!quota.ok) return { text: quota.message };
+  }
+  if (classification.wantsImage) {
+    const cap = await checkAiDailyCap(env, args.userId, 'image_generate', { failClosed: true });
+    if (!cap.ok) return { text: cap.message || 'وصلت لحد الصور اليومي. الحد بيتجدد بعد منتصف الليل.' };
+  }
+
+  const sources = attachments.length ? attachments : att ? [att] : [];
+  const files: PersonalToolJobFile[] = [];
+  let storedPath: string | undefined;
+  for (const source of sources.slice(0, 2)) {
+    const mimeType = source.mimeType || MADE_FILE_MIME[source.name.split('.').pop()?.toLowerCase() || ''] || 'application/octet-stream';
+    let link = '';
+    let pages = 0;
+    let excerpt = '';
+    try {
+      const binary = atob(source.data);
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+      const path = await storeDeferredFile(env, args.userId, bytes.buffer.slice(0) as ArrayBuffer, mimeType);
+      if (path) {
+        storedPath = storedPath || path;
+        const expiresAt = Date.now() + DEFERRED_FILE_LIFETIME_MS;
+        const signature = await signFileToken(env, path, expiresAt);
+        if (signature) link = `${new URL(args.request.url).origin}${deferredFilePath(env, path, expiresAt, signature)}`;
+      }
+      if (mimeType === 'application/pdf') {
+        const text = await extractPdfTextContent(bytes).catch(() => '');
+        excerpt = String(text || '').slice(0, 1500);
+        pages = text ? (String(text).match(/\f/g) || []).length + 1 : 0;
+      } else if (mimeType.startsWith('text/')) {
+        excerpt = new TextDecoder().decode(bytes).slice(0, 1500);
+      }
+    } catch (error) {
+      console.warn('Personal tool job file could not be prepared', error);
+    }
+    files.push({ name: source.name, link: link || undefined, pages: pages || undefined, textExcerpt: excerpt || undefined });
+  }
+  if (files.length && !files[0].textExcerpt && cosmoPreparedHasAttachmentText(prepared)) {
+    files[0].textExcerpt = prepared.slice(0, 1500);
+  }
+  // No bytes this turn: the remembered text of the earlier file is the
+  // source, and it travels to the personal Muse only.
+  const storedMarker = 'النص اللي اتقرا منه قبل كده';
+  const storedText = !files.length && prepared
+    ? (prepared.includes(storedMarker) ? prepared.slice(prepared.indexOf(storedMarker)) : prepared).slice(0, 3000)
+    : undefined;
+  if (files.length && files.every(file => !file.link && !file.textExcerpt)) {
+    return { text: PERSONAL_FILE_GATEWAY_UNAVAILABLE_AR };
+  }
+
+  const deferred = await createDeferredReply(env, {
+    userId: args.userId,
+    conversationId,
+    clientMessageId: typeof body?.clientMessageId === 'string' ? body.clientMessageId : '',
+    kind: classification.kind,
+    prompt: buildPersonalToolJobPrompt({ prompt, files, storedText }),
+    history: args.history,
+    filePath: storedPath,
+    wantsAudio: wantsAudioReply(prompt),
+    // The job prompt already makes the uploaded link mandatory; the PDF
+    // note would wrongly scold a Word/image result for not being a PDF.
+    wantsPdf: false,
+  });
+  if (!deferred.ok) return { text: PERSONAL_FILE_GATEWAY_UNAVAILABLE_AR };
+  return { text: deferred.text, deferred: true };
 }
 
 export async function handleAiRoutes(
@@ -2797,6 +3014,58 @@ export async function handleAiRoutes(
     }
     messages.push({ role: 'user', content: preparedUserContent });
 
+    // Personal mode: a member-file turn is decided here, before the gateway
+    // chat block and before the tool loop whose model is an external
+    // provider. Deterministic server tools run directly, judgement over the
+    // file becomes a deferred gateway job for the personal Muse, and a
+    // non-file tool turn continues below with the file text stripped out.
+    // Answer review keeps its own contract and path.
+    let personalSanitizeToolTurn = false;
+    if (!isAnswerReviewRequest && personalMuseMode(env)) {
+      let madeAttachment: { data: string; mimeType: string; name: string } | null = null;
+      if (!noStore && !attachmentInputs.length && refersToMadeFile(body.prompt) && userId !== 'guest' && userId !== 'placeholder-user') {
+        try {
+          const last = await latestCosmoFile(env, userId);
+          if (last) {
+            let bin = '';
+            for (let i = 0; i < last.bytes.length; i += 0x8000) bin += String.fromCharCode(...last.bytes.subarray(i, i + 0x8000));
+            madeAttachment = { data: btoa(bin), mimeType: '', name: last.name };
+          }
+        } catch (error) {
+          console.warn('cosmo latest file lookup failed', error);
+        }
+      }
+      const personal = await runPersonalFileTurn({
+        env, request, userId: String(userId),
+        isGuest: userId === 'guest' || userId === 'placeholder-user',
+        body, history, preparedContent: preparedUserContent,
+        attachments: attachmentInputs, madeAttachment,
+        authHeader, executionCtx: context.executionCtx,
+      });
+      if (personal === 'sanitize') {
+        personalSanitizeToolTurn = true;
+        messages[messages.length - 1] = { role: 'user', content: body.prompt };
+      } else if (personal) {
+        if (userId !== 'guest' && userId !== 'placeholder-user') {
+          await logAiPerformance(env, authHeader, {
+            user_id: userId,
+            operation: personal.deferred ? 'cosmo_deferred' : 'cosmo_chat',
+            provider: personal.deferred ? 'cosmo-gateway' : 'cosmo-tools',
+            model: personal.deferred ? 'agent-pool' : personal.tool?.name || 'personal-file-turn',
+            status: personal.tool?.status === 'error' ? 'error' : 'success',
+            latency_ms: Date.now() - startTime,
+          });
+        }
+        return json({
+          text: stripEmoji(personal.text),
+          cosmo_action: personal.action,
+          cosmo_tool: personal.tool,
+          cosmo_tools: personal.tool ? [personal.tool] : undefined,
+          deferred: personal.deferred || undefined,
+        }, 200, headers);
+      }
+    }
+
     // Plain text turns go to the isolated agent pool through the gateway first, with this chat's
     // full context; tool/file/quiz turns and answer review keep their existing paths, and a pool
     // timeout or daily limit falls back to the current models below.
@@ -2823,7 +3092,7 @@ export async function handleAiRoutes(
     }
 
     {
-      let att = attachmentInputs[0] ?? null;
+      let att = personalSanitizeToolTurn ? null : attachmentInputs[0] ?? null;
       // "edit the Word file you just made", with nothing attached: load the caller's own latest generated file.
       if (!noStore && !att && typeof body.prompt === 'string' && refersToMadeFile(body.prompt) && userId !== 'guest' && userId !== 'placeholder-user') {
         try {
@@ -2862,9 +3131,9 @@ export async function handleAiRoutes(
           isGuest: false,
           messages: work,
           prompt: typeof body.prompt === 'string' ? body.prompt : '',
-          attachmentName: typeof att.name === 'string' ? att.name : undefined,
+          attachmentName: typeof att?.name === 'string' ? att.name : undefined,
           attachment: att,
-          attachments: attachmentInputs,
+          attachments: personalSanitizeToolTurn ? [] : attachmentInputs,
           reasoning_effort,
           // The handoff is opt-in per request, and it needs the ids that make one message one job.
           quizJobHandoff: !noStore,
@@ -3117,6 +3386,54 @@ export async function handleAiRoutes(
           // Immediate, honest acknowledgement: the member sees the turn was
           // received in the first frame instead of silent keepalives.
           send({ cosmo_status: { stage: 'received' } });
+          // Personal mode: the same member-file decision as the chat route,
+          // before the gateway block and the provider tool loop. A deferred
+          // job answers with its instant sentence here and the result lands
+          // as a follow-up message in the same conversation.
+          let streamAttachment: any = cosmoAttachmentList(body)[0];
+          let streamAttachments: any[] = cosmoAttachmentList(body);
+          if (personalMuseMode(env)) {
+            let madeAttachment: { data: string; mimeType: string; name: string } | null = null;
+            if (!noStore && !streamAttachments.length && refersToMadeFile(body.prompt) && !isGuest) {
+              try {
+                const last = await latestCosmoFile(env, userId);
+                if (last) {
+                  let bin = '';
+                  for (let i = 0; i < last.bytes.length; i += 0x8000) bin += String.fromCharCode(...last.bytes.subarray(i, i + 0x8000));
+                  madeAttachment = { data: btoa(bin), mimeType: '', name: last.name };
+                }
+              } catch (error) {
+                console.warn('cosmo latest file lookup failed', error);
+              }
+            }
+            const personal = await runPersonalFileTurn({
+              env, request, userId: String(userId), isGuest,
+              body, history, preparedContent: userContent,
+              attachments: streamAttachments, madeAttachment,
+              authHeader, executionCtx: context.executionCtx,
+            });
+            if (personal === 'sanitize') {
+              messages[messages.length - 1] = { role: 'user', content: body.prompt };
+              streamAttachment = undefined;
+              streamAttachments = [];
+            } else if (personal) {
+              if (personal.tool) send({ cosmo_tool: personal.tool });
+              if (personal.action) send({ cosmo_action: personal.action });
+              if (!isGuest) {
+                await logAiPerformance(env, authHeader, {
+                  user_id: userId,
+                  operation: personal.deferred ? 'cosmo_deferred' : 'cosmo_chat',
+                  provider: personal.deferred ? 'cosmo-gateway' : 'cosmo-tools',
+                  model: personal.deferred ? 'agent-pool' : personal.tool?.name || 'personal-file-turn',
+                  status: personal.tool?.status === 'error' ? 'error' : 'success',
+                  latency_ms: Date.now() - startTime,
+                });
+              }
+              send({ choices: [{ delta: { content: stripEmoji(personal.text) } }] });
+              try { controller.enqueue(encoder.encode('data: [DONE]\n\n')); } catch { /* client gone */ }
+              return;
+            }
+          }
           if (!hasCosmoAttachment(body) && !detectFileIntent(body.prompt, false) && !detectQuizIntent(body.prompt) && !detectImageIntent(body.prompt) && !detectQuestionPagesIntent(body.prompt) && (body.cosmoExplain === true || cosmoPoolEligible(body.prompt))) {
             let gatewayFailure: CosmoGatewayFailure;
             const gateway = await tryCosmoGateway(
@@ -3155,11 +3472,11 @@ export async function handleAiRoutes(
             isGuest,
             messages,
             prompt: typeof body.prompt === 'string' ? body.prompt : '',
-            attachmentName: typeof body.attachment?.name === 'string' ? body.attachment.name : undefined,
+            attachmentName: typeof streamAttachment?.name === 'string' ? streamAttachment.name : undefined,
             // The bytes travel too: without them every file tool on this route saw a name and
             // no file, and the web-search cap log had no auth header to write with.
-            attachment: cosmoAttachmentList(body)[0],
-            attachments: cosmoAttachmentList(body),
+            attachment: streamAttachment,
+            attachments: streamAttachments,
             quizJobHandoff: !noStore,
             noStore,
             conversationId: typeof body.conversationId === 'string' ? body.conversationId : '',

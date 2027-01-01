@@ -33,6 +33,8 @@ import { rehostLinks } from './deferredLinks';
 import { runInAgentPool } from './agentPool';
 import { generateWithProviderChain } from './providerChain';
 import { COSMO_CHAT_FILE_RETENTION_MS } from './cosmoRetention';
+import { logCosmoFileGenerated } from './cosmoQuota';
+import { logAiPerformance } from './services/aiLogger';
 import {
   enrichReplyWithAudio,
   normalizeReplyMediaLinks,
@@ -48,7 +50,7 @@ export const DEFERRED_DELAY_NOTICE_MS = 60 * 1000;
 const DEFERRED_POLL_BATCH = 20;
 const DEFAULT_GATEWAY_URL = 'https://cosmo-gateway.yo01009950871.workers.dev';
 
-export type DeferredKind = 'file' | 'voice';
+export type DeferredKind = 'file' | 'voice' | 'tool';
 export type DeferredStatus = 'pending' | 'done' | 'failed' | 'late';
 
 export interface DeferredState {
@@ -69,14 +71,17 @@ export interface DeferredState {
 
 /** What the member sees the second they hit send. Fixed text, no model call, honest per kind. */
 export function deferredInstantText(kind: DeferredKind): string {
-  return kind === 'voice'
-    ? 'استلمت الرسالة الصوتية، بسمعها وبشتغل عليها. الشرح هيوصلك هنا في رسالة لوحده كمان شوية.'
-    : 'استلمت الملف، بقرأه وبشتغل عليه. الشرح هيوصلك هنا في رسالة لوحده كمان شوية.';
+  if (kind === 'voice') return 'استلمت الرسالة الصوتية، بسمعها وبشتغل عليها. الشرح هيوصلك هنا في رسالة لوحده كمان شوية.';
+  // A tool job's result is a file or an answer, not an explanation: say so.
+  if (kind === 'tool') return 'استلمت الملف وطلبك، بشتغل عليه عند الايجنت. النتيجة هتوصلك هنا في رسالة لوحدها كمان شوية.';
+  return 'استلمت الملف، بقرأه وبشتغل عليه. الشرح هيوصلك هنا في رسالة لوحده كمان شوية.';
 }
 
 /** One honest update while a heavy explanation is still running, instead of silence. */
-export function deferredDelayText(): string {
-  return 'الشرح بياخد وقت أطول من المعتاد، لسه شغال عليه وهيوصلك هنا في رسالة لوحده.';
+export function deferredDelayText(kind: DeferredKind = 'file'): string {
+  return kind === 'tool'
+    ? 'شغل الملف بياخد وقت أطول من المعتاد، لسه شغال عليه والنتيجة هتوصلك هنا في رسالة لوحدها.'
+    : 'الشرح بياخد وقت أطول من المعتاد، لسه شغال عليه وهيوصلك هنا في رسالة لوحده.';
 }
 
 /** The member-facing daily ceiling for gateway explanations. */
@@ -85,13 +90,17 @@ export function deferredDailyLimitText(limit = 50): string {
 }
 
 /** The sentence a member gets when the explanation never came. */
-export function deferredLateText(): string {
-  return 'الشرح اتأخر أكتر من اللازم ومش هيوصل في المحادثة دي. الملف وصل وبقى عندي، ابعت السؤال تاني لو لسه محتاجه.';
+export function deferredLateText(kind: DeferredKind = 'file'): string {
+  return kind === 'tool'
+    ? 'شغل الملف اتأخر أكتر من اللازم ومش هيوصل في المحادثة دي. الملف وصل وبقى عندي، ابعت الطلب تاني لو لسه محتاجه.'
+    : 'الشرح اتأخر أكتر من اللازم ومش هيوصل في المحادثة دي. الملف وصل وبقى عندي، ابعت السؤال تاني لو لسه محتاجه.';
 }
 
 /** The sentence a member gets when the gateway itself gave up on the turn. */
-export function deferredFailedText(): string {
-  return 'مقدرتش أكمّل شرح الملف المرة دي. مفيش حاجة اتخصمت منك، جرّب تبعته تاني.';
+export function deferredFailedText(kind: DeferredKind = 'file'): string {
+  return kind === 'tool'
+    ? 'مقدرتش أكمّل شغل الملف المرة دي. مفيش حاجة اتخصمت منك، جرّب تبعته تاني.'
+    : 'مقدرتش أكمّل شرح الملف المرة دي. مفيش حاجة اتخصمت منك، جرّب تبعته تاني.';
 }
 
 function baseUrl(env: Env): string {
@@ -148,7 +157,7 @@ export function readDeferredState(row: Pick<DeferredMessageRow, 'metadata'>): De
   if (!state.status || !state.gatewayId || !state.createdAt) return null;
   return {
     status: state.status,
-    kind: state.kind === 'voice' ? 'voice' : 'file',
+    kind: state.kind === 'voice' ? 'voice' : state.kind === 'tool' ? 'tool' : 'file',
     gatewayId: String(state.gatewayId),
     gatewayConversation: String(state.gatewayConversation || ''),
     createdAt: String(state.createdAt),
@@ -470,7 +479,7 @@ export async function pollDeferredReplies(
     const state = readDeferredState(row);
     if (!state) return;
     if (deferredIsTooLate(state.createdAt, now())) {
-      if (await writeFollowUp(env, fetchFn, row, deferredLateText())) {
+      if (await writeFollowUp(env, fetchFn, row, deferredLateText(state.kind))) {
         await markRow(env, fetchFn, row, { ...state, status: 'late' });
         closed += 1;
       }
@@ -516,7 +525,7 @@ export async function pollDeferredReplies(
     if (body.status !== 'done' && !body.fallback && body.status !== 'expired' && !state.delayNoticeAt && waitingMs >= DEFERRED_DELAY_NOTICE_MS) {
       const notice = typeof body.delay_message === 'string' && body.delay_message.trim()
         ? body.delay_message.trim()
-        : deferredDelayText();
+        : deferredDelayText(state.kind);
       if (await writeFollowUp(env, fetchFn, row, notice, '', 'delay-')) {
         await markRow(env, fetchFn, row, { ...state, delayNoticeAt: new Date(now()).toISOString() });
       }
@@ -526,11 +535,28 @@ export async function pollDeferredReplies(
       if (await writeFollowUp(env, fetchFn, row, body.reply.trim(), workerOrigin(env), '', state, deps.media)) {
         await markRow(env, fetchFn, row, { ...state, status: 'done' });
         delivered += 1;
+        // A tool job is charged when its result actually lands, not when it
+        // is accepted: a job that fails or arrives late costs the member
+        // nothing, and a delivered file/image counts against the same daily
+        // caps the deterministic tools check before they run.
+        if (state.kind === 'tool') {
+          const link = /\]\((https?:\/\/[^)\s]+)\)/.exec(body.reply)?.[1] || '';
+          if (link) {
+            if (/\.(?:png|jpe?g|webp)(?:\?|$)/i.test(link)) {
+              await logAiPerformance(env, '', {
+                user_id: row.user_id, operation: 'image_generate', provider: 'cosmo-gateway',
+                model: 'agent-pool', status: 'success', latency_ms: 0,
+              }).catch(() => undefined);
+            } else {
+              await logCosmoFileGenerated(env, '', row.user_id).catch(() => undefined);
+            }
+          }
+        }
       }
       return;
     }
     if (body.fallback || body.status === 'expired') {
-      if (await writeFollowUp(env, fetchFn, row, deferredFailedText())) {
+      if (await writeFollowUp(env, fetchFn, row, deferredFailedText(state.kind))) {
         await markRow(env, fetchFn, row, { ...state, status: 'failed' });
         closed += 1;
       }

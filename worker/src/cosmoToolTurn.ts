@@ -47,7 +47,7 @@ import type { CosmoAttachment, CosmoToolOutcome } from './cosmoTools';
 import type { Env } from './platform';
 import { generateWithProviderChain } from './providerChain';
 import { tryCosmoGateway } from './cosmoGateway';
-import { personalMuseFileMode } from './personalFileGate';
+import { PERSONAL_FILE_GATEWAY_UNAVAILABLE_AR, personalMuseFileMode } from './personalFileGate';
 
 /**
  * Honest disclosure, in the reply itself and in the clients' UI text:
@@ -123,6 +123,19 @@ export function shouldForceQuiz(prompt: string, attachmentName?: string): boolea
 
 export async function runCosmoToolTurn(args: CosmoToolTurnArgs): Promise<CosmoToolTurnResult> {
   const { env, request, userId, isGuest, messages, prompt } = args;
+  // Personal mode invariant, enforced here as well as at the routes: this
+  // loop's model is an external provider, so a turn still carrying a member
+  // file must never enter it. The routes classify file turns first
+  // (cosmoPersonalToolRoute.ts) and only hand this loop file-free turns;
+  // anything else that reaches here is refused honestly, with no provider
+  // call and nothing deducted, instead of leaking the prepared file text.
+  if (personalMuseFileMode(env) && (args.attachment || (args.attachments && args.attachments.length))) {
+    return {
+      text: PERSONAL_FILE_GATEWAY_UNAVAILABLE_AR,
+      provider: 'deterministic', model: 'server-decision',
+      used: [], actions: [], startedQuiz: false, madeFile: false, toolErrored: true, events: [],
+    };
+  }
   const events: CosmoToolTurnEvent[] = [];
   const emit = (event: CosmoToolTurnEvent) => {
     events.push(event);
