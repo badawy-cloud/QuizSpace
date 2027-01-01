@@ -108,16 +108,16 @@ begin
       renewal_date = now() + interval '5 days' where uid = u;
     perform set_config('request.jwt.claim.sub', admin_uid, true);
     perform set_config('request.jwt.claims', json_build_object('sub',admin_uid,'role','authenticated')::text, true);
-    insert into public.premium_requests (id, user_id, name, email, plan_name, plan_id, status)
-    values ('test-games-req', u, 't', 't@t.t', 'Test Annual', 'test-annual', 'pending');
+    insert into public.premium_requests (id, user_id, name, email, plan_name, plan_id, status, payment_method)
+    values ('test-games-req', u, 't', 't@t.t', 'Test Annual', 'test-annual', 'pending', 'instapay');
     perform public.approve_premium_request_for(admin_uid, 'test-games-req');
     select renewal_date, is_lifetime into v_renewal, v_lifetime
     from public.users where uid = u;
     if not v_lifetime then raise exception 'approval destroyed lifetime'; end if;
     update public.users set is_lifetime = false, is_founder = false,
       renewal_date = now() + interval '5 days' where uid = u;
-    insert into public.premium_requests (id, user_id, name, email, plan_name, plan_id, status)
-    values ('test-games-req2', u, 't', 't@t.t', 'Test Annual', 'test-annual', 'pending');
+    insert into public.premium_requests (id, user_id, name, email, plan_name, plan_id, status, payment_method)
+    values ('test-games-req2', u, 't', 't@t.t', 'Test Annual', 'test-annual', 'pending', 'instapay');
     perform public.approve_premium_request_for(admin_uid, 'test-games-req2');
     select renewal_date into v_renewal from public.users where uid = u;
     if v_renewal < now() + interval '11 months' then
