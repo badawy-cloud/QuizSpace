@@ -3881,3 +3881,17 @@ html.theme-switching .soft-auth *::after {
 .wb-cta:hover{transform:translateY(-3px) scale(1.03)}.wb-cta:active{transform:scale(.96,1.02)}
 @media (max-width:900px){.wb-card{display:none}.wb-cursor{inset-inline-end:-.4rem}}
 @media (prefers-reduced-motion:reduce){.wb-word,.wb-card,.wb-glow,.wb-cursor,.wb-band__title,.wb-signature{animation:none!important}.wb-signature{stroke-dashoffset:0}.wb-cta,.wb-card{transition:none}}
+
+/* Magic UI-inspired, code-only (no new dependency): number ticker, border beam,
+   perspective bento floor, sparkles. */
+.wb-ticker{font-variant-numeric:tabular-nums}
+.wb-beam{position:relative;overflow:hidden}
+.wb-beam::after{content:"";position:absolute;inset:0;border-radius:inherit;padding:2px;background:conic-gradient(from var(--wb-a,0deg),transparent 0 70%,#c8f169 82%,#ff7ac6 92%,transparent 100%);-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude;animation:wb-beam-spin 3.2s linear infinite;pointer-events:none}
+@property --wb-a{syntax:'<angle>';initial-value:0deg;inherits:false}
+@keyframes wb-beam-spin{to{--wb-a:360deg}}
+.wb-floor{display:flex;gap:.8rem;justify-content:center;perspective:900px;margin-top:2.6rem;flex-wrap:wrap}
+.wb-floor__card{width:9.5rem;padding:.85rem;border-radius:1rem;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);transform:rotateX(38deg) rotateZ(-4deg);transform-origin:bottom;transition:transform 260ms cubic-bezier(.16,1,.3,1);animation:wb-pop 700ms cubic-bezier(.16,1,.3,1) both}
+.wb-floor__card:hover{transform:rotateX(0) rotateZ(0) translateY(-8px)}
+.wb-sparkle{position:absolute;width:.5rem;height:.5rem;background:#c8f169;clip-path:polygon(50% 0,62% 38%,100% 50%,62% 62%,50% 100%,38% 62%,0 50%,38% 38%);animation:wb-twinkle 2.4s ease-in-out infinite;pointer-events:none}
+@keyframes wb-twinkle{0%,100%{opacity:.15;transform:scale(.6) rotate(0)}50%{opacity:1;transform:scale(1.25) rotate(45deg)}}
+@media (prefers-reduced-motion:reduce){.wb-beam::after,.wb-sparkle,.wb-floor__card{animation:none!important}.wb-floor__card{transition:none}}

@@ -73,6 +73,24 @@ function useNarrowViewport(): boolean {
   return narrow;
 }
 
+function NumberTicker({ value, suffix = '' }: { value: number; suffix?: string }) {
+  const [n, setN] = React.useState(0);
+  const ref = React.useRef<HTMLSpanElement>(null);
+  React.useEffect(() => {
+    const el = ref.current; if (!el) return undefined;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) { setN(value); return undefined; }
+    let raf = 0; let started = false;
+    const io = new IntersectionObserver((es) => {
+      if (!es.some((e) => e.isIntersecting) || started) return; started = true; io.disconnect();
+      const t0 = performance.now();
+      const tick = (t: number) => { const k = Math.min(1, (t - t0) / 1100); setN(Math.round(value * (1 - Math.pow(1 - k, 3)))); if (k < 1) raf = requestAnimationFrame(tick); };
+      raf = requestAnimationFrame(tick);
+    }, { threshold: 0.4 });
+    io.observe(el); return () => { io.disconnect(); cancelAnimationFrame(raf); };
+  }, [value]);
+  return <span ref={ref} className="wb-ticker">{n.toLocaleString('en-US')}{suffix}</span>;
+}
+
 async function celebrate() {
   if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   try { const m = await import('canvas-confetti'); m.default({ particleCount: 90, spread: 75, origin: { y: 0.7 }, colors: ['#c8f169', '#8b5cf6', '#4f7cff', '#ff7ac6'] }); } catch { /* decorative only */ }
@@ -336,9 +354,22 @@ export default function GuestLandingPage({ lang, onLogin, onExplore }: GuestLand
         </h2>
         <svg className="mx-auto mt-2 w-56" viewBox="0 0 220 36" fill="none" aria-hidden="true"><path className="wb-signature" d="M6 26 C 40 4, 70 34, 104 16 S 176 6, 214 20" stroke="#c8f169" strokeWidth="4" strokeLinecap="round" /></svg>
         <p className="mt-3 text-sm sm:text-base opacity-70 font-medium max-w-xl mx-auto">{isAr ? 'اختبار من ملفك، شرح بالذكاء الاصطناعي، وخطة مذاكرة تمشي معاك يوم بيوم.' : 'A quiz from your file, AI explanations, and a study plan that moves with you daily.'}</p>
-        <button type="button" onClick={() => { void celebrate(); onLogin(); }} className="wb-cta mt-7 inline-flex min-h-12 items-center gap-2 rounded-full bg-[#c8f169] px-8 py-3 text-sm font-black text-[#101014] shadow-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#c8f169] cursor-pointer">
+        <button type="button" onClick={() => { void celebrate(); onLogin(); }} className="wb-cta wb-beam mt-7 inline-flex min-h-12 items-center gap-2 rounded-full bg-[#c8f169] px-8 py-3 text-sm font-black text-[#101014] shadow-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#c8f169] cursor-pointer">
           <span>{primaryLabel}</span><ArrowLeft className="h-4 w-4 rtl:rotate-180" />
         </button>
+        <span className="wb-sparkle" style={{ top: '18%', insetInlineStart: '12%' }} aria-hidden="true" />
+        <span className="wb-sparkle" style={{ top: '30%', insetInlineEnd: '14%', animationDelay: '.7s' }} aria-hidden="true" />
+        <span className="wb-sparkle" style={{ top: '62%', insetInlineStart: '8%', animationDelay: '1.2s' }} aria-hidden="true" />
+        <div className="mt-10 flex flex-wrap justify-center gap-8 text-center" aria-label={isAr ? 'أرقام المنصة' : 'Platform numbers'}>
+          {[{ v: 3, s: '', l: isAr ? 'طرق تصنع بيها اختبارك' : 'ways to build a quiz' }, { v: 30, s: '', l: isAr ? 'سؤال في التوليدة الواحدة' : 'questions per generation' }, { v: 100, s: '%', l: isAr ? 'عربي من أوله لآخره' : 'Arabic, end to end' }].map((x) => (
+            <div key={x.l}><div className="text-3xl sm:text-4xl font-black text-[#c8f169]"><NumberTicker value={x.v} suffix={x.s} /></div><div className="text-xs font-bold opacity-60 mt-1">{x.l}</div></div>
+          ))}
+        </div>
+        <div className="wb-floor" aria-hidden="true">
+          {(isAr ? ['تشريح', 'فسيولوجي', 'أدوية', 'تغذية', 'جراحة'] : ['Anatomy', 'Physiology', 'Pharma', 'Nutrition', 'Surgery']).map((c, i) => (
+            <div key={c} className="wb-floor__card" style={{ animationDelay: `${i * 0.12}s` }}><span className="wb-pill" style={{ background: ['#c8f169', '#ff7ac6', '#8ecbff', '#ffd166', '#c4b5fd'][i] }}>0{i + 1}</span><p className="mt-2 text-sm font-black">{c}</p></div>
+          ))}
+        </div>
         <svg className="wb-wave absolute bottom-0 start-0" viewBox="0 0 1440 60" preserveAspectRatio="none" aria-hidden="true"><path d="M0 38 C 240 4, 480 62, 720 34 S 1200 2, 1440 36 L1440 60 L0 60 Z" fill="var(--app-bg, #f7f3ea)" opacity="0.14" /></svg>
       </section>
 
