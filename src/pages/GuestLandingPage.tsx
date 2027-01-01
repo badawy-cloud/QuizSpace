@@ -73,24 +73,6 @@ function useNarrowViewport(): boolean {
   return narrow;
 }
 
-function NumberTicker({ value, suffix = '' }: { value: number; suffix?: string }) {
-  const [n, setN] = React.useState(0);
-  const ref = React.useRef<HTMLSpanElement>(null);
-  React.useEffect(() => {
-    const el = ref.current; if (!el) return undefined;
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) { setN(value); return undefined; }
-    let raf = 0; let started = false;
-    const io = new IntersectionObserver((es) => {
-      if (!es.some((e) => e.isIntersecting) || started) return; started = true; io.disconnect();
-      const t0 = performance.now();
-      const tick = (t: number) => { const k = Math.min(1, (t - t0) / 1100); setN(Math.round(value * (1 - Math.pow(1 - k, 3)))); if (k < 1) raf = requestAnimationFrame(tick); };
-      raf = requestAnimationFrame(tick);
-    }, { threshold: 0.4 });
-    io.observe(el); return () => { io.disconnect(); cancelAnimationFrame(raf); };
-  }, [value]);
-  return <span ref={ref} className="wb-ticker">{n.toLocaleString('en-US')}{suffix}</span>;
-}
-
 async function celebrate() {
   if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   try { const m = await import('canvas-confetti'); m.default({ particleCount: 90, spread: 75, origin: { y: 0.7 }, colors: ['#c8f169', '#8b5cf6', '#4f7cff', '#ff7ac6'] }); } catch { /* decorative only */ }
@@ -281,7 +263,7 @@ export default function GuestLandingPage({ lang, onLogin, onExplore }: GuestLand
         <div className="gl2-stars" aria-hidden="true" />
         <div className="absolute top-24 left-1/2 -translate-x-1/2 w-[340px] sm:w-[620px] h-[340px] sm:h-[440px] rounded-full bg-gradient-to-tr from-[#007472]/25 via-[#2AC3BB]/15 to-[#EE8361]/20 blur-[110px] pointer-events-none -z-10" />
 
-        <div className="gl2-orbit relative mx-auto mb-6 h-32 w-32 sm:h-40 sm:w-40" aria-hidden="true">
+        <div className="wb-giant" aria-hidden="true">QUIZSPACE</div><div className="gl2-orbit relative mx-auto mb-6 h-32 w-32 sm:h-40 sm:w-40" aria-hidden="true">
           <div className="gl2-orbit__core">
             <MainLogo size="lg" showText={false} />
           </div>
@@ -305,17 +287,6 @@ export default function GuestLandingPage({ lang, onLogin, onExplore }: GuestLand
           </div>
         </div>
 
-        <div className="inline-flex items-center justify-center gap-2 px-4 py-1.5 rounded-full bg-teal-500/10 dark:bg-[#007472]/25 text-[#005f5d] dark:text-[#2AC3BB] text-xs font-black tracking-wide mb-6 backdrop-blur-md border border-[#007472]/25 dark:border-[#2AC3BB]/35 max-w-[92vw]">
-          <img src={sticker('2728')} alt="" className="h-4 w-4 shrink-0" />
-          <DecryptedText
-            text={eyebrow}
-            speed={36}
-            maxIterations={14}
-            sequential
-            animateOn="view"
-            characters={isAr ? 'أبتثجحخدذرزسشصضطظعغفقكلمنهوي0123456789' : undefined}
-          />
-        </div>
 
         <h1 aria-label={headline} className={`${displayFont} font-black text-5xl sm:text-7xl lg:text-8xl tracking-tight leading-[1.18] max-w-5xl mx-auto`}>
           {headline.split(' ').map((w, i) => (
@@ -336,11 +307,11 @@ export default function GuestLandingPage({ lang, onLogin, onExplore }: GuestLand
         </p>
 
         <div data-guide="home-start" className="gl3-hero__actions">
-          <MagneticButton type="button" onClick={() => { void celebrate(); onLogin(); }} strength={0.3} className="gl3-cta gl3-cta--primary wb-cta">
+          <MagneticButton type="button" onClick={() => { void celebrate(); onLogin(); }} strength={0.3} className="gl3-cta gl3-cta--primary wb-cta wb-sheen">
             <span>{primaryLabel}</span>
             <ArrowLeft className="h-4 w-4 rtl:rotate-180" />
           </MagneticButton>
-          <button type="button" onClick={onExplore} className="gl3-cta gl3-cta--ghost">
+          <button type="button" onClick={onExplore} className="text-sm font-black underline underline-offset-4 opacity-70 hover:opacity-100 cursor-pointer min-h-11 px-2">
             <span>{secondaryLabel}</span>
           </button>
         </div>
@@ -360,11 +331,6 @@ export default function GuestLandingPage({ lang, onLogin, onExplore }: GuestLand
         <span className="wb-sparkle" style={{ top: '18%', insetInlineStart: '12%' }} aria-hidden="true" />
         <span className="wb-sparkle" style={{ top: '30%', insetInlineEnd: '14%', animationDelay: '.7s' }} aria-hidden="true" />
         <span className="wb-sparkle" style={{ top: '62%', insetInlineStart: '8%', animationDelay: '1.2s' }} aria-hidden="true" />
-        <div className="mt-10 flex flex-wrap justify-center gap-8 text-center" aria-label={isAr ? 'أرقام المنصة' : 'Platform numbers'}>
-          {[{ v: 3, s: '', l: isAr ? 'طرق تصنع بيها اختبارك' : 'ways to build a quiz' }, { v: 30, s: '', l: isAr ? 'سؤال في التوليدة الواحدة' : 'questions per generation' }, { v: 100, s: '%', l: isAr ? 'عربي من أوله لآخره' : 'Arabic, end to end' }].map((x) => (
-            <div key={x.l}><div className="text-3xl sm:text-4xl font-black text-[#c8f169]"><NumberTicker value={x.v} suffix={x.s} /></div><div className="text-xs font-bold opacity-60 mt-1">{x.l}</div></div>
-          ))}
-        </div>
         <div className="wb-floor" aria-hidden="true">
           {(isAr ? ['تشريح', 'فسيولوجي', 'أدوية', 'تغذية', 'جراحة'] : ['Anatomy', 'Physiology', 'Pharma', 'Nutrition', 'Surgery']).map((c, i) => (
             <div key={c} className="wb-floor__card" style={{ animationDelay: `${i * 0.12}s` }}><span className="wb-pill" style={{ background: ['#c8f169', '#ff7ac6', '#8ecbff', '#ffd166', '#c4b5fd'][i] }}>0{i + 1}</span><p className="mt-2 text-sm font-black">{c}</p></div>

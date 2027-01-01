@@ -3895,3 +3895,14 @@ html.theme-switching .soft-auth *::after {
 .wb-sparkle{position:absolute;width:.5rem;height:.5rem;background:#c8f169;clip-path:polygon(50% 0,62% 38%,100% 50%,62% 62%,50% 100%,38% 62%,0 50%,38% 38%);animation:wb-twinkle 2.4s ease-in-out infinite;pointer-events:none}
 @keyframes wb-twinkle{0%,100%{opacity:.15;transform:scale(.6) rotate(0)}50%{opacity:1;transform:scale(1.25) rotate(45deg)}}
 @media (prefers-reduced-motion:reduce){.wb-beam::after,.wb-sparkle,.wb-floor__card{animation:none!important}.wb-floor__card{transition:none}}
+
+/* sheriefAl anti-AI-look discipline: one CTA, giant edge-to-edge name behind
+   the subject, sheen sweep, asymmetric editorial corners. */
+.wb-giant{position:absolute;inset-inline:0;top:6.2rem;text-align:center;font-weight:900;letter-spacing:.14em;font-size:clamp(3.4rem,11.5vw,10.5rem);line-height:1;color:transparent;-webkit-text-stroke:2px rgba(16,16,20,.16);pointer-events:none;user-select:none;white-space:nowrap;overflow:clip}
+.dark .wb-giant{-webkit-text-stroke-color:rgba(247,243,234,.18)}
+.wb-sheen{position:relative;overflow:hidden}
+.wb-sheen::after{content:"";position:absolute;inset:-40% auto -40% -30%;width:45%;background:linear-gradient(105deg,transparent,rgba(255,255,255,.55),transparent);transform:skewX(-18deg);animation:wb-sheen 4.6s cubic-bezier(.65,0,.35,1) infinite;pointer-events:none}
+@keyframes wb-sheen{0%,55%{left:-45%}85%,100%{left:115%}}
+.wb-hero{border-radius:0 0 4.5rem .8rem}
+.wb-band{border-radius:.8rem 4.5rem 0 0}
+@media (prefers-reduced-motion:reduce){.wb-sheen::after{animation:none;display:none}}
