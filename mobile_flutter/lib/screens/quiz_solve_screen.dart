@@ -3075,7 +3075,7 @@ class _ReviewCard extends StatelessWidget {
     final icon = pending
         ? Icons.hourglass_top_rounded
         : blankEssay || unanswered
-            ? Icons.remove_circle_outline_rounded
+            ? Icons.cancel_rounded
             : unknown
                 ? Icons.help_outline_rounded
                 : correct
