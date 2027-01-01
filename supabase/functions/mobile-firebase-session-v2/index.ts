@@ -1426,9 +1426,34 @@ async function loadMiniGameAllowances(context: ServiceContext, appUid: string): 
 }
 
 /**
+ * Opens a server play session for a run that is starting. The claim pays
+ * only against this session, with the score capped by server-measured
+ * duration; a claim with no session is refused (no_session).
+ */
+async function startMiniGameSession(context: ServiceContext, appUid: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const game = boundedString(body.game, 40);
+  if (!game || !MINI_GAMES.includes(game)) throw new Error("invalid_game");
+  const result = await context.client.rpc("mobile_start_mini_game_session", {
+    p_user: appUid,
+    p_game: game,
+  });
+  if (result.error || !result.data) throw new Error("mini_game_session_failed");
+  const row = result.data as Record<string, unknown>;
+  return {
+    ok: row.ok === true,
+    reason: typeof row.reason === "string" ? row.reason : null,
+    session_id: typeof row.session_id === "string" ? row.session_id : null,
+    game: typeof row.game === "string" ? row.game : game,
+    started_at: typeof row.started_at === "string" ? row.started_at : null,
+    expires_at: typeof row.expires_at === "string" ? row.expires_at : null,
+  };
+}
+
+/**
  * Records a finished run and returns what the database paid for it. The app
- * sends only the score: the day, the reward and the payout are the row's,
- * exactly as on the web. Level games have no daily limit to hit.
+ * sends the score and the run's server session: the day, the reward and
+ * the payout are the row's, exactly as on the web. Level games have no
+ * daily limit to hit.
  */
 async function claimMiniGamePlay(context: ServiceContext, appUid: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
   const game = boundedString(body.game, 40);
@@ -1449,16 +1474,17 @@ async function claimMiniGamePlay(context: ServiceContext, appUid: string, body: 
   // instead of paying the run twice.
   const rawKey = typeof body.client_event_key === "string" ? body.client_event_key.trim() : "";
   const clientEventKey = /^[A-Za-z0-9_-]{1,120}$/.test(rawKey) ? rawKey : null;
-  let result = await context.client.rpc("mobile_claim_mini_game_play", {
+  const rawSession = typeof body.session_id === "string" ? body.session_id.trim() : "";
+  const sessionId = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(rawSession)
+    ? rawSession
+    : null;
+  const result = await context.client.rpc("mobile_claim_mini_game_play", {
     p_user: appUid,
     p_game: game,
     p_score: gameScore,
     p_client_event_key: clientEventKey,
+    p_session_id: sessionId,
   });
-  if (result.error && /p_client_event_key|client_event_key/.test(`${result.error.message || ""}`)) {
-    // Idempotency migration not applied yet: the old claim still pays.
-    result = await context.client.rpc("mobile_claim_mini_game_play", { p_user: appUid, p_game: game, p_score: gameScore });
-  }
   if (result.error) {
     const message = `${result.error.message || ""}`;
     if (message.includes("unknown_game")) {
@@ -1572,7 +1598,7 @@ async function claimLuckyWheel(context: ServiceContext, appUid: string): Promise
   const result = await context.client.rpc("mobile_claim_lucky_wheel", { p_user: appUid });
   if (result.error) {
     const message = `${result.error.message || ""}`;
-    if (message.includes("already_claimed_today")) return { claimed: false, already_claimed: true };
+    if (message.includes("already_claimed_today") || message.includes("already_claimed_ever")) return { claimed: false, already_claimed: true, claimed_ever: true, once_only: true };
     if (message.includes("Authentication required")) throw new Error("invalid_user");
     throw new Error("lucky_wheel_failed");
   }
@@ -1605,6 +1631,8 @@ async function claimDailyGift(context: ServiceContext, appUid: string): Promise<
   const row = (result.data ?? {}) as Record<string, unknown>;
   return {
     claimed: row.claimed === true,
+    claimed_ever: row.claimed_ever === true,
+    once_only: true,
     day_number: Number(row.day_number || 0),
     streak: Number(row.streak || 0),
     points: Number(row.points || 0),
@@ -9136,6 +9164,10 @@ Deno.serve(async (request: Request) => {
 
     if (action === "mini_game_allowance") {
       return response({ allowance: await loadMiniGameAllowances(context, identity.uid) });
+    }
+
+    if (action === "start_mini_game_session") {
+      return response({ session: await startMiniGameSession(context, identity.uid, body) }, 201);
     }
 
     if (action === "claim_mini_game_play") {

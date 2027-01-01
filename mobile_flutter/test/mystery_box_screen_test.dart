@@ -79,20 +79,19 @@ void main() {
     final stub = _Stub(() async => throw StateError('not asked yet'));
     await _pumpRoom(tester, _harness(MysteryBoxScreen(repository: stub)));
 
-    expect(find.textContaining('صندوق واحد كل يوم'), findsWidgets);
-    expect(find.text('مرة كل يوم'), findsOneWidget);
-    expect(find.text('7 أيام'), findsOneWidget);
+    expect(find.textContaining('صندوق واحد بس'), findsWidgets);
+    expect(find.text('مرة واحدة بس'), findsOneWidget);
+    expect(find.text('اتعملت خلاص بعد الفتح'), findsOneWidget);
     expect(find.text('العودة للردهة'), findsOneWidget);
     expect(find.text('افتح الصندوق'), findsNothing);
     expect(stub.calls, 0);
 
     await _start(tester);
-    expect(find.text('سلسلة السبع أيام'), findsOneWidget);
-    expect(find.textContaining('بيبان بعد ما تفتح الصندوق'), findsOneWidget);
+    expect(find.text('سلسلة السبع أيام'), findsNothing);
+    expect(find.textContaining('بيبان بعد الفتح'), findsOneWidget);
     expect(find.textContaining('يومك النهاردة'), findsNothing);
-    expect(find.bySemanticsLabel('يوم 1: 20 عملة'), findsOneWidget);
-    expect(find.bySemanticsLabel('يوم 7: 150 عملة'), findsOneWidget);
-    expect(find.text('صندوق النهاردة'), findsNothing,
+    expect(find.bySemanticsLabel('يوم 1: 20 عملة'), findsNothing);
+    expect(find.text('صندوقك'), findsNothing,
         reason: 'no prize stamp before the server pays');
     expect(find.text('افتح الصندوق'), findsOneWidget);
     expect(find.text('العودة للردهة'), findsOneWidget);
@@ -117,15 +116,15 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(stub.calls, 1);
-    expect(find.text('صندوق النهاردة'), findsOneWidget);
+    expect(find.text('صندوقك'), findsOneWidget);
     expect(find.textContaining('يوم 3 من سبعة'), findsWidgets);
     expect(find.bySemanticsLabel('عملات 35'), findsOneWidget);
     expect(find.bySemanticsLabel('خبرة 20'), findsOneWidget);
-    expect(find.text('فتحت صندوق النهاردة: 35 عملة و20 خبرة.'), findsOneWidget);
+    expect(find.text('فتحت الصندوق: 35 عملة و20 خبرة.'), findsOneWidget);
     expect(find.byType(QsPaperConfetti), findsOneWidget);
-    expect(find.text('تعالى بكرة'), findsOneWidget);
+    expect(find.text('اتعملت خلاص'), findsOneWidget);
 
-    await tester.tap(find.text('تعالى بكرة'));
+    await tester.tap(find.text('اتعملت خلاص'));
     await _settleCelebration(tester);
     expect(stub.calls, 1, reason: 'a claimed chest never asks again');
     expect(tester.takeException(), isNull);
@@ -148,7 +147,7 @@ void main() {
         claimed: true, dayNumber: 1, streak: 1, points: 10, coins: 20));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('صندوق النهاردة'), findsOneWidget);
+    expect(find.text('صندوقك'), findsOneWidget);
     await _settleCelebration(tester);
     expect(stub.calls, 1);
   });
@@ -169,9 +168,9 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(
-        find.text('صندوق النهاردة اتفتح قبل كده. ارجع بكرة للصندوق اللي بعده.'),
+        find.text('الصندوق ده اتفتح خلاص، مرة واحدة بس لكل حساب.'),
         findsOneWidget);
-    expect(find.text('صندوق النهاردة'), findsNothing);
+    expect(find.text('صندوقك'), findsNothing);
     expect(find.byType(QsPaperConfetti), findsNothing);
   });
 
@@ -198,7 +197,7 @@ void main() {
     await tester.tap(find.text('افتح الصندوق'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('صندوق النهاردة'), findsOneWidget);
+    expect(find.text('صندوقك'), findsOneWidget);
     await _settleCelebration(tester);
     expect(stub.calls, 2);
   });
@@ -239,7 +238,7 @@ void main() {
     expect(find.textContaining('يوم 7 من سبعة'), findsWidgets);
     expect(find.bySemanticsLabel('عملات 150'), findsOneWidget);
     expect(find.bySemanticsLabel('خبرة 100'), findsOneWidget);
-    expect(find.text('تعالى بكرة'), findsOneWidget);
+    expect(find.text('اتعملت خلاص'), findsOneWidget);
     expect(stub.calls, 0);
     await _settleCelebration(tester);
   });
@@ -262,7 +261,7 @@ void main() {
     await tester.tap(find.text('افتح الصندوق'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
-    expect(find.text('صندوق النهاردة'), findsOneWidget);
+    expect(find.text('صندوقك'), findsOneWidget);
     expect(
       find.descendant(
           of: find.byType(QsPaperConfetti), matching: find.byType(CustomPaint)),

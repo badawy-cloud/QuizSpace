@@ -168,6 +168,7 @@ class QuizSpaceRepository {
           score: (event.payload['score'] as num?)?.toInt() ?? 0,
           clientEventKey:
               (event.payload['client_event_key'] ?? event.id).toString(),
+          sessionId: event.payload['session_id']?.toString(),
           expectedUid: event.ownerUid,
         );
         // Paid, refused, or already judged under this key: finished.
@@ -2428,11 +2429,40 @@ class QuizSpaceRepository {
     return result;
   }
 
-  /// Records a finished run and returns what the database paid for it. Only the
-  /// score is sent: the day, the coins and the XP are the row's, exactly as on
-  /// the web. Level games pay every run; a refusal comes back in the result's
-  /// reason (for example unknown_game while the server is still being set up),
-  /// never as a thrown error.
+  /// Live server play sessions by game: the server issues one when a run
+  /// starts and a claim pays only against it (score capped by the
+  /// server-measured duration). Screens call [startMiniGameSession] at
+  /// run start; the claim consumes the stored id exactly once.
+  final Map<String, Future<String?>> _gameSessions = {};
+
+  Future<void> startMiniGameSession(String game) {
+    final pending = () async {
+      final uid = _currentUid;
+      if (uid == null || uid.isEmpty) return null;
+      if (ConnectivityService.instance.isOffline) return null;
+      try {
+        final payload = await _invokeMobileSession(
+            action: 'start_mini_game_session', extra: {'game': game});
+        final session = _asMap(payload['session']);
+        if (session == null || session['ok'] != true) return null;
+        final id = session['session_id']?.toString();
+        return (id == null || id.isEmpty) ? null : id;
+      } catch (_) {
+        // No session: the run still plays; its claim is refused honestly
+        // with no_session instead of paying an unproven score.
+        return null;
+      }
+    }();
+    _gameSessions[game] = pending;
+    return pending.then((_) {});
+  }
+
+  /// Records a finished run and returns what the database paid for it. The
+  /// score and the run's server session are sent: the day, the coins and
+  /// the XP are the row's, exactly as on the web. Level games pay every
+  /// run; a refusal comes back in the result's reason (for example
+  /// no_session for a run the server never saw start), never as a thrown
+  /// error.
   Future<MiniGamePlay> claimMiniGamePlay(
       {required String game, required int score}) async {
     const queued = MiniGamePlay(
@@ -2449,10 +2479,13 @@ class QuizSpaceRepository {
     // instead of paying twice — or being dropped, as it used to be.
     final ownerUid = _currentUid;
     final clientEventKey = OfflineQueue.newEventId();
+    final sessionFuture = _gameSessions.remove(game);
+    final sessionId = sessionFuture == null ? null : await sessionFuture;
     final intent = {
       'game': game,
       'score': score,
       'client_event_key': clientEventKey,
+      if (sessionId != null) 'session_id': sessionId,
       'dedupe_key': clientEventKey,
     };
     if (ConnectivityService.instance.isOffline || _accountChanged(ownerUid)) {
@@ -2466,6 +2499,7 @@ class QuizSpaceRepository {
           game: game,
           score: score,
           clientEventKey: clientEventKey,
+          sessionId: sessionId,
           expectedUid: ownerUid);
     } on MobileSessionException catch (error) {
       if (error is OfflineNetworkException || error.transient) {
@@ -2482,6 +2516,7 @@ class QuizSpaceRepository {
       {required String game,
       required int score,
       String? clientEventKey,
+      String? sessionId,
       String? expectedUid}) async {
     _guardExpectedUid(expectedUid);
     final payload =
@@ -2490,6 +2525,8 @@ class QuizSpaceRepository {
       'score': score,
       if (clientEventKey != null && clientEventKey.isNotEmpty)
         'client_event_key': clientEventKey,
+      if (sessionId != null && sessionId.isNotEmpty)
+        'session_id': sessionId,
     });
     final play = _asMap(payload['play']);
     if (play == null) {
@@ -2506,7 +2543,7 @@ class QuizSpaceRepository {
     // prize once a day; a queued claim could spend tomorrow's box.
     if (ConnectivityService.instance.isOffline) {
       throw const MobileSessionException(
-          'صندوق الغموض محتاج إنترنت، عشان السيرفر هو اللي بيفتحه مرة واحدة في اليوم.');
+          'صندوق الغموض محتاج إنترنت، عشان السيرفر هو اللي بيفتحه مرة واحدة بس لكل حساب.');
     }
     final payload = await _invokeMobileSession(action: 'claim_daily_gift');
     final gift = _asMap(payload['gift']);
@@ -2523,7 +2560,7 @@ class QuizSpaceRepository {
     // One-shot station: never queued offline, same reason as the box.
     if (ConnectivityService.instance.isOffline) {
       throw const MobileSessionException(
-          'عجلة الحظ محتاجة إنترنت، عشان السيرفر هو اللي بيلفها مرة واحدة في اليوم.');
+          'عجلة الحظ محتاجة إنترنت، عشان السيرفر هو اللي بيلفها مرة واحدة بس لكل حساب.');
     }
     final payload = await _invokeMobileSession(action: 'claim_lucky_wheel');
     final wheel = _asMap(payload['wheel']);

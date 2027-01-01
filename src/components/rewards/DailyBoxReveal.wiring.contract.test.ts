@@ -42,8 +42,8 @@ describe('the daily box reveal', () => {
 
   it('keeps the schedule off the dim while the cards are out, and keeps the close hint', () => {
     const reveal = read('src/components/rewards/DailyBoxReveal.tsx');
-    expect(reveal).not.toContain("(phase === 'refused' || phase === 'opening') && countdown");
-    expect(reveal).toContain("{phase === 'refused' && countdown && (");
+    // Once-ever: no countdown to a next box anywhere in the reveal.
+    expect(reveal).not.toContain('countdown');
     expect(reveal).toContain('Tap anywhere to close');
   });
 });

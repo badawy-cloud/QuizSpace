@@ -158,9 +158,9 @@ void main() {
     expect(joined, isNot(contains('في اليوم من كل لعبة')));
     // Wheel card + mystery card + footer, nowhere else.
     expect(
-        texts.where((text) => text.contains('مرة واحدة كل يوم')), hasLength(3));
+        texts.where((text) => text.contains('مرة واحدة بس')), hasLength(3));
     expect(joined, contains('ألعاب المستويات مفتوحة للعب والمكافآت طول الوقت'));
-    expect(joined, contains('من نص الليل UTC'));
+    expect(joined, contains('اتعملت خلاص'));
   });
 
   testWidgets('progress and HUD are absent when unread, honest when read',

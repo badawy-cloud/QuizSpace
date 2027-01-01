@@ -10,6 +10,7 @@ vi.mock('./supabaseClient', () => ({
 
 import {
   claimGamePlay,
+  startGameSession,
   fetchGameAllowance,
   isUnlimitedLevelGame,
   playRefusalNote,
@@ -44,6 +45,7 @@ describe('mini game plays are the server\'s', () => {
       p_game: 'secret_word',
       p_score: 400,
       p_client_event_key: expect.stringMatching(/^off-/),
+      p_session_id: null,
     });
     expect(outcome).toMatchObject({
       ok: true,
@@ -125,5 +127,43 @@ describe('mini game plays are the server\'s', () => {
       maxDailyPlays: 1,
       canPlay: true,
     });
+  });
+  it('starts a server session at run start and sends it with the claim', async () => {
+    mocks.rpc
+      .mockResolvedValueOnce({
+        data: { ok: true, session_id: '11111111-2222-3333-4444-555555555555' },
+        error: null,
+      })
+      .mockResolvedValueOnce({
+        data: { ok: true, coins_awarded: 25, xp_awarded: 40, coins: 125, points: 0, level: 1, xp: 0, allowance: null },
+        error: null,
+      });
+
+    await startGameSession('cosmic_match');
+    const outcome = await claimGamePlay('cosmic_match', 100);
+
+    expect(mocks.rpc).toHaveBeenNthCalledWith(1, 'start_mini_game_session', {
+      p_game: 'cosmic_match',
+    });
+    expect(mocks.rpc).toHaveBeenNthCalledWith(2, 'claim_mini_game_play', {
+      p_game: 'cosmic_match',
+      p_score: 100,
+      p_client_event_key: expect.stringMatching(/^off-/),
+      p_session_id: '11111111-2222-3333-4444-555555555555',
+    });
+    expect(outcome.ok).toBe(true);
+  });
+
+  it('maps a no-session refusal to honest Arabic copy', async () => {
+    mocks.rpc.mockResolvedValue({
+      data: { ok: false, reason: 'no_session', allowance: null },
+      error: null,
+    });
+
+    const outcome = await claimGamePlay('word_hunter', 1600);
+
+    expect(outcome.ok).toBe(false);
+    expect(outcome.reason).toBe('no_session');
+    expect(playRefusalNote(outcome.reason)).toContain('النت شغال');
   });
 });

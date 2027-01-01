@@ -148,6 +148,7 @@ class _WordHunterScreenState extends State<WordHunterScreen>
   }
 
   void _startRun() {
+    unawaited(widget.repository.startMiniGameSession(wordHunterGameId));
     _dealTimer?.cancel();
     _heartTimer?.cancel();
     _shakeTimer?.cancel();

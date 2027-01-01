@@ -56,7 +56,7 @@ export const DailySpinWheel: React.FC<DailySpinWheelProps> = ({
   const [wonPrize, setWonPrize] = useState<SpinPrize | null>(null);
   const [showPrizeModal, setShowPrizeModal] = useState(false);
 
-  // One spin a day, and the server is the one that says whether it is spent.
+  // One spin ever per account, and the server is the one that says whether it is spent.
   const [claimedToday, setClaimedToday] = useState(false);
   const [statusLoaded, setStatusLoaded] = useState(false);
   const [spinError, setSpinError] = useState<string | null>(null);
@@ -131,9 +131,9 @@ export const DailySpinWheel: React.FC<DailySpinWheelProps> = ({
       setIsSpinning(false);
       if (claim.reason === 'already_claimed') {
         setClaimedToday(true);
-        setSpinError('استلمت جائزة اليوم بالفعل. موعدنا غدا بمحاولة جديدة!');
+        setSpinError('العجلة دي اتعملت خلاص، مرة واحدة بس لكل حساب.');
       } else if (claim.reason === 'unauthenticated') {
-        setSpinError('سجل الدخول أولا لتلعب عجلة الحظ اليومية.');
+        setSpinError('سجل الدخول أولا لتلعب عجلة الحظ.');
       } else {
         setSpinError('تعذر الوصول إلى الخادم الآن، ولم يُسجل شيء. حاول مرة أخرى.');
       }
@@ -307,7 +307,7 @@ export const DailySpinWheel: React.FC<DailySpinWheelProps> = ({
           <div>
             <h2 className="text-xl font-black leading-tight">عجلة الحظ</h2>
             <p className="text-xs font-semibold" style={{ color: 'var(--qs-ink-soft)' }}>
-              دور العجلة يوميا واحصل على مكافآت وجوائز مفاجئة
+              لفة واحدة بس لكل حساب، وجائزتها من السيرفر
             </p>
           </div>
         </div>
@@ -328,10 +328,10 @@ export const DailySpinWheel: React.FC<DailySpinWheelProps> = ({
       <div className="qs-stat mb-4 flex items-center justify-between px-3.5 py-2 text-xs font-bold">
         <div className="flex items-center gap-2">
           <Award className="w-4 h-4" style={{ color: 'var(--qs-brass)' }} />
-          <span>المحاولات المتبقية لليوم:</span>
+          <span>محاولتك الوحيدة:</span>
         </div>
         <span className="qs-pill">
-          {!claimedToday ? 'متاحة الآن (1)' : 'تم التدوير اليوم (0)'}
+          {!claimedToday ? 'متاحة الآن (1)' : 'اتعملت خلاص (0)'}
         </span>
       </div>
 
@@ -391,7 +391,7 @@ export const DailySpinWheel: React.FC<DailySpinWheelProps> = ({
             >
               <RotateCw className={`mb-0.5 h-4 w-4 ${isSpinning ? 'animate-spin' : ''}`} />
               <span className="text-sm font-black">
-                {isSpinning ? 'يدور...' : claimedToday ? 'تم اليوم' : 'تدوير'}
+                {isSpinning ? 'يدور...' : claimedToday ? 'خلاص' : 'تدوير'}
               </span>
             </button>
           </div>
@@ -408,11 +408,11 @@ export const DailySpinWheel: React.FC<DailySpinWheelProps> = ({
       <div className="mt-3 px-3 py-2.5 text-center text-xs font-semibold" style={{ borderTop: '1px solid var(--qs-line)', color: 'var(--qs-ink-soft)' }}>
         {!claimedToday ? (
           <span>
-            اضغط على زر التدوير في المنتصف لتجربة حظك اليوم!
+            اضغط على زر التدوير في المنتصف، دي لفتك الوحيدة!
           </span>
         ) : (
           <span>
-            لقد استخدمت محاولة التدوير اليومية. موعدنا غدا مع محاولة جديدة!
+            العجلة دي اتعملت خلاص، مرة واحدة بس لكل حساب.
           </span>
         )}
       </div>
@@ -422,11 +422,11 @@ export const DailySpinWheel: React.FC<DailySpinWheelProps> = ({
         <GameStartScreen
           logo={<SpinWheelLogo size={84} />}
           title="عجلة الحظ"
-          howTo="محاولة واحدة كل يوم. دور العجلة وشوف جائزتك من العملات والخبرة."
+          howTo="محاولة واحدة بس لكل حساب. دور العجلة وشوف جائزتك من العملات والخبرة."
           stats={[
             {
-              label: 'محاولة اليوم',
-              value: !statusLoaded ? 'جارٍ التحقق…' : claimedToday ? 'تم التدوير اليوم' : 'متاحة الآن',
+              label: 'محاولتك الوحيدة',
+              value: !statusLoaded ? 'جارٍ التحقق…' : claimedToday ? 'اتعملت خلاص' : 'متاحة الآن',
             },
           ]}
           onStart={() => setStarted(true)}
@@ -438,7 +438,7 @@ export const DailySpinWheel: React.FC<DailySpinWheelProps> = ({
       {showPrizeModal && wonPrize && (
         <div className="qs-end-overlay">
           <div className="qs-end-panel w-full max-w-sm p-6 text-center">
-            <Stamp text="جائزة اليوم" brass />
+            <Stamp text="جائزتك" brass />
             <div className="mx-auto mt-4 flex h-16 w-16 items-center justify-center">
               {wonPrize.type === 'streak_freeze' ? (
                 <Shield className="h-10 w-10" style={{ color: 'var(--qs-success)' }} />
@@ -454,7 +454,7 @@ export const DailySpinWheel: React.FC<DailySpinWheelProps> = ({
             </div>
             <h3 className="mt-2 text-2xl font-black">مبروك الجائزة</h3>
             <p className="mt-1 text-sm font-semibold" style={{ color: 'var(--qs-ink-soft)' }}>
-              وقفت العجلة على جائزتك اليومية
+              وقفت العجلة على جائزتك
             </p>
             <div className="qs-stat mt-4 px-4 py-3">
               <div className="text-2xl font-black">{wonPrize.label}</div>

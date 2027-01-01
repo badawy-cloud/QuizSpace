@@ -87,9 +87,9 @@ void main() {
     );
 
     expect(find.text('عجلة الحظ'), findsWidgets);
-    expect(find.textContaining('لفة واحدة كل يوم'), findsWidgets);
+    expect(find.textContaining('لفة واحدة بس'), findsWidgets);
     expect(find.text('مرة واحدة'), findsOneWidget);
-    expect(find.text('نص الليل UTC'), findsOneWidget);
+    expect(find.text('مرة واحدة بس'), findsOneWidget);
     expect(find.text('العودة للردهة'), findsOneWidget);
     expect(find.text('لف العجلة'), findsNothing,
         reason: 'the wheel waits behind the start gate');
@@ -118,19 +118,19 @@ void main() {
     await tester.tap(find.text('لف العجلة'));
     await tester.pump();
     expect(calls, 1);
-    expect(find.text('جايزة النهاردة'), findsNothing,
+    expect(find.text('جائزتك'), findsNothing,
         reason: 'no prize panel while the wheel is still turning');
 
     await tester.pump(const Duration(milliseconds: 4900));
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('جايزة النهاردة'), findsOneWidget);
+    expect(find.text('جائزتك'), findsOneWidget);
     expect(find.textContaining('وقفت على +50 عملة'), findsOneWidget);
     expect(find.bySemanticsLabel('عملات 50'), findsOneWidget);
     expect(find.bySemanticsLabel('نجوم 1'), findsOneWidget);
     expect(find.byType(QsPaperConfetti), findsOneWidget);
-    expect(find.text('لفة تانية بكرة'), findsOneWidget);
+    expect(find.text('اتعملت خلاص'), findsOneWidget);
 
-    await tester.tap(find.text('لفة تانية بكرة'));
+    await tester.tap(find.text('اتعملت خلاص'));
     await tester.pump(const Duration(milliseconds: 1800));
     expect(calls, 1, reason: 'the landed wheel never asks again');
     expect(tester.takeException(), isNull);
@@ -159,7 +159,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 4900));
     await tester.pump(const Duration(milliseconds: 1800));
-    expect(find.text('جايزة النهاردة'), findsOneWidget);
+    expect(find.text('جائزتك'), findsOneWidget);
     expect(calls, 1);
   });
 
@@ -186,9 +186,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(
         find.text(
-            'لفة النهاردة اتاخدت. العجلة بتلف مرة كل يوم من نص الليل UTC.'),
+            'العجلة دي اتعملت خلاص، مرة واحدة بس لكل حساب.'),
         findsOneWidget);
-    expect(find.text('جايزة النهاردة'), findsNothing);
+    expect(find.text('جائزتك'), findsNothing);
     expect(find.byType(QsPaperConfetti), findsNothing);
   });
 
@@ -217,7 +217,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 4900));
     await tester.pump(const Duration(milliseconds: 1800));
-    expect(find.text('جايزة النهاردة'), findsOneWidget);
+    expect(find.text('جائزتك'), findsOneWidget);
     expect(calls, 2);
   });
 
@@ -228,7 +228,7 @@ void main() {
     expect(find.text('هنفعّلها قريب'), findsOneWidget);
     await tester.tap(find.text('لف العجلة'));
     await tester.pump(const Duration(milliseconds: 600));
-    expect(find.text('جايزة النهاردة'), findsNothing);
+    expect(find.text('جائزتك'), findsNothing);
     expect(find.byType(QsPaperConfetti), findsNothing);
     expect(tester.takeException(), isNull);
   });
@@ -247,7 +247,7 @@ void main() {
     await tester.tap(find.text('لف العجلة'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
-    expect(find.text('جايزة النهاردة'), findsOneWidget);
+    expect(find.text('جائزتك'), findsOneWidget);
     expect(find.byType(QsPaperConfetti), findsOneWidget,
         reason: 'mounted, but the foundation paints nothing reduced');
   });

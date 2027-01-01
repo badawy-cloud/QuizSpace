@@ -355,16 +355,16 @@ class ArcadeView extends StatelessWidget {
         logo: const QsLuckyWheelLogo(size: 60),
         title: 'عجلة الحظ',
         description: 'لف العجلة واكسب جايزة من السيرفر.',
-        progress: 'مرة واحدة كل يوم',
+        progress: 'مرة واحدة بس',
         reward: 'عملات وخبرة',
         action: 'ابدأ اللعب',
         onTap: () => onOpenWheel(context),
       ),
       _LobbyCard(
         logo: const QsMysteryBoxLogo(size: 60),
-        title: 'صندوق الغموض اليومي',
-        description: 'افتح صندوق اليوم وزوّد سلسلة أيامك.',
-        progress: 'مرة واحدة كل يوم',
+        title: 'صندوق الغموض',
+        description: 'افتح الصندوق واكسب جايزة من السيرفر.',
+        progress: 'مرة واحدة بس',
         reward: 'عملات وخبرة',
         action: 'ابدأ اللعب',
         onTap: () => onOpenMysteryBox(context),
@@ -471,8 +471,8 @@ class ArcadeView extends StatelessWidget {
               padding: const EdgeInsets.only(top: QsSpace.lg),
               child: Text(
                 'ألعاب المستويات مفتوحة للعب والمكافآت طول الوقت. '
-                'عجلة الحظ وصندوق الغموض مرة واحدة كل يوم، '
-                'وبيتجددوا من نص الليل UTC.',
+                'عجلة الحظ وصندوق الغموض مرة واحدة بس لكل حساب، '
+                'وبعدها اتعملت خلاص.',
                 style: GameType.body(t, size: 13, color: g.inkSoft),
               ),
             );

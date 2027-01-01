@@ -13,7 +13,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { cosmicMatchPairScore, generateMemoryCards, MemoryCard } from '../../lib/miniGamesEngine';
-import { claimGamePlay, playRefusalNote } from '../../lib/miniGamesServer';
+import { claimGamePlay, playRefusalNote, startGameSession } from '../../lib/miniGamesServer';
 import { speedStars, speedSummary, speedTier as speedTierFor, type SpeedTier } from '../../lib/speedScore';
 import { playNotificationSound } from '../../lib/sound';
 import { CosmicMatchLogo } from './GameLogos';
@@ -114,6 +114,7 @@ export const CosmicMatchGame: React.FC<CosmicMatchGameProps> = ({
     setIsGameOver(false);
     setIsVictory(false);
     setStarted(true);
+    void startGameSession('cosmic_match');
     setEarnedRewards(null);
     setRewardNote(null);
   }, [userId]);
@@ -401,7 +402,7 @@ export const CosmicMatchGame: React.FC<CosmicMatchGameProps> = ({
           logo={<CosmicMatchLogo size={84} />}
           title="الذاكرة الفضائية"
           howTo="اقلب الميداليات وطابق الأزواج الستة قبل ما 45 ثانية تخلص. الكومبو بيضاعف نقاطك، والعب براحتك في أي وقت."
-          onStart={() => setStarted(true)}
+          onStart={() => { setStarted(true); void startGameSession('cosmic_match'); }}
           testId="cm-start"
         />
       )}

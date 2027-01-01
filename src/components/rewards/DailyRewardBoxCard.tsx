@@ -121,13 +121,6 @@ const playReveal = (rarity: RewardRarity, origin: { x: number; y: number }) => {
   }, 320);
 };
 
-const formatCountdown = (target: number) => {
-  const diff = Math.max(0, target - Date.now());
-  const hours = Math.floor(diff / 3_600_000);
-  const minutes = Math.floor((diff % 3_600_000) / 60_000);
-  const seconds = Math.floor((diff % 60_000) / 1000);
-  return [hours, minutes, seconds].map((value) => String(value).padStart(2, '0')).join(':');
-};
 
 /**
  * The daily box on the home page. It pays one random prize a day across three
@@ -143,8 +136,6 @@ export const DailyRewardBoxCard: React.FC<DailyRewardBoxCardProps> = ({ userId, 
   const [isRefusing, setIsRefusing] = useState(false);
   const [won, setWon] = useState<WonPrize | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [nextAt, setNextAt] = useState<number | null>(null);
-  const [countdown, setCountdown] = useState('');
   const boxRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -163,7 +154,6 @@ export const DailyRewardBoxCard: React.FC<DailyRewardBoxCardProps> = ({ userId, 
       .then((status) => {
         if (cancelled) return;
         setClaimedToday(status.claimedToday);
-        if (status.nextAvailableAt) setNextAt(new Date(status.nextAvailableAt).getTime());
         if (status.claimedToday && status.prize) {
           setWon({
             rarity: status.rarity || 'ordinary',
@@ -183,14 +173,6 @@ export const DailyRewardBoxCard: React.FC<DailyRewardBoxCardProps> = ({ userId, 
     return () => { cancelled = true; };
   }, [userId, isAr]);
 
-  useEffect(() => {
-    if (nextAt === null) return;
-    const tick = () => setCountdown(formatCountdown(nextAt));
-    tick();
-    const timer = window.setInterval(tick, 1000);
-    return () => window.clearInterval(timer);
-  }, [nextAt]);
-
   const originOf = useCallback(() => {
     const rect = boxRef.current?.getBoundingClientRect();
     if (!rect || typeof window === 'undefined') return { x: 0.5, y: 0.5 };
@@ -208,7 +190,7 @@ export const DailyRewardBoxCard: React.FC<DailyRewardBoxCardProps> = ({ userId, 
     const settle = () => {
       if (typeof gsap.set === 'function') gsap.set(node, { rotate: 0 });
       setIsRefusing(false);
-      setNotice(isAr ? 'استلمت جائزة النهارده. الصندوق يفتح تاني بعد العداد.' : 'Today is spent. The box opens again after the countdown.');
+      setNotice(isAr ? 'الصندوق ده اتفتح خلاص، مرة واحدة بس لكل حساب.' : 'This box was already opened — once only per account.');
     };
     if (reducedMotion()) { settle(); return; }
     gsap.to(node, { rotate: 1080, duration: 1.05, ease: 'power2.inOut', onComplete: settle });
@@ -224,16 +206,14 @@ export const DailyRewardBoxCard: React.FC<DailyRewardBoxCardProps> = ({ userId, 
       const claim = await claimDailyRewardBox();
       if (!claim.claimed) {
         setClaimedToday(true);
-        if (claim.nextAvailableAt) setNextAt(new Date(claim.nextAvailableAt).getTime());
         refuse();
         return;
       }
       const rarity = claim.rarity || 'ordinary';
       setClaimedToday(true);
-      if (claim.nextAvailableAt) setNextAt(new Date(claim.nextAvailableAt).getTime());
       setWon({
         rarity,
-        label: claim.prize?.label || (isAr ? 'جائزة اليوم' : "Today's prize"),
+        label: claim.prize?.label || (isAr ? 'جائزة الصندوق' : 'Box prize'),
         points: claim.prize?.points || 0,
         coins: claim.prize?.coins || 0,
         durationDays: claim.prize?.durationDays ?? null,
@@ -266,20 +246,20 @@ export const DailyRewardBoxCard: React.FC<DailyRewardBoxCardProps> = ({ userId, 
       <div className="relative">
         <div className="inline-flex items-center gap-2 rounded-full border border-[#2AC3BB]/30 bg-[#072424]/70 px-3 py-1 text-[11px] font-black text-[#2AC3BB]">
           <Sparkles className="h-3.5 w-3.5" />
-          <span>{isAr ? 'صندوق الجوائز اليومي' : 'Daily reward box'}</span>
+          <span>{isAr ? 'صندوق الغموض' : 'Mystery box'}</span>
         </div>
 
         <h2 className="mt-3 text-xl font-black text-[#FCF6EE] sm:text-2xl">
           {claimedToday
-            ? isAr ? 'جاهز بكرة بجائزة جديدة' : 'Back tomorrow for a new prize'
-            : isAr ? 'افتح صندوق النهارده' : "Open today's box"}
+            ? isAr ? 'الصندوق اتفتح خلاص' : 'The box is already opened'
+            : isAr ? 'افتح الصندوق، مرة واحدة بس' : 'Open the box, once only'}
         </h2>
 
         <div ref={boxRef} className="relative mx-auto my-4 aspect-square w-40 sm:w-48" onClick={claimedToday ? refuse : open}>
           <QuizGiftBox
             open={Boolean(won)}
             startOpen={false}
-            label={isAr ? 'افتح صندوق الجوائز اليومي' : 'Open the daily reward box'}
+            label={isAr ? 'افتح صندوق الغموض' : 'Open the mystery box'}
             still={
               <div className="grid h-full w-full place-items-center rounded-2xl border border-[#2AC3BB]/30 bg-gradient-to-br from-[#007472] to-[#031717]">
                 <Gift className="h-10 w-10 text-[#2AC3BB]" />
@@ -329,8 +309,7 @@ export const DailyRewardBoxCard: React.FC<DailyRewardBoxCardProps> = ({ userId, 
             className="mx-auto flex items-center justify-center gap-2 rounded-xl border border-[#2AC3BB]/25 bg-[#072424]/80 px-4 py-2 text-xs font-bold text-slate-300 transition hover:border-[#EE8361]/50 cursor-pointer"
           >
             <Clock className="h-4 w-4 text-[#EE8361]" />
-            <span>{isAr ? 'يفتح تاني خلال' : 'Opens again in'}</span>
-            <span className="font-mono text-sm font-black tracking-wider text-[#FCF6EE]">{countdown || '00:00:00'}</span>
+            <span>{isAr ? 'اتعملت خلاص، مرة واحدة بس لكل حساب' : 'Done — once only per account'}</span>
           </button>
         ) : (
           <button

@@ -80,8 +80,8 @@ class _MysteryBoxScreenState extends State<MysteryBoxScreen>
   bool get _claimedToday =>
       (_result?.claimed ?? false) || widget.previewClaimed;
 
-  /// The server said today's chest was already opened (elsewhere, or
-  /// earlier today): spent, not ready — the button must not offer it
+  /// The server said the one chest was already opened: spent, not
+  /// ready — the button must not offer it
   /// again and the heading must not call it ready.
   bool get _spentToday => _result != null && !_result!.claimed;
 
@@ -109,8 +109,8 @@ class _MysteryBoxScreenState extends State<MysteryBoxScreen>
       setState(() {
         _result = result;
         _note = result.claimed
-            ? 'فتحت صندوق النهاردة: ${result.coins} عملة و${result.points} خبرة.'
-            : 'صندوق النهاردة اتفتح قبل كده. ارجع بكرة للصندوق اللي بعده.';
+            ? 'فتحت الصندوق: ${result.coins} عملة و${result.points} خبرة.'
+            : 'الصندوق ده اتفتح خلاص، مرة واحدة بس لكل حساب.';
         if (result.claimed && result.dayNumber >= 1 && result.dayNumber <= 7) {
           final day = result.dayNumber - 1;
           // Coins may legitimately be higher than the table because a VIP tier
@@ -144,17 +144,16 @@ class _MysteryBoxScreenState extends State<MysteryBoxScreen>
       return QsGameStartScreen(
         logo: const QsMysteryBoxLogo(size: 96),
         title: 'صندوق الغموض',
-        howTo: 'صندوق واحد كل يوم، وكل يوم في سلسلة السبع أيام بيكبر اللي '
-            'جواه. الصندوق بيتجدد نص الليل UTC.',
+        howTo: 'صندوق واحد بس لكل حساب، والسيرفر هو اللي بيحدد اللي جواه ويصرفه.',
         playPolicy: QsGamePolicy.oneShotGames,
         stats: const [
           QsGameStartStat(
             label: 'الصندوق',
-            value: Text('مرة كل يوم'),
+            value: Text('مرة واحدة بس'),
           ),
           QsGameStartStat(
-            label: 'السلسلة',
-            value: Text('7 أيام'),
+            label: 'القاعدة',
+            value: Text('اتعملت خلاص بعد الفتح'),
           ),
         ],
         onStart: () => setState(() => _started = true),
@@ -196,12 +195,12 @@ class _MysteryBoxScreenState extends State<MysteryBoxScreen>
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text('صندوق الغموض اليومي',
+                          Text('صندوق الغموض',
                               style: GameType.heading(t,
                                   size: 20,
                                   color: g.ink,
                                   weight: FontWeight.w800)),
-                          Text('صندوق واحد كل يوم، من نص الليل UTC.',
+                          Text('صندوق واحد بس لكل حساب.',
                               style:
                                   GameType.body(t, size: 12.5, color: g.inkSoft)
                                       .copyWith(fontWeight: FontWeight.w600)),
@@ -214,31 +213,6 @@ class _MysteryBoxScreenState extends State<MysteryBoxScreen>
               const SizedBox(height: QsSpace.md),
               QsRise(
                 index: 1,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('سلسلة السبع أيام',
-                        style: GameType.heading(t,
-                            size: 16, color: g.ink, weight: FontWeight.w800)),
-                    const SizedBox(height: 2),
-                    Text(
-                      _doneToday && _dayKnown
-                          ? 'يوم $day من سبعة. كمّل كل يوم ووصل لصندوق الـ150 عملة.'
-                          : 'دي أيام السلسلة وجوايزها بالعملات. يومك في السلسلة بيبان بعد ما تفتح الصندوق.',
-                      style: GameType.body(t, size: 12.5, color: g.inkSoft)
-                          .copyWith(fontWeight: FontWeight.w600),
-                    ),
-                    const SizedBox(height: QsSpace.sm),
-                    _CycleStrip(
-                        day: day,
-                        dayKnown: _dayKnown,
-                        claimedToday: _doneToday),
-                  ],
-                ),
-              ),
-              const SizedBox(height: QsSpace.md),
-              QsRise(
-                index: 2,
                 child: QsGameCard(
                   padding: const EdgeInsets.symmetric(
                       vertical: QsSpace.md, horizontal: QsSpace.lg),
@@ -298,14 +272,14 @@ class _MysteryBoxScreenState extends State<MysteryBoxScreen>
                             ? 'الصندوق اتفتح'
                             : _claiming
                                 ? 'الصندوق بيفتح'
-                                : 'صندوق النهاردة جاهز',
+                                : 'الصندوق جاهز',
                         style: GameType.heading(t,
                             size: 19, color: g.ink, weight: FontWeight.w800),
                       ),
                       const SizedBox(height: 4),
                       Text(
                         _doneToday
-                            ? 'ارجع بكرة للصندوق اللي بعده في السلسلة.'
+                            ? 'اتعملت خلاص، مرة واحدة بس لكل حساب.'
                             : 'اللي جواه بيبان بعد الفتح، والسيرفر هو اللي بيحدده.',
                         style: GameType.body(t, size: 12.5, color: g.inkSoft)
                             .copyWith(fontWeight: FontWeight.w600),
@@ -336,7 +310,7 @@ class _MysteryBoxScreenState extends State<MysteryBoxScreen>
                   width: double.infinity,
                   child: QsGameButton(
                     label: _doneToday
-                        ? 'تعالى بكرة'
+                        ? 'اتعملت خلاص'
                         : _claiming
                             ? 'الصندوق بيفتح'
                             : 'افتح الصندوق',
@@ -399,12 +373,12 @@ class _PrizePanel extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              const QsGameStamp(text: 'صندوق النهاردة'),
+              const QsGameStamp(text: 'صندوقك'),
               if (day != null) ...[
                 const SizedBox(width: QsSpace.md),
                 Flexible(
                   child: Text(
-                    streak != null ? 'سلسلتك $streak يوم' : 'يوم $day من سبعة',
+                    'اتعملت خلاص، مرة واحدة بس',
                     style: GameType.heading(t,
                         size: 16, color: g.ink, weight: FontWeight.w800),
                   ),
@@ -498,100 +472,6 @@ class _BackToLobby extends StatelessWidget {
       label: 'العودة للردهة',
       icon: const Icon(Icons.arrow_forward_rounded),
       onPressed: () => Navigator.maybePop(context),
-    );
-  }
-}
-
-/// The seven-day strip: what each day of the cycle pays, in coins.
-///
-/// Before a claim no cell is marked as the player's day — the day is the
-/// server's to name. Once it has (or in a capture preview), days behind
-/// are checked and the claimed day is brass.
-class _CycleStrip extends StatelessWidget {
-  const _CycleStrip(
-      {required this.day, required this.dayKnown, required this.claimedToday});
-
-  final int day;
-  final bool dayKnown;
-  final bool claimedToday;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = context.qs;
-    final g = t.game;
-    return Row(
-      children: [
-        for (var index = 0; index < 7; index++) ...[
-          if (index > 0) const SizedBox(width: QsSpace.xs),
-          Expanded(
-            child: QsRise(
-              index: index,
-              child: Builder(
-                builder: (context) {
-                  final number = index + 1;
-                  final done = dayKnown &&
-                      (number < day || (number == day && claimedToday));
-                  final current = dayKnown && number == day && !claimedToday;
-                  final fill = current
-                      ? g.primaryFill
-                      : done
-                          ? g.paperDeep
-                          : g.paperRaised;
-                  final ink = current ? g.onPrimary : g.ink;
-                  return Semantics(
-                    container: true,
-                    label: 'يوم $number: ${mysteryBoxCoins[index]} عملة'
-                        '${done ? '، اتفتح' : ''}',
-                    child: ExcludeSemantics(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: fill,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                              color: current || done ? g.brass : g.lineStrong,
-                              width: current ? 1.6 : 1),
-                          boxShadow: g.hardShadow(dx: 0, dy: 3),
-                        ),
-                        child: Padding(
-                          padding:
-                              const EdgeInsets.symmetric(vertical: QsSpace.sm),
-                          child: Column(
-                            children: [
-                              Text(
-                                '$number',
-                                style: GameType.number(t, size: 15, color: ink),
-                              ),
-                              const SizedBox(height: 2),
-                              Icon(
-                                done
-                                    ? Icons.check_circle_rounded
-                                    : Icons.toll_rounded,
-                                size: 15,
-                                color: current
-                                    ? g.onPrimary
-                                    : done
-                                        ? g.success
-                                        : g.brass,
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                '${mysteryBoxCoins[index]}',
-                                style: GameType.number(t,
-                                    size: 12,
-                                    color: current ? g.onPrimary : g.inkSoft),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ),
-          ),
-        ],
-      ],
     );
   }
 }

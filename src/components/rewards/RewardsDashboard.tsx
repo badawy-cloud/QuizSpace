@@ -254,7 +254,7 @@ export const RewardsDashboard: React.FC<RewardsDashboardProps> = ({
             dir={isAr ? 'rtl' : 'ltr'}
           >
             {isAr
-              ? 'صندوق الهدايا اليومي بقى في الصفحة الرئيسية، وهتلاقيه في الزرار العائم هناك. من هنا مش بيتفتح.'
+              ? 'صندوق الغموض بقى في الصفحة الرئيسية، وهتلاقيه في الزرار العائم هناك، وبيتفتح مرة واحدة بس لكل حساب. من هنا مش بيتفتح.'
               : 'The daily gift box now lives on the home page, on the floating button there. It cannot be opened from here.'}
           </div>
         </div>

@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import confetti from 'canvas-confetti';
 import gsap from 'gsap';
-import { Clock } from 'lucide-react';
 import { claimDailyRewardBox, type RewardRarity } from '../../lib/db';
 import { QuizGiftBox } from './QuizGiftBox';
 import { QuizSpaceCoinsToken, QuizSpacePointsToken } from '../brand/QuizSpaceTokens';
@@ -88,7 +87,6 @@ const reducedMotion = () =>
 export const DailyBoxReveal: React.FC<DailyBoxRevealProps> = ({
   anchor,
   locked,
-  nextAt,
   lang = 'ar',
   onClose,
   onClaimed,
@@ -105,23 +103,7 @@ export const DailyBoxReveal: React.FC<DailyBoxRevealProps> = ({
   const [phase, setPhase] = useState<Phase>('flying');
   const [won, setWon] = useState<Won | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [countdown, setCountdown] = useState('');
   const [claimSettled, setClaimSettled] = useState(locked);
-
-  // Countdown to the next box, for the line under a spent one.
-  useEffect(() => {
-    if (nextAt === null) return undefined;
-    const tick = () => {
-      const diff = Math.max(0, nextAt - Date.now());
-      const hours = Math.floor(diff / 3_600_000);
-      const minutes = Math.floor((diff % 3_600_000) / 60_000);
-      const seconds = Math.floor((diff % 60_000) / 1000);
-      setCountdown(`${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`);
-    };
-    tick();
-    const timer = window.setInterval(tick, 1000);
-    return () => window.clearInterval(timer);
-  }, [nextAt]);
 
   // The draw goes out as the box leaves the corner, so the box is opening on a real answer
   // rather than on a wait. A refusal from the server is the same box as an already-spent day.
@@ -144,7 +126,7 @@ export const DailyBoxReveal: React.FC<DailyBoxRevealProps> = ({
           });
           onClaimed();
         } else {
-          setNotice(isAr ? 'الصندوق ده اتفتح النهارده خلاص.' : 'This box was already opened today.');
+          setNotice(isAr ? 'الصندوق ده اتفتح خلاص، مرة واحدة بس لكل حساب.' : 'This box was already opened — once only per account.');
         }
         setClaimSettled(true);
       })
@@ -212,7 +194,7 @@ export const DailyBoxReveal: React.FC<DailyBoxRevealProps> = ({
   const refuse = useCallback(() => {
     setPhase('refused');
     setNotice(
-      isAr ? 'استلمت هدية النهارده. الصندوق يفتح تاني بعد العداد.' : 'Today’s box is spent. It opens again after the countdown.'
+      isAr ? 'الصندوق ده اتفتح خلاص، مرة واحدة بس لكل حساب.' : 'This box was already opened — once only per account.'
     );
     const box = boxRef.current;
     if (!box || reducedMotion()) return;
@@ -343,7 +325,7 @@ export const DailyBoxReveal: React.FC<DailyBoxRevealProps> = ({
       ref={dialogRef}
       role="dialog"
       aria-modal="true"
-      aria-label={isAr ? 'صندوق الجوائز اليومي' : 'Daily reward box'}
+      aria-label={isAr ? 'صندوق الغموض' : 'Mystery box'}
       tabIndex={-1}
       data-testid="daily-box-reveal"
       data-phase={phase}
@@ -378,7 +360,7 @@ export const DailyBoxReveal: React.FC<DailyBoxRevealProps> = ({
           <div ref={boxRef} className="h-full w-full">
             <QuizGiftBox
               open={phase === 'opening'}
-              label={isAr ? 'افتح صندوق الجوائز اليومي' : 'Open the daily reward box'}
+              label={isAr ? 'افتح صندوق الغموض' : 'Open the mystery box'}
               onReveal={onReveal}
               still={<img src="/box/daily-box.webp" alt="" className="h-full w-full object-contain" draggable={false} />}
             >
@@ -468,13 +450,6 @@ export const DailyBoxReveal: React.FC<DailyBoxRevealProps> = ({
               {isAr ? `صندوق ${rarity.name}` : `${rarity.nameEn} box`}
             </p>
           ) : null}
-          {phase === 'refused' && countdown && (
-            <p className="flex items-center gap-1.5 text-[11px] font-bold text-[#8BAEAD]">
-              <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{isAr ? 'الصندوق الجديد بعد' : 'Next box in'}</span>
-              <span className="font-mono font-black text-[#FCF6EE]">{countdown}</span>
-            </p>
-          )}
           {(phase === 'opening' || phase === 'refused' || phase === 'failed') && (
             <p className="mt-1 text-[10px] font-semibold text-[#8BAEAD]/70">
               {isAr ? 'دوس في أي مكان تقفل' : 'Tap anywhere to close'}

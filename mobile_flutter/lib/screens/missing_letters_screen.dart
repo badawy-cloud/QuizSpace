@@ -166,6 +166,7 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
   }
 
   void _startLevel(int number) {
+    unawaited(widget.repository.startMiniGameSession(missingLettersGameId));
     _clock?.cancel();
     _advanceTimer?.cancel();
     setState(() {

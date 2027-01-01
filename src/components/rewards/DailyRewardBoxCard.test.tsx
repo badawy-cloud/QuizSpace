@@ -143,11 +143,11 @@ describe('the home box', () => {
     fireEvent.click(screen.getByTestId('home-box-countdown'));
 
     await waitFor(() => expect(screen.getByTestId('home-box-notice')).toBeTruthy());
-    expect(screen.getByTestId('home-box-notice').textContent).toContain('استلمت جائزة النهارده');
+    expect(screen.getByTestId('home-box-notice').textContent).toContain('اتفتح خلاص');
     expect(claimDailyRewardBox).not.toHaveBeenCalled();
   });
 
-  it('refuses a claim the server rejects, and still shows the countdown', async () => {
+  it('refuses a claim the server rejects, and still shows done', async () => {
     claimDailyRewardBox.mockResolvedValue({ claimed: false, streak: 3, prize: null });
 
     render(<DailyRewardBoxCard userId="user-1" />);

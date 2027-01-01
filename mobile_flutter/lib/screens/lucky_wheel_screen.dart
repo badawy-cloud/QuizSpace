@@ -1,7 +1,7 @@
-// «عجلة الحظ» — one spin a day, and the server picks the slice: the app asks
+// «عجلة الحظ» — one spin ever per account, and the server picks the slice: the app asks
 // for the winning index first and only animates to it. Nothing here decides
-// a prize or credits one, and there is no pre-read for "already spun today",
-// so the start screen promises only the once-a-day rule itself.
+// a prize or credits one, and there is no pre-read for "already spun",
+// so the start screen promises only the once-ever rule itself.
 //
 // The room is the games family's paper sheet: brass-rimmed paper wheel, ink
 // dividers, a brick pointer. Slice colours are roles in `context.qsGame`,
@@ -71,7 +71,7 @@ class _LuckyWheelScreenState extends State<LuckyWheelScreen>
   bool _asking = false;
   String? _note;
 
-  /// The server said today's spin was already taken: spent, not ready —
+  /// The server said the one spin was already taken: spent, not ready —
   /// the button stays off and the card must not call the wheel waiting.
   bool _spentToday = false;
 
@@ -130,7 +130,7 @@ class _LuckyWheelScreenState extends State<LuckyWheelScreen>
       setState(() {
         _spentToday = true;
         _note =
-            'لفة النهاردة اتاخدت. العجلة بتلف مرة كل يوم من نص الليل UTC.';
+            'العجلة دي اتعملت خلاص، مرة واحدة بس لكل حساب.';
       });
       return;
     }
@@ -172,17 +172,16 @@ class _LuckyWheelScreenState extends State<LuckyWheelScreen>
       return QsGameStartScreen(
         logo: const QsLuckyWheelLogo(size: 96),
         title: 'عجلة الحظ',
-        howTo: 'لفة واحدة كل يوم، والسيرفر هو اللي بيحدد الجايزة ويصرفها. '
-            'العجلة بتتجدد نص الليل UTC.',
+        howTo: 'لفة واحدة بس لكل حساب، والسيرفر هو اللي بيحدد الجايزة ويصرفها.',
         playPolicy: QsGamePolicy.oneShotGames,
         stats: const [
           QsGameStartStat(
-            label: 'لفات اليوم',
+            label: 'لفاتك',
             value: Text('مرة واحدة'),
           ),
           QsGameStartStat(
-            label: 'التجديد',
-            value: Text('نص الليل UTC'),
+            label: 'القاعدة',
+            value: Text('مرة واحدة بس'),
           ),
         ],
         onStart: () => setState(() => _started = true),
@@ -221,7 +220,7 @@ class _LuckyWheelScreenState extends State<LuckyWheelScreen>
                                   size: 20,
                                   color: g.ink,
                                   weight: FontWeight.w800)),
-                          Text('لفة واحدة كل يوم، من نص الليل UTC.',
+                          Text('لفة واحدة بس لكل حساب.',
                               style:
                                   GameType.body(t, size: 12.5, color: g.inkSoft)
                                       .copyWith(fontWeight: FontWeight.w600)),
@@ -238,7 +237,7 @@ class _LuckyWheelScreenState extends State<LuckyWheelScreen>
                   child: Semantics(
                     label: result != null && _landed != null
                         ? 'العجلة وقفت على ${slice.label}'
-                        : 'عجلة الحظ، لفة واحدة كل يوم',
+                        : 'عجلة الحظ، لفة واحدة بس',
                     child: ExcludeSemantics(
                       child: SizedBox(
                         width: 292,
@@ -327,7 +326,7 @@ class _LuckyWheelScreenState extends State<LuckyWheelScreen>
                         Icon(Icons.schedule_rounded, size: 18, color: g.brass),
                         const SizedBox(width: QsSpace.xs),
                         Flexible(
-                          child: Text('لفة واحدة كل يوم',
+                          child: Text('لفة واحدة بس',
                               style: GameType.label(t, size: 13, color: g.ink)
                                   .copyWith(fontWeight: FontWeight.w700)),
                         ),
@@ -337,7 +336,7 @@ class _LuckyWheelScreenState extends State<LuckyWheelScreen>
                             _asking || _spinning
                                 ? 'العجلة بتلف'
                                 : _spentToday
-                                    ? 'لفة النهاردة خلصت'
+                                    ? 'اللفة اتعملت خلاص'
                                     : ready
                                         ? 'العجلة مستنية'
                                         : 'هنفعّلها قريب',
@@ -358,7 +357,7 @@ class _LuckyWheelScreenState extends State<LuckyWheelScreen>
                   width: double.infinity,
                   child: QsGameButton(
                     label: _landed != null || _spentToday || _result != null
-                        ? 'لفة تانية بكرة'
+                        ? 'اتعملت خلاص'
                         : _asking || _spinning
                             ? 'العجلة بتلف'
                             : 'لف العجلة',
@@ -424,7 +423,7 @@ class _PrizePanel extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              const QsGameStamp(text: 'جايزة النهاردة'),
+              const QsGameStamp(text: 'جائزتك'),
               const SizedBox(width: QsSpace.md),
               Flexible(
                 child: Text(

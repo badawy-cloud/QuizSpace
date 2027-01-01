@@ -11,7 +11,7 @@ import {
   wordHunterSeconds,
   type WordHunterEntry,
 } from '../../data/wordHunterWords';
-import { claimGamePlay, playRefusalNote } from '../../lib/miniGamesServer';
+import { claimGamePlay, playRefusalNote, startGameSession } from '../../lib/miniGamesServer';
 import { awardGameStars, getGameProgress } from '../../lib/db';
 import { playNotificationSound } from '../../lib/sound';
 import { WordHunterLogo } from './GameLogos';
@@ -181,6 +181,7 @@ export const WordHunterGame: React.FC<WordHunterGameProps> = ({
     setEarned(null);
     dealWord(0);
     setPhase('playing');
+    void startGameSession('word_hunter');
   }, [dealWord]);
 
   const finishRun = useCallback(

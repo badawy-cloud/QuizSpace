@@ -14,7 +14,7 @@ import type { MiniGameId } from '../types';
  *
  * Policy (Youssef, 2026-12-13): level games are playable and pay rewards all
  * the time — no daily cap, no lockout, no «محاولات اليوم» anywhere in the UI.
- * Only the one-shot stations (عجلة الحظ, صندوق الغموض) stay once a day, and
+ * Only the one-shot stations (عجلة الحظ, صندوق الغموض) stay once ever, and
  * they ride their own claim paths, not this one. The allowance shape below
  * survives only as internal plumbing: the server still returns it with a
  * claim outcome, and CosmicMatch reads the play count out of it to key its
@@ -41,7 +41,7 @@ export interface GameAllowance {
   playsToday?: number;
 }
 
-export type PlayRefusal = 'daily_limit' | 'unauthenticated' | 'unknown_game' | 'unavailable' | 'queued_offline';
+export type PlayRefusal = 'daily_limit' | 'unauthenticated' | 'unknown_game' | 'unavailable' | 'queued_offline' | 'no_session' | 'already_claimed_ever';
 
 export interface PlayOutcome {
   ok: boolean;
@@ -106,6 +106,42 @@ export async function fetchGameAllowance(gameId: MiniGameId): Promise<GameAllowa
 }
 
 /**
+ * Server play sessions (2027-01-01): the server issues a session when a
+ * run starts and a claim pays only against that live session, with the
+ * score capped by server-measured duration. Screens call this at run
+ * start; claimGamePlay consumes the stored id. A run started offline has
+ * no session and its claim is refused honestly — play stays open, the
+ * reward needs a run the server saw begin.
+ */
+const liveSessions = new Map<string, Promise<string | null>>();
+
+export function startGameSession(gameId: MiniGameId): Promise<string | null> {
+  const pending = (async (): Promise<string | null> => {
+    if (!isOnline()) return null;
+    try {
+      const { data, error } = await supabase.rpc('start_mini_game_session', {
+        p_game: gameId,
+      });
+      if (error || !data || typeof data !== 'object') return null;
+      const row = data as Record<string, unknown>;
+      return row.ok === true && typeof row.session_id === 'string'
+        ? row.session_id
+        : null;
+    } catch {
+      return null;
+    }
+  })();
+  liveSessions.set(gameId, pending);
+  return pending;
+}
+
+async function takeGameSession(gameId: MiniGameId): Promise<string | null> {
+  const pending = liveSessions.get(gameId);
+  liveSessions.delete(gameId);
+  return pending ? pending : null;
+}
+
+/**
  * Records a finished run and returns what the server paid for it. Called on
  * every finished level-game run — rewards stay open all the time.
  *
@@ -116,18 +152,24 @@ export async function fetchGameAllowance(gameId: MiniGameId): Promise<GameAllowa
 export async function claimGamePlay(
   gameId: MiniGameId,
   score: number,
-  options: { clientEventKey?: string; fromQueue?: boolean } = {},
+  options: { clientEventKey?: string; fromQueue?: boolean; sessionId?: string | null } = {},
 ): Promise<PlayOutcome> {
   // The idempotency key is minted before the first send and rides
   // every retry of this run, so a response lost after the server paid
   // replays as "already judged" instead of paying the run twice.
   const clientEventKey = options.clientEventKey || newOfflineEventId();
   const cleanScore = Math.max(0, Math.round(Number(score) || 0));
+  // The session this run started under (explicit from the offline queue,
+  // else the one the screen opened at run start). Consumed either way:
+  // a session pays once, so it never rides a second run.
+  const sessionId = options.sessionId !== undefined
+    ? options.sessionId
+    : await takeGameSession(gameId);
   const queue = () => {
     if (!options.fromQueue) {
       enqueueOfflineEvent(
         'mini_game_play',
-        { game: gameId, score: cleanScore, client_event_key: clientEventKey, dedupe_key: clientEventKey },
+        { game: gameId, score: cleanScore, client_event_key: clientEventKey, session_id: sessionId, dedupe_key: clientEventKey },
         { id: clientEventKey },
       );
     }
@@ -140,19 +182,12 @@ export async function claimGamePlay(
     return { ...REFUSED, reason: 'queued_offline' };
   }
   try {
-    let { data, error } = await supabase.rpc('claim_mini_game_play', {
+    const { data, error } = await supabase.rpc('claim_mini_game_play', {
       p_game: gameId,
       p_score: cleanScore,
       p_client_event_key: clientEventKey,
+      p_session_id: sessionId,
     });
-    if (error && (error.code === 'PGRST202' || /p_client_event_key/.test(error.message || ''))) {
-      // The idempotency migration is not applied yet: the old two-arg
-      // claim still pays the run; only the replay guard waits.
-      ({ data, error } = await supabase.rpc('claim_mini_game_play', {
-        p_game: gameId,
-        p_score: cleanScore,
-      }));
-    }
     if (error) {
       if (error.code === 'PGRST301') return { ...REFUSED, reason: 'unauthenticated' };
       // The road failed mid-send; the run may or may not have landed.
@@ -164,7 +199,7 @@ export async function claimGamePlay(
     const row = data as Record<string, unknown>;
     if (row.ok !== true) {
       const reason = String(row.reason || 'unavailable');
-      const known: PlayRefusal[] = ['daily_limit', 'unauthenticated', 'unknown_game'];
+      const known: PlayRefusal[] = ['daily_limit', 'unauthenticated', 'unknown_game', 'no_session', 'already_claimed_ever'];
       return {
         ...REFUSED,
         reason: known.includes(reason as PlayRefusal) ? (reason as PlayRefusal) : 'unavailable',
@@ -200,6 +235,10 @@ export function playRefusalNote(reason: PlayRefusal | null): string | null {
       // yet. Say the payout could not be made and that play stays open —
       // never present a cap as the game's rule.
       return 'تعذر صرف مكافأة الجولة دي دلوقتي، وتقدر تلعب تاني على طول.';
+    case 'no_session':
+      return 'المكافأة محتاجة جولة تبدأ والنت شغال عشان السيرفر يسجل بدايتها. العب تاني والنت موجود وهتتحسب.';
+    case 'already_claimed_ever':
+      return 'دي اتعملت خلاص، مرة واحدة بس لكل حساب.';
     case 'unauthenticated':
       return 'سجل الدخول عشان المكافأة تتحفظ في حسابك.';
     case 'queued_offline':
@@ -223,6 +262,7 @@ registerOfflineHandler('mini_game_play', async (event) => {
     Number(event.payload.score || 0),
     {
       clientEventKey: String(event.payload.client_event_key || event.id),
+      sessionId: typeof event.payload.session_id === 'string' ? event.payload.session_id : null,
       fromQueue: true,
     },
   );

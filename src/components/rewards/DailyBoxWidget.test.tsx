@@ -97,7 +97,7 @@ describe('the daily box widget', () => {
     expect(button.className).toContain('right-2');
     expect(button.className).toMatch(/h-1[456]\b/);
     expect(button.textContent).toBe('');
-    expect(button.getAttribute('aria-label')).toContain('صندوق الجوائز اليومي');
+    expect(button.getAttribute('aria-label')).toContain('صندوق الغموض');
     // The button is the box: the still of the real model, not an icon in a circle.
     expect(button.querySelector('img')?.getAttribute('src')).toBe('/box/daily-box.webp');
   });
@@ -114,15 +114,15 @@ describe('the daily box widget', () => {
     expect(screen.getByTestId('gift-box-stub').dataset.deferred).toBe('false');
   });
 
-  it('dims and shows the countdown in its smallest readable form when the box is spent', async () => {
+  it('dims and says done, with no countdown, when the once-ever box is spent', async () => {
     getDailyRewardBoxStatus.mockResolvedValue(locked);
     render(<DailyBoxWidget userId="user-1" />);
 
     const button = await screen.findByTestId('daily-box-widget');
     await waitFor(() => expect(button.getAttribute('data-state')).toBe('locked'));
     const countdown = screen.getByTestId('daily-box-widget-countdown');
-    await waitFor(() => expect(countdown.textContent).toMatch(/^\d+:\d{2}$/));
-    expect(button.getAttribute('aria-label')).toContain(countdown.textContent!);
+    await waitFor(() => expect(countdown.textContent).toBe('خلاص'));
+    expect(button.getAttribute('aria-label')).toContain('اتفتح خلاص');
   });
 
   it('hands the box position to the app instead of mounting the reveal itself', async () => {

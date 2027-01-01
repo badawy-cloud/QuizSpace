@@ -1880,6 +1880,7 @@ export interface DailyRewardBoxPrize {
 
 export interface DailyRewardBoxStatus {
   claimedToday: boolean;
+  claimedEver?: boolean;
   streak: number;
   planId?: string;
   nextAvailableAt?: string;
@@ -1922,6 +1923,7 @@ export async function getDailyRewardBoxStatus(): Promise<DailyRewardBoxStatus> {
   const prize = (data?.prize || null) as any;
   return {
     claimedToday: Boolean(data?.claimed_today),
+    claimedEver: Boolean(data?.claimed_ever ?? data?.claimed_today),
     streak: Number(data?.streak || 0),
     planId: data?.plan_id || undefined,
     nextAvailableAt: data?.next_available_at || undefined,
@@ -1943,7 +1945,13 @@ export async function getDailyRewardBoxStatus(): Promise<DailyRewardBoxStatus> {
  */
 export async function claimDailyRewardBox(): Promise<DailyRewardBoxClaim> {
   const { data, error } = await supabase.rpc('claim_daily_reward_box');
-  if (error) throw error;
+  if (error) {
+    // Once-ever guard race: the box is done, not an error to retry.
+    if (/already_claimed_ever|one_shot_claims/i.test(error.message || '')) {
+      return { claimed: false, streak: 0 };
+    }
+    throw error;
+  }
   // The claim changed the balance, so the cached profile read is out of date by definition.
   invalidateProfileStats();
   const balance = data?.balance || null;
@@ -2129,7 +2137,7 @@ export async function claimLuckyWheel(): Promise<LuckyWheelClaim> {
   const { data, error } = await supabase.rpc('claim_lucky_wheel');
   if (error) {
     const message = `${error.message || ''} ${error.details || ''}`;
-    if (/already_claimed_today/i.test(message)) return { ok: false, reason: 'already_claimed' };
+    if (/already_claimed_today|already_claimed_ever/i.test(message)) return { ok: false, reason: 'already_claimed' };
     if (/Authentication required|JWT|not authenticated|401/i.test(message)) {
       return { ok: false, reason: 'unauthenticated' };
     }
@@ -2158,6 +2166,7 @@ export async function claimLuckyWheel(): Promise<LuckyWheelClaim> {
 /** Whether today's wheel has been claimed, and the player's real balances. */
 export async function luckyWheelStatus(): Promise<{
   claimedToday: boolean;
+  claimedEver: boolean;
   segmentIndex: number | null;
   coins: number;
   points: number;
@@ -2170,6 +2179,7 @@ export async function luckyWheelStatus(): Promise<{
   const row = data as Record<string, unknown>;
   return {
     claimedToday: row.claimed_today === true,
+    claimedEver: row.claimed_ever === true || row.claimed_today === true,
     segmentIndex: row.segment_index === null || row.segment_index === undefined ? null : Number(row.segment_index),
     coins: Number(row.coins ?? 0),
     points: Number(row.points ?? 0),

@@ -99,7 +99,7 @@ export const MysteryChestRoom: React.FC<MysteryChestRoomProps> = ({
           points: claimedReward.points,
           coins: claimedReward.coins,
           rarity: claimedReward.rarity ?? null,
-          label: claimedReward.label || 'مكافأة الحضور اليومي المستمر',
+          label: claimedReward.label || 'مكافأة الصندوق',
           itemName: claimedReward.itemName ?? null,
           durationDays: claimedReward.durationDays ?? null,
         }
@@ -112,34 +112,9 @@ export const MysteryChestRoom: React.FC<MysteryChestRoomProps> = ({
   // refusal, and it costs no server call, because we already know the answer.
   const [isRefusing, setIsRefusing] = useState(false);
   const [refusalNotice, setRefusalNotice] = useState<string | null>(null);
-  const [timeRemaining, setTimeRemaining] = useState<string>('');
 
   const chestRef = useRef<HTMLDivElement>(null);
   const lightRayRef = useRef<HTMLDivElement>(null);
-
-  // Real-time Countdown until midnight (next daily chest unlock)
-  useEffect(() => {
-    const updateCountdown = () => {
-      const now = new Date();
-      const tomorrow = new Date();
-      tomorrow.setHours(24, 0, 0, 0);
-      const diff = tomorrow.getTime() - now.getTime();
-
-      const hours = Math.floor(diff / (1000 * 60 * 60));
-      const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
-      const seconds = Math.floor((diff % (1000 * 60)) / 1000);
-
-      setTimeRemaining(
-        `${hours.toString().padStart(2, '0')}:${minutes
-          .toString()
-          .padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`
-      );
-    };
-
-    updateCountdown();
-    const timer = setInterval(updateCountdown, 1000);
-    return () => clearInterval(timer);
-  }, []);
 
   // Fired once, when the box has finished opening and today's reward is on screen.
   const burstConfetti = () => {
@@ -157,7 +132,7 @@ export const MysteryChestRoom: React.FC<MysteryChestRoomProps> = ({
     const settle = () => {
       if (node && typeof gsap.set === 'function') gsap.set(node, { rotate: 0 });
       setIsRefusing(false);
-      setRefusalNotice('استلمت هدية اليوم. الصندوق يفتح تاني بعد ما العداد يخلص.');
+      setRefusalNotice('الصندوق ده اتفتح خلاص، مرة واحدة بس لكل حساب.');
     };
 
     if (isRefusing) return;
@@ -220,7 +195,7 @@ export const MysteryChestRoom: React.FC<MysteryChestRoomProps> = ({
             points: result.prize?.points || 0,
             coins: result.prize?.coins || 0,
             rarity: result.rarity || null,
-            label: result.prize?.label || 'مكافأة اليوم',
+            label: result.prize?.label || 'مكافأة الصندوق',
             itemName: result.prize?.itemName ?? null,
             durationDays: result.prize?.durationDays ?? null,
           });
@@ -256,15 +231,15 @@ export const MysteryChestRoom: React.FC<MysteryChestRoomProps> = ({
       <div className="space-y-2 mb-6">
         <div className="inline-flex items-center gap-2 rounded-full bg-[#007472]/30 px-3 py-1 text-xs font-black text-[#2AC3BB]">
           <Gift className="h-4 w-4" />
-          <span>صندوق الغموض والمفاجآت اليومي</span>
+          <span>صندوق الغموض والمفاجآت</span>
         </div>
         <h2 className="text-2xl sm:text-4xl font-black text-[#FCF6EE]">
-          {isOpen ? 'تم فتح الصندوق بنجاح!' : 'افتح صندوق اليوم واكتشف جائزتك!'}
+          {isOpen ? 'تم فتح الصندوق بنجاح!' : 'افتح الصندوق واكتشف جائزتك!'}
         </h2>
         <p className="text-xs sm:text-sm font-semibold text-slate-300 max-w-md mx-auto">
           {isOpen
-            ? 'مبروك! الجائزة اتضافت لرصيدك. الصندوق الجديد يفتح بكرة.'
-            : 'صندوق كل يوم بجائزة عشوائية: عادي، ذهبي، أو ماسي.'}
+            ? 'مبروك! الجائزة اتضافت لرصيدك. الصندوق مرة واحدة بس لكل حساب.'
+            : 'فتحة واحدة بس لكل حساب، بجائزة عشوائية: عادي، ذهبي، أو ماسي.'}
         </p>
       </div>
 
@@ -294,7 +269,7 @@ export const MysteryChestRoom: React.FC<MysteryChestRoomProps> = ({
           <QuizGiftBox
             open={isOpen}
             startOpen={initialClaimed && Boolean(wonReward)}
-            label="افتح صندوق الهدية اليومي"
+            label="افتح صندوق الهدية"
             still={<ChestStill className="h-full w-full" />}
             onReveal={burstConfetti}
           >
@@ -369,14 +344,10 @@ export const MysteryChestRoom: React.FC<MysteryChestRoomProps> = ({
           >
             <div className="flex items-center gap-2 text-xs font-bold text-[#2AC3BB]">
               <CheckCircle2 className="h-4 w-4" />
-              <span>{isOpen ? 'تم فتح الصندوق واستلام جائزة اليوم' : 'صندوق اليوم مستلم بالفعل'}</span>
+              <span>{isOpen ? 'تم فتح الصندوق واستلام الجائزة' : 'الصندوق اتفتح خلاص'}</span>
             </div>
             <div className="flex items-center gap-2 text-xs text-slate-300">
-              <Clock className="h-4 w-4 text-[#EE8361]" />
-              <span>الصندوق الجديد يفتح خلال:</span>
-              <span className="font-mono text-sm font-black text-[#FCF6EE] tracking-wider">
-                {timeRemaining}
-              </span>
+              <span>مرة واحدة بس لكل حساب، واتعملت خلاص.</span>
             </div>
           </button>
         )}

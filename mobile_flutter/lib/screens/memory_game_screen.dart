@@ -195,6 +195,7 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
   /// Deals a fresh board at [level] (the selected level by default) and
   /// starts its clock. This is the only place either happens.
   void _deal([int? level]) {
+    unawaited(widget.repository.startMiniGameSession('cosmic_match'));
     _timer?.cancel();
     _flipBackTimer?.cancel();
     final spec = memoryLevelSpec(level ?? _level);

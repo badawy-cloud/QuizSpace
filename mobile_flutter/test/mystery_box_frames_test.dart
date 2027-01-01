@@ -117,7 +117,7 @@ Future<void> _render(WidgetTester tester, {required bool dark}) async {
   await tester
       .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 400)));
   await tester.pump();
-  expect(find.text('صندوق النهاردة'), findsOneWidget);
+  expect(find.text('صندوقك'), findsOneWidget);
   await _shoot(tester, 'mystery-box-end-$suffix.png');
   await tester.pump(const Duration(milliseconds: 1800));
 }

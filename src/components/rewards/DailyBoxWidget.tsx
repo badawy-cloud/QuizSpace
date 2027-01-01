@@ -53,7 +53,6 @@ export const DailyBoxWidget: React.FC<DailyBoxWidgetProps> = ({
   const isAr = lang === 'ar';
   const [locked, setLocked] = useState(false);
   const [nextAt, setNextAt] = useState<number | null>(null);
-  const [countdown, setCountdown] = useState('');
   const [sceneRequested, setSceneRequested] = useState(false);
   const requestScene = useCallback(() => setSceneRequested(true), []);
   const wasOpenRef = useRef(false);
@@ -84,14 +83,6 @@ export const DailyBoxWidget: React.FC<DailyBoxWidgetProps> = ({
   }, [userId]);
 
   useEffect(() => readState(), [readState]);
-
-  useEffect(() => {
-    if (nextAt === null) return undefined;
-    const tick = () => setCountdown(compactCountdown(nextAt));
-    tick();
-    const timer = window.setInterval(tick, 1000);
-    return () => window.clearInterval(timer);
-  }, [nextAt]);
 
   // The server returns now() for an unopened box, so scheduling at nextAt unconditionally
   // creates a 1.5s RPC loop while the box is ready. Only a claimed box has a future server
@@ -149,11 +140,11 @@ export const DailyBoxWidget: React.FC<DailyBoxWidgetProps> = ({
 
   const label = locked
     ? isAr
-      ? `صندوق الجوائز اليومي، يفتح بعد ${countdown || 'قليل'}`
-      : `Daily reward box, opens in ${countdown || 'a moment'}`
+      ? 'صندوق الغموض اتفتح خلاص، مرة واحدة بس لكل حساب'
+      : 'Mystery box already opened — once only per account'
     : isAr
-      ? 'افتح صندوق الجوائز اليومي'
-      : 'Open the daily reward box';
+      ? 'افتح صندوق الغموض، مرة واحدة بس'
+      : 'Open the mystery box, once only';
 
   return (
     <>
@@ -201,7 +192,7 @@ export const DailyBoxWidget: React.FC<DailyBoxWidgetProps> = ({
             data-testid="daily-box-widget-countdown"
             className="absolute end-0 top-0 rounded-full border border-white/10 bg-[#031717]/95 px-1.5 py-0.5 font-mono text-[9px] font-black leading-none text-[#FBDFC7]"
           >
-            {countdown || '—'}
+            {isAr ? 'خلاص' : 'Done'}
           </span>
         )}
       </button>

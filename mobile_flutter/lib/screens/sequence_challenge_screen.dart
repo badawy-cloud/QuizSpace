@@ -196,6 +196,8 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
   }
 
   void _startLevel(int level) {
+    unawaited(
+        widget.repository.startMiniGameSession(sequenceChallengeGameId));
     _generation++;
     _attempt++;
     final spec = sequenceLevelSpec(level);

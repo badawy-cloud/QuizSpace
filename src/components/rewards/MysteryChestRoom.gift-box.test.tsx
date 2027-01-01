@@ -192,7 +192,7 @@ describe('the chest room opens the site gift box instead of the old model', () =
 
     fireEvent.click(screen.getByText('افتح الصندوق الآن!'));
 
-    await waitFor(() => expect(screen.getByText(/استلمت هدية اليوم/)).toBeTruthy());
+    await waitFor(() => expect(screen.getAllByText(/اتفتح خلاص/).length).toBeGreaterThan(0));
     expect(opened).not.toHaveBeenCalled();
     expect(confetti).not.toHaveBeenCalled();
     expect(screen.queryByText(/نقطة/)).toBeNull();
