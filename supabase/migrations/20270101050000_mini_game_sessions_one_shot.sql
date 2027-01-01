@@ -101,9 +101,21 @@ CREATE TABLE IF NOT EXISTS public.mini_game_sessions (
   expires_at TIMESTAMPTZ NOT NULL DEFAULT now() + interval '24 hours',
   claimed_at TIMESTAMPTZ,
   superseded_at TIMESTAMPTZ,
-  play_id BIGINT,
+  play_id UUID,
   client_event_key TEXT
 );
+-- mini_game_plays.id is a UUID; an earlier apply of this file created
+-- play_id as BIGINT, so fix the column type in place.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public'
+               AND table_name = 'mini_game_sessions'
+               AND column_name = 'play_id' AND data_type = 'bigint') THEN
+    ALTER TABLE public.mini_game_sessions
+      ALTER COLUMN play_id TYPE UUID USING NULL;
+  END IF;
+END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS mini_game_sessions_one_live_idx
   ON public.mini_game_sessions (user_id, game_id)
   WHERE claimed_at IS NULL AND superseded_at IS NULL;
