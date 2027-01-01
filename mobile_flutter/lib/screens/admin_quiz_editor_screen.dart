@@ -27,6 +27,7 @@ class _AdminQuestion {
     required List<String> options,
     required this.correctIndex,
     required this.hasKey,
+    this.preserved = const <String, dynamic>{},
   })  : textController = TextEditingController(text: text),
         optionControllers = options
             .map((option) => TextEditingController(text: option))
@@ -39,10 +40,21 @@ class _AdminQuestion {
   final bool hasKey;
   int correctIndex;
 
-  bool get isEssay => type == 'essay';
+  /// Every other field the audit carried for this question (explanation,
+  /// image, points, an essay's model answer, …). The server replaces the
+  /// questions array wholesale on save, so anything not sent back is
+  /// wiped; what arrived rides back untouched under the edited fields.
+  final Map<String, dynamic> preserved;
 
-  /// A question the server has no key for is the one case a human must settle.
-  bool get needsFix => !isEssay && correctIndex < 0;
+  bool get isEssay => type == 'essay';
+  bool get isTf => type == 'tf';
+
+  /// A question with no usable key is the one case a human must settle.
+  /// An out-of-range index is no key at all, however the server labelled
+  /// it: it names no option, so it must not read as «المفتاح محفوظ».
+  bool get needsFix =>
+      !isEssay &&
+      (correctIndex < 0 || correctIndex >= optionControllers.length);
 
   /// The question's editable state as one string, for the dirty check.
   String get fingerprint => [
@@ -52,13 +64,20 @@ class _AdminQuestion {
       ].join('\u0001');
 
   Map<String, dynamic> toMap() {
-    final options = optionControllers
-        .map((controller) => controller.text.trim())
-        .toList(growable: false);
+    final options = isEssay
+        ? const <String>[]
+        : optionControllers
+            .map((controller) => controller.text.trim())
+            .toList(growable: false);
+    final text = textController.text.trim();
     return {
+      ...preserved,
       'id': id,
       'type': type,
-      'text': textController.text.trim(),
+      'text': text,
+      // Readers take text ?? question; both move together so a preserved
+      // stale 'question' never shadows the edit.
+      'question': text,
       'options': options,
       if (!isEssay && correctIndex >= 0 && correctIndex < options.length) ...{
         'correctIndex': correctIndex,
@@ -231,11 +250,20 @@ class _AdminQuizEditorScreenState extends State<AdminQuizEditorScreen> {
   /// through the same guard as leaving the screen.
   Future<void> _openGuarded(String quizId) async {
     if (quizId == _openQuizId) return;
+    // A save or delete in flight owns the open quiz until it lands;
+    // opening another one under it would let its re-read yank the screen
+    // back (or delete the wrong quiz's edits).
+    if (_saving || _deleting) return;
     if (_dirty && !await _confirmDiscard()) return;
-    if (mounted) await _open(quizId);
+    if (mounted && !_saving && !_deleting) await _open(quizId);
   }
 
-  Future<void> _open(String quizId) async {
+  /// Reads a quiz into the editor. With [expectedFingerprint] (the save
+  /// re-read), the server's copy is only applied if the screen still shows
+  /// exactly what was sent: edits typed while the save was in flight are
+  /// newer than the re-read and must not be overwritten by it. Returns
+  /// whether the read was applied.
+  Future<bool> _open(String quizId, {String? expectedFingerprint}) async {
     setState(() {
       _opening = true;
       _error = null;
@@ -251,24 +279,74 @@ class _AdminQuizEditorScreenState extends State<AdminQuizEditorScreen> {
         for (final raw in rawQuestions) {
           if (raw is! Map) continue;
           final map = Map<String, dynamic>.from(raw);
-          final options = map['options'] is List
+          final type =
+              (map['type'] ?? 'mcq').toString().trim().toLowerCase();
+          final storedOptions = map['options'] is List
               ? (map['options'] as List)
                   .map((item) => item.toString())
                   .toList(growable: false)
               : const <String>[];
+          // No fabricated options: an essay has none, a true/false has
+          // exactly its two, and an MCQ with none stored gets the minimum
+          // two blank fields to fill (validation blocks saving them blank)
+          // instead of four invented ones.
+          final options = switch (type) {
+            'essay' => const <String>[],
+            'tf' => [
+                storedOptions.isNotEmpty ? storedOptions[0] : 'صح',
+                storedOptions.length > 1 ? storedOptions[1] : 'خطأ',
+              ],
+            _ => storedOptions.isEmpty ? const ['', ''] : storedOptions,
+          };
+          final rawIndex = map['correct_index'] is num
+              ? (map['correct_index'] as num).round()
+              : -1;
+          // An index naming no option is not a saved key, whatever
+          // has_key claims; it opens as a problem for a human to settle.
+          final correctIndex =
+              rawIndex >= 0 && rawIndex < options.length ? rawIndex : -1;
+          // Everything else the audit sent rides back on save (the server
+          // replaces questions wholesale). The key spellings are dropped:
+          // they are re-derived from the picker, and a stale correctAnswer
+          // on an objective question could resurrect a wrong key. An
+          // essay's correctAnswer is its model answer and is preserved.
+          final preserved = Map<String, dynamic>.from(map)
+            ..remove('question_id')
+            ..remove('id')
+            ..remove('type')
+            ..remove('text')
+            ..remove('question')
+            ..remove('options')
+            ..remove('correct_index')
+            ..remove('correctIndex')
+            ..remove('has_key')
+            ..remove('position');
+          if (type != 'essay') {
+            preserved
+              ..remove('correctAnswer')
+              ..remove('correct_answer');
+          }
           next.add(_AdminQuestion(
-            id: (map['question_id'] ?? '').toString(),
-            type: (map['type'] ?? 'mcq').toString(),
-            text: (map['text'] ?? '').toString(),
-            options: options.isEmpty ? const ['', '', '', ''] : options,
-            correctIndex: map['correct_index'] is num
-                ? (map['correct_index'] as num).round()
-                : -1,
-            hasKey: map['has_key'] == true,
+            id: (map['question_id'] ?? map['id'] ?? '').toString(),
+            type: type.isEmpty ? 'mcq' : type,
+            text: (map['text'] ?? map['question'] ?? '').toString(),
+            options: options,
+            correctIndex: correctIndex,
+            hasKey: map['has_key'] == true && correctIndex >= 0,
+            preserved: preserved,
           ));
         }
       }
-      if (!mounted) return;
+      if (!mounted) return false;
+      if (expectedFingerprint != null &&
+          (_openQuizId != quizId || _fingerprint() != expectedFingerprint)) {
+        // Newer edits (or another quiz) own the screen now; the re-read
+        // is older than they are and is dropped, controllers and all.
+        for (final question in next) {
+          question.dispose();
+        }
+        return false;
+      }
       for (final question in _questions) {
         question.dispose();
       }
@@ -290,12 +368,14 @@ class _AdminQuizEditorScreenState extends State<AdminQuizEditorScreen> {
         _questions = next;
         _savedFingerprint = _fingerprint();
       });
+      return true;
     } catch (error) {
       if (mounted) {
         setState(() => _error = error is MobileSessionException
             ? error.message
             : 'تعذر قراءة أسئلة الاختبار. اضغط على الاختبار تاني.');
       }
+      return false;
     } finally {
       if (mounted) setState(() => _opening = false);
     }
@@ -315,11 +395,75 @@ class _AdminQuizEditorScreenState extends State<AdminQuizEditorScreen> {
     return minutes;
   }
 
+  /// What blocks a save, in Arabic, or null when the quiz may go.
+  ///
+  /// The server replaces questions wholesale, so a blank title, a blank
+  /// question or a blank/duplicate option sent from here would be stored
+  /// exactly as sent. A missing key does not block: keyless questions are
+  /// the worklist this screen exists to settle one at a time, and fixing
+  /// a title must not wait on every key.
+  String? _validationError() {
+    if (_titleController.text.trim().isEmpty) {
+      return 'اسم الاختبار فاضي. اكتب اسمًا قبل الحفظ.';
+    }
+    if (_questions.isEmpty) {
+      return 'الاختبار من غير أسئلة. ما ينفعش يتحفظ فاضي.';
+    }
+    for (var index = 0; index < _questions.length; index++) {
+      final question = _questions[index];
+      final number = index + 1;
+      if (question.textController.text.trim().isEmpty) {
+        return 'السؤال $number نصه فاضي. اكتبه أو احذفه من الموقع قبل الحفظ.';
+      }
+      if (question.isEssay) continue;
+      final options = question.optionControllers
+          .map((controller) => controller.text.trim())
+          .toList(growable: false);
+      if (options.length < 2) {
+        return 'السؤال $number محتاج اختيارين على الأقل.';
+      }
+      if (options.any((option) => option.isEmpty)) {
+        return 'السؤال $number فيه اختيار فاضي. املأ كل الاختيارات قبل الحفظ.';
+      }
+      final seen = <String>{};
+      for (final option in options) {
+        final normalized =
+            option.replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
+        if (!seen.add(normalized)) {
+          return 'السؤال $number فيه اختيار مكرر «$option». '
+              'الاختيارات لازم تكون مختلفة.';
+        }
+      }
+    }
+    return null;
+  }
+
   Future<void> _save() async {
     final quizId = _openQuizId;
     if (quizId == null || _saving || _deleting) return;
     final minutes = _validatedMinutes();
     if (minutes == null) return;
+    final validation = _validationError();
+    if (validation != null) {
+      setState(() {
+        _error = validation;
+        _notice = null;
+        _justSaved = false;
+      });
+      return;
+    }
+    // The exact state being sent. Anything typed after this snapshot is
+    // newer than the save and its re-read, and survives both.
+    final sentFingerprint = _fingerprint();
+    final payload = <String, dynamic>{
+      'title': _titleController.text.trim(),
+      'description': _descriptionController.text,
+      'category': _categoryController.text.trim(),
+      'time_limit': minutes,
+      'questions': _questions
+          .map((question) => question.toMap())
+          .toList(growable: false),
+    };
     setState(() {
       _saving = true;
       _error = null;
@@ -327,22 +471,37 @@ class _AdminQuizEditorScreenState extends State<AdminQuizEditorScreen> {
       _justSaved = false;
     });
     try {
-      await widget.repository.adminUpdateQuiz(quizId, {
-        'title': _titleController.text.trim(),
-        'description': _descriptionController.text,
-        'category': _categoryController.text.trim(),
-        'time_limit': minutes,
-        'questions': _questions
-            .map((question) => question.toMap())
-            .toList(growable: false),
-      });
-      // Re-read: the screen shows the server's answer, not its own typing.
-      await _open(quizId);
-      await _loadProblems();
-      if (mounted) {
+      await widget.repository.adminUpdateQuiz(quizId, payload);
+      if (!mounted || _openQuizId != quizId) return;
+      if (_fingerprint() != sentFingerprint) {
+        // Edited while saving: what was sent is saved, what is on screen
+        // now is not. Keep the newer edits, mark only the sent state as
+        // saved, and say so instead of re-reading over them.
         setState(() {
-          _notice = 'اتحفظ التعديل. راجع تحذيرات المفاتيح تحت.';
-          _justSaved = true;
+          _savedFingerprint = sentFingerprint;
+          _notice = 'اتحفظ اللي كان مكتوب وقت الحفظ. '
+              'في تعديلات أحدث لسه ما اتحفظتش — احفظ تاني عشان تثبت.';
+          _justSaved = false;
+        });
+        await _loadProblems();
+        return;
+      }
+      // Re-read: the screen shows the server's answer, not its own typing.
+      // The fingerprint guard covers edits typed during the re-read too.
+      final applied =
+          await _open(quizId, expectedFingerprint: sentFingerprint);
+      await _loadProblems();
+      if (mounted && _openQuizId == quizId) {
+        setState(() {
+          if (applied) {
+            _notice = 'اتحفظ التعديل. راجع تحذيرات المفاتيح تحت.';
+            _justSaved = true;
+          } else {
+            _savedFingerprint = sentFingerprint;
+            _notice = 'اتحفظ اللي كان مكتوب وقت الحفظ. '
+                'في تعديلات أحدث لسه ما اتحفظتش — احفظ تاني عشان تثبت.';
+            _justSaved = false;
+          }
         });
       }
     } catch (error) {

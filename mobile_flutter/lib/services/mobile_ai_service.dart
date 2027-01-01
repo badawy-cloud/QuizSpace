@@ -2334,16 +2334,36 @@ Map<String, Object?> explainRequestBody({
 const qsSessionUnconfirmedMessage =
     'مش قادرين نتأكد إنك مسجل دخول دلوقتي. اقفل التطبيق وافتحه تاني، ولو الرسالة ظهرت تاني سجّل خروج وادخل من جديد.';
 
+/// True when a server sentence carries something that must never be shown
+/// back to a member: a URL (signed upload/storage links ride in errors),
+/// a bearer/JWT token, or a credential-shaped query parameter. An Arabic
+/// sentence is not automatically safe to pass through — one carrying a
+/// signed URL would hand the member (and any screenshot) a live link.
+bool workerMessageLeaksSecret(String message) {
+  final text = message.trim();
+  if (text.isEmpty) return false;
+  return RegExp(
+    r'https?://|www\.'
+    r'|\bbearer\s+\S+'
+    r'|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}'
+    r'|[?&](?:token|signature|sig|key|secret|password|auth)='
+    r'|\b(?:token|signature|secret|password|api[_-]?key)\s*[:=]\s*\S+',
+    caseSensitive: false,
+  ).hasMatch(text);
+}
+
 /// Turns a worker refusal into Arabic the member can act on. The worker's
-/// own Arabic messages (daily caps, plan refusals) pass through as sent;
-/// English provider text never reaches the screen.
+/// own Arabic messages (daily caps, plan refusals) pass through as sent —
+/// unless one carries a URL or token, which is never shown; English
+/// provider text never reaches the screen.
 String workerErrorMessage({
   required int status,
   required Map<String, dynamic> body,
   required String paidMessage,
   required String failureMessage,
 }) {
-  final message = (body['error'] ?? '').toString().trim();
+  final rawMessage = (body['error'] ?? '').toString().trim();
+  final message = workerMessageLeaksSecret(rawMessage) ? '' : rawMessage;
   final code = (body['code'] ?? '').toString().trim();
   if (code == 'plan_required') return paidMessage;
   if (code == 'account_required' || status == 401) {

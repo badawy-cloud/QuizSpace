@@ -14,6 +14,7 @@ class StoredExtractionJob {
     required this.id,
     this.fileName = '',
     this.extractionMode = 'literal',
+    this.idempotencyKey = '',
   });
 
   final String id;
@@ -25,6 +26,11 @@ class StoredExtractionJob {
   /// which is the only door those versions had.
   final String extractionMode;
 
+  /// The key the job was created with. A retry of the same file reuses it,
+  /// so the worker answers with the job that already exists instead of
+  /// minting a second one and burning a second file use.
+  final String idempotencyKey;
+
   bool get isUsable => id.trim().isNotEmpty;
 }
 
@@ -35,14 +41,35 @@ class ExtractionJobStore {
   /// of guessing what an old string meant.
   static const String keyPrefix = 'extraction.job.v1.';
 
+  /// The in-flight attempt for one member: the idempotency key minted for a
+  /// file before its job exists, so a retry after a dropped connection (the
+  /// create may or may not have landed) reuses the same key.
+  static const String attemptKeyPrefix = 'extraction.attempt.v1.';
+
+  /// The worker keeps creation files for at most 3 hours; a stored job or
+  /// attempt older than that (plus slack) is dead. An entry with no usable
+  /// timestamp is legacy and just as dead: its age cannot be proven inside
+  /// the window, so it expires instead of resuming forever.
+  static const Duration maxAge = Duration(hours: 4);
+
   String keyFor(String memberId) =>
       '$keyPrefix${memberId.trim().isEmpty ? 'local' : memberId.trim()}';
+
+  String attemptKeyFor(String memberId) =>
+      '$attemptKeyPrefix${memberId.trim().isEmpty ? 'local' : memberId.trim()}';
+
+  static bool _isExpired(Object? savedAtMs) {
+    if (savedAtMs is! num || savedAtMs <= 0) return true;
+    return DateTime.now().millisecondsSinceEpoch - savedAtMs >
+        maxAge.inMilliseconds;
+  }
 
   Future<void> save({
     required String memberId,
     required String jobId,
     String fileName = '',
     String extractionMode = 'literal',
+    String idempotencyKey = '',
   }) async {
     if (jobId.trim().isEmpty || memberId.trim().isEmpty) return;
     // Never throw into the flow that just paid for the job: a storage
@@ -56,6 +83,8 @@ class ExtractionJobStore {
           'id': jobId.trim(),
           'name': fileName,
           'mode': extractionMode == 'generate' ? 'generate' : 'literal',
+          if (idempotencyKey.trim().isNotEmpty)
+            'idempotency_key': idempotencyKey.trim(),
           'saved_at_ms': DateTime.now().millisecondsSinceEpoch,
         }),
       );
@@ -63,12 +92,14 @@ class ExtractionJobStore {
   }
 
   /// The stored job, or null when there is none or what is stored cannot be
-  /// read. A broken value is not worth an error on the member's screen.
+  /// read. A broken, legacy (timestamp-less) or expired value is deleted on
+  /// the spot, not left to be re-read — and re-failed — on every opening.
   Future<StoredExtractionJob?> read(String memberId) async {
     if (memberId.trim().isEmpty) return null;
+    final SharedPreferences prefs;
     final String? raw;
     try {
-      final prefs = await SharedPreferences.getInstance();
+      prefs = await SharedPreferences.getInstance();
       raw = prefs.getString(keyFor(memberId));
     } catch (_) {
       return null;
@@ -76,17 +107,13 @@ class ExtractionJobStore {
     if (raw == null || raw.trim().isEmpty) return null;
     try {
       final decoded = jsonDecode(raw);
-      if (decoded is! Map) return null;
+      if (decoded is! Map) {
+        await prefs.remove(keyFor(memberId));
+        return null;
+      }
       final id = (decoded['id'] ?? '').toString().trim();
-      if (id.isEmpty) return null;
-      // The worker keeps creation files for at most 3 hours; a job
-      // older than that (plus slack) is dead, and resuming it only
-      // sends the member to a failure. Jobs stored before the
-      // timestamp existed read as fresh once, then age out.
-      final savedAtMs = decoded['saved_at_ms'];
-      if (savedAtMs is num &&
-          DateTime.now().millisecondsSinceEpoch - savedAtMs >
-              const Duration(hours: 4).inMilliseconds) {
+      if (id.isEmpty || _isExpired(decoded['saved_at_ms'])) {
+        await prefs.remove(keyFor(memberId));
         return null;
       }
       return StoredExtractionJob(
@@ -95,17 +122,131 @@ class ExtractionJobStore {
         extractionMode: (decoded['mode'] ?? '').toString() == 'generate'
             ? 'generate'
             : 'literal',
+        idempotencyKey: (decoded['idempotency_key'] ?? '').toString().trim(),
       );
     } catch (_) {
+      try {
+        await prefs.remove(keyFor(memberId));
+      } catch (_) {}
       return null;
     }
   }
 
-  Future<void> clear(String memberId) async {
+  /// Clears the stored job. When [jobId] is given the slot is only emptied
+  /// if it still holds that job: a late clear for a finished job must never
+  /// delete the newer job another run already stored in the single slot.
+  /// Callers that know which job they finished should always pass it.
+  Future<void> clear(String memberId, {String? jobId}) async {
     if (memberId.trim().isEmpty) return;
     try {
       final prefs = await SharedPreferences.getInstance();
+      if (jobId != null && jobId.trim().isNotEmpty) {
+        final raw = prefs.getString(keyFor(memberId));
+        if (raw == null) return;
+        try {
+          final decoded = jsonDecode(raw);
+          final storedId =
+              decoded is Map ? (decoded['id'] ?? '').toString().trim() : '';
+          if (storedId != jobId.trim()) return;
+        } catch (_) {
+          return;
+        }
+      }
       await prefs.remove(keyFor(memberId));
+    } catch (_) {}
+  }
+
+  /// The idempotency key for one file attempt, reused across retries.
+  ///
+  /// [fingerprint] names the attempt (file content, name, mode, count). A
+  /// fresh stored attempt with the same fingerprint answers its key, so a
+  /// retry whose first create may already have landed re-asks for the same
+  /// job instead of paying for a duplicate. A different file, or an attempt
+  /// past the retention window, stores [candidate] as the new key.
+  Future<String> claimIdempotencyKey({
+    required String memberId,
+    required String fingerprint,
+    required String candidate,
+  }) async {
+    if (memberId.trim().isEmpty) return candidate;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(attemptKeyFor(memberId));
+      if (raw != null && raw.trim().isNotEmpty) {
+        try {
+          final decoded = jsonDecode(raw);
+          if (decoded is Map &&
+              (decoded['fingerprint'] ?? '').toString() == fingerprint &&
+              !_isExpired(decoded['saved_at_ms'])) {
+            final key = (decoded['key'] ?? '').toString().trim();
+            if (key.isNotEmpty) return key;
+          }
+        } catch (_) {
+          // A broken attempt is replaced below, never trusted.
+        }
+      }
+      await prefs.setString(
+        attemptKeyFor(memberId),
+        jsonEncode({
+          'key': candidate,
+          'fingerprint': fingerprint,
+          'saved_at_ms': DateTime.now().millisecondsSinceEpoch,
+        }),
+      );
+      return candidate;
+    } catch (_) {
+      return candidate;
+    }
+  }
+
+  /// Ties the stored attempt to the job it created, so the attempt is only
+  /// retired when that job reaches a terminal state.
+  Future<void> bindAttemptJob({
+    required String memberId,
+    required String idempotencyKey,
+    required String jobId,
+  }) async {
+    if (memberId.trim().isEmpty || jobId.trim().isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(attemptKeyFor(memberId));
+      if (raw == null) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map ||
+          (decoded['key'] ?? '').toString().trim() != idempotencyKey.trim()) {
+        return;
+      }
+      await prefs.setString(
+        attemptKeyFor(memberId),
+        jsonEncode({
+          ...Map<String, dynamic>.from(decoded),
+          'job_id': jobId.trim(),
+        }),
+      );
+    } catch (_) {}
+  }
+
+  /// Retires the stored attempt once its job is finished for good, so
+  /// deliberately running the same file again is a new job, not the old
+  /// one's questions handed back. A [jobId] that does not match the bound
+  /// job leaves a newer attempt untouched.
+  Future<void> clearAttempt(String memberId, {String? jobId}) async {
+    if (memberId.trim().isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (jobId != null && jobId.trim().isNotEmpty) {
+        final raw = prefs.getString(attemptKeyFor(memberId));
+        if (raw == null) return;
+        try {
+          final decoded = jsonDecode(raw);
+          final bound =
+              decoded is Map ? (decoded['job_id'] ?? '').toString().trim() : '';
+          if (bound != jobId.trim()) return;
+        } catch (_) {
+          return;
+        }
+      }
+      await prefs.remove(attemptKeyFor(memberId));
     } catch (_) {}
   }
 }

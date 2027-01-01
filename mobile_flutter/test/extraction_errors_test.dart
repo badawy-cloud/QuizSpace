@@ -4,6 +4,8 @@
 // screen unchanged. These tests hold the line between our vocabulary and his.
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quizspace_mobile/services/extraction_errors.dart';
+import 'package:quizspace_mobile/services/mobile_ai_service.dart'
+    show workerErrorMessage;
 
 void main() {
   // A refusal has to reach the member as something they can act on. The
@@ -150,6 +152,35 @@ void main() {
       expect(memberFacingExtractionError(''), extractionUnknownFailureMessage);
       expect(
           memberFacingExtractionError(null), extractionUnknownFailureMessage);
+    });
+  });
+
+  group('a message carrying a URL or token', () {
+    test('is never passed through, however Arabic it is', () {
+      const leaked =
+          'تعذر قراءة الملف من https://storage.example.test/file.pdf?token=abc123 جرّب تاني.';
+      final shown = memberFacingExtractionError(leaked);
+      expect(shown, extractionUnknownFailureMessage);
+      expect(shown.contains('storage.example'), isFalse);
+      expect(shown.contains('abc123'), isFalse);
+    });
+
+    test('a bearer token in Arabic words is replaced too', () {
+      final shown = memberFacingExtractionError(
+          'انتهت الجلسة Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payload');
+      expect(shown, extractionUnknownFailureMessage);
+    });
+
+    test('the worker refusal mapping applies the same guard', () {
+      final shown = workerErrorMessage(
+        status: 500,
+        body: const {
+          'error': 'حصلت مشكلة، شوف https://example.test/x?signature=zzz'
+        },
+        paidMessage: 'مدفوع',
+        failureMessage: 'الخدمة غير متاحة.',
+      );
+      expect(shown, 'الخدمة غير متاحة.');
     });
   });
 

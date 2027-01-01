@@ -8,7 +8,8 @@
 library;
 
 import 'dart:convert';
-import 'mobile_ai_service.dart' show workerErrorMessage;
+import 'mobile_ai_service.dart'
+    show workerErrorMessage, workerMessageLeaksSecret;
 
 /// The worker's way of saying a PDF's own text layer cannot be read.
 const String pdfTextLayerRejectedCode = 'PDF_TEXT_LAYER_REJECTED';
@@ -254,9 +255,16 @@ String memberFacingExtractionError(String? raw) {
     // it is written for a member and it describes what the worker did with the
     // file. A job old enough to carry only the pipe form falls back to the
     // app's own line, because the worker of that day did nothing for it.
-    return rejection.arabicMessage.isNotEmpty
+    return rejection.arabicMessage.isNotEmpty &&
+            !workerMessageLeaksSecret(rejection.arabicMessage)
         ? rejection.arabicMessage
         : extractionTextLayerMessage;
+  }
+  // An Arabic sentence carrying a URL or token (a signed storage link in a
+  // worker error, say) is not safe to echo back, however member-facing its
+  // words look.
+  if (workerMessageLeaksSecret(message)) {
+    return extractionUnknownFailureMessage;
   }
   if (_internalCode.hasMatch(message)) return extractionUnknownFailureMessage;
   if (!_arabic.hasMatch(message)) return extractionUnknownFailureMessage;

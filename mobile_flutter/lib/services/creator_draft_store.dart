@@ -16,7 +16,11 @@ class CreatorDraft {
     required this.coverUrl,
     required this.questions,
     required this.savedAt,
+    this.droppedQuestionCount = 0,
   });
+
+  /// The most questions a restored draft carries — the creator's own cap.
+  static const int maxQuestions = 200;
 
   final String title;
   final String description;
@@ -29,6 +33,21 @@ class CreatorDraft {
   /// essays included with their model answers.
   final List<Map<String, dynamic>> questions;
   final DateTime savedAt;
+
+  /// Questions the stored draft held beyond [maxQuestions], cut on restore.
+  /// The cut used to be silent: a 260-question draft came back as 200 with
+  /// nothing said. Whoever offers the restore must disclose
+  /// [truncationNotice] so the maker knows 60 questions did not come back.
+  final int droppedQuestionCount;
+
+  bool get wasTruncated => droppedQuestionCount > 0;
+
+  /// The disclosure for a truncated restore, or null when nothing was cut.
+  String? get truncationNotice => wasTruncated
+      ? 'المسودة المحفوظة كان فيها ${questions.length + droppedQuestionCount} '
+          'سؤال، واترجع أول ${questions.length} بس (الحد الأقصى '
+          '$maxQuestions سؤال). باقي $droppedQuestionCount سؤال ما اترجعش.'
+      : null;
 
   /// Worth offering back: something was actually written.
   bool get hasContent =>
@@ -48,6 +67,8 @@ class CreatorDraft {
         'essay_grading_mode': essayGradingMode,
         'cover_url': coverUrl,
         'questions': questions,
+        if (droppedQuestionCount > 0)
+          'dropped_question_count': droppedQuestionCount,
         'saved_at': savedAt.toIso8601String(),
       };
 
@@ -55,6 +76,13 @@ class CreatorDraft {
     final rawQuestions = map['questions'];
     final savedAt = DateTime.tryParse((map['saved_at'] ?? '').toString());
     if (rawQuestions is! List || savedAt == null) return null;
+    final validQuestions = rawQuestions
+        .whereType<Map>()
+        .map((item) => Map<String, dynamic>.from(item))
+        .toList(growable: false);
+    final previouslyDropped = map['dropped_question_count'] is num
+        ? (map['dropped_question_count'] as num).round()
+        : 0;
     return CreatorDraft(
       title: (map['title'] ?? '').toString(),
       description: (map['description'] ?? '').toString(),
@@ -67,12 +95,12 @@ class CreatorDraft {
               ? 'ai'
               : 'manual',
       coverUrl: (map['cover_url'] ?? '').toString(),
-      questions: rawQuestions
-          .whereType<Map>()
-          .map((item) => Map<String, dynamic>.from(item))
-          .take(200)
-          .toList(growable: false),
+      questions: validQuestions.take(maxQuestions).toList(growable: false),
       savedAt: savedAt,
+      droppedQuestionCount: (previouslyDropped < 0 ? 0 : previouslyDropped) +
+          (validQuestions.length > maxQuestions
+              ? validQuestions.length - maxQuestions
+              : 0),
     );
   }
 }

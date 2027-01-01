@@ -6,6 +6,8 @@
 // exactly that path with the server stubbed: the stub answers the save with a
 // value the test never typed, and the screen must show that value.
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quizspace_mobile/data/quizspace_repository.dart';
@@ -23,6 +25,11 @@ class _StubRepository extends QuizSpaceRepository {
   String title = 'اختبار قديم';
   String questionText = 'إيه عاصمة مصر؟';
 
+  /// Audit questions override, and a gate that holds a save open so the
+  /// test can type while it is in flight.
+  List<Map<String, dynamic>>? auditQuestions;
+  Completer<void>? saveGate;
+
   @override
   Future<Map<String, dynamic>> loadAdminQuizAudit(String quizId) async {
     auditReads += 1;
@@ -32,16 +39,17 @@ class _StubRepository extends QuizSpaceRepository {
       'description': 'وصف',
       'category': 'عام',
       'time_limit': 0,
-      'questions': [
-        {
-          'question_id': 'q1',
-          'type': 'mcq',
-          'text': questionText,
-          'options': ['القاهرة', 'الإسكندرية', 'أسوان', 'بورسعيد'],
-          'correct_index': 0,
-          'has_key': true,
-        },
-      ],
+      'questions': auditQuestions ??
+          [
+            {
+              'question_id': 'q1',
+              'type': 'mcq',
+              'text': questionText,
+              'options': ['القاهرة', 'الإسكندرية', 'أسوان', 'بورسعيد'],
+              'correct_index': 0,
+              'has_key': true,
+            },
+          ],
     };
   }
 
@@ -51,6 +59,7 @@ class _StubRepository extends QuizSpaceRepository {
   @override
   Future<Map<String, dynamic>> adminUpdateQuiz(String quizId, Map<String, dynamic> patch) async {
     savedPatches.add(patch);
+    if (saveGate != null) await saveGate!.future;
     // The server normalises the title, so a screen that only trusted its own
     // text would show something different from the server's answer.
     title = '${patch['title']} - محفوظ على السيرفر';
@@ -111,6 +120,130 @@ void main() {
     // for failures that arrive without one.
     expect(find.text('الصلاحية الإدارية مطلوبة.'), findsOneWidget);
     expect(find.text('حفظ'), findsOneWidget);
+  });
+
+  testWidgets('an empty title, blank question and duplicate options block the save',
+      (tester) async {
+    final repository = _StubRepository();
+    await _openEditor(tester, repository);
+
+    await tester.enterText(find.widgetWithText(TextField, 'اسم الاختبار'), '  ');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('حفظ'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('اسم الاختبار فاضي'), findsOneWidget);
+    expect(repository.savedPatches, isEmpty);
+
+    await tester.enterText(
+        find.widgetWithText(TextField, 'اسم الاختبار'), 'اختبار');
+    await tester.enterText(
+        find.widgetWithText(TextField, 'نص السؤال'), '');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('حفظ'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('نصه فاضي'), findsOneWidget);
+    expect(repository.savedPatches, isEmpty);
+
+    await tester.enterText(
+        find.widgetWithText(TextField, 'نص السؤال'), 'إيه عاصمة مصر؟');
+    await tester.enterText(
+        find.widgetWithText(TextField, 'اختيار 2'), 'القاهرة');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('حفظ'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('اختيار مكرر'), findsOneWidget);
+    expect(repository.savedPatches, isEmpty);
+
+    await tester.enterText(find.widgetWithText(TextField, 'اختيار 2'), '');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('حفظ'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('اختيار فاضي'), findsOneWidget);
+    expect(repository.savedPatches, isEmpty);
+  });
+
+  testWidgets('an out-of-range correct_index is not a saved key',
+      (tester) async {
+    final repository = _StubRepository()
+      ..auditQuestions = [
+        {
+          'question_id': 'q1',
+          'type': 'mcq',
+          'text': 'سؤال؟',
+          'options': ['أ', 'ب'],
+          'correct_index': 9,
+          'has_key': true,
+        },
+      ];
+    await _openEditor(tester, repository);
+    expect(find.text('مفيش مفتاح — اختر الإجابة الصح'), findsOneWidget);
+    expect(find.text('المفتاح محفوظ على السيرفر'), findsNothing);
+  });
+
+  testWidgets('essays keep no options, TF keeps two, extra fields ride back',
+      (tester) async {
+    final repository = _StubRepository()
+      ..auditQuestions = [
+        {
+          'question_id': 'q1',
+          'type': 'essay',
+          'text': 'اشرح الدورة.',
+          'options': ['أ', 'ب', 'ج', 'د'],
+          'correct_index': null,
+          'has_key': false,
+          'correctAnswer': 'الإجابة النموذجية',
+          'explanation': 'شرح',
+          'imageUrl': 'https://example.test/i.png',
+          'points': 5,
+        },
+        {
+          'question_id': 'q2',
+          'type': 'tf',
+          'text': 'الماء يغلي عند 100؟',
+          'options': ['صح', 'خطأ', 'يمكن', 'أبدًا'],
+          'correct_index': 0,
+          'has_key': true,
+        },
+      ];
+    await _openEditor(tester, repository);
+    await tester.tap(find.text('حفظ'));
+    await tester.pumpAndSettle();
+
+    expect(repository.savedPatches, hasLength(1));
+    final questions =
+        repository.savedPatches.single['questions'] as List<dynamic>;
+    final essay = questions[0] as Map<String, dynamic>;
+    expect(essay['options'], isEmpty,
+        reason: 'an essay was saved with fabricated options');
+    expect(essay['correctAnswer'], 'الإجابة النموذجية');
+    expect(essay['explanation'], 'شرح');
+    expect(essay['imageUrl'], 'https://example.test/i.png');
+    expect(essay['points'], 5);
+    final tf = questions[1] as Map<String, dynamic>;
+    expect(tf['options'], ['صح', 'خطأ']);
+    expect(tf['correctIndex'], 0);
+  });
+
+  testWidgets('edits typed during a save are not overwritten by the re-read',
+      (tester) async {
+    final repository = _StubRepository()..saveGate = Completer<void>();
+    await _openEditor(tester, repository);
+    final readsBefore = repository.auditReads;
+
+    await tester.tap(find.text('حفظ'));
+    await tester.pump();
+    // The save is in flight; the admin keeps typing.
+    await tester.enterText(
+        find.widgetWithText(TextField, 'اسم الاختبار'), 'عنوان أحدث');
+    await tester.pump();
+    repository.saveGate!.complete();
+    await tester.pumpAndSettle();
+
+    expect(find.text('عنوان أحدث'), findsOneWidget,
+        reason: 'the re-read overwrote edits typed during the save');
+    expect(find.textContaining('تعديلات أحدث لسه ما اتحفظتش'), findsOneWidget);
+    expect(repository.auditReads, readsBefore,
+        reason: 'a re-read was applied over newer edits');
   });
 }
 

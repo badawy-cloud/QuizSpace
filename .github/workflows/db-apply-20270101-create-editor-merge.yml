@@ -1,0 +1,46 @@
+name: DB apply 20270101 admin editor merge questions (one-off)
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'supabase/migrations/20270101200000_admin_editor_merge_questions.sql'
+      - '.github/workflows/db-apply-20270101-create-editor-merge.yml'
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply and verify
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          set -uo pipefail
+          ref=eqfrxrsstatryaetgerw
+          api="https://api.supabase.com/v1/projects/${ref}"
+          fail=0
+          sqlq() {
+            local label="$1" src="$2" is_file="${3:-0}" code
+            if [ "$is_file" = "1" ]; then jq -Rs '{query: .}' < "$src" > /tmp/body.json
+            else printf '%s' "$src" | jq -Rs '{query: .}' > /tmp/body.json; fi
+            code=$(curl -sS -o /tmp/m.out -w '%{http_code}' -X POST "${api}/database/query" \
+              -H "Authorization: Bearer ${SUPABASE_ACCESS_TOKEN}" -H 'Content-Type: application/json' \
+              --data @/tmp/body.json)
+            echo "HTTP ${code}  ${label}"; head -c 4000 /tmp/m.out; echo
+            case "$code" in 2*) ;; *) fail=1 ;; esac
+          }
+          sqlq "apply" supabase/migrations/20270101200000_admin_editor_merge_questions.sql 1
+          sqlq "verify" "select jsonb_build_object(
+           'merge_preserves_image_points', public.quiz_questions_merge_patch('[{\"id\":\"q1\",\"text\":\"old\",\"imageUrl\":\"x.png\",\"points\":5}]'::jsonb, '[{\"id\":\"q1\",\"text\":\"new\"}]'::jsonb) = '[{\"id\":\"q1\",\"text\":\"new\",\"imageUrl\":\"x.png\",\"points\":5}]'::jsonb,
+           'merge_new_question', public.quiz_questions_merge_patch('[]'::jsonb, '[{\"id\":\"q2\",\"text\":\"t\"}]'::jsonb) = '[{\"id\":\"q2\",\"text\":\"t\"}]'::jsonb,
+           'admin_apply_merges', pg_get_functiondef('public.admin_quiz_apply_as(text,text,jsonb)'::regprocedure) like '%quiz_questions_merge_patch%',
+           'owner_update_merges', pg_get_functiondef('public.update_owned_quiz_as(text,text,jsonb)'::regprocedure) like '%quiz_questions_merge_patch%',
+           'audit_returns_preserved', pg_get_functiondef('public.admin_quiz_audit_as(text,text)'::regprocedure) like '%correctAnswer%' and pg_get_functiondef('public.admin_quiz_audit_as(text,text)'::regprocedure) like '%imageUrl%',
+           'merge_service_only', has_function_privilege('service_role','public.quiz_questions_merge_patch(jsonb,jsonb)','execute') and not has_function_privilege('authenticated','public.quiz_questions_merge_patch(jsonb,jsonb)','execute') and not has_function_privilege('anon','public.quiz_questions_merge_patch(jsonb,jsonb)','execute')
+          ) as result;"
+          if ! jq -e '.[0].result | to_entries | all(.value == true)' /tmp/m.out > /dev/null; then
+            echo "VERIFY FAILED"; fail=1
+          fi
+          echo "fail=${fail}"; exit $fail

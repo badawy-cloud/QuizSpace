@@ -9,6 +9,7 @@ import '../design/qs_motion.dart';
 import '../design/qs_tokens.dart';
 import '../design/qs_widgets.dart';
 import '../models/profile_models.dart';
+import '../models/quiz_models.dart' show QuizDetailModel;
 import '../services/creator_draft_store.dart';
 import '../services/extraction_errors.dart';
 import '../services/extraction_job_store.dart';
@@ -49,6 +50,92 @@ class QuizQuestionDraft {
 
   bool get isEssay => type == 'essay';
 
+  /// Filled options the source carried beyond what this form can show
+  /// (more than eight, or a true/false with more than صح/خطأ). Counted
+  /// so the landing can disclose the cut instead of truncating silently.
+  int droppedOptionCount = 0;
+
+  /// The marked answer could not be carried faithfully (it sat on a
+  /// blank option, past the shown options, or a type switch could not
+  /// remap it). The question stays incomplete until the maker marks
+  /// the correct option again — never silently re-keyed to option one.
+  bool keyNeedsReview = false;
+
+  /// The MCQ options set aside while this question is صح/خطأ, so
+  /// switching back restores them and their key exactly.
+  List<String>? _stashedOptions;
+  int? _stashedCorrectIndex;
+
+  /// Options the card shows: a true/false question shows exactly two,
+  /// however many controllers a previous MCQ left behind.
+  int get visibleOptionCount =>
+      type == 'tf' ? (options.length < 2 ? options.length : 2) : options.length;
+
+  /// Anything worth autosaving, including what the draft store's own
+  /// hasContent cannot see: filled options, a model answer, a figure,
+  /// a non-default type or key.
+  bool get hasContent =>
+      question.text.trim().isNotEmpty ||
+      modelAnswer.text.trim().isNotEmpty ||
+      explanation.text.trim().isNotEmpty ||
+      imageUrl.trim().isNotEmpty ||
+      type != 'mcq' ||
+      correctIndex != 0 ||
+      keyNeedsReview ||
+      droppedOptionCount > 0 ||
+      options.any((option) => option.text.trim().isNotEmpty);
+
+  /// Switches the question type, remapping the answer key instead of
+  /// leaving it pointing at whatever now sits in its old slot.
+  void setType(String value) {
+    if (value == type) return;
+    if (value == 'tf') {
+      _stashedOptions = options.map((option) => option.text).toList();
+      _stashedCorrectIndex = correctIndex;
+      final marked = correctIndex >= 0 && correctIndex < options.length
+          ? options[correctIndex].text.trim()
+          : '';
+      while (options.length < 2) {
+        options.add(TextEditingController());
+      }
+      options[0].text = 'صح';
+      options[1].text = 'خطأ';
+      final lower = marked.toLowerCase();
+      if (marked == 'صح' || lower == 'true') {
+        correctIndex = 0;
+        keyNeedsReview = false;
+      } else if (marked == 'خطأ' || lower == 'false') {
+        correctIndex = 1;
+        keyNeedsReview = false;
+      } else {
+        // The old key named an MCQ option صح/خطأ cannot carry. Default
+        // to صح but stay incomplete until the maker marks it.
+        correctIndex = 0;
+        keyNeedsReview = marked.isNotEmpty;
+      }
+    } else if (value == 'mcq' && type == 'tf') {
+      final stashed = _stashedOptions;
+      if (stashed != null) {
+        while (options.length < stashed.length) {
+          options.add(TextEditingController());
+        }
+        for (var index = 0; index < options.length; index++) {
+          options[index].text = index < stashed.length ? stashed[index] : '';
+        }
+        correctIndex = _stashedCorrectIndex ?? 0;
+        keyNeedsReview = false;
+        _stashedOptions = null;
+        _stashedCorrectIndex = null;
+      } else {
+        while (options.length < 4) {
+          options.add(TextEditingController());
+        }
+        if (correctIndex > 1) correctIndex = 0;
+      }
+    }
+    type = value;
+  }
+
   /// The question's own id when this draft came from a quiz already stored, so
   /// an edit keeps the row the answer key is attached to.
   String? questionId;
@@ -75,6 +162,7 @@ class QuizQuestionDraft {
   bool get isComplete {
     if (question.text.trim().isEmpty) return false;
     if (isEssay) return true;
+    if (keyNeedsReview) return false;
     final kept = keptOptionCount;
     if (correctIndex < 0 || correctIndex >= kept) return false;
     final texts = options
@@ -109,6 +197,33 @@ class QuizQuestionDraft {
     // it in isComplete; the autosave must not resurrect it either), and
     // the answer key follows its own option to its new position.
     final kept = keptOptionCount;
+    final markedBlank = correctIndex < 0 ||
+        correctIndex >= kept ||
+        options[correctIndex].text.trim().isEmpty;
+    if (markedBlank) {
+      // Compacting here would move the key onto the first filled option
+      // and silently re-key the question on restore. Keep the slots —
+      // blank included — exactly as marked; isComplete refuses to
+      // publish it, and the autosave round-trips the maker's own mark.
+      final texts = options
+          .take(kept)
+          .map((option) => option.text.trim())
+          .toList(growable: false);
+      final key = correctIndex.clamp(0, texts.length - 1);
+      return {
+        if (questionId != null && questionId!.isNotEmpty) 'id': questionId!,
+        'type': type,
+        'text': question.text.trim(),
+        'question': question.text.trim(),
+        'options': texts,
+        'correctIndex': key,
+        'correctAnswer': texts[key],
+        'keyNeedsReview': true,
+        if (explanation.text.trim().isNotEmpty)
+          'explanation': explanation.text.trim(),
+        if (imageUrl.trim().isNotEmpty) 'imageUrl': imageUrl.trim(),
+      };
+    }
     final texts = <String>[];
     var key = 0;
     for (var index = 0; index < kept; index++) {
@@ -126,6 +241,7 @@ class QuizQuestionDraft {
       'options': texts,
       'correctIndex': key,
       'correctAnswer': texts[key],
+      if (keyNeedsReview) 'keyNeedsReview': true,
       if (explanation.text.trim().isNotEmpty)
         'explanation': explanation.text.trim(),
       if (imageUrl.trim().isNotEmpty) 'imageUrl': imageUrl.trim(),
@@ -145,18 +261,48 @@ class QuizQuestionDraft {
     // before the answer.
     final options = <String>[];
     final originalPositions = <int>[];
+    final rawTexts = <String>[];
     if (rawOptions is List) {
       for (var index = 0; index < rawOptions.length; index++) {
         final text = rawOptions[index].toString().trim();
+        rawTexts.add(text);
         if (text.isEmpty) continue;
         options.add(text);
         originalPositions.add(index);
       }
     }
+    final rawIndexEarly = map['correctIndex'] ?? map['correct_index'];
+    final parsedEarly = rawIndexEarly is num
+        ? rawIndexEarly.round()
+        : int.tryParse('${rawIndexEarly ?? ''}');
+    final answerEarly =
+        (map['correctAnswer'] ?? map['correct_answer'] ?? '')
+            .toString()
+            .trim();
+    // A key marked on a blank slot is the maker's own mark: compacting
+    // the blank out would move the key to a filled option they never
+    // chose. Keep the slots, blank included, and flag it for review.
+    final keyOnBlank = type != 'essay' &&
+        parsedEarly != null &&
+        parsedEarly >= 0 &&
+        parsedEarly < rawTexts.length &&
+        rawTexts[parsedEarly].isEmpty &&
+        answerEarly.isEmpty;
     final draft = QuizQuestionDraft(
-      optionCount: type == 'tf' ? 2 : options.length.clamp(2, 8),
+      optionCount: keyOnBlank
+          ? rawTexts.length.clamp(2, 8)
+          : type == 'tf'
+              ? 2
+              : options.length.clamp(2, 8),
       type: type,
     );
+    draft.keyNeedsReview = map['keyNeedsReview'] == true;
+    // Filled options past what the card can show are counted, not
+    // silently cut: the landing discloses them.
+    final visibleCap = type == 'tf' ? 2 : 8;
+    if (!keyOnBlank && options.length > visibleCap) {
+      draft.droppedOptionCount = options.length - visibleCap;
+    }
     final id = (map['id'] ?? '').toString().trim();
     draft.questionId = id.isEmpty ? null : id;
     draft.question.text =
@@ -169,6 +315,15 @@ class QuizQuestionDraft {
           (map['correctAnswer'] ?? map['correct_answer'] ?? '')
               .toString()
               .trim();
+      return draft;
+    }
+    if (keyOnBlank) {
+      for (var index = 0; index < draft.options.length; index++) {
+        draft.options[index].text =
+            index < rawTexts.length ? rawTexts[index] : '';
+      }
+      draft.correctIndex = parsedEarly.clamp(0, draft.options.length - 1);
+      draft.keyNeedsReview = true;
       return draft;
     }
     for (var index = 0; index < draft.options.length; index++) {
@@ -185,6 +340,36 @@ class QuizQuestionDraft {
         (map['correctAnswer'] ?? map['correct_answer'] ?? '')
             .toString()
             .trim();
+    if (type == 'tf') {
+      // A true/false question is صح/خطأ and nothing else: extra options
+      // are counted above, and a key naming one of them — or any text
+      // that is neither صح nor خطأ — is flagged, never folded onto صح.
+      final shown = draft.options.map((option) => option.text).toList();
+      final isPair = shown.contains('صح') && shown.contains('خطأ');
+      if (!isPair && options.isNotEmpty) {
+        draft.options[0].text = 'صح';
+        draft.options[1].text = 'خطأ';
+      }
+      final lower = answer.toLowerCase();
+      final markedText = parsedIndex != null &&
+              parsedIndex >= 0 &&
+              parsedIndex < rawTexts.length
+          ? rawTexts[parsedIndex]
+          : '';
+      final named = answer.isNotEmpty ? answer : markedText;
+      final namedLower = named.toLowerCase();
+      if (named == 'صح' || namedLower == 'true') {
+        draft.correctIndex = draft.options[0].text == 'صح' ? 0 : 1;
+      } else if (named == 'خطأ' || namedLower == 'false') {
+        draft.correctIndex = draft.options[0].text == 'خطأ' ? 0 : 1;
+      } else {
+        draft.correctIndex = 0;
+        if (named.isNotEmpty || lower.isNotEmpty) {
+          draft.keyNeedsReview = true;
+        }
+      }
+      return draft;
+    }
     // The stored position wins when it still names the stored answer —
     // with duplicate option texts, searching by text alone would move
     // the key to the first copy. Position is translated through the
@@ -202,6 +387,12 @@ class QuizQuestionDraft {
             : byPosition >= 0
                 ? byPosition
                 : 0;
+    if (draft.correctIndex >= draft.options.length) {
+      // The key sat on an option past the eight the card shows. It
+      // cannot stay pointing off the end of the list.
+      draft.correctIndex = 0;
+      draft.keyNeedsReview = true;
+    }
     return draft;
   }
 
@@ -212,6 +403,168 @@ class QuizQuestionDraft {
     for (final controller in options) {
       controller.dispose();
     }
+  }
+}
+
+/// Where an async operation started: which draft (epoch), which edit
+/// of it (revision), and whose account. A landing that finds any of
+/// these changed must not overwrite the draft now on screen.
+typedef _DraftToken = ({int epoch, int revision, String memberId});
+
+enum _Landing { applied, held, rejected }
+
+/// Questions that arrived after the draft they were made for had moved
+/// on. They wait here — paid work is never discarded — until the maker
+/// explicitly puts them in the current draft or throws them away.
+class _PendingLanding {
+  const _PendingLanding({
+    required this.label,
+    required this.apply,
+    this.discard,
+  });
+
+  final String label;
+  final VoidCallback apply;
+  final VoidCallback? discard;
+}
+
+/// The exact count/types a generation was asked for. A result that
+/// came back short, long, or with a type nobody asked for lands for
+/// review but cannot publish until it matches — or the maker
+/// explicitly accepts the current shape.
+class _ExpectedResult {
+  const _ExpectedResult({
+    required this.count,
+    required this.types,
+    required this.sourceLabel,
+  });
+
+  final int count;
+  final Set<String> types;
+  final String sourceLabel;
+}
+
+/// Wraps the AI generator handed to a source page so the creator —
+/// not the page — owns the request: count/types are snapshotted when
+/// generation starts (chips tapped mid-request change the next
+/// request, never this one), and a result that arrives after the
+/// maker backed out of the page is delivered here instead of being
+/// dropped with the unmounted panel. Extends [MobileAiService] so
+/// the voice page's cast still finds transcription.
+class _CreatorAiGenerator extends MobileAiService {
+  _CreatorAiGenerator({
+    required this.inner,
+    required this.onStart,
+    required this.onResult,
+    required this.onError,
+    required this.onTranscribed,
+  });
+
+  final QuizAiGenerator inner;
+  final void Function(int count, Set<String> types) onStart;
+  final void Function(GeneratedQuizResult result) onResult;
+  final void Function(Object error) onError;
+  final void Function(String text) onTranscribed;
+
+  Future<GeneratedQuizResult> _track(
+    int count,
+    Set<String> types,
+    Future<GeneratedQuizResult> Function(Set<String> types) call,
+  ) async {
+    final snapshot = Set<String>.of(types);
+    onStart(count, snapshot);
+    try {
+      final result = await call(Set<String>.of(snapshot));
+      onResult(result);
+      return result;
+    } catch (error) {
+      onError(error);
+      rethrow;
+    }
+  }
+
+  @override
+  Future<GeneratedQuizResult> generateFromTopic({
+    required String topic,
+    required int count,
+    String difficulty = '',
+    String language = '',
+    Set<String> types = const {'mcq', 'tf', 'essay'},
+    void Function(int done, int total)? onProgress,
+  }) =>
+      _track(
+        count,
+        types,
+        (snapshot) => inner.generateFromTopic(
+          topic: topic,
+          count: count,
+          difficulty: difficulty,
+          language: language,
+          types: snapshot,
+          onProgress: onProgress,
+        ),
+      );
+
+  @override
+  Future<GeneratedQuizResult> generateFromPastedText({
+    required String text,
+    required int count,
+    Set<String> types = const {'mcq', 'tf', 'essay'},
+    void Function(int done, int total)? onProgress,
+  }) =>
+      _track(
+        count,
+        types,
+        (snapshot) => inner.generateFromPastedText(
+          text: text,
+          count: count,
+          types: snapshot,
+          onProgress: onProgress,
+        ),
+      );
+
+  @override
+  Future<GeneratedQuizResult> generateFromTranscription({
+    required String transcription,
+    required int count,
+    Set<String> types = const {'mcq', 'tf', 'essay'},
+  }) {
+    final service = inner;
+    if (service is! MobileAiService) {
+      throw const MobileSessionException(
+        'التوليد من الصوت مش متاح في النسخة دي. ارجع واختر طريقة تانية.',
+      );
+    }
+    return _track(
+      count,
+      types,
+      (snapshot) => service.generateFromTranscription(
+        transcription: transcription,
+        count: count,
+        types: snapshot,
+      ),
+    );
+  }
+
+  @override
+  Future<String> transcribeAudio({
+    required List<int> bytes,
+    required String fileName,
+    required String mimeType,
+  }) async {
+    final service = inner;
+    if (service is! MobileAiService) {
+      throw const MobileSessionException(
+        'التفريغ الصوتي مش متاح في النسخة دي. جرّب الإملاء بالمايك.',
+      );
+    }
+    final text = await service.transcribeAudio(
+      bytes: bytes,
+      fileName: fileName,
+      mimeType: mimeType,
+    );
+    onTranscribed(text);
+    return text;
   }
 }
 
@@ -318,6 +671,12 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
   String _essayGradingMode = 'manual';
   String _coverUrl = '';
   bool _coverBusy = false;
+
+  /// True from the tap that opens the cover picker until the crop
+  /// sheet closes: _coverBusy only starts at upload, and a second tap
+  /// in between used to open the picker twice.
+  bool _coverPicking = false;
+  int _coverRevision = 0;
   String? _coverNote;
   bool _titleBusy = false;
 
@@ -325,9 +684,79 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
   /// that writes the next one. Editing an existing quiz never autosaves
   /// over the create draft.
   CreatorDraft? _restorableDraft;
+
+  /// The draft state the restore card was offered against. Any edit
+  /// after the offer makes the card stale: restoring or discarding it
+  /// then would destroy the newer autosaved work.
+  _DraftToken? _restorableToken;
   Timer? _autosaveTimer;
   bool _saving = false;
   int _formEpoch = 0;
+
+  /// Bumped whenever the draft on screen becomes a different draft
+  /// (publish reset, restore, edit load) and on every edit, so an
+  /// async landing can tell whether the draft it was made for is
+  /// still the one here.
+  int _draftEpoch = 0;
+  int _contentRevision = 0;
+
+  /// True while the screen itself is writing controllers (landing,
+  /// restore, reset): those writes are not maker edits and must not
+  /// invalidate the restore card or count as typing over a job.
+  bool _applyingProgrammatic = false;
+
+  /// Serializes draft-store writes so an older autosave can never
+  /// land after a newer one — or after the publish clear.
+  Future<void> _draftStoreChain = Future<void>.value();
+
+  /// The epoch/revision that just published, so dispose does not
+  /// flush the published quiz back as a restorable draft.
+  int _publishedEpoch = -1;
+  int _publishedRevision = -1;
+
+  /// Landings held because the draft moved on, and the exact
+  /// count/types the last generation still owes.
+  final List<_PendingLanding> _pendingLandings = <_PendingLanding>[];
+  _ExpectedResult? _expectedResult;
+  String? _lastMismatch;
+
+  /// An AI generation in flight (its page may already be closed), and
+  /// whether that page is still open to receive its own result.
+  bool _aiGenerating = false;
+  bool _aiPageOpen = false;
+  int _aiPageGeneration = 0;
+  ({int count, Set<String> types, _DraftToken token})? _aiRequest;
+
+  /// Stored-job resume / file-run coordination: one watcher per job,
+  /// and a generation counter so a stale resume cannot land over a
+  /// newer job the maker started meanwhile.
+  bool _resumeInFlight = false;
+  bool _fileRunInFlight = false;
+  int _jobGeneration = 0;
+
+  /// The last file attempt, so a watch failure retries the same job
+  /// instead of uploading and paying for a second one.
+  ({
+    Uint8List bytes,
+    String mode,
+    int count,
+    String fileName,
+    String jobId,
+    String memberId,
+    bool terminal,
+  })? _lastFileRun;
+
+  /// A job that completed on the file page but has not landed in the
+  /// draft yet. «اعمل ملف تاني» on the done screen must not discard
+  /// it: it is held as a pending landing when the page returns
+  /// without it.
+  ({
+    ExtractionJob job,
+    String fileName,
+    String mode,
+    int count,
+    _DraftToken token,
+  })? _completedUnapplied;
 
   /// False while the maker stands on the method chooser; true once a
   /// method's questions have landed, the manual screen was chosen, a
@@ -384,6 +813,151 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
 
   bool get _isEditing => _editingQuizId != null;
 
+  String get _memberId {
+    try {
+      return _extraction.memberId;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  _DraftToken _token() => (
+        epoch: _draftEpoch,
+        revision: _contentRevision,
+        memberId: _memberId,
+      );
+
+  bool _memberChanged(String captured) =>
+      captured.isNotEmpty && _memberId != captured;
+
+  /// True when the draft an operation started on is no longer the
+  /// draft on screen (or no longer this account's).
+  bool _isStale(_DraftToken token, {bool checkRevision = true}) =>
+      token.epoch != _draftEpoch ||
+      (checkRevision && token.revision != _contentRevision) ||
+      _memberChanged(token.memberId);
+
+  /// Anything in the form worth keeping, including options/metadata
+  /// the draft store's own hasContent cannot see.
+  bool get _formHasContent =>
+      _titleController.text.trim().isNotEmpty ||
+      _descriptionController.text.trim().isNotEmpty ||
+      _categoryController.text.trim() != 'عام' ||
+      (int.tryParse(_timeLimitController.text.trim()) ?? 0) != 0 ||
+      _essayGradingMode != 'manual' ||
+      _coverUrl.trim().isNotEmpty ||
+      _aiTitleLocked ||
+      _questions.length > 1 ||
+      _questions.any((question) => question.hasContent);
+
+  /// Why publishing must wait, or null. Publishing (or walking back
+  /// and starting over) while extraction/generation/cover/title/save
+  /// is in flight is how a landing used to overwrite the next draft.
+  String? get _publishBlocker {
+    if (_saving || _loadingDraft) return 'استنى الحفظ يخلص الأول.';
+    if (_extracting || _resumeInFlight || _fileRunInFlight) {
+      return 'لسه فيه ملف بيشتغل. استنى أسئلته توصل أو تتحفظ على جنب قبل النشر، عشان ما تنزلش فوق اختبار تاني.';
+    }
+    if (_aiGenerating) {
+      return 'لسه التوليد شغال. استنى أسئلته توصل قبل النشر.';
+    }
+    if (_coverPicking || _coverBusy) return 'استنى الغلاف يخلص رفع الأول.';
+    if (_titleBusy) return 'استنى اسم الاختبار يتولّد الأول.';
+    return null;
+  }
+
+  bool get _navigationBusy =>
+      _saving ||
+      _loadingDraft ||
+      _aiGenerating ||
+      _coverPicking ||
+      _coverBusy ||
+      _titleBusy;
+
+  /// The exact-count/types debt, said in words, or null when the
+  /// draft matches what was asked for.
+  String? get _expectationMismatch {
+    final expected = _expectedResult;
+    if (expected == null) return null;
+    final wrongTypes = expected.types.isEmpty
+        ? 0
+        : _questions.where((q) => !expected.types.contains(q.type)).length;
+    final countOff = expected.count > 0 && _questions.length != expected.count;
+    if (!countOff && wrongTypes == 0) return null;
+    final parts = <String>[
+      if (countOff)
+        'طلبت ${expected.count} سؤال من ${expected.sourceLabel} واللي في المسودة دلوقتي ${_questions.length}',
+      if (wrongTypes > 0)
+        'وفيه $wrongTypes سؤال من نوع ما طلبتوش',
+    ];
+    return '${parts.join('، ')}. عدّل العدد والأنواع لحد ما يطابقوا طلبك، أو اعتمد الشكل الحالي من الشريط اللي فوق.';
+  }
+
+  void _holdPending(_PendingLanding landing) {
+    if (!mounted) {
+      _pendingLandings.add(landing);
+      return;
+    }
+    setState(() {
+      _pendingLandings.add(landing);
+      _extracting = false;
+      _uploadProgress = 0;
+    });
+  }
+
+  /// A maker edit (typing, marking, adding): the draft moved on, a
+  /// restore card offered before it is stale, and the autosave owes
+  /// the new state.
+  void _onFormChanged() {
+    if (_applyingProgrammatic) return;
+    _contentRevision++;
+    final restorable = _restorableDraft;
+    if (restorable != null &&
+        (_restorableToken == null || _isStale(_restorableToken!))) {
+      // Typing over a still-standing restore card: the card now
+      // describes older work than the autosave this edit is about to
+      // write. Hide it so restore/discard cannot destroy the new work.
+      if (mounted) {
+        setState(() {
+          _restorableDraft = null;
+          _restorableToken = null;
+        });
+      } else {
+        _restorableDraft = null;
+        _restorableToken = null;
+      }
+    } else if (_expectedResult != null && mounted) {
+      // The expectation banner reads the live count/types; rebuild
+      // only when what it says actually changes.
+      final mismatch = _expectationMismatch;
+      if (mismatch != _lastMismatch) {
+        _lastMismatch = mismatch;
+        setState(() {});
+      }
+    }
+    _scheduleAutosave();
+  }
+
+  /// A structural edit from a question card (type, key, figure) or
+  /// the add/remove buttons: same bookkeeping, plus a rebuild so the
+  /// form's listeners follow any controllers the edit created.
+  void _onStructuralChanged() {
+    _onFormChanged();
+    if (mounted) setState(() {});
+  }
+
+  void _clearAiDraft() {
+    _aiDraft.topic.clear();
+    _aiDraft.pastedText.clear();
+    _aiDraft.transcript.clear();
+    _aiDraft.count = 10;
+    _aiDraft.difficulty = 'متوازن';
+    _aiDraft.language = 'تلقائي';
+    _aiDraft.types
+      ..clear()
+      ..addAll(const {'mcq', 'tf', 'essay'});
+  }
+
   @override
   void initState() {
     super.initState();
@@ -433,67 +1007,150 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
     // A «مذاكرتي» material quiz keeps its own context; the member's
     // saved create draft waits for the plain create door.
     if (widget.onQuizCreated != null) return;
-    final draft = await widget.draftStore.load(memberId: _extraction.memberId);
+    final token = _token();
+    final draft = await widget.draftStore.load(memberId: token.memberId);
     if (!mounted || draft == null) return;
-    // Only offer over a still-blank form; typed work is never displaced.
-    final blank = _titleController.text.trim().isEmpty &&
-        _questions.every((question) => question.question.text.trim().isEmpty);
-    if (blank) setState(() => _restorableDraft = draft);
+    // Only offer over a still-blank form, and only if nothing moved
+    // while the store was reading: typed work — options and metadata
+    // included — is never displaced by a stale offer.
+    if (_isStale(token) || _formHasContent) return;
+    setState(() {
+      _restorableDraft = draft;
+      _restorableToken = _token();
+    });
   }
 
   void _restoreDraft() {
     final draft = _restorableDraft;
     if (draft == null) return;
+    final token = _restorableToken;
+    if (token == null || _isStale(token) || _formHasContent) {
+      // The card is stale: the form (and its autosave) holds newer
+      // work. Restoring now would destroy it.
+      setState(() {
+        _restorableDraft = null;
+        _restorableToken = null;
+        _error =
+            'المسودة اللي على الشاشة أحدث من المحفوظة، فما استعدناش القديمة فوقها.';
+      });
+      return;
+    }
+    _draftEpoch++;
+    _clearAiDraft();
+    _expectedResult = null;
+    _lastMismatch = null;
     for (final item in _questions) {
       item.dispose();
     }
-    setState(() {
-      _titleController.text = draft.title;
-      _descriptionController.text = draft.description;
-      _categoryController.text =
-          draft.category.isEmpty ? 'عام' : draft.category;
-      _timeLimitController.text = '${draft.timeLimit}';
-      _essayGradingMode = draft.essayGradingMode;
-      _coverUrl = draft.coverUrl;
-      _questions
-        ..clear()
-        ..addAll(
-          draft.questions.isEmpty
-              ? [QuizQuestionDraft()]
-              : draft.questions.map(QuizQuestionDraft.fromMap),
-        );
-      _restorableDraft = null;
-      _aiTitleLocked = false;
-      _error = null;
-      _enteredDraft = true;
-    });
+    final restored = draft.questions.isEmpty
+        ? [QuizQuestionDraft()]
+        : draft.questions.map(QuizQuestionDraft.fromMap).toList();
+    final droppedOptions =
+        restored.fold<int>(0, (sum, q) => sum + q.droppedOptionCount);
+    _applyingProgrammatic = true;
+    try {
+      setState(() {
+        _titleController.text = draft.title;
+        _descriptionController.text =
+            draft.description == _draftContentMarker ? '' : draft.description;
+        _categoryController.text =
+            draft.category.isEmpty ? 'عام' : draft.category;
+        _timeLimitController.text = '${draft.timeLimit}';
+        _essayGradingMode = draft.essayGradingMode;
+        _coverUrl = draft.coverUrl;
+        _coverRevision++;
+        _questions
+          ..clear()
+          ..addAll(restored);
+        _restorableDraft = null;
+        _restorableToken = null;
+        _aiTitleLocked = false;
+        _error = null;
+        _enteredDraft = true;
+        final notices = <String>[
+          if (draft.truncationNotice != null) draft.truncationNotice!,
+          if (droppedOptions > 0)
+            'فيه $droppedOptions اختيار زيادة عن اللي الشاشة بتعرضه ما اترجعش مع المسودة.',
+        ];
+        _extractionNote = notices.isEmpty ? null : notices.join(' ');
+      });
+    } finally {
+      _applyingProgrammatic = false;
+    }
+    _scheduleAutosave();
   }
 
   Future<void> _discardDraft() async {
-    setState(() => _restorableDraft = null);
-    await widget.draftStore.clear(memberId: _extraction.memberId);
+    final token = _restorableToken;
+    final stale = token == null || _isStale(token);
+    setState(() {
+      _restorableDraft = null;
+      _restorableToken = null;
+    });
+    // A stale card's discard must not clear the newer autosave the
+    // maker has written since the offer.
+    if (stale) return;
+    await _enqueueDraftClear(token.memberId);
+  }
+
+  /// Marks a draft whose only content is options/metadata the store's
+  /// hasContent cannot see, so its save is not read as "empty" and
+  /// deleted. Stripped again on restore; never shown or published.
+  static const String _draftContentMarker = '\u2063';
+
+  CreatorDraft? _draftSnapshot() {
+    if (!_formHasContent) return null;
+    final title = _titleController.text;
+    final description = _descriptionController.text;
+    final questions = _questions.map((item) => item.toMap()).toList();
+    final storeSeesContent = title.trim().isNotEmpty ||
+        description.trim().isNotEmpty ||
+        questions.any((question) =>
+            (question['text'] ?? '').toString().trim().isNotEmpty);
+    return CreatorDraft(
+      title: title,
+      description: storeSeesContent ? description : _draftContentMarker,
+      category: _categoryController.text,
+      timeLimit: int.tryParse(_timeLimitController.text.trim()) ?? 0,
+      essayGradingMode: _essayGradingMode,
+      coverUrl: _coverUrl,
+      questions: questions,
+      savedAt: DateTime.now(),
+    );
+  }
+
+  Future<void> _enqueueDraftSave(CreatorDraft draft, String memberId) {
+    _draftStoreChain = _draftStoreChain.then((_) async {
+      try {
+        await widget.draftStore.save(draft, memberId: memberId);
+      } catch (_) {
+        // Autosave is best-effort; the form itself is untouched.
+      }
+    });
+    return _draftStoreChain;
+  }
+
+  Future<void> _enqueueDraftClear(String memberId) {
+    _draftStoreChain = _draftStoreChain.then((_) async {
+      await widget.draftStore.clear(memberId: memberId);
+    });
+    return _draftStoreChain;
   }
 
   /// Debounced local autosave of the create form. The draft is the form
-  /// exactly as typed, essays and model answers included.
+  /// exactly as typed, essays and model answers included. An emptied
+  /// form writes nothing: it must not delete the stored draft (the
+  /// restore card's discard is the way to throw a draft away).
   void _scheduleAutosave() {
     if (_isEditing || widget.onQuizCreated != null) return;
+    final epoch = _draftEpoch;
+    final memberId = _memberId;
     _autosaveTimer?.cancel();
     _autosaveTimer = Timer(const Duration(milliseconds: 800), () {
-      if (!mounted) return;
-      widget.draftStore.save(
-        CreatorDraft(
-          title: _titleController.text,
-          description: _descriptionController.text,
-          category: _categoryController.text,
-          timeLimit: int.tryParse(_timeLimitController.text.trim()) ?? 0,
-          essayGradingMode: _essayGradingMode,
-          coverUrl: _coverUrl,
-          questions: _questions.map((item) => item.toMap()).toList(),
-          savedAt: DateTime.now(),
-        ),
-        memberId: _extraction.memberId,
-      );
+      if (!mounted || epoch != _draftEpoch) return;
+      final snapshot = _draftSnapshot();
+      if (snapshot == null || memberId.isEmpty) return;
+      unawaited(_enqueueDraftSave(snapshot, memberId));
     });
   }
 
@@ -501,13 +1158,14 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
   /// the maker marked. The answer key comes from the server for this account
   /// alone, so a draft never arrives for someone else's quiz.
   Future<void> _loadDraft(String quizId) async {
+    final token = _token();
     setState(() {
       _loadingDraft = true;
       _extractionNote = 'بنفتح الاختبار...';
     });
     try {
       final draft = await widget.repository.loadQuizEditDraft(quizId);
-      if (!mounted) return;
+      if (!mounted || _memberChanged(token.memberId)) return;
       final drafts = <QuizQuestionDraft>[];
       var missingKeys = 0;
       for (final question in draft.questions) {
@@ -538,10 +1196,15 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
         });
         return;
       }
+      _draftEpoch++;
+      final droppedOptions =
+          drafts.fold<int>(0, (sum, q) => sum + q.droppedOptionCount);
       for (final item in _questions) {
         item.dispose();
       }
-      setState(() {
+      _applyingProgrammatic = true;
+      try {
+        setState(() {
         _titleController.text = draft.title;
         _descriptionController.text = draft.description;
         _categoryController.text =
@@ -554,10 +1217,17 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
           ..addAll(drafts);
         _loadingDraft = false;
         _draftError = null;
-        _extractionNote = missingKeys > 0
-            ? 'فيه $missingKeys سؤال من غير إجابة صح محفوظة. اختار الإجابة الصح قبل الحفظ.'
-            : null;
-      });
+        final notices = <String>[
+          if (missingKeys > 0)
+            'فيه $missingKeys سؤال من غير إجابة صح محفوظة. اختار الإجابة الصح قبل الحفظ.',
+          if (droppedOptions > 0)
+            'فيه $droppedOptions اختيار زيادة عن اللي الشاشة بتعرضه؛ لو حفظت دلوقتي هيتشالوا من الاختبار.',
+        ];
+        _extractionNote = notices.isEmpty ? null : notices.join(' ');
+        });
+      } finally {
+        _applyingProgrammatic = false;
+      }
     } catch (error) {
       if (!mounted) return;
       final message = error is MobileSessionException
@@ -574,6 +1244,21 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
   @override
   void dispose() {
     _autosaveTimer?.cancel();
+    // Flush the autosave the debounce was still holding: leaving the
+    // screen inside 800ms of the last keystroke used to lose it. The
+    // snapshot is taken now, before the controllers die, and rides
+    // the same serialized chain as every other draft write — so a
+    // publish clear already queued still wins over it. A form that
+    // just published unchanged is not flushed back as a draft.
+    if (!_isEditing && widget.onQuizCreated == null) {
+      final justPublished = _draftEpoch == _publishedEpoch &&
+          _contentRevision == _publishedRevision;
+      final snapshot = justPublished ? null : _draftSnapshot();
+      final memberId = _memberId;
+      if (snapshot != null && memberId.isNotEmpty) {
+        unawaited(_enqueueDraftSave(snapshot, memberId));
+      }
+    }
     _titleController.dispose();
     _descriptionController.dispose();
     _categoryController.dispose();
@@ -590,9 +1275,23 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
     // the same quiz twice.
     if (_saving) return;
     FocusManager.instance.primaryFocus?.unfocus();
+    // Publishing while a file/AI/cover/title operation is still in
+    // flight is how its landing used to overwrite the next draft.
+    final blocker = _publishBlocker;
+    if (blocker != null) {
+      setState(() => _error = blocker);
+      return;
+    }
     // An edit that could not be opened must not be saved as an empty quiz.
     if (_draftError != null) {
       setState(() => _error = _draftError);
+      return;
+    }
+    // The exact count/types asked for are a promise: a result that
+    // came back different does not silently publish as asked.
+    final mismatch = _expectationMismatch;
+    if (mismatch != null) {
+      setState(() => _error = mismatch);
       return;
     }
     if (_titleController.text.trim().length < 2) {
@@ -621,49 +1320,83 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       );
       return;
     }
+    // Snapshot everything the save publishes, with the draft/account/
+    // destination it belongs to. Edits or an account switch during
+    // the await cannot change what publishes or what resets after.
+    final token = _token();
+    final editingId = _editingQuizId;
+    final classroomId = widget.classroomId;
+    final title = _titleController.text;
+    final description = _descriptionController.text;
+    final category = _categoryController.text;
+    final essayGradingMode = _essayGradingMode;
+    final coverUrl = _coverUrl;
+    final questions = _questions.map((item) => item.toMap()).toList();
     setState(() {
       _saving = true;
       _error = null;
     });
+    final QuizDetailModel quiz;
     try {
-      final questions = _questions.map((item) => item.toMap()).toList();
-      final quiz = _isEditing
+      quiz = editingId != null
           ? await widget.repository.updateOwnQuiz(
-              quizId: _editingQuizId!,
-              title: _titleController.text,
-              description: _descriptionController.text,
-              category: _categoryController.text,
+              quizId: editingId,
+              title: title,
+              description: description,
+              category: category,
               questions: questions,
               timeLimit: timeLimit,
-              essayGradingMode: _essayGradingMode,
-              coverUrl: _coverUrl,
+              essayGradingMode: essayGradingMode,
+              coverUrl: coverUrl,
             )
           : await widget.repository.createQuiz(
-              title: _titleController.text,
-              description: _descriptionController.text,
-              category: _categoryController.text,
+              title: title,
+              description: description,
+              category: category,
               questions: questions,
               timeLimit: timeLimit,
-              essayGradingMode: _essayGradingMode,
-              coverUrl: _coverUrl,
-              classroomId: widget.classroomId,
+              essayGradingMode: essayGradingMode,
+              coverUrl: coverUrl,
+              classroomId: classroomId,
             );
-      if (!_isEditing) {
-        // A debounce still pending would re-save the published quiz as a
-        // restorable draft after the clear below.
-        _autosaveTimer?.cancel();
-        // Published: the autosave has done its job, and classification is
-        // the worker's fire-and-forget (its sweep is the guarantee). A
-        // «مذاكرتي» material quiz never owned the create draft, so it
-        // leaves the member's saved one alone.
-        if (widget.onQuizCreated == null) {
-          await widget.draftStore.clear(memberId: _extraction.memberId);
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () => _error = error is MobileSessionException
+              ? error.message
+              : 'تعذر حفظ الاختبار. حاول مرة أخرى.',
+        );
+      }
+      if (mounted) setState(() => _saving = false);
+      return;
+    }
+    // The quiz is published from here on. Cleanup failures below are
+    // never reported as a save failure — that reading invites a retry
+    // that publishes the same quiz twice.
+    _publishedEpoch = token.epoch;
+    _publishedRevision = token.revision;
+    if (editingId == null) {
+      _autosaveTimer?.cancel();
+      if (widget.onQuizCreated == null && token.memberId.isNotEmpty) {
+        try {
+          await _enqueueDraftClear(token.memberId);
+        } catch (_) {
+          // The autosave may resurface once; the quiz is published.
         }
+      }
+      try {
         final classify =
             widget.classifier ?? MobileAiService().requestQuizClassification;
-        unawaited(classify(quiz.id));
+        unawaited(
+          Future<void>.sync(() => classify(quiz.id))
+              .catchError((Object _) {}),
+        );
+      } catch (_) {
+        // Classification's sweep is the guarantee, not this call.
       }
-      if (!mounted) return;
+    }
+    if (!mounted) return;
+    try {
       await QsDialog.show<void>(
         context,
         builder: (dialogContext) {
@@ -674,13 +1407,13 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
             children: [
               Center(
                 child: QsStamp(
-                  text: _isEditing ? 'اتحفظ التعديل' : 'اتنشر الاختبار',
+                  text: editingId != null ? 'اتحفظ التعديل' : 'اتنشر الاختبار',
                   brass: true,
                 ),
               ),
               const SizedBox(height: QsSpace.lg),
               Text(
-                _isEditing
+                editingId != null
                     ? 'بقى «${quiz.title}» بالتعديل الجديد. هتلاقيه في استكشاف زي ما سيبته.'
                     : 'تم نشر «${quiz.title}» في حسابك. تقدر تراجعه من تبويب اختباراتي.',
                 textAlign: TextAlign.center,
@@ -695,58 +1428,87 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
           );
         },
       );
-      if (!mounted) return;
-      if (_isEditing) {
-        Navigator.of(context).pop();
-        return;
-      }
-      final onQuizCreated = widget.onQuizCreated;
-      if (onQuizCreated != null) {
-        // Back to the material that asked for this quiz, which links
-        // it; resetting here would strand the member in the creator.
-        onQuizCreated((id: quiz.id, title: quiz.title));
-        Navigator.of(context).pop();
-        return;
-      }
-      _resetForm();
-    } catch (error) {
-      if (mounted) {
-        setState(
-          () => _error = error is MobileSessionException
-              ? error.message
-              : 'تعذر حفظ الاختبار. حاول مرة أخرى.',
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _saving = false);
+    } catch (_) {
+      // The dialog is only the announcement; the save already landed.
     }
+    if (!mounted) return;
+    if (mounted) setState(() => _saving = false);
+    // A newer draft (or a different account) now stands here: the
+    // published quiz must not reset or pop over it.
+    if (_isStale(token, checkRevision: false)) return;
+    if (editingId != null) {
+      Navigator.of(context).pop();
+      return;
+    }
+    final onQuizCreated = widget.onQuizCreated;
+    if (onQuizCreated != null) {
+      // Back to the material that asked for this quiz, which links
+      // it; resetting here would strand the member in the creator.
+      try {
+        onQuizCreated((id: quiz.id, title: quiz.title));
+      } catch (_) {
+        if (mounted) {
+          setState(
+            () => _error =
+                'الاختبار اتنشر، بس ربطه بالمادة ما كملش. هتلاقيه في اختباراتي.',
+          );
+        }
+        return;
+      }
+      if (mounted) Navigator.of(context).pop();
+      return;
+    }
+    if (token.revision != _contentRevision) {
+      // Edits landed after the snapshot: keep them as the next draft
+      // instead of resetting them away with the published quiz.
+      setState(
+        () => _error =
+            'الاختبار اتنشر. تعديلاتك اللي بعد الحفظ لسه في المسودة دي.',
+      );
+      _scheduleAutosave();
+      return;
+    }
+    _resetForm();
   }
 
   void _resetForm() {
-    _titleController.clear();
-    _descriptionController.clear();
-    _categoryController.text = 'عام';
-    _timeLimitController.text = '0';
-    _essayGradingMode = 'manual';
-    _coverUrl = '';
-    _coverNote = null;
-    for (final question in _questions) {
-      question.dispose();
+    _draftEpoch++;
+    _clearAiDraft();
+    _expectedResult = null;
+    _lastMismatch = null;
+    _completedUnapplied = null;
+    _applyingProgrammatic = true;
+    try {
+      _titleController.clear();
+      _descriptionController.clear();
+      _categoryController.text = 'عام';
+      _timeLimitController.text = '0';
+      _essayGradingMode = 'manual';
+      _coverUrl = '';
+      _coverRevision++;
+      _coverNote = null;
+      for (final question in _questions) {
+        question.dispose();
+      }
+      setState(() {
+        _questions
+          ..clear()
+          ..add(QuizQuestionDraft());
+        _error = null;
+        _aiNote = null;
+        _extractionNote = null;
+        _restorableDraft = null;
+        _restorableToken = null;
+        _aiTitleLocked = false;
+        _sourceFileName = '';
+        _fileQuestionCount = 10;
+        // Published: the next quiz starts at the chooser again.
+        _enteredDraft = false;
+        _formEpoch++;
+      });
+    } finally {
+      _applyingProgrammatic = false;
     }
-    setState(() {
-      _questions
-        ..clear()
-        ..add(QuizQuestionDraft());
-      _error = null;
-      _aiNote = null;
-      _extractionNote = null;
-      _restorableDraft = null;
-      _aiTitleLocked = false;
-      _sourceFileName = '';
-      // Published: the next quiz starts at the chooser again.
-      _enteredDraft = false;
-      _formEpoch++;
-    });
   }
 
   /// Picks one document for the file page. Null is the maker backing out
@@ -775,7 +1537,11 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
   /// here does the draft change, so backing out of it preserves the
   /// draft exactly as it was and lands back on the chooser.
   Future<void> _openFilePage(String mode) async {
-    if (_isEditing || _extracting) return;
+    if (_isEditing || _extracting || _fileRunInFlight) return;
+    if (_navigationBusy) {
+      setState(() => _error = _publishBlocker ?? 'استنى العملية اللي شغالة تخلص الأول.');
+      return;
+    }
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _fileMode = mode;
@@ -819,7 +1585,11 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
               ),
       ),
     );
-    if (!mounted || result == null) return;
+    if (!mounted) return;
+    if (result == null) {
+      _holdCompletedUnapplied();
+      return;
+    }
     setState(() {
       _fileMode = result.mode;
       _fileQuestionCount = result.questionCount;
@@ -830,9 +1600,32 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
     final job = result.job;
     if (job != null) {
       _filePageAbandoned = false;
-      _applyJob(job, result.fileName, mode: result.mode);
+      final completed = _completedUnapplied;
+      final token =
+          completed != null && completed.job.id == job.id ? completed.token : _token();
+      if (completed != null && completed.job.id == job.id) {
+        _completedUnapplied = null;
+      } else {
+        // An earlier completed job the page set aside for this one is
+        // still paid work: hold it, never discard it.
+        _holdCompletedUnapplied();
+      }
+      final landing = _applyJob(
+        job,
+        result.fileName,
+        mode: result.mode,
+        expectedCount: result.mode == 'generate' ? result.questionCount : 0,
+        token: token,
+      );
+      if (landing != _Landing.held) {
+        unawaited(_clearStoredJob(jobId: job.id, memberId: token.memberId));
+      }
       return;
     }
+    // Backing out of the done screen — or «اعمل ملف تاني» then back —
+    // returns no job. A completed job waiting here is held for the
+    // maker instead of being discarded with the page.
+    _holdCompletedUnapplied();
     if (result.background) {
       // The job is still on the worker. Keep it on show and keep watching
       // it from here, so its questions land in this draft when they come.
@@ -845,25 +1638,64 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       unawaited(_resumeStoredJob());
       return;
     }
-    if (result.failed) {
-      // A finished failure must not resurface as a resumed job next opening.
-      unawaited(_clearStoredJob());
+    if (result.failed && (_lastFileRun?.terminal ?? false)) {
+      // A finished failure must not resurface as a resumed job next
+      // opening. A watch failure whose job may still finish keeps
+      // its stored id for the retry/resume instead.
+      unawaited(_clearStoredJob(jobId: _lastFileRun?.jobId));
     }
   }
 
-  Future<void> _clearStoredJob() async {
+  Future<void> _clearStoredJob({String? jobId, String? memberId}) async {
     try {
-      final memberId = _extraction.memberId;
-      if (memberId.isNotEmpty) await widget.jobStore.clear(memberId);
+      final member = (memberId == null || memberId.isEmpty) ? _memberId : memberId;
+      if (member.isNotEmpty) {
+        await widget.jobStore.clear(member, jobId: jobId);
+      }
     } catch (_) {
       // No session or no storage: there is nothing stored to clear.
     }
   }
 
-  /// Runs one file job for the file page: the service, the stored job id
-  /// (written the moment the job exists, so it outlives the app), and —
-  /// only when the maker already backed out of the page — landing the
-  /// result in this draft, since the page is no longer there to show it.
+  /// Moves a completed-but-unlanded job into the pending queue.
+  void _holdCompletedUnapplied() {
+    final completed = _completedUnapplied;
+    if (completed == null) return;
+    _completedUnapplied = null;
+    if (_appliedFileJobIds.contains(completed.job.id)) return;
+    _holdPending(
+      _PendingLanding(
+        label:
+            'أسئلة «${completed.fileName}» خلصت ومستنية. تحطها في المسودة الحالية مكان أسئلتها؟',
+        apply: () {
+          final landing = _applyJob(
+            completed.job,
+            completed.fileName,
+            mode: completed.mode,
+            expectedCount: completed.mode == 'generate' ? completed.count : 0,
+            token: completed.token,
+            force: true,
+          );
+          if (landing != _Landing.held) {
+            unawaited(_clearStoredJob(
+              jobId: completed.job.id,
+              memberId: completed.token.memberId,
+            ));
+          }
+        },
+        discard: () => unawaited(_clearStoredJob(
+          jobId: completed.job.id,
+          memberId: completed.token.memberId,
+        )),
+      ),
+    );
+  }
+
+  /// Runs one file job for the file page. The service stores the job
+  /// id (and its idempotency key) the moment the job exists; this
+  /// screen tracks the attempt so a watch failure retries the same
+  /// job, and lands the result itself only when the maker already
+  /// backed out of the page.
   Future<ExtractionJob> _runFileJob({
     required String fileName,
     required Uint8List bytes,
@@ -873,29 +1705,43 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
     required void Function(ExtractionJob job) onJob,
   }) async {
     final extraction = _extraction;
-    final memberId = extraction.memberId;
+    final token = _token();
+    final memberId = token.memberId;
+    final generation = ++_jobGeneration;
+    // Starting another file while a completed job waits unlanded
+    // holds that job instead of discarding it.
+    _holdCompletedUnapplied();
+    _fileRunInFlight = true;
     try {
-      final job = await extraction.run(
+      final job = await _runOrReuseFileJob(
+        extraction: extraction,
         fileName: fileName,
         bytes: bytes,
-        extractionMode: mode,
-        requestedQuestionCount: questionCount,
+        mode: mode,
+        questionCount: questionCount,
+        memberId: memberId,
         onUploadProgress: onUploadProgress,
         onJob: onJob,
-        onCreated: (created) {
-          unawaited(
-            widget.jobStore.save(
-              memberId: memberId,
-              jobId: created.id,
-              fileName: fileName,
-              extractionMode: mode,
-            ),
-          );
-        },
       );
-      if (memberId.isNotEmpty) await widget.jobStore.clear(memberId);
+      _completedUnapplied = (
+        job: job,
+        fileName: fileName,
+        mode: mode,
+        count: questionCount,
+        token: token,
+      );
       if (_filePageAbandoned && mounted) {
-        _applyJob(job, fileName, mode: mode);
+        _completedUnapplied = null;
+        final landing = _applyJob(
+          job,
+          fileName,
+          mode: mode,
+          expectedCount: mode == 'generate' ? questionCount : 0,
+          token: token,
+        );
+        if (landing != _Landing.held) {
+          unawaited(_clearStoredJob(jobId: job.id, memberId: memberId));
+        }
       }
       return job;
     } on ExtractionStillRunning {
@@ -908,6 +1754,53 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       }
       rethrow;
     } catch (error) {
+      // A watch failure is not proof the job failed. Ask the worker:
+      // complete lands, failed is terminal (the retry may start
+      // fresh), anything else keeps the same job for the retry.
+      final last = _lastFileRun;
+      if (last != null && last.jobId.isNotEmpty && !last.terminal) {
+        try {
+          final fetched = await extraction.fetchJob(last.jobId);
+          if (fetched.isComplete && fetched.questions.isNotEmpty) {
+            _completedUnapplied = (
+              job: fetched,
+              fileName: fileName,
+              mode: mode,
+              count: questionCount,
+              token: token,
+            );
+            if (_filePageAbandoned && mounted) {
+              _completedUnapplied = null;
+              final landing = _applyJob(
+                fetched,
+                fileName,
+                mode: mode,
+                expectedCount: mode == 'generate' ? questionCount : 0,
+                token: token,
+              );
+              if (landing != _Landing.held) {
+                unawaited(
+                    _clearStoredJob(jobId: fetched.id, memberId: memberId));
+              }
+            }
+            return fetched;
+          }
+          if (fetched.isFailed) {
+            _lastFileRun = (
+              bytes: last.bytes,
+              mode: last.mode,
+              count: last.count,
+              fileName: last.fileName,
+              jobId: last.jobId,
+              memberId: last.memberId,
+              terminal: true,
+            );
+            unawaited(_clearStoredJob(jobId: last.jobId, memberId: memberId));
+          }
+        } catch (_) {
+          // Offline: the job's fate is unknown, so its id stays.
+        }
+      }
       if (_filePageAbandoned && mounted) {
         setState(() {
           _extracting = false;
@@ -922,39 +1815,147 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
                     : 'تعذر استخراج الأسئلة من الملف. حاول مرة أخرى.',
           );
         });
-        unawaited(_clearStoredJob());
       }
       rethrow;
+    } finally {
+      if (generation == _jobGeneration) _fileRunInFlight = false;
     }
+  }
+
+  Future<ExtractionJob> _runOrReuseFileJob({
+    required ExtractionService extraction,
+    required String fileName,
+    required Uint8List bytes,
+    required String mode,
+    required int questionCount,
+    required String memberId,
+    required void Function(double fraction) onUploadProgress,
+    required void Function(ExtractionJob job) onJob,
+  }) async {
+    final last = _lastFileRun;
+    if (last != null &&
+        identical(last.bytes, bytes) &&
+        last.mode == mode &&
+        last.count == questionCount &&
+        last.memberId == memberId &&
+        last.jobId.isNotEmpty &&
+        !last.terminal) {
+      // Retry of the same attempt: fetch/watch the job that already
+      // exists — same id, same idempotency — instead of uploading
+      // and paying again. A fetch failure rethrows rather than
+      // starting a duplicate behind a dropped connection.
+      final fetched = await extraction.fetchJob(last.jobId);
+      onJob(fetched);
+      if (fetched.isComplete) return fetched;
+      if (!fetched.isFailed) {
+        return extraction.watch(job: fetched, onJob: onJob);
+      }
+      _lastFileRun = (
+        bytes: last.bytes,
+        mode: last.mode,
+        count: last.count,
+        fileName: last.fileName,
+        jobId: last.jobId,
+        memberId: last.memberId,
+        terminal: true,
+      );
+      await _clearStoredJob(jobId: last.jobId, memberId: memberId);
+    }
+    return extraction.run(
+      fileName: fileName,
+      bytes: bytes,
+      extractionMode: mode,
+      requestedQuestionCount: questionCount,
+      onUploadProgress: onUploadProgress,
+      onJob: onJob,
+      onCreated: (created) {
+        _lastFileRun = (
+          bytes: bytes,
+          mode: mode,
+          count: questionCount,
+          fileName: fileName,
+          jobId: created.id,
+          memberId: memberId,
+          terminal: false,
+        );
+      },
+    );
   }
 
   /// The extraction door: the injected one in a test, the real one in the app.
   ExtractionService get _extraction =>
       widget.extractionService ??
-      ExtractionService(repository: widget.repository);
+      ExtractionService(repository: widget.repository, jobStore: widget.jobStore);
 
-  /// Puts a finished job's questions into the form. Shared by a fresh extraction
-  /// and by one that finished while the app was closed, so both land the same
-  /// way - which is the whole point of keeping the job.
-  void _applyJob(
+  /// Puts a finished job's questions into the form. Shared by a fresh
+  /// extraction and by one that finished while the app was closed, so
+  /// both land the same way. A draft that moved on since the job
+  /// started is never overwritten: the questions are held for the
+  /// maker's explicit say-so instead.
+  _Landing _applyJob(
     ExtractionJob job,
     String fileName, {
     String mode = 'literal',
+    int expectedCount = 0,
+    _DraftToken? token,
+    bool force = false,
   }) {
-    if (job.id.isNotEmpty && !_appliedFileJobIds.add(job.id)) return;
+    if (job.id.isNotEmpty && _appliedFileJobIds.contains(job.id)) {
+      return _Landing.applied;
+    }
+    if (token != null && _memberChanged(token.memberId)) {
+      // Another account's questions never land here; the stored job
+      // stays for its owner.
+      if (mounted) {
+        setState(() {
+          _extracting = false;
+          _uploadProgress = 0;
+          _extractionNote =
+              'فيه أسئلة ملف خلصت لحساب تاني، فما نزلتش في المسودة دي.';
+        });
+      }
+      return _Landing.held;
+    }
+    if (!force && token != null && _isStale(token)) {
+      _holdPending(
+        _PendingLanding(
+          label:
+              'أسئلة «$fileName» وصلت بعد ما عدّلت المسودة. تحطها مكان الأسئلة الحالية؟',
+          apply: () {
+            final landing = _applyJob(
+              job,
+              fileName,
+              mode: mode,
+              expectedCount: expectedCount,
+              token: token,
+              force: true,
+            );
+            if (landing != _Landing.held) {
+              unawaited(
+                  _clearStoredJob(jobId: job.id, memberId: token.memberId));
+            }
+          },
+          discard: () => unawaited(
+              _clearStoredJob(jobId: job.id, memberId: token.memberId)),
+        ),
+      );
+      return _Landing.held;
+    }
     final drafts = <QuizQuestionDraft>[];
     var essays = 0;
     var needsReview = 0;
     var unusable = 0;
+    var droppedOptions = 0;
+    final droppedQuestions =
+        job.questions.length > 200 ? job.questions.length - 200 : 0;
     for (final raw in job.questions.take(200)) {
       final text = (raw['text'] ?? raw['question'] ?? '').toString().trim();
       final rawOptions = raw['options'];
-      final options = rawOptions is List
-          ? rawOptions
-              .map((item) => item.toString().trim())
-              .where((item) => item.isNotEmpty)
-              .toList(growable: false)
+      final rawTexts = rawOptions is List
+          ? rawOptions.map((item) => item.toString().trim()).toList()
           : const <String>[];
+      final options =
+          rawTexts.where((item) => item.isNotEmpty).toList(growable: false);
       if (text.isEmpty) {
         unusable++;
         continue;
@@ -972,73 +1973,101 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
         continue;
       }
       final draft = QuizQuestionDraft.fromMap(Map<String, dynamic>.from(raw));
+      droppedOptions += draft.droppedOptionCount;
       final rawKey = raw['correctIndex'] ?? raw['correct_index'];
       final key = rawKey is num
           ? rawKey.round()
           : int.tryParse('${rawKey ?? ''}') ?? -1;
-      // A key carried as answer text alone is a real key: fromMap has
-      // already resolved it onto its option, and resetting it to the
-      // first option here would silently re-key the question.
+      // The key counts raw positions, blanks included: a key on a
+      // blank slot, or past the options the card shows, is not
+      // resolved just because its number fits the compacted list.
       final answerText =
           (raw['correctAnswer'] ?? raw['correct_answer'] ?? '')
               .toString()
               .trim();
-      final resolved = (key >= 0 &&
-              key < options.length &&
-              key < draft.options.length &&
-              (answerText.isEmpty || options[key] == answerText)) ||
-          (answerText.isNotEmpty && options.contains(answerText));
-      // Never invent a key: an unresolved one stays at the form's own default
-      // and is counted, so the creator sees what to check before publishing.
+      final keyNamesShownOption = key >= 0 &&
+          key < rawTexts.length &&
+          rawTexts[key].isNotEmpty &&
+          (answerText.isEmpty || rawTexts[key] == answerText) &&
+          !draft.keyNeedsReview;
+      final answerNamesShownOption = answerText.isNotEmpty &&
+          draft.options.any((option) => option.text == answerText) &&
+          !draft.keyNeedsReview;
+      final resolved = keyNamesShownOption || answerNamesShownOption;
+      // Never invent a key: an unresolved one is flagged and counted,
+      // so the creator sees what to check before publishing.
       if (!resolved) {
-        draft.correctIndex = 0;
+        draft.keyNeedsReview = true;
         needsReview++;
       }
       drafts.add(draft);
     }
     if (drafts.isEmpty) {
-      setState(() {
-        _extracting = false;
-        _uploadProgress = 0;
-        _extractionNote = null;
-        _error = fileJobFailureMessage(
-          mode: mode,
-          raw: mode == 'generate'
-              ? 'مفيش أسئلة جديدة اتولّدت من شرح الملف ده. جرّب ملفًا أوضح.'
-              : 'مفيش أسئلة صالحة اتقرأت من الملف ده. جرّب ملفًا أوضح.',
-        );
-      });
-      return;
+      if (mounted) {
+        setState(() {
+          _extracting = false;
+          _uploadProgress = 0;
+          _extractionNote = null;
+          _error = fileJobFailureMessage(
+            mode: mode,
+            raw: mode == 'generate'
+                ? 'مفيش أسئلة جديدة اتولّدت من شرح الملف ده. جرّب ملفًا أوضح.'
+                : 'مفيش أسئلة صالحة اتقرأت من الملف ده. جرّب ملفًا أوضح.',
+          );
+        });
+      }
+      return _Landing.rejected;
     }
+    if (job.id.isNotEmpty) _appliedFileJobIds.add(job.id);
+    _contentRevision++;
     for (final item in _questions) {
       item.dispose();
     }
-    setState(() {
-      if (!_aiTitleLocked && _titleController.text.trim().isEmpty) {
-        _titleController.text = (job.title ?? '').trim();
-      }
-      _sourceFileName = fileName;
-      _questions
-        ..clear()
-        ..addAll(drafts);
-      _extracting = false;
-      _uploadProgress = 0;
-      final head = mode == 'generate'
-          ? 'اتولّد ${drafts.length} سؤال جديد من شرح «$fileName» — أسئلة جديدة مكتوبة من المحتوى، مش منقولة من الملف'
-          : 'اتستخرج ${drafts.length} سؤال موجود في «$fileName» — الأسئلة والإجابات من الملف نفسه، من غير توليد';
-      _extractionNote = '$head'
-          '${needsReview > 0 ? '، و$needsReview سؤال محتاج مراجعة الإجابة الصح' : ''}'
-          '${essays > 0 ? '، منهم $essays سؤال مقالي تقدر تعدّل إجابته النموذجية' : ''}'
-          '${unusable > 0 ? '، و$unusable سؤال اتقرأ من غير اختيارات فمش هينفع يتحفظ' : ''}. راجعهم قبل النشر.'
-          '${job.warnings.isEmpty ? '' : ' ${job.warnings.join(' ')}'}';
-      _error = null;
-      _landedSignal++;
-      _enteredDraft = true;
-    });
+    final countMismatch =
+        mode == 'generate' && expectedCount > 0 && drafts.length != expectedCount;
+    _applyingProgrammatic = true;
+    try {
+      setState(() {
+        if (!_aiTitleLocked && _titleController.text.trim().isEmpty) {
+          _titleController.text = (job.title ?? '').trim();
+        }
+        _sourceFileName = fileName;
+        _questions
+          ..clear()
+          ..addAll(drafts);
+        _extracting = false;
+        _uploadProgress = 0;
+        _expectedResult = countMismatch
+            ? _ExpectedResult(
+                count: expectedCount,
+                types: const {},
+                sourceLabel: 'الملف',
+              )
+            : null;
+        _lastMismatch = _expectationMismatch;
+        final head = mode == 'generate'
+            ? 'اتولّد ${drafts.length} سؤال جديد من شرح «$fileName» — أسئلة جديدة مكتوبة من المحتوى، مش منقولة من الملف'
+            : 'اتستخرج ${drafts.length} سؤال موجود في «$fileName» — الأسئلة والإجابات من الملف نفسه، من غير توليد';
+        _extractionNote = '$head'
+            '${countMismatch ? '، وطلبت $expectedCount سؤال فالعدد مش مطابق لطلبك ومش هيتنشر غير لما يطابق أو تعتمد العدد الحالي' : ''}'
+            '${droppedQuestions > 0 ? '، والملف فيه ${job.questions.length} سؤال فاتحط أول 200 بس (الحد الأقصى) و$droppedQuestions ما اتحطش' : ''}'
+            '${droppedOptions > 0 ? '، وفيه $droppedOptions اختيار زيادة عن اللي الشاشة بتعرضه ما اتحطش' : ''}'
+            '${needsReview > 0 ? '، و$needsReview سؤال محتاج مراجعة الإجابة الصح' : ''}'
+            '${essays > 0 ? '، منهم $essays سؤال مقالي تقدر تعدّل إجابته النموذجية' : ''}'
+            '${unusable > 0 ? '، و$unusable سؤال اتقرأ من غير اختيارات فمش هينفع يتحفظ' : ''}. راجعهم قبل النشر.'
+            '${job.warnings.isEmpty ? '' : ' ${job.warnings.join(' ')}'}';
+        _error = null;
+        _landedSignal++;
+        _enteredDraft = true;
+      });
+    } finally {
+      _applyingProgrammatic = false;
+    }
     if (_aiTitleLocked) {
       unawaited(_nameWithAi(fallbackTitle: (job.title ?? '').trim()));
     }
     _scheduleAutosave();
+    return _Landing.applied;
   }
 
   /// Picks up a job this account started and never finished, including one that
@@ -1047,139 +2076,188 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
   /// The read is what revives an expired job server-side, so resuming costs one
   /// GET rather than another upload and another read of the same file.
   Future<void> _resumeStoredJob() async {
-    if (!mounted) return;
-    final extraction = _extraction;
-    final String memberId;
-    final StoredExtractionJob? stored;
+    if (!mounted || _resumeInFlight) return;
+    // A file run already watching its job lands/holds it itself; a
+    // second watcher for the same job only races it.
+    if (_fileRunInFlight) return;
+    _resumeInFlight = true;
+    final token = _token();
+    final generation = _jobGeneration;
     try {
-      memberId = extraction.memberId;
-      if (memberId.isEmpty) return;
-      stored = await widget.jobStore.read(memberId);
-    } catch (_) {
-      // No session, or no storage on this device: there is nothing to resume,
-      // and a screen that opened normally must not fail over it.
-      return;
-    }
-    if (stored == null || !stored.isUsable) return;
-    if (!mounted) return;
-    final remembered = stored;
-    // The file's name stands at the top again, and its door is the one it
-    // was started through - a resumed generation is never relabelled as an
-    // extraction or the other way round.
-    setState(() {
-      _sourceFileName = remembered.fileName;
-      _fileMode = remembered.extractionMode;
-    });
-    final label = remembered.fileName.trim().isEmpty
-        ? 'الملف'
-        : '«${remembered.fileName.trim()}»';
-    try {
-      final job = await extraction.fetchJob(remembered.id);
-      if (!mounted) return;
-      final name =
-          job.fileName.trim().isEmpty ? remembered.fileName : job.fileName;
-      // The worker keeps the uploaded file for three hours at most, so a
-      // job older than that can never finish. Saying so is better than
-      // sitting on work that will never land.
-      final created = job.createdAt;
-      if (created != null &&
-          DateTime.now().difference(created.toLocal()) >
-              ExtractionService.retention) {
-        await widget.jobStore.clear(memberId);
+      final extraction = _extraction;
+      final String memberId;
+      final StoredExtractionJob? stored;
+      try {
+        memberId = extraction.memberId;
+        if (memberId.isEmpty) return;
+        stored = await widget.jobStore.read(memberId);
+      } catch (_) {
+        // No session, or no storage on this device: there is nothing
+        // to resume, and a screen that opened normally must not fail
+        // over it.
+        return;
+      }
+      if (stored == null || !stored.isUsable || !mounted) return;
+      if (_memberChanged(memberId)) return;
+      final remembered = stored;
+      // The file's name stands at the top again, and its door is the
+      // one it was started through — unless a newer job/draft has
+      // already taken the screen over.
+      if (generation == _jobGeneration && !_isStale(token)) {
+        setState(() {
+          _sourceFileName = remembered.fileName;
+          _fileMode = remembered.extractionMode;
+        });
+      }
+      final label = remembered.fileName.trim().isEmpty
+          ? 'الملف'
+          : '«${remembered.fileName.trim()}»';
+      bool superseded() =>
+          generation != _jobGeneration || _memberChanged(memberId);
+      try {
+        final job = await extraction.fetchJob(remembered.id);
         if (!mounted) return;
+        final name =
+            job.fileName.trim().isEmpty ? remembered.fileName : job.fileName;
+        final created = job.createdAt;
+        final pastRetention = created != null &&
+            DateTime.now().difference(created.toLocal()) >
+                ExtractionService.retention;
+        if (job.isComplete && job.questions.isNotEmpty) {
+          // Completed work lands however old it is: the questions are
+          // in the job itself, and the file's 3-hour retention no
+          // longer matters. (The job store still expires its slot
+          // after 4 hours, so this covers the window it lets through.)
+          final landing = _applyJob(
+            job,
+            name,
+            mode: remembered.extractionMode,
+            token: token,
+          );
+          if (landing != _Landing.held) {
+            await _clearStoredJob(jobId: remembered.id, memberId: memberId);
+          }
+          return;
+        }
+        if (pastRetention && !job.isFailed) {
+          // An unfinished job past retention can never finish: its
+          // source file is gone.
+          await _clearStoredJob(jobId: remembered.id, memberId: memberId);
+          if (!mounted || superseded()) return;
+          setState(() {
+            _extracting = false;
+            _uploadProgress = 0;
+            _extractionNote = null;
+            _error = extractionJobExpiredMessage;
+          });
+          return;
+        }
+        if (job.isFailed) {
+          await _clearStoredJob(jobId: remembered.id, memberId: memberId);
+          if (!mounted || superseded()) return;
+          setState(() {
+            _extracting = false;
+            _extractionNote = null;
+            _error = fileJobFailureMessage(
+              mode: remembered.extractionMode,
+              raw: job.error,
+            );
+          });
+          return;
+        }
+        if (job.isComplete) {
+          // Complete but carrying no questions: nothing to land.
+          await _clearStoredJob(jobId: remembered.id, memberId: memberId);
+          if (!mounted || superseded()) return;
+          setState(() {
+            _extracting = false;
+            _uploadProgress = 0;
+            _extractionNote = null;
+            _error = fileJobFailureMessage(
+              mode: remembered.extractionMode,
+              raw: remembered.extractionMode == 'generate'
+                  ? 'مفيش أسئلة جديدة اتولّدت من شرح الملف ده. جرّب ملفًا أوضح.'
+                  : 'مفيش أسئلة صالحة اتقرأت من الملف ده. جرّب ملفًا أوضح.',
+            );
+          });
+          return;
+        }
+        // Still running: only now does the screen show progress, so a
+        // job that finished while the app was closed lands its
+        // questions without a fake progress bar first.
+        if (!superseded()) {
+          setState(() {
+            _extracting = true;
+            _uploadProgress = 0;
+            _error = null;
+            _extractionNote = remembered.extractionMode == 'generate'
+                ? 'بنكمّل توليد أسئلة جديدة من شرح $label اللي بدأته قبل كده...'
+                : 'بنكمّل استخراج أسئلة $label اللي بدأته قبل كده...';
+          });
+        }
+        final finished = await extraction.watch(
+          job: job,
+          onJob: (current) {
+            if (!mounted || superseded()) return;
+            setState(() {
+              if (current.progress > 0 && current.progress <= 100) {
+                _uploadProgress = current.progress / 100;
+              }
+              final message = (current.message ?? '').trim();
+              if (message.isNotEmpty) _extractionNote = message;
+            });
+          },
+        );
+        if (!mounted) return;
+        final landing = _applyJob(
+          finished,
+          finished.fileName.trim().isEmpty ? name : finished.fileName,
+          mode: remembered.extractionMode,
+          token: token,
+        );
+        if (landing != _Landing.held) {
+          await _clearStoredJob(jobId: remembered.id, memberId: memberId);
+        }
+      } on ExtractionStillRunning {
+        if (!mounted || superseded()) return;
+        // The phone stopped watching; the worker did not stop
+        // reading. The screen keeps the job on show and keeps its
+        // id, so walking back in picks it up again.
+        setState(() {
+          _extracting = true;
+          _error = null;
+          _extractionNote = extractionKeepsRunningMessage;
+        });
+      } catch (error) {
+        // Nothing here proves the job is gone — no connection, a
+        // timeout and an ended session all read the same — so the id
+        // stays and the next opening retries.
+        if (!mounted || superseded()) return;
         setState(() {
           _extracting = false;
           _uploadProgress = 0;
-          _extractionNote = null;
-          _error = extractionJobExpiredMessage;
+          _extractionNote = error is MobileSessionException
+              ? 'لسه فيه ملف بدأته قبل كده ومستني يكمّل: ${error.message} هنحاول تاني لما تفتح صفحة الإنشاء.'
+              : 'لسه فيه ملف بدأته قبل كده ومستني يكمّل. هنحاول تاني لما تفتح صفحة الإنشاء.';
         });
-        return;
       }
-      if (job.isComplete) {
-        await widget.jobStore.clear(memberId);
-        if (!mounted) return;
-        _applyJob(job, name, mode: remembered.extractionMode);
-        return;
-      }
-      if (job.isFailed) {
-        await widget.jobStore.clear(memberId);
-        if (!mounted) return;
-        setState(() {
-          _extracting = false;
-          _extractionNote = null;
-          _error = fileJobFailureMessage(
-            mode: remembered.extractionMode,
-            raw: job.error,
-          );
-        });
-        return;
-      }
-      // Still running: only now does the screen show progress, so a job that
-      // finished while the app was closed lands its questions without a fake
-      // progress bar first.
-      setState(() {
-        _extracting = true;
-        _uploadProgress = 0;
-        _error = null;
-        _extractionNote = remembered.extractionMode == 'generate'
-            ? 'بنكمّل توليد أسئلة جديدة من شرح $label اللي بدأته قبل كده...'
-            : 'بنكمّل استخراج أسئلة $label اللي بدأته قبل كده...';
-      });
-      final finished = await extraction.watch(
-        job: job,
-        onJob: (current) {
-          if (!mounted) return;
-          setState(() {
-            if (current.progress > 0 && current.progress <= 100) {
-              _uploadProgress = current.progress / 100;
-            }
-            final message = (current.message ?? '').trim();
-            if (message.isNotEmpty) _extractionNote = message;
-          });
-        },
-      );
-      await widget.jobStore.clear(memberId);
-      if (!mounted) return;
-      _applyJob(
-        finished,
-        finished.fileName.trim().isEmpty ? name : finished.fileName,
-        mode: remembered.extractionMode,
-      );
-    } on ExtractionStillRunning {
-      if (!mounted) return;
-      // The phone stopped watching; the worker did not stop reading. The
-      // screen keeps the job on show - «بيتقرأ», with the progress it last
-      // reported - and keeps its id, so walking back in picks it up again.
-      setState(() {
-        _extracting = true;
-        _error = null;
-        _extractionNote = extractionKeepsRunningMessage;
-      });
-    } catch (error) {
-      // Opening the creator offline used to land here and delete the
-      // stored job id, so a file already paid for could never land.
-      // Nothing here proves the job is gone — no connection, a timeout
-      // and an ended session all read the same — so the id stays and
-      // the next opening retries; the note says why it is still waiting.
-      if (!mounted) return;
-      setState(() {
-        _extracting = false;
-        _uploadProgress = 0;
-        _extractionNote = error is MobileSessionException
-            ? 'لسه فيه ملف بدأته قبل كده ومستني يكمّل: ${error.message} هنحاول تاني لما تفتح صفحة الإنشاء.'
-            : 'لسه فيه ملف بدأته قبل كده ومستني يكمّل. هنحاول تاني لما تفتح صفحة الإنشاء.';
-      });
+    } finally {
+      _resumeInFlight = false;
     }
   }
 
-  /// The extraction itself, from bytes the screen already has: the picker ends
-  /// here, and so does the device run.
+  /// The extraction itself, from bytes the screen already has: the
+  /// picker ends here, and so does the device run.
   Future<void> _extractBytes(String fileName, Uint8List bytes) async {
     if (bytes.isEmpty) {
       setState(() => _error = 'تعذر قراءة الملف من الجهاز. جرّب ملفًا آخر.');
       return;
     }
+    if (_fileRunInFlight) return;
     final mode = _fileMode;
+    final token = _token();
+    final generation = ++_jobGeneration;
+    _fileRunInFlight = true;
     setState(() {
       _sourceFileName = fileName;
       _extracting = true;
@@ -1189,14 +2267,15 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
     });
     try {
       final extraction = _extraction;
-      final memberId = extraction.memberId;
-      final job = await extraction.run(
+      final job = await _runOrReuseFileJob(
+        extraction: extraction,
         fileName: fileName,
         bytes: bytes,
-        extractionMode: mode,
-        requestedQuestionCount: _fileQuestionCount,
+        mode: mode,
+        questionCount: _fileQuestionCount,
+        memberId: token.memberId,
         onUploadProgress: (fraction) {
-          if (!mounted) return;
+          if (!mounted || generation != _jobGeneration) return;
           setState(() {
             _uploadProgress = fraction;
             if (fraction >= 1) {
@@ -1207,7 +2286,7 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
           });
         },
         onJob: (job) {
-          if (!mounted) return;
+          if (!mounted || generation != _jobGeneration) return;
           setState(() {
             if (job.progress > 0 && job.progress <= 100) {
               _uploadProgress = job.progress / 100;
@@ -1216,28 +2295,22 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
             if (message.isNotEmpty) _extractionNote = message;
           });
         },
-        // Written down the moment the job exists: from here it runs on the
-        // worker whether the app stays open or not.
-        onCreated: (job) {
-          unawaited(
-            widget.jobStore.save(
-              memberId: memberId,
-              jobId: job.id,
-              fileName: fileName,
-              extractionMode: mode,
-            ),
-          );
-        },
       );
       if (!mounted) return;
-      await widget.jobStore.clear(memberId);
-      if (!mounted) return;
-      _applyJob(job, fileName, mode: mode);
+      final landing = _applyJob(
+        job,
+        fileName,
+        mode: mode,
+        expectedCount: mode == 'generate' ? _fileQuestionCount : 0,
+        token: token,
+      );
+      if (landing != _Landing.held) {
+        await _clearStoredJob(jobId: job.id, memberId: token.memberId);
+      }
     } on ExtractionStillRunning {
-      // Not a failure: the worker is still reading. The id stays stored, so the
-      // next time this screen opens the work is picked back up instead of paid
-      // for twice, and the screen keeps showing it as running rather than
-      // dropping back to a blank start (Youssef, 2026-12-26).
+      // Not a failure: the worker is still reading and the id stays
+      // stored, so the next opening picks the work back up instead
+      // of paying for it twice.
       if (!mounted) return;
       setState(() {
         _extracting = true;
@@ -1259,17 +2332,55 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
                   : 'تعذر استخراج الأسئلة من الملف. حاول مرة أخرى.',
         );
       });
+    } finally {
+      if (generation == _jobGeneration) _fileRunInFlight = false;
     }
   }
 
-  /// Lands a generated quiz in the editable list, the same way extraction
-  /// lands: options and the marked key become form fields, essays are kept
-  /// exactly as read, and a question with no usable key is counted out loud
-  /// instead of silently keyed to the first option.
-  void _onAiGenerated(GeneratedQuizResult result, String sourceLabel) {
+  /// Lands a generated quiz in the editable list, the same way
+  /// extraction lands. A draft that moved on since generation started
+  /// is never overwritten, and a result whose count/types do not
+  /// match the request lands for review but cannot publish as asked.
+  _Landing _onAiGenerated(
+    GeneratedQuizResult result,
+    String sourceLabel, {
+    _DraftToken? token,
+    int expectedCount = 0,
+    Set<String> expectedTypes = const {},
+    bool force = false,
+  }) {
+    if (token != null && _memberChanged(token.memberId)) {
+      if (mounted) {
+        setState(
+          () => _error =
+              'فيه أسئلة اتولّدت لحساب تاني، فما نزلتش في المسودة دي.',
+        );
+      }
+      return _Landing.held;
+    }
+    if (!force && token != null && _isStale(token)) {
+      _holdPending(
+        _PendingLanding(
+          label:
+              'أسئلة $sourceLabel وصلت بعد ما عدّلت المسودة. تحطها مكان الأسئلة الحالية؟',
+          apply: () => _onAiGenerated(
+            result,
+            sourceLabel,
+            token: token,
+            expectedCount: expectedCount,
+            expectedTypes: expectedTypes,
+            force: true,
+          ),
+        ),
+      );
+      return _Landing.held;
+    }
     final drafts = <QuizQuestionDraft>[];
     var essays = 0;
     var needsReview = 0;
+    var droppedOptions = 0;
+    final droppedQuestions =
+        result.questions.length > 200 ? result.questions.length - 200 : 0;
     for (final question in result.questions.take(200)) {
       if (question.isEssay) {
         drafts.add(
@@ -1288,6 +2399,9 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       }
       final isTf = question.type == 'tf';
       final optionCount = isTf ? 2 : question.options.length.clamp(2, 8);
+      if (question.options.length > optionCount) {
+        droppedOptions += question.options.length - optionCount;
+      }
       final draft = QuizQuestionDraft(
         optionCount: optionCount,
         type: isTf ? 'tf' : 'mcq',
@@ -1298,63 +2412,101 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
         draft.options[index].text =
             index < question.options.length ? question.options[index] : '';
       }
-      // A key past the options the form can carry (more than eight, or a
-      // TF key beyond صح/خطأ) is not a key the maker can see selected:
-      // count it for review instead of silently publishing option one.
+      // A key past the options the form can carry (more than eight,
+      // or a TF key beyond صح/خطأ) is not a key the maker can see
+      // selected: flag it for review instead of publishing option one.
       final keyUsable = question.hasKey &&
           question.correctIndex >= 0 &&
           question.correctIndex < optionCount;
       draft.correctIndex = keyUsable ? question.correctIndex : 0;
-      if (!keyUsable) needsReview++;
+      if (!keyUsable) {
+        draft.keyNeedsReview = true;
+        needsReview++;
+      }
       drafts.add(draft);
     }
     if (drafts.isEmpty) {
-      setState(
-        () => _error =
-            'الذكاء الاصطناعي مرجّعش أسئلة صالحة. جرّب موضوعًا أوضح أو نصًا أطول.',
-      );
-      return;
+      if (mounted) {
+        setState(
+          () => _error =
+              'الذكاء الاصطناعي مرجّعش أسئلة صالحة. جرّب موضوعًا أوضح أو نصًا أطول.',
+        );
+      }
+      return _Landing.rejected;
     }
+    final wanted = expectedCount > 0 ? expectedCount : result.requestedCount;
+    final wrongTypes = expectedTypes.isEmpty
+        ? 0
+        : drafts.where((q) => !expectedTypes.contains(q.type)).length;
+    final mismatch = (wanted > 0 && drafts.length != wanted) || wrongTypes > 0;
+    _contentRevision++;
     for (final item in _questions) {
       item.dispose();
     }
-    setState(() {
-      if (!_aiTitleLocked &&
-          _titleController.text.trim().isEmpty &&
-          result.title.isNotEmpty) {
-        _titleController.text = result.title;
-      }
-      if (_descriptionController.text.trim().isEmpty &&
-          result.description.isNotEmpty) {
-        _descriptionController.text = result.description;
-      }
-      _questions
-        ..clear()
-        ..addAll(drafts);
-      _aiNote =
-          'اتولّد ${drafts.length} سؤال جديد من $sourceLabel — أسئلة جديدة مولّدة، مش مستخرجة من ملف'
-          '${result.partial && result.requestedCount > 0 ? ' (طلبت ${result.requestedCount}، والباقي ما كملش — تقدر تولّد تاني أو تضيف يدويًا)' : ''}'
-          '${needsReview > 0 ? '، و$needsReview سؤال محتاج مراجعة الإجابة الصح' : ''}'
-          '${essays > 0 ? '، منهم $essays سؤال مقالي تقدر تعدّل إجابته النموذجية' : ''}. راجعهم قبل النشر.';
-      _error = null;
-      _enteredDraft = true;
-    });
+    _applyingProgrammatic = true;
+    try {
+      setState(() {
+        if (!_aiTitleLocked &&
+            _titleController.text.trim().isEmpty &&
+            result.title.isNotEmpty) {
+          _titleController.text = result.title;
+        }
+        if (_descriptionController.text.trim().isEmpty &&
+            result.description.isNotEmpty) {
+          _descriptionController.text = result.description;
+        }
+        _questions
+          ..clear()
+          ..addAll(drafts);
+        _expectedResult = mismatch
+            ? _ExpectedResult(
+                count: wanted,
+                types: expectedTypes,
+                sourceLabel: sourceLabel,
+              )
+            : null;
+        _lastMismatch = _expectationMismatch;
+        _aiNote =
+            'اتولّد ${drafts.length} سؤال جديد من $sourceLabel — أسئلة جديدة مولّدة، مش مستخرجة من ملف'
+            '${wanted > 0 && drafts.length != wanted ? ' (طلبت $wanted سؤال، فالعدد مش مطابق لطلبك ومش هيتنشر غير لما يطابق أو تعتمد العدد الحالي)' : ''}'
+            '${wrongTypes > 0 ? '، وفيه $wrongTypes سؤال من نوع ما طلبتوش' : ''}'
+            '${droppedQuestions > 0 ? '، ورجع ${result.questions.length} سؤال فاتحط أول 200 بس (الحد الأقصى) و$droppedQuestions ما اتحطش' : ''}'
+            '${droppedOptions > 0 ? '، وفيه $droppedOptions اختيار زيادة عن اللي الشاشة بتعرضه ما اتحطش' : ''}'
+            '${needsReview > 0 ? '، و$needsReview سؤال محتاج مراجعة الإجابة الصح' : ''}'
+            '${essays > 0 ? '، منهم $essays سؤال مقالي تقدر تعدّل إجابته النموذجية' : ''}. راجعهم قبل النشر.';
+        _error = null;
+        _enteredDraft = true;
+      });
+    } finally {
+      _applyingProgrammatic = false;
+    }
     if (_aiTitleLocked) {
       unawaited(_nameWithAi(fallbackTitle: result.title.trim()));
     }
     _scheduleAutosave();
+    return _Landing.applied;
   }
 
   void _addQuestion() {
-    if (_questions.length >= 200) return;
+    if (_questions.length >= 200) {
+      setState(
+        () => _error = 'وصلت لحد 200 سؤال، وهو الحد الأقصى للاختبار الواحد.',
+      );
+      return;
+    }
     setState(() => _questions.add(QuizQuestionDraft()));
-    _scheduleAutosave();
+    _onStructuralChanged();
   }
 
   void _addEssayQuestion() {
-    if (_questions.length >= 200) return;
+    if (_questions.length >= 200) {
+      setState(
+        () => _error = 'وصلت لحد 200 سؤال، وهو الحد الأقصى للاختبار الواحد.',
+      );
+      return;
+    }
     setState(() => _questions.add(QuizQuestionDraft(type: 'essay')));
-    _scheduleAutosave();
+    _onStructuralChanged();
   }
 
   void _removeQuestion(int index) {
@@ -1362,105 +2514,130 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
     final item = _questions.removeAt(index);
     item.dispose();
     setState(() {});
-    _scheduleAutosave();
+    _onStructuralChanged();
   }
 
   /// Picks, crops and uploads the quiz cover through the signed slot.
   /// Fail-soft: any refusal leaves the quiz publishable without a cover
   /// and says so, instead of blocking the save on a picture.
   Future<void> _pickCover() async {
-    if (_coverBusy) return;
-    final FilePickerResult? picked;
+    // Guarded from the first tap: _coverBusy only starts at upload,
+    // and a second tap while the picker/crop sheet is open used to
+    // open the picker twice.
+    if (_coverBusy || _coverPicking || _saving) return;
+    final token = _token();
+    final coverRevision = _coverRevision;
+    bool stale() =>
+        token.epoch != _draftEpoch ||
+        coverRevision != _coverRevision ||
+        _memberChanged(token.memberId);
+    _coverPicking = true;
+    if (mounted) setState(() {});
     try {
-      picked = await FilePicker.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: ProfileImageRules.allowedExtensions,
-        allowMultiple: false,
-        withData: true,
-      );
-    } on PlatformException {
-      setState(
-        () => _coverNote =
-            'تعذر فتح اختيار الصور. الاختبار يقدر يتنشر من غير غلاف.',
-      );
-      return;
-    }
-    if (picked == null || picked.files.isEmpty || !mounted) return;
-    final file = picked.files.first;
-    final bytes = file.bytes;
-    if (bytes == null || bytes.isEmpty) {
-      setState(
-        () => _coverNote =
-            'تعذر قراءة الصورة من الجهاز. جرّب صورة تانية، أو انشر من غير غلاف.',
-      );
-      return;
-    }
-    final refusal = ProfileImageRules.validateSource(
-      fileName: file.name,
-      byteSize: bytes.length,
-    );
-    if (refusal != null) {
-      setState(() => _coverNote = refusal);
-      return;
-    }
-    final cropped = await QsSheet.show<ProfileCropResult>(
-      context,
-      builder: (_) =>
-          ProfileCropSheet(bytes: bytes, kind: ProfileImageKind.cover),
-    );
-    if (cropped == null || !mounted) return;
-    setState(() {
-      _coverBusy = true;
-      _coverNote = null;
-    });
-    try {
-      final prepared = await shrinkProfileImagePng(
-        cropped.bytes,
-        ProfileImageRules.coverMaxUploadBytes,
-      );
-      if (prepared.length > ProfileImageRules.coverMaxUploadBytes) {
-        throw const MobileSessionException(
-          'الصورة كبيرة زيادة حتى بعد تصغيرها. اختر صورة أصغر، أو انشر من غير غلاف.',
+      final FilePickerResult? picked;
+      try {
+        picked = await FilePicker.pickFiles(
+          type: FileType.custom,
+          allowedExtensions: ProfileImageRules.allowedExtensions,
+          allowMultiple: false,
+          withData: true,
         );
+      } on PlatformException {
+        if (mounted && !stale()) {
+          setState(
+            () => _coverNote =
+                'تعذر فتح اختيار الصور. الاختبار يقدر يتنشر من غير غلاف.',
+          );
+        }
+        return;
       }
-      final upload = await widget.repository.requestQuizCoverUpload(
-        mimeType: 'image/png',
-        byteSize: prepared.length,
-      );
-      await widget.repository.uploadProfileImageBytes(
-        upload: upload,
-        bytes: prepared,
-        mimeType: 'image/png',
-      );
-      if (!mounted) return;
-      setState(() {
-        _coverUrl = upload.publicUrl;
-        _coverNote = 'اترفع غلاف الاختبار. هيظهر على بطاقته بعد النشر.';
-      });
-      _scheduleAutosave();
-    } catch (error) {
-      if (mounted) {
+      if (picked == null || picked.files.isEmpty || !mounted || stale()) {
+        return;
+      }
+      final file = picked.files.first;
+      final bytes = file.bytes;
+      if (bytes == null || bytes.isEmpty) {
         setState(
-          () => _coverNote = error is MobileSessionException
-              ? error.message
-              : 'تعذر رفع الغلاف. الاختبار يقدر يتنشر من غيره، جرّب تاني بعدين.',
+          () => _coverNote =
+              'تعذر قراءة الصورة من الجهاز. جرّب صورة تانية، أو انشر من غير غلاف.',
         );
+        return;
+      }
+      final refusal = ProfileImageRules.validateSource(
+        fileName: file.name,
+        byteSize: bytes.length,
+      );
+      if (refusal != null) {
+        setState(() => _coverNote = refusal);
+        return;
+      }
+      final cropped = await QsSheet.show<ProfileCropResult>(
+        context,
+        builder: (_) =>
+            ProfileCropSheet(bytes: bytes, kind: ProfileImageKind.cover),
+      );
+      if (cropped == null || !mounted || stale()) return;
+      setState(() {
+        _coverBusy = true;
+        _coverNote = null;
+      });
+      try {
+        final prepared = await shrinkProfileImagePng(
+          cropped.bytes,
+          ProfileImageRules.coverMaxUploadBytes,
+        );
+        if (prepared.length > ProfileImageRules.coverMaxUploadBytes) {
+          throw const MobileSessionException(
+            'الصورة كبيرة زيادة حتى بعد تصغيرها. اختر صورة أصغر، أو انشر من غير غلاف.',
+          );
+        }
+        final upload = await widget.repository.requestQuizCoverUpload(
+          mimeType: 'image/png',
+          byteSize: prepared.length,
+        );
+        await widget.repository.uploadProfileImageBytes(
+          upload: upload,
+          bytes: prepared,
+          mimeType: 'image/png',
+        );
+        // The draft this cover was picked for may be gone (published,
+        // restored over, cover removed, account switched): its cover
+        // must not land on the draft now on screen.
+        if (!mounted || stale()) return;
+        setState(() {
+          _coverUrl = upload.publicUrl;
+          _coverNote = 'اترفع غلاف الاختبار. هيظهر على بطاقته بعد النشر.';
+        });
+        _scheduleAutosave();
+      } catch (error) {
+        if (mounted && !stale()) {
+          setState(
+            () => _coverNote = error is MobileSessionException
+                ? error.message
+                : 'تعذر رفع الغلاف. الاختبار يقدر يتنشر من غيره، جرّب تاني بعدين.',
+          );
+        }
+      } finally {
+        _coverBusy = false;
+        if (mounted) setState(() {});
       }
     } finally {
-      if (mounted) setState(() => _coverBusy = false);
+      _coverPicking = false;
+      if (mounted) setState(() {});
     }
   }
 
   /// «ولّد الاسم بالذكاء الاصطناعي»: locks the name field and hands the
   /// naming to the AI, which names the quiz once extraction/generation
   /// lands its questions (or right away, when questions are already here).
-  /// Pressing it again unlocks the field and the maker names it by hand.
+  /// Pressing it again unlocks the field — even while a suggestion is
+  /// in flight, whose landing then discards itself.
   void _toggleAiTitle() {
-    if (_titleBusy) return;
     if (_aiTitleLocked) {
       setState(() => _aiTitleLocked = false);
       return;
     }
+    if (_titleBusy) return;
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _aiTitleLocked = true;
@@ -1472,18 +2649,20 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
     if (hasQuestions) unawaited(_nameWithAi());
   }
 
-  /// Names the locked quiz from its landed questions through the worker's
-  /// quiz-title route, then unlocks the field so the maker can adjust the
-  /// name. A refused or empty suggestion falls back to the title the
-  /// extraction/generation itself carried; with neither, the field stays
-  /// locked and the maker is told to unlock and name it by hand.
-  Future<void> _nameWithAi({String fallbackTitle = ''}) async {
+  /// Names the locked quiz from its landed questions. The suggestion
+  /// is applied only to the draft it was asked for: same epoch, same
+  /// account, still locked, and the questions it read still the
+  /// questions on screen — otherwise it re-asks once for the current
+  /// questions instead of naming a draft it never saw.
+  Future<void> _nameWithAi({String fallbackTitle = '', int attempt = 0}) async {
     if (_titleBusy) return;
+    final token = _token();
     final summaries = _questions
         .map((question) => question.question.text.trim())
         .where((text) => text.isNotEmpty)
         .toList(growable: false);
     if (summaries.isEmpty) return;
+    final fingerprint = summaries.join('\u0000');
     setState(() => _titleBusy = true);
     var named = '';
     try {
@@ -1500,36 +2679,67 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       named = '';
     }
     if (!mounted) return;
-    // The maker may have unlocked while the suggestion was in flight; their
-    // hand wins and nothing is written over it.
-    if (!_aiTitleLocked) {
-      setState(() => _titleBusy = false);
+    _titleBusy = false;
+    // Unlocked by hand, a different draft, or a different account:
+    // nothing is written over any of them.
+    if (!_aiTitleLocked ||
+        token.epoch != _draftEpoch ||
+        _memberChanged(token.memberId)) {
+      setState(() {});
+      return;
+    }
+    final currentFingerprint = _questions
+        .map((question) => question.question.text.trim())
+        .where((text) => text.isNotEmpty)
+        .join('\u0000');
+    if (currentFingerprint != fingerprint) {
+      if (attempt < 1) {
+        unawaited(_nameWithAi(fallbackTitle: fallbackTitle, attempt: 1));
+      } else {
+        setState(
+          () => _error =
+              'الأسئلة اتغيرت أثناء توليد الاسم. اضغط زر الاسم تاني عشان يتولّد من الأسئلة الحالية، أو افتح الحقل واكتبه بنفسك.',
+        );
+      }
       return;
     }
     final chosen = named.length >= 2
         ? named
         : (fallbackTitle.trim().length >= 2 ? fallbackTitle.trim() : '');
-    setState(() {
-      _titleBusy = false;
-      if (chosen.isNotEmpty) {
-        _titleController.text = chosen;
-        _aiTitleLocked = false;
-        _error = null;
-      } else {
-        _error =
-            'الذكاء الاصطناعي ما عرفش يسمّي الاختبار دلوقتي. اضغط زر الاسم تاني عشان تفتح الحقل وتكتبه بنفسك.';
-      }
-    });
+    _applyingProgrammatic = true;
+    try {
+      setState(() {
+        if (chosen.isNotEmpty) {
+          _titleController.text = chosen;
+          _aiTitleLocked = false;
+          _error = null;
+        } else {
+          _error =
+              'الذكاء الاصطناعي ما عرفش يسمّي الاختبار دلوقتي. اضغط زر الاسم تاني عشان تفتح الحقل وتكتبه بنفسك.';
+        }
+      });
+    } finally {
+      _applyingProgrammatic = false;
+    }
     if (chosen.isNotEmpty) _scheduleAutosave();
   }
 
   /// The draft behind the chooser already holds work worth offering
   /// back before a new method replaces its questions.
-  bool get _hasDraft =>
-      _titleController.text.trim().isNotEmpty ||
-      _questions.any((question) => question.question.text.trim().isNotEmpty);
+  bool get _hasDraft => _formHasContent;
 
   void _backToChooser() {
+    // Backing out mid-save/cover/title/AI-generation and starting
+    // over is how a landing overwrote the next draft. A file job is
+    // the exception: it keeps running on the worker, the chooser
+    // shows it, and its landing is held if the draft moves on.
+    if (_saving || _loadingDraft || _coverPicking || _coverBusy || _titleBusy) {
+      setState(
+        () => _error =
+            _publishBlocker ?? 'استنى العملية اللي شغالة تخلص قبل ما ترجع.',
+      );
+      return;
+    }
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() => _enteredDraft = false);
   }
@@ -1538,6 +2748,20 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
   /// only that screen. Manual is the draft screen itself; the others
   /// are pushed routes that return their questions here.
   void _selectMethod(QuizCreationMethod method) {
+    if (method != QuizCreationMethod.manual &&
+        (_extracting || _fileRunInFlight || _aiGenerating)) {
+      setState(
+        () => _error =
+            'لسه فيه عملية شغالة. استنى أسئلتها توصل قبل ما تبدأ طريقة تانية.',
+      );
+      return;
+    }
+    if (_navigationBusy && method != QuizCreationMethod.manual) {
+      setState(
+        () => _error = _publishBlocker ?? 'استنى العملية اللي شغالة تخلص الأول.',
+      );
+      return;
+    }
     switch (method) {
       case QuizCreationMethod.fileExtraction:
         _openFilePage('literal');
@@ -1552,14 +2776,59 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
     }
   }
 
-  /// Opens one AI source's own screen. Backing out returns nothing and
-  /// preserves both the draft and what was typed on that screen (it
-  /// lives in [_aiDraft]); a generated result lands in the draft and
-  /// walks the maker into it for review.
+  /// Opens one AI source's own screen. Backing out preserves the
+  /// draft and the typed input; backing out mid-generation keeps the
+  /// request running under the creator, and its questions are held
+  /// for the maker when they arrive instead of vanishing with the
+  /// page or landing over newer work.
   Future<void> _openAiPage(QuizCreationMethod method) async {
-    if (_isEditing || _extracting) return;
+    if (_isEditing || _extracting || _aiGenerating || _navigationBusy) return;
     FocusManager.instance.primaryFocus?.unfocus();
-    final generator = widget.aiGenerator ?? MobileAiService();
+    final sourceLabel = switch (method) {
+      QuizCreationMethod.pastedText => 'النص الملصق',
+      QuizCreationMethod.voice => 'التسجيل الصوتي',
+      _ => 'الموضوع',
+    };
+    _aiPageOpen = true;
+    final pageGeneration = ++_aiPageGeneration;
+    bool pageStillOpen() => _aiPageOpen && pageGeneration == _aiPageGeneration;
+    final generator = _CreatorAiGenerator(
+      inner: widget.aiGenerator ?? MobileAiService(),
+      onStart: (count, types) {
+        _aiRequest = (count: count, types: types, token: _token());
+        if (mounted) setState(() => _aiGenerating = true);
+      },
+      onResult: (result) {
+        final request = _aiRequest;
+        if (mounted) setState(() => _aiGenerating = false);
+        if (pageStillOpen()) return;
+        // The maker backed out while this ran: land or hold it here.
+        _onAiGenerated(
+          result,
+          sourceLabel,
+          token: request?.token,
+          expectedCount: request?.count ?? 0,
+          expectedTypes: request?.types ?? const {},
+        );
+      },
+      onError: (error) {
+        if (mounted) setState(() => _aiGenerating = false);
+        if (!pageStillOpen() && mounted) {
+          setState(
+            () => _error = error is MobileSessionException
+                ? error.message
+                : 'تعذر توليد الأسئلة الآن. حاول مرة أخرى بعد لحظات.',
+          );
+        }
+      },
+      onTranscribed: (text) {
+        if (pageStillOpen()) return;
+        // Transcription finished after backing out: keep the words
+        // in the voice draft instead of dropping them.
+        final current = _aiDraft.transcript.text.trim();
+        _aiDraft.transcript.text = current.isEmpty ? text : '$current\n$text';
+      },
+    );
     final result = await Navigator.of(context).push<QuizAiGenerationResult>(
       QsRoute(
         builder: (_) => switch (method) {
@@ -1587,8 +2856,25 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
         },
       ),
     );
-    if (!mounted || result == null) return;
-    _onAiGenerated(result.result, result.sourceLabel);
+    if (pageGeneration == _aiPageGeneration) _aiPageOpen = false;
+    if (!mounted) return;
+    if (result == null) {
+      if (_aiGenerating) {
+        setState(
+          () => _error =
+              'التوليد لسه شغال في الخلفية. أسئلته هتوصلك هنا لما تخلص، ومش هتنزل فوق مسودة عدّلتها.',
+        );
+      }
+      return;
+    }
+    final request = _aiRequest;
+    _onAiGenerated(
+      result.result,
+      result.sourceLabel,
+      token: request?.token,
+      expectedCount: request?.count ?? 0,
+      expectedTypes: request?.types ?? const {},
+    );
   }
 
   @override
@@ -1611,18 +2897,21 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       essayGradingMode: _essayGradingMode,
       onEssayGradingModeChanged: (mode) {
         setState(() => _essayGradingMode = mode);
-        _scheduleAutosave();
+        _onFormChanged();
       },
       coverUrl: _coverUrl,
-      coverBusy: _coverBusy,
+      coverBusy: _coverBusy || _coverPicking,
       coverNote: _coverNote,
       onPickCover: _pickCover,
       onRemoveCover: () {
+        // Bumping the revision strands any cover upload still in
+        // flight: removing the cover is the maker's last word.
+        _coverRevision++;
         setState(() {
           _coverUrl = '';
           _coverNote = null;
         });
-        _scheduleAutosave();
+        _onFormChanged();
       },
       onToggleAiTitle: _isEditing ? null : _toggleAiTitle,
       aiTitleLocked: _aiTitleLocked,
@@ -1632,7 +2921,8 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       restorableDraft: _restorableDraft,
       onRestoreDraft: _restoreDraft,
       onDiscardDraft: _discardDraft,
-      onFormChanged: _scheduleAutosave,
+      onFormChanged: _onFormChanged,
+      onStructuralChanged: _onStructuralChanged,
       questions: _questions,
       saving: _saving || _loadingDraft,
       error: _error,
@@ -1643,7 +2933,7 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       landedSignal: _landedSignal,
       // Asks the worker again about the job the screen is holding,
       // without another upload.
-      onResumeJob: _extracting ? _resumeStoredJob : null,
+      onResumeJob: _extracting && !_resumeInFlight ? _resumeStoredJob : null,
       onAddQuestion: _addQuestion,
       onAddEssayQuestion: _addEssayQuestion,
       onRemoveQuestion: _removeQuestion,
@@ -1679,6 +2969,30 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
                   ),
                 ],
               ),
+            ),
+          if (_pendingLandings.isNotEmpty)
+            _PendingLandingBanner(
+              landing: _pendingLandings.first,
+              moreCount: _pendingLandings.length - 1,
+              onApply: () {
+                final landing = _pendingLandings.first;
+                setState(() => _pendingLandings.removeAt(0));
+                landing.apply();
+              },
+              onDiscard: () {
+                final landing = _pendingLandings.first;
+                setState(() => _pendingLandings.removeAt(0));
+                landing.discard?.call();
+              },
+            ),
+          if (_expectationMismatch != null)
+            _ExpectationBanner(
+              message: _expectationMismatch!,
+              onAccept: () => setState(() {
+                _expectedResult = null;
+                _lastMismatch = null;
+                _error = null;
+              }),
             ),
           Expanded(
             child: AnimatedSwitcher(
@@ -1721,7 +3035,10 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
                         uploadProgress: _uploadProgress,
                         extractionNote: _extractionNote,
                         error: _error,
-                        onResumeJob: _extracting ? _resumeStoredJob : null,
+                        onResumeJob:
+                            _extracting && !_resumeInFlight
+                                ? _resumeStoredJob
+                                : null,
                         hasDraft: _hasDraft,
                         onContinueDraft: () =>
                             setState(() => _enteredDraft = true),
@@ -1733,6 +3050,128 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
                       ),
                     ),
             ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Questions that arrived after the draft moved on, waiting for the
+/// maker's explicit say-so. Nothing here lands on its own.
+class _PendingLandingBanner extends StatelessWidget {
+  const _PendingLandingBanner({
+    required this.landing,
+    required this.moreCount,
+    required this.onApply,
+    required this.onDiscard,
+  });
+
+  final _PendingLanding landing;
+  final int moreCount;
+  final VoidCallback onApply;
+  final VoidCallback onDiscard;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(
+        QsSpace.page,
+        QsSpace.sm,
+        QsSpace.page,
+        QsSpace.sm,
+      ),
+      decoration: BoxDecoration(
+        color: t.accent.withValues(alpha: t.isDark ? .14 : .08),
+        border: Border(bottom: BorderSide(color: t.line)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.fact_check_outlined, size: 18, color: t.accent),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: Text(
+                  moreCount > 0
+                      ? '${landing.label} وفيه $moreCount نتيجة تانية مستنية بعدها.'
+                      : landing.label,
+                  style: QsType.small(t).copyWith(height: 1.6),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: QsSpace.sm),
+          Row(
+            children: [
+              Expanded(
+                child: QsPrimaryButton(
+                  label: 'حطها في المسودة',
+                  height: 44,
+                  icon: Icons.check_rounded,
+                  onPressed: onApply,
+                ),
+              ),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: QsGhostButton(
+                  label: 'تجاهلها',
+                  height: 44,
+                  icon: Icons.delete_outline_rounded,
+                  onPressed: onDiscard,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The exact-count/types debt, with the maker's explicit override.
+class _ExpectationBanner extends StatelessWidget {
+  const _ExpectationBanner({required this.message, required this.onAccept});
+
+  final String message;
+  final VoidCallback onAccept;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(
+        QsSpace.page,
+        QsSpace.sm,
+        QsSpace.page,
+        QsSpace.sm,
+      ),
+      decoration: BoxDecoration(
+        color: t.brick.withValues(alpha: t.isDark ? .16 : .08),
+        border: Border(bottom: BorderSide(color: t.line)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.error_outline_rounded, size: 18, color: t.brick),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: Text(message, style: QsType.small(t).copyWith(height: 1.6)),
+              ),
+            ],
+          ),
+          const SizedBox(height: QsSpace.sm),
+          QsGhostButton(
+            label: 'اعتمد العدد والأنواع الحالية',
+            height: 44,
+            icon: Icons.check_rounded,
+            onPressed: onAccept,
           ),
         ],
       ),
@@ -1777,6 +3216,7 @@ class QuizCreatorForm extends StatefulWidget {
     this.onRestoreDraft,
     this.onDiscardDraft,
     this.onFormChanged,
+    this.onStructuralChanged,
     required this.questions,
     required this.saving,
     required this.error,
@@ -1829,6 +3269,10 @@ class QuizCreatorForm extends StatefulWidget {
   final VoidCallback? onRestoreDraft;
   final Future<void> Function()? onDiscardDraft;
   final VoidCallback? onFormChanged;
+
+  /// Structural edits (type/key/figure) the text controllers do not
+  /// carry. Falls back to [onFormChanged] in a capture.
+  final VoidCallback? onStructuralChanged;
   final List<QuizQuestionDraft> questions;
   final bool saving;
   final String? error;
@@ -2092,6 +3536,7 @@ class _QuizCreatorFormState extends State<QuizCreatorForm>
   /// to the step that owns it, with the reason, instead of a dead save.
   /// The screen re-checks everything before it writes, as before.
   void _publish() {
+    if (widget.saving) return;
     if (!_named) {
       _goTo(0);
       setState(
@@ -2147,7 +3592,7 @@ class _QuizCreatorFormState extends State<QuizCreatorForm>
               valueListenable: _headerRevision,
               builder: (context, _, __) => _CreatorHeader(
                 editing: widget.editing,
-                onBack: widget.onBack,
+                onBack: widget.saving ? null : widget.onBack,
                 labels: _stepLabels,
                 step: _step,
                 furthestStep: _furthestStep,
@@ -2171,7 +3616,12 @@ class _QuizCreatorFormState extends State<QuizCreatorForm>
                 onRefresh: widget.onResumeJob,
               ),
             Expanded(
-              child: Stack(
+              child: IgnorePointer(
+                // While the save is in flight the form is read-only:
+                // edits made now would either publish half-typed or
+                // be reset away with the published quiz.
+                ignoring: widget.saving,
+                child: Stack(
                 fit: StackFit.expand,
                 children: [
                   for (var i = 0; i < _stepCount; i++)
@@ -2241,6 +3691,7 @@ class _QuizCreatorFormState extends State<QuizCreatorForm>
                     ),
                   ),
                 ],
+                ),
               ),
             ),
             if (_stepError != null || widget.error != null)
@@ -3180,7 +4631,7 @@ class _QuestionsStep extends StatelessWidget {
                 state: form.questions[index],
                 canRemove: form.questions.length > 1,
                 onRemove: () => form.onRemoveQuestion(index),
-                onChanged: form.onFormChanged,
+                onChanged: form.onStructuralChanged ?? form.onFormChanged,
               ),
             ),
           ),
@@ -3192,7 +4643,8 @@ class _QuestionsStep extends StatelessWidget {
                 child: QsGhostButton(
                   label: 'إضافة سؤال اختيار',
                   icon: Icons.add_rounded,
-                  onPressed: form.onAddQuestion,
+                  onPressed:
+                      form.questions.length >= 200 ? null : form.onAddQuestion,
                 ),
               ),
               if (form.onAddEssayQuestion != null) ...[
@@ -3201,13 +4653,22 @@ class _QuestionsStep extends StatelessWidget {
                   child: QsGhostButton(
                     label: 'إضافة سؤال مقالي',
                     icon: Icons.edit_note_rounded,
-                    onPressed: form.onAddEssayQuestion,
+                    onPressed: form.questions.length >= 200
+                        ? null
+                        : form.onAddEssayQuestion,
                   ),
                 ),
               ],
             ],
           ),
         ),
+        if (form.questions.length >= 200) ...[
+          const SizedBox(height: QsSpace.sm),
+          Text(
+            'وصلت لحد 200 سؤال، وهو الحد الأقصى للاختبار الواحد. احذف سؤال عشان تضيف غيره.',
+            style: QsType.micro(t).copyWith(height: 1.55),
+          ),
+        ],
       ],
     );
   }
@@ -3675,12 +5136,26 @@ class _QuestionCardState extends State<_QuestionCard> {
   static const _letters = ['أ', 'ب', 'ج', 'د', 'هـ', 'و', 'ز', 'ح'];
 
   bool _wasComplete = false;
+  final Set<TextEditingController> _listened = <TextEditingController>{};
 
   List<TextEditingController> get _controllers => [
         widget.state.question,
         widget.state.modelAnswer,
         ...widget.state.options,
       ];
+
+  void _syncListeners() {
+    final wanted = _controllers.toSet();
+    for (final controller in _listened.difference(wanted)) {
+      controller.removeListener(_onDraftChanged);
+    }
+    for (final controller in wanted.difference(_listened)) {
+      controller.addListener(_onDraftChanged);
+    }
+    _listened
+      ..clear()
+      ..addAll(wanted);
+  }
 
   void _onDraftChanged() {
     // Only the مكتمل/ناقص pill is live: rebuild this card alone when
@@ -3696,32 +5171,21 @@ class _QuestionCardState extends State<_QuestionCard> {
   void initState() {
     super.initState();
     _wasComplete = widget.state.isComplete;
-    for (final c in _controllers) {
-      c.addListener(_onDraftChanged);
-    }
+    _syncListeners();
   }
 
   @override
   void didUpdateWidget(covariant _QuestionCard oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.state != widget.state) {
-      for (final c in [
-        oldWidget.state.question,
-        oldWidget.state.modelAnswer,
-        ...oldWidget.state.options,
-      ]) {
-        c.removeListener(_onDraftChanged);
-      }
       _wasComplete = widget.state.isComplete;
-      for (final c in _controllers) {
-        c.addListener(_onDraftChanged);
-      }
     }
+    _syncListeners();
   }
 
   @override
   void dispose() {
-    for (final c in _controllers) {
+    for (final c in _listened) {
       c.removeListener(_onDraftChanged);
     }
     super.dispose();
@@ -3832,16 +5296,9 @@ class _QuestionCardState extends State<_QuestionCard> {
                     label: label,
                     selected: state.type == value,
                     onTap: () => setState(() {
-                      state.type = value;
-                      if (value == 'tf') {
-                        if (state.options[0].text.trim().isEmpty) {
-                          state.options[0].text = 'صح';
-                        }
-                        if (state.options[1].text.trim().isEmpty) {
-                          state.options[1].text = 'خطأ';
-                        }
-                        if (state.correctIndex > 1) state.correctIndex = 0;
-                      }
+                      state.setType(value);
+                      _syncListeners();
+                      _wasComplete = state.isComplete;
                       widget.onChanged?.call();
                     }),
                   ),
@@ -3886,7 +5343,7 @@ class _QuestionCardState extends State<_QuestionCard> {
               ],
             ),
             const SizedBox(height: QsSpace.sm),
-            for (var index = 0; index < state.options.length; index++)
+            for (var index = 0; index < state.visibleOptionCount; index++)
               Padding(
                 padding: const EdgeInsets.only(bottom: QsSpace.sm),
                 child: Row(
@@ -3894,7 +5351,11 @@ class _QuestionCardState extends State<_QuestionCard> {
                     QsPressable(
                       borderRadius: 999,
                       onTap: () {
-                        setState(() => state.correctIndex = index);
+                        setState(() {
+                          state.correctIndex = index;
+                          state.keyNeedsReview = false;
+                          _wasComplete = state.isComplete;
+                        });
                         widget.onChanged?.call();
                       },
                       semanticLabel: 'الاختيار ${index + 1} هو الإجابة الصحيحة',
@@ -3950,6 +5411,40 @@ class _QuestionCardState extends State<_QuestionCard> {
                   ],
                 ),
               ),
+            if (state.keyNeedsReview) ...[
+              const SizedBox(height: QsSpace.xs),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    Icons.error_outline_rounded,
+                    size: 16,
+                    color: t.brick,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'الإجابة الصح للسؤال ده محتاجة مراجعة: اضغط حرف الاختيار الصحيح.',
+                      style: QsType.micro(t).copyWith(height: 1.55),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+            if (state.droppedOptionCount > 0) ...[
+              const SizedBox(height: QsSpace.xs),
+              Text(
+                'السؤال ده كان فيه ${state.droppedOptionCount} اختيار زيادة عن اللي الشاشة بتعرضه، وما اتحطش.',
+                style: QsType.micro(t).copyWith(height: 1.55),
+              ),
+            ],
+            if (state.type != 'tf' && state.options.length >= 8) ...[
+              const SizedBox(height: QsSpace.xs),
+              Text(
+                'الحد الأقصى 8 اختيارات للسؤال الواحد.',
+                style: QsType.micro(t).copyWith(height: 1.55),
+              ),
+            ],
           ],
         ],
       ),
@@ -4038,6 +5533,13 @@ class _DraftRestoreCard extends StatelessWidget {
                       '«$title» — ${draft.questions.length} سؤال. تكمل من مكان ما وقفت؟',
                       style: QsType.small(t).copyWith(height: 1.6),
                     ),
+                    if (draft.truncationNotice != null) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        draft.truncationNotice!,
+                        style: QsType.micro(t).copyWith(height: 1.55),
+                      ),
+                    ],
                   ],
                 ),
               ),

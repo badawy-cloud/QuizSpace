@@ -138,7 +138,7 @@ void main() {
     expect(stored, isNull, reason: 'a finished job was left stored for next time');
   });
 
-  testWidgets('a job older than the retention window is dropped, not resumed',
+  testWidgets('a completed job older than retention still lands its questions',
       (tester) async {
     await _storeJob();
     final fake = _FakeExtraction(_job(
@@ -151,11 +151,31 @@ void main() {
 
     await _open(tester, fake);
 
-    // Nothing landed, so the maker is still on the method chooser,
-    // where the expiry is said in words.
+    // The questions are in the completed job itself; the uploaded
+    // file's 3-hour retention no longer matters, so paid work is
+    // not thrown away for being read late.
+    final form = tester.widget<QuizCreatorForm>(find.byType(QuizCreatorForm));
+    expect(
+        form.questions
+            .map((question) => question.question.text.trim())
+            .where((text) => text.isNotEmpty),
+        contains(_question),
+        reason: 'a completed job must land even past the file retention');
+    final stored = await const ExtractionJobStore().read(_member);
+    expect(stored, isNull, reason: 'a landed job should not be resumed again');
+  });
+
+  testWidgets('an unfinished job older than retention is dropped, not resumed',
+      (tester) async {
+    await _storeJob();
+    final fake = _FakeExtraction(_job(
+      status: 'processing',
+      age: const Duration(hours: 4),
+    ));
+
+    await _open(tester, fake);
+
     expect(find.byType(QuizCreationChooserScreen), findsOneWidget);
-    expect(find.text(_question), findsNothing,
-        reason: 'a job whose file is gone must not land its questions');
     expect(find.text(extractionJobExpiredMessage), findsWidgets,
         reason: 'the member has to be told the file expired and to upload again');
     final stored = await const ExtractionJobStore().read(_member);
