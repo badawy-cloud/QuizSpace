@@ -1183,14 +1183,19 @@ class _NativeAppShellState extends State<NativeAppShell>
         },
         drawer: Drawer(
           width: 300,
-          backgroundColor: t.paperRaised,
+          backgroundColor: const Color(0xFF101014),
           shape: const RoundedRectangleBorder(
             borderRadius: BorderRadiusDirectional.only(
               topEnd: Radius.circular(QsRadius.cardLarge),
               bottomEnd: Radius.circular(QsRadius.cardLarge),
             ),
           ),
-          child: QsNavDrawer(
+          child: Theme(
+            data: Theme.of(context).copyWith(
+              brightness: Brightness.dark,
+              extensions: const [QsTokens.dark],
+            ),
+            child: QsNavDrawer(
             key: ValueKey(_drawerOpenCount),
             groups: [
               for (final (label, ids) in _drawerGroups)
@@ -1248,6 +1253,7 @@ class _NativeAppShellState extends State<NativeAppShell>
               ));
             },
             versionLabel: _versionLabel,
+            ),
           ),
         ),
         // Only the bar's own tabs have a bar to cover the system gesture
