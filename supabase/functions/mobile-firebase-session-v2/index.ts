@@ -1743,6 +1743,10 @@ const PARITY_ERROR_STATUS: Record<string, number> = {
   referral_cap: 409,
   referral_not_found: 404,
   season_full: 409,
+  study_subject_limit: 409,
+  study_material_limit: 409,
+  study_explanation_limit: 409,
+  study_subject_over_plan: 409,
 };
 
 function parityFailure(code: string): Response {
@@ -2399,6 +2403,179 @@ async function studyTimetable(
     p_done: body.done,
   }));
   return { done_item: row };
+}
+
+// --- Study hub v2 («مذاكرتي»): monthly subjects/materials/explanations -----
+// Storage + plan caps/retention live in the DB RPCs (20270101160000); this
+// layer only validates shape and passes the verified actor uid. AI
+// explanation generation stays on the Cosmo gateway and quiz creation on
+// the create path — nothing here generates member content.
+const STUDY_HUB_ACTIONS = [
+  "study_hub_get",
+  "study_subject_upsert",
+  "study_subject_delete",
+  "study_material_add",
+  "study_material_delete",
+  "study_explanation_add",
+  "study_explanation_delete",
+  "study_month_focus_set",
+] as const;
+type StudyHubAction = (typeof STUDY_HUB_ACTIONS)[number];
+
+function studyUuid(value: unknown): string | null {
+  return typeof value === "string"
+    && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
+    ? value
+    : null;
+}
+
+function studyText(value: unknown, maxLength: number): string | null {
+  // No silent truncation of member text: over-long input is a validation
+  // error, matching the RPC checks.
+  return typeof value === "string" && value.length <= maxLength ? value : null;
+}
+
+async function studyHubInner(
+  context: ServiceContext,
+  appUid: string,
+  action: StudyHubAction,
+  body: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  await parityRateLimit(context, appUid, action, action === "study_hub_get" ? 120 : 60, 60);
+  if (action === "study_hub_get") {
+    const month = body.month == null ? null : boundedString(body.month, 7);
+    if (month !== null && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+      throw new Error("validation");
+    }
+    return asObject(await rpcFor(context, "study_hub_get_for", {
+      p_actor_uid: appUid,
+      p_month: month,
+    }));
+  }
+  if (action === "study_subject_upsert") {
+    const subjectId = body.subject_id == null ? null : studyUuid(body.subject_id);
+    const name = studyText(body.name, 120);
+    const month = boundedString(body.target_month, 7);
+    const examDate = body.exam_date == null ? null : boundedString(body.exam_date, 10);
+    if ((body.subject_id != null && subjectId === null) || !name?.trim()
+      || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)
+      || (examDate !== null && !/^\d{4}-\d{2}-\d{2}$/.test(examDate))) {
+      throw new Error("validation");
+    }
+    const saved = asObject(await rpcFor(context, "study_subject_upsert_for", {
+      p_actor_uid: appUid,
+      p_subject_id: subjectId,
+      p_name: name,
+      p_target_month: month,
+      p_exam_date: examDate,
+      p_color_key: boundedString(body.color_key, 20) || "turquoise",
+      p_icon_key: boundedString(body.icon_key, 20) || "book",
+      p_sort_order: Number.isInteger(body.sort_order) ? body.sort_order : 0,
+      p_archived: body.archived === true,
+    }));
+    return { subject: saved };
+  }
+  if (action === "study_subject_delete" || action === "study_material_delete"
+    || action === "study_explanation_delete") {
+    const id = studyUuid(body.subject_id ?? body.material_id ?? body.explanation_id);
+    if (!id) throw new Error("validation");
+    const rpc = action === "study_subject_delete"
+      ? ["study_subject_delete_for", "p_subject_id"]
+      : action === "study_material_delete"
+        ? ["study_material_delete_for", "p_material_id"]
+        : ["study_explanation_delete_for", "p_explanation_id"];
+    return asObject(await rpcFor(context, rpc[0], {
+      p_actor_uid: appUid,
+      [rpc[1]]: id,
+    }));
+  }
+  if (action === "study_material_add") {
+    const subjectId = studyUuid(body.subject_id);
+    const kind = boundedString(body.kind, 10);
+    const title = studyText(body.title, 200);
+    const sourceRef = body.source_ref == null ? null : studyText(body.source_ref, 500);
+    const note = body.note == null ? null : studyText(body.note, 2000);
+    if (!subjectId || !["file", "quiz", "note", "link"].includes(kind)
+      || !title?.trim()
+      || (body.source_ref != null && sourceRef === null)
+      || (body.note != null && note === null)) {
+      throw new Error("validation");
+    }
+    const saved = asObject(await rpcFor(context, "study_material_add_for", {
+      p_actor_uid: appUid,
+      p_subject_id: subjectId,
+      p_kind: kind,
+      p_title: title,
+      p_source_ref: sourceRef,
+      p_note: note,
+    }));
+    return { material: saved };
+  }
+  if (action === "study_explanation_add") {
+    const subjectId = studyUuid(body.subject_id);
+    const materialId = body.material_id == null ? null : studyUuid(body.material_id);
+    const title = studyText(body.title, 200);
+    const bodyMd = studyText(body.body_md, 32768);
+    const sourceKind = boundedString(body.source_kind, 10) || "cosmo";
+    const jobRef = body.cosmo_job_ref == null ? null : studyText(body.cosmo_job_ref, 200);
+    if (!subjectId || (body.material_id != null && materialId === null)
+      || !title?.trim() || !bodyMd?.trim()
+      || !["cosmo", "manual"].includes(sourceKind)
+      || (body.cosmo_job_ref != null && jobRef === null)) {
+      throw new Error("validation");
+    }
+    const saved = asObject(await rpcFor(context, "study_explanation_add_for", {
+      p_actor_uid: appUid,
+      p_subject_id: subjectId,
+      p_title: title,
+      p_body_md: bodyMd,
+      p_source_kind: sourceKind,
+      p_cosmo_job_ref: jobRef,
+      p_material_id: materialId,
+    }));
+    return { explanation: saved };
+  }
+  // study_month_focus_set
+  const month = boundedString(body.month, 7);
+  const focus = studyText(body.focus ?? "", 500);
+  const goal = body.goal_quizzes == null ? null : Number(body.goal_quizzes);
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || focus === null
+    || (goal !== null && (!Number.isInteger(goal) || goal < 0 || goal > 1000))) {
+    throw new Error("validation");
+  }
+  const saved = asObject(await rpcFor(context, "study_month_focus_set_for", {
+    p_actor_uid: appUid,
+    p_month: month,
+    p_focus: focus,
+    p_goal_quizzes: goal,
+  }));
+  return { month_focus: saved };
+}
+
+async function studyHub(
+  context: ServiceContext,
+  appUid: string,
+  action: StudyHubAction,
+  body: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  try {
+    return await studyHubInner(context, appUid, action, body);
+  } catch (error) {
+    // Surface the DB's typed refusals so the app can show the upgrade
+    // message for plan caps instead of a generic conflict.
+    const refusal = rpcRefusal(error);
+    for (const code of [
+      "study_subject_limit", "study_material_limit",
+      "study_explanation_limit", "study_subject_over_plan",
+      "not_found", "not_authenticated",
+    ]) {
+      if (refusal.includes(code)) {
+        throw new Error(code === "not_authenticated" ? "forbidden" : code);
+      }
+    }
+    if (refusal.startsWith("invalid_")) throw new Error("validation");
+    throw error;
+  }
 }
 
 async function loadVipWeeklyLeaderboard(
@@ -9694,6 +9871,10 @@ Deno.serve(async (request: Request) => {
 
     if (action === "study_timetable_get" || action === "study_timetable_save" || action === "study_timetable_set_done") {
       return response(await studyTimetable(context, identity.uid, action, body));
+    }
+
+    if ((STUDY_HUB_ACTIONS as readonly string[]).includes(action)) {
+      return response(await studyHub(context, identity.uid, action as StudyHubAction, body));
     }
 
     if (action === "vip_weekly_leaderboard") {

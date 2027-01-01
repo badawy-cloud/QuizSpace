@@ -1,0 +1,59 @@
+name: DB apply 20270101 study hub v2 subjects + caps (one-off)
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'supabase/migrations/20270101160000_study_hub_v2_subjects.sql'
+      - '.github/workflows/db-apply-20270101-study-hub-v2.yml'
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply and verify
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          # Same shape as db-apply-20270101-study-hub.yml. No secrets printed.
+          set -uo pipefail
+          ref=eqfrxrsstatryaetgerw
+          api="https://api.supabase.com/v1/projects/${ref}"
+          fail=0
+          sqlq() {
+            local label="$1" src="$2" is_file="${3:-0}" code
+            if [ "$is_file" = "1" ]; then jq -Rs '{query: .}' < "$src" > /tmp/body.json
+            else printf '%s' "$src" | jq -Rs '{query: .}' > /tmp/body.json; fi
+            code=$(curl -sS -o /tmp/m.out -w '%{http_code}' -X POST "${api}/database/query" \
+              -H "Authorization: Bearer ${SUPABASE_ACCESS_TOKEN}" -H 'Content-Type: application/json' \
+              --data @/tmp/body.json)
+            echo "HTTP ${code}  ${label}"; head -c 4000 /tmp/m.out; echo
+            case "$code" in 2*) ;; *) fail=1 ;; esac
+          }
+          echo "########## 1. apply 20270101160000"
+          sqlq "apply" supabase/migrations/20270101160000_study_hub_v2_subjects.sql 1
+          echo "########## 2. verify live"
+          sqlq "verify" "select jsonb_build_object(
+           'tables', to_regclass('public.study_subjects') is not null and to_regclass('public.study_materials') is not null and to_regclass('public.study_explanations') is not null and to_regclass('public.study_month_focus') is not null,
+           'rls_enabled', (select bool_and(relrowsecurity) from pg_class where oid in ('public.study_subjects'::regclass,'public.study_materials'::regclass,'public.study_explanations'::regclass,'public.study_month_focus'::regclass)),
+           'own_select_policies', (select count(*) = 4 from pg_policies where schemaname='public' and tablename in ('study_subjects','study_materials','study_explanations','study_month_focus') and cmd='SELECT' and qual like '%auth.uid()%'),
+           'anon_nothing', not has_table_privilege('anon','public.study_subjects','select') and not has_table_privilege('anon','public.study_explanations','select'),
+           'authenticated_no_direct_write', not has_table_privilege('authenticated','public.study_subjects','insert') and not has_table_privilege('authenticated','public.study_materials','insert') and not has_table_privilege('authenticated','public.study_explanations','insert') and not has_table_privilege('authenticated','public.study_month_focus','insert'),
+           'web_rpc_authenticated', has_function_privilege('authenticated','public.study_hub_get(text)','execute') and has_function_privilege('authenticated','public.study_subject_upsert(uuid,text,text,date,text,text,integer,boolean)','execute') and has_function_privilege('authenticated','public.study_material_add(uuid,text,text,text,text)','execute') and has_function_privilege('authenticated','public.study_explanation_add(uuid,text,text,text,text,uuid)','execute') and has_function_privilege('authenticated','public.study_month_focus_set(text,text,integer)','execute'),
+           'web_rpc_not_anon', not has_function_privilege('anon','public.study_hub_get(text)','execute'),
+           'for_twins_service_only', has_function_privilege('service_role','public.study_hub_get_for(text,text)','execute') and not has_function_privilege('authenticated','public.study_hub_get_for(text,text)','execute') and not has_function_privilege('authenticated','public.study_subject_upsert_for(text,uuid,text,text,date,text,text,integer,boolean)','execute') and not has_function_privilege('authenticated','public.study_explanation_add_for(text,uuid,text,text,text,text,uuid)','execute'),
+           'prune_service_only', has_function_privilege('service_role','public.study_prune_expired()','execute') and not has_function_privilege('authenticated','public.study_prune_expired()','execute'),
+           'limits_free', public.study_limits(1) = '{\"tier\":\"free\",\"subjects_per_month\":3,\"materials_per_subject\":10,\"explanations_per_subject\":20,\"retention_days\":7,\"cosmo_per_day\":10,\"files_per_day\":3,\"images_per_day\":5}'::jsonb,
+           'limits_silver', (public.study_limits(2)->>'subjects_per_month')::int = 10 and (public.study_limits(2)->>'retention_days')::int = 30 and (public.study_limits(2)->>'cosmo_per_day')::int = 50,
+           'limits_gold', (public.study_limits(3)->>'subjects_per_month')::int = 30 and (public.study_limits(3)->>'retention_days')::int = 90 and (public.study_limits(3)->>'files_per_day')::int = 600,
+           'limits_diamond', (public.study_limits(4)->>'subjects_per_month')::int = 100 and (public.study_limits(4)->>'retention_days')::int = 365 and (public.study_limits(4)->>'images_per_day')::int = 40,
+           'silver_plan_text', exists(select 1 from public.subscription_plans where id='silver' and price=150 and duration_months=1 and features @> ARRAY['مذاكرتي: 10 مواد في الشهر، 50 عنصرًا و100 شرح محفوظ في المادة','الاحتفاظ بشروحات ومواد مذاكرتي 30 يوم']),
+           'gold_plan_text', exists(select 1 from public.subscription_plans where id='gold' and price=300 and duration_months=1 and features @> ARRAY['مذاكرتي: 30 مادة في الشهر، 200 عنصر و500 شرح محفوظ في المادة','الاحتفاظ بشروحات ومواد مذاكرتي 90 يوم']),
+           'diamond_plan_text', exists(select 1 from public.subscription_plans where id='diamond' and price=1500 and duration_months=1 and features @> ARRAY['مذاكرتي: 100 مادة في الشهر، 1000 عنصر و2000 شرح محفوظ في المادة','الاحتفاظ بشروحات ومواد مذاكرتي 365 يوم'])
+          ) as result;"
+          if ! jq -e '.[0].result | to_entries | all(.value == true)' /tmp/m.out > /dev/null; then
+            echo "VERIFY FAILED"; fail=1
+          fi
+          echo "fail=${fail}"; exit $fail

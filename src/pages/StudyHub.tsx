@@ -4,6 +4,7 @@ import {
   History, Loader2, Play, Sparkles,
 } from 'lucide-react';
 import ErrorBank from '../components/ErrorBank';
+import StudySubjects from '../components/study/StudySubjects';
 import { getBookmarkedQuizIds, getQuizErrorBank } from '../lib/db';
 import { cairoDateKey } from '../lib/cairoDate';
 import { quizQuestionCount } from '../lib/quizQuestionCount';
@@ -321,9 +322,18 @@ export default function StudyHub({
           مذاكرتي
         </h1>
         <p className="mt-2 text-sm leading-7 text-slate-500 dark:text-slate-400">
-          جدول مذاكرة لأسبوع كامل مبني على اختباراتك وأخطائك ونتائجك، وملفاتك كلها في مكان واحد.
+          مواد شهرك وملفاتها وشروحات كوزمو واختباراتها، وبعدها جدول مذاكرة الأسبوع وملفاتك وبنك أخطائك — كل مذاكرتك في مكان واحد.
         </p>
       </header>
+
+      {/* ---------- مواد الشهر (v2) ---------- */}
+      <StudySubjects
+        userId={userId}
+        quizzes={quizzes}
+        completions={completions}
+        onStartQuiz={onStartQuiz}
+        onNavigate={onNavigate}
+      />
 
       {/* ---------- جدول المذاكرة ---------- */}
       <section aria-labelledby="study-hub-timetable">
