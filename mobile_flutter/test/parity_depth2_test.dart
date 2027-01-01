@@ -146,10 +146,13 @@ void main() {
         coverUrl: '',
         questions: const [],
         savedAt: DateTime(2026, 12, 13),
-      ));
-      expect((await store.load())?.title, 'فسيولوجي');
-      await store.clear();
+      ), memberId: 'member-a');
+      expect((await store.load(memberId: 'member-a'))?.title, 'فسيولوجي');
+      // No member, no slot: a null-uid session neither writes nor
+      // reads a shared draft.
       expect(await store.load(), isNull);
+      await store.clear(memberId: 'member-a');
+      expect(await store.load(memberId: 'member-a'), isNull);
     });
   });
 

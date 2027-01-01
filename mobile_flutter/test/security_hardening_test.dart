@@ -199,19 +199,19 @@ void main() {
           {'text': 'سؤال؟'}
         ],
         savedAt: DateTime(2026, 12, 18),
-      ));
-      expect(await drafts.load(), isNotNull);
+      ), memberId: 'uid-a');
+      expect(await drafts.load(memberId: 'uid-a'), isNotNull);
 
       await profiles.clearAll();
       await onboarding.clearAll();
-      await drafts.clear();
+      await drafts.clear(memberId: 'uid-a');
 
       expect(await profiles.load(ownerUid: 'uid-a'), isNull);
       expect(await profiles.load(), isNull);
       expect(await onboarding.isDone(), isFalse);
       expect((await onboarding.answers()).name, isEmpty);
       expect(await onboarding.pendingName(), isNull);
-      expect(await drafts.load(), isNull);
+      expect(await drafts.load(memberId: 'uid-a'), isNull);
     });
   });
 }
