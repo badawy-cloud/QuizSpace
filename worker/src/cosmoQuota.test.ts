@@ -1,13 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { COSMO_DAILY_FILES, COSMO_DAILY_REQUESTS, COSMO_MAX_UPLOAD_B64, checkCosmoQuota, uploadTooLarge } from './cosmoQuota';
+import { COSMO_DAILY_FILES, COSMO_DAILY_PREVIEWS, COSMO_DAILY_REQUESTS, COSMO_MAX_UPLOAD_B64, checkCosmoQuota, uploadTooLarge } from './cosmoQuota';
 
 const env = { SUPABASE_URL: 'https://x.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'k', SUPABASE_ANON_KEY: 'a' } as any;
-const counts = (requests: number, files: number, ocr = 0, deferred = 0) => {
+const counts = (requests: number, files: number, ocr = 0, deferred = 0, previews = 0) => {
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     const u = String(url);
-    const n = u.includes('operation=eq.cosmo_file') ? files
+    const n = u.includes('operation=eq.cosmo_preview') ? previews
+      : u.includes('operation=eq.cosmo_file') ? files
       : u.includes('operation=eq.cosmo_ocr') ? ocr
       : u.includes('operation=eq.cosmo_deferred') ? deferred
       : requests;
@@ -63,7 +64,7 @@ describe('cosmo daily caps', () => {
     await checkCosmoQuota(env, 'u1', 'request');
     expect(seen.length).toBeGreaterThan(0);
     const countsSeen = seen.filter(url => url.includes('ai_performance_logs'));
-    expect(countsSeen.length).toBe(4);
+    expect(countsSeen.length).toBe(5);
     for (const url of countsSeen) expect(url).toContain('or=(status.is.null,status.neq.error)');
   });
   it('counts the two operations separately', async () => {
@@ -92,6 +93,14 @@ describe('cosmo daily caps', () => {
     expect((await checkCosmoQuota(listed, 'u1', 'request', '')).ok).toBe(false);
   });
 
+  it('counts previews against their own ceiling, not the file cap', async () => {
+    counts(0, COSMO_DAILY_FILES, 0, 0, COSMO_DAILY_PREVIEWS - 1);
+    expect((await checkCosmoQuota(env, 'u1', 'preview')).ok).toBe(true);
+    counts(0, 0, 0, 0, COSMO_DAILY_PREVIEWS);
+    const verdict = await checkCosmoQuota(env, 'u1', 'preview');
+    expect(verdict.ok).toBe(false);
+    if (!verdict.ok) expect(verdict.code).toBe('cosmo_daily_previews');
+  });
   it('caps uploads at the byte limit', () => {
     expect(uploadTooLarge(1000)).toBe(false);
     expect(uploadTooLarge(COSMO_MAX_UPLOAD_B64)).toBe(false);

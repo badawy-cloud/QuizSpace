@@ -11,6 +11,14 @@ import { fetchWithTimeout } from './services/fetchTimeout';
 export const COSMO_DAILY_REQUESTS = 120;
 /** Files Cosmo may generate per user per UTC day. */
 export const COSMO_DAILY_FILES = 30;
+/**
+ * Image previews stored beside a generated image per user per UTC day. A
+ * preview is part of an image the member already paid image quota for, so it
+ * does not spend the file cap - but it is still a stored object, and with no
+ * counter at all the preview door stored unlimited 2 MB objects. The ceiling
+ * sits above the highest image allowance (40/day) plus retries.
+ */
+export const COSMO_DAILY_PREVIEWS = 60;
 /** Largest upload a user can send with one request (bytes). */
 export const COSMO_MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 /** base64 of the upload cap, which is how the client sends attachment bytes. */
@@ -20,7 +28,7 @@ export const COSMO_LIMIT_REQUESTS_TEXT = `وصلت للحد اليومي لطل�
 export const COSMO_LIMIT_FILES_TEXT = `وصلت للحد اليومي لإنشاء الملفات (${COSMO_DAILY_FILES} ملف في اليوم). الحد بيتجدد بعد منتصف الليل بتوقيت UTC، وكل ملف جديد بياخد من الحد.`;
 export const COSMO_LIMIT_UPLOAD_TEXT = `الملف أكبر من الحد المسموح للرفع (${Math.round(COSMO_MAX_UPLOAD_BYTES / (1024 * 1024))} ميجابايت). اضغط الملف أو ارفع جزءًا منه وحاول تاني.`;
 
-export interface CosmoUsage { requests: number; files: number }
+export interface CosmoUsage { requests: number; files: number; previews: number }
 
 function startOfUtcDay(now = new Date()): string {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())).toISOString();
@@ -46,14 +54,15 @@ export async function cosmoUsageToday(env: Env, userId: string): Promise<CosmoUs
   // Deferred file/voice turns log cosmo_deferred instead of cosmo_chat, and they cost a full
   // gateway explanation: leaving them out made every file turn free of the request cap. A
   // deferred turn never also logs cosmo_chat, so summing the operations counts it once.
-  const [chat, ocr, deferred, files] = await Promise.all([
+  const [chat, ocr, deferred, files, previews] = await Promise.all([
     countToday(env, userId, 'cosmo_chat'),
     countToday(env, userId, 'cosmo_ocr'),
     countToday(env, userId, 'cosmo_deferred'),
     countToday(env, userId, 'cosmo_file'),
+    countToday(env, userId, 'cosmo_preview'),
   ]);
-  if (chat === null || ocr === null || deferred === null || files === null) return null;
-  return { requests: chat + ocr + deferred, files };
+  if (chat === null || ocr === null || deferred === null || files === null || previews === null) return null;
+  return { requests: chat + ocr + deferred, files, previews };
 }
 
 /**
@@ -113,7 +122,7 @@ export type QuotaVerdict = { ok: true; usage: CosmoUsage | null } | { ok: false;
  * Refuses a request that would go over a daily cap. When the count itself cannot be read the request is allowed and
  * the failure is logged: an unreachable counter must not take the assistant down for everyone.
  */
-export async function checkCosmoQuota(env: Env, userId: string, kind: 'request' | 'file', email = ''): Promise<QuotaVerdict> {
+export async function checkCosmoQuota(env: Env, userId: string, kind: 'request' | 'file' | 'preview', email = ''): Promise<QuotaVerdict> {
   // The admin account and the named test accounts are not metered: testing the product must not
   // compete with the members' cap.
   if (await isUnmeteredCosmoUser(env, userId, email)) return { ok: true, usage: null };
@@ -136,11 +145,23 @@ export async function checkCosmoQuota(env: Env, userId: string, kind: 'request' 
   if (kind === 'file' && usage.files >= COSMO_DAILY_FILES) {
     return { ok: false, status: 429, code: 'cosmo_daily_files', message: COSMO_LIMIT_FILES_TEXT };
   }
+  if (kind === 'preview' && usage.previews >= COSMO_DAILY_PREVIEWS) {
+    return { ok: false, status: 429, code: 'cosmo_daily_previews', message: COSMO_LIMIT_FILES_TEXT };
+  }
   return { ok: true, usage };
 }
 
 /** Records one generated file against the user's daily cap. */
 export async function logCosmoFileGenerated(env: Env, authHeader: string, userId: string): Promise<void> {
+  return logCosmoStored(env, authHeader, userId, 'cosmo_file');
+}
+
+/** Records one stored image preview against its own daily ceiling. */
+export async function logCosmoPreviewStored(env: Env, authHeader: string, userId: string): Promise<void> {
+  return logCosmoStored(env, authHeader, userId, 'cosmo_preview');
+}
+
+async function logCosmoStored(env: Env, authHeader: string, userId: string, operation: 'cosmo_file' | 'cosmo_preview'): Promise<void> {
   if (!env.SUPABASE_URL || env.SUPABASE_URL.includes('placeholder')) return;
   // Counted against the uid the worker resolved, with the worker's own credential: a phone's
   // Firebase token is not a PostgREST credential, so this row used to be lost on every phone and
@@ -154,7 +175,7 @@ export async function logCosmoFileGenerated(env: Env, authHeader: string, userId
     const res = await fetchWithTimeout(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/ai_performance_logs`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', apikey: apiKey, Authorization: bearer },
-      body: JSON.stringify({ user_id: userId, operation: 'cosmo_file', provider: 'cosmo', status: 'success', latency_ms: 0 }),
+      body: JSON.stringify({ user_id: userId, operation, provider: 'cosmo', status: 'success', latency_ms: 0 }),
     }, 5_000);
     if (!res.ok) {
       console.error('cosmo file counter rejected', res.status, (await res.text()).slice(0, 200));

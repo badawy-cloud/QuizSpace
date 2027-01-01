@@ -254,9 +254,13 @@ async function handlerCore(request: Request, env: Env, _ctx: WorkerExecutionCont
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     ]);
     if (!allowed.has(type)) return json({ error: 'type_not_allowed', type }, 415, headers);
-    const bytes = await request.arrayBuffer();
+    // This door sits before the AI body limiter, so it reads through the same
+    // streaming cap itself: arrayBuffer() first and a size check after meant
+    // the whole oversized body was already in memory when it was refused.
+    const limited = await readBodyWithinLimit(request, 10 * 1024 * 1024);
+    if (!limited.ok) return json({ error: 'too_large', limit: 10 * 1024 * 1024 }, 413, headers);
+    const bytes = await limited.request.arrayBuffer();
     if (!bytes.byteLength) return json({ error: 'empty' }, 400, headers);
-    if (bytes.byteLength > 10 * 1024 * 1024) return json({ error: 'too_large', limit: 10 * 1024 * 1024 }, 413, headers);
     // The bucket takes documents; audio is stored as a generic object and served back by its name.
     const stored = await storeDeferredFile(env, 'assistant', bytes, type, type.startsWith('audio/') ? 'application/octet-stream' : type);
     if (!stored) return json({ error: 'store_failed' }, 500, headers);
@@ -291,6 +295,10 @@ async function handlerCore(request: Request, env: Env, _ctx: WorkerExecutionCont
         'content-type': file.contentType,
         'cache-control': 'private, max-age=300',
         'x-content-type-options': 'nosniff',
+        // Member/agent bytes on our origin: even if a stored type is ever
+        // misread as a document, it renders inert, with no script and no
+        // same-origin privileges.
+        'content-security-policy': 'sandbox',
       },
     });
   }

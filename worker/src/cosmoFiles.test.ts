@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { COSMO_FILE_TTL_SECONDS, deleteExpiredCosmoFiles, storeCosmoFile } from './cosmoFiles';
+import { COSMO_FILE_TTL_SECONDS, deleteExpiredCosmoFiles, storeCosmoFile, storeCosmoFileOnce } from './cosmoFiles';
 
 const env = { SUPABASE_URL: 'https://x.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'svc' } as any;
 afterEach(() => vi.restoreAllMocks());
@@ -32,5 +32,24 @@ describe('cosmo generated files', () => {
     }));
     expect(await deleteExpiredCosmoFiles(env)).toBe(1);
     expect(deleted).toEqual([['u1/a.pdf']]);
+  });
+  it('stores a deduped image once: a repeat poll signs the existing copy, no second upload', async () => {
+    let uploads = 0;
+    let stored = false;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: any) => {
+      if (url.includes('/object/sign/')) {
+        return stored
+          ? new Response(JSON.stringify({ signedURL: '/object/sign/cosmo-generated-files/p?token=<redacted>' }))
+          : new Response('not found', { status: 404 });
+      }
+      if (url.includes('token=')) return new Response('x', { status: stored ? 200 : 404 });
+      if (init?.method === 'POST' && url.includes('/object/cosmo-generated-files/')) { uploads += 1; stored = true; }
+      return new Response('{}', { status: 200 });
+    }));
+    const first = await storeCosmoFileOnce(env, 'u1', 'png', new ArrayBuffer(4), 'job-1');
+    const second = await storeCosmoFileOnce(env, 'u1', 'png', new ArrayBuffer(4), 'job-1');
+    expect(uploads).toBe(1);
+    expect(second.path).toBe(first.path);
+    expect(first.path).toMatch(/^u1\/img-[0-9a-f]{40}\.png$/);
   });
 });

@@ -53,16 +53,7 @@ export function storableFormat(format: string): boolean {
   return Boolean(MIME[format]);
 }
 
-export async function storeCosmoFile(env: Env, userId: string, format: string, bytes: ArrayBuffer): Promise<{ url: string; path: string; expiresAt: string }> {
-  if (!MIME[format]) throw new Error('unsupported format');
-  await ensureBucket(env);
-  const path = `${userId}/${crypto.randomUUID()}.${format}`;
-  const up = await fetch(`${base(env)}/object/${COSMO_FILES_BUCKET}/${path}`, {
-    method: 'POST',
-    headers: auth(env, { 'Content-Type': MIME[format], 'x-upsert': 'false' }),
-    body: bytes,
-  });
-  if (!up.ok) throw new Error(await apiFailureFrom('file upload failed', up));
+async function signCosmoFile(env: Env, path: string): Promise<{ url: string; path: string; expiresAt: string }> {
   const sign = await fetch(`${base(env)}/object/sign/${COSMO_FILES_BUCKET}/${path}`, {
     method: 'POST',
     headers: auth(env, { 'Content-Type': 'application/json' }),
@@ -73,6 +64,53 @@ export async function storeCosmoFile(env: Env, userId: string, format: string, b
   if (!data.signedURL) throw new Error('no signed url');
   const rel = data.signedURL.startsWith('/') ? data.signedURL : `/${data.signedURL}`;
   return { url: `${base(env)}${rel}`, path, expiresAt: new Date(Date.now() + COSMO_FILE_TTL_SECONDS * 1000).toISOString() };
+}
+
+export async function storeCosmoFile(env: Env, userId: string, format: string, bytes: ArrayBuffer): Promise<{ url: string; path: string; expiresAt: string }> {
+  if (!MIME[format]) throw new Error('unsupported format');
+  await ensureBucket(env);
+  const path = `${userId}/${crypto.randomUUID()}.${format}`;
+  const up = await fetch(`${base(env)}/object/${COSMO_FILES_BUCKET}/${path}`, {
+    method: 'POST',
+    headers: auth(env, { 'Content-Type': MIME[format], 'x-upsert': 'false' }),
+    body: bytes,
+  });
+  if (!up.ok) throw new Error(await apiFailureFrom('file upload failed', up));
+  return signCosmoFile(env, path);
+}
+
+/**
+ * Store once per (user, dedupeKey): a status poll that lands on a finished
+ * image job used to fetch and store a fresh copy on every poll, so one job
+ * polled in a loop filled the bucket with duplicates no quota counted (the
+ * image cap counts submits, not polls). The deterministic path makes every
+ * later poll sign the copy that already exists instead of storing another.
+ */
+export async function storeCosmoFileOnce(env: Env, userId: string, format: string, bytes: ArrayBuffer, dedupeKey: string): Promise<{ url: string; path: string; expiresAt: string }> {
+  if (!MIME[format]) throw new Error('unsupported format');
+  await ensureBucket(env);
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${userId}:${dedupeKey}`));
+  const name = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('').slice(0, 40);
+  const path = `${userId}/img-${name}.${format}`;
+  // A signature alone does not prove the object exists (cosmoFileStatus
+  // checks the object for the same reason), so the signed link is probed
+  // before it is trusted; a miss falls through to the upload.
+  const existing = await signCosmoFile(env, path).catch(() => null);
+  if (existing) {
+    const probe = await fetch(existing.url, { headers: { Range: 'bytes=0-0' } }).catch(() => null);
+    if (probe?.ok) return existing;
+  }
+  const up = await fetch(`${base(env)}/object/${COSMO_FILES_BUCKET}/${path}`, {
+    method: 'POST',
+    headers: auth(env, { 'Content-Type': MIME[format], 'x-upsert': 'false' }),
+    body: bytes,
+  });
+  if (!up.ok) {
+    // A concurrent poll may have stored it first; signing that copy is success.
+    try { return await signCosmoFile(env, path); } catch { /* report the upload failure below */ }
+    throw new Error(await apiFailureFrom('file upload failed', up));
+  }
+  return signCosmoFile(env, path);
 }
 
 /**

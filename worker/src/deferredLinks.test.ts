@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { linksIn, rehostLinks, typeForLink } from './deferredLinks';
+import { isFetchableLink, linksIn, MAX_REHOSTED_LINKS, rehostLinks, typeForLink } from './deferredLinks';
 import type { Env } from './platform';
 
 const env = { SUPABASE_URL: 'https://project.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'service-key' } as unknown as Env;
@@ -23,6 +23,31 @@ describe('links in an explanation', () => {
     });
     expect(result.moved).toBe(0);
     expect(result.text).toContain(origin);
+  });
+
+  it('never re-hosts an HTML page under our origin', () => {
+    expect(typeForLink('https://a.example/page', 'text/html; charset=utf-8')).toBe('');
+    expect(typeForLink('https://a.example/x.mp3', 'text/html')).toBe('');
+    expect(typeForLink('https://a.example/x.mp3', 'audio/mpeg')).toBe('audio/mpeg');
+    expect(typeForLink('https://a.example/x.pdf', 'application/pdf')).toBe('application/pdf');
+  });
+
+  it('refuses loopback and private hosts', () => {
+    expect(isFetchableLink('http://127.0.0.1/x.mp3')).toBe(false);
+    expect(isFetchableLink('http://192.168.1.5/x.mp3')).toBe(false);
+    expect(isFetchableLink('http://172.16.0.9/x.mp3')).toBe(false);
+    expect(isFetchableLink('https://localhost/x.mp3')).toBe(false);
+    expect(isFetchableLink('https://cdn.example.com/x.mp3')).toBe(true);
+  });
+
+  it('bounds how many links one reply can make the worker fetch', async () => {
+    let fetches = 0;
+    const many = Array.from({ length: MAX_REHOSTED_LINKS + 4 }, (_, i) => `https://elsewhere.example/${i}.mp3`).join(' ');
+    const result = await rehostLinks(env, 'user-1', many, origin, {
+      fetchFn: (async () => { fetches += 1; return new Response('nope', { status: 500 }); }) as unknown as typeof fetch,
+    });
+    expect(fetches).toBe(MAX_REHOSTED_LINKS);
+    expect(result.kept).toBe(MAX_REHOSTED_LINKS + 4);
   });
 
   it('keeps the words when the file cannot be fetched', async () => {

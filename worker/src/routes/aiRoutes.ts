@@ -116,7 +116,7 @@ import { COSMO_LIMIT_UPLOAD_TEXT, checkCosmoQuota, emailFromAuthHeader, uploadTo
 import { canReadQuizForEssayGrade } from '../essayGradeAccess';
 import { checkAiDailyCap } from '../aiDailyCaps';
 import { refundFileUse, reserveFileUse, validFileUseKey } from '../fileUseGate';
-import { latestCosmoFile, storeCosmoFile, cosmoFilesConfigured } from '../cosmoFiles';
+import { COSMO_FILE_MAX_BYTES, latestCosmoFile, storeCosmoFileOnce, cosmoFilesConfigured } from '../cosmoFiles';
 import { createDeferredReply } from '../cosmoDeferred';
 import { wantsAudioReply, wantsPdfReply } from '../cosmoReplyMedia';
 import { DEFERRED_FILE_LIFETIME_MS, deferredFilePath, signFileToken, storeDeferredFile } from '../deferredFile';
@@ -2449,9 +2449,9 @@ export async function handleAiRoutes(
     if (userId === 'guest' || userId === 'placeholder-user') {
       return json({ error: 'Authentication required' }, 401, headers);
     }
-    const jobId = typeof body.jobId === 'string' ? body.jobId : '';
+    const jobId = typeof body.jobId === 'string' ? body.jobId.trim() : '';
     const keyIndex = Number(body.keyIndex);
-    if (!jobId || !Number.isInteger(keyIndex) || keyIndex < 1) {
+    if (!jobId || jobId.length > 128 || !Number.isInteger(keyIndex) || keyIndex < 1 || keyIndex > 64) {
       return json({ error: 'Invalid image job request', code: 'image_job_invalid' }, 400, headers);
     }
     try {
@@ -2462,12 +2462,23 @@ export async function handleAiRoutes(
       // the chat-file window. If storage is unavailable the provider url is the fallback.
       if (status.status === 'succeeded' && status.url && cosmoFilesConfigured(env)) {
         try {
-          const img = await fetch(status.url);
+          const img = await fetch(status.url, { signal: AbortSignal.timeout(20_000) });
           if (img.ok) {
-            const type = img.headers.get('content-type') || '';
-            const format = type.includes('webp') ? 'webp' : type.includes('jpeg') || type.includes('jpg') ? 'jpg' : 'png';
-            const link = await storeCosmoFile(env, userId, format, await img.arrayBuffer());
-            return json({ status: status.status, keyIndex: status.keyIndex, link }, 200, headers);
+            // Only a real image type is stored, under its own format: the old
+            // default stored anything (an HTML error page included) as .png,
+            // and the bytes were read with no size bound at all.
+            const type = (img.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+            const format = type === 'image/webp' ? 'webp' : type === 'image/jpeg' ? 'jpg' : type === 'image/png' ? 'png' : '';
+            const declared = Number(img.headers.get('content-length') || 0);
+            if (format && !(declared > COSMO_FILE_MAX_BYTES)) {
+              const bytes = await img.arrayBuffer();
+              if (bytes.byteLength && bytes.byteLength <= COSMO_FILE_MAX_BYTES) {
+                // Once per (member, job): repeat polls sign the same copy
+                // instead of storing a duplicate the submit cap never counted.
+                const link = await storeCosmoFileOnce(env, userId, format, bytes, jobId);
+                return json({ status: status.status, keyIndex: status.keyIndex, link }, 200, headers);
+              }
+            }
           }
         } catch (storeError) { console.warn('cosmo image store failed', storeError); }
       }

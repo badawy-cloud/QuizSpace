@@ -1,5 +1,5 @@
 import { COSMO_FILE_MAX_BYTES, cosmoFileStatus, cosmoFilesConfigured, storeCosmoFile } from './cosmoFiles';
-import { COSMO_LIMIT_FILES_TEXT, COSMO_LIMIT_REQUESTS_TEXT, checkCosmoQuota, emailFromAuthHeader, logCosmoFileGenerated } from './cosmoQuota';
+import { COSMO_LIMIT_FILES_TEXT, COSMO_LIMIT_REQUESTS_TEXT, checkCosmoQuota, emailFromAuthHeader, logCosmoFileGenerated, logCosmoPreviewStored } from './cosmoQuota';
 import { COSMO_OCR_MAX_PAGES, ocrPages, validateOcrRequest } from './cosmoOcr';
 import { SCANNED_OCR_UNAVAILABLE_AR, personalMuseFileMode } from './personalFileGate';
 import { refundFileUse, validFileUseKey } from './fileUseGate';
@@ -12,6 +12,18 @@ import { analyseQuestionPaper, analyserToPipelineQuestions } from './extraction/
 
 /** A question paper is a few megabytes; anything larger is not a file this endpoint should hold. */
 const PDF_TEXT_MAX_BYTES = 20 * 1024 * 1024;
+
+/** The preview formats' own signatures: webp (RIFF....WEBP), jpeg (FFD8FF), png (89504E47). */
+export function imageMagicMatches(format: string, bytes: Uint8Array): boolean {
+  if (format === 'png') return bytes.length > 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+  if (format === 'jpg') return bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  if (format === 'webp') {
+    return bytes.length > 12
+      && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
+      && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50;
+  }
+  return false;
+}
 
 export async function handleCosmoRoutes(context: RouteContext): Promise<RouteResult> {
   const path = routePath(context.request);
@@ -68,14 +80,19 @@ export async function handleCosmoRoutes(context: RouteContext): Promise<RouteRes
         console.warn('cosmo ToUnicode rewrite failed', error);
       }
     }
-    // A preview is part of the image the member already paid quota for, not a new file.
-    if (!isPreview) {
-      const quota = await checkCosmoQuota(context.env, context.userId, 'file', emailFromAuthHeader(context.authHeader));
-      if (!quota.ok) return json({ error: COSMO_LIMIT_FILES_TEXT, code: quota.code }, quota.status, context.headers);
+    // A preview is part of the image the member already paid quota for, not a new file,
+    // so it keeps its own generous ceiling instead of the file cap - but it is counted:
+    // uncounted, this door stored unlimited 2 MB objects under an image name. The bytes
+    // must also be the image the format claims, or any payload rides in as a "preview".
+    if (isPreview && !imageMagicMatches(format, new Uint8Array(raw))) {
+      return json({ error: 'Unsupported format' }, 400, context.headers);
     }
+    const quota = await checkCosmoQuota(context.env, context.userId, isPreview ? 'preview' : 'file', emailFromAuthHeader(context.authHeader));
+    if (!quota.ok) return json({ error: COSMO_LIMIT_FILES_TEXT, code: quota.code }, quota.status, context.headers);
     try {
       const stored = await storeCosmoFile(context.env, context.userId, format, bytes);
-      if (!isPreview) await logCosmoFileGenerated(context.env, context.authHeader, context.userId);
+      if (isPreview) await logCosmoPreviewStored(context.env, context.authHeader, context.userId);
+      else await logCosmoFileGenerated(context.env, context.authHeader, context.userId);
       return json(stored, 200, context.headers);
     } catch (error) {
       console.error('cosmo file store failed', error);
