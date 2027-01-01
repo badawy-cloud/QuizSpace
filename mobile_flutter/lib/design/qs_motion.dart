@@ -10,12 +10,14 @@
 // press feedback inside 100ms; exits faster than entrances; reduced motion
 // swaps movement for a 120ms fade or the final state, everywhere.
 
+import 'dart:io' show Platform;
 import 'dart:math' as math;
 import 'dart:ui' show PointMode;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'qs_tokens.dart';
 
@@ -24,8 +26,41 @@ import 'qs_tokens.dart';
 /// Every shared widget honours it: movement becomes a 120ms fade or the
 /// final state at once, scramble/odometer show their final value, shimmer
 /// is static, confetti does not fall.
-bool qsReduceMotion(BuildContext context) =>
-    MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+enum QsMotionMode { auto, full, reduced, off }
+
+/// «تقليل الأنيميشن» setting (2027-01-02, same as web): auto senses the
+/// device (system reduce-motion or a weak CPU), full/reduced/off override.
+class QsMotionPref extends ChangeNotifier {
+  QsMotionPref._();
+  static final QsMotionPref instance = QsMotionPref._();
+  static const _key = 'qs_motion_mode';
+  QsMotionMode mode = QsMotionMode.auto;
+  bool get weakDevice {
+    try { return Platform.numberOfProcessors <= 4; } catch (_) { return false; }
+  }
+  Future<void> load() async {
+    final prefs = await SharedPreferences.getInstance();
+    mode = QsMotionMode.values.firstWhere(
+        (m) => m.name == prefs.getString(_key),
+        orElse: () => QsMotionMode.auto);
+    notifyListeners();
+  }
+  Future<void> setMode(QsMotionMode value) async {
+    mode = value;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_key, value.name);
+  }
+}
+
+bool qsReduceMotion(BuildContext context) {
+  final system = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+  return switch (QsMotionPref.instance.mode) {
+    QsMotionMode.full => system,
+    QsMotionMode.reduced || QsMotionMode.off => true,
+    QsMotionMode.auto => system || QsMotionPref.instance.weakDevice,
+  };
+}
 
 /// The one motion table. Durations are named for the job, not the widget,
 /// so a sheet in the store and a sheet in the profile move as one app.
