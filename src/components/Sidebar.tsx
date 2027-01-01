@@ -354,7 +354,7 @@ export default function Sidebar({
       {/* User profile card with subtle border ring and hover glow */}
       <div className="mt-1 mb-1.5 shrink-0" style={{ direction: isAr ? 'rtl' : 'ltr' }}>
         {isGuest ? (
-          <div className="p-2 sm:p-3 rounded-2xl bg-slate-100/80 dark:bg-slate-900/40 border border-slate-200/80 dark:border-primary/20 backdrop-blur-md">
+          <div className="sidebar-light-card p-2 sm:p-3 rounded-2xl bg-slate-100/80 dark:bg-slate-900/40 border border-slate-200/80 dark:border-primary/20 backdrop-blur-md">
             <div className="flex items-center gap-2 text-[11px] font-black text-slate-700 dark:text-slate-300">
               <Star aria-hidden="true" className="h-4 w-4 shrink-0 text-primary" />
               <span>{isAr ? 'مرحباً بك كطالب زائر!' : 'Welcome Guest!'}</span>
@@ -365,7 +365,7 @@ export default function Sidebar({
             onClick={() => setTab('profile')}
             type="button"
             aria-label={isAr ? 'فتح الملف الشخصي' : 'Open profile'}
-            className="w-full p-2 sm:p-2.5 rounded-2xl bg-slate-100/70 hover:bg-slate-200/60 dark:bg-slate-900/50 dark:hover:bg-slate-800/60 border border-slate-200/80 dark:border-primary/20 hover:border-primary/50 transition-colors duration-300 cursor-pointer text-right relative overflow-hidden group shadow-2xs hover:shadow-xs"
+            className="sidebar-profile-card w-full p-2 sm:p-2.5 rounded-2xl bg-slate-100/70 hover:bg-slate-200/60 dark:bg-slate-900/50 dark:hover:bg-slate-800/60 border border-slate-200/80 dark:border-primary/20 hover:border-primary/50 transition-colors duration-300 cursor-pointer text-right relative overflow-hidden group shadow-2xs hover:shadow-xs"
             style={{ textAlign: isAr ? 'right' : 'left' }}
           >
             <div className="flex items-center gap-2.5 w-full">
@@ -414,7 +414,7 @@ export default function Sidebar({
             onChange={(event) => setNavQuery(event.target.value)}
             placeholder={isAr ? 'ابحث في القائمة…' : 'Search the menu…'}
             aria-label={isAr ? 'ابحث في القائمة' : 'Search the menu'}
-            className="min-h-11 w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] ps-9 pe-9 text-xs font-bold text-[var(--app-text)] placeholder:font-semibold placeholder:text-[var(--app-text-muted)]"
+            className="sidebar-search-input min-h-11 w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] ps-9 pe-9 text-xs font-bold text-[var(--app-text)] placeholder:font-semibold placeholder:text-[var(--app-text-muted)]"
           />
           {searching && (
             <button
@@ -498,7 +498,7 @@ export default function Sidebar({
         {(() => {
           if (activePlanId === 'diamond') {
             return (
-              <div className="uipro-glass-surface bg-gradient-to-br from-primary/10 via-amber-500/5 to-transparent border border-primary/25 p-2 rounded-2xl text-center space-y-0.5 relative overflow-hidden select-none shadow-xs shrink-0">
+              <div className="sidebar-plan-card uipro-glass-surface bg-gradient-to-br from-primary/10 via-amber-500/5 to-transparent border border-primary/25 p-2 rounded-2xl text-center space-y-0.5 relative overflow-hidden select-none shadow-xs shrink-0">
                 <div className="absolute top-0 right-0 w-16 h-16 bg-primary/10 rounded-full blur-xl pointer-events-none" />
                 <div className="flex justify-center gap-1.5 text-lg text-amber-500 animate-pulse mb-0.5">
                   <Gem className="w-4 h-4 text-primary" />
@@ -516,7 +516,7 @@ export default function Sidebar({
             );
           } else if (activePlanId === 'gold') {
             return (
-              <div className="uipro-glass-surface bg-slate-100/70 dark:bg-slate-900/60 border border-slate-200/80 dark:border-primary/20 p-2 rounded-2xl text-center space-y-1 relative overflow-hidden select-none shadow-xs shrink-0">
+              <div className="sidebar-plan-card uipro-glass-surface bg-slate-100/70 dark:bg-slate-900/60 border border-slate-200/80 dark:border-primary/20 p-2 rounded-2xl text-center space-y-1 relative overflow-hidden select-none shadow-xs shrink-0">
                 <div className="absolute top-0 right-0 w-16 h-16 bg-amber-500/10 rounded-full blur-xl pointer-events-none" />
                 <Crown className="w-4 h-4 mx-auto text-amber-500 animate-pulse" />
                 <div>
@@ -538,7 +538,7 @@ export default function Sidebar({
             );
           } else if (activePlanId === 'silver') {
             return (
-              <div className="uipro-glass-surface bg-slate-100/70 dark:bg-slate-900/60 border border-slate-200/80 dark:border-primary/20 p-2 rounded-2xl text-center space-y-1 relative overflow-hidden select-none shadow-xs shrink-0">
+              <div className="sidebar-plan-card uipro-glass-surface bg-slate-100/70 dark:bg-slate-900/60 border border-slate-200/80 dark:border-primary/20 p-2 rounded-2xl text-center space-y-1 relative overflow-hidden select-none shadow-xs shrink-0">
                 <div className="absolute top-0 right-0 w-16 h-16 bg-primary/10 rounded-full blur-xl pointer-events-none" />
                 <Medal className="w-4 h-4 mx-auto text-slate-400 animate-pulse" />
                 <div>
@@ -561,7 +561,7 @@ export default function Sidebar({
           } else {
             // Free / Guest tier
             return (
-              <div className="uipro-glass-surface bg-slate-100/70 dark:bg-slate-900/60 border border-slate-200/80 dark:border-primary/20 p-2 rounded-2xl text-center space-y-1 relative overflow-hidden select-none shadow-xs shrink-0">
+              <div className="sidebar-plan-card uipro-glass-surface bg-slate-100/70 dark:bg-slate-900/60 border border-slate-200/80 dark:border-primary/20 p-2 rounded-2xl text-center space-y-1 relative overflow-hidden select-none shadow-xs shrink-0">
                 <div className="absolute top-0 right-0 w-16 h-16 bg-primary/10 rounded-full blur-xl pointer-events-none" />
                 <Crown className="w-4 h-4 mx-auto text-primary animate-pulse" />
                 <div>
