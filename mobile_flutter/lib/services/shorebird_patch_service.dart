@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:shorebird_code_push/shorebird_code_push.dart';
 
@@ -10,16 +12,28 @@ class ShorebirdPatchService {
   final ShorebirdUpdater _updater;
   static const _channel = MethodChannel('io.quizspace.mobile/update');
 
-  /// One check at a time: a resume, the periodic foreground check and a
-  /// manual tap used to race three downloads against each other. Callers
-  /// arriving mid-check share the running one's answer.
-  Future<bool>? _inFlight;
+  /// One check at a time, shared by every instance: the gate's service, a
+  /// resume, the periodic foreground check and the settings row each used to
+  /// hold their own in-flight future (settings builds a fresh instance per
+  /// tap), so they raced parallel downloads against each other. Callers
+  /// arriving mid-check share the running one's answer, whichever instance
+  /// they arrived through. The updater itself is a stateless wrapper over
+  /// the platform patcher, so sharing across instances changes nothing else.
+  static Future<bool>? _inFlight;
+
+  /// A check that never answers must not hold the settings row (or the
+  /// shared in-flight slot) forever. Generous, because downloading the patch
+  /// is part of the check and a slow network is not a failure.
+  static const _checkTimeout = Duration(seconds: 90);
+  static const _readTimeout = Duration(seconds: 10);
 
   /// Returns true when a patch is downloaded and waiting for a restart.
+  /// Throws [TimeoutException] when the check outlives [_checkTimeout], so
+  /// callers can say «could not check» instead of «no patch».
   Future<bool> checkAndDownload() {
     final running = _inFlight;
     if (running != null) return running;
-    final future = _checkAndDownload();
+    final future = _checkAndDownload().timeout(_checkTimeout);
     _inFlight = future;
     future.whenComplete(() {
       if (identical(_inFlight, future)) _inFlight = null;
@@ -47,7 +61,11 @@ class ShorebirdPatchService {
   Future<({bool known, int? number})> currentPatch() async {
     if (!_updater.isAvailable) return (known: false, number: null);
     try {
-      return (known: true, number: (await _updater.readCurrentPatch())?.number);
+      return (
+        known: true,
+        number:
+            (await _updater.readCurrentPatch().timeout(_readTimeout))?.number
+      );
     } catch (_) {
       return (known: false, number: null);
     }
@@ -58,7 +76,7 @@ class ShorebirdPatchService {
   Future<int?> nextPatchNumber() async {
     if (!_updater.isAvailable) return null;
     try {
-      return (await _updater.readNextPatch())?.number;
+      return (await _updater.readNextPatch().timeout(_readTimeout))?.number;
     } catch (_) {
       return null;
     }

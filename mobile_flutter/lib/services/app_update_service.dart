@@ -215,6 +215,19 @@ class AppUpdateService {
 
   static const _cacheKey = 'native_update_pending_mandatory_v2';
 
+  /// One check at a time across every instance (the gate and the settings
+  /// row each build their own service): callers arriving mid-check share
+  /// the running one's answer instead of racing two checks — and two cache
+  /// writes — against each other.
+  static Future<UpdateCheckResult>? _inFlightCheck;
+
+  /// Bumped when a check starts and again when one times out. A check that
+  /// finishes late (after its timeout already answered the caller, or after
+  /// a newer check began) may still return its answer to whoever is left
+  /// listening, but it must not write or clear the cached mandatory update:
+  /// that cache belongs to the newest completed check.
+  static int _checkGeneration = 0;
+
   /// Decides what the user is told, for the installed build's own channel only.
   /// Order of sources:
   /// 1. the release table (it carries each release's stored mandatory state);
@@ -232,27 +245,56 @@ class AppUpdateService {
   /// The whole check is capped: a hung source answers unknown instead of
   /// holding the splash (or the settings row) forever, and a mandatory
   /// update already cached on this device still blocks.
-  Future<UpdateCheckResult> checkForUpdateDetailed() async {
+  Future<UpdateCheckResult> checkForUpdateDetailed() {
+    final running = _inFlightCheck;
+    if (running != null) return running;
+    final future = _checkDetailedOnce();
+    _inFlightCheck = future;
+    future.whenComplete(() {
+      if (identical(_inFlightCheck, future)) _inFlightCheck = null;
+    }).ignore();
+    return future;
+  }
+
+  Future<UpdateCheckResult> _checkDetailedOnce() async {
     if (!Platform.isAndroid) return const UpdateCheckResult.upToDate();
     final current = await currentVersionCode();
     if (current < 3000000) return const UpdateCheckResult.upToDate();
+    final generation = ++_checkGeneration;
     try {
-      return await _checkNow(current).timeout(const Duration(seconds: 12));
+      return await _checkNow(current, generation)
+          .timeout(const Duration(seconds: 12));
     } on TimeoutException {
+      // The caller gets the cached answer now; the timed-out check keeps
+      // running in the background, so invalidate its generation before
+      // answering — its late finish must not mutate the cache this answer
+      // just relied on.
+      if (_checkGeneration == generation) _checkGeneration++;
       final cached = await _cachedMandatory(current);
       if (cached != null) return UpdateCheckResult.update(cached);
       return UpdateCheckResult.unknown(updateCheckReasonAr(timedOut: true));
     }
   }
 
-  Future<UpdateCheckResult> _checkNow(int current) async {
+  /// The mandatory update already cached on this device, if one is waiting.
+  /// For a caller whose own wait for the full check ran out: timing out
+  /// must not discard a forced update the device already knows about.
+  Future<AppUpdateInfo?> cachedMandatoryUpdate() async {
+    if (!Platform.isAndroid) return null;
+    final current = await currentVersionCode();
+    if (current < 3000000) return null;
+    return _cachedMandatory(current);
+  }
+
+  Future<UpdateCheckResult> _checkNow(int current, int generation) async {
     final channel = channelOfVersionCode(current);
 
-    final table = await _readReleaseTable();
+    final table = await _readReleaseTable(channel);
     if (table.rows != null) {
-      final decision = decideUpdate(installedVersionCode: current, releases: table.rows!);
+      final decision =
+          decideUpdate(installedVersionCode: current, releases: table.rows!);
       final info = await _finish(decision.latest, decision.kind, current,
-          behind: decision.behind, authoritative: true);
+          behind: decision.behind, authoritative: true, generation: generation);
       return info == null
           ? const UpdateCheckResult.upToDate()
           : UpdateCheckResult.update(info);
@@ -264,95 +306,204 @@ class AppUpdateService {
     // update now, and only a mandatory update already cached on this device can
     // still force one.
     final github = await _readGithubReleases(channel, current);
-    if (github.rows != null) {
-      if (github.rows!.isEmpty) {
+    if (github.row != null || github.nothingNewer) {
+      if (github.nothingNewer) {
         // GitHub seeing nothing newer is not proof the cached mandatory
         // update went away; only the table can clear it.
-        final cached = await _cachedMandatory(current);
+        final cached = await _cachedMandatory(current, generation: generation);
         return cached == null
             ? const UpdateCheckResult.upToDate()
             : UpdateCheckResult.update(cached);
       }
-      final decision = decideFallbackUpdate(
-        installedVersionCode: current,
-        releases: github.rows!,
-        cachedMandatory: await _cachedMandatoryRow(current),
-      );
+      final latest = github.row!;
+      final cachedRow =
+          await _cachedMandatoryRow(current, generation: generation);
+      // A fallback release whose versionCode the body never stated carries
+      // a placeholder code for sorting only, so «is the cached mandatory at
+      // least this new» is answered by version name, not by that number.
+      final decision = github.versionCodeUnknown
+          ? _unknownCodeDecision(latest, cachedRow)
+          : decideFallbackUpdate(
+              installedVersionCode: current,
+              releases: [latest],
+              cachedMandatory: cachedRow,
+            );
       final info = await _finish(decision.latest, decision.kind, current,
-          behind: decision.behind, authoritative: false);
+          behind: github.behind,
+          authoritative: false,
+          generation: generation,
+          versionCodeUnknown:
+              github.versionCodeUnknown && decision.latest == latest);
       return info == null
           ? const UpdateCheckResult.upToDate()
           : UpdateCheckResult.update(info);
     }
 
-    final cached = await _cachedMandatory(current);
+    final cached = await _cachedMandatory(current, generation: generation);
     if (cached != null) return UpdateCheckResult.update(cached);
     return UpdateCheckResult.unknown(
         github.reasonAr ?? table.reasonAr ?? updateCheckReasonAr());
   }
 
-  Future<AppUpdateInfo?> _finish(NativeReleaseRow? latest, UpdateKind kind, int current,
-      {int behind = 0, required bool authoritative}) async {
-    final prefs = await SharedPreferences.getInstance();
-    if (latest == null || kind == UpdateKind.none) {
-      if (shouldClearCachedMandatory(authoritative: authoritative, kind: kind)) {
-        await prefs.remove(_cacheKey);
+  /// The fallback decision when the newest release's versionCode is unknown:
+  /// the cached mandatory still forces the update unless the newest release
+  /// is a later version than the cached one, in which case installing it
+  /// satisfies the block and it is offered as a normal update.
+  UpdateDecision _unknownCodeDecision(
+      NativeReleaseRow latest, NativeReleaseRow? cachedMandatory) {
+    if (cachedMandatory != null) {
+      final cachedName = cachedMandatory.tag.replaceFirst('flutter-v', '');
+      final latestName = latest.tag.replaceFirst('flutter-v', '');
+      if (compareVersions(cachedName, latestName) >= 0) {
+        return UpdateDecision(UpdateKind.mandatory, cachedMandatory, 1);
       }
-      return null;
     }
-    final info = AppUpdateInfo.fromRow(latest,
-        mandatory: kind == UpdateKind.mandatory, releasesBehind: behind);
-    if (info.mandatory) {
-      await prefs.setString(_cacheKey, jsonEncode(info.toCacheJson()));
-    } else if (shouldClearCachedMandatory(authoritative: authoritative, kind: kind)) {
-      await prefs.remove(_cacheKey);
+    return UpdateDecision(UpdateKind.optional, latest, 1);
+  }
+
+  Future<AppUpdateInfo?> _finish(
+      NativeReleaseRow? latest, UpdateKind kind, int current,
+      {int behind = 0,
+      required bool authoritative,
+      required int generation,
+      bool versionCodeUnknown = false}) async {
+    AppUpdateInfo? info;
+    if (latest != null && kind != UpdateKind.none) {
+      final fromRow = AppUpdateInfo.fromRow(latest,
+          mandatory: kind == UpdateKind.mandatory, releasesBehind: behind);
+      // An unknown versionCode is reported as 0, never as the placeholder
+      // the row sorted by: install identity must not exact-match a number
+      // nobody published.
+      info = versionCodeUnknown
+          ? AppUpdateInfo(
+              version: fromRow.version,
+              tagName: fromRow.tagName,
+              apkUrl: fromRow.apkUrl,
+              checksumUrl: fromRow.checksumUrl,
+              releaseUrl: fromRow.releaseUrl,
+              notes: fromRow.notes,
+              buildNumber: fromRow.buildNumber,
+              mandatory: fromRow.mandatory,
+              channel: fromRow.channel,
+              versionCode: 0,
+              releasesBehind: fromRow.releasesBehind,
+            )
+          : fromRow;
+    }
+    // The cache write is bookkeeping, not the decision: a preferences
+    // failure (or a check that already timed out / was superseded) must
+    // not discard a mandatory answer the caller is waiting on.
+    if (generation == _checkGeneration) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        if (info == null) {
+          if (shouldClearCachedMandatory(
+              authoritative: authoritative, kind: kind)) {
+            await prefs.remove(_cacheKey);
+          }
+        } else if (info.mandatory && info.versionCode > 0) {
+          await prefs.setString(_cacheKey, jsonEncode(info.toCacheJson()));
+        } else if (shouldClearCachedMandatory(
+            authoritative: authoritative, kind: kind)) {
+          await prefs.remove(_cacheKey);
+        }
+      } catch (_) {}
     }
     return info;
   }
 
-  Future<AppUpdateInfo?> _cachedMandatory(int current) async {
-    final row = await _cachedMandatoryRow(current);
+  Future<AppUpdateInfo?> _cachedMandatory(int current,
+      {int? generation}) async {
+    final row = await _cachedMandatoryRow(current, generation: generation);
     return row == null ? null : AppUpdateInfo.fromRow(row, mandatory: true);
   }
 
-  Future<NativeReleaseRow?> _cachedMandatoryRow(int current) async {
+  Future<NativeReleaseRow?> _cachedMandatoryRow(int current,
+      {int? generation}) async {
+    final SharedPreferences prefs;
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString(_cacheKey);
-      if (raw == null) return null;
-      final row = NativeReleaseRow.fromJson(jsonDecode(raw) as Map<String, dynamic>);
-      if (row.channel != channelOfVersionCode(current) || row.versionCode <= current) {
-        await prefs.remove(_cacheKey);
-        return null;
-      }
-      return row;
+      prefs = await SharedPreferences.getInstance();
     } catch (_) {
       return null;
     }
+    final raw = prefs.getString(_cacheKey);
+    if (raw == null) return null;
+    // A late check (timed out or superseded) reads the cache but does not
+    // clean it; that belongs to the newest check.
+    final mayClean = generation == null || generation == _checkGeneration;
+    Future<void> clean() async {
+      if (!mayClean) return;
+      try {
+        await prefs.remove(_cacheKey);
+      } catch (_) {}
+    }
+
+    final NativeReleaseRow row;
+    try {
+      row = NativeReleaseRow.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+    } catch (_) {
+      // A stored mandatory whose URLs no longer pass the allowlist (or
+      // whose JSON is corrupt) must not trap the member on a card that can
+      // never download: drop it and let a fresh check answer instead.
+      await clean();
+      return null;
+    }
+    if (row.channel != channelOfVersionCode(current) ||
+        row.versionCode <= current) {
+      await clean();
+      return null;
+    }
+    return row;
   }
 
   /// Asks the sync function to register any release GitHub has that the table
   /// lacks (best effort, a failure only means the table may be a little behind),
-  /// then reads the table. Null means the table could not be read.
-  Future<({List<NativeReleaseRow>? rows, String? reasonAr})> _readReleaseTable() async {
+  /// then reads the table. Null means the table could not be read — and an
+  /// empty or malformed table counts as not read, never as «no releases»:
+  /// treating it as authoritative used to clear the cached mandatory update
+  /// and report up-to-date on the strength of a broken answer. One malformed
+  /// row poisons the whole read for the same reason: the row that failed to
+  /// parse might be the mandatory one.
+  Future<({List<NativeReleaseRow>? rows, String? reasonAr})> _readReleaseTable(
+      ReleaseChannel channel) async {
+    const malformedAr =
+        'بيانات الإصدارات اللي وصلت من السيرفر مش سليمة، فمعرفناش نتحقق من التحديثات. جرّب تاني.';
     try {
       final client = Supabase.instance.client;
       try {
-        await client.functions.invoke('sync-native-releases').timeout(const Duration(seconds: 3));
+        await client.functions
+            .invoke('sync-native-releases')
+            .timeout(const Duration(seconds: 3));
       } catch (_) {}
       final data = await client
           .from('app_releases')
-          .select('run,tag,seq,mandatory,apk_url,checksum_url,release_url,notes,channel,version_code')
+          .select(
+              'run,tag,seq,mandatory,apk_url,checksum_url,release_url,notes,channel,version_code')
           .order('run', ascending: false)
           .limit(200)
           .timeout(const Duration(seconds: 5));
+      if (data.isEmpty) return (rows: null, reasonAr: malformedAr);
       final rows = <NativeReleaseRow>[];
       for (final entry in data) {
         try {
-          rows.add(NativeReleaseRow.fromJson(Map<String, dynamic>.from(entry)));
+          final json = Map<String, dynamic>.from(entry);
+          // A flutter row without its version_code would sort by a number
+          // derived from its run, which is not its versionCode; that row is
+          // malformed, not a release to offer or to clear a block with.
+          if (json['channel'] == 'flutter' && json['version_code'] == null) {
+            return (rows: null, reasonAr: malformedAr);
+          }
+          rows.add(NativeReleaseRow.fromJson(json));
         } on FormatException {
-          continue;
+          return (rows: null, reasonAr: malformedAr);
+        } on TypeError {
+          return (rows: null, reasonAr: malformedAr);
         }
+      }
+      // A table with nothing for this build's own channel has not answered
+      // the question this check asked.
+      if (!rows.any((row) => row.channel == channel)) {
+        return (rows: null, reasonAr: malformedAr);
       }
       return (rows: rows, reasonAr: null);
     } catch (error) {
@@ -365,10 +516,15 @@ class AppUpdateService {
   static String _reasonOf(Object error) {
     if (error is TimeoutException) return updateCheckReasonAr(timedOut: true);
     if (error is SocketException) return updateCheckReasonAr(offline: true);
+    if (error is FormatException) {
+      return 'بيانات التحديثات اللي وصلت مش سليمة، فمعرفناش نتحقق منها. جرّب تاني.';
+    }
     final text = error.toString();
-    final status = RegExp(r'\b(401|403|404|429|5\d\d)\b').firstMatch(text)?.group(1);
+    final status =
+        RegExp(r'\b(401|403|404|429|5\d\d)\b').firstMatch(text)?.group(1);
     if (status != null) return updateCheckReasonAr(statusCode: int.parse(status));
-    if (text.contains('SocketException') || text.contains('Failed host lookup')) {
+    if (text.contains('SocketException') ||
+        text.contains('Failed host lookup')) {
       return updateCheckReasonAr(offline: true);
     }
     return updateCheckReasonAr();
@@ -376,68 +532,141 @@ class AppUpdateService {
 
   /// GitHub fallback for the installed build's own channel. Uses the tag list, not
   /// the releases list: that list is newest-first by date and the web wrapper's
-  /// releases push every other release off its first page. Returns the releases
-  /// newer than the install, or null when GitHub cannot be read.
-  Future<({List<NativeReleaseRow>? rows, String? reasonAr})> _readGithubReleases(
-      ReleaseChannel channel, int current) async {
+  /// releases push every other release off its first page.
+  ///
+  /// Only the newest newer tag's release is fetched: it is the only one ever
+  /// offered, and the tag count alone says how far behind the install is.
+  /// Fetching every newer tag in parallel used to fire an unbounded burst of
+  /// requests, and each tag's failure collapsed into «nothing newer» — a
+  /// failed read of the newest release reported up-to-date. Now that failure
+  /// is unknown, with its real cause, and a cached mandatory still blocks.
+  Future<
+      ({
+        NativeReleaseRow? row,
+        bool nothingNewer,
+        int behind,
+        bool versionCodeUnknown,
+        String? reasonAr
+      })> _readGithubReleases(ReleaseChannel channel, int current) async {
+    ({
+      NativeReleaseRow? row,
+      bool nothingNewer,
+      int behind,
+      bool versionCodeUnknown,
+      String? reasonAr
+    }) failure(String? reasonAr) => (
+          row: null,
+          nothingNewer: false,
+          behind: 0,
+          versionCodeUnknown: false,
+          reasonAr: reasonAr ?? updateCheckReasonAr()
+        );
     try {
-      final prefix = channel == ReleaseChannel.flutter ? 'flutter-v' : 'native-uat-';
+      final prefix =
+          channel == ReleaseChannel.flutter ? 'flutter-v' : 'native-uat-';
       final refs = await _getJsonList(
           'https://api.github.com/repos/badawy-cloud/QuizSpace/git/matching-refs/tags/$prefix');
-      if (refs.data == null) {
-        return (rows: null, reasonAr: refs.reasonAr ?? updateCheckReasonAr());
-      }
+      if (refs.data == null) return failure(refs.reasonAr);
       final installedName = (await PackageInfo.fromPlatform()).version;
-      // Only tags newer than the install are fetched, and they are fetched
-      // together: one slow release used to hold every tag behind it.
-      final tags = <String>[];
+      final newerTags = <String>[];
+      var sawChannelTag = false;
       for (final ref in refs.data!) {
         if (ref is! Map<String, dynamic>) continue;
-        final tag = (ref['ref'] as String? ?? '').replaceFirst('refs/tags/', '');
+        final tag =
+            (ref['ref'] as String? ?? '').replaceFirst('refs/tags/', '');
         if (channel == ReleaseChannel.native) {
           final run = AppUpdateInfo.parseRunFromTag(tag);
-          if (run == null || run <= current - 3000000) continue;
+          if (run == null) continue;
+          sawChannelTag = true;
+          if (run <= current - 3000000) continue;
         } else {
-          final name = RegExp(r'^flutter-v(\d+\.\d+\.\d+)$').firstMatch(tag)?.group(1);
-          if (name == null || compareVersions(name, installedName) <= 0) continue;
+          final name =
+              RegExp(r'^flutter-v(\d+\.\d+\.\d+)$').firstMatch(tag)?.group(1);
+          if (name == null) continue;
+          sawChannelTag = true;
+          if (compareVersions(name, installedName) <= 0) continue;
         }
-        tags.add(tag);
+        newerTags.add(tag);
       }
-      final fetched = await Future.wait(
-          tags.map((tag) => _githubReleaseRow(channel, current, tag)));
+      // A non-empty answer with no recognisable tag for this channel is a
+      // malformed answer, not proof that nothing is newer.
+      if (refs.data!.isNotEmpty && !sawChannelTag) {
+        return failure(
+            'بيانات الإصدارات اللي وصلت من GitHub مش سليمة، فمعرفناش نتحقق من التحديثات. جرّب تاني.');
+      }
+      if (newerTags.isEmpty) {
+        return (
+          row: null,
+          nothingNewer: true,
+          behind: 0,
+          versionCodeUnknown: false,
+          reasonAr: null
+        );
+      }
+      newerTags.sort((a, b) => channel == ReleaseChannel.native
+          ? AppUpdateInfo.parseRunFromTag(a)!
+              .compareTo(AppUpdateInfo.parseRunFromTag(b)!)
+          : compareVersions(a.replaceFirst('flutter-v', ''),
+              b.replaceFirst('flutter-v', '')));
+      final latest = await _githubReleaseRow(channel, current, newerTags.last);
+      if (latest.row == null) return failure(latest.reasonAr);
       return (
-        rows: fetched.whereType<NativeReleaseRow>().toList(growable: false),
+        row: latest.row,
+        nothingNewer: false,
+        behind: newerTags.length,
+        versionCodeUnknown: latest.versionCodeUnknown,
         reasonAr: null
       );
     } catch (error) {
-      return (rows: null, reasonAr: _reasonOf(error));
+      return failure(_reasonOf(error));
     }
   }
 
-  /// One GitHub release as a row, or null when it cannot be offered (draft,
-  /// missing assets, untrusted URLs, a failed read of that one tag).
-  Future<NativeReleaseRow?> _githubReleaseRow(
-      ReleaseChannel channel, int current, String tag) async {
+  /// The newest GitHub release as a row. A release that cannot be offered
+  /// (draft, missing assets, untrusted URLs, a failed read) comes back with
+  /// the Arabic cause, so the caller reports unknown instead of up-to-date.
+  Future<({NativeReleaseRow? row, bool versionCodeUnknown, String? reasonAr})>
+      _githubReleaseRow(ReleaseChannel channel, int current, String tag) async {
+    ({
+      NativeReleaseRow? row,
+      bool versionCodeUnknown,
+      String? reasonAr
+    }) failure(String reasonAr) =>
+        (row: null, versionCodeUnknown: false, reasonAr: reasonAr);
     final release = await _getJsonObject(
         'https://api.github.com/repos/badawy-cloud/QuizSpace/releases/tags/$tag');
-    if (release.data == null || release.data!['draft'] == true) return null;
+    if (release.data == null) {
+      return failure(release.reasonAr ?? updateCheckReasonAr());
+    }
     final json = release.data!;
+    if (json['draft'] == true) {
+      return failure(
+          'أحدث إصدار على GitHub لسه مسودة ومتنشرش، فمعرفناش نتحقق من التحديثات. جرّب تاني بعد شوية.');
+    }
     if (channel == ReleaseChannel.native) {
       final run = AppUpdateInfo.parseRunFromTag(tag);
-      if (run == null) return null;
+      if (run == null) {
+        return failure(
+            'بيانات أحدث إصدار على GitHub مش سليمة، فمعرفناش نتحقق من التحديثات. جرّب تاني.');
+      }
       try {
         final info = AppUpdateInfo.fromNativeRelease(json);
-        return NativeReleaseRow(
-            run: run,
-            tag: tag,
-            seq: 0,
-            mandatory: true,
-            apkUrl: info.apkUrl,
-            checksumUrl: info.checksumUrl,
-            releaseUrl: info.releaseUrl,
-            notes: info.notes);
+        return (
+          row: NativeReleaseRow(
+              run: run,
+              tag: tag,
+              seq: 0,
+              mandatory: true,
+              apkUrl: info.apkUrl,
+              checksumUrl: info.checksumUrl,
+              releaseUrl: info.releaseUrl,
+              notes: info.notes),
+          versionCodeUnknown: false,
+          reasonAr: null
+        );
       } on FormatException {
-        return null;
+        return failure(
+            'ملفات أحدث إصدار على GitHub ناقصة أو روابطها غير موثوقة، فمعرفناش نتحقق من التحديثات. جرّب تاني بعد شوية.');
       }
     }
     final assets = (json['assets'] as List<dynamic>? ?? const [])
@@ -453,23 +682,53 @@ class AppUpdateService {
 
     final apk = asset('quizspace-flutter.apk');
     final sum = asset('quizspace-flutter.apk.sha256');
-    if (apk == null || sum == null) return null;
-    if (!isTrustedUpdateUrl(apk) || !isTrustedUpdateUrl(sum)) return null;
-    final marker =
-        RegExp(r'versionCode:\s*(\d{7})').firstMatch(json['body'] as String? ?? '');
-    // The version name decided it is newer; the code only has to sort above the install.
-    final code = int.tryParse(marker?.group(1) ?? '') ?? current + 1;
-    return NativeReleaseRow(
-      run: code - 3000000,
-      tag: tag,
-      seq: 0,
-      mandatory: true,
-      apkUrl: apk,
-      checksumUrl: sum,
-      releaseUrl: json['html_url'] as String? ?? '',
-      notes: json['body'] as String? ?? '',
-      channel: ReleaseChannel.flutter,
-      versionCode: code > current ? code : current + 1,
+    if (apk == null || sum == null) {
+      return failure(
+          'ملفات أحدث إصدار على GitHub لسه ما اكتملتش، فمعرفناش نتحقق من التحديثات. جرّب تاني بعد شوية.');
+    }
+    if (!isTrustedUpdateUrl(apk) || !isTrustedUpdateUrl(sum)) {
+      return failure(
+          'روابط أحدث إصدار على GitHub غير موثوقة، فمعرفناش نتحقق من التحديثات. جرّب تاني بعد شوية.');
+    }
+    final marker = RegExp(r'versionCode:\s*(\d{7})')
+        .firstMatch(json['body'] as String? ?? '');
+    final code = int.tryParse(marker?.group(1) ?? '');
+    if (code != null && code <= current) {
+      // The body claims a build no newer than the install while the tag
+      // claims a newer version: one of them is wrong, so offer neither.
+      return failure(
+          'بيانات أحدث إصدار على GitHub متعارضة، فمعرفناش نتحقق من التحديثات. جرّب تاني بعد شوية.');
+    }
+    // The version name decided it is newer. Without a marker the real
+    // versionCode is unknown — the placeholder below only sorts the row
+    // above the install and is reported as unknown (0) to the caller, so
+    // install identity verifies package, signer, checksum and a code newer
+    // than the install instead of exact-matching an invented number. The
+    // run number encodes the version name so dismissals and download state
+    // stay keyed to this release, not to the placeholder.
+    final nameParts = tag
+        .replaceFirst('flutter-v', '')
+        .split('.')
+        .map((part) => int.tryParse(part) ?? 0)
+        .toList();
+    final run = (nameParts.isNotEmpty ? nameParts[0] : 0) * 1000000 +
+        (nameParts.length > 1 ? nameParts[1] : 0) * 1000 +
+        (nameParts.length > 2 ? nameParts[2] : 0);
+    return (
+      row: NativeReleaseRow(
+        run: code == null ? run : code - 3000000,
+        tag: tag,
+        seq: 0,
+        mandatory: true,
+        apkUrl: apk,
+        checksumUrl: sum,
+        releaseUrl: json['html_url'] as String? ?? '',
+        notes: json['body'] as String? ?? '',
+        channel: ReleaseChannel.flutter,
+        versionCode: code ?? current + 1,
+      ),
+      versionCodeUnknown: code == null,
+      reasonAr: null
     );
   }
 
@@ -479,13 +738,15 @@ class AppUpdateService {
 
   /// Queues an app-specific Android DownloadManager job. The job survives
   /// Flutter process death and is resumed/reported when the app opens again.
-  Future<CachedUpdateDownload> startBackgroundDownload(AppUpdateInfo update) async {
+  Future<CachedUpdateDownload> startBackgroundDownload(
+      AppUpdateInfo update) async {
     _validateDownloadUrl(update.apkUrl);
     _validateDownloadUrl(update.checksumUrl);
     return _background.enqueue(update);
   }
 
-  Future<CachedUpdateDownload?> refreshBackgroundDownload(AppUpdateInfo update) {
+  Future<CachedUpdateDownload?> refreshBackgroundDownload(
+      AppUpdateInfo update) {
     return _background.status(update);
   }
 
@@ -495,7 +756,12 @@ class AppUpdateService {
     _validateDownloadUrl(update.apkUrl);
     _validateDownloadUrl(update.checksumUrl);
     final cached = await _background.status(update);
-    if (cached == null || !cached.isReady || cached.filePath == null) {
+    // The ready file must be this update's download, not a leftover from
+    // another version that a status read happened to surface.
+    if (cached == null ||
+        cached.version != update.version ||
+        !cached.isReady ||
+        cached.filePath == null) {
       throw StateError('UPDATE_DOWNLOAD_NOT_READY');
     }
 
@@ -506,7 +772,8 @@ class AppUpdateService {
     }
 
     final expected = await _fetchExpectedChecksum(update.checksumUrl);
-    final actual = (await sha256.bind(apkFile.openRead()).last).toString().toLowerCase();
+    final actual =
+        (await sha256.bind(apkFile.openRead()).last).toString().toLowerCase();
     if (actual != expected) {
       await _background.clear(update);
       throw StateError('CHECKSUM_MISMATCH');
@@ -538,7 +805,8 @@ class AppUpdateService {
   /// and the caller keeps the downloaded APK for a retry. Only a fetched
   /// checksum that does not match condemns the file.
   Future<String> _fetchExpectedChecksum(String url) async {
-    final httpClient = createPinnedHttpClient(userAgent: 'QuizSpace-Mobile-Updater');
+    final httpClient =
+        createPinnedHttpClient(userAgent: 'QuizSpace-Mobile-Updater');
     try {
       final request = await httpClient
           .getUrl(Uri.parse(url))
@@ -549,10 +817,9 @@ class AppUpdateService {
       if (response.statusCode != HttpStatus.ok) {
         throw StateError('CHECKSUM_FETCH_FAILED');
       }
-      final checksumText = await response
-          .transform(utf8.decoder)
-          .join()
-          .timeout(const Duration(seconds: 10));
+      // A checksum file is one hex line; anything larger is not a checksum
+      // and must not be read into memory whole.
+      final checksumText = await _readBodyCapped(response, maxBytes: 4096);
       final expected = RegExp(r'\b[a-fA-F0-9]{64}\b')
           .firstMatch(checksumText)
           ?.group(0)
@@ -561,11 +828,34 @@ class AppUpdateService {
       return expected;
     } on StateError {
       rethrow;
+    } on FormatException {
+      // Oversized or undecodable body: the checksum that arrived is not
+      // usable, but the downloaded file is not condemned by it.
+      throw StateError('CHECKSUM_INVALID');
     } catch (_) {
       throw StateError('CHECKSUM_FETCH_FAILED');
     } finally {
       httpClient.close(force: true);
     }
+  }
+
+  /// Reads a response body up to [maxBytes]. Update metadata and checksums
+  /// are small; an unbounded body from a trusted host is still a memory
+  /// hazard, so reading stops and fails as malformed past the cap.
+  Future<String> _readBodyCapped(HttpClientResponse response,
+      {required int maxBytes}) async {
+    final bytes = <int>[];
+    final deadline = DateTime.now().add(const Duration(seconds: 10));
+    await for (final chunk in response.timeout(const Duration(seconds: 10))) {
+      if (DateTime.now().isAfter(deadline)) {
+        throw TimeoutException('Update response took too long');
+      }
+      if (bytes.length + chunk.length > maxBytes) {
+        throw const FormatException('Update response larger than expected');
+      }
+      bytes.addAll(chunk);
+    }
+    return utf8.decode(bytes);
   }
 
   void _validateDownloadUrl(String rawUrl) {
@@ -583,13 +873,15 @@ class AppUpdateService {
     Map<dynamic, dynamic>? identity;
     try {
       identity = await const MethodChannel('io.quizspace.mobile/update')
-          .invokeMapMethod<dynamic, dynamic>('verifyApk', {'path': apkFile.path});
+          .invokeMapMethod<dynamic, dynamic>(
+              'verifyApk', {'path': apkFile.path});
     } catch (_) {
       identity = null;
     }
-    List<String> digests(String key) => (identity?[key] as List<dynamic>? ?? const [])
-        .map((value) => value.toString())
-        .toList(growable: false);
+    List<String> digests(String key) =>
+        (identity?[key] as List<dynamic>? ?? const [])
+            .map((value) => value.toString())
+            .toList(growable: false);
     final acceptable = identity != null &&
         apkIdentityAcceptable(
           archivePackage: identity['packageName'] as String?,
@@ -598,7 +890,14 @@ class AppUpdateService {
           expectedPackage: expectedPackageName,
           pinnedSignerSha256: releaseSigningCertificateSha256,
           archiveVersionCode: (identity['versionCode'] as num?)?.toInt(),
+          // 0 when the release never stated its code: identity then rests
+          // on package, signer, the checksum already matched above, and a
+          // code newer than the install — never on an invented number.
           expectedVersionCode: update.versionCode,
+          installedVersionCode: await currentVersionCode(),
+          archiveVersionName: identity['versionName'] as String?,
+          expectedVersionName:
+              update.channel == ReleaseChannel.flutter ? update.version : null,
         );
     if (!acceptable) {
       await _background.clear(update);
@@ -608,12 +907,14 @@ class AppUpdateService {
 
   Future<({Map<String, dynamic>? data, String? reasonAr})> _getJsonObject(
       String url) async {
-    final httpClient = createPinnedHttpClient(userAgent: 'QuizSpace-Mobile-Updater');
+    final httpClient =
+        createPinnedHttpClient(userAgent: 'QuizSpace-Mobile-Updater');
     try {
       final request = await httpClient
           .getUrl(Uri.parse(url))
           .timeout(const Duration(seconds: 5));
-      request.headers.set(HttpHeaders.acceptHeader, 'application/vnd.github+json');
+      request.headers
+          .set(HttpHeaders.acceptHeader, 'application/vnd.github+json');
       final response =
           await request.close().timeout(const Duration(seconds: 5));
       if (response.statusCode != HttpStatus.ok) {
@@ -622,14 +923,12 @@ class AppUpdateService {
           reasonAr: updateCheckReasonAr(statusCode: response.statusCode)
         );
       }
-      final decoded = jsonDecode(await response
-          .transform(utf8.decoder)
-          .join()
-          .timeout(const Duration(seconds: 5)));
-      return (
-        data: decoded is Map<String, dynamic> ? decoded : null,
-        reasonAr: null
-      );
+      final decoded =
+          jsonDecode(await _readBodyCapped(response, maxBytes: 1024 * 1024));
+      if (decoded is! Map<String, dynamic>) {
+        return (data: null, reasonAr: _reasonOf(const FormatException()));
+      }
+      return (data: decoded, reasonAr: null);
     } catch (error) {
       return (data: null, reasonAr: _reasonOf(error));
     } finally {
@@ -639,12 +938,14 @@ class AppUpdateService {
 
   Future<({List<dynamic>? data, String? reasonAr})> _getJsonList(
       String url) async {
-    final httpClient = createPinnedHttpClient(userAgent: 'QuizSpace-Mobile-Updater');
+    final httpClient =
+        createPinnedHttpClient(userAgent: 'QuizSpace-Mobile-Updater');
     try {
       final request = await httpClient
           .getUrl(Uri.parse(url))
           .timeout(const Duration(seconds: 5));
-      request.headers.set(HttpHeaders.acceptHeader, 'application/vnd.github+json');
+      request.headers
+          .set(HttpHeaders.acceptHeader, 'application/vnd.github+json');
       request.headers.set('X-GitHub-Api-Version', '2022-11-28');
       final response =
           await request.close().timeout(const Duration(seconds: 5));
@@ -654,12 +955,12 @@ class AppUpdateService {
           reasonAr: updateCheckReasonAr(statusCode: response.statusCode)
         );
       }
-      final body = await response
-          .transform(utf8.decoder)
-          .join()
-          .timeout(const Duration(seconds: 5));
+      final body = await _readBodyCapped(response, maxBytes: 1024 * 1024);
       final decoded = jsonDecode(body);
-      return (data: decoded is List<dynamic> ? decoded : null, reasonAr: null);
+      if (decoded is! List<dynamic>) {
+        return (data: null, reasonAr: _reasonOf(const FormatException()));
+      }
+      return (data: decoded, reasonAr: null);
     } catch (error) {
       return (data: null, reasonAr: _reasonOf(error));
     } finally {
@@ -672,7 +973,8 @@ int compareVersions(String left, String right) {
   final a = left.split('.').map((part) => int.tryParse(part) ?? 0).toList();
   final b = right.split('.').map((part) => int.tryParse(part) ?? 0).toList();
   for (var index = 0; index < 3; index++) {
-    final comparison = (a.length > index ? a[index] : 0).compareTo(b.length > index ? b[index] : 0);
+    final comparison = (a.length > index ? a[index] : 0)
+        .compareTo(b.length > index ? b[index] : 0);
     if (comparison != 0) return comparison;
   }
   return 0;

@@ -21,6 +21,10 @@
 //
 // The screen is a shell tab and also opens as a route from «حسابي», so the
 // back affordance appears only when there is something to pop.
+import 'dart:async';
+import 'dart:io';
+
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -63,30 +67,59 @@ String settingsPatchLabel(int? patchNumber) => settingsPatchLabelFor(
     patchNumber == null ? SettingsPatchState.none : SettingsPatchState.running,
     patchNumber);
 
-/// The Arabic cause of a settings save failure, from what actually
-/// failed — offline, a timeout, an expired session, a refused request —
-/// instead of one generic line for everything.
+/// The Arabic cause of a settings save failure, classified by the
+/// error's type and code — never by substring, which read a «401» or
+/// the word «session» inside an unrelated server sentence as an
+/// expired session, and any three-digit number as a server failure.
+/// The repository already maps transport failures onto
+/// [OfflineNetworkException] (ambiguous when the request may still
+/// have landed, i.e. a timeout) and 5xx answers onto a transient
+/// [MobileSessionException]; a non-transient one carries the server's
+/// own Arabic sentence when it sent one, and that sentence is the
+/// real cause, so it is surfaced as-is. Its generic catch-all line
+/// («تعذر تحميل حسابك…») names neither the save nor a cause we know,
+/// so it falls through to the honest generic save failure instead of
+/// blaming the connection.
 String settingsSaveErrorAr(Object error) {
-  final text = error.toString();
-  if (text.contains('TimeoutException') || text.contains('timed out')) {
-    return 'الحفظ خد وقت طويل ووقف. التعديلات لسه قدامك، جرّب تاني.';
+  const draftKept = 'التعديلات لسه قدامك، جرّب تاني.';
+  if (error is OfflineNetworkException) {
+    return error.ambiguous
+        ? 'الحفظ خد وقت طويل ووقف، ومش متأكدين وصل للسيرفر ولا لأ. $draftKept'
+        : 'مفيش اتصال بالإنترنت، فالتعديلات ما اتحفظتش على الحساب. هي لسه قدامك، جرّب لما النت يرجع.';
   }
-  if (text.contains('SocketException') ||
-      text.contains('Failed host lookup') ||
-      text.contains('offline') ||
-      text.contains('network')) {
+  if (error is TimeoutException) {
+    return 'الحفظ خد وقت طويل ووقف. $draftKept';
+  }
+  if (error is SocketException) {
     return 'مفيش اتصال بالإنترنت، فالتعديلات ما اتحفظتش على الحساب. هي لسه قدامك، جرّب لما النت يرجع.';
   }
-  if (text.contains('401') ||
-      text.contains('403') ||
-      text.contains('session') ||
-      text.contains('unauthorized')) {
-    return 'جلستك محتاجة تتجدد، فالحفظ اترفض. سجّل دخولك تاني وجرّب.';
+  if (error is FirebaseAuthException) {
+    return switch (error.code) {
+      'network-request-failed' =>
+        'مفيش اتصال بالإنترنت، فالتعديلات ما اتحفظتش على الحساب. هي لسه قدامك، جرّب لما النت يرجع.',
+      'user-token-expired' ||
+      'invalid-user-token' ||
+      'requires-recent-login' ||
+      'user-disabled' ||
+      'user-not-found' =>
+        'جلستك محتاجة تتجدد، فالحفظ اترفض. سجّل دخولك تاني وجرّب.',
+      'too-many-requests' =>
+        'طلبات كتير ورا بعض، فالحفظ اترفض دلوقتي. استنى شوية وجرّب تاني، والتعديلات لسه قدامك.',
+      _ => 'تعذر حفظ التعديلات على الحساب دلوقتي. $draftKept',
+    };
   }
-  if (RegExp(r'\b5\d\d\b').hasMatch(text)) {
-    return 'السيرفر مش بيرد دلوقتي، فالتعديلات ما اتحفظتش. هي لسه قدامك، جرّب بعد شوية.';
+  if (error is MobileSessionException) {
+    if (error.transient) {
+      return 'السيرفر مش بيرد دلوقتي، فالتعديلات ما اتحفظتش. هي لسه قدامك، جرّب بعد شوية.';
+    }
+    final message = error.message.trim();
+    if (message.isNotEmpty &&
+        RegExp(r'[\u0600-\u06FF]').hasMatch(message) &&
+        !message.startsWith('تعذر تحميل حسابك')) {
+      return '$message $draftKept';
+    }
   }
-  return 'تعذر حفظ التعديلات على الحساب دلوقتي. التعديلات لسه قدامك، جرّب تاني.';
+  return 'تعذر حفظ التعديلات على الحساب دلوقتي. $draftKept';
 }
 
 String _themeModeLabel(ThemeMode mode) => switch (mode) {
@@ -148,6 +181,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   bool _savingDraft = false;
 
+  /// Bumped by every load (and by a save, so a load still in flight
+  /// cannot land its older answer over the save): only the newest
+  /// generation may write state or the device cache.
+  int _loadGeneration = 0;
+
+  /// The review sheet is open (or its save is running): a second tap
+  /// on «مراجعة» must not stack a second sheet over the first.
+  bool _reviewOpen = false;
+
+  /// The sign-out flow owns the screen from the confirmation dialog
+  /// until it settles, not just while the request runs: two taps used
+  /// to stack two dialogs, and the second could sign out after the
+  /// first was cancelled.
+  bool _signOutFlowActive = false;
+
+  /// Device-cache writes run one at a time, in the order they were
+  /// asked for, so a slow load cache cannot finish after a save cache
+  /// and put the older values back.
+  Future<void> _cacheChain = Future<void>.value();
+
+  bool _pendingNameInFlight = false;
+
+  /// `uid|name` already applied by this screen instance, so a retry
+  /// load after a failed clear cannot re-apply the onboarding name
+  /// over a newer name the member set in between.
+  String? _appliedPendingNameKey;
+
   // Null until the package metadata resolves. When it never resolves the
   // line is dropped rather than left sitting on a "reading..." placeholder.
   String? _versionLabel;
@@ -193,32 +253,58 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// The device cache is per account: unscoped keys showed the
   /// previous account's switches as known values to the next account
   /// on a shared phone, and a save in that window wrote them over.
-  String _scopedPrefKey(String base) {
-    final uid = widget.repository.currentUser?.uid ?? '';
-    return uid.isEmpty ? base : '$base:$uid';
-  }
+  /// The uid is captured once by the caller, before any await, and
+  /// passed in: re-reading it after an await filed one account's
+  /// values under whoever happened to be signed in when the answer
+  /// landed, and an empty uid fell back to the unscoped key. Callers
+  /// skip the cache entirely when there is no uid to scope to.
+  String _scopedPrefKey(String base, String uid) => '$base:$uid';
 
   Future<void> _load() async {
-    _applyPendingOnboardingName();
+    // A retry tapped during a save would land its older answer over
+    // the save; the save bumps the generation for the same reason.
+    if (_savingDraft) return;
+    final generation = ++_loadGeneration;
+    final user = widget.repository.currentUser;
+    final uid = user?.uid ?? '';
+    bool superseded() => generation != _loadGeneration;
+    bool accountChanged() =>
+        (widget.repository.currentUser?.uid ?? '') != uid;
+    unawaited(_applyPendingOnboardingName(uid: uid, email: user?.email));
     // Version and patch answer immediately, on their own: they used to
     // wait behind the remote preferences read.
-    _loadVersionAndPatch();
+    unawaited(_loadVersionAndPatch(generation));
     SharedPreferences? prefs;
     try {
       prefs = await SharedPreferences.getInstance();
     } catch (_) {}
-    // All four switches have a local cache; show it while the account
-    // copy is on its way.
-    final cached = <String, bool?>{
-      for (final entry in _prefKeys.entries)
-        entry.key: prefs?.getBool(_scopedPrefKey(entry.value)),
-    };
-    if (mounted && cached.values.every((value) => value != null)) {
-      setState(() {
-        _applyPrefs(cached['notifications']!, cached['email']!,
-            cached['rank']!, cached['weekly']!);
-        _prefsKnown = true;
-      });
+    if (superseded() || !mounted) return;
+    if (accountChanged()) {
+      // The account switched while the cache was opening: start over
+      // for whoever is signed in now instead of applying (or caching)
+      // the previous account's values on their screen.
+      unawaited(_load());
+      return;
+    }
+    if (uid.isNotEmpty) {
+      // All four switches have a local cache; show it while the
+      // account copy is on its way. A switch already flipped by hand
+      // keeps the member's value and its old baseline: on a retry
+      // this phase used to overwrite the unsaved draft with the
+      // cached copy, and the stale touched mark then turned the
+      // remote answer into a phantom change nobody made.
+      final cached = <String, bool?>{
+        for (final entry in _prefKeys.entries)
+          entry.key: prefs?.getBool(_scopedPrefKey(entry.value, uid)),
+      };
+      if (cached.values.every((value) => value != null)) {
+        setState(() {
+          _applyCachedPrefs({
+            for (final entry in cached.entries) entry.key: entry.value!,
+          });
+          _prefsKnown = true;
+        });
+      }
     }
     NotificationPreferences? remote;
     try {
@@ -226,7 +312,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } catch (_) {
       remote = null;
     }
-    if (!mounted) return;
+    if (superseded() || !mounted) return;
+    if (accountChanged()) {
+      unawaited(_load());
+      return;
+    }
     if (remote == null) {
       // Unknown stays unknown: no invented baseline for a later save to
       // write over the account. Cached values (when they exist) remain,
@@ -253,43 +343,79 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!_touched.contains('email')) _emailAlerts = values['email']!;
       if (!_touched.contains('rank')) _rankUpdates = values['rank']!;
       if (!_touched.contains('weekly')) _weeklySummary = values['weekly']!;
+      // A flip that now matches the account (flipped back, or another
+      // device made the same change) is no longer a change at all.
+      _syncTouched();
       _prefsKnown = true;
       _prefsLoadFailed = false;
     });
-    await _cachePrefs(values);
+    await _cachePrefs(values, uid,
+        stillCurrent: () => !superseded());
   }
 
-  void _applyPrefs(bool notifications, bool email, bool rank, bool weekly) {
-    _notifications = notifications;
-    _emailAlerts = email;
-    _rankUpdates = rank;
-    _weeklySummary = weekly;
-    _savedNotifications = notifications;
-    _savedEmailAlerts = email;
-    _savedRankUpdates = rank;
-    _savedWeeklySummary = weekly;
-  }
-
-  Future<bool> _cachePrefs(Map<String, bool> values) async {
-    var ok = true;
-    for (final entry in values.entries) {
-      ok = await _setPreference(
-              _scopedPrefKey(_prefKeys[entry.key]!), entry.value) &&
-          ok;
+  /// Cached values become draft and baseline only for switches the
+  /// member has not flipped; a flipped switch keeps its draft (and
+  /// its baseline, until the account copy answers).
+  void _applyCachedPrefs(Map<String, bool> cached) {
+    if (!_touched.contains('notifications')) {
+      _notifications = _savedNotifications = cached['notifications']!;
     }
-    return ok;
+    if (!_touched.contains('email')) {
+      _emailAlerts = _savedEmailAlerts = cached['email']!;
+    }
+    if (!_touched.contains('rank')) {
+      _rankUpdates = _savedRankUpdates = cached['rank']!;
+    }
+    if (!_touched.contains('weekly')) {
+      _weeklySummary = _savedWeeklySummary = cached['weekly']!;
+    }
   }
 
-  Future<void> _loadVersionAndPatch() async {
+  /// [_touched] is exactly "draft differs from baseline", recomputed
+  /// wherever either side moves, so no stale mark survives a discard,
+  /// a flip back, or a remote answer that caught up with the draft.
+  void _syncTouched() {
+    _touched
+      ..clear()
+      ..addAll([
+        if (_notifications != _savedNotifications) 'notifications',
+        if (_emailAlerts != _savedEmailAlerts) 'email',
+        if (_rankUpdates != _savedRankUpdates) 'rank',
+        if (_weeklySummary != _savedWeeklySummary) 'weekly',
+      ]);
+  }
+
+  Future<bool> _cachePrefs(Map<String, bool> values, String uid,
+      {bool Function()? stillCurrent}) {
+    // No account to scope to: nothing is cached, and that is not a
+    // failure to report — the account copy is the save that counts.
+    if (uid.isEmpty) return Future<bool>.value(true);
+    final run = _cacheChain.then((_) async {
+      var ok = true;
+      for (final entry in values.entries) {
+        if (stillCurrent != null && !stillCurrent()) return ok;
+        ok = await _setPreference(
+                _scopedPrefKey(_prefKeys[entry.key]!, uid), entry.value) &&
+            ok;
+      }
+      return ok;
+    });
+    _cacheChain = run.then((_) {}, onError: (_) {});
+    return run;
+  }
+
+  Future<void> _loadVersionAndPatch([int? generation]) async {
+    bool superseded() =>
+        generation != null && generation != _loadGeneration;
     try {
       final info = await PackageInfo.fromPlatform();
-      if (mounted) {
+      if (mounted && !superseded()) {
         setState(() =>
             _versionLabel = settingsVersionLabel(info.version, info.buildNumber));
       }
     } catch (_) {}
     final patch = await ShorebirdPatchService().currentPatch();
-    if (!mounted) return;
+    if (!mounted || superseded()) return;
     setState(() {
       _patchNumber = patch.number;
       _patchState = !patch.known
@@ -331,39 +457,54 @@ class _SettingsScreenState extends State<SettingsScreen> {
         .showSnackBar(SnackBar(content: Text(message)));
   }
 
-  /// Sign-out asks first, cannot double-fire, drops any unsaved preview,
-  /// and says why when it fails.
+  /// Sign-out asks first, cannot double-fire (the guard covers the
+  /// dialog too, not just the request), and says why when it fails.
+  /// The unsaved preview is dropped only once sign-out has actually
+  /// happened: dropping it first meant a failed sign-out ate the
+  /// member's theme draft for nothing.
   Future<void> _signOut(ThemePref? pref) async {
-    if (_signingOut) return;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('تسجيل الخروج؟'),
-        content: const Text('هتخرج من حسابك على الجهاز ده.'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('إلغاء'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('تسجيل الخروج'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
-    pref?.discardPreview();
-    setState(() => _signingOut = true);
+    if (_signOutFlowActive) return;
+    if (_savingDraft) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('استنى الحفظ يخلص الأول، وبعدين سجّل خروجك.')));
+      return;
+    }
+    setState(() => _signOutFlowActive = true);
     try {
-      await widget.repository.signOut();
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('تعذر تسجيل الخروج دلوقتي. جرّب تاني.')));
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('تسجيل الخروج؟'),
+          content: const Text('هتخرج من حسابك على الجهاز ده.'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('إلغاء'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('تسجيل الخروج'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+      setState(() => _signingOut = true);
+      try {
+        await widget.repository.signOut();
+        // Signed out for real: the preview must not leak into the
+        // next account on this device.
+        pref?.discardPreview();
+      } catch (_) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text('تعذر تسجيل الخروج دلوقتي. جرّب تاني.')));
+        }
       }
     } finally {
-      if (mounted) setState(() => _signingOut = false);
+      _signingOut = false;
+      _signOutFlowActive = false;
+      if (mounted) setState(() {});
     }
   }
 
@@ -371,21 +512,49 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// was verified, the first settings visit on a verified session
   /// applies it through the existing profile update. Best-effort and
   /// silent: the profile screen remains the place to edit the name.
-  Future<void> _applyPendingOnboardingName() async {
-    try {
-      final name = await widget.onboardingStore
-          .pendingName(email: widget.repository.currentUser?.email);
-      if (name == null) return;
-      await widget.repository.updateOwnProfile(name: name);
-      await widget.onboardingStore.clearPendingName();
-    } catch (_) {}
-  }
+  ///
+  /// Bound to the account captured when the load started: the name is
+  /// applied only while that same uid/email is still signed in and
+  /// the same name is still the pending one for it, re-checked after
+  /// every await — an account switch mid-flight used to rename
+  /// whoever signed in next, and a clear that failed left the name
+  /// pending to overwrite a newer name on the next visit.
+  Future<void> _applyPendingOnboardingName(
+      {required String uid, required String? email}) async {
+    if (_pendingNameInFlight ||
+        uid.isEmpty ||
+        email == null ||
+        email.trim().isEmpty) {
+      return;
+    }
+    _pendingNameInFlight = true;
+    bool sameAccount() {
+      final user = widget.repository.currentUser;
+      return user?.uid == uid &&
+          user?.email?.trim().toLowerCase() == email.trim().toLowerCase();
+    }
 
-  bool get _notificationsDirty =>
-      _notifications != _savedNotifications ||
-      _emailAlerts != _savedEmailAlerts ||
-      _rankUpdates != _savedRankUpdates ||
-      _weeklySummary != _savedWeeklySummary;
+    try {
+      final name = await widget.onboardingStore.pendingName(email: email);
+      if (name == null || _appliedPendingNameKey == '$uid|$name') return;
+      if (!sameAccount()) return;
+      // Still pending for this account, not superseded or cleared
+      // while the first read was in flight.
+      if (await widget.onboardingStore.pendingName(email: email) != name) {
+        return;
+      }
+      if (!sameAccount()) return;
+      await widget.repository.updateOwnProfile(name: name);
+      _appliedPendingNameKey = '$uid|$name';
+      if (sameAccount() &&
+          await widget.onboardingStore.pendingName(email: email) == name) {
+        await widget.onboardingStore.clearPendingName();
+      }
+    } catch (_) {
+    } finally {
+      _pendingNameInFlight = false;
+    }
+  }
 
   List<_DraftChange> _draftChanges(ThemePref? pref) {
     String onOff(bool value) => value ? 'مفعّل' : 'موقوف';
@@ -427,6 +596,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _emailAlerts = _savedEmailAlerts;
       _rankUpdates = _savedRankUpdates;
       _weeklySummary = _savedWeeklySummary;
+      // The touched marks go with the draft: left behind, the next
+      // load treated the restored values as hand-flipped and turned
+      // the account's answer into a phantom change.
+      _touched.clear();
     });
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('اتجاهلت التعديلات، وكل حاجة زي ما كانت.')),
@@ -434,64 +607,156 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _reviewDraft(ThemePref? pref) async {
+    if (_reviewOpen || _savingDraft || _signOutFlowActive) return;
     final changes = _draftChanges(pref);
-    if (changes.isEmpty || _savingDraft) return;
-    final save = await QsSheet.show<bool>(
-      context,
-      // QsSheet wraps the builder in its own surface and handle.
-      builder: (_) => _DraftReviewSheet(changes: changes),
-    );
-    if (save == true && mounted) await _applyDraft(pref);
+    if (changes.isEmpty) return;
+    _reviewOpen = true;
+    try {
+      final save = await QsSheet.show<bool>(
+        context,
+        // QsSheet wraps the builder in its own surface and handle.
+        builder: (_) => _DraftReviewSheet(changes: changes),
+      );
+      if (save == true && mounted) await _applyDraft(pref);
+    } finally {
+      _reviewOpen = false;
+    }
   }
 
   /// The one save behind the review sheet. Notifications go first: if
   /// the account copy cannot be written, the theme preview stays a
   /// preview and the bar stays up, so nothing half-saves. The writes
   /// themselves are the ones this screen always made.
+  ///
+  /// Everything is snapshotted when the save starts — the draft, its
+  /// baseline, the theme preview, the account uid. Edits made while
+  /// the save runs are not part of it: a switch flipped mid-save
+  /// keeps its new value and stays dirty against the saved baseline
+  /// (it used to be overwritten by the account's answer), and a theme
+  /// change after the snapshot is re-previewed, not committed
+  /// unreviewed. Leaving mid-save no longer half-saves either: the
+  /// route cannot pop while saving (see the PopScope in build), and
+  /// if the screen is disposed anyway — a shell tab switch — the
+  /// confirmed writes still finish; only the UI updates are skipped.
   Future<void> _applyDraft(ThemePref? pref) async {
-    if (_savingDraft) return;
+    if (_savingDraft || _signOutFlowActive) return;
+    final uid = widget.repository.currentUser?.uid ?? '';
+    final draft = <String, bool>{
+      'notifications': _notifications,
+      'email': _emailAlerts,
+      'rank': _rankUpdates,
+      'weekly': _weeklySummary,
+    };
+    final baseline = <String, bool>{
+      'notifications': _savedNotifications,
+      'email': _savedEmailAlerts,
+      'rank': _savedRankUpdates,
+      'weekly': _savedWeeklySummary,
+    };
+    final notificationsDirty =
+        draft.entries.any((entry) => entry.value != baseline[entry.key]);
+    final themeMode = pref?.mode;
+    final themeAccent = pref?.accent;
+    final committedMode = pref?.committedMode;
+    final committedAccent = pref?.committedAccent;
+    // A load still in flight must not land its older answer over
+    // this save.
+    _loadGeneration++;
     setState(() => _savingDraft = true);
     var savedNotifications = false;
     var localCacheOk = true;
+    var themeOk = true;
     try {
-      if (_notificationsDirty) {
+      if (notificationsDirty) {
+        var toSave = NotificationPreferences(
+          emailAlerts: draft['email']!,
+          rankUpdates: draft['rank']!,
+          weeklyReports: draft['weekly']!,
+          pushEnabled: draft['notifications']!,
+        );
+        // The repository writes all four fields at once — there is no
+        // partial update to send only the changed ones — so a stale
+        // draft would revert a change another device made to a field
+        // this member never touched. Re-read the account copy and
+        // take its current values for the untouched fields; only the
+        // fields changed here override them. If the re-read fails
+        // (offline above all, where the save itself queues), fall
+        // back to the snapshot rather than refusing the save.
+        var accountChanged = false;
+        try {
+          final fresh =
+              await widget.repository.loadNotificationPreferences();
+          if (uid.isNotEmpty &&
+              (widget.repository.currentUser?.uid ?? '') != uid) {
+            // The fresh copy belongs to whoever signed in next; it
+            // must neither merge into this save nor be written over.
+            accountChanged = true;
+          } else {
+            bool pick(String key, bool freshValue) =>
+                draft[key] != baseline[key] ? draft[key]! : freshValue;
+            toSave = NotificationPreferences(
+              emailAlerts: pick('email', fresh.emailAlerts),
+              rankUpdates: pick('rank', fresh.rankUpdates),
+              weeklyReports: pick('weekly', fresh.weeklyReports),
+              pushEnabled: pick('notifications', fresh.pushEnabled),
+            );
+          }
+        } catch (_) {
+          // Fall through with the snapshot.
+        }
+        if (accountChanged) {
+          throw const MobileSessionException(
+              'الحساب اتغيّر أثناء الحفظ، فالتعديلات ما اتحفظتش.');
+        }
         // The account copy goes first: local flags written before a
         // failed account save used to claim a choice the account never
-        // accepted.
-        final saved = await widget.repository
-            .saveNotificationPreferences(NotificationPreferences(
-          emailAlerts: _emailAlerts,
-          rankUpdates: _rankUpdates,
-          weeklyReports: _weeklySummary,
-          pushEnabled: _notifications,
-        ));
-        if (!mounted) return;
-        setState(() {
-          // The account's answer is the new baseline, exactly as the
-          // per-tap save used to adopt it.
-          _notifications = saved.pushEnabled;
-          _emailAlerts = saved.emailAlerts;
-          _rankUpdates = saved.rankUpdates;
-          _weeklySummary = saved.weeklyReports;
-          _savedNotifications = saved.pushEnabled;
-          _savedEmailAlerts = saved.emailAlerts;
-          _savedRankUpdates = saved.rankUpdates;
-          _savedWeeklySummary = saved.weeklyReports;
-          _touched.clear();
-        });
+        // accepted. The cache is written only from the account's
+        // answer, under the uid captured at the start.
+        final saved =
+            await widget.repository.saveNotificationPreferences(toSave);
         savedNotifications = true;
         localCacheOk = await _cachePrefs({
           'notifications': saved.pushEnabled,
           'email': saved.emailAlerts,
           'rank': saved.rankUpdates,
           'weekly': saved.weeklyReports,
-        });
+        }, uid);
+        if (mounted) {
+          setState(() {
+            // The account's answer is the new baseline. A field still
+            // showing its snapshot value adopts the answer; a field
+            // flipped during the save keeps the member's newer value
+            // and stays dirty against the new baseline.
+            if (_notifications == draft['notifications']) {
+              _notifications = saved.pushEnabled;
+            }
+            if (_emailAlerts == draft['email']) {
+              _emailAlerts = saved.emailAlerts;
+            }
+            if (_rankUpdates == draft['rank']) {
+              _rankUpdates = saved.rankUpdates;
+            }
+            if (_weeklySummary == draft['weekly']) {
+              _weeklySummary = saved.weeklyReports;
+            }
+            _savedNotifications = saved.pushEnabled;
+            _savedEmailAlerts = saved.emailAlerts;
+            _savedRankUpdates = saved.rankUpdates;
+            _savedWeeklySummary = saved.weeklyReports;
+            _syncTouched();
+          });
+        }
       }
-      final themeOk = await pref?.commitPreview() ?? true;
+      if (pref != null) {
+        themeOk = await _commitThemeSnapshot(
+            pref, themeMode!, themeAccent!, committedMode!, committedAccent!);
+      }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(!themeOk
-            ? 'اتحفظت التعديلات، بس المظهر ما اتثبتش على الجهاز وممكن يرجع بعد إعادة الفتح.'
+            ? savedNotifications
+                ? 'اتحفظت تفضيلات الإشعارات على حسابك، بس المظهر ما اتثبتش على الجهاز وممكن يرجع بعد إعادة فتح التطبيق.'
+                : 'المظهر ما اتحفظش على الجهاز، فممكن يرجع لشكله القديم بعد إعادة فتح التطبيق.'
             : !localCacheOk
                 ? 'اتحفظت تفضيلات الإشعارات على حسابك، بس نسخة الجهاز ما اتحدثتش.'
                 : savedNotifications
@@ -504,8 +769,57 @@ class _SettingsScreenState extends State<SettingsScreen> {
             SnackBar(content: Text(settingsSaveErrorAr(error))));
       }
     } finally {
-      if (mounted) setState(() => _savingDraft = false);
+      _savingDraft = false;
+      if (mounted) setState(() {});
     }
+  }
+
+  /// Commits exactly the theme snapshot the review sheet showed.
+  /// A preview changed after the snapshot is put back afterwards, so
+  /// it stays an unsaved draft instead of being committed unreviewed;
+  /// a commit from another door (the drawer) during the save is
+  /// newer than the snapshot and is left alone. Returns whether the
+  /// choice was actually written to the device.
+  Future<bool> _commitThemeSnapshot(
+    ThemePref pref,
+    ThemeMode snapshotMode,
+    QsAccent snapshotAccent,
+    ThemeMode committedMode,
+    QsAccent committedAccent,
+  ) async {
+    if (pref.committedMode != committedMode ||
+        pref.committedAccent != committedAccent) {
+      return true;
+    }
+    final currentMode = pref.mode;
+    final currentAccent = pref.accent;
+    if (currentMode != snapshotMode || currentAccent != snapshotAccent) {
+      pref.preview(mode: snapshotMode, accent: snapshotAccent);
+    }
+    final ok = await pref.commitPreview();
+    if (!pref.hasPreview &&
+        (currentMode != snapshotMode || currentAccent != snapshotAccent)) {
+      pref.preview(mode: currentMode, accent: currentAccent);
+    }
+    return ok;
+  }
+
+  /// One switch flip: move the draft and recompute the touched marks,
+  /// so flipping back to the saved value un-marks the switch.
+  void _flipDraft(String key, bool value) {
+    setState(() {
+      switch (key) {
+        case 'notifications':
+          _notifications = value;
+        case 'email':
+          _emailAlerts = value;
+        case 'rank':
+          _rankUpdates = value;
+        case 'weekly':
+          _weeklySummary = value;
+      }
+      _syncTouched();
+    });
   }
 
   Future<bool> _setPreference(String key, bool value) async {
@@ -546,8 +860,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
     var index = 0;
     QsRise rise(Widget child) => QsRise(index: index++, child: child);
 
-    return QsPaper(
-      child: Stack(
+    // Leaving mid-save used to half-save (notifications written, the
+    // theme preview dropped with the screen, the cache stale): the
+    // route cannot pop until the save settles. A shell tab switch
+    // cannot be blocked from here, so _applyDraft also finishes its
+    // confirmed writes even if this screen is disposed.
+    return PopScope(
+      canPop: !_savingDraft,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text('استنى الحفظ يخلص الأول.')));
+        }
+      },
+      child: QsPaper(
+        child: Stack(
         children: [
           ListView(
             padding: EdgeInsets.fromLTRB(
@@ -562,7 +889,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
               if (canPop) ...[
                 Align(
                   alignment: AlignmentDirectional.centerStart,
-                  child: const QsBackButton(),
+                  // maybePop, not the default pop: the PopScope above
+                  // (no leaving mid-save) only gates maybePop.
+                  child: QsBackButton(
+                      onPressed: () => Navigator.of(context).maybePop()),
                 ),
                 const SizedBox(height: QsSpace.md),
               ],
@@ -574,7 +904,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       'جرّب الشكل ولون التمييز على طول، واحفظ من شريط المراجعة.',
                 )),
                 const SizedBox(height: QsSpace.sm),
-                rise(_AppearanceCard(pref: pref)),
+                // Locked while a save runs: a second theme tap in
+                // that window raced the commit and could invert the
+                // order the member picked in.
+                rise(_AppearanceCard(pref: pref, enabled: !_savingDraft)),
                 const SizedBox(height: QsSpace.xl),
               ],
               rise(const _GroupHeader(
@@ -607,7 +940,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ),
                       ),
                       TextButton(
-                        onPressed: _load,
+                        onPressed: _savingDraft ? null : _load,
                         child: const Text('حاول تاني'),
                       ),
                     ],
@@ -624,10 +957,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         value: _notifications,
                         changed: _notifications != _savedNotifications,
                         onChanged: _prefsKnown
-                            ? (value) => setState(() {
-                                  _notifications = value;
-                                  _touched.add('notifications');
-                                })
+                            ? (value) => _flipDraft('notifications', value)
                             : null,
                         title: 'تنبيهات QuizSpace',
                         subtitle: 'تفعيل أو إيقاف التنبيهات من داخل التطبيق',
@@ -638,10 +968,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         value: _emailAlerts,
                         changed: _emailAlerts != _savedEmailAlerts,
                         onChanged: _prefsKnown
-                            ? (value) => setState(() {
-                                  _emailAlerts = value;
-                                  _touched.add('email');
-                                })
+                            ? (value) => _flipDraft('email', value)
                             : null,
                         title: 'تنبيهات البريد',
                         subtitle: 'رسائل عند إنشاء أو تحديث اختبار',
@@ -652,10 +979,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         value: _rankUpdates,
                         changed: _rankUpdates != _savedRankUpdates,
                         onChanged: _prefsKnown
-                            ? (value) => setState(() {
-                                  _rankUpdates = value;
-                                  _touched.add('rank');
-                                })
+                            ? (value) => _flipDraft('rank', value)
                             : null,
                         title: 'تحديثات الترتيب',
                         subtitle: 'تنبيهات تغيّر ترتيبك في المتصدرين',
@@ -666,10 +990,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         value: _weeklySummary,
                         changed: _weeklySummary != _savedWeeklySummary,
                         onChanged: _prefsKnown
-                            ? (value) => setState(() {
-                                  _weeklySummary = value;
-                                  _touched.add('weekly');
-                                })
+                            ? (value) => _flipDraft('weekly', value)
                             : null,
                         title: 'ملخص أسبوعي',
                         subtitle: 'تذكير اختياري بنشاطك التعليمي',
@@ -839,7 +1160,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               const SizedBox(height: QsSpace.xl),
               rise(
                 OutlinedButton.icon(
-                  onPressed: _signingOut ? null : () => _signOut(pref),
+                  onPressed: _signOutFlowActive ? null : () => _signOut(pref),
                   icon: const Icon(Icons.logout_rounded, size: 19),
                   label: Text(_signingOut ? 'جاري تسجيل الخروج...' : 'تسجيل الخروج'),
                   style: OutlinedButton.styleFrom(
@@ -868,6 +1189,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
         ],
+        ),
       ),
     );
   }
@@ -914,15 +1236,25 @@ class _GroupHeader extends StatelessWidget {
 /// saves. Under «النظام» the card names what the system is showing
 /// right now, so the choice never reads as a mystery third theme.
 class _AppearanceCard extends StatelessWidget {
-  const _AppearanceCard({required this.pref});
+  const _AppearanceCard({required this.pref, this.enabled = true});
 
   final ThemePref pref;
+
+  /// False while a draft save runs: theme taps in that window raced
+  /// the commit, so the card dims and stops taking taps until the
+  /// save settles (the switches stay live — their mid-save flips are
+  /// kept as a new draft).
+  final bool enabled;
 
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
     final resolvedDark = Theme.of(context).brightness == Brightness.dark;
-    return QsCard(
+    return IgnorePointer(
+      ignoring: !enabled,
+      child: Opacity(
+        opacity: enabled ? 1 : .55,
+        child: QsCard(
       padding: const EdgeInsets.all(QsSpace.md),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1023,6 +1355,8 @@ class _AppearanceCard extends StatelessWidget {
             ],
           ),
         ],
+        ),
+        ),
       ),
     );
   }

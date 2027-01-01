@@ -38,7 +38,8 @@ AppUpdateInfo update({required bool mandatory, int releasesBehind = 0}) =>
       tagName: 'native-uat-200',
       apkUrl:
           'https://github.com/badawy-cloud/QuizSpace/releases/download/native-uat-200/a.apk',
-      checksumUrl: 'https://github.com/x.sha256',
+      checksumUrl:
+          'https://github.com/badawy-cloud/QuizSpace/releases/download/native-uat-200/a.apk.sha256',
       releaseUrl:
           'https://github.com/badawy-cloud/QuizSpace/releases/tag/native-uat-200',
       notes: '',

@@ -2,6 +2,8 @@
 // between sign-in and sign-up, and appearance/notifications edit as a
 // draft — live preview, nothing written until the review sheet saves,
 // discard puts everything back.
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -21,24 +23,35 @@ class _Stub extends QuizSpaceRepository {
   NotificationPreferences saved = const NotificationPreferences();
   var saveCalls = 0;
 
+  /// What the account copy currently says; a test can move it between
+  /// the screen's load and its save to play another device.
+  NotificationPreferences loadValue = const NotificationPreferences(
+      emailAlerts: true,
+      rankUpdates: false,
+      weeklyReports: true,
+      pushEnabled: true);
+
+  /// When set, the save waits on it, so a test can edit mid-save.
+  Completer<void>? saveGate;
+  var signOutFails = false;
+
   @override
   Future<NotificationPreferences> loadNotificationPreferences() async =>
-      const NotificationPreferences(
-          emailAlerts: true,
-          rankUpdates: false,
-          weeklyReports: true,
-          pushEnabled: true);
+      loadValue;
 
   @override
   Future<NotificationPreferences> saveNotificationPreferences(
       NotificationPreferences preferences) async {
     saveCalls++;
+    await saveGate?.future;
     saved = preferences;
     return preferences;
   }
 
   @override
-  Future<void> signOut() async {}
+  Future<void> signOut() async {
+    if (signOutFails) throw Exception('sign-out refused');
+  }
 }
 
 void main() {
@@ -313,6 +326,120 @@ void main() {
       expect(stub.saved.emailAlerts, isFalse);
       expect(stub.saved.pushEnabled, isTrue);
       expect(find.text('اتغيّر'), findsNothing);
+    });
+
+    Future<void> flipEmailOffAndOpenReview(
+        WidgetTester tester, _Stub stub) async {
+      await tester.scrollUntilVisible(find.text('تنبيهات البريد'), 240,
+          scrollable: find.byType(Scrollable).first);
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, 340));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.text('تنبيهات البريد'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.text('مراجعة'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('مراجعة التعديلات'), findsOneWidget);
+    }
+
+    testWidgets('a switch flipped during the save stays a dirty draft',
+        (tester) async {
+      final stub = _Stub()..saveGate = Completer<void>();
+      await pumpScreen(
+        tester,
+        app(
+          pref: ThemePref.memory(ThemeMode.light),
+          child: Scaffold(body: SettingsScreen(repository: stub)),
+        ),
+      );
+      await flipEmailOffAndOpenReview(tester, stub);
+
+      await tester.tap(find.text('حفظ التعديلات'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(stub.saveCalls, 1, reason: 'the save is in flight, gated');
+
+      // Flip rank updates on while the email save is still running.
+      await tester.tap(find.text('تحديثات الترتيب'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      stub.saveGate!.complete();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(stub.saved.emailAlerts, isFalse);
+      expect(stub.saved.rankUpdates, isFalse,
+          reason: 'the snapshot is what was reviewed and saved');
+      expect(find.text('تعديلات غير محفوظة'), findsOneWidget,
+          reason: 'the mid-save flip survives as an unsaved draft');
+      expect(find.text('اتغيّر'), findsOneWidget);
+    });
+
+    testWidgets('saving keeps fields another device changed meanwhile',
+        (tester) async {
+      final stub = _Stub();
+      await pumpScreen(
+        tester,
+        app(
+          pref: ThemePref.memory(ThemeMode.light),
+          child: Scaffold(body: SettingsScreen(repository: stub)),
+        ),
+      );
+      await flipEmailOffAndOpenReview(tester, stub);
+      // Another device turns rank updates on after this screen loaded
+      // (rank was off in the draft, untouched by the member here).
+      stub.loadValue = const NotificationPreferences(
+          emailAlerts: true,
+          rankUpdates: true,
+          weeklyReports: true,
+          pushEnabled: true);
+
+      await tester.tap(find.text('حفظ التعديلات'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(stub.saved.emailAlerts, isFalse,
+          reason: 'the field changed here wins');
+      expect(stub.saved.rankUpdates, isTrue,
+          reason: 'the untouched field keeps the other device value');
+    });
+
+    testWidgets('a failed sign-out keeps the theme draft, dialog once',
+        (tester) async {
+      final stub = _Stub()..signOutFails = true;
+      final pref = ThemePref.memory(ThemeMode.light);
+      await pumpScreen(
+        tester,
+        app(
+          pref: pref,
+          child: Scaffold(body: SettingsScreen(repository: stub)),
+        ),
+      );
+
+      await tester.tap(find.text('داكن'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(pref.hasPreview, isTrue);
+
+      await tester.scrollUntilVisible(find.text('تسجيل الخروج'), 300,
+          scrollable: find.byType(Scrollable).first);
+      await tester.pump(const Duration(milliseconds: 400));
+      // Two taps in the same frame must not stack two dialogs.
+      await tester.tap(find.text('تسجيل الخروج'));
+      await tester.tap(find.text('تسجيل الخروج'), warnIfMissed: false);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byType(AlertDialog), findsOneWidget);
+
+      await tester.tap(find.widgetWithText(FilledButton, 'تسجيل الخروج'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(find.text('تعذر تسجيل الخروج دلوقتي. جرّب تاني.'),
+          findsOneWidget);
+      expect(pref.mode, ThemeMode.dark,
+          reason: 'a failed sign-out must not eat the theme draft');
+      expect(pref.hasPreview, isTrue);
     });
   });
 }

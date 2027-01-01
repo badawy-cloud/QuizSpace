@@ -30,30 +30,55 @@ Set<String> get _extraHosts => _extraHostsDefine
 ///
 ///   * `github.com/badawy-cloud/QuizSpace/releases/...` — the release assets as
 ///     `browser_download_url` and the `app_releases` table carry them;
-///   * `objects.githubusercontent.com` — where GitHub redirects those
-///     downloads, in case a stored row carries the resolved URL;
+///   * `objects.githubusercontent.com/github-production-release-asset/...` —
+///     where GitHub redirects those downloads, in case a stored row carries
+///     the resolved URL. Only that release-asset path: the host serves other
+///     content too, and any-path trust made a stored row a door to all of it;
 ///   * a host named in the `UPDATE_EXTRA_HOSTS` build define (manual hosting).
 ///
+/// Scheme, host and the owner/repository path segments are compared without
+/// case (GitHub treats them that way, and a stored URL's capitalisation must
+/// not trap a mandatory update), while the tag and file name stay as written.
 /// Anything else — http, another repository, a lookalike subdomain, a URL
 /// with credentials or a non-standard port — is refused.
 bool isTrustedUpdateUrl(String rawUrl, {Set<String>? extraHosts}) {
   final uri = Uri.tryParse(rawUrl.trim());
-  if (uri == null || uri.scheme != 'https' || uri.userInfo.isNotEmpty) {
+  if (uri == null ||
+      uri.scheme.toLowerCase() != 'https' ||
+      uri.userInfo.isNotEmpty) {
     return false;
   }
   if (uri.hasPort && uri.port != 443) return false;
   final host = uri.host.toLowerCase();
   if (host == 'github.com') {
-    return uri.path.startsWith('/badawy-cloud/QuizSpace/releases/');
+    return uri.path
+        .toLowerCase()
+        .startsWith('/badawy-cloud/quizspace/releases/');
   }
-  if (host == 'objects.githubusercontent.com') return true;
-  return (extraHosts ?? _extraHosts).contains(host);
+  if (host == 'objects.githubusercontent.com') {
+    return RegExp(r'^/github-production-release-asset/\d+/[A-Za-z0-9._-]+$')
+        .hasMatch(uri.path);
+  }
+  final allowed = (extraHosts ?? _extraHosts)
+      .map((extra) => extra.trim().toLowerCase())
+      .toSet();
+  return allowed.contains(host);
 }
 
 /// Whether the APK at hand may be installed: it must be this app's package,
 /// signed by the same certificate as the installed build (which the native
 /// integrity check has already judged) or by the pinned release certificate,
-/// and — when the release's versionCode is known — be exactly that build.
+/// and be the build the release claimed.
+///
+/// The archive's versionCode must always be readable — an unreadable archive
+/// is refused, never waved through. When the release's versionCode is known
+/// the archive must match it exactly. When it is not known (a GitHub fallback
+/// release whose body carried no versionCode marker — inventing one there
+/// made every such install fail identity and loop through delete/re-download)
+/// the archive must at least be newer than the installed build; the caller
+/// has already matched the file against the release's checksum, so package,
+/// signer, checksum and a newer code are what identify it. A version name is
+/// checked the same way when both sides provide one.
 ///
 /// Comparing against the installed signer as well as the pinned one keeps a
 /// manually re-signed release line (new key, clean reinstall) able to update
@@ -66,6 +91,9 @@ bool apkIdentityAcceptable({
   required String pinnedSignerSha256,
   int? archiveVersionCode,
   int expectedVersionCode = 0,
+  int installedVersionCode = 0,
+  String? archiveVersionName,
+  String? expectedVersionName,
 }) {
   if (archivePackage != expectedPackage) return false;
   if (archiveSignerSha256.isEmpty) return false;
@@ -77,9 +105,17 @@ bool apkIdentityAcceptable({
       .every((digest) => trusted.contains(digest.toLowerCase()))) {
     return false;
   }
-  if (expectedVersionCode > 0 &&
-      archiveVersionCode != null &&
-      archiveVersionCode != expectedVersionCode) {
+  if (archiveVersionCode == null || archiveVersionCode <= 0) return false;
+  if (expectedVersionCode > 0) {
+    if (archiveVersionCode != expectedVersionCode) return false;
+  } else if (archiveVersionCode <= installedVersionCode) {
+    return false;
+  }
+  final expectedName = expectedVersionName?.trim() ?? '';
+  final archiveName = archiveVersionName?.trim() ?? '';
+  if (expectedName.isNotEmpty &&
+      archiveName.isNotEmpty &&
+      archiveName != expectedName) {
     return false;
   }
   return true;

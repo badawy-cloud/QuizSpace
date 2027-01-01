@@ -48,6 +48,31 @@ void main() {
           isFalse);
     });
 
+    test('the redirect host is trusted only on release-asset paths', () {
+      expect(
+          isTrustedUpdateUrl(
+              'https://objects.githubusercontent.com/github-production-release-asset/42/9f2c1a.apk?sig=x'),
+          isTrue);
+      expect(
+          isTrustedUpdateUrl(
+              'https://objects.githubusercontent.com/some-other-content/a.apk'),
+          isFalse);
+      expect(isTrustedUpdateUrl('https://objects.githubusercontent.com/'),
+          isFalse);
+    });
+
+    test('scheme, host and owner/repository case do not trap a stored URL',
+        () {
+      expect(
+          isTrustedUpdateUrl(
+              'HTTPS://GITHUB.COM/Badawy-Cloud/QuizSpace/releases/download/flutter-v3.4.0/quizspace-flutter.apk'),
+          isTrue);
+      expect(
+          isTrustedUpdateUrl('https://QUIZ-SPACE.LIVE/releases/a.apk',
+              extraHosts: {'Quiz-Space.Live'}),
+          isTrue);
+    });
+
     test('a manual-hosting build define can add a host, https only', () {
       expect(
           isTrustedUpdateUrl('https://quiz-space.live/releases/a.apk',
@@ -87,6 +112,9 @@ void main() {
       List<String> installed = const [pinned],
       int? code = 3001009,
       int expected = 3001009,
+      int installedCode = 3001000,
+      String? archiveName,
+      String? expectedName,
     }) =>
         apkIdentityAcceptable(
           archivePackage: pkg,
@@ -96,6 +124,9 @@ void main() {
           pinnedSignerSha256: pinned,
           archiveVersionCode: code,
           expectedVersionCode: expected,
+          installedVersionCode: installedCode,
+          archiveVersionName: archiveName,
+          expectedVersionName: expectedName,
         );
 
     test('our package, our signer, the claimed version: install', () {
@@ -112,6 +143,35 @@ void main() {
       expect(verdict(archive: const []), isFalse);
       expect(verdict(pkg: null), isFalse);
       expect(verdict(code: 3001010), isFalse);
+    });
+
+    test('an unreadable archive versionCode is refused, never skipped', () {
+      expect(verdict(code: null), isFalse);
+      expect(verdict(code: 0), isFalse);
+    });
+
+    test('unknown expected code: newer than the install, name must match',
+        () {
+      // A fallback release that never stated its code: no invented number
+      // to exact-match, so a newer archive from our signer installs and
+      // anything at or below the install does not.
+      expect(verdict(expected: 0, code: 3001010), isTrue);
+      expect(verdict(expected: 0, code: 3001000), isFalse);
+      expect(verdict(expected: 0, code: 3000999), isFalse);
+      expect(
+          verdict(
+              expected: 0,
+              code: 3001010,
+              archiveName: '3.4.1',
+              expectedName: '3.4.1'),
+          isTrue);
+      expect(
+          verdict(
+              expected: 0,
+              code: 3001010,
+              archiveName: '3.4.2',
+              expectedName: '3.4.1'),
+          isFalse);
     });
   });
 

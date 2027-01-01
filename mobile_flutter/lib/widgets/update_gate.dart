@@ -80,9 +80,11 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
     super.dispose();
   }
 
-  /// The last time the update check ran. Coming back to the app re-checked the
-  /// server every single time; the release table does not change that often, so
-  /// a foreground now reuses a recent answer instead of spending the user's data.
+  /// The last time the update check actually answered. Coming back to the
+  /// app re-checked the server every single time; the release table does not
+  /// change that often, so a foreground now reuses a recent answer instead
+  /// of spending the user's data. A check that timed out or could not answer
+  /// stamps nothing, so the next resume tries again.
   DateTime? _lastCheck;
   static const _recheckAfter = Duration(minutes: 30);
 
@@ -177,27 +179,35 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
   Future<void> _checkForUpdate() async {
     if (!mounted || _checkInFlight) return;
     _checkInFlight = true;
-    _lastCheck = DateTime.now();
     setState(() {
       _checking = true;
       _error = null;
       _installPermissionBlocked = false;
     });
     try {
-      // Capped here as well as in the service: whatever hangs, the app
-      // opens and the answer is simply unknown until the next check.
+      // Capped here as well as in the service, but longer than the
+      // service's own cap: the service answers a timeout with the cached
+      // mandatory update, and an equal cap here used to fire first and
+      // discard that answer. _lastCheck is stamped only when a check
+      // actually answers — stamping it at the start let the 30-minute
+      // throttle keep a forced update unblocked for the whole session
+      // after one slow or failed check.
       final result = await _service
           .checkForUpdateDetailed()
-          .timeout(const Duration(seconds: 12));
+          .timeout(const Duration(seconds: 20));
       if (!mounted) return;
       switch (result.kind) {
         case UpdateCheckKind.unknown:
           // Could not check: keep whatever is on screen (the app, or a
           // mandatory card already shown) and say nothing here. The cause
-          // is reported where the member asks: «عن التطبيق».
+          // is reported where the member asks: «عن التطبيق». No stamp, so
+          // the next resume checks again instead of trusting this silence.
+          _lastCheck = null;
           return;
         case UpdateCheckKind.upToDate:
+          _lastCheck = DateTime.now();
           _downloadPoller?.cancel();
+          _downloadGeneration++;
           setState(() {
             _update = null;
             _download = null;
@@ -205,10 +215,22 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
           return;
         case UpdateCheckKind.update:
           final update = result.info!;
+          if (update.mandatory &&
+              (!isTrustedUpdateUrl(update.apkUrl) ||
+                  !isTrustedUpdateUrl(update.checksumUrl))) {
+            // A mandatory card whose stored URLs fail the allowlist can
+            // never download: showing it traps the member with no way
+            // forward. Keep the app open, stamp nothing, and let the next
+            // resume re-check for a corrected release instead.
+            _lastCheck = null;
+            return;
+          }
+          _lastCheck = DateTime.now();
           // The update is published first: reading the download cache is a
           // native call that can fail, and when it threw before this line
           // the catch below left _update null, so an update that had been
           // found was never shown.
+          _downloadGeneration++;
           setState(() => _update = update);
           CachedUpdateDownload? cached;
           try {
@@ -218,12 +240,20 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
             cached = null;
           }
           if (!mounted) return;
+          if (cached != null && cached.version != update.version) {
+            cached = null;
+          }
           setState(() => _download = cached);
           _startDownloadPollingIfNeeded();
       }
     } on TimeoutException {
-      // Unknown, same as above: the app stays open.
+      // Even this longer wait ran out. A mandatory update already cached
+      // on the device still blocks — timing out must not discard it — and
+      // nothing is stamped, so the next resume checks again.
+      _lastCheck = null;
+      await _showCachedMandatoryIfAny();
     } catch (_) {
+      _lastCheck = null;
       if (mounted && _update != null) {
         setState(() => _error =
             'تعذر التحقق من التحديث الآن. تحقق من اتصال الإنترنت وحاول مرة أخرى.');
@@ -239,6 +269,35 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
     }
   }
 
+  /// Shows the cached mandatory update after a timed-out check, when the
+  /// device already knows about one. Its URLs are held to the same
+  /// allowlist as any mandatory card.
+  Future<void> _showCachedMandatoryIfAny() async {
+    if (!mounted || _update != null) return;
+    AppUpdateInfo? cached;
+    try {
+      cached = await _service
+          .cachedMandatoryUpdate()
+          .timeout(const Duration(seconds: 3));
+    } catch (_) {
+      return;
+    }
+    if (!mounted || cached == null) return;
+    if (!isTrustedUpdateUrl(cached.apkUrl) ||
+        !isTrustedUpdateUrl(cached.checksumUrl)) {
+      return;
+    }
+    _downloadGeneration++;
+    setState(() => _update = cached);
+    try {
+      final download = await _service.cachedDownload(cached);
+      if (!mounted) return;
+      setState(() =>
+          _download = download?.version == cached!.version ? download : null);
+      _startDownloadPollingIfNeeded();
+    } catch (_) {}
+  }
+
   void _startDownloadPollingIfNeeded() {
     _downloadPoller?.cancel();
     if (!(_download?.isActive ?? false)) return;
@@ -248,34 +307,69 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
 
   int _pollFailures = 0;
 
-  Future<void> _refreshDownloadStatus() async {
+  /// Guards the download state against its own readers: a timer poll, a
+  /// manual refresh and the post-install refresh can all be in flight at
+  /// once, and a slow read used to land after a newer one and resurrect a
+  /// stale «ready» for a file verification had already deleted. Each read
+  /// takes a sequence number and applies only if no newer read has landed;
+  /// [_downloadGeneration] bumps whenever the update or the download is
+  /// replaced, so a read started for the old one is discarded whole.
+  int _pollsInFlight = 0;
+  int _downloadGeneration = 0;
+  int _downloadReadSeq = 0;
+  int _downloadAppliedSeq = 0;
+
+  Future<void> _refreshDownloadStatus({bool manual = false}) async {
     final update = _update;
     if (update == null || !mounted) return;
+    // Timer polls never stack; a manual tap (or the post-install refresh)
+    // may run beside one, and the sequence guard orders their answers.
+    if (_pollsInFlight > 0 && !manual) return;
+    _pollsInFlight++;
+    final generation = _downloadGeneration;
+    final seq = ++_downloadReadSeq;
+    bool stillCurrent() =>
+        mounted &&
+        generation == _downloadGeneration &&
+        identical(_update, update) &&
+        seq > _downloadAppliedSeq;
     try {
       final state = await _service.refreshBackgroundDownload(update);
-      if (!mounted) return;
+      if (!stillCurrent()) return;
+      _downloadAppliedSeq = seq;
       _pollFailures = 0;
-      setState(() => _download = state);
+      // A ready state for a different version is not this update's file:
+      // never offer its install prompt here.
+      setState(
+          () => _download = state?.version == update.version ? state : null);
       if (!(state?.isActive ?? false)) _downloadPoller?.cancel();
     } catch (_) {
+      if (!stillCurrent()) return;
+      _downloadAppliedSeq = seq;
       // DownloadManager remains the authority. A transient status read
       // failure must not cancel a download continuing outside Flutter —
       // but polling a dead channel forever helps nobody either.
       if (++_pollFailures >= 5) {
         _downloadPoller?.cancel();
-        if (mounted) {
-          setState(() => _error =
-              'تعذر قراءة حالة التنزيل. اضغط «تحديث حالة التنزيل» عشان نجرّب تاني.');
-        }
+        setState(() => _error =
+            'تعذر قراءة حالة التنزيل. اضغط «تحديث حالة التنزيل» عشان نجرّب تاني.');
       }
+    } finally {
+      _pollsInFlight--;
     }
   }
 
   Future<void> _downloadOrInstall() async {
     final update = _update;
     if (update == null || _busy) return;
-    if (_download?.isReady == true) {
+    // Only this update's own finished download may be installed; a ready
+    // state naming another version is re-read, never installed from.
+    // installCachedUpdate then verifies checksum and APK identity before
+    // Android's installer prompt ever appears.
+    if (_download?.isReady == true && _download!.version == update.version) {
       await _installCached(update);
+    } else if (_download?.isReady == true) {
+      await _refreshDownloadStatus(manual: true);
     } else {
       await _startBackgroundDownload(update);
     }
@@ -290,9 +384,16 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
     try {
       final state = await _service.startBackgroundDownload(update);
       if (!mounted) return;
-      setState(() => _download = state);
+      _downloadGeneration++;
+      setState(
+          () => _download = state.version == update.version ? state : null);
       _startDownloadPollingIfNeeded();
     } on StateError catch (error) {
+      if (error.message == 'UNTRUSTED_UPDATE_URL') {
+        // The stored URL is the problem, so the next resume must re-check
+        // for a corrected release instead of trusting this answer.
+        _lastCheck = null;
+      }
       if (mounted) {
         setState(() => _error = error.message == 'UNTRUSTED_UPDATE_URL'
             ? updateInstallErrorAr('UNTRUSTED_UPDATE_URL')
@@ -301,6 +402,7 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
     } on PlatformException catch (error) {
       // The native bridge refused the URL (its allowlist disagreed with the
       // Dart one): that is not an internet problem, so do not say it is.
+      if (error.code == 'INVALID_UPDATE') _lastCheck = null;
       if (mounted) {
         setState(() => _error = error.code == 'INVALID_UPDATE'
             ? 'رابط التحديث غير موثوق. نزّل النسخة من صفحة التحميل في المتصفح.'
@@ -338,10 +440,12 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
     } finally {
       // A failed verification deletes the cached file; the card must stop
       // offering «تثبيت» for a file that is gone and offer the download
-      // again instead of looping on the same dead button.
+      // again instead of looping on the same dead button. Bumping the
+      // generation first discards any poll read that started before the
+      // install attempt and could resurrect the deleted file as «ready».
+      _downloadGeneration++;
       try {
-        final state = await _service.refreshBackgroundDownload(update);
-        if (mounted) setState(() => _download = state);
+        await _refreshDownloadStatus(manual: true);
       } catch (_) {}
       if (mounted) setState(() => _busy = false);
     }
@@ -357,11 +461,15 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
     // Only our own release page (or a trusted APK URL) may be opened: a
     // stored row must not turn this button into a door to anywhere.
     final uri = Uri.tryParse(target);
+    // Host and the owner/repository segments compare without case, the
+    // same rule the download allowlist applies: a stored URL's
+    // capitalisation must not close the one door out of a mandatory card.
     final trustedPage = uri != null &&
-        uri.scheme == 'https' &&
-        uri.host == 'github.com' &&
-        uri.path.startsWith('/badawy-cloud/QuizSpace/releases');
+        uri.scheme.toLowerCase() == 'https' &&
+        uri.host.toLowerCase() == 'github.com' &&
+        uri.path.toLowerCase().startsWith('/badawy-cloud/quizspace/releases');
     if (!trustedPage && !isTrustedUpdateUrl(target)) {
+      _lastCheck = null;
       setState(() => _error = 'رابط صفحة التحميل غير موثوق، فمش هنفتحه.');
       return;
     }
@@ -399,7 +507,11 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
       return _withPatchBanner(widget.child);
     }
     if (optional && !_optionalExpanded) {
-      return Stack(
+      // The patch-ready banner rides above this state too: an optional
+      // update banner used to suppress it entirely, so a downloaded patch
+      // waited for a restart nobody was told about. Both show — the patch
+      // restart at the top, the optional update at the bottom.
+      return _withPatchBanner(Stack(
         children: [
           widget.child,
           Positioned(
@@ -418,7 +530,7 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
             ),
           ),
         ],
-      );
+      ));
     }
     final view = _UpdateRequiredView(
       update: update,
@@ -432,7 +544,7 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
       installPermissionBlocked: _installPermissionBlocked,
       onDownloadOrInstall: _downloadOrInstall,
       onRetry: _checkForUpdate,
-      onRefreshDownload: () => _refreshDownloadStatus(),
+      onRefreshDownload: () => _refreshDownloadStatus(manual: true),
       onOpenInstallSettings: _permissions.openInstallSettings,
       onOpenReleasePage: _openReleasePage,
       // Only an optional update can be put away. A mandatory one has no way out
@@ -446,7 +558,12 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
           : null,
     );
     // The system back gesture must not leave a mandatory screen either.
-    return PopScope(canPop: optional, child: view);
+    // An expanded optional update keeps the patch banner above it; a
+    // mandatory card does not — a Dart patch cannot satisfy a forced
+    // native update, and its restart button there would only loop back
+    // to the same card.
+    return PopScope(
+        canPop: optional, child: optional ? _withPatchBanner(view) : view);
   }
 }
 
