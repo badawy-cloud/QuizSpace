@@ -206,6 +206,12 @@ class _CosmoScreenState extends State<CosmoScreen> {
   /// screen, the way the web keeps it in local storage.
   CosmoMode? _mode;
   bool _webSearch = false;
+
+  /// «محادثة مؤقتة» (incognito): nothing of this chat is written to the
+  /// account, nothing is kept on the device, and every turn travels with
+  /// `noStore`/`incognito` so the server stores nothing either. Never
+  /// remembered across screens — a fresh screen starts saved, like the web.
+  bool _incognito = false;
   bool _listening = false;
   String _interim = '';
 
@@ -254,6 +260,33 @@ class _CosmoScreenState extends State<CosmoScreen> {
     _saveModeChoice();
   }
 
+  /// Turning incognito on starts a blank ephemeral chat — the saved
+  /// conversation's words must not ride along as history into a no-store
+  /// turn. Turning it off drops the ephemeral words for the same reason in
+  /// reverse (they must never land in the account) and brings the saved
+  /// conversation back.
+  void _setIncognito(bool value) {
+    if (_sending || _turnStarting || value == _incognito) return;
+    _stopReadAloud();
+    final epoch = ++_conversationEpoch;
+    setState(() {
+      _incognito = value;
+      _conversationId = '';
+      _messages
+        ..clear()
+        ..add(const CosmoMessage(
+            fromUser: false,
+            text:
+                'أهلًا بيك! أنا Cosmo. اسألني في سؤال دراسي أو اطلب شرحًا خطوة بخطوة.'));
+      _failedTurn = null;
+      _note = value
+          ? 'المحادثة المؤقتة شغالة: اللي هتكتبه هنا مش هيتحفظ في حسابك ولا على الجهاز.'
+          : null;
+      _noteIsError = false;
+    });
+    if (!value) _loadHistory(epoch: epoch);
+  }
+
   Future<void> _saveModeChoice() async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -272,6 +305,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
   /// What was said before, so the screen opens on the conversation the member
   /// left rather than on a fresh welcome bubble.
   Future<void> _loadHistory({String? conversationId, int? epoch}) async {
+    if (_incognito) return;
     final repository = widget.repository;
     if (repository == null) return;
     final readEpoch = epoch ?? _conversationEpoch;
@@ -338,6 +372,8 @@ class _CosmoScreenState extends State<CosmoScreen> {
   /// loud: the words stay on this screen, and the member is told they did not
   /// reach their account, so nothing looks kept that is not.
   Future<void> _persist(List<CosmoMessage> turn) async {
+    // Incognito keeps nothing: not in the account, not on the device.
+    if (_incognito) return;
     final repository = widget.repository;
     if (repository == null || turn.isEmpty) return;
     try {
@@ -619,11 +655,13 @@ class _CosmoScreenState extends State<CosmoScreen> {
           .toList(growable: false);
       final reply = await _ai.askRichStreaming(prompt,
           history: history,
-          conversationId: _conversationId.isEmpty ? null : _conversationId,
+          conversationId:
+              _incognito || _conversationId.isEmpty ? null : _conversationId,
           clientMessageId: 'app-${DateTime.now().millisecondsSinceEpoch}',
           attachments: sending,
           cancellation: cancellation,
-          options: CosmoChatOptions(mode: _mode, webSearch: _webSearch),
+          options: CosmoChatOptions(
+              mode: _mode, webSearch: _webSearch, incognito: _incognito),
           onPartial: _onStreamPartial);
       if (!mounted) return;
       // The kept text is the reply exactly; the reveal finishes walking
@@ -877,6 +915,10 @@ class _CosmoScreenState extends State<CosmoScreen> {
   /// The conversation list: open another, start fresh, rename/archive/
   /// delete/search — all against the same server rows the site keeps.
   Future<void> _openConversations() async {
+    if (_incognito) {
+      _say('اقفل المحادثة المؤقتة الأول عشان تفتح محادثاتك المحفوظة.');
+      return;
+    }
     if (_sending || _turnStarting) {
       // Switching mid-reply used to land the answer — and its saved turn —
       // in whichever conversation was opened next.
@@ -956,7 +998,10 @@ class _CosmoScreenState extends State<CosmoScreen> {
       _failedTurn = null;
       _note = null;
     });
-    if (repository == null) return;
+    // A fresh incognito chat is just a blank screen: creating a server
+    // conversation row for it would keep exactly what incognito promises
+    // not to keep.
+    if (repository == null || _incognito) return;
     try {
       final created = await repository.createCosmoConversation();
       if (!mounted || epoch != _conversationEpoch) return;
@@ -1266,6 +1311,8 @@ class _CosmoScreenState extends State<CosmoScreen> {
         webSearch: _webSearch,
         onModeChanged: _setMode,
         onWebSearchChanged: _setWebSearch,
+        incognito: _incognito,
+        onIncognitoChanged: _sending || _turnStarting ? null : _setIncognito,
         onConversations: _openConversations,
         onNewChat: _newConversation,
         onMemory: _openMemory,
@@ -1328,6 +1375,8 @@ class CosmoView extends StatefulWidget {
     this.webSearch = false,
     this.onModeChanged,
     this.onWebSearchChanged,
+    this.incognito = false,
+    this.onIncognitoChanged,
     this.onConversations,
     this.onNewChat,
     this.onMemory,
@@ -1388,6 +1437,11 @@ class CosmoView extends StatefulWidget {
   final bool webSearch;
   final ValueChanged<CosmoMode?>? onModeChanged;
   final ValueChanged<bool>? onWebSearchChanged;
+
+  /// «محادثة مؤقتة»: the toggle under the composer. It only stands when
+  /// wired, like the mode bar.
+  final bool incognito;
+  final ValueChanged<bool>? onIncognitoChanged;
 
   /// The depth toolbar over the messages: conversation list, new chat,
   /// memory, quiz studio. It only stands when wired, so a capture of the
@@ -1957,6 +2011,73 @@ class _CosmoViewState extends State<CosmoView> {
                         ],
                       ),
                     ],
+                  ),
+                ),
+                if (widget.onIncognitoChanged != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: Semantics(
+                        toggled: widget.incognito,
+                        label: 'محادثة مؤقتة',
+                        child: QsPressable(
+                          borderRadius: 999,
+                          semanticLabel: widget.incognito
+                              ? 'إيقاف المحادثة المؤقتة'
+                              : 'بدء محادثة مؤقتة لا تُحفظ',
+                          onTap: () =>
+                              widget.onIncognitoChanged!(!widget.incognito),
+                          child: Container(
+                            constraints:
+                                const BoxConstraints(minHeight: 36),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 7),
+                            decoration: BoxDecoration(
+                              color: widget.incognito
+                                  ? t.accent.withValues(alpha: .14)
+                                  : Colors.transparent,
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
+                                  color: widget.incognito
+                                      ? t.accent
+                                      : t.lineStrong),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                    widget.incognito
+                                        ? Icons.visibility_off_rounded
+                                        : Icons.visibility_off_outlined,
+                                    size: 16,
+                                    color: widget.incognito
+                                        ? t.accent
+                                        : t.inkSoft),
+                                const SizedBox(width: 6),
+                                Text(
+                                    widget.incognito
+                                        ? 'محادثة مؤقتة شغالة — مش بتتحفظ'
+                                        : 'محادثة مؤقتة',
+                                    style: QsType.micro(t).copyWith(
+                                        color: widget.incognito
+                                            ? t.accent
+                                            : t.inkSoft,
+                                        fontWeight: FontWeight.w800)),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    'توليد الصور (SenseNova) والبحث في الويب أدوات خارجية بيستدعيها كوزمو عند الحاجة، وردود كوزمو نفسها بتيجي عبر بوابته الشخصية',
+                    style: QsType.micro(t)
+                        .copyWith(color: t.inkFaint, height: 1.5),
+                    textAlign: TextAlign.center,
                   ),
                 ),
                 if (widget.listening || widget.interim.isNotEmpty)

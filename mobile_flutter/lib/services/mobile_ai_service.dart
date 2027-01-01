@@ -258,10 +258,16 @@ CosmoMode detectCosmoMode(String text) {
 /// What the composer chose for one message. A null [mode] is «تلقائي»: the
 /// mode is detected from the words, the way the web's auto mode does.
 class CosmoChatOptions {
-  const CosmoChatOptions({this.mode, this.webSearch = false});
+  const CosmoChatOptions(
+      {this.mode, this.webSearch = false, this.incognito = false});
 
   final CosmoMode? mode;
   final bool webSearch;
+
+  /// «محادثة مؤقتة»: the turn travels with `noStore`/`incognito` so the
+  /// server keeps nothing of it, and the screen keeps nothing locally
+  /// either. The web chat's incognito toggle, in the app.
+  final bool incognito;
 
   CosmoMode effectiveMode(String prompt) => mode ?? detectCosmoMode(prompt);
 
@@ -323,6 +329,7 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
       history: history,
       attachments: attachments,
       mode: prepared.mode,
+      incognito: options.incognito,
       cancellation: cancellation,
     );
   }
@@ -362,6 +369,7 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
         mode: prepared.mode,
         conversationId: conversationId,
         clientMessageId: clientMessageId,
+        incognito: options.incognito,
         cancellation: cancellation,
       );
       onPartial(reply.text);
@@ -375,6 +383,7 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
         mode: prepared.mode,
         conversationId: conversationId,
         clientMessageId: clientMessageId,
+        incognito: options.incognito,
         cancellation: cancellation,
         onPartial: onPartial,
       );
@@ -390,6 +399,7 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
         mode: prepared.mode,
         conversationId: conversationId,
         clientMessageId: clientMessageId,
+        incognito: options.incognito,
         cancellation: cancellation,
       );
       onPartial(reply.text);
@@ -473,6 +483,7 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
     required CosmoMode mode,
     String? conversationId,
     String? clientMessageId,
+    bool incognito = false,
     CosmoCancellation? cancellation,
   }) async {
     // Pinned like the rest: the client is built from the shared root bundle, so
@@ -503,6 +514,7 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
         mode: mode,
         conversationId: conversationId,
         clientMessageId: clientMessageId,
+        incognito: incognito,
       ))));
       // A file has to be read on the server before the answer starts (vision,
       // OCR, extraction), so the wait is longer than a text-only question.
@@ -583,6 +595,7 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
     required CosmoMode mode,
     String? conversationId,
     String? clientMessageId,
+    bool incognito = false,
     CosmoCancellation? cancellation,
     required void Function(String fullTextSoFar) onPartial,
   }) async {
@@ -612,6 +625,7 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
         mode: mode,
         conversationId: conversationId,
         clientMessageId: clientMessageId,
+        incognito: incognito,
       ))));
       final response =
           await request.close().timeout(const Duration(seconds: 30));
@@ -2050,6 +2064,7 @@ Map<String, Object?> cosmoRequestBody({
   CosmoMode? mode,
   String? conversationId,
   String? clientMessageId,
+  bool incognito = false,
 }) {
   return {
     'prompt': prompt.trim(),
@@ -2064,8 +2079,11 @@ Map<String, Object?> cosmoRequestBody({
     // The conversation lane: without it every app turn queued under a
     // random gateway conversation, so same-chat turns could reorder and
     // stored file text could never be recalled.
-    if (conversationId != null && conversationId.isNotEmpty)
+    // Incognito hands the server no thread to write into, and says so in
+    // both spellings the worker reads: nothing of this turn is stored.
+    if (!incognito && conversationId != null && conversationId.isNotEmpty)
       'conversationId': conversationId,
+    if (incognito) ...{'noStore': true, 'incognito': true},
     if (clientMessageId != null && clientMessageId.isNotEmpty)
       'clientMessageId': clientMessageId,
     'currentPage': 'mobile-cosmo',
