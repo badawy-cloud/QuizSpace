@@ -78,6 +78,11 @@ void main() {
       expect(cosmoPdfTitle('نص بلا عنوان'), 'رد كوزمو');
       expect(cosmoPdfFileName('الكيمياء الحيوية'), 'الكيمياء الحيوية.pdf');
       expect(cosmoPdfFileName('a/b'), 'a b.pdf');
+      // A heading-length title still saves: capped, one extension.
+      expect(cosmoPdfFileName('${'عنوان ' * 40}ملف.pdf').length,
+          lessThanOrEqualTo(84));
+      expect(cosmoPdfFileName('.pdf'), 'cosmo.pdf');
+      expect(cosmoPdfFileName('ملخص...'), 'ملخص.pdf');
     });
   });
 

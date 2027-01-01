@@ -89,11 +89,13 @@ List<CosmoPdfBlock> parseCosmoPdfBlocks(String markdown) {
       line.startsWith('|') && line.endsWith('|') && line.length > 2;
   bool isTableSeparator(String line) =>
       RegExp(r'^\|[\s:|-]+\|$').hasMatch(line) && line.contains('-');
-  List<String> tableCells(String line) => line
-      .substring(1, line.length - 1)
-      .split('|')
-      .map((cell) => cell.trim())
-      .toList();
+  List<String> tableCells(String line) =>
+      line.substring(1, line.length - 1).split('|').take(12).map((cell) {
+        final clean = cell.trim();
+        // One book-length cell would be laid out whole before its first
+        // slice paints; a table cell is a phrase, not a chapter.
+        return clean.length > 4000 ? clean.substring(0, 4000) : clean;
+      }).toList();
 
   var i = 0;
   while (i < lines.length) {
@@ -113,7 +115,12 @@ List<CosmoPdfBlock> parseCosmoPdfBlocks(String markdown) {
       blocks.add(CosmoPdfBlock(
         kind: CosmoPdfBlockKind.heading,
         level: math.min(3, heading.group(1)!.length),
-        text: _stripInline(heading.group(2)!.trim()),
+        text: () {
+          final headingText = _stripInline(heading.group(2)!.trim());
+          return headingText.length > 300
+              ? headingText.substring(0, 300)
+              : headingText;
+        }(),
       ));
       continue;
     }
@@ -199,12 +206,19 @@ String cosmoPdfTitle(String markdown, {String fallback = 'رد كوزمو'}) {
 
 /// A filesystem-safe `.pdf` name for [title].
 String cosmoPdfFileName(String title) {
-  final base = title
-      .replaceAll(RegExp(r'[\\/:*?"<>|]'), ' ')
+  var base = title
+      .replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1F\x7F]'), ' ')
       .replaceAll(RegExp(r'\s+'), ' ')
       .trim();
+  if (base.toLowerCase().endsWith('.pdf')) {
+    base = base.substring(0, base.length - 4).trim();
+  }
+  base = base.replaceAll(RegExp(r'\.+\s*$'), '').trim();
+  // A heading-length title is a filename no filesystem accepts; the
+  // save dialog failing on name length looks like the export broke.
+  if (base.length > 80) base = base.substring(0, 80).trim();
   final stem = base.isEmpty ? 'cosmo' : base;
-  return stem.toLowerCase().endsWith('.pdf') ? stem : '$stem.pdf';
+  return '$stem.pdf';
 }
 
 String _stripInline(String text) => text
@@ -218,7 +232,12 @@ Future<Uint8List> buildCosmoPdf({
   required String title,
   required String markdown,
 }) async {
-  final cleanTitle = title.trim().isEmpty ? 'رد كوزمو' : title.trim();
+  final rawTitle = title.trim();
+  // The cover, footer and PDF info dictionary all carry the title; an
+  // answer-length "title" painted over the whole cover.
+  final cleanTitle = rawTitle.isEmpty
+      ? 'رد كوزمو'
+      : (rawTitle.length > 160 ? rawTitle.substring(0, 160) : rawTitle);
   final capped =
       markdown.length > 300000 ? markdown.substring(0, 300000) : markdown;
   var blocks = parseCosmoPdfBlocks(capped);
@@ -259,9 +278,16 @@ Future<Uint8List> buildCosmoPdf({
   );
   final pages = renderer.render();
   final images = <Uint8List>[];
-  for (final picture in pages) {
-    images.add(await _rasterise(picture));
-    picture.dispose();
+  try {
+    for (final picture in pages) {
+      images.add(await _rasterise(picture));
+    }
+  } finally {
+    // Disposed even when a rasterise fails halfway: each picture holds
+    // native display-list memory the GC does not hurry to reclaim.
+    for (final picture in pages) {
+      picture.dispose();
+    }
   }
   return _assemblePdf(images, cleanTitle);
 }
@@ -466,7 +492,10 @@ class _Renderer {
             i,
       ];
     }
-    if (sections.length >= 2) _drawContents(sections);
+    // The contents lists at most the first hundred sections: a document
+    // of nothing but headings otherwise spent more pages on its index
+    // than the page cap allows the document itself.
+    if (sections.length >= 2) _drawContents(sections.take(100).toList());
     _beginPage();
     for (var i = 0; i < blocks.length; i++) {
       if (_pages.length >= _maxPages) break;
@@ -622,6 +651,10 @@ class _Renderer {
     var painted = 0.0;
     var first = true;
     while (line < lineHeights.length) {
+      // The block loop checks the page cap between blocks, but one huge
+      // paragraph/callout flows page after page inside this loop and
+      // never came back to that check.
+      if (_pages.length >= _maxPages) return;
       final topPad = first ? padTop : 10.0;
       final available = _bottom - _y - topPad - padBottom;
       if (available < lineHeights[line] && _y > _top) {
@@ -1146,6 +1179,7 @@ class _Renderer {
 
     _y += 8;
     for (var rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+      if (_pages.length >= _maxPages) return;
       final header = rowIndex == 0;
       final style = TextStyle(
         fontFamily: header ? QsFont.family : QsFont.bodyFamily,

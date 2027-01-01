@@ -9,6 +9,7 @@ import 'package:quizspace_mobile/design/qs_tokens.dart';
 import 'package:quizspace_mobile/models/quiz_models.dart';
 import 'package:quizspace_mobile/screens/quiz_solve_screen.dart';
 import 'package:quizspace_mobile/services/mobile_ai_service.dart';
+import 'package:quizspace_mobile/services/cosmo_attachments.dart';
 import 'package:quizspace_mobile/widgets/ai_depth_widgets.dart';
 
 Widget _app(Widget child) => MaterialApp(
@@ -218,6 +219,77 @@ void main() {
         qsSessionUnconfirmedMessage,
       );
       expect(qsSessionUnconfirmedMessage, isNot(contains('Sign in')));
+      // A nested error object is never shown as a map literal, and a
+      // long Arabic sentence is capped before it reaches the screen.
+      expect(
+        workerErrorMessage(
+          status: 500,
+          body: {
+            'error': {'message': 'خطأ داخلي مفصل'}
+          },
+          paidMessage: 'مدفوع',
+          failureMessage: 'فشل',
+        ),
+        'فشل',
+      );
+      expect(
+        workerErrorMessage(
+          status: 429,
+          body: {'error': 'وصلت للحد. ${'تفاصيل ' * 100}'},
+          paidMessage: 'مدفوع',
+          failureMessage: 'فشل',
+        ).length,
+        lessThanOrEqualTo(320),
+      );
+    });
+
+    test('chart values are finite and capped, image key index is sane', () {
+      final chart = CosmoChartSpec.fromJson({
+        'kind': 'bar',
+        'labels': ['أ', 'ب'],
+        'series': [
+          {
+            'name': 'س',
+            'values': ['NaN', 'Infinity', 5]
+          }
+        ],
+      });
+      expect(chart!.series.single.values, [0.0, 0.0, 5.0]);
+      expect(
+        parseCosmoAction({'type': 'image', 'jobId': 'x', 'keyIndex': -1}),
+        isNull,
+      );
+      expect(
+        parseCosmoAction({
+          'type': 'file',
+          'format': 'docx',
+          'title': 'مذكرة',
+          'link': {
+            'url': 'https://user:pass@example.com/f.docx',
+            'expiresAt': '2999-01-01T00:00:00Z',
+          },
+        }),
+        isNull,
+      );
+    });
+
+    test('attachment sets are refused before sending when oversized', () {
+      CosmoAttachment fake(int size, String data) => CosmoAttachment(
+          name: 'a.pdf',
+          mimeType: 'application/pdf',
+          sizeBytes: size,
+          data: data);
+      expect(
+        () => CosmoAttachments.validateForMessage(
+            [fake(6 * 1024 * 1024, 'AAAA'), fake(6 * 1024 * 1024, 'AAAA')]),
+        throwsA(isA<CosmoAttachmentException>()),
+      );
+      // A payload longer than its claimed size is not that file.
+      expect(
+        () => CosmoAttachments.validateForMessage([fake(3, 'AAAAAAAA')]),
+        throwsA(isA<CosmoAttachmentException>()),
+      );
+      expect(CosmoAttachments.safeName('../../etc/ملف.pdf'), 'ملف.pdf');
     });
   });
 

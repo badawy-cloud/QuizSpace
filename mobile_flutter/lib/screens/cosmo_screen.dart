@@ -207,12 +207,21 @@ class _CosmoScreenState extends State<CosmoScreen> {
   CosmoMode? _mode;
   bool _webSearch = false;
 
+  /// The member already touched each choice before the stored one finished
+  /// loading: the late read must not overwrite the tap they just made.
+  bool _modeTouched = false;
+  bool _webSearchTouched = false;
+
   /// «محادثة مؤقتة» (incognito): nothing of this chat is written to the
   /// account, nothing is kept on the device, and every turn travels with
   /// `noStore`/`incognito` so the server stores nothing either. Never
   /// remembered across screens — a fresh screen starts saved, like the web.
   bool _incognito = false;
   bool _listening = false;
+
+  /// Dictation is starting (initialize/locale round-trips): a second mic
+  /// tap inside it must not start a second recognizer session.
+  bool _dictationStarting = false;
   String _interim = '';
 
   /// Read-aloud playback for one answer at a time.
@@ -225,6 +234,11 @@ class _CosmoScreenState extends State<CosmoScreen> {
   /// start playing over the newer choice.
   int _readAloudGeneration = 0;
   bool _studioBusy = false;
+
+  /// A fresh conversation row is being created, or the studio sheet is
+  /// opening: double taps must not create two rows or stack two sheets.
+  bool _newChatStarting = false;
+  bool _studioOpening = false;
   String? _note;
   bool _noteIsError = false;
 
@@ -242,8 +256,12 @@ class _CosmoScreenState extends State<CosmoScreen> {
       final prefs = await SharedPreferences.getInstance();
       if (!mounted) return;
       setState(() {
-        _mode = CosmoMode.fromId(prefs.getString('cosmo_mode'));
-        _webSearch = prefs.getBool('cosmo_web_search') ?? false;
+        if (!_modeTouched) {
+          _mode = CosmoMode.fromId(prefs.getString('cosmo_mode'));
+        }
+        if (!_webSearchTouched) {
+          _webSearch = prefs.getBool('cosmo_web_search') ?? false;
+        }
       });
     } catch (_) {
       // No stored choice: «تلقائي» with search off is the web's own default.
@@ -251,11 +269,13 @@ class _CosmoScreenState extends State<CosmoScreen> {
   }
 
   void _setMode(CosmoMode? mode) {
+    _modeTouched = true;
     setState(() => _mode = mode);
     _saveModeChoice();
   }
 
   void _setWebSearch(bool value) {
+    _webSearchTouched = true;
     setState(() => _webSearch = value);
     _saveModeChoice();
   }
@@ -272,6 +292,8 @@ class _CosmoScreenState extends State<CosmoScreen> {
     setState(() {
       _incognito = value;
       _conversationId = '';
+      // A file picked for the other chat must not ride into this one.
+      _attachments.clear();
       _messages
         ..clear()
         ..add(const CosmoMessage(
@@ -315,10 +337,26 @@ class _CosmoScreenState extends State<CosmoScreen> {
       // The member moved to another conversation (or a fresh one) while
       // this read was in flight: what it found belongs to the old screen.
       if (!mounted || readEpoch != _conversationEpoch) return;
-      if (history.messages.isEmpty) return;
-      // Nothing typed yet: a member who started talking while the read was in
-      // flight keeps what they wrote.
-      if (_sending || _messages.length > 1) return;
+      // A member who started talking while the read was in flight keeps
+      // what they wrote — but the turn still belongs to this conversation.
+      // Adopting its id (while no append has claimed another one) keeps the
+      // reply from splitting the chat into a second conversation row.
+      if (_sending || _messages.length > 1) {
+        if (_conversationId.isEmpty && history.conversationId.isNotEmpty) {
+          _conversationId = history.conversationId;
+        }
+        return;
+      }
+      if (history.messages.isEmpty) {
+        // An existing empty conversation is still the one to append to,
+        // rather than orphaning it and creating another row.
+        if (_conversationId.isEmpty && history.conversationId.isNotEmpty) {
+          _conversationId = history.conversationId;
+        }
+        return;
+      }
+      // The speaking index is a position in the list being replaced.
+      _stopReadAloud();
       setState(() {
         _conversationId = history.conversationId;
         _messages
@@ -371,14 +409,19 @@ class _CosmoScreenState extends State<CosmoScreen> {
   /// Writes what was just said where the site keeps it. A failure is said out
   /// loud: the words stay on this screen, and the member is told they did not
   /// reach their account, so nothing looks kept that is not.
-  Future<void> _persist(List<CosmoMessage> turn) async {
+  /// [conversationId]/[incognito] override the screen's current ones for a
+  /// delayed result (a server quiz job) that belongs to the conversation it
+  /// started in, even if the member has since opened another one. Such a
+  /// write never adopts the returned id onto the conversation now on screen.
+  Future<void> _persist(List<CosmoMessage> turn,
+      {String? conversationId, bool? incognito}) async {
     // Incognito keeps nothing: not in the account, not on the device.
-    if (_incognito) return;
+    if (incognito ?? _incognito) return;
     final repository = widget.repository;
     if (repository == null || turn.isEmpty) return;
     try {
       final saved = await repository.appendCosmoTurn(
-        conversationId: _conversationId,
+        conversationId: conversationId ?? _conversationId,
         messages: turn
             .map((message) => CosmoStoredMessage(
                 fromUser: message.fromUser,
@@ -387,18 +430,32 @@ class _CosmoScreenState extends State<CosmoScreen> {
             .toList(growable: false),
       );
       if (!mounted) return;
-      if (saved.isNotEmpty) _conversationId = saved;
+      if (conversationId == null && saved.isNotEmpty) {
+        _conversationId = saved;
+      }
     } catch (_) {
       if (!mounted) return;
-      _say(
-          'المحادثة مش محفوظة في حسابك دلوقتي. اللي على الشاشة هيفضل زي ما هو.');
+      // A delayed write into another conversation failing is not news
+      // about the conversation on screen; only say it where it belongs.
+      if (conversationId == null) {
+        _say(
+            'المحادثة مش محفوظة في حسابك دلوقتي. اللي على الشاشة هيفضل زي ما هو.');
+      }
     }
   }
 
   @override
   void dispose() {
     if (_listening) _speech.cancel();
+    // Leaving (or an account switch swapping the shell) ends the turn:
+    // without this the request kept streaming into a dead screen, burning
+    // quota, and a typewriter drain in flight never completed.
+    _cancellation?.cancel();
+    _readAloudGeneration += 1;
     _revealTimer?.cancel();
+    final drain = _drainCompleter;
+    _drainCompleter = null;
+    if (drain != null && !drain.isCompleted) drain.complete();
     _revealedText.dispose();
     _playerCompleteSub?.cancel();
     _player?.dispose();
@@ -408,6 +465,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
   }
 
   void _say(String message, {bool error = true}) {
+    if (!mounted) return;
     setState(() {
       _note = message;
       _noteIsError = error;
@@ -433,7 +491,9 @@ class _CosmoScreenState extends State<CosmoScreen> {
           _attachments.fold<int>(0, (sum, item) => sum + item.sizeBytes) +
               picked.sizeBytes;
       if (total > CosmoAttachments.maxBytes) {
-        _say('الملفان مع بعض أكبر من 10 ميجابايت. ارفع ملفًا أصغر.');
+        _say(_attachments.isEmpty
+            ? 'الملف أكبر من 10 ميجابايت. ارفع ملفًا أصغر.'
+            : 'الملفان مع بعض أكبر من 10 ميجابايت. ارفع ملفًا أصغر.');
         return;
       }
       setState(() {
@@ -453,6 +513,27 @@ class _CosmoScreenState extends State<CosmoScreen> {
   }
 
   Future<void> _toggleDictation() async {
+    // Stopping a live session is always allowed; starting one is claimed
+    // before the first platform round-trip so a double tap (or a tap while
+    // send is stopping the mic) cannot start a second session.
+    if (!_listening && (_dictationStarting || _turnStarting)) return;
+    _dictationStarting = true;
+    try {
+      await _toggleDictationInner();
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _listening = false;
+          _interim = '';
+        });
+        _say('معلش، التفريغ الصوتي وقف. جرّب تاني.');
+      }
+    } finally {
+      _dictationStarting = false;
+    }
+  }
+
+  Future<void> _toggleDictationInner() async {
     if (_listening) {
       await _speech.stop();
       if (mounted) {
@@ -568,7 +649,10 @@ class _CosmoScreenState extends State<CosmoScreen> {
 
   Future<void> _send() async {
     final prompt = _inputController.text.trim();
-    if ((prompt.isEmpty && _attachments.isEmpty) || _sending || _turnStarting) {
+    if ((prompt.isEmpty && _attachments.isEmpty) ||
+        _sending ||
+        _turnStarting ||
+        _picking) {
       return;
     }
     // Claimed before the first await: stopping the microphone takes a
@@ -631,6 +715,10 @@ class _CosmoScreenState extends State<CosmoScreen> {
       _listening = false;
       _interim = '';
       _note = null;
+      // A fresh question supersedes an older failed turn: its «حاول تاني»
+      // must not reappear after this turn and resend the old question out
+      // of order. (Retry clears it itself before calling here.)
+      _failedTurn = null;
       _streamingText = '';
       _revealedText.value = '';
       _replyArrived = false;
@@ -664,6 +752,13 @@ class _CosmoScreenState extends State<CosmoScreen> {
               mode: _mode, webSearch: _webSearch, incognito: _incognito),
           onPartial: _onStreamPartial);
       if (!mounted) return;
+      // An empty reply with nothing attached is a failure, not an answer:
+      // keeping it drew a blank bubble and saved an empty turn. The catch
+      // below offers «حاول تاني» for it like any other failed turn.
+      if (reply.text.trim().isEmpty && reply.action == null) {
+        throw const MobileSessionException(
+            'Cosmo مش متاح حاليًا. حاول تاني بعد شوية.');
+      }
       // The kept text is the reply exactly; the reveal finishes walking
       // through it before the bubble gains its actions (copy, PDF, read
       // aloud), so nothing offers to save half an answer.
@@ -700,8 +795,11 @@ class _CosmoScreenState extends State<CosmoScreen> {
       if (reply.action is CosmoQuizAction && mounted) {
         final quizAction = reply.action as CosmoQuizAction;
         if (quizAction.jobId.isNotEmpty) {
-          // The server already made this job: follow it, do not start another.
-          await _followServerQuizJob(quizAction);
+          // The server already made this job: follow it, do not start
+          // another. Not awaited: polling can run for minutes, and the
+          // member must be able to keep talking (or switch chats) while
+          // it does — the job lands back in this conversation by epoch.
+          unawaited(_followServerQuizJob(quizAction));
         } else {
           await _openQuizStudio(quizAction,
               attachment: sending.isEmpty ? null : sending.first);
@@ -780,7 +878,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
   /// words, the reveal starts walking, and the list follows only while the
   /// member is already near the end — scrolling up to read is not fought.
   void _onStreamPartial(String fullTextSoFar) {
-    if (!mounted) return;
+    if (!mounted || _replyArrived) return;
     final nearEnd = !_scrollController.hasClients ||
         _scrollController.position.maxScrollExtent -
                 _scrollController.position.pixels <
@@ -789,7 +887,9 @@ class _CosmoScreenState extends State<CosmoScreen> {
     // the reveal notifier, so only the first partial — the stage actually
     // changing — rebuilds anything beyond the streaming bubble.
     _streamingText = fullTextSoFar;
-    if (_stage != CosmoStage.writing) {
+    // Words still landing after stop was tapped are kept for the stopped
+    // partial, but they must not flip the stage back to «بيكتب الرد».
+    if (_stage != CosmoStage.writing && _stage != CosmoStage.stopping) {
       setState(() => _stage = CosmoStage.writing);
     }
     _startReveal();
@@ -942,6 +1042,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
     final epoch = ++_conversationEpoch;
     setState(() {
       _conversationId = picked.id;
+      _attachments.clear();
       _messages.clear();
       // A failed turn belongs to the conversation it failed in; its retry
       // must not resend the question into the one just opened.
@@ -968,6 +1069,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
     _conversationEpoch += 1;
     setState(() {
       _conversationId = '';
+      _attachments.clear();
       _messages
         ..clear()
         ..add(const CosmoMessage(
@@ -984,11 +1086,22 @@ class _CosmoScreenState extends State<CosmoScreen> {
       _say('استنى الرد يخلص أو وقّفه قبل ما تبدأ محادثة جديدة.');
       return;
     }
+    if (_newChatStarting) return;
+    _newChatStarting = true;
+    try {
+      await _newConversationInner();
+    } finally {
+      _newChatStarting = false;
+    }
+  }
+
+  Future<void> _newConversationInner() async {
     final repository = widget.repository;
     _stopReadAloud();
     final epoch = ++_conversationEpoch;
     setState(() {
       _conversationId = '';
+      _attachments.clear();
       _messages
         ..clear()
         ..add(const CosmoMessage(
@@ -1038,11 +1151,18 @@ class _CosmoScreenState extends State<CosmoScreen> {
   /// closing the app or switching to the web still gets the quiz; if it runs
   /// long or fails, the member is told and the retry follows the same job.
   Future<void> _followServerQuizJob(CosmoQuizAction request) async {
-    if (_studioBusy) return;
     final jobId = request.jobId;
     final repository = widget.repository;
     if (jobId.isEmpty || repository == null) return;
-    _studioBusy = true;
+    // Where this job belongs, captured now: it may finish minutes later,
+    // after the member opened another conversation. Its card and its saved
+    // turn go to this conversation, never to whichever is on screen then.
+    // Concurrent jobs are followed independently — a second quiz request
+    // used to be dropped silently while the first was still polling.
+    final epoch = _conversationEpoch;
+    final conversationId = _conversationId;
+    final incognito = _incognito;
+    bool sameConversation() => mounted && epoch == _conversationEpoch;
     setState(() {
       _note = 'السيرفر بيولّد الاختبار...';
       _noteIsError = false;
@@ -1057,7 +1177,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
       try {
         final job = await service.fetchJob(jobId);
         final message = (job.message ?? '').trim();
-        if (message.isNotEmpty && mounted) {
+        if (message.isNotEmpty && sameConversation()) {
           setState(() {
             _note = message;
             _noteIsError = false;
@@ -1090,12 +1210,20 @@ class _CosmoScreenState extends State<CosmoScreen> {
             'تم إنشاء الاختبار **${card.title}** (${card.questionCount} سؤال). تقدر تبدأه من الكارت.',
         quiz: card,
       );
-      setState(() {
-        _messages.add(message);
-        _note = '';
-        _noteIsError = false;
-      });
-      await _persist([message]);
+      if (sameConversation()) {
+        setState(() {
+          _messages.add(message);
+          _note = null;
+          _noteIsError = false;
+        });
+      }
+      await _persist([message],
+          // An empty captured id means the turn's own append had not
+          // claimed a row yet; while still in that conversation, the
+          // screen's current id is the right one.
+          conversationId:
+              conversationId.isEmpty && sameConversation() ? null : conversationId,
+          incognito: incognito);
     } else {
       final message = CosmoMessage(
         fromUser: false,
@@ -1103,14 +1231,21 @@ class _CosmoScreenState extends State<CosmoScreen> {
             ? 'الاختبار مش اتولّد هذه المرة. محاولاتك ما اتخصمش تاني، جرّب تطلب الاختبار مرة أخرى.'
             : 'الاختبار اتأخر في الوصول. الاختبار محفوظ في اختباراتك، وهتلاقيه هناك لو ما ظهرش هنا.',
       );
-      setState(() {
-        _messages.add(message);
-        _note = '';
-        _noteIsError = failed;
-      });
-      await _persist([message]);
+      if (sameConversation()) {
+        setState(() {
+          _messages.add(message);
+          _note = null;
+          _noteIsError = failed;
+        });
+      }
+      await _persist([message],
+          // An empty captured id means the turn's own append had not
+          // claimed a row yet; while still in that conversation, the
+          // screen's current id is the right one.
+          conversationId:
+              conversationId.isEmpty && sameConversation() ? null : conversationId,
+          incognito: incognito);
     }
-    _studioBusy = false;
   }
 
   void _openQuizById(String quizId) {
@@ -1123,12 +1258,14 @@ class _CosmoScreenState extends State<CosmoScreen> {
 
   Future<void> _openQuizStudio(CosmoQuizAction request,
       {CosmoAttachment? attachment}) async {
-    if (_studioBusy) return;
+    if (_studioBusy || _studioOpening) return;
+    _studioOpening = true;
     final settings = await showCosmoQuizStudio(
       context,
       request: request,
       attachmentName: attachment?.name,
     );
+    _studioOpening = false;
     if (settings == null || !mounted) return;
     final repository = widget.repository;
     if (repository == null) {
@@ -1262,6 +1399,9 @@ class _CosmoScreenState extends State<CosmoScreen> {
       // short clip could finish before a listener added afterwards, and
       // the button would stay on «إيقاف القراءة» for a clip already over.
       await _playerCompleteSub?.cancel();
+      // Stopped or switched while the old listener was being cancelled:
+      // this clip must not start over the newer choice.
+      if (!mounted || generation != _readAloudGeneration) return;
       _playerCompleteSub = _player!.onPlayerComplete.listen((_) {
         if (mounted &&
             generation == _readAloudGeneration &&
@@ -1270,6 +1410,12 @@ class _CosmoScreenState extends State<CosmoScreen> {
         }
       });
       await _player!.play(BytesSource(Uint8List.fromList(bytes)));
+      // Stop landed while playback was starting: honour it, so no clip
+      // plays with its button already back on «اقرأ الرد بصوت».
+      if (generation != _readAloudGeneration) {
+        await _player?.stop();
+        return;
+      }
       if (text.length > 1200 && mounted && generation == _readAloudGeneration) {
         _say('بنقرأ أول جزء من الرد، لأنه طويل.', error: false);
       }
@@ -1612,6 +1758,9 @@ class _CosmoViewState extends State<CosmoView> {
   ];
 
   void _useSuggestion(String text) {
+    // A draft already typed is the member's words; a suggestion tap must
+    // not silently replace it.
+    if (widget.inputController.text.trim().isNotEmpty) return;
     widget.inputController.text = text;
     widget.inputController.selection =
         TextSelection.collapsed(offset: text.length);
@@ -1717,10 +1866,16 @@ class _CosmoViewState extends State<CosmoView> {
                                       child: Row(
                                         mainAxisSize: MainAxisSize.min,
                                         children: [
-                                          Text(widget.planLabel!,
-                                              style: QsType.micro(t).copyWith(
-                                                  fontSize: 13,
-                                                  color: t.inkSoft)),
+                                          Flexible(
+                                            child: Text(widget.planLabel!,
+                                                maxLines: 1,
+                                                overflow:
+                                                    TextOverflow.ellipsis,
+                                                style: QsType.micro(t)
+                                                    .copyWith(
+                                                        fontSize: 13,
+                                                        color: t.inkSoft)),
+                                          ),
                                           Text(' · ',
                                               style: QsType.micro(t)
                                                   .copyWith(color: t.inkFaint)),
@@ -1803,7 +1958,9 @@ class _CosmoViewState extends State<CosmoView> {
                                     ? _WorkingBubble(
                                         stage: widget.stage,
                                         hasAttachment:
-                                            widget.attachments.isNotEmpty)
+                                            widget.attachments.isNotEmpty ||
+                                                widget.stage ==
+                                                    CosmoStage.reading)
                                     : _MessageBubble(
                                         message: CosmoMessage(
                                             fromUser: false, text: revealed),
@@ -1820,7 +1977,11 @@ class _CosmoViewState extends State<CosmoView> {
                         }
                         return _WorkingBubble(
                             stage: widget.stage,
-                            hasAttachment: widget.attachments.isNotEmpty);
+                            // Attachments clear the moment a turn starts,
+                            // so the reading stage itself is the proof a
+                            // file went with it.
+                            hasAttachment: widget.attachments.isNotEmpty ||
+                                widget.stage == CosmoStage.reading);
                       }
                       if (widget.onRetry != null &&
                           index ==
@@ -1880,7 +2041,10 @@ class _CosmoViewState extends State<CosmoView> {
                                 onOpenQuiz: widget.onOpenQuiz,
                                 speaking: widget.speakingIndex == index,
                                 onReadAloud: widget.onReadAloud == null ||
-                                        widget.messages[index].fromUser
+                                        widget.messages[index].fromUser ||
+                                        widget.messages[index].text
+                                            .trim()
+                                            .isEmpty
                                     ? null
                                     : () => widget.onReadAloud!(
                                         index, widget.messages[index].text),
@@ -2055,15 +2219,19 @@ class _CosmoViewState extends State<CosmoView> {
                                         ? t.accent
                                         : t.inkSoft),
                                 const SizedBox(width: 6),
-                                Text(
-                                    widget.incognito
-                                        ? 'محادثة مؤقتة شغالة — مش بتتحفظ'
-                                        : 'محادثة مؤقتة',
-                                    style: QsType.micro(t).copyWith(
-                                        color: widget.incognito
-                                            ? t.accent
-                                            : t.inkSoft,
-                                        fontWeight: FontWeight.w800)),
+                                Flexible(
+                                  child: Text(
+                                      widget.incognito
+                                          ? 'محادثة مؤقتة شغالة — مش بتتحفظ'
+                                          : 'محادثة مؤقتة',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: QsType.micro(t).copyWith(
+                                          color: widget.incognito
+                                              ? t.accent
+                                              : t.inkSoft,
+                                          fontWeight: FontWeight.w800)),
+                                ),
                               ],
                             ),
                           ),

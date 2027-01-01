@@ -85,11 +85,13 @@ abstract final class CosmoAttachments {
   static const Map<String, String> _mimeByExtension = {
     'pdf': 'application/pdf',
     'doc': 'application/msword',
-    'docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'docx':
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     'xls': 'application/vnd.ms-excel',
     'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     'ppt': 'application/vnd.ms-powerpoint',
-    'pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    'pptx':
+        'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     'md': 'text/markdown',
     'txt': 'text/plain',
     'png': 'image/png',
@@ -134,21 +136,77 @@ abstract final class CosmoAttachments {
     if (error != null) throw CosmoAttachmentException(error);
   }
 
+  /// A name safe to send and to show: basename only (a picked or stored
+  /// name can carry a path), no control characters, and short enough that
+  /// no filesystem or server filename limit is the thing that refuses it.
+  /// The extension is kept whole, since it decides the type.
+  static String safeName(String name) {
+    final base = name
+        .split(RegExp(r'[/\\]'))
+        .last
+        .replaceAll(RegExp(r'[\x00-\x1F\x7F]'), ' ')
+        .trim();
+    final ext = extensionOf(base);
+    if (ext.isEmpty) return base.length > 100 ? base.substring(0, 100) : base;
+    var stem = base.substring(0, base.length - ext.length - 1).trim();
+    if (stem.isEmpty || RegExp(r'^\.+$').hasMatch(stem)) stem = 'file';
+    if (stem.length > 90) stem = stem.substring(0, 90).trim();
+    return '$stem.$ext';
+  }
+
+  /// Refuses a whole message's attachments before anything is sent: more
+  /// files than the worker takes, a combined size over its ceiling, or a
+  /// payload whose base64 does not match the size it claims. The composer
+  /// checks as files are picked; this is the fail-closed backstop for
+  /// every other door, so an oversized turn never spends quota or memory
+  /// building a request the worker will only refuse.
+  static void validateForMessage(List<CosmoAttachment> attachments) {
+    if (attachments.length > maxCount) {
+      throw const CosmoAttachmentException(
+          'ممكن ترفق ملفين بس في الرسالة الواحدة.');
+    }
+    var total = 0;
+    for (final attachment in attachments) {
+      if (!isSupported(attachment.name) ||
+          attachment.sizeBytes <= 0 ||
+          attachment.sizeBytes > maxBytes ||
+          attachment.data.isEmpty ||
+          // Base64 of sizeBytes is at most ceil(n/3)*4 characters; a
+          // longer payload is not the file its size says it is.
+          attachment.data.length > ((attachment.sizeBytes + 2) ~/ 3) * 4) {
+        throw const CosmoAttachmentException(
+            'في ملف مرفق غير صالح. شيله وارفعه تاني.');
+      }
+      total += attachment.sizeBytes;
+    }
+    if (total > maxBytes) {
+      throw const CosmoAttachmentException(
+          'حجم الملفات المرفقة مع بعض لازم يكون 10 ميجابايت أو أقل. '
+          'اضغطها أو ارفع جزءًا منها.');
+    }
+  }
 
   /// The attachment for bytes the app already has, checked against the same
   /// ceiling as a picked file. The picker ends here, and so does the UAT run.
   static CosmoAttachment fromBytes(String name, List<int> bytes) {
     if (!isSupported(name)) {
       throw const CosmoAttachmentException(
-          'الملف غير مدعوم أو أكبر من 10 ميجابايت. اضغط الملف أو ارفع جزءًا منه.');
+          'نوع الملف ده مش مدعوم. المدعوم: PDF وWord وExcel '
+          'وPowerPoint ونص (txt/md) وصور (jpg/png/webp).');
     }
-    if (bytes.isEmpty || bytes.length > maxBytes) {
+    if (bytes.isEmpty) {
       throw const CosmoAttachmentException(
-          'الملف غير مدعوم أو أكبر من 10 ميجابايت. اضغط الملف أو ارفع جزءًا منه.');
+          'الملف ده فاضي. اختر ملفًا فيه محتوى وجرّب تاني.');
     }
+    if (bytes.length > maxBytes) {
+      throw const CosmoAttachmentException(
+          'حجم الملف لازم يكون 10 ميجابايت أو أقل. '
+          'اضغطه أو ارفع جزءًا منه.');
+    }
+    final safe = safeName(name);
     return CosmoAttachment(
-      name: name,
-      mimeType: mimeFor(name),
+      name: safe,
+      mimeType: mimeFor(safe),
       sizeBytes: bytes.length,
       data: base64Encode(bytes),
     );
@@ -172,14 +230,16 @@ abstract final class CosmoAttachments {
     if (result == null || result.files.isEmpty) return null;
 
     final picked = result.files.single;
-    final name = picked.name;
+    final name = safeName(picked.name);
     if (!isSupported(name)) {
       throw const CosmoAttachmentException(
-          'الملف غير مدعوم أو أكبر من 10 ميجابايت. اضغط الملف أو ارفع جزءًا منه.');
+          'نوع الملف ده مش مدعوم. المدعوم: PDF وWord وExcel '
+          'وPowerPoint ونص (txt/md) وصور (jpg/png/webp).');
     }
     if (picked.size > maxBytes) {
       throw const CosmoAttachmentException(
-          'الملف غير مدعوم أو أكبر من 10 ميجابايت. اضغط الملف أو ارفع جزءًا منه.');
+          'حجم الملف لازم يكون 10 ميجابايت أو أقل. '
+          'اضغطه أو ارفع جزءًا منه.');
     }
 
     List<int> bytes;
@@ -187,7 +247,20 @@ abstract final class CosmoAttachments {
       if (picked.bytes != null) {
         bytes = picked.bytes!;
       } else if (picked.path != null) {
-        bytes = await File(picked.path!).readAsBytes();
+        // Streamed with the ceiling enforced as bytes land: the picker's
+        // reported size can be 0 or stale for a content-URI file, and
+        // readAsBytes would pull a several-hundred-megabyte file whole
+        // into memory before the length check below ever ran.
+        final buffer = <int>[];
+        await for (final chunk in File(picked.path!).openRead()) {
+          buffer.addAll(chunk);
+          if (buffer.length > maxBytes) {
+            throw const CosmoAttachmentException(
+                'حجم الملف لازم يكون 10 ميجابايت أو أقل. '
+                'اضغطه أو ارفع جزءًا منه.');
+          }
+        }
+        bytes = buffer;
       } else {
         throw const CosmoAttachmentException(
             'تعذر قراءة الملف. جرّب تختاره تاني.');
@@ -203,7 +276,8 @@ abstract final class CosmoAttachments {
     }
     if (bytes.length > maxBytes) {
       throw const CosmoAttachmentException(
-          'الملف غير مدعوم أو أكبر من 10 ميجابايت. اضغط الملف أو ارفع جزءًا منه.');
+          'حجم الملف لازم يكون 10 ميجابايت أو أقل. '
+          'اضغطه أو ارفع جزءًا منه.');
     }
 
     return CosmoAttachment(
