@@ -32,7 +32,7 @@ import { findStatementRows } from '../transcriptionQuestionShape';
 import { generateSectionText, isProviderBusy, mercury3Retired, providerMeetsTier, providerRetryAfterMs } from '../providerChain';
 import { runCosmoToolTurn } from '../cosmoToolTurn';
 import { cosmoPoolEligible, personalMuseMode, tryCosmoGateway } from '../cosmoGateway';
-import { PERSONAL_FILE_GATEWAY_UNAVAILABLE_AR, PERSONAL_FILE_LOGIN_AR, PERSONAL_FILE_NOSTORE_AR, PERSONAL_FILE_REUPLOAD_AR, SCANNED_OCR_UNAVAILABLE_AR, scannedOcrUnavailableError } from '../personalFileGate';
+import { PERSONAL_FILE_GATEWAY_UNAVAILABLE_AR, PERSONAL_FILE_LOGIN_AR, PERSONAL_FILE_NOSTORE_AR, PERSONAL_FILE_REUPLOAD_AR, PERSONAL_VOICE_STT_UNAVAILABLE_AR, SCANNED_OCR_UNAVAILABLE_AR, scannedOcrUnavailableError } from '../personalFileGate';
 import { buildPersonalToolJobPrompt, classifyPersonalToolTurn, type PersonalToolJobFile } from '../cosmoPersonalToolRoute';
 import { startFlowJob, finishFlowJob, reportFlowJobProgress } from '../extractionFlowJob';
 import type { FlowJobInput } from '../extractionFlowJob';
@@ -102,8 +102,11 @@ import { logAiPerformance } from '../services/aiLogger';
 import { extractPowerPointText, decodeBase64Utf8 } from '../services/documentParsers';
 import { isWebSearchEnabled, searchWebWithTavily } from '../services/webSearchService';
 import {
+  answerReviewCarriesMemberFile,
+  buildAnswerReviewGatewayPrompt,
   callAiWithFallback,
   callAiWithParallelAnswerReviewFallback,
+  callAnswerReviewViaGateway,
   ANSWER_REVIEW_MODEL_TIMEOUT_MS,
   type AiRequestOptions,
 } from '../services/answerReviewService';
@@ -2397,9 +2400,13 @@ export async function handleAiRoutes(
     if (!lessonDailyCap.ok) {
       return json({ error: lessonDailyCap.message, code: lessonDailyCap.code }, lessonDailyCap.status ?? 429, headers);
     }
-    const followUpPrompt = buildFollowUpPrompt(followUp) + (followUp.boardImage ? '\nمرفقة صورة للسبورة كما يراها الطالب الآن، بما فيها ما رسمه بيده. خذها في الحسبان عند الإجابة، وأشر إلى رسمه إن كان مرتبطًا بالسؤال.' : '');
-    const followUpMessages = followUp.boardImage
-      ? [{ role: 'user', content: [{ type: 'text', text: followUpPrompt }, { type: 'image_url', image_url: { url: followUp.boardImage } }] }]
+    // Personal mode: the board screenshot (the lesson plus the member's own
+    // drawing) is a member attachment, so it never goes to a vision
+    // provider. The text follow-up keeps working without the picture.
+    const boardImage = personalMuseMode(env) ? undefined : followUp.boardImage;
+    const followUpPrompt = buildFollowUpPrompt(followUp) + (boardImage ? '\nمرفقة صورة للسبورة كما يراها الطالب الآن، بما فيها ما رسمه بيده. خذها في الحسبان عند الإجابة، وأشر إلى رسمه إن كان مرتبطًا بالسؤال.' : '');
+    const followUpMessages = boardImage
+      ? [{ role: 'user', content: [{ type: 'text', text: followUpPrompt }, { type: 'image_url', image_url: { url: boardImage } }] }]
       : [{ role: 'user', content: followUpPrompt }];
     meta.setAiProvider('inception>xkiro');
     const followUpResult = await generateWithProviderChain(env, followUpMessages, {
@@ -2476,6 +2483,12 @@ export async function handleAiRoutes(
     }
     if (!(await hasGoldOrDiamondAccess(request, env, userId))) {
       return json({ error: 'AI whiteboard lessons are available on the Gold and Diamond plans only.', code: 'plan_required' }, 403, headers);
+    }
+    // Personal mode: the member's voice recording is a member file, and the
+    // gateway carries text — no external transcription service hears it.
+    // Refused before the daily cap is spent, with the honest Arabic line.
+    if (personalMuseMode(env)) {
+      return json({ error: PERSONAL_VOICE_STT_UNAVAILABLE_AR, code: 'personal_voice_stt_unavailable' }, 422, headers);
     }
     const lessonDailyCap = await checkAiDailyCap(env, userId, 'whiteboard', { failClosed: true });
     if (!lessonDailyCap.ok) {
@@ -3019,7 +3032,8 @@ export async function handleAiRoutes(
     // provider. Deterministic server tools run directly, judgement over the
     // file becomes a deferred gateway job for the personal Muse, and a
     // non-file tool turn continues below with the file text stripped out.
-    // Answer review keeps its own contract and path.
+    // Answer review keeps its own contract; a batch carrying the member's
+    // file is routed to the personal gateway at the review branch below.
     let personalSanitizeToolTurn = false;
     if (!isAnswerReviewRequest && personalMuseMode(env)) {
       let madeAttachment: { data: string; mimeType: string; name: string } | null = null;
@@ -3175,7 +3189,53 @@ export async function handleAiRoutes(
     let currentModel: string | undefined;
     let currentProvider = 'inception';
 
-    if (isAnswerReview) {
+    if (isAnswerReview && personalMuseMode(env) && answerReviewCarriesMemberFile({
+      attachmentCount: attachmentInputs.length,
+      hasImage: Boolean(body.image && typeof body.image.data === 'string' && body.image.data),
+      ocrText: body.ocrText,
+      prompt: body.prompt,
+      preparedContent: preparedUserContent,
+      historyTexts: history.map((message: any) => message.content),
+    })) {
+      // A solving batch that carries the member's file (attachment text, its
+      // OCR, or a source excerpt in the prompt) is file work: in personal
+      // mode it goes to the owner's Muse through the gateway, never to the
+      // vision/text provider chain below. A questions-only review keeps its
+      // existing path. Gateway failure is said honestly, with no provider
+      // substitute holding the file.
+      try {
+        const result = await callAnswerReviewViaGateway(env, {
+          uid: await anonymousUid(env, String(userId)),
+          prompt: buildAnswerReviewGatewayPrompt({
+            systemInstruction: body.systemInstruction,
+            preparedContent: typeof preparedUserContent === 'string' ? preparedUserContent : String(body.prompt || ''),
+            expectedAnswerCount: expectedAnswerCount as number,
+          }),
+          expectedAnswerCount: expectedAnswerCount as number,
+        });
+        text = result.text;
+        currentModel = result.model;
+        currentProvider = 'cosmo-gateway';
+        meta.setAiProvider(currentProvider);
+        meta.setAiModel(currentModel);
+      } catch (gatewayError) {
+        console.warn('Answer-review gateway job failed; no provider fallback with member file', gatewayError);
+        meta.setAiProvider('cosmo-gateway');
+        meta.setAiModel('personal-muse');
+        if (userId !== 'guest') {
+          await logAiPerformance(env, authHeader, {
+            user_id: userId,
+            operation: 'answer_review',
+            provider: 'cosmo-gateway',
+            model: 'personal-muse',
+            status: 'error',
+            latency_ms: Date.now() - startTime,
+            error_message: 'answer_review_gateway_failed',
+          });
+        }
+        return json({ error: PERSONAL_FILE_GATEWAY_UNAVAILABLE_AR, code: 'personal_gateway_unavailable' }, 502, headers);
+      }
+    } else if (isAnswerReview) {
       try {
         const result = await callAiWithParallelAnswerReviewFallback(
           env,

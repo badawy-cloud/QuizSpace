@@ -80,7 +80,7 @@ export interface GatewayChunkResult {
  * same request until done. IDs are checked on the way back; a reply that
  * does not carry this request_id/uid is refused.
  */
-export type GatewayJobKind = 'extract-normalize' | 'generate-questions';
+export type GatewayJobKind = 'extract-normalize' | 'generate-questions' | 'answer-review';
 
 export async function runGatewayFileJob(
   env: GatewayNormalizeEnv,

@@ -39,7 +39,13 @@ const EXTRACT_KIND = 'extract-normalize';
 // Generation jobs (2026-12-28) travel the same queue shape, separate kind and
 // separate daily counter: extraction and generation never share a budget.
 const GENERATE_KIND = 'generate-questions';
-const FILE_KINDS = new Set([EXTRACT_KIND, GENERATE_KIND]);
+// Answer-review jobs (2027-01-01): post-extraction solving batches that carry
+// the member's file (attachment text or a source excerpt) travel this queue
+// in personal-Muse mode instead of an external provider. Same file-job
+// shape: authenticated worker only, own daily counter, reply parsed as JSON
+// data by the worker, never rendered as links.
+const ANSWER_REVIEW_KIND = 'answer-review';
+const FILE_KINDS = new Set([EXTRACT_KIND, GENERATE_KIND, ANSWER_REVIEW_KIND]);
 // Personal-Muse single job (2026-12-30): one job carries the whole prompt +
 // spread-sampled material (48k) + custom instruction, so the old 16k cap
 // rejected every large-file job at create (400) before it ever queued —

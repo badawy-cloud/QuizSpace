@@ -33,7 +33,7 @@
  * places is how a member gets charged twice for one turn.
  */
 
-export type AgentKind = 'extract-normalize' | 'generate-questions' | 'cosmo' | 'cosmo-deferred';
+export type AgentKind = 'extract-normalize' | 'generate-questions' | 'answer-review' | 'cosmo' | 'cosmo-deferred';
 
 export interface AgentContext {
   kind: AgentKind;

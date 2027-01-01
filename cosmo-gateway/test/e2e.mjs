@@ -382,6 +382,25 @@ const env = makeEnv({ CLIENT_TOKEN: 'client-secret-not-real' });
   assert(r.status === 503, 'upload without configured key/binding fails closed 503');
 }
 
+// --- answer-review file jobs (2027-01-01): solving batches carrying a
+// member's file queue like the other file kinds, authenticated worker only ---
+{
+const env = makeEnv({ CLIENT_TOKEN: 'client-secret-not-real' });
+  let r = await call(env, 'POST', '/v1/messages',
+    { kind: 'answer-review', request_id: 'req-ar', user_ref: 'u_ar', conversation_id: 'req-ar', message: '{"instruction":"review 3 with source excerpt"}' });
+  assert(r.status === 401, 'answer-review job without client auth refused');
+  r = await call(env, 'POST', '/v1/messages',
+    { kind: 'answer-review', request_id: 'req-ar', user_ref: 'u_ar', conversation_id: 'req-ar', message: '{"instruction":"review 3 with source excerpt"}' },
+    auth('client-secret-not-real'));
+  assert(r.status === 201, 'answer-review file job queued for the personal Muse');
+  const created = await r.json();
+  assert(created.kind === 'answer-review', 'answer-review kind kept, not folded into explain');
+  assert(created.expires_at - created.created_at === 30 * 60 * 1000, 'answer-review TTL is 30 minutes');
+  r = await call(env, 'GET', '/v1/assistant/pending-count');
+  const counts = await r.json();
+  assert(counts.file_pending === 1, 'answer-review counts as a pending file job for the wake hook');
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);
 console.log('ALL TESTS PASSED');
