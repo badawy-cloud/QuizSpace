@@ -92,7 +92,7 @@ class _Stub extends QuizSpaceRepository {
   Future<ProfileModel> loadOwnProfile() async => _profile;
 
   @override
-  Future<StorePurchase> purchaseStoreItem(String itemId) async =>
+  Future<StorePurchase> purchaseStoreItem(String itemId, {String? clientRequestId}) async =>
       const StorePurchase(ok: true, message: 'ok', coins: 220, points: 1250);
 
   @override

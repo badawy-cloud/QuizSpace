@@ -72,7 +72,7 @@ class _Stub extends QuizSpaceRepository {
   }
 
   @override
-  Future<StorePurchase> purchaseStoreItem(String itemId) async {
+  Future<StorePurchase> purchaseStoreItem(String itemId, {String? clientRequestId}) async {
     purchased.add(itemId);
     return const StorePurchase(
         ok: true, message: 'ok', coins: 850, points: null);

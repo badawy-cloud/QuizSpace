@@ -91,7 +91,7 @@ class _Stub extends QuizSpaceRepository {
       _profile(activeFrameId: activeFrameId);
 
   @override
-  Future<StorePurchase> purchaseStoreItem(String itemId) async {
+  Future<StorePurchase> purchaseStoreItem(String itemId, {String? clientRequestId}) async {
     purchased.add(itemId);
     items = [
       for (final item in items)
