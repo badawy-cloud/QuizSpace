@@ -64,7 +64,7 @@ const APP_ROUTE_PREFIXES = new Set([
 const APP_ROUTE_TABS = new Set([
   'landing', 'explore', 'quizzes', 'categories', 'community', 'classrooms', 'bookmarks', 'achievements', 'leaderboard',
   'analytics', 'billing', 'pricing', 'notifications', 'create', 'customization', 'aichat', 'whiteboard', 'my-quizzes', 'settings',
-  'support', 'help', 'admin', 'store', 'rewards', 'offers',
+  'support', 'help', 'admin', 'store', 'rewards', 'offers', 'study-hub',
   'auth', 'login', 'signin', 'sign-in', 'register', 'signup',
 ]);
 
