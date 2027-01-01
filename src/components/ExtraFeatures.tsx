@@ -28,6 +28,7 @@ import TitleAvatarBadge from './TitleAvatarBadge';
 import { categoryLabel, categoryLook, orderCategories } from '../lib/quizCategories';
 import { translations } from '../lib/i18n';
 import { THEME_PRESETS } from '../lib/themePresets';
+import { readMotionPreference, setMotionPreference, type MotionPreference } from '../lib/motionPreference'; // quiz_motion_preference
 import {
   getCommunityPosts,
   COMMUNITY_POSTS_PAGE_SIZE,
@@ -1823,6 +1824,7 @@ export function SettingsSection({
 
   // Sound effects toggle
   const [soundMuted, setSoundMuted] = useState(() => localStorage.getItem('quiz_sound_effects_muted') === 'true');
+  const [motionPref, setMotionPref] = useState<MotionPreference>(() => readMotionPreference());
 
   // Loading & Feedback states
   const [isSavingBasic, setIsSavingBasic] = useState(false);
@@ -2287,6 +2289,17 @@ export function SettingsSection({
                   </div>
                 </div>
 
+                <div className="md:col-span-2 rounded-2xl bg-slate-50 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 p-4">
+                  <h4 className="text-xs font-bold text-slate-900 dark:text-white">{isAr ? 'تقليل الأنيميشن' : 'Reduce animations'}</h4>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 mb-3">{isAr ? 'حسب الجهاز بيقيس قوة التلفون والشبكة ويخفف التأثيرات التقيلة لوحده. اختيارك بيتنفذ فورًا وبيتحفظ.' : 'Auto measures device and network strength and lightens heavy effects. Your choice applies instantly and is saved.'}</p>
+                  <div className="grid grid-cols-4 gap-2">
+                    {(['auto','full','reduced','off'] as const).map((m) => (
+                      <button key={m} type="button" aria-pressed={motionPref===m} onClick={() => { setMotionPref(m); setMotionPreference(m); }} className={`min-h-10 rounded-xl border text-xs font-black transition ${motionPref===m ? 'border-primary bg-primary/15 text-primary' : 'border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200'}`}>
+                        {m==='auto'?(isAr?'حسب الجهاز':'Auto'):m==='full'?(isAr?'كامل':'Full'):m==='reduced'?(isAr?'مخفف':'Reduced'):(isAr?'إيقاف':'Off')}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <div className="flex items-center justify-between gap-4 p-4 rounded-2xl bg-slate-50 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800">
                   <div>
                     <h4 className="text-xs font-bold text-slate-900 dark:text-white">{isAr ? 'المؤثرات الصوتية التفاعلية' : 'Interactive UI Sound Effects'}</h4>

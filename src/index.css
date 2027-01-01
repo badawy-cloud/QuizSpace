@@ -4004,3 +4004,37 @@ html.theme-switching .soft-auth *::after {
 [dir="rtl"] .wb-page .gsap-tab-wrapper{animation-name:wb-wipe-rtl}
 @keyframes wb-wipe-rtl{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0 0 0 0)}}
 @media(prefers-reduced-motion:reduce){.wb-app,.wb-page::after,.wb-page h1::after,.wb-page .gsap-tab-wrapper,.wb-page [class*="wrong" i]{animation:none!important}.wb-page img[class*="object-cover"]{transition:none}}
+
+/* Contrast + device-aware motion (2027-01-01 screenshot: sidebar labels
+   invisible in light mode, pale cards). Sidebar is a black band in BOTH
+   modes, so its text palette is fixed light — never inherit light-mode ink. */
+:root{--qs-sidebar-bg:#101014;--qs-sidebar-text:#f7f3ea;--qs-sidebar-muted:#cfc9dc;--qs-sidebar-surface:rgba(247,243,234,.09);--qs-sidebar-border:rgba(247,243,234,.18)}
+.liquid-sidebar{background:var(--qs-sidebar-bg)!important;color:var(--qs-sidebar-text)!important}
+.liquid-sidebar :is(p,span,div,button,a,label){color:var(--qs-sidebar-text)!important}
+.liquid-sidebar :is([class*="text-slate-400"],[class*="text-slate-500"],[class*="text-slate-600"],[class*="text-gray-400"],[class*="text-gray-500"]){color:var(--qs-sidebar-muted)!important}
+.liquid-sidebar :is(input,textarea){background:#fff!important;color:#101014!important;border-color:var(--qs-sidebar-border)!important}
+.liquid-sidebar input::placeholder{color:#4b5563!important;opacity:1}
+.liquid-sidebar :is([class*="bg-white"],[class*="bg-slate-50"],[class*="bg-slate-100"]){background:var(--qs-sidebar-surface)!important}
+.liquid-sidebar button:hover{background:rgba(247,243,234,.12)!important}
+.liquid-sidebar [aria-current="page"],.liquid-sidebar .is-active{background:var(--wb-lime,#c8f169)!important;color:#101014!important}
+.liquid-sidebar [aria-current="page"] :is(p,span,div),.liquid-sidebar .is-active :is(p,span,div){color:#101014!important}
+/* Muted text WCAG AA both modes; cards separated from canvas */
+html:not(.dark) .wb-page :is([class~="text-slate-400"],[class~="text-gray-400"],[class~="text-slate-500"],[class~="text-gray-500"]){color:#3f5549!important}
+html.dark .wb-page :is([class~="text-slate-400"],[class~="text-gray-400"],[class~="text-slate-500"],[class~="text-gray-500"]){color:#bcc9bf!important}
+html:not(.dark) .wb-page :is(section,article,div)[class*="rounded-3xl"],html:not(.dark) .wb-page :is(section,article)[class*="rounded-2xl"]{border-color:rgba(16,16,20,.18);box-shadow:0 10px 28px rgba(16,16,20,.10)}
+html.dark .wb-page :is(section,article,div)[class*="rounded-3xl"],html.dark .wb-page :is(section,article)[class*="rounded-2xl"]{border-color:rgba(247,243,234,.20)}
+.wb-footer{color:#ddd8ea!important}.wb-footer :is(p,span,div,a,button){color:#ddd8ea}
+.quizspace-header-bar{color:#101014}.dark .quizspace-header-bar{color:#f7f3ea}
+/* Lite: auto on weak phones / reduced / off. No blur, mesh, wipe, sheen,
+   bob, tilt, bento drift, giant fixed type, or infinite animation. */
+html[data-motion='reduced'] *,html[data-motion='off'] *{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+html[data-motion='reduced'] .wb-app,html[data-motion='off'] .wb-app{animation:none!important;background-size:auto}
+html[data-motion='reduced'] .wb-app::after,html[data-motion='off'] .wb-app::after{display:none}
+html[data-motion='reduced'] .wb-page::after,html[data-motion='off'] .wb-page::after{display:none}
+html[data-motion='reduced'] .wb-page h1::after,html[data-motion='off'] .wb-page h1::after{display:none;animation:none!important}
+html[data-motion='reduced'] .wb-page .gsap-tab-wrapper,html[data-motion='off'] .wb-page .gsap-tab-wrapper{animation:none!important;clip-path:none!important}
+html[data-motion='reduced'] :is(.wb-page section,.wb-page article):hover{transform:none!important}
+html[data-motion='reduced'] .wb-page img[class*="object-cover"]{transition:none!important}
+html[data-motion='reduced'] [class*="animate-"],html[data-motion='off'] [class*="animate-"]{animation-duration:.01ms!important;animation-iteration-count:1!important}
+html[data-motion='off'] *,html[data-motion='off'] *::before,html[data-motion='off'] *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+@media(max-width:820px){.wb-app::after{display:none}.wb-page::after{display:none}.quizspace-header-bar,.liquid-bottom-nav__inner{backdrop-filter:blur(8px)!important;-webkit-backdrop-filter:blur(8px)!important}}

@@ -1,5 +1,6 @@
 import React from 'react';
 import { getThemePreset } from '../lib/themePresets';
+import { applyMotionPreference, startFrameProbe } from '../lib/motionPreference';
 
 interface ThemeContextValue {
   darkMode: boolean;
@@ -45,6 +46,7 @@ function readColorTheme(): string {
 }
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
+  React.useEffect(() => { applyMotionPreference(); const stop = startFrameProbe(); const on = () => applyMotionPreference(); window.addEventListener('storage', on); return () => { stop(); window.removeEventListener('storage', on); }; }, []);
   const [themePreference, setThemePreferenceState] = React.useState<'light' | 'dark' | 'system'>(readThemePreference);
   const [darkMode, setDarkModeState] = React.useState<boolean>(() => resolveDarkMode(readThemePreference()));
   const [colorTheme, setColorThemeState] = React.useState<string>(readColorTheme);
