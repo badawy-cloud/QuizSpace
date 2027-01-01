@@ -58,23 +58,32 @@ const qsCategoryTracks = [
   ),
 ];
 
-/// Quizzes that belong to [trackId]. The general track is everything that
-/// matched none of the other four.
-List<QuizModel> quizzesInTrack(String trackId, List<QuizModel> quizzes) {
-  if (trackId == 'general') {
-    return quizzes.where((quiz) {
-      final haystack = '${quiz.title} ${quiz.description}'.toLowerCase();
-      return !qsCategoryTracks
-          .where((track) => track.id != 'general')
-          .any((track) => track.keywords.any(haystack.contains));
-    }).toList();
-  }
-  final track = qsCategoryTracks.firstWhere((track) => track.id == trackId);
-  return quizzes.where((quiz) {
+/// Every track's quizzes in one pass: each quiz's title and description
+/// are lowercased once, not once per track. A quiz can land in several
+/// tracks; the general track is everything that matched none of the
+/// other four.
+Map<String, List<QuizModel>> quizzesByTrack(List<QuizModel> quizzes) {
+  final byTrack = {
+    for (final track in qsCategoryTracks) track.id: <QuizModel>[],
+  };
+  for (final quiz in quizzes) {
     final haystack = '${quiz.title} ${quiz.description}'.toLowerCase();
-    return track.keywords.any(haystack.contains);
-  }).toList();
+    var matched = false;
+    for (final track in qsCategoryTracks) {
+      if (track.id == 'general') continue;
+      if (track.keywords.any(haystack.contains)) {
+        matched = true;
+        byTrack[track.id]!.add(quiz);
+      }
+    }
+    if (!matched) byTrack['general']!.add(quiz);
+  }
+  return byTrack;
 }
+
+/// Quizzes that belong to [trackId].
+List<QuizModel> quizzesInTrack(String trackId, List<QuizModel> quizzes) =>
+    quizzesByTrack(quizzes)[trackId]!;
 
 class CategoriesScreen extends StatefulWidget {
   const CategoriesScreen(
@@ -210,9 +219,9 @@ class CategoriesView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final activeQuizzes = selectedCategory == null
-        ? quizzes
-        : quizzesInTrack(selectedCategory!, quizzes);
+    final byTrack = quizzesByTrack(quizzes);
+    final activeQuizzes =
+        selectedCategory == null ? quizzes : byTrack[selectedCategory!]!;
     final activeTrack = selectedCategory == null
         ? null
         : qsCategoryTracks.firstWhere((track) => track.id == selectedCategory);
@@ -268,13 +277,13 @@ class CategoriesView extends StatelessWidget {
                 children: [
                   for (var i = 0; i < qsCategoryTracks.length; i++)
                     SizedBox(
+                      key: ValueKey(qsCategoryTracks[i].id),
                       width: width,
                       child: QsRise(
                         index: i,
                         child: _TrackCard(
                           track: qsCategoryTracks[i],
-                          count: quizzesInTrack(qsCategoryTracks[i].id, quizzes)
-                              .length,
+                          count: byTrack[qsCategoryTracks[i].id]!.length,
                           selected: selectedCategory == qsCategoryTracks[i].id,
                           onTap: () =>
                               onSelectCategory?.call(qsCategoryTracks[i].id),
@@ -316,6 +325,9 @@ class CategoriesView extends StatelessWidget {
             for (var i = 0; i < activeQuizzes.length; i++) ...[
               if (i > 0) const SizedBox(height: QsSpace.sm),
               QsRise(
+                key: activeQuizzes[i].id.isEmpty
+                    ? null
+                    : ValueKey(activeQuizzes[i].id),
                 index: i,
                 child: QsQuizCard(
                   quiz: activeQuizzes[i],

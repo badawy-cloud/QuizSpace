@@ -3186,22 +3186,6 @@ class QuizSpaceRepository {
       } catch (_) {}
     }
 
-    await attempt(() async => loadOwnProfile());
-    for (final game in const [
-      'cosmic_match',
-      'word_hunter',
-      'missing_letters',
-      'sequence_challenge',
-    ]) {
-      await attempt(() async => loadGameProgress(game));
-    }
-    await attempt(() async {
-      final progress = await loadSecretWordProgress();
-      if (progress != null && _currentUid == uid) {
-        await SecretWordProgressStore().save(uid, progress);
-      }
-    });
-
     // Merge into the previous snapshot instead of replacing it: a
     // pass where only some reads land must not erase the fields the
     // last complete pass stored, and a pass where none land must
@@ -3218,35 +3202,59 @@ class QuizSpaceRepository {
         }
       }
     } catch (_) {}
+    // Older passes fetched the whole Cosmo history (up to 200
+    // messages) into the snapshot, but nothing ever read those keys
+    // back — the Cosmo screen loads history live — so drop them
+    // instead of re-saving the bloat every pass.
+    snapshot
+      ..remove('cosmo_conversation_id')
+      ..remove('cosmo_messages');
     var snapshotLanded = 0;
-    await attempt(() async {
-      final balance = await loadRewardBalance();
-      snapshot['coins'] = balance.coins;
-      snapshotLanded++;
-      snapshot['stars'] = balance.stars;
-      if (balance.points != null) snapshot['points'] = balance.points;
-    });
-    await attempt(() async {
-      snapshot['unread_notifications'] = await loadUnreadNotificationCount();
-      snapshotLanded++;
-    });
-    await attempt(() async {
-      snapshot['unread_messages'] = await loadDmUnreadCount();
-      snapshotLanded++;
-    });
-    await attempt(() async {
-      final history = await loadCosmoHistory();
-      snapshot['cosmo_conversation_id'] = history.conversationId;
-      snapshotLanded++;
-      snapshot['cosmo_messages'] = [
-        for (final message in history.messages)
-          {
-            'from_user': message.fromUser,
-            'text': message.text,
-            if (message.metadata != null) 'metadata': message.metadata,
-          },
-      ];
-    });
+
+    // Every read is independent (distinct server actions, distinct
+    // cache keys / snapshot fields), so run them a few at a time
+    // instead of one after another; each still fails soft on its
+    // own through [attempt].
+    final reads = <Future<void> Function()>[
+      () async => loadOwnProfile(),
+      for (final game in const [
+        'cosmic_match',
+        'word_hunter',
+        'missing_letters',
+        'sequence_challenge',
+      ])
+        () async => loadGameProgress(game),
+      () async {
+        final progress = await loadSecretWordProgress();
+        if (progress != null && _currentUid == uid) {
+          await SecretWordProgressStore().save(uid, progress);
+        }
+      },
+      () async {
+        final balance = await loadRewardBalance();
+        snapshot['coins'] = balance.coins;
+        snapshotLanded++;
+        snapshot['stars'] = balance.stars;
+        if (balance.points != null) snapshot['points'] = balance.points;
+      },
+      () async {
+        snapshot['unread_notifications'] =
+            await loadUnreadNotificationCount();
+        snapshotLanded++;
+      },
+      () async {
+        snapshot['unread_messages'] = await loadDmUnreadCount();
+        snapshotLanded++;
+      },
+    ];
+    var nextRead = 0;
+    Future<void> worker() async {
+      while (nextRead < reads.length) {
+        await attempt(reads[nextRead++]);
+      }
+    }
+
+    await Future.wait([for (var i = 0; i < 4; i++) worker()]);
     if (_currentUid == uid && snapshotLanded > 0) {
       snapshot['at_ms'] = DateTime.now().millisecondsSinceEpoch;
       try {

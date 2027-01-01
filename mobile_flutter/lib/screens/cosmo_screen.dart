@@ -798,7 +798,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
 
   /// The web typewriter's pace: a character every 14ms, catching up faster
   /// the further behind it falls, so a long reply still finishes. The tick
-  /// itself is coarser (33ms, about every other frame) and reveals
+  /// itself is coarser (50ms) and reveals
   /// proportionally more per tick, with the fraction carried over, so the
   /// walk and the drain take the same time as before. Reduced motion shows
   /// the words as they land, with no walk at all.
@@ -810,7 +810,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
       return;
     }
     _revealCredit = 0;
-    _revealTimer = Timer.periodic(const Duration(milliseconds: 33), (_) {
+    _revealTimer = Timer.periodic(const Duration(milliseconds: 50), (_) {
       if (!mounted) return;
       final target = _streamingText.length;
       if (_revealedLength >= target) {
@@ -826,7 +826,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
               : lag > 120
                   ? 2
                   : 1;
-      _revealCredit += per14ms * 33 / 14;
+      _revealCredit += per14ms * 50 / 14;
       final advance = _revealCredit.floor();
       _revealCredit -= advance;
       var next = _revealedLength + advance;

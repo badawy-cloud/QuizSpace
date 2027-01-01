@@ -70,12 +70,21 @@ class _MessagesScreenState extends State<MessagesScreen> {
     try {
       final result = await widget.repository.loadDmThreads();
       if (!mounted) return;
-      setState(() {
-        _threads = result.threads;
-        _blocksAvailable = result.blocksAvailable;
-        _failed = false;
-        _now = DateTime.now();
-      });
+      // A silent poll that found the same inbox skips the rebuild; the
+      // unread total still reports (the shell ignores an unchanged count).
+      final unchanged = silent &&
+          !_loading &&
+          !_failed &&
+          _blocksAvailable == result.blocksAvailable &&
+          _threadsUnchanged(result.threads);
+      if (!unchanged) {
+        setState(() {
+          _threads = result.threads;
+          _blocksAvailable = result.blocksAvailable;
+          _failed = false;
+          _now = DateTime.now();
+        });
+      }
       widget.onUnreadChanged?.call(result.unreadTotal);
     } catch (_) {
       // A silent poll failure keeps the list on screen; the first load
@@ -84,6 +93,27 @@ class _MessagesScreenState extends State<MessagesScreen> {
     } finally {
       if (!silent && mounted) setState(() => _loading = false);
     }
+  }
+
+  /// Same threads in the same order, with nothing the row shows changed.
+  bool _threadsUnchanged(List<DmThread> next) {
+    if (_threads.length != next.length) return false;
+    for (var i = 0; i < next.length; i++) {
+      final current = _threads[i];
+      final incoming = next[i];
+      if (current.contact.uid != incoming.contact.uid ||
+          current.contact.name != incoming.contact.name ||
+          current.contact.photoUrl != incoming.contact.photoUrl ||
+          current.contact.customId != incoming.contact.customId ||
+          current.contact.frameId != incoming.contact.frameId ||
+          current.lastText != incoming.lastText ||
+          current.lastAt != incoming.lastAt ||
+          current.lastIsMine != incoming.lastIsMine ||
+          current.unreadCount != incoming.unreadCount) {
+        return false;
+      }
+    }
+    return true;
   }
 
   void _notice(String message) {
@@ -292,6 +322,9 @@ class _MessagesViewState extends State<MessagesView> {
             else
               for (var i = 0; i < visible.length; i++)
                 QsRise(
+                  key: visible[i].contact.uid.isEmpty
+                      ? null
+                      : ValueKey(visible[i].contact.uid),
                   index: i.clamp(0, 5),
                   child: Padding(
                     padding: const EdgeInsets.only(bottom: QsSpace.sm),
@@ -586,13 +619,26 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 
   Future<void> _markRead() async {
+    // Nothing incoming unread: the thread is already read, so the server
+    // call (and its rebuild) would change nothing.
+    final unreadIds = {
+      for (final message in _messages)
+        if (!message.isMine && !message.isRead) message.id,
+    };
+    if (unreadIds.isEmpty) return;
     try {
       await widget.repository.markDmRead(widget.contact.uid);
       if (!mounted) return;
+      // Only the entries this call covered flip; anything that landed
+      // while it was in flight keeps its own state until its own mark.
+      if (!_messages.any(
+          (message) => unreadIds.contains(message.id) && !message.isRead)) {
+        return;
+      }
       setState(() {
         _messages = [
           for (final message in _messages)
-            if (!message.isMine && !message.isRead)
+            if (unreadIds.contains(message.id) && !message.isRead)
               message.copyWith(isRead: true)
             else
               message,
@@ -607,23 +653,28 @@ class _ConversationScreenState extends State<ConversationScreen> {
     try {
       final page = await widget.repository.loadDmMessages(widget.contact.uid);
       if (!mounted) return;
-      final known = _messages.map((message) => message.id).toSet();
+      final existingById = {for (final m in _messages) m.id: m};
       final fresh = page.messages
-          .where((message) => !known.contains(message.id))
+          .where((message) => !existingById.containsKey(message.id))
           .toList(growable: false);
       final readChanged = page.messages.any((message) =>
           message.isMine &&
           message.isRead &&
-          _messages.any((row) => row.id == message.id && !row.isRead));
+          existingById[message.id]?.isRead == false);
       if (fresh.isEmpty && !readChanged) return;
       setState(() {
         final byId = {for (final m in page.messages) m.id: m};
         _messages = [
+          // Only entries whose read state actually changed are swapped
+          // for the server's copy; the rest keep their identity.
           for (final message in _messages)
-            if (message.pending || message.failed)
-              message
+            if (!message.pending &&
+                !message.failed &&
+                byId[message.id] != null &&
+                byId[message.id]!.isRead != message.isRead)
+              byId[message.id]!
             else
-              byId[message.id] ?? message,
+              message,
           ...fresh,
         ];
         _now = DateTime.now();

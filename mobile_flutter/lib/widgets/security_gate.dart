@@ -76,6 +76,32 @@ class _QsSecurityGateState extends State<QsSecurityGate>
   int _pollGeneration = 0;
   bool _registering = false;
 
+  /// In-flight register/poll, so overlapping triggers (init, resume,
+  /// heartbeat, push) share one request instead of racing duplicates.
+  Future<void>? _registerInFlight;
+  Future<void>? _registerQueued;
+  Future<void>? _pollInFlight;
+  Future<void>? _pollQueued;
+
+  /// Approval polling only earns its keep in the foreground; a push
+  /// tap or the resume handler checks at once when it matters.
+  bool _foregrounded = true;
+
+  /// Approval challenges are minted server-side only for an account
+  /// with two-factor on (register_session: needs_verification is
+  /// twoFactor && !trusted, and no challenge is created otherwise),
+  /// so a known 2FA-off state has nothing to poll for. Unknown states
+  /// (not registered yet, not-ready, unverified) keep polling — the
+  /// poll itself already stands down for those — and a push tap
+  /// always checks directly, whatever this says. The 2-minute
+  /// re-register below still runs, so 2FA switched on elsewhere is
+  /// picked up and polling resumes.
+  bool get _approvalPollingWanted {
+    final state = _state;
+    if (state == null || state.notReady || state.unverified) return true;
+    return state.twoFactorEnabled;
+  }
+
   /// An approval request tapped before this phone could answer it
   /// (still registering, or itself unverified). Kept here, not only in
   /// PushService, so a deep-link tap is not lost when the first poll
@@ -88,7 +114,8 @@ class _QsSecurityGateState extends State<QsSecurityGate>
     WidgetsBinding.instance.addObserver(this);
     unawaited(_register());
     _approvalTimer = Timer.periodic(const Duration(seconds: 15), (_) {
-      _pollApprovals();
+      if (!_foregrounded) return;
+      if (_approvalPollingWanted) unawaited(_pollApprovals());
       // Revocation, a scheduled deletion and newly-enabled 2FA used to be
       // invisible until relaunch: "ending a session signs that device out
       // at once" was false for an open app. Re-register every ~2 minutes
@@ -139,7 +166,8 @@ class _QsSecurityGateState extends State<QsSecurityGate>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed) return;
+    _foregrounded = state == AppLifecycleState.resumed;
+    if (!_foregrounded) return;
     // Back in front: a session revoked while away signs out now, not at
     // the next cold start. Throttled so quick app-switching stays cheap.
     final last = _lastRegisterAt;
@@ -147,7 +175,9 @@ class _QsSecurityGateState extends State<QsSecurityGate>
         DateTime.now().difference(last) > const Duration(seconds: 30)) {
       unawaited(_register());
     }
-    unawaited(_pollApprovals());
+    if (_approvalPollingWanted || _pendingApprovalId != null) {
+      unawaited(_pollApprovals(preferredId: _pendingApprovalId));
+    }
   }
 
   @override
@@ -163,7 +193,29 @@ class _QsSecurityGateState extends State<QsSecurityGate>
     super.dispose();
   }
 
-  Future<void> _register() async {
+  /// Concurrent registers share one request. [fresh] is for the
+  /// moments the server state just changed under us (code verified,
+  /// challenge approved/expired, deletion cancelled): joining a
+  /// register that started before the change could read the old
+  /// state back, so those queue one follow-up instead — still
+  /// coalesced among themselves.
+  Future<void> _register({bool fresh = false}) {
+    final inFlight = _registerInFlight;
+    if (inFlight == null) {
+      final future = _registerOnce();
+      _registerInFlight = future;
+      return future.whenComplete(() {
+        if (identical(_registerInFlight, future)) _registerInFlight = null;
+      });
+    }
+    if (!fresh) return inFlight;
+    return _registerQueued ??= inFlight.then((_) {
+      _registerQueued = null;
+      return _register();
+    });
+  }
+
+  Future<void> _registerOnce() async {
     _lastRegisterAt = DateTime.now();
     final generation = ++_registerGeneration;
     if (mounted) setState(() => _registering = true);
@@ -199,9 +251,11 @@ class _QsSecurityGateState extends State<QsSecurityGate>
         _autoEmailSent = true;
         unawaited(_sendEmailCode());
       }
-      unawaited(_pollApprovals(
-          preferredId:
-              _pendingApprovalId ?? PushService.pendingApprovalChallengeId));
+      final pendingId =
+          _pendingApprovalId ?? PushService.pendingApprovalChallengeId;
+      if (_approvalPollingWanted || pendingId != null) {
+        unawaited(_pollApprovals(preferredId: pendingId));
+      }
     } on AccountSecurityApiException catch (error) {
       if (!mounted || generation != _registerGeneration) return;
       if (error.code == 'account_deleted') {
@@ -237,7 +291,7 @@ class _QsSecurityGateState extends State<QsSecurityGate>
           // right after approval could still read the pre-approval state
           // and leave the confirmation screen standing.
           for (var attempt = 0; attempt < 5; attempt++) {
-            await _register();
+            await _register(fresh: true);
             if (!mounted || _state?.needsVerification != true) break;
             await Future<void>.delayed(const Duration(seconds: 2));
           }
@@ -252,7 +306,7 @@ class _QsSecurityGateState extends State<QsSecurityGate>
           setState(() => _denied = true);
         } else if (status == 'expired' || status == 'consumed') {
           _pollTimer?.cancel();
-          await _register();
+          await _register(fresh: true);
         }
       } catch (_) {
         // Transient: keep waiting for the trusted device.
@@ -260,7 +314,27 @@ class _QsSecurityGateState extends State<QsSecurityGate>
     });
   }
 
-  Future<void> _pollApprovals({String? preferredId}) async {
+  /// Overlapping polls share one request; a tapped challenge
+  /// ([preferredId]) that lands mid-poll queues one follow-up so it
+  /// is checked against a fresh list, never dropped.
+  Future<void> _pollApprovals({String? preferredId}) {
+    final inFlight = _pollInFlight;
+    if (inFlight == null) {
+      final future = _pollApprovalsOnce(preferredId: preferredId);
+      _pollInFlight = future;
+      return future.whenComplete(() {
+        if (identical(_pollInFlight, future)) _pollInFlight = null;
+      });
+    }
+    if (preferredId == null) return inFlight;
+    return _pollQueued ??= inFlight.then((_) {
+      _pollQueued = null;
+      return _pollApprovals(
+          preferredId: _pendingApprovalId ?? preferredId);
+    });
+  }
+
+  Future<void> _pollApprovalsOnce({String? preferredId}) async {
     final state = _state;
     if (state == null ||
         state.needsVerification ||
@@ -353,7 +427,7 @@ class _QsSecurityGateState extends State<QsSecurityGate>
         await _api.verifyCode('totp', code);
       }
       _pollTimer?.cancel();
-      await _register();
+      await _register(fresh: true);
     } on AccountSecurityApiException catch (error) {
       if (mounted) setState(() => _error = error.message);
     } catch (_) {
@@ -462,7 +536,7 @@ class _QsSecurityGateState extends State<QsSecurityGate>
     setState(() => _busy = true);
     try {
       await _api.deletionCancel();
-      await _register();
+      await _register(fresh: true);
     } on AccountSecurityApiException catch (error) {
       if (mounted) setState(() => _error = error.message);
     } catch (_) {

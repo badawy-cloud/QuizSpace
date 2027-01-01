@@ -276,6 +276,9 @@ class LeaderboardView extends StatelessWidget {
             children: [
               if (podium.length > 1)
                 Expanded(
+                  key: podium[1].userId.isEmpty
+                      ? null
+                      : ValueKey(podium[1].userId),
                   child: QsRise(
                     index: 2,
                     child: _PodiumCard(
@@ -292,6 +295,9 @@ class LeaderboardView extends StatelessWidget {
                 ),
               if (podium.length > 1) const SizedBox(width: QsSpace.sm),
               Expanded(
+                key: podium[0].userId.isEmpty
+                    ? null
+                    : ValueKey(podium[0].userId),
                 child: QsRise(
                   index: 1,
                   child: _PodiumCard(
@@ -309,6 +315,9 @@ class LeaderboardView extends StatelessWidget {
               if (podium.length > 2) const SizedBox(width: QsSpace.sm),
               if (podium.length > 2)
                 Expanded(
+                  key: podium[2].userId.isEmpty
+                      ? null
+                      : ValueKey(podium[2].userId),
                   child: QsRise(
                     index: 3,
                     child: _PodiumCard(
@@ -330,6 +339,9 @@ class LeaderboardView extends StatelessWidget {
             for (var i = 0; i < rest.length; i++) ...[
               if (i > 0) const SizedBox(height: 6),
               QsRise(
+                key: rest[i].userId.isEmpty
+                    ? null
+                    : ValueKey(rest[i].userId),
                 index: 4 + i,
                 child: _RankRow(
                   user: rest[i],

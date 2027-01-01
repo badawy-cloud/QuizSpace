@@ -594,6 +594,9 @@ class _CommunityViewState extends State<CommunityView> {
               else ...[
                 for (var i = 0; i < widget.posts.length; i++)
                   QsRise(
+                    key: widget.posts[i].id.isEmpty
+                        ? null
+                        : ValueKey(widget.posts[i].id),
                     index: i.clamp(0, 5),
                     child: Padding(
                       padding: const EdgeInsets.only(bottom: QsSpace.md),

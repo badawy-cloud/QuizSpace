@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
@@ -133,27 +134,76 @@ class ConnectivityService {
     });
   }
 
-  static Future<bool> _probeSite() async {
+  /// One probe client for the process, so the 25s online probe
+  /// reuses its TLS connection instead of paying a fresh handshake
+  /// every time. Recreated when the pinning switch flips (the old
+  /// client would keep the trust store it was born with), and after
+  /// a failure on a client that had already proved itself — that
+  /// failure may be the pooled connection going stale, so it gets
+  /// exactly one retry on a fresh client before reporting offline.
+  static HttpClient? _probeClient;
+  static bool? _probeClientPinned;
+  static bool _probeClientProved = false;
+
+  static HttpClient _clientForProbe() {
+    final existing = _probeClient;
+    if (existing != null && _probeClientPinned == pinningAllowed) {
+      return existing;
+    }
+    existing?.close(force: true);
     final client =
-        createPinnedHttpClient(connectionTimeout: const Duration(seconds: 5));
+        createPinnedHttpClient(connectionTimeout: const Duration(seconds: 5))
+          // The default 15s idle timeout would drop the pooled
+          // connection between 25s online probes, defeating reuse.
+          ..idleTimeout = const Duration(seconds: 60);
+    _probeClient = client;
+    _probeClientPinned = pinningAllowed;
+    _probeClientProved = false;
+    return client;
+  }
+
+  static Future<bool> _probeOnce(HttpClient client) async {
+    final request = await client
+        .openUrl('HEAD', Uri.parse('https://quiz-space.live/'))
+        .timeout(const Duration(seconds: 6));
+    final response =
+        await request.close().timeout(const Duration(seconds: 6));
+    // No timeout here used to freeze connectivity for the process
+    // lifetime: a proxy holding the HEAD response open left the
+    // in-flight probe pending forever and every later check
+    // returned that same hung future.
+    await response.drain<void>().timeout(const Duration(seconds: 6));
+    // Any HTTP answer at all means the road to the server is open;
+    // the status is the server's business, not the connection's.
+    return true;
+  }
+
+  static Future<bool> _probeSite() async {
+    final client = _clientForProbe();
     try {
-      final request = await client
-          .openUrl('HEAD', Uri.parse('https://quiz-space.live/'))
-          .timeout(const Duration(seconds: 6));
-      final response =
-          await request.close().timeout(const Duration(seconds: 6));
-      // No timeout here used to freeze connectivity for the process
-      // lifetime: a proxy holding the HEAD response open left the
-      // in-flight probe pending forever and every later check
-      // returned that same hung future.
-      await response.drain<void>().timeout(const Duration(seconds: 6));
-      // Any HTTP answer at all means the road to the server is open;
-      // the status is the server's business, not the connection's.
-      return true;
+      final reachable = await _probeOnce(client);
+      if (reachable) _probeClientProved = true;
+      return reachable;
     } catch (_) {
-      return false;
-    } finally {
+      if (!_probeClientProved) return false;
+      // The pooled connection may simply have gone stale while
+      // idle; retry once on a fresh client so reuse never reports
+      // a healthy road as offline. A genuinely dead road fails
+      // again here and the fresh client stays unproved, so later
+      // probes do not keep paying for two attempts.
       client.close(force: true);
+      if (identical(_probeClient, client)) {
+        _probeClient = null;
+        _probeClientPinned = null;
+        _probeClientProved = false;
+      }
+      try {
+        final reachable = await _probeOnce(_clientForProbe());
+        if (reachable) _probeClientProved = true;
+        return reachable;
+      } catch (_) {
+        return false;
+      }
     }
   }
 }
