@@ -328,6 +328,10 @@ export default function GuestLandingPage({ lang, onLogin, onExplore }: GuestLand
         <button type="button" onClick={() => { void celebrate(); onLogin(); }} className="wb-cta wb-beam mt-7 inline-flex min-h-12 items-center gap-2 rounded-full bg-[#c8f169] px-8 py-3 text-sm font-black text-[#101014] shadow-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#c8f169] cursor-pointer">
           <span>{primaryLabel}</span><ArrowLeft className="h-4 w-4 rtl:rotate-180" />
         </button>
+        <div className="motion-assets mx-auto mt-8 flex max-w-3xl items-stretch justify-center gap-4" aria-hidden="true">
+          <iframe title="Spline 3D" loading="lazy" className="motion-asset-spline h-56 w-full max-w-md rounded-3xl border-0" src="https://my.spline.design/untitled-YVXzuP1JfdMbqSDImQmOM9dA/" />
+          <iframe title="Lottie trophy" loading="lazy" className="motion-asset-lottie h-56 w-40 rounded-3xl border-0" src="https://lottie.host/embed/f637dcae-2bf6-49ed-884b-7c1c709a2a9c/vp21lbJF68.lottie" />
+        </div>
         <span className="wb-sparkle" style={{ top: '18%', insetInlineStart: '12%' }} aria-hidden="true" />
         <span className="wb-sparkle" style={{ top: '30%', insetInlineEnd: '14%', animationDelay: '.7s' }} aria-hidden="true" />
         <span className="wb-sparkle" style={{ top: '62%', insetInlineStart: '8%', animationDelay: '1.2s' }} aria-hidden="true" />
