@@ -122,7 +122,7 @@ void main() {
     });
 
     test('daily_limit keeps its wording for the one-shot games', () {
-      expect(refused('daily_limit').refusalNote, 'خلصت محاولات النهارده من اللعبة دي.');
+      expect(refused('daily_limit').refusalNote, contains('اللعب مفتوح على طول'));
     });
 
     test('a paid play parsed from the server carries its unlimited allowance', () {

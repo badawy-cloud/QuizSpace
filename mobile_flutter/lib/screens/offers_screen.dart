@@ -30,6 +30,7 @@ class _OffersScreenState extends State<OffersScreen> {
   List<OfferModel> _offers = const [];
   bool _loading = true;
   bool _failed = false;
+  int _loadGeneration = 0;
 
   @override
   void initState() {
@@ -38,6 +39,7 @@ class _OffersScreenState extends State<OffersScreen> {
   }
 
   Future<void> _load({bool forceRefresh = false}) async {
+    final generation = ++_loadGeneration;
     if (mounted) {
       setState(() {
         _loading = true;
@@ -47,12 +49,16 @@ class _OffersScreenState extends State<OffersScreen> {
     try {
       final offers =
           await widget.repository.loadOffers(forceRefresh: forceRefresh);
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() => _offers = offers);
     } catch (_) {
-      if (mounted) setState(() => _failed = true);
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _failed = true);
+      }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _loading = false);
+      }
     }
   }
 
@@ -274,6 +280,7 @@ class _OfferDetailScreenState extends State<OfferDetailScreen> {
   OfferModel? _offer;
   bool _loading = true;
   String? _error;
+  int _loadGeneration = 0;
 
   @override
   void initState() {
@@ -282,6 +289,7 @@ class _OfferDetailScreenState extends State<OfferDetailScreen> {
   }
 
   Future<void> _load() async {
+    final generation = ++_loadGeneration;
     if (mounted) {
       setState(() {
         _loading = true;
@@ -290,16 +298,17 @@ class _OfferDetailScreenState extends State<OfferDetailScreen> {
     }
     try {
       final offer = await widget.repository.loadOffer(widget.slug);
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() => _offer = offer);
-    } on MobileSessionException catch (error) {
-      if (mounted) setState(() => _error = error.message);
-    } catch (_) {
-      if (mounted) {
-        setState(() => _error = 'تعذر تحميل العرض دلوقتي. جرّب تاني.');
+    } catch (error) {
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _error =
+            arabicErrorOrFallback(error, 'تعذر تحميل العرض دلوقتي. جرّب تاني.'));
       }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _loading = false);
+      }
     }
   }
 

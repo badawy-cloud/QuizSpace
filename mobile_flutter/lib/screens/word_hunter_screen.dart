@@ -22,6 +22,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../arcade/game_logos.dart';
+import '../arcade/game_progress_cache.dart';
 import '../arcade/word_hunter_engine.dart';
 import '../arcade/word_hunter_words.dart';
 import '../data/quizspace_repository.dart';
@@ -115,10 +116,19 @@ class _WordHunterScreenState extends State<WordHunterScreen>
     super.dispose();
   }
 
+  /// This account's cache key for [base]; progress never crosses accounts.
+  String _cacheKey(String base) {
+    try {
+      return gameProgressCacheKey(base, widget.repository.currentUser?.uid);
+    } catch (_) {
+      return gameProgressCacheKey(base, null);
+    }
+  }
+
   Future<void> _loadBest() async {
     final prefs = await SharedPreferences.getInstance();
     if (!mounted) return;
-    setState(() => _best = math.max(0, prefs.getInt(_bestKey) ?? 0));
+    setState(() => _best = math.max(0, prefs.getInt(_cacheKey(_bestKey)) ?? 0));
   }
 
   /// What the account already holds, for the start screen. Fails soft: a
@@ -331,19 +341,21 @@ class _WordHunterScreenState extends State<WordHunterScreen>
 
   Future<void> _saveBest(int score) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt(_bestKey, score);
+    await prefs.setInt(_cacheKey(_bestKey), score);
   }
 
   /// The two payouts, each in its own try: coins/XP first, then stars, and
   /// a claim that throws or refuses never stops the stars being attempted.
   /// Every finished run settles — playing again pays again.
   Future<void> _settle(int finalScore, int finalSolved) async {
+    final run = _run;
+    bool current() => mounted && identical(_run, run);
     try {
       final play = await widget.repository.claimMiniGamePlay(
         game: wordHunterGameId,
         score: finalScore,
       );
-      if (mounted) {
+      if (current()) {
         setState(() {
           if (play.ok) {
             _earned = (coins: play.coinsAwarded, xp: play.xpAwarded);
@@ -355,7 +367,7 @@ class _WordHunterScreenState extends State<WordHunterScreen>
         });
       }
     } catch (error) {
-      if (mounted) {
+      if (current()) {
         setState(() {
           // The edge function refuses an unmigrated game id with this line;
           // it means the same as the web's unknown_game note.
@@ -376,15 +388,22 @@ class _WordHunterScreenState extends State<WordHunterScreen>
     final stars = wordHunterStars(finalSolved);
     if (stars <= 0) return;
     try {
-      await widget.repository.awardGameStars(
+      final award = await widget.repository.awardGameStars(
         game: wordHunterGameId,
         level: wordHunterLevel(finalSolved),
         stars: stars,
       );
+      if (current() &&
+          award['queued_offline'] == true &&
+          _rewardNote == null &&
+          _earned == null) {
+        setState(() =>
+            _rewardNote = 'نجومك محفوظة على الجهاز، وهتتزامن أول ما النت يرجع.');
+      }
     } catch (_) {
       // Fail soft in words only when nothing else already explained the
       // run; an earned-coins panel is not overwritten by a stars hiccup.
-      if (mounted && _rewardNote == null && _earned == null) {
+      if (current() && _rewardNote == null && _earned == null) {
         setState(() => _rewardNote = 'تعذر تسجيل النجوم دلوقتي.');
       }
     }

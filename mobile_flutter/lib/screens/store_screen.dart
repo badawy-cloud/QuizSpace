@@ -147,6 +147,11 @@ Future<void> _openWebStore(BuildContext context) async {
 /// sometimes answers with an English code (`purchase_failed`); that code is
 /// never shown raw.
 String _arabicError(Object error, String fallback) {
+  // A timeout may mean the server already took the stars/coins: saying
+  // "try again" invites a double spend, so name the ambiguity.
+  if (error is OfflineNetworkException && error.ambiguous) {
+    return 'الرد اتأخر وممكن تكون العملية اتسجلت فعلًا. حدّث رصيدك الأول قبل ما تحاول تاني.';
+  }
   if (error is MobileSessionException) {
     final message = error.message.trim();
     if (message.isNotEmpty && RegExp(r'[؀-ۿ]').hasMatch(message)) {
@@ -186,6 +191,12 @@ class _StoreScreenState extends State<StoreScreen> {
   ProfileModel? _profile;
   bool _loadingBalance = true;
   bool _loadingItems = true;
+
+  /// Only the newest balance/shelf read may write the screen: a slow
+  /// read started before a purchase or exchange must not land after it
+  /// and resurrect the old balance or the un-owned shelf.
+  int _balanceGeneration = 0;
+  int _itemsGeneration = 0;
   String? _balanceError;
   String? _itemsError;
   bool _exchangeBusy = false;
@@ -198,6 +209,13 @@ class _StoreScreenState extends State<StoreScreen> {
   /// Per-item busy (buy / equip / unequip): one row working never freezes
   /// the rest of the shelf.
   final Set<String> _busyItems = <String>{};
+
+  /// One idempotency key per purchase/exchange intent, kept across an
+  /// ambiguous failure and rotated only on a definitive answer, so a
+  /// retry replays the same intent instead of spending twice.
+  final Map<String, String> _purchaseRequestIds = {};
+  String? _exchangeRequestId;
+  int? _exchangeRequestAmount;
 
   /// Cash-order state: destinations + membership from the billing
   /// catalog read, and the member's own orders. All fail-soft — the
@@ -233,13 +251,14 @@ class _StoreScreenState extends State<StoreScreen> {
   /// Balances, shelf and profile each stand alone: a shelf that fails must
   /// not take the balances down with it, and the reverse holds too.
   Future<void> _loadBalance() async {
+    final generation = ++_balanceGeneration;
     setState(() {
       _loadingBalance = true;
       _balanceError = null;
     });
     try {
       final balance = await widget.repository.loadRewardBalance();
-      if (!mounted) return;
+      if (!mounted || generation != _balanceGeneration) return;
       setState(() {
         // A balance read that carries no points never erases a points
         // number a purchase answer already gave us.
@@ -249,7 +268,7 @@ class _StoreScreenState extends State<StoreScreen> {
         _loadingBalance = false;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || generation != _balanceGeneration) return;
       setState(() {
         _balanceError =
             _arabicError(error, 'تعذر تحميل رصيدك دلوقتي. جرّب تاني بعد شوية.');
@@ -259,19 +278,20 @@ class _StoreScreenState extends State<StoreScreen> {
   }
 
   Future<void> _loadItems() async {
+    final generation = ++_itemsGeneration;
     setState(() {
       _loadingItems = true;
       _itemsError = null;
     });
     try {
       final items = await widget.repository.loadStoreItems();
-      if (!mounted) return;
+      if (!mounted || generation != _itemsGeneration) return;
       setState(() {
         _items = items;
         _loadingItems = false;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || generation != _itemsGeneration) return;
       setState(() {
         _itemsError = _arabicError(
             error, 'تعذر تحميل رف المتجر دلوقتي. جرّب تاني بعد شوية.');
@@ -410,8 +430,16 @@ class _StoreScreenState extends State<StoreScreen> {
       _exchangeNoteIsError = false;
     });
     try {
-      final result = await widget.repository.exchangeStarsForCoins(amount);
+      if (_exchangeRequestId == null || _exchangeRequestAmount != amount) {
+        _exchangeRequestId = newQuizAttemptKey();
+        _exchangeRequestAmount = amount;
+      }
+      final result = await widget.repository.exchangeStarsForCoins(amount,
+          clientRequestId: _exchangeRequestId);
+      _exchangeRequestId = null;
+      _exchangeRequestAmount = null;
       if (!mounted) return;
+      _balanceGeneration++;
       setState(() {
         _balance = RewardBalance(
           stars: result.starsLeft,
@@ -441,10 +469,22 @@ class _StoreScreenState extends State<StoreScreen> {
   /// this owns the per-item busy mark, the balance fold-in and the shelf
   /// re-read, so the row the member returns to already says «مملوك».
   Future<StorePurchase> _purchase(StoreItem item) async {
+    if (_busyItems.contains(item.id)) {
+      return const StorePurchase(
+          ok: false,
+          message: 'الشراء ده شغال دلوقتي، استنى لحظة.',
+          coins: null,
+          points: null);
+    }
     setState(() => _busyItems.add(item.id));
     try {
-      final purchase = await widget.repository.purchaseStoreItem(item.id);
+      final purchase = await widget.repository.purchaseStoreItem(item.id,
+          clientRequestId:
+              _purchaseRequestIds.putIfAbsent(item.id, newQuizAttemptKey));
+      _purchaseRequestIds.remove(item.id);
       if (!mounted) return purchase;
+      _balanceGeneration++;
+      _itemsGeneration++;
       if (purchase.ok && _balance != null) {
         setState(() {
           _balance = _balance!.copyWith(
@@ -1674,6 +1714,7 @@ class _BuySheetState extends State<_BuySheet> {
   }
 
   Future<void> _buy() async {
+    if (_phase == _BuyPhase.buying) return;
     setState(() {
       _phase = _BuyPhase.buying;
       _failure = null;
@@ -2020,7 +2061,7 @@ class _CashOrderSheetState extends State<_CashOrderSheet> {
       _note = null;
     });
     try {
-      await widget.onSubmit(
+      final order = await widget.onSubmit(
         method: _method,
         reference: reference.isEmpty ? null : reference,
         receiptBase64: _receipt?.dataUrl,
@@ -2030,14 +2071,19 @@ class _CashOrderSheetState extends State<_CashOrderSheet> {
       setState(() {
         _done = true;
         _clientRequestId = newQuizAttemptKey();
+        // The server's amount is the record: if it differs from the
+        // quoted price, say so instead of a plain «اتسجّل».
+        if (order.amountEgp > 0 &&
+            (order.amountEgp - widget.item.priceEgp).abs() > 0.01) {
+          _note =
+              'خد بالك: السيرفر سجّل الطلب بمبلغ ${billingMoneyLabel(order.amountEgp)}، وهو مختلف عن السعر اللي شفته. لو حوّلت مبلغ تاني، كلّم الإدارة برقم العملية.';
+        }
       });
       await widget.onDone();
-    } on MobileSessionException catch (error) {
-      if (mounted) setState(() => _note = error.message);
-    } catch (_) {
+    } catch (error) {
       if (mounted) {
-        setState(() =>
-            _note = 'تعذر إرسال الطلب دلوقتي. بياناتك زي ما هي، جرّب تاني.');
+        setState(() => _note = arabicErrorOrFallback(
+            error, 'تعذر إرسال الطلب دلوقتي. بياناتك زي ما هي، جرّب تاني.'));
       }
     } finally {
       if (mounted) setState(() => _submitting = false);
@@ -2095,6 +2141,10 @@ class _CashOrderSheetState extends State<_CashOrderSheet> {
                 style: QsType.small(t).copyWith(height: 1.65),
               ),
               const SizedBox(height: QsSpace.lg),
+              if (_note != null) ...[
+                const SizedBox(height: QsSpace.sm),
+                _NoteBanner(note: _note!, isError: true),
+              ],
               QsPrimaryButton(
                 label: 'تمام',
                 icon: Icons.check_rounded,
@@ -2124,6 +2174,7 @@ class _CashOrderSheetState extends State<_CashOrderSheet> {
               const SizedBox(height: QsSpace.sm),
               TextField(
                 controller: _referenceController,
+                onChanged: (_) => _clientRequestId = newQuizAttemptKey(),
                 textDirection: TextDirection.ltr,
                 textAlign: TextAlign.center,
                 style: QsType.body(t).copyWith(fontWeight: FontWeight.w900),
@@ -2137,7 +2188,10 @@ class _CashOrderSheetState extends State<_CashOrderSheet> {
                 busy: _pickingReceipt,
                 required: false,
                 onPick: _pickReceipt,
-                onRemove: () => setState(() => _receipt = null),
+                onRemove: () => setState(() {
+                  _receipt = null;
+                  _clientRequestId = newQuizAttemptKey();
+                }),
               ),
               if (_note != null) ...[
                 const SizedBox(height: QsSpace.sm),

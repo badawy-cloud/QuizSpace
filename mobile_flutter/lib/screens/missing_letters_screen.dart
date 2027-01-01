@@ -20,6 +20,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../arcade/game_logos.dart';
+import '../arcade/game_progress_cache.dart';
 import '../arcade/missing_letters_engine.dart';
 import '../arcade/missing_letters_levels.dart';
 import '../data/quizspace_repository.dart';
@@ -93,6 +94,9 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
   // Payout, settle-once per completed level.
   bool _settled = false;
   bool _payoutPending = false;
+
+  /// Round number: a slow settle must not write over a newer round.
+  int _round = 0;
   int? _coinsAwarded;
   int? _xpAwarded;
   int? _starsAwarded;
@@ -101,6 +105,16 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
 
   Timer? _clock;
   Timer? _advanceTimer;
+
+
+  /// This account's cache key for [base]; progress never crosses accounts.
+  String _cacheKey(String base) {
+    try {
+      return gameProgressCacheKey(base, widget.repository.currentUser?.uid);
+    } catch (_) {
+      return gameProgressCacheKey(base, null);
+    }
+  }
 
   MissingLettersWord get _word => _level.words[_wordIndex];
   int get _unlockedLevel => missingLettersUnlockedLevel(_clearedLevels);
@@ -124,7 +138,7 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
   Future<void> _loadProgress() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final cached = prefs.getInt(missingLettersClearedCacheKey) ?? 0;
+      final cached = prefs.getInt(_cacheKey(missingLettersClearedCacheKey)) ?? 0;
       if (!mounted) return;
       if (cached > 0) {
         setState(() {
@@ -163,6 +177,7 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
       _mistakes = 0;
       _hints = 0;
       _secondsLeft = _level.seconds;
+      _round++;
       _settled = false;
       _payoutPending = false;
       _coinsAwarded = null;
@@ -358,15 +373,17 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
   Future<void> _settlePayout() async {
     if (_settled) return;
     _settled = true;
+    final round = _round;
+    bool current() => mounted && _round == round;
     final level = _level.number;
     final score = _score;
     final stars = _earnedStars;
-    if (mounted) setState(() => _payoutPending = true);
+    if (current()) setState(() => _payoutPending = true);
     try {
       final prefs = await SharedPreferences.getInstance();
-      final cached = prefs.getInt(missingLettersClearedCacheKey) ?? 0;
+      final cached = prefs.getInt(_cacheKey(missingLettersClearedCacheKey)) ?? 0;
       await prefs.setInt(
-        missingLettersClearedCacheKey,
+        _cacheKey(missingLettersClearedCacheKey),
         math.max(cached, level),
       );
     } catch (_) {
@@ -379,7 +396,7 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
         game: missingLettersGameId,
         score: score,
       );
-      if (mounted) {
+      if (current()) {
         setState(() {
           if (play.ok) {
             _coinsAwarded = play.coinsAwarded;
@@ -393,7 +410,7 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
         });
       }
     } catch (error) {
-      if (mounted) {
+      if (current()) {
         setState(() {
           _claimNote = error is MobileSessionException &&
                   error.message.trim() == 'اللعبة غير معروفة.'
@@ -410,14 +427,18 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
         level: level,
         stars: stars,
       );
-      if (mounted) {
+      if (current()) {
         setState(() {
-          _starsAwarded = (award['stars_awarded'] as num?)?.toInt();
+          if (award['queued_offline'] == true) {
+            _starsNote = 'نجومك محفوظة على الجهاز، وهتتزامن أول ما النت يرجع.';
+          } else {
+            _starsAwarded = (award['stars_awarded'] as num?)?.toInt();
+          }
           _payoutPending = false;
         });
       }
     } catch (_) {
-      if (mounted) {
+      if (current()) {
         setState(() {
           _starsNote = 'تعذر تسجيل النجوم دلوقتي.';
           _payoutPending = false;

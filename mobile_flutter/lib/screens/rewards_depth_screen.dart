@@ -56,18 +56,14 @@ class _RewardsDepthScreenState extends State<RewardsDepthScreen> {
         .then<(MotivationStatus?, String?)>((value) => (value, null))
         .catchError((Object error) => (
               null as MotivationStatus?,
-              error is MobileSessionException
-                  ? error.message
-                  : 'تعذر تحميل حالة الحافز دلوقتي.'
+              arabicErrorOrFallback(error, 'تعذر تحميل حالة الحافز دلوقتي.')
             ));
     final seasonFuture = widget.repository
         .loadSeasonLeaderboard()
         .then<(SeasonBoard?, String?)>((value) => (value, null))
         .catchError((Object error) => (
               null as SeasonBoard?,
-              error is MobileSessionException
-                  ? error.message
-                  : 'تعذر تحميل لوحة الموسم دلوقتي.'
+              arabicErrorOrFallback(error, 'تعذر تحميل لوحة الموسم دلوقتي.')
             ));
     final xpFuture = widget.repository
         .loadOwnProfile()
@@ -107,9 +103,7 @@ class _RewardsDepthScreenState extends State<RewardsDepthScreen> {
       if (!mounted) return;
       setState(() {
         _checkingIn = false;
-        _note = error is MobileSessionException
-            ? error.message
-            : 'تعذر تسجيل حضور اليوم دلوقتي. جرّب تاني.';
+        _note = arabicErrorOrFallback(error, 'تعذر تسجيل حضور اليوم دلوقتي. جرّب تاني.');
       });
     }
   }
@@ -137,9 +131,7 @@ class _RewardsDepthScreenState extends State<RewardsDepthScreen> {
       if (!mounted) return;
       setState(() {
         _submittingBrain = false;
-        _note = error is MobileSessionException
-            ? error.message
-            : 'تعذر تسجيل إجابتك دلوقتي. جرّب تاني.';
+        _note = arabicErrorOrFallback(error, 'تعذر تسجيل إجابتك دلوقتي. جرّب تاني.');
       });
     }
   }
@@ -163,9 +155,7 @@ class _RewardsDepthScreenState extends State<RewardsDepthScreen> {
       if (!mounted) return;
       setState(() {
         _enrolling = false;
-        _note = error is MobileSessionException
-            ? error.message
-            : 'تعذر الانضمام للموسم دلوقتي. جرّب تاني.';
+        _note = arabicErrorOrFallback(error, 'تعذر الانضمام للموسم دلوقتي. جرّب تاني.');
       });
     }
   }

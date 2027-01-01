@@ -126,8 +126,10 @@ class _MysteryBoxScreenState extends State<MysteryBoxScreen>
     } catch (error) {
       if (!mounted) return;
       setState(() {
-        _note =
-            error is MobileSessionException && error.message.trim().isNotEmpty
+        _note = error is OfflineNetworkException && error.ambiguous
+            ? 'الرد اتأخر، وممكن يكون الصندوق اتفتح وجايزته نزلت في رصيدك. راجع رصيدك قبل ما تحاول تاني.'
+            : error is MobileSessionException &&
+                    error.message.trim().isNotEmpty
                 ? error.message
                 : 'تعذر فتح الصندوق دلوقتي.';
       });

@@ -22,6 +22,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../arcade/game_logos.dart';
+import '../arcade/game_progress_cache.dart';
 import '../arcade/sequence_challenge_engine.dart';
 import '../data/quizspace_repository.dart';
 import '../design/qs_game_type.dart';
@@ -122,13 +123,22 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
     super.dispose();
   }
 
+  /// This account's cache key for [base]; progress never crosses accounts.
+  String _cacheKey(String base) {
+    try {
+      return gameProgressCacheKey(base, widget.repository.currentUser?.uid);
+    } catch (_) {
+      return gameProgressCacheKey(base, null);
+    }
+  }
+
   /// Local cache first so the grid opens right offline, then the server,
   /// whose answer wins when it comes. Both fail soft: the game plays
   /// signed-out, only the progress line stays honest-empty.
   Future<void> _loadProgress() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final cached = prefs.getInt(sequenceChallengeClearedKey) ?? 0;
+      final cached = prefs.getInt(_cacheKey(sequenceChallengeClearedKey)) ?? 0;
       if (!mounted) return;
       if (cached > _cleared) {
         setState(() {
@@ -144,7 +154,12 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
           await widget.repository.loadGameProgress(sequenceChallengeGameId);
       if (!mounted || progress == null) return;
       setState(() {
-        _cleared = progress.clearedLevels.clamp(0, sequenceChallengeLevels);
+        // The further of the two wins, like the other ladders: a server
+        // read taken before an offline clear's queued stars flush must
+        // not re-lock levels this account already cleared on the phone.
+        _cleared = math.max(
+            _cleared,
+            progress.clearedLevels.clamp(0, sequenceChallengeLevels));
         _serverStars = progress.stars;
         _followProgress();
       });
@@ -163,7 +178,7 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
   Future<void> _saveClearedCache(int cleared) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setInt(sequenceChallengeClearedKey, cleared);
+      await prefs.setInt(_cacheKey(sequenceChallengeClearedKey), cleared);
     } catch (_) {
       // The server ledger is the record; the cache is only a shortcut.
     }
@@ -328,11 +343,13 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
   Future<void> _payOut() async {
     if (_settled) return;
     _settled = true;
+    final attempt = _attempt;
+    bool current() => mounted && _attempt == attempt;
     final level = _level;
     final score = _score;
     final stars = sequenceStarsForStrikes(_strikes);
     final notes = <String>[];
-    if (mounted) setState(() => _paying = true);
+    if (current()) setState(() => _paying = true);
 
     try {
       final play = await widget.repository.claimMiniGamePlay(
@@ -350,7 +367,7 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
     } catch (error) {
       notes.add(_payoutErrorNote(error));
     }
-    if (mounted) setState(() => _payoutNotes = List.of(notes));
+    if (current()) setState(() => _payoutNotes = List.of(notes));
 
     try {
       final award = await widget.repository.awardGameStars(
@@ -360,7 +377,9 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
       );
       final awarded = (award['stars_awarded'] as num?)?.toInt() ?? 0;
       final total = (award['total_stars'] as num?)?.toInt() ?? 0;
-      if (awarded > 0) {
+      if (award['queued_offline'] == true) {
+        notes.add('نجومك محفوظة على الجهاز، وهتتزامن أول ما النت يرجع.');
+      } else if (awarded > 0) {
         notes.add(
           '+$awarded ${arabicStars(awarded)}، رصيدك $total ${arabicStars(total)}',
         );
@@ -368,7 +387,7 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
     } catch (error) {
       notes.add(_payoutErrorNote(error));
     }
-    if (mounted) {
+    if (current()) {
       setState(() {
         _payoutNotes = List.of(notes);
         _paying = false;

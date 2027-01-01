@@ -42,6 +42,7 @@ class _BillingScreenState extends State<BillingScreen> {
   bool _failed = false;
   bool _requestsHasMore = false;
   bool _loadingMoreRequests = false;
+  int _loadGeneration = 0;
 
   @override
   void initState() {
@@ -50,6 +51,7 @@ class _BillingScreenState extends State<BillingScreen> {
   }
 
   Future<void> _load({bool forceRefresh = false}) async {
+    final generation = ++_loadGeneration;
     if (mounted) {
       setState(() {
         _loading = _catalog == null;
@@ -63,16 +65,20 @@ class _BillingScreenState extends State<BillingScreen> {
             .loadMyBillingRequests()
             .catchError((_) => <BillingRequest>[]),
       ]);
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _catalog = results[0] as BillingCatalog;
         _requests = results[1] as List<BillingRequest>;
         _requestsHasMore = _requests.length >= 20;
       });
     } catch (_) {
-      if (mounted && _catalog == null) setState(() => _failed = true);
+      if (mounted && generation == _loadGeneration && _catalog == null) {
+        setState(() => _failed = true);
+      }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _loading = false);
+      }
     }
   }
 
@@ -212,6 +218,10 @@ class _BillingViewState extends State<BillingView> {
   /// form after success gets a new one.
   String _clientRequestId = newQuizAttemptKey();
 
+  /// One trial key per duration until a definitive answer, so an
+  /// ambiguous-failure retry replays instead of re-requesting.
+  final Map<int, String> _trialKeys = {};
+
   @override
   void initState() {
     super.initState();
@@ -350,7 +360,11 @@ class _BillingViewState extends State<BillingView> {
     final plan = _selectedPlan;
     if (plan == null) return null;
     final verdict = _verdict;
-    if (verdict != null && verdict.valid) return verdict.amountAfter;
+    if (verdict != null &&
+        verdict.valid &&
+        _verdictCode == _couponController.text.trim().toUpperCase()) {
+      return verdict.amountAfter;
+    }
     return plan.price;
   }
 
@@ -379,16 +393,23 @@ class _BillingViewState extends State<BillingView> {
     try {
       final verdict = await widget.onValidateCoupon(code, plan.id);
       if (!mounted) return;
-      // The code changed while the verdict was in flight: it answers a
-      // code that is no longer in the box, so it must not land.
-      if (_couponController.text.trim().toUpperCase() != code) return;
+      // The code or the plan changed while the verdict was in flight:
+      // it answers a question no longer being asked (the amount and the
+      // full-discount jump are priced for the old plan), so it must
+      // not land on the new selection.
+      if (_couponController.text.trim().toUpperCase() != code ||
+          _selectedPlan?.id != plan.id) {
+        return;
+      }
       setState(() {
         _verdict = verdict;
         _verdictCode = verdict.valid ? code : null;
         _clientRequestId = newQuizAttemptKey();
       });
     } on MobileSessionException catch (error) {
-      if (mounted) {
+      if (mounted &&
+          _couponController.text.trim().toUpperCase() == code &&
+          _selectedPlan?.id == plan.id) {
         setState(() {
           _verdict = null;
           _verdictCode = null;
@@ -396,7 +417,9 @@ class _BillingViewState extends State<BillingView> {
         });
       }
     } catch (_) {
-      if (mounted) {
+      if (mounted &&
+          _couponController.text.trim().toUpperCase() == code &&
+          _selectedPlan?.id == plan.id) {
         setState(() {
           _stepError = 'تعذر التحقق من الكوبون دلوقتي. جرّب تاني.';
         });
@@ -465,6 +488,29 @@ class _BillingViewState extends State<BillingView> {
       _stepError = null;
     });
     try {
+      // The verdict may be hours old on a kept-alive tab: re-judge the
+      // coupon right before submitting, and stop if what it pays
+      // changed, so the member never transfers against a dead discount.
+      final verdictCode = _verdictCode;
+      if (verdictCode != null) {
+        final fresh = await widget.onValidateCoupon(verdictCode, plan.id);
+        if (!mounted) return;
+        final stale = _verdict;
+        if (!fresh.valid ||
+            stale == null ||
+            (fresh.amountAfter - stale.amountAfter).abs() > 0.01 ||
+            fresh.isFullDiscount != stale.isFullDiscount) {
+          setState(() {
+            _verdict = fresh;
+            _verdictCode = fresh.valid ? verdictCode : null;
+            _clientRequestId = newQuizAttemptKey();
+            _stepError = fresh.valid
+                ? 'قيمة الخصم اتغيّرت من آخر مرة. راجع المبلغ المطلوب وابعته تاني.'
+                : '${fresh.reasonLabel} شيل الكود أو جرّب كود تاني عشان نكمّل.';
+          });
+          return;
+        }
+      }
       final result = await widget.onSubmit(
         planId: plan.id,
         method: _method,
@@ -488,17 +534,12 @@ class _BillingViewState extends State<BillingView> {
       });
       _scrollToWizard();
       await widget.onRefresh();
-    } on MobileSessionException catch (error) {
+    } catch (error) {
       // The form keeps its receipt and coupon: a failed submit is a
       // retry, not a restart, so the reason sits beside the nav.
       if (mounted) {
-        setState(() => _stepError = error.message);
-      }
-    } catch (_) {
-      if (mounted) {
-        setState(() {
-          _stepError = 'تعذر إرسال الطلب دلوقتي. بياناتك زي ما هي، جرّب تاني.';
-        });
+        setState(() => _stepError = arabicErrorOrFallback(
+            error, 'تعذر إرسال الطلب دلوقتي. بياناتك زي ما هي، جرّب تاني.'));
       }
     } finally {
       if (mounted) setState(() => _submitting = false);
@@ -512,25 +553,21 @@ class _BillingViewState extends State<BillingView> {
       _note = null;
     });
     try {
-      await widget.onRequestTrial(days, newQuizAttemptKey());
+      await widget.onRequestTrial(
+          days, _trialKeys.putIfAbsent(days, newQuizAttemptKey));
       if (!mounted) return;
       setState(() {
         _note =
             'اتسجّل طلب التجربة ($days يوم) وهو قيد المراجعة. هتلاقي حالته في طلباتك تحت.';
         _noteIsError = false;
       });
+      _trialKeys.remove(days);
       await widget.onRefresh();
-    } on MobileSessionException catch (error) {
+    } catch (error) {
       if (mounted) {
         setState(() {
-          _note = error.message;
-          _noteIsError = true;
-        });
-      }
-    } catch (_) {
-      if (mounted) {
-        setState(() {
-          _note = 'تعذر إرسال طلب التجربة دلوقتي. جرّب تاني.';
+          _note = arabicErrorOrFallback(
+              error, 'تعذر إرسال طلب التجربة دلوقتي. جرّب تاني.');
           _noteIsError = true;
         });
       }
@@ -736,6 +773,7 @@ class _BillingViewState extends State<BillingView> {
                                 onRemove: () => setState(() {
                                   _receipt = null;
                                   _stepError = null;
+                                  _clientRequestId = newQuizAttemptKey();
                                 }),
                               ),
                             const SizedBox(height: QsSpace.md),

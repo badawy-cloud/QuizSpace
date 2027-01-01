@@ -74,9 +74,14 @@ class NotificationPreferences {
 }
 
 class MobileSessionException implements Exception {
-  const MobileSessionException(this.message);
+  const MobileSessionException(this.message, {this.transient = false});
 
   final String message;
+
+  /// True when the failure is the server/transport stumbling (5xx, a
+  /// truncated reply) rather than a judgement on the request: an
+  /// idempotent claim may queue and replay instead of losing its reward.
+  final bool transient;
 
   @override
   String toString() => message;
@@ -95,6 +100,18 @@ class OfflineNetworkException extends MobileSessionException {
 }
 
 enum MobileAuthNoticeKind { success, error }
+
+/// The server's Arabic sentence when it sent one, else [fallback]: a raw
+/// English refusal code (`purchase_failed`) must never reach the member.
+String arabicErrorOrFallback(Object error, String fallback) {
+  if (error is MobileSessionException) {
+    final message = error.message.trim();
+    if (message.isNotEmpty && RegExp(r'[\u0600-\u06FF]').hasMatch(message)) {
+      return message;
+    }
+  }
+  return fallback;
+}
 
 /// A fresh idempotency key for one quiz attempt.
 ///
@@ -151,6 +168,7 @@ class QuizSpaceRepository {
           score: (event.payload['score'] as num?)?.toInt() ?? 0,
           clientEventKey:
               (event.payload['client_event_key'] ?? event.id).toString(),
+          expectedUid: event.ownerUid,
         );
         // Paid, refused, or already judged under this key: finished.
         return OfflineFlushOutcome.done;
@@ -172,6 +190,7 @@ class QuizSpaceRepository {
           stars: (event.payload['stars'] as num?)?.toInt() ?? 0,
           clientEventKey:
               (event.payload['client_event_key'] ?? event.id).toString(),
+          expectedUid: event.ownerUid,
         );
         return OfflineFlushOutcome.done;
       } on OfflineNetworkException {
@@ -193,6 +212,7 @@ class QuizSpaceRepository {
               (event.payload['wrong_attempts'] as num?)?.toInt() ?? 0,
           clientEventKey:
               (event.payload['client_event_key'] ?? event.id).toString(),
+          expectedUid: event.ownerUid,
         );
         return OfflineFlushOutcome.done;
       } on OfflineNetworkException {
@@ -285,8 +305,12 @@ class QuizSpaceRepository {
   /// signed in, so callers surface the original failure instead of
   /// pretending the result is saved.
   Future<bool> _enqueueOffline(String type, Map<String, dynamic> payload,
-      {String? id}) async {
-    final uid = _currentUid;
+      {String? id, String? ownerUid}) async {
+    // The event belongs to whoever earned it, captured when the claim
+    // began — not whoever happens to be signed in when it queues.
+    final uid = (ownerUid != null && ownerUid.isNotEmpty)
+        ? ownerUid
+        : _currentUid;
     if (uid == null || uid.isEmpty) return false;
     await OfflineQueue.instance
         .enqueue(type: type, ownerUid: uid, payload: payload, id: id);
@@ -296,10 +320,22 @@ class QuizSpaceRepository {
     // Queued while the road is open (a send that just failed, not a
     // dead connection): try now instead of waiting for a reconnect
     // that is never coming because we never went offline.
-    if (ConnectivityService.instance.isOnline) {
+    if (ConnectivityService.instance.isOnline && _currentUid == uid) {
       unawaited(OfflineQueue.instance.flush(uid, force: true));
     }
     return true;
+  }
+
+  /// A claim whose account changed mid-settle must never send under the
+  /// new account's token: it queues under its earner instead.
+  bool _accountChanged(String? uid) =>
+      uid != null && uid.isNotEmpty && _currentUid != uid;
+
+  void _guardExpectedUid(String? expectedUid) {
+    if (_accountChanged(expectedUid)) {
+      throw const OfflineNetworkException(
+          'تبدّل الحساب أثناء التسجيل، فالمكافأة هتتزامن لصاحبها.');
+    }
   }
 
   /// Queue-or-send for idempotent housekeeping: resolves once the
@@ -1114,14 +1150,18 @@ class QuizSpaceRepository {
     if (!forceRefresh && cached != null && _cacheFresh(cached.at, cached.uid)) {
       return cached.offers;
     }
+    // Whose read this is, captured before the await: stamping the cache
+    // with whoever is signed in afterwards poisons the next account.
+    final ownerUid = currentUser?.uid ?? '';
     final payload = await _invokeParity('offers_list',
         failure: 'تعذر تحميل العروض دلوقتي. جرّب تاني.');
     final offers = _asListOfMaps(payload['offers'])
         .map(OfferModel.fromMap)
         .where((offer) => offer.slug.isNotEmpty)
         .toList(growable: false);
-    _offersCache =
-        (uid: currentUser?.uid ?? '', at: DateTime.now(), offers: offers);
+    if ((currentUser?.uid ?? '') == ownerUid) {
+      _offersCache = (uid: ownerUid, at: DateTime.now(), offers: offers);
+    }
     return offers;
   }
 
@@ -1312,14 +1352,17 @@ class QuizSpaceRepository {
     if (!forceRefresh && cached != null && _cacheFresh(cached.at, cached.uid)) {
       return cached.catalog;
     }
+    final ownerUid = currentUser?.uid ?? '';
     final payload = await _invokeParity('billing_catalog',
         failure: 'تعذر تحميل الاشتراكات دلوقتي. جرّب تاني.');
     final catalog = BillingCatalog.fromPayload(payload);
-    _billingCatalogCache = (
-      uid: currentUser?.uid ?? '',
-      at: DateTime.now(),
-      catalog: catalog.withoutActiveCoupon,
-    );
+    if ((currentUser?.uid ?? '') == ownerUid) {
+      _billingCatalogCache = (
+        uid: ownerUid,
+        at: DateTime.now(),
+        catalog: catalog.withoutActiveCoupon,
+      );
+    }
     return catalog;
   }
 
@@ -2166,6 +2209,7 @@ class QuizSpaceRepository {
     // timeout after the server paid replays as the original award instead
     // of paying the completion's stars twice. A fresh completion mints a
     // fresh key and pays again: level games stay uncapped.
+    final ownerUid = _currentUid;
     final clientEventKey = OfflineQueue.newEventId();
     final intent = {
       'game': game,
@@ -2174,8 +2218,9 @@ class QuizSpaceRepository {
       'client_event_key': clientEventKey,
       'dedupe_key': clientEventKey,
     };
-    if (ConnectivityService.instance.isOffline) {
-      if (await _enqueueOffline('game_stars', intent, id: clientEventKey)) {
+    if (ConnectivityService.instance.isOffline || _accountChanged(ownerUid)) {
+      if (await _enqueueOffline('game_stars', intent,
+          id: clientEventKey, ownerUid: ownerUid)) {
         return const {'queued_offline': true, 'stars_awarded': 0};
       }
     }
@@ -2184,10 +2229,16 @@ class QuizSpaceRepository {
           game: game,
           level: level,
           stars: stars,
-          clientEventKey: clientEventKey);
-    } on OfflineNetworkException {
-      if (await _enqueueOffline('game_stars', intent, id: clientEventKey)) {
-        return const {'queued_offline': true, 'stars_awarded': 0};
+          clientEventKey: clientEventKey,
+          expectedUid: ownerUid);
+    } on MobileSessionException catch (error) {
+      // Offline, ambiguous, or a transient server stumble: the key makes
+      // the replay safe, so queue instead of losing the stars.
+      if (error is OfflineNetworkException || error.transient) {
+        if (await _enqueueOffline('game_stars', intent,
+            id: clientEventKey, ownerUid: ownerUid)) {
+          return const {'queued_offline': true, 'stars_awarded': 0};
+        }
       }
       rethrow;
     }
@@ -2197,7 +2248,9 @@ class QuizSpaceRepository {
       {required String game,
       required int level,
       required int stars,
-      String? clientEventKey}) async {
+      String? clientEventKey,
+      String? expectedUid}) async {
+    _guardExpectedUid(expectedUid);
     final payload =
         await _invokeMobileSession(action: 'award_game_stars', extra: {
       'game': game,
@@ -2236,6 +2289,7 @@ class QuizSpaceRepository {
   }) async {
     // Minted before the first send: a retry of this clear presents the
     // same key and reads the original result back instead of paying twice.
+    final ownerUid = _currentUid;
     final clientEventKey = OfflineQueue.newEventId();
     final intent = {
       'stage': stage,
@@ -2246,9 +2300,9 @@ class QuizSpaceRepository {
       // Clearing the same stage twice offline is one clear.
       'dedupe_key': 'secret_word_stage_$stage',
     };
-    if (ConnectivityService.instance.isOffline) {
+    if (ConnectivityService.instance.isOffline || _accountChanged(ownerUid)) {
       if (await _enqueueOffline('secret_word_clear', intent,
-          id: clientEventKey)) {
+          id: clientEventKey, ownerUid: ownerUid)) {
         return const SecretWordClearResult(ok: false, queuedOffline: true);
       }
     }
@@ -2259,11 +2313,14 @@ class QuizSpaceRepository {
         hintsUsed: hintsUsed,
         wrongAttempts: wrongAttempts,
         clientEventKey: clientEventKey,
+        expectedUid: ownerUid,
       );
-    } on OfflineNetworkException {
-      if (await _enqueueOffline('secret_word_clear', intent,
-          id: clientEventKey)) {
-        return const SecretWordClearResult(ok: false, queuedOffline: true);
+    } on MobileSessionException catch (error) {
+      if (error is OfflineNetworkException || error.transient) {
+        if (await _enqueueOffline('secret_word_clear', intent,
+            id: clientEventKey, ownerUid: ownerUid)) {
+          return const SecretWordClearResult(ok: false, queuedOffline: true);
+        }
       }
       rethrow;
     }
@@ -2275,7 +2332,9 @@ class QuizSpaceRepository {
     required int hintsUsed,
     required int wrongAttempts,
     String? clientEventKey,
+    String? expectedUid,
   }) async {
+    _guardExpectedUid(expectedUid);
     final payload =
         await _invokeMobileSession(action: 'secret_word_clear_stage', extra: {
       'stage': stage,
@@ -2379,6 +2438,7 @@ class QuizSpaceRepository {
     // Minted before the first send and presented by every retry, so
     // a timeout after the server paid replays as "already judged"
     // instead of paying twice — or being dropped, as it used to be.
+    final ownerUid = _currentUid;
     final clientEventKey = OfflineQueue.newEventId();
     final intent = {
       'game': game,
@@ -2386,19 +2446,24 @@ class QuizSpaceRepository {
       'client_event_key': clientEventKey,
       'dedupe_key': clientEventKey,
     };
-    if (ConnectivityService.instance.isOffline) {
+    if (ConnectivityService.instance.isOffline || _accountChanged(ownerUid)) {
       if (await _enqueueOffline('mini_game_play', intent,
-          id: clientEventKey)) {
+          id: clientEventKey, ownerUid: ownerUid)) {
         return queued;
       }
     }
     try {
       return await _claimMiniGamePlayNow(
-          game: game, score: score, clientEventKey: clientEventKey);
-    } on OfflineNetworkException {
-      if (await _enqueueOffline('mini_game_play', intent,
-          id: clientEventKey)) {
-        return queued;
+          game: game,
+          score: score,
+          clientEventKey: clientEventKey,
+          expectedUid: ownerUid);
+    } on MobileSessionException catch (error) {
+      if (error is OfflineNetworkException || error.transient) {
+        if (await _enqueueOffline('mini_game_play', intent,
+            id: clientEventKey, ownerUid: ownerUid)) {
+          return queued;
+        }
       }
       rethrow;
     }
@@ -2407,7 +2472,9 @@ class QuizSpaceRepository {
   Future<MiniGamePlay> _claimMiniGamePlayNow(
       {required String game,
       required int score,
-      String? clientEventKey}) async {
+      String? clientEventKey,
+      String? expectedUid}) async {
+    _guardExpectedUid(expectedUid);
     final payload =
         await _invokeMobileSession(action: 'claim_mini_game_play', extra: {
       'game': game,
@@ -2458,9 +2525,15 @@ class QuizSpaceRepository {
   }
 
   /// Trades [stars] for coins at the store's fixed rate.
-  Future<StarExchangeResult> exchangeStarsForCoins(int stars) async {
+  Future<StarExchangeResult> exchangeStarsForCoins(int stars,
+      {String? clientRequestId}) async {
     final payload = await _invokeMobileSession(
-        action: 'exchange_stars_for_coins', extra: {'stars': stars});
+        action: 'exchange_stars_for_coins',
+        extra: {
+          'stars': stars,
+          if (clientRequestId != null && clientRequestId.isNotEmpty)
+            'client_request_id': clientRequestId,
+        });
     final exchange = _asMap(payload['exchange']);
     if (exchange == null) {
       throw const MobileSessionException(
@@ -2485,9 +2558,15 @@ class QuizSpaceRepository {
 
   /// Buying is the server's: it checks the price, the balance and the plan, and
   /// writes the inventory row the site writes.
-  Future<StorePurchase> purchaseStoreItem(String itemId) async {
+  Future<StorePurchase> purchaseStoreItem(String itemId,
+      {String? clientRequestId}) async {
     final payload = await _invokeMobileSession(
-        action: 'store_purchase_item', extra: {'item_id': itemId});
+        action: 'store_purchase_item',
+        extra: {
+          'item_id': itemId,
+          if (clientRequestId != null && clientRequestId.isNotEmpty)
+            'client_request_id': clientRequestId,
+        });
     final purchase = _asMap(payload['purchase']);
     if (purchase == null) {
       throw const MobileSessionException(
@@ -3861,7 +3940,8 @@ class QuizSpaceRepository {
           'الخادم اتأخر في الرد. حاول مرة أخرى.');
     } on FormatException {
       throw const MobileSessionException(
-          'وصل رد غير مكتمل من الخادم. حاول مرة أخرى.');
+          'وصل رد غير مكتمل من الخادم. حاول مرة أخرى.',
+          transient: true);
     } finally {
       httpClient.close(force: true);
     }
@@ -4270,6 +4350,7 @@ class QuizSpaceRepository {
           serverMessage.isEmpty
               ? 'تعذر تحميل حسابك الآن. تحقق من الإنترنت وحاول مرة أخرى.'
               : serverMessage,
+          transient: httpResponse.statusCode >= 500,
         );
       }
       return body;

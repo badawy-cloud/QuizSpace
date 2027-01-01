@@ -18,6 +18,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../arcade/game_logos.dart';
+import '../arcade/game_progress_cache.dart';
 import '../data/quizspace_repository.dart';
 import '../design/qs_game_type.dart';
 import '../design/qs_game_widgets.dart';
@@ -56,9 +57,20 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
   /// without it the room defaulted to level 1 and every clear past the
   /// first stage asked the bank to pay for the wrong level.
   int? _secretNextStage;
+  bool _opening = false;
+  int _reloadGeneration = 0;
   int? _missingCleared;
   int? _memoryCleared;
   int? _sequenceCleared;
+
+  /// This account's cache key for [base]; progress never crosses accounts.
+  String _cacheKey(String base) {
+    try {
+      return gameProgressCacheKey(base, widget.repository.currentUser?.uid);
+    } catch (_) {
+      return gameProgressCacheKey(base, null);
+    }
+  }
 
   @override
   void initState() {
@@ -68,6 +80,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
 
   /// Every read stands alone: one failure omits only its own line.
   Future<void> _reload() async {
+    final generation = ++_reloadGeneration;
     final repository = widget.repository;
     Future<void> guard(Future<void> Function() read) async {
       try {
@@ -80,7 +93,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
     await Future.wait([
       guard(() async {
         final balance = await repository.loadRewardBalance();
-        if (!mounted) return;
+        if (!mounted || generation != _reloadGeneration) return;
         setState(() {
           _stars = balance.stars;
           _coins = balance.coins;
@@ -88,7 +101,9 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
       }),
       guard(() async {
         final progress = await repository.loadSecretWordProgress();
-        if (!mounted || progress == null) return;
+        if (!mounted || generation != _reloadGeneration || progress == null) {
+          return;
+        }
         setState(() {
           _secretCleared = progress.cleared.length;
           _secretNextStage = progress.nextStage;
@@ -105,7 +120,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
         // with the server read kept so a future stars line has its source.
         await repository.loadGameProgress('word_hunter');
         final prefs = await SharedPreferences.getInstance();
-        final best = prefs.getInt('qs_word_hunter_best');
+        final best = prefs.getInt(_cacheKey('qs_word_hunter_best'));
         if (!mounted || best == null) return;
         setState(() => _hunterBest = best);
       }),
@@ -128,7 +143,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
     }
     try {
       final prefs = await SharedPreferences.getInstance();
-      local = prefs.getInt(cacheKey);
+      local = prefs.getInt(_cacheKey(cacheKey));
     } catch (_) {
       local = null;
     }
@@ -141,13 +156,25 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
   /// Pushes a room on the house pattern and refreshes the lobby on return,
   /// so progress and balance reflect the game just played.
   Future<void> _open(Widget screen) async {
-    await Navigator.of(context).push(
+    // A double-tap must not stack two rooms (the second one-shot room
+    // would offer its button again).
+    if (_opening) return;
+    _opening = true;
+    try {
+      await Navigator.of(context).push(
       QsRoute<void>(
         builder: (_) => Scaffold(body: SafeArea(child: screen)),
       ),
-    );
+      );
+    } finally {
+      _opening = false;
+    }
     if (!mounted) return;
     await _reload();
+    // A settle that was still in flight when the member left lands
+    // after this read; one delayed re-read catches its coins/stars.
+    await Future<void>.delayed(const Duration(seconds: 3));
+    if (mounted) await _reload();
   }
 
   int? _continueLevel(int? cleared, int total) =>

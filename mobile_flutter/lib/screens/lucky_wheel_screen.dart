@@ -115,8 +115,10 @@ class _LuckyWheelScreenState extends State<LuckyWheelScreen>
       if (!mounted) return;
       setState(() {
         _asking = false;
-        _note =
-            error is MobileSessionException && error.message.trim().isNotEmpty
+        _note = error is OfflineNetworkException && error.ambiguous
+            ? 'الرد اتأخر، وممكن تكون اللفة اتسجلت وجايزتها نزلت في رصيدك. راجع رصيدك قبل ما تحاول تاني.'
+            : error is MobileSessionException &&
+                    error.message.trim().isNotEmpty
                 ? error.message
                 : 'مقدرناش نلف العجلة دلوقتي. جرّب تاني.';
       });

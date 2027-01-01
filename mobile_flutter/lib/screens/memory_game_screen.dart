@@ -17,6 +17,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../arcade/arcade_engine.dart';
 import '../arcade/game_logos.dart';
+import '../arcade/game_progress_cache.dart';
 import '../data/quizspace_repository.dart';
 import '../design/qs_game_type.dart';
 import '../design/qs_game_widgets.dart';
@@ -102,6 +103,16 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
   Timer? _timer;
   Timer? _flipBackTimer;
 
+
+  /// This account's cache key for [base]; progress never crosses accounts.
+  String _cacheKey(String base) {
+    try {
+      return gameProgressCacheKey(base, widget.repository.currentUser?.uid);
+    } catch (_) {
+      return gameProgressCacheKey(base, null);
+    }
+  }
+
   MemoryLevelSpec get _spec => memoryLevelSpec(_level);
   int get _unlocked => memoryUnlockedLevel(_cleared);
 
@@ -129,7 +140,7 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
     var known = false;
     try {
       final prefs = await SharedPreferences.getInstance();
-      final cached = prefs.getInt(_clearedCacheKey) ?? 0;
+      final cached = prefs.getInt(_cacheKey(_clearedCacheKey)) ?? 0;
       if (cached > 0) {
         cleared = cached;
         known = true;
@@ -166,7 +177,7 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
     unawaited(() async {
       try {
         final prefs = await SharedPreferences.getInstance();
-        await prefs.setInt(_clearedCacheKey, _cleared);
+        await prefs.setInt(_cacheKey(_clearedCacheKey), _cleared);
       } catch (_) {
         // See above.
       }
@@ -281,8 +292,12 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
       );
       if (current()) {
         setState(() {
-          _starsAwarded = (award['stars_awarded'] as num?)?.toInt() ?? 0;
-          _totalStars = (award['total_stars'] as num?)?.toInt();
+          if (award['queued_offline'] == true) {
+            _starsNote = 'نجومك محفوظة على الجهاز، وهتتزامن أول ما النت يرجع.';
+          } else {
+            _starsAwarded = (award['stars_awarded'] as num?)?.toInt() ?? 0;
+            _totalStars = (award['total_stars'] as num?)?.toInt();
+          }
         });
       }
     } catch (error) {

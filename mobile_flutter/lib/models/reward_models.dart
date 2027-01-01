@@ -232,7 +232,8 @@ class MiniGamePlay {
   String? get refusalNote {
     switch (reason) {
       case 'daily_limit':
-        return 'خلصت محاولات النهارده من اللعبة دي.';
+        // Level games are unlimited by ruling: never attempts copy.
+        return 'المكافأة ماتسجلتش المرة دي، بس اللعب مفتوح على طول وتقدر تحاول تاني.';
       case 'unknown_game':
         // The database has not learned this game yet (migration not applied).
         // Same wording as the web; the run and its stars are already saved.

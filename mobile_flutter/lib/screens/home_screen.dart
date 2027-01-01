@@ -177,7 +177,7 @@ class _HomeScreenState extends State<HomeScreen> {
         builder: (dialogContext) => OfferPopupCard(
           title: offer.title,
           body: offer.body,
-          discountPercent: offer.discountPercent,
+          discountPercent: offer.hasCoupon ? offer.discountPercent : null,
           onOpen: () {
             Navigator.of(dialogContext).pop();
             Navigator.of(context).push(QsRoute(
