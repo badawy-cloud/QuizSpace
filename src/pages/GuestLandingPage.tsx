@@ -73,6 +73,11 @@ function useNarrowViewport(): boolean {
   return narrow;
 }
 
+async function celebrate() {
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  try { const m = await import('canvas-confetti'); m.default({ particleCount: 90, spread: 75, origin: { y: 0.7 }, colors: ['#c8f169', '#8b5cf6', '#4f7cff', '#ff7ac6'] }); } catch { /* decorative only */ }
+}
+
 export default function GuestLandingPage({ lang, onLogin, onExplore }: GuestLandingPageProps) {
   const isAr = lang === 'ar';
   const isDark = useIsDark();
@@ -254,11 +259,11 @@ export default function GuestLandingPage({ lang, onLogin, onExplore }: GuestLand
       </div>
 
       {/* ============ HERO: sticker orbit system, on the page's own surface ============ */}
-      <section className="gl2-hero relative px-4 sm:px-6 lg:px-8 pt-24 sm:pt-28 pb-10 max-w-6xl mx-auto text-center">
+      <section className="wb-hero relative px-4 sm:px-6 lg:px-8 pt-32 sm:pt-36 pb-16 text-center"><div className="wb-glow wb-glow--a" aria-hidden="true" /><div className="wb-glow wb-glow--b" aria-hidden="true" /><div className="wb-card" style={{'--wb-r':'-7deg',top:'9rem',insetInlineStart:'3%',animationDelay:'.35s'} as React.CSSProperties} aria-hidden="true"><span className="wb-pill" style={{background:'#c8f169'}}>01 · اختبار</span><p className="mt-2 text-sm font-black">جاهز تتحدى نفسك؟</p><p className="text-xs opacity-60 font-bold">أسئلة · نقاط · نجوم</p></div><div className="wb-card" style={{'--wb-r':'6deg',top:'11rem',insetInlineEnd:'3%',animationDelay:'.5s'} as React.CSSProperties} aria-hidden="true"><span className="wb-pill" style={{background:'#ff7ac6'}}>02 · كوزمو</span><p className="mt-2 text-sm font-black">اشرحلي المحاضرة</p><p className="text-xs opacity-60 font-bold">ملفك يتحول لاختبار</p></div><div className="wb-card" style={{'--wb-r':'-4deg',bottom:'2.5rem',insetInlineStart:'6%',animationDelay:'.65s'} as React.CSSProperties} aria-hidden="true"><span className="wb-pill" style={{background:'#8ecbff'}}>03 · تقدم</span><p className="mt-2 text-sm font-black">مذاكرتي</p><p className="text-xs opacity-60 font-bold">موادك وخطتك في مكان واحد</p></div>
         <div className="gl2-stars" aria-hidden="true" />
         <div className="absolute top-24 left-1/2 -translate-x-1/2 w-[340px] sm:w-[620px] h-[340px] sm:h-[440px] rounded-full bg-gradient-to-tr from-[#007472]/25 via-[#2AC3BB]/15 to-[#EE8361]/20 blur-[110px] pointer-events-none -z-10" />
 
-        <div className="gl2-orbit relative mx-auto mb-8 h-44 w-44 sm:h-56 sm:w-56" aria-hidden="true">
+        <div className="gl2-orbit relative mx-auto mb-6 h-32 w-32 sm:h-40 sm:w-40" aria-hidden="true">
           <div className="gl2-orbit__core">
             <MainLogo size="lg" showText={false} />
           </div>
@@ -294,18 +299,26 @@ export default function GuestLandingPage({ lang, onLogin, onExplore }: GuestLand
           />
         </div>
 
-        <h1 className={`${displayFont} font-black text-3xl sm:text-5xl lg:text-6xl tracking-tight leading-[1.25] max-w-4xl mx-auto text-slate-900 dark:text-[#FCF6EE]`}>
-          <BlurText text={headline} animateBy="words" direction="top" />
+        <h1 aria-label={headline} className={`${displayFont} font-black text-5xl sm:text-7xl lg:text-8xl tracking-tight leading-[1.18] max-w-5xl mx-auto`}>
+          {headline.split(' ').map((w, i) => (
+            <React.Fragment key={i}>
+              {i === 1 ? (
+                <span className="wb-select"><i aria-hidden="true" /><span aria-hidden="true" className="wb-word" style={{ '--wb-i': i } as React.CSSProperties}>{w}</span><span className="wb-cursor" aria-hidden="true">QuizSpace</span></span>
+              ) : (
+                <span aria-hidden="true" className="wb-word" style={{ '--wb-i': i } as React.CSSProperties}>{w}</span>
+              )}{' '}
+            </React.Fragment>
+          ))}
         </h1>
 
-        <p className="mt-6 text-sm sm:text-base lg:text-lg text-slate-600 dark:text-slate-300 max-w-2xl mx-auto leading-relaxed font-medium">
+        <p className="mt-6 text-sm sm:text-base lg:text-lg opacity-70 max-w-2xl mx-auto leading-relaxed font-medium">
           {isAr
             ? 'QuizSpace يجمع الاختبارات، التحديات، والجوائز في تجربة واحدة مصممة للطلاب والمعلمين — كل شيء يدور حول تقدمك.'
             : 'QuizSpace brings quizzes, challenges, and rewards into one experience for students and educators — everything revolves around your progress.'}
         </p>
 
         <div data-guide="home-start" className="gl3-hero__actions">
-          <MagneticButton type="button" onClick={onLogin} strength={0.3} className="gl3-cta gl3-cta--primary">
+          <MagneticButton type="button" onClick={() => { void celebrate(); onLogin(); }} strength={0.3} className="gl3-cta gl3-cta--primary wb-cta">
             <span>{primaryLabel}</span>
             <ArrowLeft className="h-4 w-4 rtl:rotate-180" />
           </MagneticButton>
@@ -315,6 +328,19 @@ export default function GuestLandingPage({ lang, onLogin, onExplore }: GuestLand
         </div>
       </section>
       </div>
+
+      <section className="wb-band px-4 sm:px-6 lg:px-8 py-16 sm:py-20 text-center" data-reveal>
+        <span className="wb-pill" style={{ background: '#c8f169' }}>{isAr ? '01 · ابدأ' : '01 · Start'}</span>
+        <h2 className={`${displayFont} wb-band__title font-black text-4xl sm:text-6xl lg:text-7xl leading-[1.2] max-w-4xl mx-auto mt-5`}>
+          {isAr ? 'خطوتك الجاية تبدأ من هنا' : 'Your next step starts here'}
+        </h2>
+        <svg className="mx-auto mt-2 w-56" viewBox="0 0 220 36" fill="none" aria-hidden="true"><path className="wb-signature" d="M6 26 C 40 4, 70 34, 104 16 S 176 6, 214 20" stroke="#c8f169" strokeWidth="4" strokeLinecap="round" /></svg>
+        <p className="mt-3 text-sm sm:text-base opacity-70 font-medium max-w-xl mx-auto">{isAr ? 'اختبار من ملفك، شرح بالذكاء الاصطناعي، وخطة مذاكرة تمشي معاك يوم بيوم.' : 'A quiz from your file, AI explanations, and a study plan that moves with you daily.'}</p>
+        <button type="button" onClick={() => { void celebrate(); onLogin(); }} className="wb-cta mt-7 inline-flex min-h-12 items-center gap-2 rounded-full bg-[#c8f169] px-8 py-3 text-sm font-black text-[#101014] shadow-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#c8f169] cursor-pointer">
+          <span>{primaryLabel}</span><ArrowLeft className="h-4 w-4 rtl:rotate-180" />
+        </button>
+        <svg className="wb-wave absolute bottom-0 start-0" viewBox="0 0 1440 60" preserveAspectRatio="none" aria-hidden="true"><path d="M0 38 C 240 4, 480 62, 720 34 S 1200 2, 1440 36 L1440 60 L0 60 Z" fill="var(--app-bg, #f7f3ea)" opacity="0.14" /></svg>
+      </section>
 
       {/* ============ React Bits LogoLoop: seamless sticker marquee ============ */}
       <section data-reveal dir="ltr" className="gl2-loop-band" aria-hidden="true">
