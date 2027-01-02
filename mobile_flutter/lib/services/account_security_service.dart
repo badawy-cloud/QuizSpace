@@ -51,6 +51,48 @@ List<QsPasswordRule> qsPasswordRuleFailures(String password) {
 bool qsIsStrongPassword(String password) =>
     qsPasswordRuleFailures(password).isEmpty;
 
+/// Plausible email shape, checked before any re-authentication so a
+/// typo never costs a Google picker round-trip (or a password
+/// re-auth) only to be refused afterwards. Firebase still has the
+/// final say; this only rejects shapes that cannot be an address.
+bool qsIsPlausibleEmail(String email) {
+  final value = email.trim();
+  if (value.isEmpty || value.length > 320) return false;
+  if (RegExp(r'\s').hasMatch(value)) return false;
+  final parts = value.split('@');
+  if (parts.length != 2) return false;
+  final local = parts[0];
+  final domain = parts[1];
+  if (local.isEmpty ||
+      local.startsWith('.') ||
+      local.endsWith('.') ||
+      local.contains('..')) {
+    return false;
+  }
+  final labels = domain.split('.');
+  if (labels.length < 2) return false;
+  for (final label in labels) {
+    if (label.isEmpty ||
+        label.startsWith('-') ||
+        label.endsWith('-') ||
+        !RegExp(r'^[A-Za-z0-9-]+$').hasMatch(label)) {
+      return false;
+    }
+  }
+  return RegExp(r'^[A-Za-z]{2,}$').hasMatch(labels.last);
+}
+
+/// Provider ids as settings may show them: blanks dropped, duplicates
+/// collapsed (Firebase can repeat a provider after a link), order
+/// kept.
+List<String> qsProviderIdsFrom(Iterable<String> providerIds) {
+  final seen = <String>{};
+  return [
+    for (final id in providerIds)
+      if (id.trim().isNotEmpty && seen.add(id.trim())) id.trim(),
+  ];
+}
+
 /// Arabic name for a Firebase provider id, as shown in settings.
 String qsProviderLabel(String providerId) => switch (providerId) {
       'password' => 'البريد وكلمة المرور',
@@ -58,7 +100,9 @@ String qsProviderLabel(String providerId) => switch (providerId) {
       'apple.com' => 'Apple',
       'facebook.com' => 'Facebook',
       'phone' => 'رقم الهاتف',
-      _ => providerId,
+      // Never surface a raw provider id (oidc.… and friends) as if
+      // it were a name the member chose.
+      _ => 'طريقة دخول أخرى',
     };
 
 /// What settings can honestly show about the signed-in account.
@@ -92,9 +136,16 @@ class AccountSecurityException implements Exception {
 /// Arabic copy for the Firebase codes these flows can hit. Unknown codes
 /// fall back to [fallback] rather than leaking an English SDK message.
 String accountSecurityErrorMessage(String code, {required String fallback}) {
-  return switch (code) {
+  // Firebase surfaces codes both bare and auth/-prefixed depending on
+  // the platform path; normalise before matching.
+  var normalized = code.trim().toLowerCase();
+  if (normalized.startsWith('auth/')) {
+    normalized = normalized.substring('auth/'.length);
+  }
+  return switch (normalized) {
     'wrong-password' ||
-    'invalid-credential' =>
+    'invalid-credential' ||
+    'invalid-login-credentials' =>
       'كلمة المرور الحالية غير صحيحة. راجعها وحاول مرة أخرى.',
     'weak-password' => qsPasswordRequirementMessage,
     'requires-recent-login' =>
@@ -116,6 +167,14 @@ String accountSecurityErrorMessage(String code, {required String fallback}) {
     'credential-already-in-use' =>
       'حساب Google ده مرتبط بحساب تاني. اختار حساب Google مختلف أو سجّل بيه مباشرة.',
     'provider-already-linked' => 'طريقة الدخول دي مرتبطة بحسابك بالفعل.',
+    'user-token-expired' ||
+    'invalid-user-token' =>
+      'جلستك انتهت. سجّل دخولك مرة أخرى ثم حاول مرة أخرى.',
+    'operation-not-allowed' =>
+      'طريقة الدخول دي مش مفعّلة حاليًا. جرّب طريقة تانية أو تواصل مع الدعم.',
+    'expired-action-code' ||
+    'invalid-action-code' =>
+      'الرابط ده انتهى أو اتستخدم قبل كده. اطلب رابط جديد وحاول مرة أخرى.',
     _ => fallback,
   };
 }
@@ -193,12 +252,12 @@ class FirebaseAccountSecurityService implements AccountSecurityService {
 
   AccountSecurityInfo? _infoOf(firebase.User? user) {
     if (user == null) return null;
+    final email = user.email?.trim();
     return AccountSecurityInfo(
-      email: user.email,
+      email: email == null || email.isEmpty ? null : email,
       emailVerified: user.emailVerified,
-      providerIds: [
-        for (final info in user.providerData) info.providerId,
-      ],
+      providerIds: qsProviderIdsFrom(
+          [for (final info in user.providerData) info.providerId]),
     );
   }
 
@@ -222,6 +281,16 @@ class FirebaseAccountSecurityService implements AccountSecurityService {
       // add a password/Google link that already exists, or hides one
       // that was removed.
       await user.reload();
+    } on firebase.FirebaseAuthException catch (error) {
+      // A deleted/disabled account must not keep rendering from the
+      // cached snapshot as if it were live.
+      if (error.code == 'user-not-found' ||
+          error.code == 'user-disabled' ||
+          error.code == 'user-token-expired') {
+        return null;
+      }
+      // Offline and friends: the cached snapshot is still better
+      // than none.
     } catch (_) {
       // Offline: the cached snapshot is still better than none.
     }
@@ -241,6 +310,15 @@ class FirebaseAccountSecurityService implements AccountSecurityService {
       throw const AccountSecurityException(
           'مفيش جلسة دخول نشطة. سجّل دخولك الأول ثم غيّر كلمة المرور.');
     }
+    // Local guards first: a weak or unchanged password must not burn
+    // a re-authentication (or revoke other sessions for a no-op).
+    if (!qsIsStrongPassword(newPassword)) {
+      throw const AccountSecurityException(qsPasswordRequirementMessage);
+    }
+    if (newPassword == currentPassword) {
+      throw const AccountSecurityException(
+          'كلمة المرور الجديدة هي الحالية نفسها. اختار كلمة مختلفة.');
+    }
     final uid = user.uid;
     try {
       final credential = firebase.EmailAuthProvider.credential(
@@ -248,10 +326,6 @@ class FirebaseAccountSecurityService implements AccountSecurityService {
         password: currentPassword,
       );
       await user.reauthenticateWithCredential(credential);
-      _requireStillSignedIn(uid);
-      await user.updatePassword(newPassword);
-    } on AccountSecurityException {
-      rethrow;
     } on firebase.FirebaseAuthException catch (error) {
       throw AccountSecurityException(accountSecurityErrorMessage(
         error.code,
@@ -260,6 +334,25 @@ class FirebaseAccountSecurityService implements AccountSecurityService {
     } catch (_) {
       throw const AccountSecurityException(
           'تعذر تغيير كلمة المرور الآن. راجع اتصالك وحاول مرة أخرى.');
+    }
+    _requireStillSignedIn(uid);
+    try {
+      await user.updatePassword(newPassword);
+    } on firebase.FirebaseAuthException catch (error) {
+      // A network failure in the write itself is ambiguous: the new
+      // password may already be live, and re-asking with the old one
+      // would then fail as "wrong password" and mislead.
+      if (error.code == 'network-request-failed') {
+        throw const AccountSecurityException(
+            'انقطع الاتصال أثناء تغيير كلمة المرور، فممكن تكون اتغيّرت فعلًا. جرّب تسجيل الدخول بكلمة المرور الجديدة قبل ما تعيد المحاولة بالقديمة.');
+      }
+      throw AccountSecurityException(accountSecurityErrorMessage(
+        error.code,
+        fallback: 'تعذر تغيير كلمة المرور الآن. راجع البيانات وحاول مرة أخرى.',
+      ));
+    } catch (_) {
+      throw const AccountSecurityException(
+          'انقطع الاتصال أثناء تغيير كلمة المرور، فممكن تكون اتغيّرت فعلًا. جرّب تسجيل الدخول بكلمة المرور الجديدة قبل ما تعيد المحاولة بالقديمة.');
     }
     // A password change that leaves every other device signed in does
     // not lock out whoever prompted the change. End the other device
@@ -337,11 +430,36 @@ class FirebaseAccountSecurityService implements AccountSecurityService {
     // the sign-out would end that session for good. This flow is for
     // the signed-out post-sign-up step; refuse to destroy a different
     // account's live session.
+    if (!qsIsPlausibleEmail(email) || password.isEmpty) {
+      throw const AccountSecurityException(
+          'اكتب بريدًا إلكترونيًا صحيحًا وكلمة المرور، زي name@example.com');
+    }
     final existing = _user;
     if (existing != null &&
         (existing.email ?? '').toLowerCase() != email.trim().toLowerCase()) {
       throw const AccountSecurityException(
           'في حساب تاني مسجّل دخوله دلوقتي. سجّل خروجك الأول ثم اطلب رسالة التأكيد.');
+    }
+    if (existing != null) {
+      // Same account already signed in: send from this session. The
+      // transient sign-in/out below would end the live session for
+      // good even though nothing needed replacing.
+      if (existing.emailVerified) {
+        throw const AccountSecurityException(
+            'بريدك مؤكّد بالفعل. سجّل دخولك على طول.');
+      }
+      try {
+        await existing.sendEmailVerification();
+      } on firebase.FirebaseAuthException catch (error) {
+        throw AccountSecurityException(accountSecurityErrorMessage(
+          error.code,
+          fallback: 'تعذر إرسال رسالة التأكيد الآن. حاول مرة أخرى بعد شوية.',
+        ));
+      } catch (_) {
+        throw const AccountSecurityException(
+            'تعذر إرسال رسالة التأكيد الآن. راجع اتصالك وحاول مرة أخرى.');
+      }
+      return;
     }
     firebase.User? user;
     try {
@@ -384,15 +502,26 @@ class FirebaseAccountSecurityService implements AccountSecurityService {
   }
 
   static bool _googleInitialized = false;
+  static Future<void>? _googleInitFuture;
 
   Future<firebase.AuthCredential> _googleCredential() async {
     if (!_googleInitialized) {
-      const defined = String.fromEnvironment('GOOGLE_SERVER_CLIENT_ID');
-      final serverClientId = defined.isEmpty
-          ? '14310881484-jf8mf8hj33boe7jmc0lajp4fbi74nh12.apps.googleusercontent.com'
-          : defined;
-      await GoogleSignIn.instance.initialize(serverClientId: serverClientId);
-      _googleInitialized = true;
+      // Concurrent first uses share one initialize: two racing calls
+      // both saw the flag false and initialised twice.
+      _googleInitFuture ??= () async {
+        const defined = String.fromEnvironment('GOOGLE_SERVER_CLIENT_ID');
+        final serverClientId = defined.isEmpty
+            ? '14310881484-jf8mf8hj33boe7jmc0lajp4fbi74nh12.apps.googleusercontent.com'
+            : defined;
+        await GoogleSignIn.instance.initialize(serverClientId: serverClientId);
+        _googleInitialized = true;
+      }();
+      try {
+        await _googleInitFuture;
+      } catch (_) {
+        _googleInitFuture = null;
+        rethrow;
+      }
     }
     final googleUser = await GoogleSignIn.instance.authenticate();
     final idToken = googleUser.authentication.idToken;
@@ -422,6 +551,13 @@ class FirebaseAccountSecurityService implements AccountSecurityService {
       } catch (_) {}
       if (expectedUid != null) _requireStillSignedIn(expectedUid);
       if (currentPassword != null && currentPassword.isNotEmpty) {
+        if (!user.providerData.any((info) => info.providerId == 'password')) {
+          // No password door exists to check against; trying one
+          // reported "wrong password" for an account that never had
+          // a password.
+          throw const AccountSecurityException(
+              'حسابك بيدخل بـ Google بس، فمفيش كلمة مرور حالية. أكّد هويتك بـ Google.');
+        }
         final email = user.email;
         if (email == null || email.isEmpty) {
           throw const AccountSecurityException(
@@ -462,9 +598,16 @@ class FirebaseAccountSecurityService implements AccountSecurityService {
     String? currentPassword,
   }) async {
     final email = newEmail.trim();
-    if (!email.contains('@') || !email.contains('.')) {
+    if (!qsIsPlausibleEmail(email)) {
       throw const AccountSecurityException(
           'اكتب بريدًا إلكترونيًا صحيحًا، زي name@example.com');
+    }
+    // Same-address check before re-auth: discovering it after a
+    // Google picker round-trip wasted the member's confirmation.
+    if (email.toLowerCase() == (_user?.email ?? '').trim().toLowerCase() &&
+        (_user?.email ?? '').isNotEmpty) {
+      throw const AccountSecurityException(
+          'ده بريدك الحالي بالفعل. اكتب بريدًا مختلفًا.');
     }
     final capturedUid = _user?.uid;
     final user = await _reauthenticated(
@@ -484,18 +627,27 @@ class FirebaseAccountSecurityService implements AccountSecurityService {
     } on AccountSecurityException {
       rethrow;
     } on firebase.FirebaseAuthException catch (error) {
+      if (error.code == 'network-request-failed') {
+        throw const AccountSecurityException(
+            'انقطع الاتصال أثناء إرسال رابط التأكيد، فممكن يكون اتبعت فعلًا للبريد الجديد. راجع بريدك قبل ما تطلب رابط تاني.');
+      }
       throw AccountSecurityException(accountSecurityErrorMessage(
         error.code,
         fallback: 'تعذر تغيير البريد الآن. راجع البيانات وحاول مرة أخرى.',
       ));
     } catch (_) {
       throw const AccountSecurityException(
-          'تعذر تغيير البريد الآن. راجع اتصالك وحاول مرة أخرى.');
+          'انقطع الاتصال أثناء إرسال رابط التأكيد، فممكن يكون اتبعت فعلًا للبريد الجديد. راجع بريدك قبل ما تطلب رابط تاني.');
     }
   }
 
   @override
   Future<void> addPassword({required String newPassword}) async {
+    // Strength first: a weak password used to be discovered only
+    // after the Google re-auth picker.
+    if (!qsIsStrongPassword(newPassword)) {
+      throw const AccountSecurityException(qsPasswordRequirementMessage);
+    }
     final captured = _user;
     final email = captured?.email;
     if (captured == null || email == null || email.isEmpty) {
@@ -524,22 +676,34 @@ class FirebaseAccountSecurityService implements AccountSecurityService {
       throw const AccountSecurityException(
           'كلمة المرور مرتبطة بحسابك بالفعل. غيّرها من قسم كلمة المرور لو حابب.');
     }
+    // Fresh email after the reload/re-auth: linking against the
+    // address captured before them could mint the password door for
+    // an address the account no longer uses.
+    final freshEmail = user.email?.trim() ?? '';
+    if (freshEmail.isEmpty) {
+      throw const AccountSecurityException(
+          'مفيش جلسة دخول نشطة ببريد. سجّل دخولك الأول ثم حاول مرة أخرى.');
+    }
     try {
       _requireStillSignedIn(captured.uid);
       await user.linkWithCredential(
         firebase.EmailAuthProvider.credential(
-            email: email, password: newPassword),
+            email: freshEmail, password: newPassword),
       );
     } on AccountSecurityException {
       rethrow;
     } on firebase.FirebaseAuthException catch (error) {
+      if (error.code == 'network-request-failed') {
+        throw const AccountSecurityException(
+            'انقطع الاتصال أثناء إضافة كلمة المرور، فممكن تكون اتضافت فعلًا. راجع طرق الدخول في الإعدادات قبل ما تعيد المحاولة.');
+      }
       throw AccountSecurityException(accountSecurityErrorMessage(
         error.code,
         fallback: 'تعذر إضافة كلمة المرور الآن. حاول مرة أخرى.',
       ));
     } catch (_) {
       throw const AccountSecurityException(
-          'تعذر إضافة كلمة المرور الآن. راجع اتصالك وحاول مرة أخرى.');
+          'انقطع الاتصال أثناء إضافة كلمة المرور، فممكن تكون اتضافت فعلًا. راجع طرق الدخول في الإعدادات قبل ما تعيد المحاولة.');
     }
   }
 
@@ -575,6 +739,10 @@ class FirebaseAccountSecurityService implements AccountSecurityService {
     } on AccountSecurityException {
       rethrow;
     } on firebase.FirebaseAuthException catch (error) {
+      if (error.code == 'network-request-failed') {
+        throw const AccountSecurityException(
+            'انقطع الاتصال أثناء ربط حساب Google، فممكن يكون اتربط فعلًا. راجع طرق الدخول في الإعدادات قبل ما تعيد المحاولة.');
+      }
       throw AccountSecurityException(accountSecurityErrorMessage(
         error.code,
         fallback: 'تعذر ربط حساب Google الآن. حاول مرة أخرى.',

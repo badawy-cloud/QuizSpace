@@ -57,6 +57,30 @@ int nextNotificationsOffset({
   return offset < 0 ? 0 : offset;
 }
 
+/// Rows with duplicate ids collapsed to their first occurrence. A
+/// server page that repeats a row (a join fanning out, a list shifting
+/// mid-fetch) rendered it twice, and one dismiss removed both copies
+/// while the badge moved once.
+List<AppNotification> dedupeNotificationsById(List<AppNotification> items) {
+  final seen = <String>{};
+  return [
+    for (final item in items)
+      if (seen.add(item.id)) item,
+  ];
+}
+
+/// How far the fetched count advances after a page. Only rows actually
+/// added advance it — counting a repeat would skip an older row — but
+/// a page of pure repeats must still advance by its raw length, or
+/// «عرض المزيد» re-requests the same page forever and older rows
+/// below it are unreachable.
+int fetchedCountAfterPage({
+  required int fetchedCount,
+  required int freshCount,
+  required int rawCount,
+}) =>
+    fetchedCount + (freshCount == 0 ? rawCount : freshCount);
+
 /// Where a notification row leads, or null when it is read in place. The
 /// stored link wins (it is the exact door the sender chose); the resource
 /// columns are the fallback, then the type's own section.
@@ -177,12 +201,41 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   /// account's inbox.
   String? _ownerUid;
 
+  /// Bumped on every owner reset. Mutations capture it and apply
+  /// their settle-time badge/offset arithmetic only while it stands:
+  /// a mark-all or dismiss from the previous account settling after
+  /// the switch used to rewrite the new account's badge and paging
+  /// offset with the old account's numbers.
+  int _listEpoch = 0;
+  bool _ownerCheckScheduled = false;
+
   String? get _currentUid {
     try {
       return widget.repository.currentUser?.uid;
     } catch (_) {
       return null;
     }
+  }
+
+  /// Clears every piece of list state for a new owner, pending
+  /// optimistic counters included — a delta left over from the old
+  /// account undercounted the new account's badge on its first load.
+  /// Call inside setState.
+  void _resetListState() {
+    _listEpoch += 1;
+    _items = const [];
+    _unread = 0;
+    _fetchedCount = 0;
+    _dismissedCount = 0;
+    _pendingUnreadDelta = 0;
+    _pendingDismissCount = 0;
+    _markingAll = false;
+    _loadingMore = false;
+    _hasMore = false;
+    _failed = false;
+    _loadError = null;
+    _lastOpenId = null;
+    _lastOpenAt = null;
   }
 
   /// True when the signed-in account is no longer the list's owner:
@@ -193,15 +246,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     if (uid == _ownerUid) return false;
     _ownerUid = uid;
     if (mounted) {
-      setState(() {
-        _items = const [];
-        _unread = 0;
-        _fetchedCount = 0;
-        _dismissedCount = 0;
-        _hasMore = false;
-        _failed = false;
-        _loadError = null;
-      });
+      setState(_resetListState);
       _publishUnread();
     }
     unawaited(_load());
@@ -234,7 +279,10 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     final loadGeneration = ++_loadGeneration;
     if (mounted) {
       setState(() {
-        _loading = true;
+        // A refresh over rows already on screen keeps them visible
+        // (the pull indicator is its spinner); blanking to a skeleton
+        // on every pull lost the member's place in the list.
+        _loading = _items.isEmpty;
         _failed = false;
         _loadError = null;
       });
@@ -246,18 +294,17 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         // The account switched under this load: its rows belong to
         // the previous account. Reset and load the new account's.
         _ownerUid = _currentUid;
-        setState(() {
-          _items = const [];
-          _unread = 0;
-        });
+        setState(_resetListState);
         _publishUnread();
         return _loadNow();
       }
       if (generation != _generation) return;
       _loadsLanded += 1;
       setState(() {
-        _items = result.items;
+        _items = dedupeNotificationsById(result.items);
         _unread = unreadWithPendingDelta(result.unreadCount, _pendingUnreadDelta);
+        // The raw page length is the server offset consumed, even
+        // when duplicate rows were collapsed for display.
         _fetchedCount = result.items.length;
         _dismissedCount = 0;
         _hasMore = result.items.length >= 50;
@@ -265,7 +312,24 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       });
       _publishUnread();
     } catch (error) {
-      if (!mounted || generation != _generation) return;
+      if (!mounted) return;
+      if (_currentUid != ownerAtStart) {
+        // The failure belongs to the previous account's load; the new
+        // account gets its own load, not the old account's error.
+        _ownerUid = _currentUid;
+        setState(_resetListState);
+        _publishUnread();
+        return _loadNow();
+      }
+      if (generation != _generation) return;
+      if (_items.isNotEmpty) {
+        // A failed refresh over a readable list is a notice, not a
+        // replacement error screen that throws the list away.
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(arabicErrorOrFallback(
+                error, 'تعذر تحديث الإشعارات دلوقتي. جرّب تاني.'))));
+        return;
+      }
       setState(() {
         _failed = true;
         _loadError = arabicErrorOrFallback(error,
@@ -281,9 +345,13 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   }
 
   Future<void> _loadMore() async {
-    if (_loadingMore || _loading) return;
+    // _activeLoad too: a refresh over visible rows no longer raises
+    // _loading, and paging mid-refresh appended a page fetched
+    // against the pre-refresh offset.
+    if (_loadingMore || _loading || _activeLoad != null) return;
     if (_ownerChanged()) return;
     final generation = _generation;
+    final epoch = _listEpoch;
     final ownerAtStart = _ownerUid;
     setState(() => _loadingMore = true);
     try {
@@ -295,12 +363,14 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       ));
       if (!mounted) return;
       if (_currentUid != ownerAtStart) {
-        setState(() => _loadingMore = false);
+        // Only this epoch's spinner is ours to clear: after a reset a
+        // new account's load-more may already own the flag.
+        if (epoch == _listEpoch) setState(() => _loadingMore = false);
         _ownerChanged();
         return;
       }
       if (generation != _generation) {
-        setState(() => _loadingMore = false);
+        if (epoch == _listEpoch) setState(() => _loadingMore = false);
         return;
       }
       _loadsLanded += 1;
@@ -311,12 +381,16 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         _unread =
             unreadWithPendingDelta(result.unreadCount, _pendingUnreadDelta);
         final known = _items.map((row) => row.id).toSet();
-        final fresh =
-            result.items.where((row) => !known.contains(row.id)).toList();
-        // Only rows actually added advance the offset: a page that
-        // repeated a row (the list shifted under it) used to count
-        // the repeat and skip an older notification on the next page.
-        _fetchedCount += fresh.length;
+        // known.add also collapses duplicates inside the page itself.
+        final fresh = [
+          for (final row in result.items)
+            if (known.add(row.id)) row,
+        ];
+        _fetchedCount = fetchedCountAfterPage(
+          fetchedCount: _fetchedCount,
+          freshCount: fresh.length,
+          rawCount: result.items.length,
+        );
         _items = [..._items, ...fresh];
         _now = DateTime.now();
         _loadingMore = false;
@@ -324,7 +398,11 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       _publishUnread();
     } catch (error) {
       if (!mounted) return;
-      setState(() => _loadingMore = false);
+      if (epoch == _listEpoch) setState(() => _loadingMore = false);
+      if (_currentUid != ownerAtStart) {
+        _ownerChanged();
+        return;
+      }
       if (generation != _generation) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(arabicErrorOrFallback(
@@ -337,9 +415,15 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   /// the server could not be asked, so the caller can fall back to
   /// its own arithmetic.
   Future<bool> _reconcileUnread() async {
+    final epoch = _listEpoch;
+    final ownerAtStart = _ownerUid;
     try {
       final count = await widget.repository.loadUnreadNotificationCount();
-      if (!mounted) return false;
+      // A count read for the previous account must not land on the
+      // new account's badge.
+      if (!mounted || epoch != _listEpoch || _currentUid != ownerAtStart) {
+        return false;
+      }
       setState(() =>
           _unread = unreadWithPendingDelta(count, _pendingUnreadDelta));
       _publishUnread();
@@ -356,6 +440,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     final current = _items.where((row) => row.id == item.id).firstOrNull;
     if (current == null || current.isRead) return;
     final loadsAtStart = _loadsLanded;
+    final epoch = _listEpoch;
     _pendingUnreadDelta -= 1;
     setState(() {
       _items = [
@@ -370,19 +455,27 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     unawaited(PushService.cancelTrayNotification(item.id));
     try {
       await widget.repository.markNotificationRead(item.id);
+      // Settling after an owner reset: the reset already cleared the
+      // pending delta, so handing it back would invent +1 for the
+      // new account.
+      if (epoch != _listEpoch) return;
       _pendingUnreadDelta += 1;
       if (mounted && _loadsLanded != loadsAtStart) {
         await _reconcileUnread();
       }
     } catch (_) {
+      if (epoch != _listEpoch) return;
       _pendingUnreadDelta += 1;
       // The row stays read on screen (interrupting navigation for a
       // read flag would be worse), but the badge must not keep a
       // decrement the server never accepted: reconcile quietly, and
-      // if even that fails, give the decrement back.
+      // if even that fails, give the decrement back — unless the row
+      // was dismissed meanwhile, when the server no longer counts it.
       if (mounted && !await _reconcileUnread() && mounted) {
-        setState(() => _unread += 1);
-        _publishUnread();
+        if (_items.any((row) => row.id == item.id)) {
+          setState(() => _unread += 1);
+          _publishUnread();
+        }
       }
     }
   }
@@ -392,6 +485,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     if (_ownerChanged()) return;
     _generation += 1;
     final loadsAtStart = _loadsLanded;
+    final epoch = _listEpoch;
     final previousUnread = _unread;
     _pendingUnreadDelta -= previousUnread;
     final wasUnreadIds = {
@@ -406,11 +500,15 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     _publishUnread();
     try {
       await widget.repository.markAllNotificationsRead();
+      if (epoch != _listEpoch) return;
       _pendingUnreadDelta += previousUnread;
       if (mounted && _loadsLanded != loadsAtStart) {
         await _reconcileUnread();
       }
     } catch (error) {
+      // A rollback after an owner reset would stamp the old
+      // account's unread total onto the new account's badge.
+      if (epoch != _listEpoch) return;
       _pendingUnreadDelta += previousUnread;
       if (!mounted) return;
       // Surgical rollback: only the rows this action flipped go back,
@@ -438,7 +536,11 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
           content: Text(arabicErrorOrFallback(
               error, 'تعذر تحديد الكل كمقروء دلوقتي. جرّب تاني.'))));
     } finally {
-      if (mounted) setState(() => _markingAll = false);
+      // Not after a reset: the flag may now belong to the new
+      // account's own mark-all, and clearing it re-arms a double tap.
+      if (mounted && epoch == _listEpoch) {
+        setState(() => _markingAll = false);
+      }
     }
   }
 
@@ -449,6 +551,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     final current = _items[index];
     _generation += 1;
     final loadsAtStart = _loadsLanded;
+    final epoch = _listEpoch;
     _pendingDismissCount += 1;
     if (!current.isRead) _pendingUnreadDelta -= 1;
     setState(() {
@@ -464,6 +567,9 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     unawaited(PushService.cancelTrayNotification(item.id));
     try {
       await widget.repository.dismissNotification(item.id);
+      // After an owner reset these counters are the new account's;
+      // the old dismissal must not shift its paging offset.
+      if (epoch != _listEpoch) return;
       _pendingDismissCount -= 1;
       if (!current.isRead) _pendingUnreadDelta += 1;
       _dismissedCount += 1;
@@ -471,6 +577,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         await _reconcileUnread();
       }
     } catch (error) {
+      if (epoch != _listEpoch) return;
       _pendingDismissCount -= 1;
       if (!current.isRead) _pendingUnreadDelta += 1;
       if (!mounted) return;
@@ -538,6 +645,16 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Passive switch: the account can change while this screen stays
+    // mounted with nobody tapping it, and the previous account's
+    // rows must not sit on screen until the first tap notices.
+    if (_currentUid != _ownerUid && !_ownerCheckScheduled) {
+      _ownerCheckScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _ownerCheckScheduled = false;
+        if (mounted) _ownerChanged();
+      });
+    }
     return NotificationsView(
       items: _items,
       unreadCount: _unread,

@@ -80,6 +80,11 @@ class _AuthScreenState extends State<AuthScreen> {
   /// offers the one route that works: sign up here with the same email,
   /// and the server links the two.
   bool _offerWebsiteLink = false;
+
+  /// The address the website-link offer was earned by. Editing the
+  /// email away from it retires the offer: it was a verdict on that
+  /// address, not on whatever gets typed next.
+  String? _offerForEmail;
   String? _success;
   _AuthStage _stage = _AuthStage.form;
 
@@ -89,6 +94,7 @@ class _AuthScreenState extends State<AuthScreen> {
   @override
   void initState() {
     super.initState();
+    _emailController.addListener(_retireStaleWebsiteOffer);
     final notice = widget.repository.takePendingAuthNotice();
     if (notice != null) {
       _emailController.text = notice.email;
@@ -101,8 +107,18 @@ class _AuthScreenState extends State<AuthScreen> {
     }
   }
 
+  void _retireStaleWebsiteOffer() {
+    if (!_offerWebsiteLink) return;
+    if (_emailController.text.trim().toLowerCase() == _offerForEmail) return;
+    setState(() {
+      _offerWebsiteLink = false;
+      _offerForEmail = null;
+    });
+  }
+
   @override
   void dispose() {
+    _emailController.removeListener(_retireStaleWebsiteOffer);
     _emailController.dispose();
     _passwordController.dispose();
     super.dispose();
@@ -119,13 +135,17 @@ class _AuthScreenState extends State<AuthScreen> {
     String? nextError;
     try {
       await widget.repository.signInWithGoogle();
+      // A typed password from the other door must not linger on the
+      // sheet once Google has signed someone in.
+      _passwordController.clear();
     } on GoogleSignInException catch (error) {
       nextError = googleSignInErrorMessage(error);
     } on FirebaseAuthException catch (error) {
-      nextError = _firebaseErrorMessage(error.code, google: true);
-    } catch (_) {
-      nextError =
-          'تعذر فتح حساب Google. تأكد من وجود حساب على الهاتف وحاول مرة أخرى.';
+      nextError = qsAuthErrorMessage(error.code, google: true);
+    } catch (error) {
+      nextError = qsAuthUnexpectedErrorMessage(error,
+          fallback:
+              'تعذر إكمال تسجيل الدخول بحساب Google. حاول مرة أخرى، ولو اتكررت حدّث التطبيق وGoogle Play services.');
     } finally {
       if (mounted) {
         setState(() {
@@ -139,6 +159,7 @@ class _AuthScreenState extends State<AuthScreen> {
   void _openRecovery() {
     if (_loading || _googleLoading) return;
     setState(() {
+      _showPassword = false;
       _stage = _AuthStage.recovery;
       _recoverySent = false;
       _error = null;
@@ -149,6 +170,7 @@ class _AuthScreenState extends State<AuthScreen> {
   void _backToForm({bool register = false}) {
     if (_loading || _googleLoading) return;
     setState(() {
+      _showPassword = false;
       _stage = _AuthStage.form;
       _isRegister = register;
       _recoverySent = false;
@@ -161,33 +183,36 @@ class _AuthScreenState extends State<AuthScreen> {
   /// Sends (or resends) the Firebase reset link. There is no code to
   /// type back — the link in the mail is the recovery.
   Future<void> _sendRecoveryLink() async {
-    if (_loading) return;
+    if (_loading || _googleLoading) return;
     final email = _emailController.text.trim();
-    if (!email.contains('@') || !email.contains('.')) {
-      setState(
-          () => _error = 'اكتب بريدًا إلكترونيًا صحيحًا، زي name@example.com');
+    final emailError = qsAuthEmailError(email);
+    if (emailError != null) {
+      setState(() => _error = emailError);
       return;
     }
+    FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _loading = true;
       _error = null;
+      _success = null;
     });
     try {
       await widget.repository.sendPasswordReset(email: email);
       if (mounted) setState(() => _recoverySent = true);
     } on FirebaseAuthException catch (error) {
       if (!mounted) return;
-      if (error.code == 'user-not-found') {
+      if (qsRecoveryKeepsSentFace(error.code)) {
         // Same face as a sent link: whether this email has an account
-        // is not information the recovery door hands out.
+        // (or what state it is in) is not information the recovery
+        // door hands out.
         setState(() => _recoverySent = true);
       } else {
-        setState(() => _error = _firebaseErrorMessage(error.code));
+        setState(() => _error = qsAuthErrorMessage(error.code));
       }
-    } catch (_) {
+    } catch (error) {
       if (mounted) {
-        setState(() =>
-            _error = 'تعذر إرسال رابط الاستعادة. راجع اتصالك وحاول مرة أخرى.');
+        setState(() => _error = qsAuthUnexpectedErrorMessage(error,
+            fallback: 'تعذر إرسال رابط الاستعادة. حاول مرة أخرى بعد شوية.'));
       }
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -199,7 +224,7 @@ class _AuthScreenState extends State<AuthScreen> {
   /// refuses the session until the mail link has been tapped.
   Future<void> _checkVerified() async {
     if (_loading || _googleLoading) return;
-    final email = _emailController.text;
+    final email = _emailController.text.trim();
     final password = _passwordController.text;
     setState(() {
       _loading = true;
@@ -212,15 +237,17 @@ class _AuthScreenState extends State<AuthScreen> {
         password: password,
       );
       await _applyPendingOnboardingName(email: email);
+      _passwordController.clear();
     } on FirebaseAuthException catch (error) {
       if (mounted) {
         setState(() => _error = error.code == 'email-not-verified'
             ? 'لسه البريد مش مؤكّد. اضغط رابط التفعيل في الرسالة الأول، وبعدين ارجع واضغط الزر ده تاني.'
-            : _firebaseErrorMessage(error.code));
+            : qsAuthErrorMessage(error.code));
       }
-    } catch (_) {
+    } catch (error) {
       if (mounted) {
-        setState(() => _error = 'حصلت مشكلة مؤقتة في الاتصال. حاول مرة أخرى.');
+        setState(() => _error = qsAuthUnexpectedErrorMessage(error,
+            fallback: 'تعذر التحقق من البريد الآن. حاول مرة أخرى بعد شوية.'));
       }
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -235,7 +262,7 @@ class _AuthScreenState extends State<AuthScreen> {
     // Holding _loading serialises the whole sheet behind it and
     // disables the panel's buttons through `busy`.
     if (_loading || _googleLoading) return;
-    final email = _emailController.text;
+    final email = _emailController.text.trim();
     final password = _passwordController.text;
     setState(() {
       _loading = true;
@@ -253,10 +280,10 @@ class _AuthScreenState extends State<AuthScreen> {
       }
     } on AccountSecurityException catch (error) {
       if (mounted) setState(() => _error = error.message);
-    } catch (_) {
+    } catch (error) {
       if (mounted) {
-        setState(() =>
-            _error = 'تعذر إرسال رسالة التأكيد. راجع اتصالك وحاول مرة أخرى.');
+        setState(() => _error = qsAuthUnexpectedErrorMessage(error,
+            fallback: 'تعذر إرسال رسالة التأكيد. حاول مرة أخرى بعد شوية.'));
       }
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -289,17 +316,27 @@ class _AuthScreenState extends State<AuthScreen> {
 
   /// Once after a fresh sign-up: the web modal's fields, skippable,
   /// stored locally (see [OnboardingStore]).
-  Future<void> _maybeShowOnboarding() async {
-    if (await widget.onboardingStore.isDone()) return;
-    if (!mounted) return;
-    await showQsOnboardingSheet(context,
-        store: widget.onboardingStore, email: _emailController.text);
+  Future<void> _maybeShowOnboarding({required String email}) async {
+    // Best-effort, like the pending-name apply: the account already
+    // exists by the time this runs, so a sheet/store failure must not
+    // surface as a failed sign-up and send the member back to retry
+    // into «البريد مسجّل بالفعل».
+    try {
+      if (await widget.onboardingStore.isDone()) return;
+      if (!mounted) return;
+      await showQsOnboardingSheet(context,
+          store: widget.onboardingStore, email: email);
+    } catch (_) {}
   }
 
   Future<void> _submit() async {
     if (_loading || _googleLoading) return;
-    if (!_formKey.currentState!.validate()) return;
-    final email = _emailController.text;
+    // A stale submit callback (keyboard «done» queued across a stage
+    // switch) can land after the form left the tree; that is a no-op,
+    // not a crash on a null form state.
+    final form = _formKey.currentState;
+    if (form == null || !form.validate()) return;
+    final email = _emailController.text.trim();
     final password = _passwordController.text;
     final register = _isRegister;
     FocusManager.instance.primaryFocus?.unfocus();
@@ -324,8 +361,10 @@ class _AuthScreenState extends State<AuthScreen> {
           setState(() {
             _stage = _AuthStage.verifyEmail;
             _offerWebsiteLink = false;
+            _offerForEmail = null;
+            _showPassword = false;
           });
-          await _maybeShowOnboarding();
+          await _maybeShowOnboarding(email: email);
         }
       } else {
         await widget.repository.signIn(
@@ -333,10 +372,16 @@ class _AuthScreenState extends State<AuthScreen> {
           password: password,
         );
         await _applyPendingOnboardingName(email: email);
-        if (mounted) setState(() => _offerWebsiteLink = false);
+        _passwordController.clear();
+        if (mounted) {
+          setState(() {
+            _offerWebsiteLink = false;
+            _offerForEmail = null;
+          });
+        }
       }
     } on FirebaseAuthException catch (error) {
-      nextError = _firebaseErrorMessage(error.code, register: register);
+      nextError = qsAuthErrorMessage(error.code, register: register);
       // Only a sign-in can mean "this account lives on the website". A
       // failed sign-up has its own reasons and must not point at this
       // route.
@@ -346,6 +391,8 @@ class _AuthScreenState extends State<AuthScreen> {
       if (mounted) {
         setState(() {
           _offerWebsiteLink = !register && unknownHere;
+          _offerForEmail =
+              _offerWebsiteLink ? email.toLowerCase() : null;
           // An unverified account gets the verify step, where the
           // resend and the re-check live, not a dead-end error line.
           if (!register && error.code == 'email-not-verified') {
@@ -354,8 +401,11 @@ class _AuthScreenState extends State<AuthScreen> {
           }
         });
       }
-    } catch (_) {
-      nextError = 'حصلت مشكلة مؤقتة في الاتصال. حاول مرة أخرى.';
+    } catch (error) {
+      nextError = qsAuthUnexpectedErrorMessage(error,
+          fallback: register
+              ? 'تعذر إنشاء الحساب الآن. حاول مرة أخرى بعد شوية.'
+              : 'تعذر تسجيل الدخول الآن. حاول مرة أخرى بعد شوية.');
     } finally {
       if (mounted) {
         setState(() {
@@ -371,9 +421,27 @@ class _AuthScreenState extends State<AuthScreen> {
     if (_loading || _googleLoading) return;
     setState(() {
       _isRegister = !_isRegister;
+      _showPassword = false;
       _error = null;
       _success = null;
       _offerWebsiteLink = false;
+      _offerForEmail = null;
+    });
+  }
+
+  /// Taking the website-link offer is a mode switch like any other:
+  /// it must not land while a Google sign-in is in flight (its result
+  /// would then write its error/state onto the register form), and a
+  /// revealed password hides again on the way over.
+  void _takeWebsiteLink() {
+    if (_loading || _googleLoading) return;
+    setState(() {
+      _isRegister = true;
+      _showPassword = false;
+      _error = null;
+      _success = null;
+      _offerWebsiteLink = false;
+      _offerForEmail = null;
     });
   }
 
@@ -427,8 +495,17 @@ class _AuthScreenState extends State<AuthScreen> {
                                 // the same travel as the waves, instead of
                                 // jumping a checklist-height in one frame.
                                 child: AnimatedSize(
+                                  // Not Duration.zero under reduced
+                                  // motion: a zero-duration controller
+                                  // completes inside performLayout and
+                                  // its listener re-dirties the render
+                                  // object mid-layout (framework
+                                  // assertion whenever the card's size
+                                  // changes, e.g. mode switch on a
+                                  // weak/reduced-motion device). 1ms
+                                  // rests it just as still.
                                   duration: qsReduceMotion(context)
-                                      ? Duration.zero
+                                      ? const Duration(milliseconds: 1)
                                       : const Duration(milliseconds: 360),
                                   curve: QsMotion.easeTravel,
                                   alignment: Alignment.topCenter,
@@ -489,14 +566,8 @@ class _AuthScreenState extends State<AuthScreen> {
                                           success: _success,
                                           offerWebsiteLink:
                                               _offerWebsiteLink && !_isRegister,
-                                          onTakeWebsiteLink: _loading
-                                              ? null
-                                              : () => setState(() {
-                                                    _isRegister = true;
-                                                    _error = null;
-                                                    _success = null;
-                                                    _offerWebsiteLink = false;
-                                                  }),
+                                          onTakeWebsiteLink:
+                                              busy ? null : _takeWebsiteLink,
                                         ),
                                         const SizedBox(height: QsSpace.md),
                                         QsPrimaryButton(
@@ -852,16 +923,15 @@ class _AuthForm extends StatelessWidget {
                 keyboardType: TextInputType.emailAddress,
                 textDirection: TextDirection.ltr,
                 textInputAction: TextInputAction.next,
+                autocorrect: false,
+                enableSuggestions: false,
+                smartDashesType: SmartDashesType.disabled,
+                smartQuotesType: SmartQuotesType.disabled,
                 autofillHints: const [AutofillHints.email],
                 enabled: !busy,
                 style: QsType.body(t).copyWith(fontSize: 15),
                 decoration: const InputDecoration(hintText: 'name@example.com'),
-                validator: (value) {
-                  final email = value?.trim() ?? '';
-                  return email.contains('@') && email.contains('.')
-                      ? null
-                      : 'اكتب بريدًا إلكترونيًا صحيحًا، زي name@example.com';
-                },
+                validator: (value) => qsAuthEmailError(value),
                 ),
               ),
               const SizedBox(height: 16),
@@ -872,8 +942,20 @@ class _AuthForm extends StatelessWidget {
                 child: TextFormField(
                 controller: passwordController,
                 obscureText: !showPassword,
+                // Latin/digit passwords read in their own order even
+                // on the RTL sheet, and no keyboard "help" rewrites
+                // the secret (autocorrect, smart punctuation).
+                textDirection: TextDirection.ltr,
                 textInputAction: TextInputAction.done,
-                autofillHints: const [AutofillHints.password],
+                autocorrect: false,
+                enableSuggestions: false,
+                smartDashesType: SmartDashesType.disabled,
+                smartQuotesType: SmartQuotesType.disabled,
+                autofillHints: [
+                  isRegister
+                      ? AutofillHints.newPassword
+                      : AutofillHints.password,
+                ],
                 enabled: !busy,
                 style: QsType.body(t).copyWith(fontSize: 15),
                 decoration: InputDecoration(
@@ -1420,11 +1502,82 @@ String googleSignInErrorMessage(GoogleSignInException error) {
     case GoogleSignInExceptionCode.userMismatch:
       return 'اختار حساب Google آخر أو سجّل خروجًا من الحساب الحالي ثم حاول مرة أخرى.';
     case GoogleSignInExceptionCode.unknownError:
-      return 'تعذر تسجيل الدخول بحساب Google. تأكد من اتصال الإنترنت وحاول مرة أخرى.';
+      // Unknown means unknown: do not blame the connection (or the
+      // account) for a failure the SDK did not name.
+      return 'تعذر تسجيل الدخول بحساب Google. حاول مرة أخرى، ولو اتكررت حدّث التطبيق وGoogle Play services.';
   }
 }
 
-String _firebaseErrorMessage(String code,
+/// Structural email check shared by the form and the recovery step.
+/// The old «contains @ and a dot» test waved through `@.`, `a b@c.d`
+/// and `a@@b.c`, which then failed at Firebase with a vaguer line —
+/// or, in recovery, looked like a sent link. Permissive where real
+/// addresses vary (plus-tags, subdomains, unicode local parts), strict
+/// about the shape every address has. Returns the Arabic line to
+/// show, or null when the address is usable.
+String? qsAuthEmailError(String? value) {
+  const message = 'اكتب بريدًا إلكترونيًا صحيحًا، زي name@example.com';
+  final email = (value ?? '').trim();
+  if (email.isEmpty || email.length > 254) return message;
+  // No whitespace anywhere inside: a space is a typo (or a paste of
+  // two addresses), never part of one address here.
+  if (email.contains(RegExp(r'\s'))) return message;
+  final parts = email.split('@');
+  if (parts.length != 2) return message;
+  final local = parts[0];
+  final domain = parts[1];
+  if (local.isEmpty ||
+      local.length > 64 ||
+      local.startsWith('.') ||
+      local.endsWith('.') ||
+      local.contains('..')) {
+    return message;
+  }
+  final labels = domain.split('.');
+  if (labels.length < 2) return message;
+  for (final label in labels) {
+    if (label.isEmpty ||
+        label.startsWith('-') ||
+        label.endsWith('-') ||
+        label.contains('_')) {
+      return message;
+    }
+  }
+  // A one-letter final label is a truncated domain, not a TLD.
+  if (labels.last.length < 2) return message;
+  return null;
+}
+
+/// Recovery answers that keep the «link sent» face: naming them would
+/// tell a stranger whether the address has an account, and in what
+/// state. Everything else (rate limit, network, bad format) is about
+/// the request, not the account, and is named honestly.
+bool qsRecoveryKeepsSentFace(String code) =>
+    code == 'user-not-found' || code == 'user-disabled';
+
+/// The Arabic line for a non-Firebase failure. The repository's and
+/// the security service's own exceptions already carry a member-ready
+/// Arabic message — show that instead of inventing a cause. Anything
+/// else is honestly unknown: the old copy blamed the connection for
+/// every surprise, including ones no network retry could fix.
+String qsAuthUnexpectedErrorMessage(Object error,
+    {required String fallback}) {
+  if (error is MobileSessionException && error.message.trim().isNotEmpty) {
+    return error.message;
+  }
+  if (error is AccountSecurityException &&
+      error.message.trim().isNotEmpty) {
+    return error.message;
+  }
+  return fallback;
+}
+
+/// Firebase code → Arabic line, in the context of the door that was
+/// used. A credential refusal on the Google door is not a wrong
+/// password (none was typed), and a server/config refusal is not
+/// «راجع البيانات» — the member cannot fix what the copy blames
+/// them for.
+String qsAuthErrorMessage(String code,
     {bool register = false, bool google = false}) {
   if (code == 'email-not-verified') {
     return 'الحساب غير مؤكّد. افتح رسالة التأكيد في بريدك ثم جرّب تسجيل الدخول.';
@@ -1433,17 +1586,29 @@ String _firebaseErrorMessage(String code,
     return 'الحساب متوقف حاليًا. تواصل مع الدعم من صفحة الدعم الفني.';
   }
   if (code == 'email-already-in-use') {
-    return 'البريد مسجّل بالفعل. بدّل إلى تسجيل الدخول.';
+    return register
+        ? 'البريد مسجّل بالفعل. بدّل إلى تسجيل الدخول.'
+        : 'البريد ده مسجّل بطريقة دخول أخرى. سجّل بالبريد وكلمة المرور بنفس البريد.';
   }
   if (code == 'invalid-credential' ||
       code == 'wrong-password' ||
       code == 'user-not-found') {
+    if (google) {
+      return 'Google رفض بيانات الدخول دي. اختار حساب Google تاني أو سجّل بالبريد وكلمة المرور.';
+    }
+    if (register) {
+      return 'تعذر إنشاء الحساب الآن. حاول مرة أخرى بعد شوية.';
+    }
     return 'البريد الإلكتروني أو كلمة المرور غير صحيحة.';
   }
+  if (code == 'credential-already-in-use') {
+    return 'حساب Google ده مرتبط بحساب تاني. سجّل بيه مباشرة أو اختار حساب Google مختلف.';
+  }
   if (code == 'weak-password') return qsPasswordRequirementMessage;
-  if (code == 'invalid-email') {
+  if (code == 'invalid-email' || code == 'missing-email') {
     return 'اكتب بريدًا إلكترونيًا صحيحًا، زي name@example.com';
   }
+  if (code == 'missing-password') return 'اكتب كلمة المرور.';
   if (code == 'too-many-requests') {
     return 'محاولات كتير ورا بعض. استنى شوية وحاول مرة أخرى.';
   }
@@ -1462,10 +1627,21 @@ String _firebaseErrorMessage(String code,
   if (code == 'account-exists-with-different-credential') {
     return 'البريد ده مرتبط بطريقة دخول أخرى. سجّل بالبريد وكلمة المرور، وبعدها تقدر تستخدم Google بنفس البريد.';
   }
+  if (code == 'requires-recent-login' ||
+      code == 'user-token-expired' ||
+      code == 'invalid-user-token') {
+    return 'جلستك انتهت. سجّل دخولك مرة أخرى ثم حاول.';
+  }
+  if (code == 'quota-exceeded' || code == 'internal-error') {
+    return 'الخدمة مشغولة أو فيها عطل مؤقت. استنى شوية وحاول مرة أخرى.';
+  }
+  if (code == 'invalid-api-key' || code == 'app-not-authorized') {
+    return 'نسخة التطبيق دي مش قادرة توصل لخدمة الدخول. حدّث التطبيق وحاول مرة أخرى.';
+  }
   if (google) {
-    return 'تعذر تسجيل الدخول بحساب Google. تأكد من إعداد Firebase وحاول مرة أخرى.';
+    return 'تعذر تسجيل الدخول بحساب Google الآن. حاول مرة أخرى بعد شوية.';
   }
   return register
-      ? 'تعذر إنشاء الحساب الآن. راجع البيانات وحاول مرة أخرى.'
-      : 'تعذر تسجيل الدخول الآن. راجع البيانات وحاول مرة أخرى.';
+      ? 'تعذر إنشاء الحساب الآن. حاول مرة أخرى بعد شوية.'
+      : 'تعذر تسجيل الدخول الآن. حاول مرة أخرى بعد شوية.';
 }

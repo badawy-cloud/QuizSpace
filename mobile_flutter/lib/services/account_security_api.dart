@@ -23,26 +23,137 @@ class AccountSecurityApiException implements Exception {
   String toString() => message;
 }
 
-/// A JSON scalar as text; maps/lists/null read as absent instead of
-/// stringifying into a bogus id or code.
-String? _scalarString(Object? value) =>
-    value is String || value is num || value is bool
-        ? value.toString()
-        : null;
+/// A JSON scalar as text; maps/lists/null/bools read as absent instead
+/// of stringifying into a bogus id or code ("true", "null"). Blank
+/// strings are absent too: an empty challenge id used to start a poll
+/// loop against '' that could never resolve. Non-finite numbers
+/// (NaN/Infinity from a malformed payload) are absent, not "NaN".
+String? _scalarString(Object? value) {
+  if (value is String) {
+    final trimmed = value.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
+  if (value is num && value.isFinite) return value.toString();
+  return null;
+}
 
-/// A JSON number as an int; anything else (a string from a malformed
-/// payload used to throw on the cast) reads as absent.
-int? _intOrNull(Object? value) => value is num ? value.toInt() : null;
+/// A JSON number as an int. String numbers ("42", as some JSON
+/// encoders/proxies emit) parse instead of reading as absent, and
+/// NaN/Infinity read as absent instead of throwing in [double.toInt].
+int? _intOrNull(Object? value) {
+  if (value is num) return value.isFinite ? value.toInt() : null;
+  if (value is String) {
+    final trimmed = value.trim();
+    final asInt = int.tryParse(trimmed);
+    if (asInt != null) return asInt;
+    final asDouble = double.tryParse(trimmed);
+    return asDouble != null && asDouble.isFinite ? asDouble.toInt() : null;
+  }
+  return null;
+}
+
+/// Normalises a code the member typed before it goes on the wire:
+/// Arabic-Indic (٠-٩) and Eastern Arabic (۰-۹) digits become ASCII
+/// (the server only matches ASCII, so a code typed on an Arabic
+/// keyboard always failed and burned a lockout attempt), whitespace
+/// anywhere is dropped, and letters are upper-cased for recovery
+/// codes. Hyphens stay: the server strips them for recovery codes.
+String qsNormalizeSecurityCode(String code) {
+  final buffer = StringBuffer();
+  for (final rune in code.runes) {
+    if (rune >= 0x660 && rune <= 0x669) {
+      buffer.writeCharCode(0x30 + rune - 0x660);
+    } else if (rune >= 0x6F0 && rune <= 0x6F9) {
+      buffer.writeCharCode(0x30 + rune - 0x6F0);
+    } else if (rune == 0x20 ||
+        rune == 0xA0 ||
+        rune == 0x2007 ||
+        rune == 0x202F ||
+        (rune >= 0x2000 && rune <= 0x200A) ||
+        rune == 0x9 ||
+        rune == 0xA ||
+        rune == 0xD) {
+      continue;
+    } else {
+      buffer.writeCharCode(rune);
+    }
+  }
+  return buffer.toString().toUpperCase();
+}
+
+/// Poll status, whitelisted. An unknown/garbled status used to read as
+/// "keep polling forever"; mapping it to 'expired' makes the gate
+/// re-register, which is the source of truth either way.
+String qsPollChallengeStatus(Object? raw) {
+  final status = _scalarString(raw)?.toLowerCase();
+  return switch (status) {
+    'pending' || 'approved' || 'denied' || 'expired' || 'consumed' => status!,
+    _ => 'expired',
+  };
+}
+
+/// Actions whose completion cannot be safely re-asked after an
+/// ambiguous failure (timeout / dropped reply once the request was
+/// sent): the server may already have burned the recovery code,
+/// rotated the recovery set, scheduled the deletion or trusted the
+/// device, so a blind "try again" re-asks with a dead code or undoes
+/// the member's intent. Read-only actions are not in this set.
+bool qsIsAmbiguousSecurityAction(String action) => switch (action) {
+      'verify_code' ||
+      'request_email_code' ||
+      'request_approval' ||
+      'resolve_approval' ||
+      'revoke_session' ||
+      'revoke_others' ||
+      'totp_enroll_start' ||
+      'totp_enroll_confirm' ||
+      'totp_disable' ||
+      'recovery_regenerate' ||
+      'deletion_request' ||
+      'deletion_cancel' ||
+      'backup_restore' =>
+        true,
+      _ => false,
+    };
+
+const String qsAmbiguousSecurityMessage =
+    'الاتصال انقطع قبل ما يوصلنا تأكيد، فممكن تكون العملية تمت فعلًا. '
+    'راجع حالة الأمان الأول قبل ما تعيد المحاولة أو تدخل الكود تاني.';
+
+/// A TOTP enrollment the member can actually use: a base32 secret and
+/// an otpauth URL carrying that same secret. A URL whose secret
+/// differs from the displayed one would mint an authenticator entry
+/// whose codes never match.
+bool qsIsValidTotpEnrollment(String secret, String otpauthUrl) {
+  final cleanSecret = secret.replaceAll(RegExp(r'\s'), '').toUpperCase();
+  if (cleanSecret.length < 16 ||
+      !RegExp(r'^[A-Z2-7]+={0,6}$').hasMatch(cleanSecret)) {
+    return false;
+  }
+  final uri = Uri.tryParse(otpauthUrl.trim());
+  if (uri == null || uri.scheme != 'otpauth') return false;
+  final urlSecret = (uri.queryParameters['secret'] ?? '')
+      .replaceAll(RegExp(r'\s'), '')
+      .toUpperCase();
+  return urlSecret == cleanSecret;
+}
 
 /// Recovery codes from a TOTP payload: only non-empty strings count.
 /// A malformed list reads as no codes, never as "[object Object]"-style
 /// text the member would save as a recovery code.
-List<String> qsRecoveryCodesFromPayload(Object? raw) => raw is List
-    ? [
-        for (final value in raw)
-          if (value is String && value.trim().isNotEmpty) value.trim(),
-      ]
-    : const [];
+List<String> qsRecoveryCodesFromPayload(Object? raw) {
+  if (raw is! List) return const [];
+  // Duplicates dropped: a repeated code in the saved list reads as
+  // two spare codes when only one exists server-side.
+  final seen = <String>{};
+  return [
+    for (final value in raw)
+      if (value is String &&
+          value.trim().isNotEmpty &&
+          seen.add(value.trim().toUpperCase()))
+        value.trim(),
+  ];
+}
 
 /// Whether a register answer may claim the legacy unowned token for the
 /// signed-in account. Only the server saying so explicitly counts: a
@@ -131,17 +242,23 @@ class SecurityGateState {
       twoFactorEnabled: body['two_factor_enabled'] == true,
       trusted: body['trusted'] == true,
       needsVerification: body['needs_verification'] == true,
-      challengeId:
-          challenge is Map ? _scalarString(challenge['id']) : null,
-      matchNumber:
-          challenge is Map ? _intOrNull(challenge['match_number']) : null,
+      challengeId: challenge is Map ? _scalarString(challenge['id']) : null,
+      // Number matching is two digits server-side; anything else is
+      // a garbled payload, not a number to show the member.
+      matchNumber: challenge is Map
+          ? switch (_intOrNull(challenge['match_number'])) {
+              final n? when n >= 10 && n <= 99 => n,
+              _ => null,
+            }
+          : null,
       trustedRecent: body['trusted_recent'] == true,
       emailAvailable: body['email_available'] == true,
       trustedDeviceAvailable: body['trusted_device_available'] != false,
       verificationChannel:
           body['verification_channel'] == 'email' ? 'email' : 'approval',
       deletionDeleteAfter: deletion is Map
-          ? DateTime.tryParse(deletion['delete_after']?.toString() ?? '')?.toLocal()
+          ? DateTime.tryParse(_scalarString(deletion['delete_after']) ?? '')
+              ?.toLocal()
           : null,
     );
   }
@@ -190,18 +307,26 @@ Map<String, String> decodeSessionTokens(String? raw) {
   try {
     final decoded = jsonDecode(raw);
     if (decoded is! Map) return {};
+    // String values only: a corrupt {"uid": null} used to decode to
+    // the token "null", which counted as proof and let the gate fail
+    // open offline; maps/numbers/bools stringified just as bogusly.
     return {
       for (final entry in decoded.entries)
-        if (entry.key.toString().isNotEmpty &&
-            entry.value.toString().isNotEmpty)
-          entry.key.toString(): entry.value.toString(),
+        if (entry.key.toString().trim().isNotEmpty &&
+            entry.value is String &&
+            (entry.value as String).trim().isNotEmpty)
+          entry.key.toString().trim(): (entry.value as String).trim(),
     };
   } catch (_) {
     return {};
   }
 }
 
-String encodeSessionTokens(Map<String, String> tokens) => jsonEncode(tokens);
+String encodeSessionTokens(Map<String, String> tokens) => jsonEncode({
+      for (final entry in tokens.entries)
+        if (entry.key.trim().isNotEmpty && entry.value.trim().isNotEmpty)
+          entry.key.trim(): entry.value.trim(),
+    });
 
 class DeviceSessionInfo {
   const DeviceSessionInfo({
@@ -233,8 +358,8 @@ class DeviceSessionInfo {
       trusted: row['trusted'] == true,
       ipAddress: _scalarString(row['ip_address']),
       location: _scalarString(row['location']),
-      lastSeenAt:
-          DateTime.tryParse(_scalarString(row['last_seen_at']) ?? '')?.toLocal(),
+      lastSeenAt: DateTime.tryParse(_scalarString(row['last_seen_at']) ?? '')
+          ?.toLocal(),
     );
   }
 }
@@ -263,12 +388,16 @@ class PendingApprovalInfo {
       id: _scalarString(row['id']) ?? '',
       // Non-numeric entries are skipped, not cast: one malformed option
       // used to throw and take the whole approval overlay down.
+      // Deduped two-digit options: a repeated number rendered two
+      // identical buttons, and picking the "wrong" copy burned one
+      // of the three approval attempts.
       options: rawOptions is List
-          ? [
+          ? {
               for (final value in rawOptions)
-                if (_intOrNull(value) case final option? when option > 0)
+                if (_intOrNull(value) case final option?
+                    when option >= 10 && option <= 99)
                   option,
-            ]
+            }.toList()
           : const [],
       deviceName: _scalarString(row['requester_device_name']) ?? '',
       ipAddress: _scalarString(row['requester_ip']),
@@ -278,14 +407,70 @@ class PendingApprovalInfo {
   }
 }
 
+/// Session rows as the member may act on them: rows with no id
+/// (revoke would target ''), duplicate ids, and rows the server
+/// marked revoked are dropped, and at most one row is "current" —
+/// duplicates used to render two "this device" rows whose revoke
+/// buttons disagreed. A last-seen far in the future (clock skew /
+/// garbled payload) reads as unknown rather than a future activity.
+List<DeviceSessionInfo> qsDeviceSessionsFromPayload(Object? rows,
+    {DateTime? now}) {
+  if (rows is! List) return const [];
+  final seen = <String>{};
+  var currentSeen = false;
+  final reference = now ?? DateTime.now();
+  final sessions = <DeviceSessionInfo>[];
+  for (final row in rows.whereType<Map>()) {
+    final map = Map<String, dynamic>.from(row);
+    if (map['revoked_at'] != null && _scalarString(map['revoked_at']) != null) {
+      continue;
+    }
+    final parsed = DeviceSessionInfo.fromPayload(map);
+    if (parsed.id.isEmpty || !seen.add(parsed.id)) continue;
+    final lastSeen = parsed.lastSeenAt;
+    final saneLastSeen = lastSeen != null &&
+            lastSeen.isAfter(reference.add(const Duration(minutes: 5)))
+        ? null
+        : lastSeen;
+    final isCurrent = parsed.current && !currentSeen;
+    if (parsed.current) currentSeen = true;
+    sessions.add(DeviceSessionInfo(
+      id: parsed.id,
+      platform: parsed.platform,
+      deviceName: parsed.deviceName,
+      current: isCurrent,
+      trusted: parsed.trusted,
+      ipAddress: parsed.ipAddress,
+      location: parsed.location,
+      lastSeenAt: saneLastSeen,
+    ));
+  }
+  return sessions;
+}
+
+/// Approval rows: empty-id and duplicate challenges dropped, so the
+/// overlay never offers choices for a challenge resolve would target
+/// at '' or shows the same request twice.
+List<PendingApprovalInfo> qsPendingApprovalsFromPayload(Object? rows) {
+  if (rows is! List) return const [];
+  final seen = <String>{};
+  return [
+    for (final row in rows.whereType<Map>())
+      if (PendingApprovalInfo.fromPayload(Map<String, dynamic>.from(row))
+          case final approval
+          when approval.id.isNotEmpty && seen.add(approval.id))
+        approval,
+  ];
+}
+
 class AccountSecurityApi {
   AccountSecurityApi({
     String? supabaseUrl,
     String? supabaseAnonKey,
     FlutterSecureStorage? storage,
     String? Function()? currentUid,
-  })  : _supabaseUrl = supabaseUrl ??
-            const String.fromEnvironment('SUPABASE_URL'),
+  })  : _supabaseUrl =
+            supabaseUrl ?? const String.fromEnvironment('SUPABASE_URL'),
         _supabaseAnonKey = supabaseAnonKey ??
             const String.fromEnvironment('SUPABASE_ANON_KEY'),
         _storage = storage ?? const FlutterSecureStorage(),
@@ -341,6 +526,7 @@ class AccountSecurityApi {
   bool _deviceReadFailed = false;
   bool _deviceIdsReadFailed = false;
   bool _tokensReadFailed = false;
+  bool _legacyReadFailed = false;
 
   String? get _currentUid {
     final override = _currentUidOverride;
@@ -397,7 +583,10 @@ class AccountSecurityApi {
       // next caller retries, instead of the whole run living on the
       // in-memory guess (and later persisting it over the real data).
       if (identical(_loadFuture, future) &&
-          (_deviceReadFailed || _deviceIdsReadFailed || _tokensReadFailed)) {
+          (_deviceReadFailed ||
+              _deviceIdsReadFailed ||
+              _tokensReadFailed ||
+              _legacyReadFailed)) {
         _loadFuture = null;
       }
     });
@@ -424,6 +613,7 @@ class AccountSecurityApi {
     _deviceReadFailed = !device.ok;
     _deviceIdsReadFailed = !deviceIds.ok;
     _tokensReadFailed = !tokens.ok;
+    _legacyReadFailed = !legacy.ok;
     if (device.value != null && device.value!.isNotEmpty) {
       // Keep an identity already in use this run (a session may have
       // registered under it while the keystore was unreadable); the
@@ -436,7 +626,9 @@ class AccountSecurityApi {
     if (tokens.ok) {
       _tokens = {...decodeSessionTokens(tokens.value), ..._tokens};
     }
-    _legacyToken ??= legacy.value;
+    if (legacy.ok && (legacy.value ?? '').trim().isNotEmpty) {
+      _legacyToken ??= legacy.value!.trim();
+    }
     if (_deviceId == null || _deviceId!.isEmpty) {
       _deviceId = _newDeviceId();
       // Persist only when the read actually answered "nothing stored":
@@ -506,7 +698,7 @@ class AccountSecurityApi {
     required int sequence,
   }) {
     if (token is! String ||
-        token.isEmpty ||
+        token.trim().isEmpty ||
         uid == null ||
         uid.isEmpty) {
       return Future<void>.value();
@@ -517,7 +709,7 @@ class AccountSecurityApi {
       if (generation != _generation) return;
       if (sequence < (_tokenSeq[uid] ?? 0)) return;
       _tokenSeq[uid] = sequence;
-      _tokens = {..._tokens, uid: token};
+      _tokens = {..._tokens, uid: token.trim()};
       await _persistTokens();
     });
   }
@@ -556,7 +748,10 @@ class AccountSecurityApi {
     await _load();
     // One retry when the keystore read failed, so the forget can
     // actually reach the stored copy instead of only memory.
-    if (_deviceReadFailed || _deviceIdsReadFailed || _tokensReadFailed) {
+    if (_deviceReadFailed ||
+        _deviceIdsReadFailed ||
+        _tokensReadFailed ||
+        _legacyReadFailed) {
       await _load();
     }
     await _serialized(() async {
@@ -580,6 +775,7 @@ class AccountSecurityApi {
       _deviceReadFailed = false;
       _deviceIdsReadFailed = false;
       _tokensReadFailed = false;
+      _legacyReadFailed = false;
       try {
         await _storage.delete(key: _tokensKey);
         await _storage.delete(key: _deviceIdsKey);
@@ -613,13 +809,37 @@ class AccountSecurityApi {
       throw const AccountSecurityApiException(
           'unauthorized', 'جلستك انتهت. سجّل الدخول مرة أخرى.');
     }
-    final endpoint = Uri.parse(
-        '${_supabaseUrl.replaceFirst(RegExp(r'/+$'), '')}/functions/v1/account-security');
+    if (idToken == null || idToken.isEmpty) {
+      // Sending "Bearer null" earned a generic server refusal that
+      // hid the real cause: there is no live session to present.
+      throw const AccountSecurityApiException(
+          'unauthorized', 'جلستك انتهت. سجّل الدخول مرة أخرى.');
+    }
+    if (_currentUid != user.uid) {
+      // The account switched while this call was being prepared: a
+      // sensitive action captured for the old account must not land
+      // (or return its result) under the new one.
+      throw const AccountSecurityApiException('account_changed',
+          'اتغيّر الحساب المسجّل دخوله أثناء العملية. حاول مرة أخرى بالحساب الحالي.');
+    }
+    final endpoint = Uri.tryParse(
+        '${_supabaseUrl.trim().replaceFirst(RegExp(r'/+$'), '')}/functions/v1/account-security');
+    if (endpoint == null ||
+        (endpoint.scheme != 'https' && endpoint.scheme != 'http') ||
+        endpoint.host.isEmpty) {
+      throw const AccountSecurityApiException('security_config_missing',
+          'إعدادات الاتصال بخدمة الأمان ناقصة في النسخة دي. حدّث التطبيق أو تواصل مع الدعم.');
+    }
     final client =
         createPinnedHttpClient(connectionTimeout: const Duration(seconds: 8));
+    // Once the request is on the wire, a lost reply no longer means
+    // "nothing happened" for a mutating action (see
+    // [qsIsAmbiguousSecurityAction]).
+    var dispatched = false;
+    bool ambiguous() => dispatched && qsIsAmbiguousSecurityAction(action);
     try {
-      final request = await client.postUrl(endpoint)
-          .timeout(const Duration(seconds: 12));
+      final request =
+          await client.postUrl(endpoint).timeout(const Duration(seconds: 12));
       request.headers
         ..set(HttpHeaders.contentTypeHeader, 'application/json')
         ..set(HttpHeaders.acceptHeader, 'application/json')
@@ -635,6 +855,7 @@ class AccountSecurityApi {
             _tokenFor(user.uid, forRegister: action == 'register_session'),
         extra: extra,
       ))));
+      dispatched = true;
       final httpResponse =
           await request.close().timeout(const Duration(seconds: 18));
       final rawBody = await httpResponse
@@ -655,13 +876,29 @@ class AccountSecurityApi {
       }
       if (httpResponse.statusCode < 200 || httpResponse.statusCode >= 300) {
         // The server's Arabic sentence when it sent one; an English
-        // refusal code must never reach the member raw.
-        final serverError = _scalarString(body['error'])?.trim() ?? '';
+        // refusal code must never reach the member raw. The code is
+        // accepted only in its expected shape, and the sentence is
+        // capped so a garbled payload cannot flood the UI.
+        final serverError = _scalarString(body['error']) ?? '';
+        final rawCode = _scalarString(body['code'])?.toLowerCase();
+        final code = rawCode != null &&
+                RegExp(r'^[a-z0-9][a-z0-9_-]*$').hasMatch(rawCode)
+            ? rawCode
+            : null;
+        if (code == null && httpResponse.statusCode >= 500 && ambiguous()) {
+          // A bare 5xx after dispatch may follow a completed action
+          // (the deletion was scheduled, then a later step failed):
+          // do not invite a blind re-ask with a burned code.
+          throw const AccountSecurityApiException(
+              'ambiguous_result', qsAmbiguousSecurityMessage);
+        }
         throw AccountSecurityApiException(
-          _scalarString(body['code']) ?? 'server_error',
+          code ?? 'server_error',
           serverError.isNotEmpty &&
                   RegExp(r'[\u0600-\u06FF]').hasMatch(serverError)
-              ? serverError
+              ? (serverError.length > 300
+                  ? serverError.substring(0, 300)
+                  : serverError)
               : 'حصلت مشكلة. حاول مرة أخرى.',
         );
       }
@@ -671,9 +908,17 @@ class AccountSecurityApi {
     } on AccountSecurityApiException {
       rethrow;
     } on SocketException {
+      if (ambiguous()) {
+        throw const AccountSecurityApiException(
+            'ambiguous_result', qsAmbiguousSecurityMessage);
+      }
       throw const AccountSecurityApiException(
           'offline', 'مفيش اتصال بالإنترنت. راجع الشبكة وحاول مرة أخرى.');
     } on TimeoutException {
+      if (ambiguous()) {
+        throw const AccountSecurityApiException(
+            'ambiguous_result', qsAmbiguousSecurityMessage);
+      }
       throw const AccountSecurityApiException(
           'offline', 'الخادم اتأخر في الرد. حاول مرة أخرى.');
     } on HandshakeException {
@@ -682,7 +927,12 @@ class AccountSecurityApi {
     } on FormatException {
       // A non-JSON error page (proxy 502 and friends) used to escape raw
       // and the gate's handlers, catching only the typed exception, showed
-      // nothing at all — the button looked dead.
+      // nothing at all — the button looked dead. After dispatch on a
+      // mutating action it is ambiguous, not a plain failure.
+      if (ambiguous()) {
+        throw const AccountSecurityApiException(
+            'ambiguous_result', qsAmbiguousSecurityMessage);
+      }
       throw const AccountSecurityApiException(
           'server_error', 'الخادم رد ردًا غير مفهوم. حاول مرة أخرى.');
     } finally {
@@ -711,18 +961,19 @@ class AccountSecurityApi {
     try {
       final body = await call('register_session', {
         'platform': Platform.isIOS ? 'ios' : 'android',
-        'device_name':
-            Platform.isIOS ? 'iPhone · تطبيق Quiz Space' : 'Android · تطبيق Quiz Space',
+        'device_name': Platform.isIOS
+            ? 'iPhone · تطبيق Quiz Space'
+            : 'Android · تطبيق Quiz Space',
         'location': DateTime.now().timeZoneName,
       });
       final state = SecurityGateState.fromPayload(body);
       if (_currentUid == uid &&
-          qsLegacyTokenClaimAllowed(body,
-              presentedLegacy: presentedLegacy)) {
+          qsLegacyTokenClaimAllowed(body, presentedLegacy: presentedLegacy)) {
         await _claimLegacyToken(uid, generation: generation);
       }
       return state;
     } on AccountSecurityApiException catch (error) {
+      if (error.code == 'account_changed') rethrow;
       if (error.code == 'session_revoked') {
         // Only the revoked account is forgotten; other accounts on
         // this phone keep their sessions.
@@ -756,12 +1007,25 @@ class AccountSecurityApi {
     }
   }
 
+  /// A code too short to be real never reaches the server: the
+  /// server counts every refusal toward the 15-minute lockout, so
+  /// an empty/short submission burned an attempt for nothing.
+  String _requireCode(String code) {
+    final normalized = qsNormalizeSecurityCode(code);
+    if (normalized.length < 6) {
+      throw const AccountSecurityApiException(
+          'invalid_code', 'اكتب الكود كامل الأول (6 خانات على الأقل).');
+    }
+    return normalized;
+  }
+
   Future<void> verifyCode(String method, String code,
       {String? challengeId}) async {
     await call('verify_code', {
       'method': method,
-      'code': code,
-      if (challengeId != null) 'challenge_id': challengeId,
+      'code': _requireCode(code),
+      if (challengeId != null && challengeId.trim().isNotEmpty)
+        'challenge_id': challengeId.trim(),
     });
   }
 
@@ -787,45 +1051,54 @@ class AccountSecurityApi {
     }
     return (
       challengeId: challengeId,
-      matchNumber:
-          challenge is Map ? _intOrNull(challenge['match_number']) : null,
+      // Number matching is two digits server-side; anything else is
+      // a garbled payload, not a number to show the member.
+      matchNumber: challenge is Map
+          ? switch (_intOrNull(challenge['match_number'])) {
+              final n? when n >= 10 && n <= 99 => n,
+              _ => null,
+            }
+          : null,
     );
   }
 
   Future<String> pollChallenge(String challengeId) async {
-    final body = await call('poll_challenge', {'challenge_id': challengeId});
-    return _scalarString(body['status']) ?? 'pending';
+    final body =
+        await call('poll_challenge', {'challenge_id': challengeId.trim()});
+    return qsPollChallengeStatus(body['status']);
   }
 
   Future<List<PendingApprovalInfo>> pendingApprovals() async {
     final body = await call('pending_approvals');
-    final rows = body['approvals'];
-    if (rows is! List) return const [];
-    return rows
-        .whereType<Map>()
-        .map((row) =>
-            PendingApprovalInfo.fromPayload(Map<String, dynamic>.from(row)))
-        .toList();
+    return qsPendingApprovalsFromPayload(body['approvals']);
   }
 
   /// Binds this phone's FCM token to its device session so an approval
   /// request can push to it while the app is closed. The server re-checks
   /// that the session is trusted at send time, so binding before this
   /// phone has passed verification grants nothing.
-  Future<void> registerPushToken(String token, {required String platform}) async {
+  Future<void> registerPushToken(String token,
+      {required String platform}) async {
     await call('register_push_token', {'token': token, 'platform': platform});
   }
 
-  Future<void> unregisterPushToken(String token, {required String platform}) async {
+  Future<void> unregisterPushToken(String token,
+      {required String platform}) async {
     await call('unregister_push_token', {'token': token, 'platform': platform});
   }
 
   Future<void> resolveApproval(String challengeId,
       {int? selectedNumber, bool deny = false}) async {
+    if (challengeId.trim().isEmpty) {
+      throw const AccountSecurityApiException(
+          'challenge_missing', 'طلب الموافقة انتهى أو مش موجود.');
+    }
     await call('resolve_approval', {
-      'challenge_id': challengeId,
+      'challenge_id': challengeId.trim(),
+      // Deny wins outright; a number riding along with it is dropped
+      // so the payload can never read as both answers at once.
       if (deny) 'deny': true,
-      if (selectedNumber != null) 'selected_number': selectedNumber,
+      if (!deny && selectedNumber != null) 'selected_number': selectedNumber,
     });
   }
 
@@ -837,18 +1110,12 @@ class AccountSecurityApi {
         DateTime? deletionDeleteAfter,
       })> sessions() async {
     final body = await call('sessions');
-    final rows = body['sessions'];
     final deletion = body['deletion'];
+    final recoveryLeft = _intOrNull(body['recovery_codes_left']) ?? 0;
     return (
-      sessions: rows is List
-          ? rows
-              .whereType<Map>()
-              .map((row) =>
-                  DeviceSessionInfo.fromPayload(Map<String, dynamic>.from(row)))
-              .toList()
-          : const <DeviceSessionInfo>[],
+      sessions: qsDeviceSessionsFromPayload(body['sessions']),
       twoFactorEnabled: body['two_factor_enabled'] == true,
-      recoveryCodesLeft: _intOrNull(body['recovery_codes_left']) ?? 0,
+      recoveryCodesLeft: recoveryLeft < 0 ? 0 : recoveryLeft,
       deletionDeleteAfter: deletion is Map
           ? DateTime.tryParse(_scalarString(deletion['delete_after']) ?? '')
               ?.toLocal()
@@ -857,8 +1124,12 @@ class AccountSecurityApi {
   }
 
   Future<bool> revokeSession(String sessionId) async {
+    if (sessionId.trim().isEmpty) {
+      throw const AccountSecurityApiException(
+          'session_missing', 'الجلسة دي مش موجودة.');
+    }
     final uid = _currentUid;
-    final body = await call('revoke_session', {'session_id': sessionId});
+    final body = await call('revoke_session', {'session_id': sessionId.trim()});
     final wasCurrent = body['was_current'] == true;
     if (wasCurrent && uid != null && uid.isNotEmpty) {
       // Ending your own session revokes this account's device session
@@ -881,7 +1152,7 @@ class AccountSecurityApi {
     final body = await call('totp_enroll_start');
     final secret = _scalarString(body['secret'])?.trim() ?? '';
     final otpauthUrl = _scalarString(body['otpauth_url'])?.trim() ?? '';
-    if (secret.isEmpty || !otpauthUrl.startsWith('otpauth://')) {
+    if (!qsIsValidTotpEnrollment(secret, otpauthUrl)) {
       // Never show an empty/garbled secret as if enrollment could
       // proceed: the member would save an authenticator entry that
       // can never produce a valid code.
@@ -902,28 +1173,34 @@ class AccountSecurityApi {
   }
 
   Future<List<String>> totpEnrollConfirm(String code) async {
-    final body = await call('totp_enroll_confirm', {'code': code});
+    final body =
+        await call('totp_enroll_confirm', {'code': _requireCode(code)});
     return _recoveryCodes(body,
         'اتفعّل التحقق بخطوتين لكن أكواد الاسترداد ما وصلتش. أعد توليدها من إعدادات الأمان.');
   }
 
   Future<void> totpDisable(String code) async {
-    await call('totp_disable', {'code': code});
+    await call('totp_disable', {'code': _requireCode(code)});
   }
 
   Future<List<String>> recoveryRegenerate(String code) async {
-    final body = await call('recovery_regenerate', {'code': code});
+    final body =
+        await call('recovery_regenerate', {'code': _requireCode(code)});
     return _recoveryCodes(
         body, 'تعذر توليد أكواد استرداد جديدة. حاول مرة أخرى.');
   }
 
-  Future<DateTime?> deletionRequest(String confirmEmail,
-      {String? code}) async {
+  Future<DateTime?> deletionRequest(String confirmEmail, {String? code}) async {
+    final normalizedCode = code == null ? null : qsNormalizeSecurityCode(code);
     final body = await call('deletion_request', {
-      'confirm_email': confirmEmail,
-      if (code != null && code.isNotEmpty) 'code': code,
+      'confirm_email': confirmEmail.trim(),
+      if (normalizedCode != null && normalizedCode.isNotEmpty)
+        'code': normalizedCode,
     });
-    return DateTime.tryParse(_scalarString(body['delete_after']) ?? '');
+    // Local like every other deletion date in this client: the raw
+    // UTC value showed the wrong calendar day near midnight.
+    return DateTime.tryParse(_scalarString(body['delete_after']) ?? '')
+        ?.toLocal();
   }
 
   Future<void> deletionCancel() async {
@@ -933,13 +1210,14 @@ class AccountSecurityApi {
   Future<Map<String, dynamic>> backupSnapshot() async {
     final body = await call('backup_snapshot');
     final snapshot = body['snapshot'];
-    if (snapshot is Map) return Map<String, dynamic>.from(snapshot);
+    if (snapshot is Map && snapshot.isNotEmpty) {
+      return Map<String, dynamic>.from(snapshot);
+    }
     throw const AccountSecurityApiException(
         'invalid_backup', 'تعذر تجهيز النسخة الاحتياطية.');
   }
 
-  Future<Map<String, dynamic>> backupRestore(
-      Map<String, dynamic> snapshot,
+  Future<Map<String, dynamic>> backupRestore(Map<String, dynamic> snapshot,
       {bool restoreProfile = false}) {
     return call('backup_restore', {
       'snapshot': snapshot,
@@ -960,9 +1238,14 @@ class AccountSecurityApi {
 Future<void> attachWorkerDeviceHeaders(HttpHeaders headers) async {
   try {
     final api = AccountSecurityApi.instance;
-    headers
-      ..set('x-qs-device-id', await api.deviceId())
-      ..set('x-qs-device-token', await api.sessionToken());
+    // Capture the account once: reading device id and token in two
+    // calls let an account switch between them pair one account's
+    // device with the other's token.
+    final uid = api._currentUid;
+    await api._load();
+    headers.set('x-qs-device-id', await api._deviceIdFor(uid));
+    final token = api._tokenFor(uid);
+    if (token.isNotEmpty) headers.set('x-qs-device-token', token);
   } catch (_) {
     // No handshake on this install yet.
   }

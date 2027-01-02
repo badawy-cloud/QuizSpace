@@ -20,6 +20,47 @@ import '../widgets/community_widgets.dart';
 import '../widgets/parity_widgets.dart';
 import 'public_profile_screen.dart';
 
+/// One row per contact. A duplicated thread row (a server join fan-out, a
+/// retried page) used to render twice under the same [ValueKey], which
+/// Flutter rejects among siblings, and its unread count was counted twice
+/// in the header. The first row wins: the inbox arrives unread-first, so
+/// the first copy is the one the ordering already vouched for. Rows with
+/// no contact id cannot be opened or keyed, so they drop here too.
+List<DmThread> dedupeDmThreads(List<DmThread> threads) {
+  final seen = <String>{};
+  return [
+    for (final thread in threads)
+      if (thread.contact.uid.isNotEmpty && seen.add(thread.contact.uid)) thread,
+  ];
+}
+
+/// One bubble per message id, first copy wins. A page that repeats a row
+/// (or a poll that re-delivers one) must not draw the message twice, and
+/// delete/mark-read keyed by id must not act on a twin.
+List<DmMessage> dedupeDmMessages(List<DmMessage> messages) {
+  final seen = <String>{};
+  return [
+    for (final message in messages)
+      if (message.id.isNotEmpty && seen.add(message.id)) message,
+  ];
+}
+
+/// The header's unread total. A negative count from a malformed row is not
+/// a credit against other threads' unread messages.
+int dmUnreadTotal(List<DmThread> threads) => threads.fold(0,
+    (sum, thread) => sum + (thread.unreadCount > 0 ? thread.unreadCount : 0));
+
+/// Puts a failed delete's message back without touching anything else.
+/// Restoring the whole pre-delete list used to erase whatever landed
+/// while the delete was in flight (a polled message, a just-sent bubble)
+/// and resurrect a different message deleted successfully meanwhile.
+List<DmMessage> restoreDeletedDmMessage(
+    List<DmMessage> current, DmMessage deleted, int index) {
+  if (current.any((message) => message.id == deleted.id)) return current;
+  final at = index.clamp(0, current.length);
+  return [...current.sublist(0, at), deleted, ...current.sublist(at)];
+}
+
 class MessagesScreen extends StatefulWidget {
   const MessagesScreen({
     super.key,
@@ -44,6 +85,13 @@ class _MessagesScreenState extends State<MessagesScreen> {
   DateTime _now = DateTime.now();
   Timer? _poll;
 
+  /// Only the newest load may land. A slow poll finishing after a manual
+  /// refresh (or after returning from a thread) used to overwrite the
+  /// fresher inbox and report its stale unread total to the drawer badge.
+  int _loadGeneration = 0;
+  bool _openingThread = false;
+  bool _openingBlocked = false;
+
   @override
   void initState() {
     super.initState();
@@ -61,6 +109,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
   }
 
   Future<void> _load({bool silent = false}) async {
+    final generation = ++_loadGeneration;
     if (!silent && mounted) {
       setState(() {
         _loading = true;
@@ -69,29 +118,39 @@ class _MessagesScreenState extends State<MessagesScreen> {
     }
     try {
       final result = await widget.repository.loadDmThreads();
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
+      final threads = dedupeDmThreads(result.threads);
       // A silent poll that found the same inbox skips the rebuild; the
       // unread total still reports (the shell ignores an unchanged count).
       final unchanged = silent &&
           !_loading &&
           !_failed &&
           _blocksAvailable == result.blocksAvailable &&
-          _threadsUnchanged(result.threads);
+          _threadsUnchanged(threads);
       if (!unchanged) {
         setState(() {
-          _threads = result.threads;
+          _threads = threads;
           _blocksAvailable = result.blocksAvailable;
           _failed = false;
           _now = DateTime.now();
         });
       }
-      widget.onUnreadChanged?.call(result.unreadTotal);
+      // A malformed negative total must not draw a negative badge.
+      widget.onUnreadChanged
+          ?.call(result.unreadTotal < 0 ? 0 : result.unreadTotal);
     } catch (_) {
       // A silent poll failure keeps the list on screen; the first load
       // failure is the honest error state with a retry.
-      if (!silent && mounted) setState(() => _failed = true);
+      if (!silent && mounted && generation == _loadGeneration) {
+        setState(() => _failed = true);
+      }
     } finally {
-      if (!silent && mounted) setState(() => _loading = false);
+      // The newest load ends the loading state even when it was the
+      // silent one that superseded a manual refresh; a superseded load
+      // must not clear the spinner its replacement still owns.
+      if (mounted && generation == _loadGeneration && _loading) {
+        setState(() => _loading = false);
+      }
     }
   }
 
@@ -123,20 +182,32 @@ class _MessagesScreenState extends State<MessagesScreen> {
   }
 
   Future<void> _openThread(DmThread thread) async {
-    await Navigator.of(context).push(QsRoute(
-      builder: (_) => ConversationScreen(
-        repository: widget.repository,
-        contact: thread.contact,
-      ),
-    ));
+    // A double tap used to stack two copies of the same conversation.
+    if (_openingThread) return;
+    _openingThread = true;
+    try {
+      await Navigator.of(context).push(QsRoute(
+        builder: (_) => ConversationScreen(
+          repository: widget.repository,
+          contact: thread.contact,
+        ),
+      ));
+    } finally {
+      _openingThread = false;
+    }
     if (mounted) _load(silent: true);
   }
 
   Future<void> _openBlocked() async {
+    // A double tap stacked two blocked sheets; unblocking in the top one
+    // left the stale copy underneath still listing that member.
+    if (_openingBlocked) return;
+    _openingBlocked = true;
     List<SocialMember> blocked;
     try {
       blocked = await widget.repository.loadBlockedUsers();
     } catch (error) {
+      _openingBlocked = false;
       if (mounted) {
         _notice(error is MobileSessionException
             ? error.message
@@ -144,17 +215,24 @@ class _MessagesScreenState extends State<MessagesScreen> {
       }
       return;
     }
-    if (!mounted) return;
-    await QsSheet.show<void>(
-      context,
-      builder: (_) => _BlockedSheet(
-        initial: blocked,
-        onUnblock: (member) async {
-          await widget.repository.setUserBlocked(member.uid, blocked: false);
-          if (mounted) _load(silent: true);
-        },
-      ),
-    );
+    if (!mounted) {
+      _openingBlocked = false;
+      return;
+    }
+    try {
+      await QsSheet.show<void>(
+        context,
+        builder: (_) => _BlockedSheet(
+          initial: blocked,
+          onUnblock: (member) async {
+            await widget.repository.setUserBlocked(member.uid, blocked: false);
+            if (mounted) _load(silent: true);
+          },
+        ),
+      );
+    } finally {
+      _openingBlocked = false;
+    }
   }
 
   @override
@@ -211,21 +289,22 @@ class _MessagesViewState extends State<MessagesView> {
   }
 
   List<DmThread> get _visible {
-    final query = _query.trim();
-    if (query.isEmpty) return widget.threads;
-    return widget.threads
+    final threads = dedupeDmThreads(widget.threads);
+    final query = _query.trim().toLowerCase();
+    if (query.isEmpty) return threads;
+    // Latin names and handles search case-insensitively, as typed.
+    return threads
         .where((thread) =>
-            thread.contact.name.contains(query) ||
-            thread.contact.customId.contains(query) ||
-            thread.lastText.contains(query))
+            thread.contact.name.toLowerCase().contains(query) ||
+            thread.contact.customId.toLowerCase().contains(query) ||
+            thread.lastText.toLowerCase().contains(query))
         .toList(growable: false);
   }
 
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final unread =
-        widget.threads.fold(0, (sum, thread) => sum + thread.unreadCount);
+    final unread = dmUnreadTotal(dedupeDmThreads(widget.threads));
     final visible = _visible;
     return QsPaper(
       child: RefreshIndicator(
@@ -274,8 +353,7 @@ class _MessagesViewState extends State<MessagesView> {
                       alignment: Alignment.center,
                       decoration: BoxDecoration(
                         color: t.paperDeep,
-                        borderRadius:
-                            BorderRadius.circular(QsRadius.chip),
+                        borderRadius: BorderRadius.circular(QsRadius.chip),
                         border: Border.all(color: t.lineStrong),
                       ),
                       // It opens the blocked-members list, and it used to be
@@ -306,7 +384,7 @@ class _MessagesViewState extends State<MessagesView> {
                     'يمكن الاتصال أو الخدمة لسه بتتفعّل على السيرفر. اتأكد من الإنترنت وجرّب تاني.',
                 onRetry: () => widget.onRefresh(),
               )
-            else if (widget.threads.isEmpty)
+            else if (dedupeDmThreads(widget.threads).isEmpty)
               const QsEmptyState(
                 icon: Icons.mail_outline_rounded,
                 title: 'لسه مفيش محادثات',
@@ -431,18 +509,29 @@ class _BlockedSheet extends StatefulWidget {
 }
 
 class _BlockedSheetState extends State<_BlockedSheet> {
-  late List<SocialMember> _blocked = widget.initial;
+  // One row per member, however many times the server listed them.
+  late List<SocialMember> _blocked = () {
+    final seen = <String>{};
+    return [
+      for (final member in widget.initial)
+        if (member.uid.isNotEmpty && seen.add(member.uid)) member,
+    ];
+  }();
   final Set<String> _busy = {};
 
   Future<void> _unblock(SocialMember member) async {
-    final confirmed = await confirmBlockChange(
-      context,
-      memberName: member.name,
-      blocking: false,
-    );
-    if (!confirmed || !mounted) return;
+    // Busy from the first tap, not from after the confirm: the button
+    // stayed live while the confirm was up, so a second tap stacked a
+    // second confirm (and a second unblock) for the same member.
+    if (_busy.contains(member.uid)) return;
     setState(() => _busy.add(member.uid));
     try {
+      final confirmed = await confirmBlockChange(
+        context,
+        memberName: member.name,
+        blocking: false,
+      );
+      if (!confirmed || !mounted) return;
       await widget.onUnblock(member);
       if (!mounted) return;
       setState(() {
@@ -564,6 +653,14 @@ class _ConversationScreenState extends State<ConversationScreen> {
   DateTime _now = DateTime.now();
   Timer? _poll;
 
+  /// Bumped by every full load; a poll or older-page fetch that started
+  /// before it must not merge its pre-load snapshot into the new list.
+  int _loadGeneration = 0;
+  bool _markingRead = false;
+  bool _markReadAgain = false;
+  final Set<String> _deletingIds = {};
+  bool _headerBusy = false;
+
   SocialMember get _member => _contact ?? widget.contact;
 
   @override
@@ -591,6 +688,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
       error is MobileSessionException ? error.message : fallback;
 
   Future<void> _load() async {
+    final generation = ++_loadGeneration;
     if (mounted) {
       setState(() {
         _loading = true;
@@ -599,26 +697,47 @@ class _ConversationScreenState extends State<ConversationScreen> {
     }
     try {
       final page = await widget.repository.loadDmMessages(widget.contact.uid);
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _contact = page.contact;
-        _messages = page.messages;
+        _messages = dedupeDmMessages(page.messages);
         _cursorCreatedAt = page.nextCursorCreatedAt;
         _cursorId = page.nextCursorId;
         _now = DateTime.now();
       });
       _markRead();
     } catch (error) {
-      if (mounted) {
+      if (mounted && generation == _loadGeneration) {
         setState(() => _error =
             _errorText(error, 'تعذر تحميل المحادثة دلوقتي. جرّب تاني.'));
       }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _loading = false);
+      }
     }
   }
 
   Future<void> _markRead() async {
+    // One mark in flight; a poll landing meanwhile asks for one more pass
+    // instead of firing a duplicate call for the same messages.
+    if (_markingRead) {
+      _markReadAgain = true;
+      return;
+    }
+    _markingRead = true;
+    try {
+      await _markReadOnce();
+    } finally {
+      _markingRead = false;
+      if (_markReadAgain && mounted) {
+        _markReadAgain = false;
+        _markRead();
+      }
+    }
+  }
+
+  Future<void> _markReadOnce() async {
     // Nothing incoming unread: the thread is already read, so the server
     // call (and its rebuild) would change nothing.
     final unreadIds = {
@@ -650,19 +769,27 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 
   Future<void> _pollLatest() async {
+    final generation = _loadGeneration;
     try {
       final page = await widget.repository.loadDmMessages(widget.contact.uid);
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       final existingById = {for (final m in _messages) m.id: m};
-      final fresh = page.messages
+      // A page repeating a new row must not append it twice.
+      final fresh = dedupeDmMessages(page.messages)
           .where((message) => !existingById.containsKey(message.id))
           .toList(growable: false);
+      final contactChanged = page.contact.uid.isNotEmpty &&
+          (page.contact.name != _member.name ||
+              page.contact.photoUrl != _member.photoUrl ||
+              page.contact.customId != _member.customId ||
+              page.contact.frameId != _member.frameId);
       final readChanged = page.messages.any((message) =>
           message.isMine &&
           message.isRead &&
           existingById[message.id]?.isRead == false);
-      if (fresh.isEmpty && !readChanged) return;
+      if (fresh.isEmpty && !readChanged && !contactChanged) return;
       setState(() {
+        if (contactChanged) _contact = page.contact;
         final byId = {for (final m in page.messages) m.id: m};
         _messages = [
           // Only entries whose read state actually changed are swapped
@@ -689,22 +816,30 @@ class _ConversationScreenState extends State<ConversationScreen> {
     if (_loadingOlder || _cursorId == null || _cursorCreatedAt == null) {
       return;
     }
+    final generation = _loadGeneration;
+    final requestedCursorId = _cursorId;
+    final requestedCursorCreatedAt = _cursorCreatedAt;
     setState(() => _loadingOlder = true);
     try {
       final page = await widget.repository.loadDmMessages(
         widget.contact.uid,
-        cursorCreatedAt: _cursorCreatedAt,
-        cursorId: _cursorId,
+        cursorCreatedAt: requestedCursorCreatedAt,
+        cursorId: requestedCursorId,
       );
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       final known = _messages.map((message) => message.id).toSet();
       setState(() {
         _messages = [
-          ...page.messages.where((message) => !known.contains(message.id)),
+          ...dedupeDmMessages(page.messages)
+              .where((message) => !known.contains(message.id)),
           ..._messages,
         ];
-        _cursorCreatedAt = page.nextCursorCreatedAt;
-        _cursorId = page.nextCursorId;
+        // A cursor that does not advance would offer «رسائل أقدم»
+        // forever, refetching the same page on every tap.
+        final advances = page.nextCursorId != requestedCursorId ||
+            page.nextCursorCreatedAt != requestedCursorCreatedAt;
+        _cursorCreatedAt = advances ? page.nextCursorCreatedAt : null;
+        _cursorId = advances ? page.nextCursorId : null;
       });
     } catch (error) {
       if (mounted) {
@@ -740,9 +875,17 @@ class _ConversationScreenState extends State<ConversationScreen> {
       );
       if (!mounted) return true;
       setState(() {
+        // The poll may already have delivered the server's copy under
+        // its real id while this send was in flight; swapping the local
+        // bubble for it then would draw the message twice.
+        final alreadyDelivered =
+            _messages.any((message) => message.id == sent.id);
         _messages = [
           for (final message in _messages)
-            if (message.id == local.id) sent else message,
+            if (message.id != local.id)
+              message
+            else if (!alreadyDelivered)
+              sent,
         ];
         _now = DateTime.now();
       });
@@ -764,6 +907,11 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 
   Future<void> _retry(DmMessage message) async {
+    // Judge by the row on screen, not the tapped snapshot: a double tap
+    // (bubble retry + actions sheet) used to deliver the same bubble
+    // twice under one idempotency key.
+    final current = _messages.where((row) => row.id == message.id).firstOrNull;
+    if (current == null || current.pending || !current.failed) return;
     setState(() {
       _messages = [
         for (final row in _messages)
@@ -777,6 +925,16 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 
   Future<void> _delete(DmMessage message) async {
+    if (_deletingIds.contains(message.id)) return;
+    _deletingIds.add(message.id);
+    try {
+      await _deleteOnce(message);
+    } finally {
+      _deletingIds.remove(message.id);
+    }
+  }
+
+  Future<void> _deleteOnce(DmMessage message) async {
     if (message.failed || message.pending) {
       setState(() => _messages = [
             for (final row in _messages)
@@ -790,7 +948,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
       body: 'الرسالة هتتشال من المحادثة عندك وعند ${_member.name} نهائيًا.',
     );
     if (!confirmed || !mounted) return;
-    final previous = _messages;
+    final index = _messages.indexWhere((row) => row.id == message.id);
+    if (index < 0) return;
     setState(() => _messages = [
           for (final row in _messages)
             if (row.id != message.id) row,
@@ -800,7 +959,10 @@ class _ConversationScreenState extends State<ConversationScreen> {
       if (mounted) _notice('اتحذفت الرسالة.');
     } catch (error) {
       if (!mounted) return;
-      setState(() => _messages = previous);
+      // Re-insert only this message; restoring the whole old list would
+      // erase arrivals from while the delete was in flight.
+      setState(
+          () => _messages = restoreDeletedDmMessage(_messages, message, index));
       _notice(_errorText(error, 'تعذر حذف الرسالة دلوقتي. جرّب تاني.'));
     }
   }
@@ -824,6 +986,16 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 
   Future<void> _headerActions() async {
+    if (_headerBusy) return;
+    _headerBusy = true;
+    try {
+      await _headerActionsOnce();
+    } finally {
+      _headerBusy = false;
+    }
+  }
+
+  Future<void> _headerActionsOnce() async {
     final action = await showSocialActions(
       context,
       title: _member.name,
@@ -975,7 +1147,13 @@ class _ConversationViewState extends State<ConversationView> {
   @override
   void didUpdateWidget(ConversationView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.messages.length > oldWidget.messages.length) {
+    // Only a message landing at the end pulls the view down; prepending
+    // an older page grows the list too, and used to yank the reader
+    // from the history they just asked for back to the bottom.
+    final appendedAtEnd = widget.messages.isNotEmpty &&
+        (oldWidget.messages.isEmpty ||
+            widget.messages.last.id != oldWidget.messages.last.id);
+    if (appendedAtEnd) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!_scroll.hasClients) return;
         _scroll.animateTo(

@@ -80,7 +80,8 @@ class ProfileStore {
         // account's profile for this one. Before Firebase is ready
         // (cold start, tests) there is no session to compare against
         // and the cached copy still draws, as before.
-        owner = (prefs.getString(_ownerKey) ?? '').trim();
+        final stamped = prefs.get(_ownerKey);
+        owner = stamped is String ? stamped.trim() : '';
         try {
           final signedIn = firebase.FirebaseAuth.instance.currentUser?.uid;
           if (signedIn != null && signedIn.isNotEmpty && signedIn != owner) {
@@ -91,7 +92,8 @@ class ProfileStore {
         }
       }
       if (owner.isEmpty) return null;
-      final raw = prefs.getString(_keyFor(owner));
+      final storedRaw = prefs.get(_keyFor(owner));
+      final raw = storedRaw is String ? storedRaw : null;
       if (raw == null || raw.trim().isEmpty) return null;
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return null;
@@ -136,7 +138,11 @@ class ProfileStore {
       final prefs = await SharedPreferences.getInstance();
       for (final key in prefs.getKeys().toList()) {
         if (key == _legacyKey || key.startsWith(_keyPrefix)) {
-          await prefs.remove(key);
+          // Per key: one removal failing must not spare the remaining
+          // accounts' slots on a sign-out.
+          try {
+            await prefs.remove(key);
+          } catch (_) {}
         }
       }
     } catch (_) {
@@ -156,6 +162,24 @@ class ProfileStore {
     if (user.isEmpty) return;
     final stored = await _load(ownerUid: ownerUid);
     if (stored == null) return;
+    // A row naming a different account (a response that landed after an
+    // account switch, a server mix-up) must not fold its plan, role or
+    // photo into this account's cached envelope. A row with no id, or a
+    // stored envelope with none to compare, merges as before.
+    final rowUid = (user['uid'] ?? user['id'] ?? '').toString().trim();
+    final storedProfile = stored['profile'];
+    final storedUserRow = storedProfile is Map ? storedProfile['user'] : null;
+    final storedUid =
+        ((stored['app_user_uid'] ?? '').toString().trim().isNotEmpty
+                ? stored['app_user_uid']
+                : (storedUserRow is Map
+                    ? (storedUserRow['uid'] ?? storedUserRow['id'] ?? '')
+                    : ''))
+            .toString()
+            .trim();
+    if (rowUid.isNotEmpty && storedUid.isNotEmpty && rowUid != storedUid) {
+      return;
+    }
     final profile = stored['profile'];
     if (profile is! Map) return;
     final envelope = Map<String, dynamic>.from(profile);

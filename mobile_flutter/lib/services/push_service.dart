@@ -23,25 +23,57 @@ const String pushChannelId = 'quizspace_default';
 /// until it exists, FCM falls back to the manifest's default channel.
 const String securityPushChannelId = 'quizspace_security';
 
+/// The first of [keys] whose value is present and non-blank, trimmed.
+/// A plain `??` chain stops at an empty string: a payload carrying
+/// `uid: ''` beside `user_id: <other>` was judged ownerless and drawn
+/// under the wrong account, and `link: ''` hid a usable `url`.
+String pushDataFirstNonEmpty(Map<String, dynamic> data, List<String> keys) {
+  for (final key in keys) {
+    final value = (data[key] ?? '').toString().trim();
+    if (value.isNotEmpty) return value;
+  }
+  return '';
+}
+
+/// The link a push payload points at, whichever key carries it.
+String pushLinkFromData(Map<String, dynamic> data) =>
+    pushDataFirstNonEmpty(data, const ['link', 'url']);
+
 /// The challenge id an approval push carries, or null for any other push.
 /// Reads the explicit data fields first, then the deep link, so a payload
 /// shape change on one side does not silently drop the routing.
 String? approvalChallengeIdFromPushData(Map<String, dynamic> data) {
-  final type = (data['type'] ?? data['category'] ?? '').toString();
+  final type = pushDataFirstNonEmpty(data, const ['type', 'category']);
   final challengeId = (data['challenge_id'] ?? '').toString().trim();
   if (type == 'security_approval' &&
       RegExp(r'^[A-Za-z0-9_-]{1,64}$').hasMatch(challengeId)) {
     return challengeId;
   }
-  final link = (data['link'] ?? data['url'] ?? '').toString();
-  return securityApprovalChallengeIdFromLink(link);
+  return securityApprovalChallengeIdFromLink(pushLinkFromData(data));
+}
+
+/// When the payload says it expires, or null when it does not say.
+/// Accepts an ISO timestamp and a bare epoch (seconds or milliseconds):
+/// FCM data values are strings either way, and an epoch expiry used to
+/// parse as "no expiry", so a dead approval push drew as if live.
+DateTime? pushExpiryFromData(Map<String, dynamic> data) {
+  final raw = (data['expires_at'] ?? '').toString().trim();
+  if (raw.isEmpty) return null;
+  if (RegExp(r'^\d{9,}$').hasMatch(raw)) {
+    final epoch = int.tryParse(raw);
+    if (epoch == null) return null;
+    return DateTime.fromMillisecondsSinceEpoch(
+        raw.length > 11 ? epoch : epoch * 1000,
+        isUtc: true);
+  }
+  return DateTime.tryParse(raw);
 }
 
 /// True when the payload's own expiry has passed. The server is still the
 /// authority (the gate re-fetches pending approvals); this only stops a
 /// stale tray tap from flashing an overlay that is already dead.
 bool pushDataExpired(Map<String, dynamic> data, {DateTime? now}) {
-  final expiresAt = DateTime.tryParse((data['expires_at'] ?? '').toString());
+  final expiresAt = pushExpiryFromData(data);
   if (expiresAt == null) return false;
   return !expiresAt.isAfter(now ?? DateTime.now());
 }
@@ -74,7 +106,7 @@ String? pushTrayTag(
   String? approvalId,
 }) {
   if (approvalId != null) return 'security-approval-$approvalId';
-  final id = (data['notification_id'] ?? data['id'] ?? '').toString().trim();
+  final id = pushDataFirstNonEmpty(data, const ['notification_id', 'id']);
   if (id.isNotEmpty) return 'quizspace-notification-$id';
   final message = (messageId ?? '').trim();
   if (message.isNotEmpty) return 'quizspace-push-$message';
@@ -88,9 +120,9 @@ String? pushTrayTag(
 /// no account are not judged here.
 bool pushPayloadForOtherAccount(Map<String, dynamic> data, String? currentUid) {
   final owner =
-      (data['uid'] ?? data['user_id'] ?? data['owner_uid'] ?? '').toString().trim();
+      pushDataFirstNonEmpty(data, const ['uid', 'user_id', 'owner_uid']);
   if (owner.isEmpty) return false;
-  return owner != (currentUid ?? '');
+  return owner != (currentUid ?? '').trim();
 }
 
 /// A register retry for a token FCM has since replaced must not run:
@@ -238,22 +270,7 @@ class PushService {
       // the same token to the new account and drop the previous
       // account's pending approval request.
       final uid = _currentUid;
-      if (uid != null && uid != _boundUid) {
-        _boundUid = uid;
-        _registered = false;
-        _generation += 1;
-        pendingApprovalChallengeId = null;
-        _bindRetryTimer?.cancel();
-        _registerRetryTimer?.cancel();
-        _bindAttempts = 0;
-        _registerAttempts = 0;
-        // The previous account's tray notifications leave with it on a
-        // direct switch too, not only on sign-out.
-        await _clearTrayNotifications();
-        // A getToken failure here schedules its own retry instead of
-        // leaving the new account unreachable.
-        await _fetchAndRegister();
-      }
+      if (uid != null && uid != _boundUid) await _rebindTo(uid);
       return;
     }
     // A start queued before sign-out runs after stop(): with nobody
@@ -327,17 +344,46 @@ class PushService {
   /// hiccup). Without this the phone stays unreachable until next launch.
   Future<void> ensureRegistered() => _enqueueLifecycle(_ensureRegistered);
 
+  /// Moves a running service to a different signed-in account: the
+  /// previous account's pending approval and tray copies leave, its
+  /// retry timers die, and the same token re-registers for the new
+  /// account. A getToken failure schedules its own retry instead of
+  /// leaving the new account unreachable.
+  Future<void> _rebindTo(String uid) async {
+    _boundUid = uid;
+    _registered = false;
+    _generation += 1;
+    pendingApprovalChallengeId = null;
+    _bindRetryTimer?.cancel();
+    _registerRetryTimer?.cancel();
+    _bindAttempts = 0;
+    _registerAttempts = 0;
+    await _clearTrayNotifications();
+    await _fetchAndRegister();
+  }
+
   Future<void> _ensureRegistered() async {
     if (!_started || !isSupported) return;
-    if (_permissionDenied) {
-      // Back in front is when a settings change shows: re-read the
-      // answer so tray drawing resumes once notifications are allowed.
-      try {
-        final settings =
-            await FirebaseMessaging.instance.getNotificationSettings();
-        _permissionDenied =
-            settings.authorizationStatus == AuthorizationStatus.denied;
-      } catch (_) {}
+    // Nobody signed in: there is no account to register for, and
+    // fetching a token anyway bound it to whoever the server session
+    // still named. stop() owns sign-out; this just refuses to undo it.
+    final uid = _currentUid;
+    if (uid == null) return;
+    // Back in front is when a settings change shows: re-read the
+    // answer either way, so tray drawing resumes once notifications
+    // are allowed and stops once they are revoked in settings.
+    try {
+      final settings =
+          await FirebaseMessaging.instance.getNotificationSettings();
+      _permissionDenied =
+          settings.authorizationStatus == AuthorizationStatus.denied;
+    } catch (_) {}
+    // A switch the auth stream did not deliver as a start() must not
+    // leave the token bound to the previous account just because it
+    // registered successfully for them.
+    if (uid != _boundUid) {
+      await _rebindTo(uid);
+      return;
     }
     if (_registered) return;
     // A manual attempt restarts the backoff budget: the capped retries
@@ -468,8 +514,15 @@ class PushService {
     }
     if (!Platform.isAndroid) return;
     final notification = message.notification;
-    final rawTitle = (notification?.title ?? data['title'] ?? '').toString();
-    final body = (notification?.body ?? data['body'] ?? '').toString();
+    // An empty notification-block title/body must not hide the data
+    // copy beside it (the `??` chain stopped at '').
+    final blockTitle = (notification?.title ?? '').trim();
+    final rawTitle = blockTitle.isNotEmpty
+        ? blockTitle
+        : (data['title'] ?? '').toString();
+    final blockBody = (notification?.body ?? '').trim();
+    final body =
+        blockBody.isNotEmpty ? blockBody : (data['body'] ?? '').toString();
     if (!shouldDrawForegroundPush(
       expired: expired,
       hasNotificationBlock: notification != null,
@@ -484,8 +537,8 @@ class PushService {
     final title = rawTitle.trim().isEmpty ? 'Quiz Space' : rawTitle;
     final link = approvalId != null
         ? securityApprovalLink(approvalId)
-        : (data['link'] ?? data['url'] ?? '').toString();
-    final expiresAt = DateTime.tryParse((data['expires_at'] ?? '').toString());
+        : pushLinkFromData(data);
+    final expiresAt = pushExpiryFromData(data);
     try {
       await _notifications.invokeMethod<bool>('show', <String, Object?>{
         'title': title,
@@ -525,8 +578,9 @@ class PushService {
     return run;
   }
 
-  Future<void> _registerNow(String? token) async {
+  Future<void> _registerNow(String? rawToken) async {
     if (!_started) return;
+    final token = rawToken?.trim();
     if (token == null || token.isEmpty) {
       // No token yet (Play services hiccup): retry instead of staying
       // silently unreachable for the whole session.
@@ -537,6 +591,15 @@ class PushService {
     _bindAttempts = 0;
     final generation = _generation;
     final uid = _currentUid;
+    if (uid == null) {
+      // Signed out (or the session read failed) between start and the
+      // token arriving: registering now binds the token to whoever
+      // the server session still names, not to an account this
+      // service can vouch for. Retry; a real sign-in rebinds anyway.
+      _registered = false;
+      _scheduleRegisterRetry(token);
+      return;
+    }
     bool stale() =>
         !_started || generation != _generation || _currentUid != uid;
     try {
@@ -590,7 +653,7 @@ class PushService {
   /// before verification completes), so a failed bind retries with
   /// backoff instead of leaving the phone unreachable until next launch.
   Future<void> _bindToSecuritySession(String token) async {
-    if (!_started || _token != token) return;
+    if (!_started || _token != token || _currentUid == null) return;
     final generation = _generation;
     final uid = _currentUid;
     try {
@@ -628,8 +691,8 @@ class PushService {
       noteApprovalRequest(approvalId);
       return;
     }
-    final link = message.data['link'] ?? message.data['url'];
-    if (link is String && link.trim().isNotEmpty) {
+    final link = pushLinkFromData(message.data);
+    if (link.isNotEmpty) {
       DeepLinkService.instance.deliver(link);
     }
   }

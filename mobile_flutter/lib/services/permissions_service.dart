@@ -13,6 +13,16 @@ class AppPermissionsService {
   /// system dialogs, and the second answer overwrote the first.
   static Future<bool>? _notificationPromptInFlight;
 
+  /// One native request per permission at a time, across instances: a
+  /// double tap (or two surfaces racing) used to stack two system
+  /// dialogs for camera/photos/install.
+  static final Map<NativePermissionType, Future<bool>> _requestsInFlight = {};
+
+  /// One settings launch at a time; a double tap opened the system
+  /// settings page twice.
+  static Future<void>? _settingsInFlight;
+  static Future<void>? _installSettingsInFlight;
+
   Future<bool> requestNotificationsOnce() async {
     if (await _wasPrompted()) {
       return isGranted(NativePermissionType.notifications);
@@ -47,6 +57,13 @@ class AppPermissionsService {
     if (inFlight != null) return inFlight;
     final prompt = () async {
       try {
+        // A caller whose «prompted?» read raced a just-finished prompt
+        // arrives here after that prompt recorded itself; asking again
+        // would show a second dialog (or an instant denial that
+        // overwrites the first answer). Answer from the grant state.
+        if (await _wasPrompted()) {
+          return isGranted(NativePermissionType.notifications);
+        }
         final granted =
             await _native.request(NativePermissionType.notifications);
         // The dialog was shown and answered (granted or denied): only
@@ -96,12 +113,23 @@ class AppPermissionsService {
   /// A channel failure is a «not granted», not a crash for the caller:
   /// these booleans gate features, and an uncaught PlatformException
   /// took the whole tap down with it.
-  Future<bool> _request(NativePermissionType permission) async {
-    try {
-      return await _native.request(permission);
-    } catch (_) {
-      return false;
-    }
+  Future<bool> _request(NativePermissionType permission) {
+    final inFlight = _requestsInFlight[permission];
+    if (inFlight != null) return inFlight;
+    final request = () async {
+      try {
+        return await _native.request(permission);
+      } catch (_) {
+        return false;
+      }
+    }();
+    _requestsInFlight[permission] = request;
+    unawaited(request.whenComplete(() {
+      if (identical(_requestsInFlight[permission], request)) {
+        _requestsInFlight.remove(permission);
+      }
+    }));
+    return request;
   }
 
   Future<bool> isGranted(NativePermissionType permission) async {
@@ -112,15 +140,35 @@ class AppPermissionsService {
     }
   }
 
-  Future<void> openAppSettings() async {
-    try {
-      await _native.openAppSettings();
-    } catch (_) {}
+  Future<void> openAppSettings() {
+    final inFlight = _settingsInFlight;
+    if (inFlight != null) return inFlight;
+    final opening = () async {
+      try {
+        await _native.openAppSettings();
+      } catch (_) {}
+    }();
+    _settingsInFlight = opening;
+    unawaited(opening.whenComplete(() {
+      if (identical(_settingsInFlight, opening)) _settingsInFlight = null;
+    }));
+    return opening;
   }
 
-  Future<void> openInstallSettings() async {
-    try {
-      await _native.openInstallSettings();
-    } catch (_) {}
+  Future<void> openInstallSettings() {
+    final inFlight = _installSettingsInFlight;
+    if (inFlight != null) return inFlight;
+    final opening = () async {
+      try {
+        await _native.openInstallSettings();
+      } catch (_) {}
+    }();
+    _installSettingsInFlight = opening;
+    unawaited(opening.whenComplete(() {
+      if (identical(_installSettingsInFlight, opening)) {
+        _installSettingsInFlight = null;
+      }
+    }));
+    return opening;
   }
 }
