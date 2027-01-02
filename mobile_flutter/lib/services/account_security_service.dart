@@ -57,13 +57,15 @@ bool qsIsStrongPassword(String password) =>
 /// final say; this only rejects shapes that cannot be an address.
 bool qsIsPlausibleEmail(String email) {
   final value = email.trim();
-  if (value.isEmpty || value.length > 320) return false;
+  // RFC 5321 path limit; longer shapes cannot be delivered to.
+  if (value.isEmpty || value.length > 254) return false;
   if (RegExp(r'\s').hasMatch(value)) return false;
   final parts = value.split('@');
   if (parts.length != 2) return false;
   final local = parts[0];
   final domain = parts[1];
   if (local.isEmpty ||
+      local.length > 64 ||
       local.startsWith('.') ||
       local.endsWith('.') ||
       local.contains('..')) {
@@ -73,6 +75,7 @@ bool qsIsPlausibleEmail(String email) {
   if (labels.length < 2) return false;
   for (final label in labels) {
     if (label.isEmpty ||
+        label.length > 63 ||
         label.startsWith('-') ||
         label.endsWith('-') ||
         !RegExp(r'^[A-Za-z0-9-]+$').hasMatch(label)) {
@@ -282,6 +285,9 @@ class FirebaseAccountSecurityService implements AccountSecurityService {
       // that was removed.
       await user.reload();
     } on firebase.FirebaseAuthException catch (error) {
+      // Switched while reloading: the old account's fate says
+      // nothing about the account now signed in.
+      if (_user?.uid != user.uid) return _infoOf(_user);
       // A deleted/disabled account must not keep rendering from the
       // cached snapshot as if it were live.
       if (error.code == 'user-not-found' ||
@@ -309,6 +315,10 @@ class FirebaseAccountSecurityService implements AccountSecurityService {
     if (user == null || email == null || email.isEmpty) {
       throw const AccountSecurityException(
           'مفيش جلسة دخول نشطة. سجّل دخولك الأول ثم غيّر كلمة المرور.');
+    }
+    if (currentPassword.isEmpty) {
+      throw const AccountSecurityException(
+          'اكتب كلمة المرور الحالية للتأكد إنك صاحب الحساب.');
     }
     // Local guards first: a weak or unchanged password must not burn
     // a re-authentication (or revoke other sessions for a no-op).
@@ -361,13 +371,23 @@ class FirebaseAccountSecurityService implements AccountSecurityService {
     // that instead of a plain failure the member would retry with the
     // old password. A security service that is not switched on (or a
     // build without its configuration) has no device sessions to end.
-    if (_user?.uid != uid) return;
+    if (_user?.uid != uid) {
+      // Calling revoke_others now would end the new account's
+      // sessions, not this one's — but returning silently claimed
+      // a full success while this account's other devices stayed
+      // signed in with the old password's sessions.
+      throw const AccountSecurityException(
+          'اتغيّرت كلمة المرور، لكن تعذر إنهاء جلسات الأجهزة التانية. انهيها من قسم الأجهزة في إعدادات الأمان.');
+    }
     try {
       await (_revokeOtherSessions ??
           AccountSecurityApi.instance.revokeOthers)();
     } on AccountSecurityApiException catch (error) {
-      if (error.code == 'security_not_ready' ||
-          error.code == 'security_config_missing') {
+      // Server not switched on: no device-session system exists to
+      // end. A missing build configuration is different — sessions
+      // may exist (made on the web) and this build cannot end them,
+      // so that is the partial-success warning below, not silence.
+      if (error.code == 'security_not_ready') {
         return;
       }
       throw const AccountSecurityException(
@@ -384,6 +404,14 @@ class FirebaseAccountSecurityService implements AccountSecurityService {
     if (user == null) {
       throw const AccountSecurityException(
           'مفيش جلسة دخول نشطة. سجّل دخولك الأول ثم اطلب رسالة التأكيد.');
+    }
+    if (user.emailVerified) {
+      throw const AccountSecurityException(
+          'بريدك مؤكّد بالفعل. سجّل دخولك على طول.');
+    }
+    if ((user.email ?? '').trim().isEmpty) {
+      throw const AccountSecurityException(
+          'حسابك ملوش بريد إلكتروني مرتبط، فمفيش رسالة تأكيد تتبعت.');
     }
     try {
       _requireStillSignedIn(user.uid);
@@ -408,11 +436,15 @@ class FirebaseAccountSecurityService implements AccountSecurityService {
     try {
       await user.reload();
     } on firebase.FirebaseAuthException catch (error) {
+      // Switched while reloading: answer for the account actually
+      // signed in, not the old account's reload failure.
+      if (_user?.uid != user.uid) return _user?.emailVerified ?? false;
       throw AccountSecurityException(accountSecurityErrorMessage(
         error.code,
         fallback: 'تعذر تحديث حالة التأكيد الآن. حاول مرة أخرى.',
       ));
     } catch (_) {
+      if (_user?.uid != user.uid) return _user?.emailVerified ?? false;
       throw const AccountSecurityException(
           'تعذر تحديث حالة التأكيد الآن. راجع اتصالك وحاول مرة أخرى.');
     }
@@ -468,8 +500,11 @@ class FirebaseAccountSecurityService implements AccountSecurityService {
         email: email.trim(),
         password: password,
       );
-      user = credential.user;
-      if (user == null) {
+      // A null credential user can still leave the transient
+      // session standing as currentUser; capture it so the finally
+      // below signs it back out instead of leaving it live.
+      user = credential.user ?? _user;
+      if (user == null || credential.user == null) {
         throw const AccountSecurityException(
             'تعذر إرسال رسالة التأكيد الآن. حاول مرة أخرى.');
       }

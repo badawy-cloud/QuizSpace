@@ -53,14 +53,31 @@ class ProfileStore {
     }
   }
 
+  /// One id value as a usable string, or null. Only scalars count: an
+  /// empty stamp, a bool, or a nested map/list from a malformed payload
+  /// is no id at all — stringifying it used to file the envelope under
+  /// a garbage key («{...}», «true»), and an empty `owner_uid` shadowed
+  /// a perfectly good `app_user_uid` behind it, dropping the save and
+  /// blinding the load-time owner check.
+  static String? _idValue(Object? value) {
+    if (value is! String && value is! num) return null;
+    final id = value.toString().trim();
+    return id.isEmpty ? null : id;
+  }
+
+  /// The first usable id among [keys] in [map], in order.
+  static String? _firstId(Map<dynamic, dynamic> map, List<String> keys) {
+    for (final key in keys) {
+      final id = _idValue(map[key]);
+      if (id != null) return id;
+    }
+    return null;
+  }
+
   /// The account a stored envelope belongs to: the auth uid the repository
   /// stamped on it, falling back to the app uid inside it.
-  static String? _ownerOf(Map<String, dynamic> envelope) {
-    final owner = (envelope['owner_uid'] ?? envelope['app_user_uid'] ?? '')
-        .toString()
-        .trim();
-    return owner.isEmpty ? null : owner;
-  }
+  static String? _ownerOf(Map<String, dynamic> envelope) =>
+      _firstId(envelope, const ['owner_uid', 'app_user_uid']);
 
   /// The cached envelope for [ownerUid] — and only that account's. With no
   /// uid (Firebase has not restored the session yet on a cold start) the
@@ -118,7 +135,7 @@ class ProfileStore {
       // Only an explicit auth-uid stamp can be compared with the
       // session; an app-uid-only envelope (legacy shape, test seeds)
       // has nothing to compare and saves as before.
-      final authOwner = (envelope['owner_uid'] ?? '').toString().trim();
+      final authOwner = _idValue(envelope['owner_uid']) ?? '';
       if (authOwner.isNotEmpty && !_ownerMaySave(authOwner)) return;
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_keyFor(owner), jsonEncode(envelope));
@@ -166,17 +183,17 @@ class ProfileStore {
     // account switch, a server mix-up) must not fold its plan, role or
     // photo into this account's cached envelope. A row with no id, or a
     // stored envelope with none to compare, merges as before.
-    final rowUid = (user['uid'] ?? user['id'] ?? '').toString().trim();
+    // An empty/malformed `uid` must not shadow a real `id` behind it:
+    // `{'uid': '', 'id': 'app-b'}` used to read as id-less and fold
+    // another account's row straight into this cache.
+    final rowUid = _firstId(user, const ['uid', 'id']) ?? '';
     final storedProfile = stored['profile'];
     final storedUserRow = storedProfile is Map ? storedProfile['user'] : null;
-    final storedUid =
-        ((stored['app_user_uid'] ?? '').toString().trim().isNotEmpty
-                ? stored['app_user_uid']
-                : (storedUserRow is Map
-                    ? (storedUserRow['uid'] ?? storedUserRow['id'] ?? '')
-                    : ''))
-            .toString()
-            .trim();
+    final storedUid = _idValue(stored['app_user_uid']) ??
+        (storedUserRow is Map
+            ? _firstId(storedUserRow, const ['uid', 'id'])
+            : null) ??
+        '';
     if (rowUid.isNotEmpty && storedUid.isNotEmpty && rowUid != storedUid) {
       return;
     }
@@ -184,9 +201,18 @@ class ProfileStore {
     if (profile is! Map) return;
     final envelope = Map<String, dynamic>.from(profile);
     final storedUser = envelope['user'];
+    // The row's own empty/malformed id keys never overwrite the stored
+    // identity: a merged `uid: ''` would blind every later merge check
+    // that reads the user row.
+    final row = Map<String, dynamic>.from(user);
+    for (final key in const ['uid', 'id']) {
+      if (row.containsKey(key) && _idValue(row[key]) == null) {
+        row.remove(key);
+      }
+    }
     envelope['user'] = <String, dynamic>{
       if (storedUser is Map) ...Map<String, dynamic>.from(storedUser),
-      ...user,
+      ...row,
     };
     stored['profile'] = envelope;
     await _save(stored);

@@ -61,6 +61,12 @@ List<DmMessage> restoreDeletedDmMessage(
   return [...current.sublist(0, at), deleted, ...current.sublist(at)];
 }
 
+/// A pending bubble is already on its way to the server: deleting it
+/// locally only hid it until the next poll brought the delivered copy
+/// back, dressed as a message the member thought they had removed.
+/// Only a failed draft (never accepted) or a delivered message deletes.
+bool dmCanDeleteMessage(DmMessage message) => !message.pending;
+
 class MessagesScreen extends StatefulWidget {
   const MessagesScreen({
     super.key,
@@ -92,9 +98,44 @@ class _MessagesScreenState extends State<MessagesScreen> {
   bool _openingThread = false;
   bool _openingBlocked = false;
 
+  /// The account this inbox belongs to. A direct account switch with
+  /// the screen still mounted must not show, open or badge the
+  /// previous account's threads (the notifications list already
+  /// guards this; the inbox did not).
+  String? _ownerUid;
+  bool _ownerCheckScheduled = false;
+
+  String? get _currentUid {
+    try {
+      return widget.repository.currentUser?.uid;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// True when the signed-in account is no longer the inbox's owner:
+  /// the list resets to the new account and reloads, and the caller's
+  /// action (a tap meant for the old account's row) does not run.
+  bool _ownerChanged() {
+    final uid = _currentUid;
+    if (uid == _ownerUid) return false;
+    _ownerUid = uid;
+    if (mounted) {
+      setState(() {
+        _threads = const [];
+        _failed = false;
+        _loading = true;
+      });
+      widget.onUnreadChanged?.call(0);
+    }
+    _load();
+    return true;
+  }
+
   @override
   void initState() {
     super.initState();
+    _ownerUid = _currentUid;
     _load();
     // Inbox polling, the web's 10s metrics rhythm rounded to 15s.
     _poll = Timer.periodic(const Duration(seconds: 15), (_) {
@@ -109,6 +150,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
   }
 
   Future<void> _load({bool silent = false}) async {
+    final ownerAtStart = _currentUid;
     final generation = ++_loadGeneration;
     if (!silent && mounted) {
       setState(() {
@@ -118,7 +160,14 @@ class _MessagesScreenState extends State<MessagesScreen> {
     }
     try {
       final result = await widget.repository.loadDmThreads();
-      if (!mounted || generation != _loadGeneration) return;
+      if (!mounted) return;
+      if (_currentUid != ownerAtStart) {
+        // The account switched under this load: its threads and unread
+        // total belong to the previous account, never to the badge.
+        _ownerChanged();
+        return;
+      }
+      if (generation != _loadGeneration) return;
       final threads = dedupeDmThreads(result.threads);
       // A silent poll that found the same inbox skips the rebuild; the
       // unread total still reports (the shell ignores an unchanged count).
@@ -139,6 +188,10 @@ class _MessagesScreenState extends State<MessagesScreen> {
       widget.onUnreadChanged
           ?.call(result.unreadTotal < 0 ? 0 : result.unreadTotal);
     } catch (_) {
+      if (mounted && _currentUid != ownerAtStart) {
+        _ownerChanged();
+        return;
+      }
       // A silent poll failure keeps the list on screen; the first load
       // failure is the honest error state with a retry.
       if (!silent && mounted && generation == _loadGeneration) {
@@ -182,6 +235,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
   }
 
   Future<void> _openThread(DmThread thread) async {
+    if (_ownerChanged()) return;
     // A double tap used to stack two copies of the same conversation.
     if (_openingThread) return;
     _openingThread = true;
@@ -199,6 +253,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
   }
 
   Future<void> _openBlocked() async {
+    if (_ownerChanged()) return;
     // A double tap stacked two blocked sheets; unblocking in the top one
     // left the stale copy underneath still listing that member.
     if (_openingBlocked) return;
@@ -209,9 +264,8 @@ class _MessagesScreenState extends State<MessagesScreen> {
     } catch (error) {
       _openingBlocked = false;
       if (mounted) {
-        _notice(error is MobileSessionException
-            ? error.message
-            : 'تعذر تحميل قائمة المحظورين دلوقتي. جرّب تاني.');
+        _notice(arabicErrorOrFallback(
+            error, 'تعذر تحميل قائمة المحظورين دلوقتي. جرّب تاني.'));
       }
       return;
     }
@@ -237,7 +291,20 @@ class _MessagesScreenState extends State<MessagesScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Passive switch: the account can change while this screen stays
+    // mounted with nobody tapping it, and the previous account's
+    // threads must not sit on screen until the 15s poll notices.
+    if (_currentUid != _ownerUid && !_ownerCheckScheduled) {
+      _ownerCheckScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _ownerCheckScheduled = false;
+        if (mounted) _ownerChanged();
+      });
+    }
     return MessagesView(
+      // A new owner gets a fresh search field, not the old account's
+      // query filtering their inbox.
+      key: ValueKey(_ownerUid),
       threads: _threads,
       loading: _loading,
       failed: _failed,
@@ -572,9 +639,8 @@ class _BlockedSheetState extends State<_BlockedSheet> {
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(error is MobileSessionException
-              ? error.message
-              : 'تعذر إلغاء الحظر دلوقتي. جرّب تاني.'),
+          content: Text(arabicErrorOrFallback(
+              error, 'تعذر إلغاء الحظر دلوقتي. جرّب تاني.')),
         ));
       }
     } finally {
@@ -687,11 +753,45 @@ class _ConversationScreenState extends State<ConversationScreen> {
   final Set<String> _deletingIds = {};
   bool _headerBusy = false;
 
+  /// The account this conversation belongs to. Polls fetch as whoever
+  /// is signed in now, so after a direct switch they would merge the
+  /// new account's messages into the previous account's thread, and a
+  /// send would go out under the new account from the old thread.
+  String? _ownerUid;
+  bool _ownerCheckScheduled = false;
+
+  String? get _currentUid {
+    try {
+      return widget.repository.currentUser?.uid;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  bool get _ownerGone => _currentUid != _ownerUid;
+
+  /// Leaves the previous account's conversation. Returns true when the
+  /// account changed and the caller's action must not run.
+  bool _leaveIfOwnerChanged() {
+    if (!_ownerGone) return false;
+    if (mounted && Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+    } else if (mounted) {
+      setState(() {
+        _messages = const [];
+        _loading = false;
+        _error = 'اتبدّل الحساب، فالمحادثة دي اتقفلت.';
+      });
+    }
+    return true;
+  }
+
   SocialMember get _member => _contact ?? widget.contact;
 
   @override
   void initState() {
     super.initState();
+    _ownerUid = _currentUid;
     _load();
     _poll = Timer.periodic(const Duration(seconds: 4), (_) {
       if (mounted && !_loading) _pollLatest();
@@ -710,8 +810,10 @@ class _ConversationScreenState extends State<ConversationScreen> {
         .showSnackBar(SnackBar(content: Text(message)));
   }
 
+  // A raw English refusal code from the server must never reach the
+  // member; only its Arabic sentence does.
   String _errorText(Object error, String fallback) =>
-      error is MobileSessionException ? error.message : fallback;
+      arabicErrorOrFallback(error, fallback);
 
   Future<void> _load() async {
     final generation = ++_loadGeneration;
@@ -724,6 +826,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
     try {
       final page = await widget.repository.loadDmMessages(widget.contact.uid);
       if (!mounted || generation != _loadGeneration) return;
+      if (_leaveIfOwnerChanged()) return;
       setState(() {
         _contact = page.contact;
         _messages = dedupeDmMessages(page.messages);
@@ -764,6 +867,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 
   Future<void> _markReadOnce() async {
+    if (_ownerGone) return;
     // Nothing incoming unread: the thread is already read, so the server
     // call (and its rebuild) would change nothing.
     final unreadIds = {
@@ -799,6 +903,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
     try {
       final page = await widget.repository.loadDmMessages(widget.contact.uid);
       if (!mounted || generation != _loadGeneration) return;
+      if (_leaveIfOwnerChanged()) return;
       final existingById = {for (final m in _messages) m.id: m};
       // A page repeating a new row must not append it twice.
       final fresh = dedupeDmMessages(page.messages)
@@ -853,6 +958,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
         cursorId: requestedCursorId,
       );
       if (!mounted || generation != _loadGeneration) return;
+      if (_leaveIfOwnerChanged()) return;
       final known = _messages.map((message) => message.id).toSet();
       setState(() {
         _messages = [
@@ -877,6 +983,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 
   Future<bool> _send(String text) async {
+    if (_leaveIfOwnerChanged()) return false;
     final key = newQuizAttemptKey();
     final local = DmMessage(
       id: 'local-$key',
@@ -899,6 +1006,13 @@ class _ConversationScreenState extends State<ConversationScreen> {
         local.text,
         clientRequestId: local.clientKey ?? newQuizAttemptKey(),
       );
+      if (sent.id.isEmpty) {
+        // A reply with no message id cannot be keyed, deleted or
+        // receipted; dressing it as sent would lose it on the next
+        // dedupe. The bubble stays failed and retryable instead.
+        throw const MobileSessionException(
+            'تعذر إرسال الرسالة دلوقتي. جرّب تاني.');
+      }
       if (!mounted) return true;
       setState(() {
         // The poll may already have delivered the server's copy under
@@ -933,6 +1047,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 
   Future<void> _retry(DmMessage message) async {
+    if (_leaveIfOwnerChanged()) return;
     // Judge by the row on screen, not the tapped snapshot: a double tap
     // (bubble retry + actions sheet) used to deliver the same bubble
     // twice under one idempotency key.
@@ -961,7 +1076,9 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 
   Future<void> _deleteOnce(DmMessage message) async {
-    if (message.failed || message.pending) {
+    if (_leaveIfOwnerChanged()) return;
+    if (!dmCanDeleteMessage(message)) return;
+    if (message.failed) {
       setState(() => _messages = [
             for (final row in _messages)
               if (row.id != message.id) row,
@@ -994,6 +1111,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 
   Future<void> _reportMessage(DmMessage message) async {
+    if (_leaveIfOwnerChanged()) return;
     final choice = await showReportSheet(context, title: 'الإبلاغ عن الرسالة');
     if (choice == null || !mounted) return;
     try {
@@ -1022,6 +1140,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 
   Future<void> _headerActionsOnce() async {
+    if (_leaveIfOwnerChanged()) return;
     final action = await showSocialActions(
       context,
       title: _member.name,
@@ -1094,6 +1213,15 @@ class _ConversationScreenState extends State<ConversationScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Passive switch, as in the inbox: the previous account's
+    // conversation must not stay readable until the next poll.
+    if (_ownerGone && !_ownerCheckScheduled) {
+      _ownerCheckScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _ownerCheckScheduled = false;
+        if (mounted) _leaveIfOwnerChanged();
+      });
+    }
     final t = context.qs;
     return Scaffold(
       backgroundColor: t.paper,
@@ -1212,7 +1340,7 @@ class _ConversationViewState extends State<ConversationView> {
             label: 'إعادة الإرسال',
             danger: false,
           ),
-        if (message.isMine)
+        if (message.isMine && dmCanDeleteMessage(message))
           (
             key: 'delete',
             icon: Icons.delete_outline_rounded,

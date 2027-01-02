@@ -65,6 +65,20 @@ String qsNormalizeSecurityCode(String code) {
       buffer.writeCharCode(0x30 + rune - 0x660);
     } else if (rune >= 0x6F0 && rune <= 0x6F9) {
       buffer.writeCharCode(0x30 + rune - 0x6F0);
+    } else if (rune >= 0xFF10 && rune <= 0xFF19) {
+      // Fullwidth digits, as some keyboards/autofill emit.
+      buffer.writeCharCode(0x30 + rune - 0xFF10);
+    } else if (rune == 0xFEFF ||
+        rune == 0x200B ||
+        rune == 0x200C ||
+        rune == 0x200D ||
+        rune == 0x200E ||
+        rune == 0x200F ||
+        rune == 0x2060) {
+      // Invisible copy-paste passengers (BOM, zero-width and bidi
+      // marks around a code copied from mail/messages): the server
+      // would refuse the code and burn a lockout attempt for them.
+      continue;
     } else if (rune == 0x20 ||
         rune == 0xA0 ||
         rune == 0x2007 ||
@@ -182,6 +196,18 @@ Map<String, dynamic> qsSecurityCallPayload({
       'device_id': deviceId,
       'session_token': sessionToken,
     };
+
+/// Whether [endpoint] may carry the Firebase ID token, the anon key
+/// and the device session token. HTTPS only, except loopback for a
+/// local dev server: a plain-http base URL in a build used to send
+/// all three credentials in cleartext to whatever host was named.
+bool qsSecurityEndpointAllowed(Uri? endpoint) {
+  if (endpoint == null || endpoint.host.isEmpty) return false;
+  if (endpoint.scheme == 'https') return true;
+  if (endpoint.scheme != 'http') return false;
+  final host = endpoint.host.toLowerCase();
+  return host == 'localhost' || host == '127.0.0.1' || host == '::1';
+}
 
 /// What register_session answered: whether this phone must still prove
 /// itself, the number a trusted device must pick, and any scheduled
@@ -422,7 +448,12 @@ List<DeviceSessionInfo> qsDeviceSessionsFromPayload(Object? rows,
   final sessions = <DeviceSessionInfo>[];
   for (final row in rows.whereType<Map>()) {
     final map = Map<String, dynamic>.from(row);
-    if (map['revoked_at'] != null && _scalarString(map['revoked_at']) != null) {
+    // A boolean true is a malformed timestamp but an unambiguous
+    // revocation marker; it used to slip through because only
+    // scalar timestamps counted.
+    if (map['revoked_at'] == true ||
+        (map['revoked_at'] != null &&
+            _scalarString(map['revoked_at']) != null)) {
       continue;
     }
     final parsed = DeviceSessionInfo.fromPayload(map);
@@ -787,7 +818,14 @@ class AccountSecurityApi {
   Future<Map<String, dynamic>> call(String action,
       [Map<String, dynamic> extra = const {}]) async {
     await _load();
-    final user = firebase.FirebaseAuth.instance.currentUser;
+    firebase.User? user;
+    try {
+      user = firebase.FirebaseAuth.instance.currentUser;
+    } catch (_) {
+      // Firebase not initialised: the raw SDK throw escaped every
+      // typed handler in the gate/settings, leaving a dead button.
+      user = null;
+    }
     if (user == null) {
       throw const AccountSecurityApiException(
           'unauthorized', 'سجّل الدخول مرة أخرى.');
@@ -800,7 +838,6 @@ class AccountSecurityApi {
           'إعدادات الاتصال بخدمة الأمان ناقصة في النسخة دي. حدّث التطبيق أو تواصل مع الدعم.');
     }
     final generation = _generation;
-    final sequence = ++_callSeq;
     final deviceId = await _deviceIdFor(user.uid);
     final String? idToken;
     try {
@@ -815,18 +852,18 @@ class AccountSecurityApi {
       throw const AccountSecurityApiException(
           'unauthorized', 'جلستك انتهت. سجّل الدخول مرة أخرى.');
     }
-    if (_currentUid != user.uid) {
-      // The account switched while this call was being prepared: a
-      // sensitive action captured for the old account must not land
-      // (or return its result) under the new one.
+    if (_currentUid != user.uid || generation != _generation) {
+      // The account switched — or this installation was forgotten
+      // (revocation) — while this call was being prepared: a
+      // sensitive action captured for the old account/session must
+      // not dispatch afterwards with the revoked device id, which
+      // could re-register the very session that was just ended.
       throw const AccountSecurityApiException('account_changed',
           'اتغيّر الحساب المسجّل دخوله أثناء العملية. حاول مرة أخرى بالحساب الحالي.');
     }
     final endpoint = Uri.tryParse(
         '${_supabaseUrl.trim().replaceFirst(RegExp(r'/+$'), '')}/functions/v1/account-security');
-    if (endpoint == null ||
-        (endpoint.scheme != 'https' && endpoint.scheme != 'http') ||
-        endpoint.host.isEmpty) {
+    if (!qsSecurityEndpointAllowed(endpoint)) {
       throw const AccountSecurityApiException('security_config_missing',
           'إعدادات الاتصال بخدمة الأمان ناقصة في النسخة دي. حدّث التطبيق أو تواصل مع الدعم.');
     }
@@ -837,9 +874,20 @@ class AccountSecurityApi {
     // [qsIsAmbiguousSecurityAction]).
     var dispatched = false;
     bool ambiguous() => dispatched && qsIsAmbiguousSecurityAction(action);
+    // Sequence at dispatch, not at preparation: a call held up in
+    // getIdToken while a newer call dispatched and stored its token
+    // used to have its own (live, later-rotated) token rejected as
+    // stale, leaving the dead earlier token stored.
+    final sequence = ++_callSeq;
     try {
-      final request =
-          await client.postUrl(endpoint).timeout(const Duration(seconds: 12));
+      final request = await client
+          .postUrl(endpoint!)
+          .timeout(const Duration(seconds: 12));
+      // Never follow a redirect with the Authorization/apikey
+      // headers and the session token in the body: a 3xx from a
+      // proxy or a moved function must surface as an error, not
+      // re-send the credentials to the redirect target.
+      request.followRedirects = false;
       request.headers
         ..set(HttpHeaders.contentTypeHeader, 'application/json')
         ..set(HttpHeaders.acceptHeader, 'application/json')
@@ -967,6 +1015,14 @@ class AccountSecurityApi {
         'location': DateTime.now().timeZoneName,
       });
       final state = SecurityGateState.fromPayload(body);
+      if (uid != null && _currentUid != uid) {
+        // Switched (or signed out) while registering: the old
+        // account's gate state — challenge, match number, scheduled
+        // deletion — must not be applied to the new session. The
+        // gate's queued re-register answers for the new account.
+        throw const AccountSecurityApiException('account_changed',
+            'اتغيّر الحساب المسجّل دخوله أثناء العملية. حاول مرة أخرى بالحساب الحالي.');
+      }
       if (_currentUid == uid &&
           qsLegacyTokenClaimAllowed(body, presentedLegacy: presentedLegacy)) {
         await _claimLegacyToken(uid, generation: generation);
@@ -980,6 +1036,12 @@ class AccountSecurityApi {
         if (uid != null && uid.isNotEmpty) {
           await forgetInstallation(onlyUid: uid);
         }
+        if (uid != null && _currentUid != uid) {
+          // Revoked account already left: reporting `revoked` now
+          // would sign the new account out for the old one's fate.
+          throw const AccountSecurityApiException('account_changed',
+              'اتغيّر الحساب المسجّل دخوله أثناء العملية. حاول مرة أخرى بالحساب الحالي.');
+        }
         return const SecurityGateState(
           twoFactorEnabled: false,
           trusted: false,
@@ -988,6 +1050,10 @@ class AccountSecurityApi {
         );
       }
       if (error.code == 'account_deleted') rethrow;
+      if (uid != null && _currentUid != uid) {
+        throw const AccountSecurityApiException('account_changed',
+            'اتغيّر الحساب المسجّل دخوله أثناء العملية. حاول مرة أخرى بالحساب الحالي.');
+      }
       await _load();
       return securityGateFailureState(
         code: error.code,
@@ -995,6 +1061,10 @@ class AccountSecurityApi {
         hasToken: _hasTokenFor(uid),
       );
     } catch (_) {
+      if (uid != null && _currentUid != uid) {
+        throw const AccountSecurityApiException('account_changed',
+            'اتغيّر الحساب المسجّل دخوله أثناء العملية. حاول مرة أخرى بالحساب الحالي.');
+      }
       // Firebase/keystore unavailable (or any surprise): same rule as a
       // transient failure — a proven installation browses on, an
       // unproven one waits at the retry door.
@@ -1063,6 +1133,12 @@ class AccountSecurityApi {
   }
 
   Future<String> pollChallenge(String challengeId) async {
+    if (challengeId.trim().isEmpty) {
+      // Polling '' every few seconds could never resolve and kept
+      // the gate spinning instead of re-registering.
+      throw const AccountSecurityApiException(
+          'challenge_missing', 'طلب الموافقة انتهى أو مش موجود.');
+    }
     final body =
         await call('poll_challenge', {'challenge_id': challengeId.trim()});
     return qsPollChallengeStatus(body['status']);
@@ -1079,12 +1155,21 @@ class AccountSecurityApi {
   /// phone has passed verification grants nothing.
   Future<void> registerPushToken(String token,
       {required String platform}) async {
-    await call('register_push_token', {'token': token, 'platform': platform});
+    if (token.trim().isEmpty) {
+      throw const AccountSecurityApiException(
+          'push_token_missing', 'تعذر ربط إشعارات الجهاز. حاول مرة أخرى.');
+    }
+    await call('register_push_token',
+        {'token': token.trim(), 'platform': platform});
   }
 
   Future<void> unregisterPushToken(String token,
       {required String platform}) async {
-    await call('unregister_push_token', {'token': token, 'platform': platform});
+    // Nothing to remove: a blank token during sign-out must not
+    // fail the sign-out path with a server refusal.
+    if (token.trim().isEmpty) return;
+    await call('unregister_push_token',
+        {'token': token.trim(), 'platform': platform});
   }
 
   Future<void> resolveApproval(String challengeId,
@@ -1191,7 +1276,19 @@ class AccountSecurityApi {
   }
 
   Future<DateTime?> deletionRequest(String confirmEmail, {String? code}) async {
+    if (confirmEmail.trim().isEmpty) {
+      throw const AccountSecurityApiException(
+          'invalid_email', 'اكتب بريدك الإلكتروني للتأكيد الأول.');
+    }
     final normalizedCode = code == null ? null : qsNormalizeSecurityCode(code);
+    if (normalizedCode != null &&
+        normalizedCode.isNotEmpty &&
+        normalizedCode.length < 6) {
+      // Same lockout protection as verifyCode: a short code sent
+      // alongside a mistyped email burned a verification attempt.
+      throw const AccountSecurityApiException(
+          'invalid_code', 'اكتب الكود كامل الأول (6 خانات على الأقل).');
+    }
     final body = await call('deletion_request', {
       'confirm_email': confirmEmail.trim(),
       if (normalizedCode != null && normalizedCode.isNotEmpty)
@@ -1218,7 +1315,11 @@ class AccountSecurityApi {
   }
 
   Future<Map<String, dynamic>> backupRestore(Map<String, dynamic> snapshot,
-      {bool restoreProfile = false}) {
+      {bool restoreProfile = false}) async {
+    if (snapshot.isEmpty) {
+      throw const AccountSecurityApiException(
+          'invalid_backup', 'النسخة الاحتياطية دي فاضية أو مش صالحة للاسترداد.');
+    }
     return call('backup_restore', {
       'snapshot': snapshot,
       'restore_profile': restoreProfile,
@@ -1242,9 +1343,18 @@ Future<void> attachWorkerDeviceHeaders(HttpHeaders headers) async {
     // calls let an account switch between them pair one account's
     // device with the other's token.
     final uid = api._currentUid;
+    // Signed out: no handshake at all. The shared device id alone
+    // still names this installation to the worker for a request
+    // that has no account behind it.
+    if (uid == null || uid.isEmpty) return;
     await api._load();
-    headers.set('x-qs-device-id', await api._deviceIdFor(uid));
+    final deviceId = await api._deviceIdFor(uid);
+    // Switched while loading: attaching the captured account's
+    // device/token to a request now made for the new account would
+    // pair the new session with the old account's credential.
+    if (api._currentUid != uid) return;
     final token = api._tokenFor(uid);
+    headers.set('x-qs-device-id', deviceId);
     if (token.isNotEmpty) headers.set('x-qs-device-token', token);
   } catch (_) {
     // No handshake on this install yet.

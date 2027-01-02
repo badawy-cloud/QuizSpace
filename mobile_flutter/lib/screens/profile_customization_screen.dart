@@ -28,6 +28,47 @@ import 'store_screen.dart';
 /// verification badge, name/bio/location, gender/birthdate and the social
 /// visibility toggle. Everything saves through the same Edge doors the
 /// profile screen uses; nothing here invents a second write path.
+/// A stored birthdate the date picker can actually open on. A
+/// malformed or future value (a bad server row, a clock-skewed
+/// write) used to reach `showDatePicker` as an initial date outside
+/// its first/last bounds, which asserts and crashes the tap; it is
+/// treated as unset instead, and saving writes it back empty rather
+/// than re-storing the impossible date.
+DateTime? profileBirthdateOrNull(String value, {DateTime? now}) {
+  final parsed = DateTime.tryParse(value.trim());
+  if (parsed == null) return null;
+  final today = now ?? DateTime.now();
+  final date = DateTime(parsed.year, parsed.month, parsed.day);
+  if (date.isBefore(DateTime(1900)) ||
+      date.isAfter(DateTime(today.year, today.month, today.day))) {
+    return null;
+  }
+  return date;
+}
+
+/// One choice per frame id. A duplicated catalog row rendered the
+/// same frame twice, and a row with no id counted as owned (its id
+/// equals the empty active frame) and tapping it unequipped the
+/// member's frame instead of equipping anything.
+List<StoreItem> dedupeProfileFrames(List<StoreItem> frames) {
+  final seen = <String>{};
+  return [
+    for (final frame in frames)
+      if (frame.id.isNotEmpty && seen.add(frame.id)) frame,
+  ];
+}
+
+/// One choice per badge id; a blank-id badge duplicated the
+/// «بدون علامة» choice under a different label.
+List<VerificationBadgeOption> dedupeVerificationBadges(
+    List<VerificationBadgeOption> badges) {
+  final seen = <String>{};
+  return [
+    for (final badge in badges)
+      if (badge.id.isNotEmpty && seen.add(badge.id)) badge,
+  ];
+}
+
 class ProfileCustomizationScreen extends StatefulWidget {
   const ProfileCustomizationScreen({super.key, required this.repository});
 
@@ -49,6 +90,56 @@ class _ProfileCustomizationScreenState
   ProfileImageKind? _uploadKind;
   bool _savingFields = false;
 
+  /// True from the first tap on a photo door until the upload
+  /// settles. [_uploadKind] only rose after the picker and crop, so
+  /// a second tap meanwhile stacked a second picker/crop (or a
+  /// preset save raced the upload and the slower one won the photo).
+  bool _pickingImage = false;
+
+  /// One equip/badge save at a time: rapid taps on two frames fired
+  /// both saves and whichever answer landed last painted the
+  /// profile, even when the server had stored the other one.
+  bool _equippingFrame = false;
+  bool _equippingQuizFrame = false;
+  bool _pickingBadge = false;
+
+  /// The account this form belongs to. A direct account switch with
+  /// the screen still mounted must not show the previous account's
+  /// fields, let alone save them onto the new account.
+  String? _ownerUid;
+  bool _ownerCheckScheduled = false;
+
+  String? get _currentUid {
+    try {
+      return widget.repository.currentUser?.uid;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  bool get _ownerGone => _currentUid != _ownerUid;
+
+  /// True when the signed-in account is no longer the form's owner:
+  /// everything resets to the new account and reloads, and the
+  /// caller's action does not run.
+  bool _ownerChanged() {
+    if (!_ownerGone) return false;
+    _ownerUid = _currentUid;
+    if (mounted) {
+      setState(() {
+        _profile = null;
+        _badges = null;
+        _frames = const [];
+        _pendingOnboarding = null;
+        _note = null;
+        _error = null;
+        _loading = true;
+      });
+    }
+    _load();
+    return true;
+  }
+
   /// Onboarding answers captured locally at sign-up, waiting for the
   /// account fields that now exist. Prefilled, saved with the form, then
   /// cleared from the device.
@@ -57,10 +148,12 @@ class _ProfileCustomizationScreenState
   @override
   void initState() {
     super.initState();
+    _ownerUid = _currentUid;
     _load();
   }
 
   Future<void> _load() async {
+    final ownerAtStart = _currentUid;
     setState(() {
       _loading = _profile == null;
       _error = null;
@@ -74,6 +167,12 @@ class _ProfileCustomizationScreenState
       final pending = await const OnboardingStore()
           .answersFor(widget.repository.currentUser?.email);
       if (!mounted) return;
+      if (_currentUid != ownerAtStart) {
+        // The account switched under this load: this profile (and
+        // the form built from it) belongs to the previous account.
+        _ownerChanged();
+        return;
+      }
       setState(() {
         _profile = profile;
         _loading = false;
@@ -100,29 +199,54 @@ class _ProfileCustomizationScreenState
       final badges = await badgesFuture;
       final frames = await framesFuture;
       if (!mounted) return;
+      if (_currentUid != ownerAtStart) {
+        _ownerChanged();
+        return;
+      }
       setState(() {
-        _badges = badges;
-        _frames = frames;
+        _badges = badges == null
+            ? null
+            : VerificationBadgesResult(
+                eligible: badges.eligible,
+                activeBadgeId: badges.activeBadgeId,
+                badges: dedupeVerificationBadges(badges.badges),
+              );
+        _frames = dedupeProfileFrames(frames);
       });
     } catch (error) {
       if (!mounted) return;
+      if (_currentUid != ownerAtStart) {
+        _ownerChanged();
+        return;
+      }
       setState(() {
         _loading = false;
-        _error = error is MobileSessionException
-            ? error.message
-            : 'تعذر تحميل ملفك. تحقق من الاتصال وحاول مرة أخرى.';
+        _error = arabicErrorOrFallback(
+            error, 'تعذر تحميل ملفك. تحقق من الاتصال وحاول مرة أخرى.');
       });
     }
   }
 
   void _showNote(String message) {
-    if (!mounted) return;
+    // A result earned under the previous account is not announced
+    // over the new account's form.
+    if (!mounted || _ownerGone) return;
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _pickImage(ProfileImageKind kind) async {
-    if (_uploadKind != null) return;
+    if (_ownerChanged()) return;
+    if (_pickingImage || _uploadKind != null) return;
+    _pickingImage = true;
+    try {
+      await _pickImageOnce(kind);
+    } finally {
+      _pickingImage = false;
+    }
+  }
+
+  Future<void> _pickImageOnce(ProfileImageKind kind) async {
     final FilePickerResult? picked;
     try {
       picked = await FilePicker.pickFiles(
@@ -155,6 +279,7 @@ class _ProfileCustomizationScreenState
       builder: (_) => ProfileCropSheet(bytes: bytes, kind: kind),
     );
     if (cropped == null || !mounted) return;
+    if (_ownerChanged()) return;
     setState(() => _uploadKind = kind);
     try {
       final prepared = await shrinkProfileImagePng(
@@ -180,6 +305,7 @@ class _ProfileCustomizationScreenState
           : await widget.repository
               .updateOwnProfile(coverUrl: upload.publicUrl);
       if (!mounted) return;
+      if (_ownerChanged()) return;
       setState(() {
         _profile = _profile?.copyWith(
           photoUrl: kind == ProfileImageKind.avatar
@@ -194,15 +320,18 @@ class _ProfileCustomizationScreenState
           ? 'اتغيّرت صورتك.'
           : 'اتغيّر غلاف حسابك.');
     } catch (error) {
-      _showNote(error is MobileSessionException
-          ? error.message
-          : 'تعذر رفع الصورة. صورتك الحالية ما اتغيرتش، حاول مرة أخرى.');
+      _showNote(arabicErrorOrFallback(
+          error, 'تعذر رفع الصورة. صورتك الحالية ما اتغيرتش، حاول مرة أخرى.'));
     } finally {
       if (mounted) setState(() => _uploadKind = null);
     }
   }
 
   Future<void> _saveFields(CustomizationFields fields) async {
+    if (_ownerChanged()) return;
+    // The button disables on rebuild, but two taps in one frame both
+    // reached here and wrote the profile twice.
+    if (_savingFields) return;
     setState(() => _savingFields = true);
     try {
       final user = await widget.repository.updateOwnProfile(
@@ -218,6 +347,7 @@ class _ProfileCustomizationScreenState
         socialVisible: fields.socialVisible,
       );
       if (!mounted) return;
+      if (_ownerChanged()) return;
       setState(() {
         _profile = _profile?.copyWith(
           name: (user['name'] ?? fields.name).toString(),
@@ -234,9 +364,8 @@ class _ProfileCustomizationScreenState
       await const OnboardingStore().clearAnswers();
       _showNote('اتحفظ تخصيص ملفك.');
     } catch (error) {
-      _showNote(error is MobileSessionException
-          ? error.message
-          : 'تعذر حفظ بياناتك. حاول مرة أخرى.');
+      _showNote(arabicErrorOrFallback(
+          error, 'تعذر حفظ بياناتك. حاول مرة أخرى.'));
       rethrow;
     } finally {
       if (mounted) setState(() => _savingFields = false);
@@ -246,13 +375,15 @@ class _ProfileCustomizationScreenState
   /// A catalog preset saves through the same profile door as an upload;
   /// the Edge allowlist carries the exact preset paths.
   Future<void> _applyPreset(ProfileImageKind kind, String url) async {
-    if (_uploadKind != null) return;
+    if (_ownerChanged()) return;
+    if (_pickingImage || _uploadKind != null) return;
     setState(() => _uploadKind = kind);
     try {
       final user = kind == ProfileImageKind.avatar
           ? await widget.repository.updateOwnProfile(photoUrl: url)
           : await widget.repository.updateOwnProfile(coverUrl: url);
       if (!mounted) return;
+      if (_ownerChanged()) return;
       setState(() {
         _profile = _profile?.copyWith(
           photoUrl: kind == ProfileImageKind.avatar
@@ -267,55 +398,64 @@ class _ProfileCustomizationScreenState
           ? 'اتغيّرت صورتك للشخصية الجاهزة.'
           : 'اتغيّر غلافك للغلاف الجاهز.');
     } catch (error) {
-      _showNote(error is MobileSessionException
-          ? error.message
-          : 'تعذر تطبيق الاختيار الجاهز. صورتك الحالية ما اتغيرتش.');
+      _showNote(arabicErrorOrFallback(
+          error, 'تعذر تطبيق الاختيار الجاهز. صورتك الحالية ما اتغيرتش.'));
     } finally {
       if (mounted) setState(() => _uploadKind = null);
     }
   }
 
   Future<void> _equipFrame(String frameId) async {
+    if (_ownerChanged() || _equippingFrame) return;
+    _equippingFrame = true;
     try {
       if (frameId.isEmpty) {
         await widget.repository.unequipFrame();
       } else {
         await widget.repository.equipFrame(frameId);
       }
-      if (mounted) {
-        setState(() => _profile = _profile?.copyWith(activeFrameId: frameId));
-      }
+      if (!mounted || _ownerChanged()) return;
+      setState(() => _profile = _profile?.copyWith(activeFrameId: frameId));
       _showNote('اتحدّث إطار صورتك.');
     } catch (error) {
-      _showNote(error is MobileSessionException
-          ? error.message
-          : 'تعذر تجهيز الإطار. حاول مرة أخرى.');
+      if (!_ownerGone) {
+        _showNote(arabicErrorOrFallback(
+            error, 'تعذر تجهيز الإطار. حاول مرة أخرى.'));
+      }
+    } finally {
+      _equippingFrame = false;
     }
   }
 
   Future<void> _equipQuizFrame(String frameId) async {
+    if (_ownerChanged() || _equippingQuizFrame) return;
+    _equippingQuizFrame = true;
     try {
       if (frameId.isEmpty) {
         await widget.repository.unequipQuizFrame();
       } else {
         await widget.repository.equipQuizFrame(frameId);
       }
-      if (mounted) {
-        setState(
-            () => _profile = _profile?.copyWith(activeQuizFrameId: frameId));
-      }
+      if (!mounted || _ownerChanged()) return;
+      setState(
+          () => _profile = _profile?.copyWith(activeQuizFrameId: frameId));
       _showNote('اتحدّث إطار بطاقات اختباراتك.');
     } catch (error) {
-      _showNote(error is MobileSessionException
-          ? error.message
-          : 'تعذر تجهيز إطار البطاقات. حاول مرة أخرى.');
+      if (!_ownerGone) {
+        _showNote(arabicErrorOrFallback(
+            error, 'تعذر تجهيز إطار البطاقات. حاول مرة أخرى.'));
+      }
+    } finally {
+      _equippingQuizFrame = false;
     }
   }
 
   Future<void> _pickBadge(String? badgeId) async {
+    if (_ownerChanged() || _pickingBadge) return;
+    _pickingBadge = true;
     try {
       await widget.repository.setVerificationBadge(badgeId);
-      if (!mounted) return;
+      if (!mounted || _ownerChanged()) return;
       setState(() {
         _profile = _profile?.copyWith(activeVerificationBadgeId: badgeId ?? '');
         final badges = _badges;
@@ -331,14 +471,26 @@ class _ProfileCustomizationScreenState
           ? 'اتشالت علامة التوثيق من جنب اسمك.'
           : 'اتحفظت علامة التوثيق.');
     } catch (error) {
-      _showNote(error is MobileSessionException
-          ? error.message
-          : 'تعذر حفظ علامة التوثيق. حاول مرة أخرى.');
+      if (!_ownerGone) {
+        _showNote(arabicErrorOrFallback(
+            error, 'تعذر حفظ علامة التوثيق. حاول مرة أخرى.'));
+      }
+    } finally {
+      _pickingBadge = false;
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    // Passive switch: the previous account's fields must not stay on
+    // screen (or be saved) until somebody taps something.
+    if (_ownerGone && !_ownerCheckScheduled) {
+      _ownerCheckScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _ownerCheckScheduled = false;
+        if (mounted) _ownerChanged();
+      });
+    }
     final t = context.qs;
     return Scaffold(
       backgroundColor: t.paper,
@@ -362,6 +514,11 @@ class _ProfileCustomizationScreenState
                     ),
                   )
                 : ProfileCustomizationView(
+                    // A new owner gets fresh field controllers; the
+                    // view's state otherwise kept the previous
+                    // account's typed name/handle/bio over the new
+                    // profile.
+                    key: ValueKey('${_ownerUid ?? ''}|${_profile!.id}'),
                     profile: _profile!,
                     badges: _badges,
                     frames: _frames,
@@ -517,7 +674,7 @@ class _ProfileCustomizationViewState extends State<ProfileCustomizationView> {
     final birthdate = profile.birthdate.isNotEmpty
         ? profile.birthdate
         : widget.pendingBirthdate;
-    _birthdate = DateTime.tryParse(birthdate);
+    _birthdate = profileBirthdateOrNull(birthdate);
     _socialVisible = profile.socialVisible;
   }
 
@@ -612,9 +769,8 @@ class _ProfileCustomizationViewState extends State<ProfileCustomizationView> {
       setState(() {
         _checkingHandle = false;
         _handleOk = false;
-        _handleNote = error is MobileSessionException
-            ? error.message
-            : 'تعذر التأكد من المعرف دلوقتي. جرّب تاني.';
+        _handleNote = arabicErrorOrFallback(
+            error, 'تعذر التأكد من المعرف دلوقتي. جرّب تاني.');
       });
     }
   }

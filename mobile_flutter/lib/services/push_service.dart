@@ -29,7 +29,15 @@ const String securityPushChannelId = 'quizspace_security';
 /// under the wrong account, and `link: ''` hid a usable `url`.
 String pushDataFirstNonEmpty(Map<String, dynamic> data, List<String> keys) {
   for (final key in keys) {
-    final value = (data[key] ?? '').toString().trim();
+    // Scalars only: a map/list/bool value stringified into a bogus
+    // uid ("true", "{...}") that judged the push another account's,
+    // or a bogus link the router then chased.
+    final raw = data[key];
+    final value = switch (raw) {
+      final String s => s.trim(),
+      final num n when n.isFinite => n.toString(),
+      _ => '',
+    };
     if (value.isNotEmpty) return value;
   }
   return '';
@@ -44,7 +52,7 @@ String pushLinkFromData(Map<String, dynamic> data) =>
 /// shape change on one side does not silently drop the routing.
 String? approvalChallengeIdFromPushData(Map<String, dynamic> data) {
   final type = pushDataFirstNonEmpty(data, const ['type', 'category']);
-  final challengeId = (data['challenge_id'] ?? '').toString().trim();
+  final challengeId = pushDataFirstNonEmpty(data, const ['challenge_id']);
   if (type == 'security_approval' &&
       RegExp(r'^[A-Za-z0-9_-]{1,64}$').hasMatch(challengeId)) {
     return challengeId;
@@ -57,13 +65,24 @@ String? approvalChallengeIdFromPushData(Map<String, dynamic> data) {
 /// FCM data values are strings either way, and an epoch expiry used to
 /// parse as "no expiry", so a dead approval push drew as if live.
 DateTime? pushExpiryFromData(Map<String, dynamic> data) {
-  final raw = (data['expires_at'] ?? '').toString().trim();
+  final raw = pushDataFirstNonEmpty(data, const ['expires_at']);
   if (raw.isEmpty) return null;
   if (RegExp(r'^\d{9,}$').hasMatch(raw)) {
-    final epoch = int.tryParse(raw);
-    if (epoch == null) return null;
-    return DateTime.fromMillisecondsSinceEpoch(
-        raw.length > 11 ? epoch : epoch * 1000,
+    // Seconds (<=11 digits), milliseconds (12-13), then
+    // microseconds/nanoseconds truncated to milliseconds. A
+    // 16-digit microsecond expiry used to read as milliseconds in
+    // the year 55000, so a dead approval push never expired
+    // locally; a >19-digit value overflowed int parsing into
+    // "no expiry" the same way.
+    final millis = raw.length <= 11
+        ? int.parse(raw) * 1000
+        : int.parse(raw.length <= 13 ? raw : raw.substring(0, 13));
+    return DateTime.fromMillisecondsSinceEpoch(millis, isUtc: true);
+  }
+  if (RegExp(r'^\d{9,11}\.\d+$').hasMatch(raw)) {
+    final seconds = double.tryParse(raw);
+    if (seconds == null || !seconds.isFinite) return null;
+    return DateTime.fromMillisecondsSinceEpoch((seconds * 1000).round(),
         isUtc: true);
   }
   return DateTime.tryParse(raw);
@@ -111,6 +130,19 @@ String? pushTrayTag(
   final message = (messageId ?? '').trim();
   if (message.isNotEmpty) return 'quizspace-push-$message';
   return null;
+}
+
+/// The channel a foreground-drawn push lands on. An approval push
+/// always uses the security channel: trusting the payload's channel
+/// let a server payload naming the general channel bury a sign-in
+/// request under the member's muted general notices.
+String pushForegroundChannelId({
+  required String? approvalId,
+  required String? payloadChannelId,
+}) {
+  if (approvalId != null) return securityPushChannelId;
+  final channel = (payloadChannelId ?? '').trim();
+  return channel.isNotEmpty ? channel : pushChannelId;
 }
 
 /// True when the payload names an account that is not the signed-in one.
@@ -221,6 +253,13 @@ class PushService {
   Timer? _registerRetryTimer;
   int _registerAttempts = 0;
   bool _registered = false;
+
+  /// Whether the token is bound to the security device session.
+  /// Tracked apart from [_registered]: once the bind retries ran
+  /// out, ensureRegistered saw "registered" and never re-bound, so
+  /// approval pushes stayed unreachable until relaunch even though
+  /// general pushes worked.
+  bool _securityBound = false;
 
   /// True when the last permission answer was an explicit denial, so a
   /// foreground push is not drawn into a tray the system will suppress.
@@ -352,6 +391,7 @@ class PushService {
   Future<void> _rebindTo(String uid) async {
     _boundUid = uid;
     _registered = false;
+    _securityBound = false;
     _generation += 1;
     pendingApprovalChallengeId = null;
     _bindRetryTimer?.cancel();
@@ -367,8 +407,7 @@ class PushService {
     // Nobody signed in: there is no account to register for, and
     // fetching a token anyway bound it to whoever the server session
     // still named. stop() owns sign-out; this just refuses to undo it.
-    final uid = _currentUid;
-    if (uid == null) return;
+    if (_currentUid == null) return;
     // Back in front is when a settings change shows: re-read the
     // answer either way, so tray drawing resumes once notifications
     // are allowed and stops once they are revoked in settings.
@@ -378,6 +417,10 @@ class PushService {
       _permissionDenied =
           settings.authorizationStatus == AuthorizationStatus.denied;
     } catch (_) {}
+    // Re-read after the await: an account switch during the settings
+    // read used to rebind to the account captured before it.
+    final uid = _currentUid;
+    if (uid == null) return;
     // A switch the auth stream did not deliver as a start() must not
     // leave the token bound to the previous account just because it
     // registered successfully for them.
@@ -385,7 +428,16 @@ class PushService {
       await _rebindTo(uid);
       return;
     }
-    if (_registered) return;
+    if (_registered) {
+      // General registration landed but the security bind gave up:
+      // resume is the retry door for approval pushes.
+      final token = _token;
+      if (!_securityBound && token != null && token.isNotEmpty) {
+        _bindAttempts = 0;
+        await _bindToSecuritySession(token);
+      }
+      return;
+    }
     // A manual attempt restarts the backoff budget: the capped retries
     // may have run out while the phone was offline for a long stretch.
     _registerAttempts = 0;
@@ -415,6 +467,7 @@ class PushService {
     _generation += 1;
     _started = false;
     _registered = false;
+    _securityBound = false;
     _token = null;
     _boundUid = null;
     // The previous account's approval request must not greet the next
@@ -519,10 +572,11 @@ class PushService {
     final blockTitle = (notification?.title ?? '').trim();
     final rawTitle = blockTitle.isNotEmpty
         ? blockTitle
-        : (data['title'] ?? '').toString();
+        : pushDataFirstNonEmpty(data, const ['title']);
     final blockBody = (notification?.body ?? '').trim();
-    final body =
-        blockBody.isNotEmpty ? blockBody : (data['body'] ?? '').toString();
+    final body = blockBody.isNotEmpty
+        ? blockBody
+        : pushDataFirstNonEmpty(data, const ['body']);
     if (!shouldDrawForegroundPush(
       expired: expired,
       hasNotificationBlock: notification != null,
@@ -543,8 +597,10 @@ class PushService {
       await _notifications.invokeMethod<bool>('show', <String, Object?>{
         'title': title,
         'body': body,
-        'channelId': notification?.android?.channelId ??
-            (approvalId != null ? securityPushChannelId : pushChannelId),
+        'channelId': pushForegroundChannelId(
+          approvalId: approvalId,
+          payloadChannelId: notification?.android?.channelId,
+        ),
         'link': link.isEmpty ? null : link,
         // Native builds that know these fields expire the tray copy with
         // the challenge and keep its details off the lock screen; older
@@ -572,11 +628,14 @@ class PushService {
   /// the live one; queued, the refreshed token always lands last.
   Future<void> _registerQueue = Future<void>.value();
 
-  Future<void> _register(String? token) {
-    final run = _registerQueue.then((_) => _registerNow(token));
+  Future<void> _enqueueRegister(Future<void> Function() task) {
+    final run = _registerQueue.then((_) => task());
     _registerQueue = run.then((_) {}, onError: (_) {});
     return run;
   }
+
+  Future<void> _register(String? token) =>
+      _enqueueRegister(() => _registerNow(token));
 
   Future<void> _registerNow(String? rawToken) async {
     if (!_started) return;
@@ -587,6 +646,7 @@ class PushService {
       _scheduleRegisterRetry(null);
       return;
     }
+    if (_token != token) _securityBound = false;
     _token = token;
     _bindAttempts = 0;
     final generation = _generation;
@@ -662,6 +722,7 @@ class PushService {
       if (!_started || generation != _generation || _currentUid != uid) {
         return;
       }
+      _securityBound = true;
       _bindAttempts = 0;
       _bindRetryTimer?.cancel();
       _bindRetryTimer = null;
@@ -669,13 +730,19 @@ class PushService {
       if (!_started || generation != _generation || _currentUid != uid) {
         return;
       }
+      _securityBound = false;
       if (kDebugMode) debugPrint('push security bind failed: $error');
       _bindAttempts += 1;
       if (_bindAttempts > 6) return;
       _bindRetryTimer?.cancel();
       _bindRetryTimer = Timer(
         Duration(seconds: 5 * _bindAttempts * _bindAttempts),
-        () => unawaited(_bindToSecuritySession(token)),
+        // Through the register queue: a bind retry firing during an
+        // account rebind used to race the new account's registration
+        // and could land last, binding the token to the previous
+        // account's device session.
+        () => unawaited(
+            _enqueueRegister(() => _bindToSecuritySession(token))),
       );
     }
   }

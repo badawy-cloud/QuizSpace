@@ -65,7 +65,10 @@ List<AppNotification> dedupeNotificationsById(List<AppNotification> items) {
   final seen = <String>{};
   return [
     for (final item in items)
-      if (seen.add(item.id)) item,
+      // A row with no id cannot be marked read, dismissed or keyed;
+      // keeping the first blank one also collapsed every other blank
+      // row into it. It drops here, as blank-id DM rows already do.
+      if (item.id.isNotEmpty && seen.add(item.id)) item,
   ];
 }
 
@@ -385,7 +388,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         // known.add also collapses duplicates inside the page itself.
         final fresh = [
           for (final row in result.items)
-            if (known.add(row.id)) row,
+            if (row.id.isNotEmpty && known.add(row.id)) row,
         ];
         _fetchedCount = fetchedCountAfterPage(
           fetchedCount: _fetchedCount,

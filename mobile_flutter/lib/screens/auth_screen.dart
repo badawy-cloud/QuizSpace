@@ -98,7 +98,11 @@ class _AuthScreenState extends State<AuthScreen> {
     final notice = widget.repository.takePendingAuthNotice();
     if (notice != null) {
       _emailController.text = notice.email;
-      _isRegister = notice.kind == MobileAuthNoticeKind.success;
+      // Both notices land on sign-in: the success one says «ارجع وسجّل
+      // الدخول» (the account exists now — the register form would only
+      // answer «البريد مسجّل بالفعل»), and the error one is an
+      // unverified sign-in retrying the same door.
+      _isRegister = false;
       if (notice.kind == MobileAuthNoticeKind.success) {
         _success = notice.message;
       } else {
@@ -136,8 +140,10 @@ class _AuthScreenState extends State<AuthScreen> {
     try {
       await widget.repository.signInWithGoogle();
       // A typed password from the other door must not linger on the
-      // sheet once Google has signed someone in.
-      _passwordController.clear();
+      // sheet once Google has signed someone in. Guarded: the shell
+      // may already have swapped this screen out (disposing the
+      // controller) while the sign-in was landing.
+      if (mounted) _passwordController.clear();
     } on GoogleSignInException catch (error) {
       nextError = googleSignInErrorMessage(error);
     } on FirebaseAuthException catch (error) {
@@ -237,9 +243,15 @@ class _AuthScreenState extends State<AuthScreen> {
         password: password,
       );
       await _applyPendingOnboardingName(email: email);
-      _passwordController.clear();
+      if (mounted) _passwordController.clear();
     } on FirebaseAuthException catch (error) {
       if (mounted) {
+        // This panel is already showing the verdict; drain the
+        // repository's copy so a later fresh auth screen (after a
+        // sign-out) does not replay it as if it just happened.
+        if (error.code == 'email-not-verified') {
+          widget.repository.takePendingAuthNotice();
+        }
         setState(() => _error = error.code == 'email-not-verified'
             ? 'لسه البريد مش مؤكّد. اضغط رابط التفعيل في الرسالة الأول، وبعدين ارجع واضغط الزر ده تاني.'
             : qsAuthErrorMessage(error.code));
@@ -304,13 +316,22 @@ class _AuthScreenState extends State<AuthScreen> {
       // instead of renaming whoever holds the phone now.
       final currentEmail =
           widget.repository.currentUser?.email?.trim().toLowerCase();
-      if (currentEmail != null &&
-          currentEmail.isNotEmpty &&
+      // Exact match required: a missing session/email is not proof
+      // this is still the name's owner — the session may have ended
+      // (or changed to an account with no email) under the await,
+      // and writing then renames whoever holds the phone now.
+      if (currentEmail == null ||
+          currentEmail.isEmpty ||
           currentEmail != email.trim().toLowerCase()) {
         return;
       }
       await widget.repository.updateOwnProfile(name: name);
-      await widget.onboardingStore.clearPendingName();
+      // Clear only the name just applied: if the pending slot was
+      // re-captured for another sign-up while the update was in
+      // flight, it is that account's name now, not this one's.
+      if (await widget.onboardingStore.pendingName(email: email) == name) {
+        await widget.onboardingStore.clearPendingName();
+      }
     } catch (_) {}
   }
 
@@ -358,6 +379,12 @@ class _AuthScreenState extends State<AuthScreen> {
         // the verify step owns the wait, and the onboarding sheet
         // shows once over it.
         if (mounted) {
+          // The verify step is the notice, shown live: drain the
+          // repository's pending copy, or the next fresh auth screen
+          // (e.g. after a later sign-out) replays «تم إرسال رسالة
+          // تأكيدية» with this email prefilled. If this screen died
+          // mid-sign-up the notice stays for its replacement.
+          widget.repository.takePendingAuthNotice();
           setState(() {
             _stage = _AuthStage.verifyEmail;
             _offerWebsiteLink = false;
@@ -372,7 +399,7 @@ class _AuthScreenState extends State<AuthScreen> {
           password: password,
         );
         await _applyPendingOnboardingName(email: email);
-        _passwordController.clear();
+        if (mounted) _passwordController.clear();
         if (mounted) {
           setState(() {
             _offerWebsiteLink = false;
@@ -398,6 +425,9 @@ class _AuthScreenState extends State<AuthScreen> {
           if (!register && error.code == 'email-not-verified') {
             _stage = _AuthStage.verifyEmail;
             nextError = null;
+            // Shown live by the verify step; drain the pending copy
+            // so it cannot replay on a later fresh auth screen.
+            widget.repository.takePendingAuthNotice();
           }
         });
       }
@@ -1021,7 +1051,7 @@ class _AuthForm extends StatelessWidget {
                     color: t.brick,
                     icon: Icons.error_outline_rounded),
               ],
-              if (success != null) ...[
+              if (success != null && success!.isNotEmpty) ...[
                 const SizedBox(height: QsSpace.sm),
                 _MessageBanner(
                     text: success!,
@@ -1083,7 +1113,9 @@ class _SoftFieldShellState extends State<_SoftFieldShell> {
       canRequestFocus: false,
       skipTraversal: true,
       onFocusChange: (focused) {
-        if (focused != _focused) setState(() => _focused = focused);
+        if (mounted && focused != _focused) {
+          setState(() => _focused = focused);
+        }
       },
       child: AnimatedContainer(
         duration: reduced ? Duration.zero : QsMotion.tabSwitch,
@@ -1533,18 +1565,34 @@ String? qsAuthEmailError(String? value) {
       local.contains('..')) {
     return message;
   }
+  // Characters no unquoted local part carries, plus invisible paste
+  // debris (zero-width/BOM/control) that Firebase would refuse with a
+  // vaguer line — in recovery it could even look like a sent link.
+  if (local.contains(RegExp(r'["(),:;<>@\[\\\]\u0000-\u001F\u007F'
+      r'\u200B-\u200F\u202A-\u202E\uFEFF]'))) {
+    return message;
+  }
   final labels = domain.split('.');
   if (labels.length < 2) return message;
   for (final label in labels) {
     if (label.isEmpty ||
+        label.length > 63 ||
         label.startsWith('-') ||
         label.endsWith('-') ||
-        label.contains('_')) {
+        // Domain labels are letters/digits/hyphens (unicode letters
+        // included); anything else — `_`, `$`, `!`, invisibles — is a
+        // typo Firebase rejects downstream.
+        label.contains(RegExp(r'[^A-Za-z0-9\-\u00C0-\uFFFF]')) ||
+        label.contains(RegExp(r'[\u200B-\u200F\u202A-\u202E\uFEFF]'))) {
       return message;
     }
   }
-  // A one-letter final label is a truncated domain, not a TLD.
-  if (labels.last.length < 2) return message;
+  // A one-letter final label is a truncated domain, not a TLD, and an
+  // all-numeric one is an IP fragment, not an address Firebase takes.
+  if (labels.last.length < 2 ||
+      !labels.last.contains(RegExp(r'[A-Za-z\u00C0-\uFFFF]'))) {
+    return message;
+  }
   return null;
 }
 
