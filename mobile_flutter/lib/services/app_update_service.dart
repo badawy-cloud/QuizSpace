@@ -68,6 +68,10 @@ class AppUpdateInfo {
         'notes': notes,
         'channel': channel.name,
         'version_code': versionCode,
+        // The flag itself: without it the cached row read back as optional,
+        // and the GitHub fallback — which only lets a row flagged mandatory
+        // force the update — offered a known forced update as skippable.
+        'mandatory': mandatory,
       };
 
   final String version;
@@ -87,9 +91,12 @@ class AppUpdateInfo {
   /// (mobile-vX.Y.Z on /releases/latest) are a different channel and are
   /// never considered here.
   factory AppUpdateInfo.fromNativeRelease(Map<String, dynamic> json) {
-    final assets = (json['assets'] as List<dynamic>? ?? const [])
-        .whereType<Map<String, dynamic>>()
-        .toList(growable: false);
+    // A draft or prerelease is not a release for members, however new its
+    // tag: offering one would push a test build to every install.
+    if (json['draft'] == true || json['prerelease'] == true) {
+      throw const FormatException('Release is not published');
+    }
+    final assets = releaseAssets(json);
     String? assetUrl(String name) {
       for (final asset in assets) {
         if (asset['name'] == name && asset['browser_download_url'] is String) {
@@ -99,7 +106,8 @@ class AppUpdateInfo {
       return null;
     }
 
-    final tagName = json['tag_name'] as String? ?? '';
+    final rawTag = json['tag_name'];
+    final tagName = rawTag is String ? rawTag : '';
     final run = parseRunFromTag(tagName);
     final apkUrl = run == null ? null : assetUrl('quizspace-native-uat-$run.apk');
     final checksumUrl = run == null ? null : assetUrl('quizspace-native-uat-$run.apk.sha256');
@@ -115,8 +123,8 @@ class AppUpdateInfo {
       tagName: tagName,
       apkUrl: apkUrl,
       checksumUrl: checksumUrl,
-      releaseUrl: json['html_url'] as String? ?? '',
-      notes: json['body'] as String? ?? '',
+      releaseUrl: json['html_url'] is String ? json['html_url'] as String : '',
+      notes: json['body'] is String ? json['body'] as String : '',
       buildNumber: run,
       versionCode: 3000000 + run,
     );
@@ -126,6 +134,58 @@ class AppUpdateInfo {
     final match = RegExp(r'^native-uat-(\d+)$').firstMatch(tag.trim());
     return match == null ? null : int.tryParse(match.group(1)!);
   }
+}
+
+/// The usable assets of a GitHub release answer. A malformed `assets`
+/// value (not a list) is a FormatException, not a TypeError escaping past
+/// the callers that already handle malformed metadata. An asset whose
+/// upload has not finished (`state` other than `uploaded`) or that is
+/// empty is not offered: its download URL exists before its bytes do, and
+/// offering it only earns a truncated download and a checksum deletion.
+List<Map<String, dynamic>> releaseAssets(Map<String, dynamic> json) {
+  final raw = json['assets'];
+  if (raw == null) return const [];
+  if (raw is! List) {
+    throw const FormatException('Invalid release assets');
+  }
+  return raw.whereType<Map<String, dynamic>>().where((asset) {
+    final state = asset['state'];
+    if (state != null && state != 'uploaded') return false;
+    final size = asset['size'];
+    if (size is num && size <= 0) return false;
+    return true;
+  }).toList(growable: false);
+}
+
+/// The versionCode a release body states, or null when it states none
+/// usable. Only an exact seven-digit marker counts: `versionCode:
+/// 30010123` used to match its first seven digits and exact-match install
+/// identity against a number nobody published, and two different markers
+/// are a contradiction, not a first-wins race. Either way the code is
+/// unknown and identity falls back to package, signer, checksum and a
+/// code newer than the install.
+int? parseVersionCodeMarker(String body) {
+  final values = <String>{
+    for (final match in RegExp(r'versionCode:\s*(\d+)').allMatches(body))
+      match.group(1)!,
+  };
+  if (values.length != 1) return null;
+  final value = values.single;
+  if (value.length != 7) return null;
+  return int.tryParse(value);
+}
+
+/// The expected checksum in a fetched `.sha256` body, or null when the
+/// body does not state exactly one. A body naming two different hashes
+/// (a multi-file checksum list) is ambiguous: picking the first condemned
+/// a good download as a mismatch and deleted it, when the honest answer
+/// is that the checksum that arrived is not usable and the file stays.
+String? parseExpectedChecksum(String text) {
+  final values = <String>{
+    for (final match in RegExp(r'\b[a-fA-F0-9]{64}\b').allMatches(text))
+      match.group(0)!.toLowerCase(),
+  };
+  return values.length == 1 ? values.single : null;
 }
 
 enum UpdateCheckKind { upToDate, update, unknown }
@@ -197,6 +257,8 @@ String updateInstallErrorAr(String code) => switch (code) {
         'بدأ تنزيل التحديث في الخلفية. اقفل التطبيق عادي، ولما تفتحه هتلاقيه جاهز للتثبيت.',
       'UPDATE_INSTALL_IN_PROGRESS' =>
         'تثبيت تحديث تاني شغال دلوقتي. استناه يخلص وجرّب تاني.',
+      'UPDATE_STATUS_UNAVAILABLE' =>
+        'معرفناش نقرا حالة ملف التحديث على الجهاز دلوقتي. اضغط تثبيت تاني.',
       _ => 'تعذر بدء تثبيت التحديث. جرّب تاني.',
     };
 
@@ -288,7 +350,15 @@ class AppUpdateService {
       // answering — its late finish must not mutate the cache this answer
       // just relied on.
       if (_checkGeneration == generation) _checkGeneration++;
-      final cached = await _cachedMandatory(current);
+      // Capped like the check it answers for: a hung preferences read here
+      // would hold the splash past every timeout above it.
+      AppUpdateInfo? cached;
+      try {
+        cached = await _cachedMandatory(current)
+            .timeout(const Duration(seconds: 3));
+      } catch (_) {
+        cached = null;
+      }
       if (cached != null) return UpdateCheckResult.update(cached);
       return UpdateCheckResult.unknown(updateCheckReasonAr(timedOut: true));
     }
@@ -452,7 +522,21 @@ class AppUpdateService {
     } catch (_) {
       return null;
     }
-    final raw = prefs.getString(_cacheKey);
+    final String? raw;
+    try {
+      raw = prefs.getString(_cacheKey);
+    } catch (_) {
+      // A wrong-typed value under this key (an older build, a wedged
+      // store) throws on read; that must not escape past every caller
+      // expecting «no cached update» and wedge each future check. Drop
+      // the value so the next check starts clean.
+      if (generation == null || generation == _checkGeneration) {
+        try {
+          await prefs.remove(_cacheKey);
+        } catch (_) {}
+      }
+      return null;
+    }
     if (raw == null) return null;
     // A late check (timed out or superseded) reads the cache but does not
     // clean it; that belongs to the newest check. Judged when the clean
@@ -480,7 +564,23 @@ class AppUpdateService {
       await clean();
       return null;
     }
-    return row;
+    // This cache only ever holds a mandatory update, but caches written
+    // before the flag was stored read back optional — and the fallback
+    // decision only lets a flagged row force the update. Presence in
+    // this cache is the flag.
+    if (row.mandatory) return row;
+    return NativeReleaseRow(
+      run: row.run,
+      tag: row.tag,
+      seq: row.seq,
+      mandatory: true,
+      apkUrl: row.apkUrl,
+      checksumUrl: row.checksumUrl,
+      releaseUrl: row.releaseUrl,
+      notes: row.notes,
+      channel: row.channel,
+      versionCode: row.versionCode,
+    );
   }
 
   /// Asks the sync function to register any release GitHub has that the table
@@ -599,8 +699,9 @@ class AppUpdateService {
       var sawChannelTag = false;
       for (final ref in refs.data!) {
         if (ref is! Map<String, dynamic>) continue;
-        final tag =
-            (ref['ref'] as String? ?? '').replaceFirst('refs/tags/', '');
+        final rawRef = ref['ref'];
+        if (rawRef is! String) continue;
+        final tag = rawRef.replaceFirst('refs/tags/', '');
         if (channel == ReleaseChannel.native) {
           final run = AppUpdateInfo.parseRunFromTag(tag);
           if (run == null) continue;
@@ -670,6 +771,13 @@ class AppUpdateService {
       return failure(
           'أحدث إصدار على GitHub لسه مسودة ومتنشرش، فمعرفناش نتحقق من التحديثات. جرّب تاني بعد شوية.');
     }
+    if (json['prerelease'] == true) {
+      // A prerelease is a test build, not an update for members: offering
+      // it (as a normal update, or worse under a cached mandatory) would
+      // push an unfinished build to everyone who taps through.
+      return failure(
+          'أحدث إصدار على GitHub لسه نسخة تجريبية، فمعرفناش نتحقق من التحديثات. جرّب تاني بعد شوية.');
+    }
     if (channel == ReleaseChannel.native) {
       final run = AppUpdateInfo.parseRunFromTag(tag);
       if (run == null) {
@@ -696,8 +804,13 @@ class AppUpdateService {
             'ملفات أحدث إصدار على GitHub ناقصة أو روابطها غير موثوقة، فمعرفناش نتحقق من التحديثات. جرّب تاني بعد شوية.');
       }
     }
-    final assets = (json['assets'] as List<dynamic>? ?? const [])
-        .whereType<Map<String, dynamic>>();
+    final List<Map<String, dynamic>> assets;
+    try {
+      assets = releaseAssets(json);
+    } on FormatException {
+      return failure(
+          'بيانات أحدث إصدار على GitHub مش سليمة، فمعرفناش نتحقق من التحديثات. جرّب تاني.');
+    }
     String? asset(String n) {
       for (final a in assets) {
         if (a['name'] == n && a['browser_download_url'] is String) {
@@ -717,9 +830,8 @@ class AppUpdateService {
       return failure(
           'روابط أحدث إصدار على GitHub غير موثوقة، فمعرفناش نتحقق من التحديثات. جرّب تاني بعد شوية.');
     }
-    final marker = RegExp(r'versionCode:\s*(\d{7})')
-        .firstMatch(json['body'] as String? ?? '');
-    final code = int.tryParse(marker?.group(1) ?? '');
+    final body = json['body'] is String ? json['body'] as String : '';
+    final code = parseVersionCodeMarker(body);
     if (code != null && code <= current) {
       // The body claims a build no newer than the install while the tag
       // claims a newer version: one of them is wrong, so offer neither.
@@ -749,8 +861,9 @@ class AppUpdateService {
         mandatory: true,
         apkUrl: apk,
         checksumUrl: sum,
-        releaseUrl: json['html_url'] as String? ?? '',
-        notes: json['body'] as String? ?? '',
+        releaseUrl:
+            json['html_url'] is String ? json['html_url'] as String : '',
+        notes: body,
         channel: ReleaseChannel.flutter,
         versionCode: code ?? current + 1,
       ),
@@ -777,6 +890,17 @@ class AppUpdateService {
     return _background.status(update);
   }
 
+  /// Starts a stalled download over: the stuck job is cleared first,
+  /// because enqueue alone returns the existing active job unchanged and
+  /// a member staring at a frozen progress bar would stay frozen.
+  Future<CachedUpdateDownload> restartBackgroundDownload(
+      AppUpdateInfo update) async {
+    _validateDownloadUrl(update.apkUrl);
+    _validateDownloadUrl(update.checksumUrl);
+    await _background.clear(update);
+    return _background.enqueue(update);
+  }
+
   /// One install verification at a time, across instances: a double tap
   /// used to hash the whole APK twice and open the installer twice (and
   /// a checksum failure in one could clear the file under the other).
@@ -788,7 +912,11 @@ class AppUpdateService {
   /// Verifies the cached APK before opening Android's installer. Downloading
   /// and installing are deliberately separate user actions.
   Future<void> installCachedUpdate(AppUpdateInfo update) {
-    final key = '${update.version}\n${update.apkUrl}';
+    // The checksum and versionCode are part of the identity: a corrected
+    // release reusing the version and APK URL must not share an install
+    // that is verifying against the old checksum.
+    final key =
+        '${update.version}\n${update.apkUrl}\n${update.checksumUrl}\n${update.versionCode}';
     final running = _installInFlight;
     if (running != null) {
       if (_installInFlightKey == key) return running;
@@ -806,10 +934,25 @@ class AppUpdateService {
     return future;
   }
 
+  /// Clearing a condemned download is best effort: if the native clear
+  /// itself fails, the member must still hear why the file was condemned
+  /// (checksum, identity), not a generic failure that hides the cause and
+  /// invites tapping the same dead install again.
+  Future<void> _clearQuietly(AppUpdateInfo update) async {
+    try {
+      await _background.clear(update);
+    } catch (_) {}
+  }
+
   Future<void> _installCachedUpdate(AppUpdateInfo update) async {
     _validateDownloadUrl(update.apkUrl);
     _validateDownloadUrl(update.checksumUrl);
-    final cached = await _background.status(update);
+    final CachedUpdateDownload? cached;
+    try {
+      cached = await _background.status(update);
+    } catch (_) {
+      throw StateError('UPDATE_STATUS_UNAVAILABLE');
+    }
     // The ready file must be this update's download, not a leftover from
     // another version that a status read happened to surface.
     if (cached == null ||
@@ -821,7 +964,7 @@ class AppUpdateService {
 
     final apkFile = File(cached.filePath!);
     if (!await apkFile.exists()) {
-      await _background.clear(update);
+      await _clearQuietly(update);
       throw StateError('UPDATE_DOWNLOAD_NOT_READY');
     }
 
@@ -829,7 +972,7 @@ class AppUpdateService {
     final actual =
         (await sha256.bind(apkFile.openRead()).last).toString().toLowerCase();
     if (actual != expected) {
-      await _background.clear(update);
+      await _clearQuietly(update);
       throw StateError('CHECKSUM_MISMATCH');
     }
 
@@ -874,10 +1017,7 @@ class AppUpdateService {
       // A checksum file is one hex line; anything larger is not a checksum
       // and must not be read into memory whole.
       final checksumText = await _readBodyCapped(response, maxBytes: 4096);
-      final expected = RegExp(r'\b[a-fA-F0-9]{64}\b')
-          .firstMatch(checksumText)
-          ?.group(0)
-          ?.toLowerCase();
+      final expected = parseExpectedChecksum(checksumText);
       if (expected == null) throw StateError('CHECKSUM_INVALID');
       return expected;
     } on StateError {
@@ -975,7 +1115,7 @@ class AppUpdateService {
           update.channel == ReleaseChannel.flutter ? update.version : null,
     );
     if (!acceptable) {
-      await _background.clear(update);
+      await _clearQuietly(update);
       throw StateError('APK_IDENTITY_FAILED');
     }
   }
@@ -1049,20 +1189,80 @@ class AppUpdateService {
 /// 3.4.12.2), and a part's leading digits are its number, so a suffixed
 /// part («12-beta») compares as 12 instead of collapsing to 0 and making
 /// a newer release look older than the install.
+///
+/// A prerelease is older than its release: 3.4.12-beta used to compare
+/// equal to 3.4.12, so an install on the beta was never offered the
+/// finished build. Prerelease identifiers compare in order (numeric
+/// ones numerically), and a `+build` suffix breaks a remaining tie, so
+/// 3.4.12+12 is newer than 3.4.12+9. A leading `v` is not part of the
+/// version.
 int compareVersions(String left, String right) {
-  List<int> parts(String version) => version
-      .split('.')
-      .map((part) =>
-          int.tryParse(RegExp(r'^\d+').firstMatch(part.trim())?.group(0) ?? '') ??
-          0)
-      .toList();
-  final a = parts(left);
-  final b = parts(right);
-  final length = a.length > b.length ? a.length : b.length;
+  ({List<int> core, List<String> prerelease, int build}) parse(String raw) {
+    var version = raw.trim();
+    if (version.length > 1 &&
+        (version.startsWith('v') || version.startsWith('V')) &&
+        RegExp(r'^\d').hasMatch(version.substring(1))) {
+      version = version.substring(1);
+    }
+    var build = 0;
+    final plus = version.indexOf('+');
+    if (plus >= 0) {
+      build = int.tryParse(
+              RegExp(r'^\d+').firstMatch(version.substring(plus + 1))?.group(0) ??
+                  '') ??
+          0;
+      version = version.substring(0, plus);
+    }
+    var prerelease = const <String>[];
+    final dash = version.indexOf('-');
+    if (dash >= 0) {
+      prerelease = version
+          .substring(dash + 1)
+          .split('.')
+          .map((part) => part.trim())
+          .where((part) => part.isNotEmpty)
+          .toList(growable: false);
+      version = version.substring(0, dash);
+    }
+    final core = version
+        .split('.')
+        .map((part) =>
+            int.tryParse(
+                RegExp(r'^\d+').firstMatch(part.trim())?.group(0) ?? '') ??
+            0)
+        .toList(growable: false);
+    return (core: core, prerelease: prerelease, build: build);
+  }
+
+  final a = parse(left);
+  final b = parse(right);
+  final length = a.core.length > b.core.length ? a.core.length : b.core.length;
   for (var index = 0; index < length; index++) {
-    final comparison = (a.length > index ? a[index] : 0)
-        .compareTo(b.length > index ? b[index] : 0);
+    final comparison = (a.core.length > index ? a.core[index] : 0)
+        .compareTo(b.core.length > index ? b.core[index] : 0);
     if (comparison != 0) return comparison;
   }
-  return 0;
+  if (a.prerelease.isEmpty != b.prerelease.isEmpty) {
+    return a.prerelease.isEmpty ? 1 : -1;
+  }
+  final preLength = a.prerelease.length > b.prerelease.length
+      ? a.prerelease.length
+      : b.prerelease.length;
+  for (var index = 0; index < preLength; index++) {
+    if (index >= a.prerelease.length) return -1;
+    if (index >= b.prerelease.length) return 1;
+    final aPart = a.prerelease[index];
+    final bPart = b.prerelease[index];
+    final aNum = int.tryParse(aPart);
+    final bNum = int.tryParse(bPart);
+    final comparison = switch ((aNum, bNum)) {
+      (final int x, final int y) => x.compareTo(y),
+      // Numeric identifiers sort before alphanumeric ones (semver).
+      (int _, null) => -1,
+      (null, int _) => 1,
+      _ => aPart.compareTo(bPart),
+    };
+    if (comparison != 0) return comparison;
+  }
+  return a.build.compareTo(b.build);
 }

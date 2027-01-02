@@ -48,15 +48,27 @@ class QsMotionPref extends ChangeNotifier {
   Future<void> _writeQueue = Future<void>.value();
 
   bool get weakDevice {
-    try { return Platform.numberOfProcessors <= 4; } catch (_) { return false; }
+    try {
+      return isWeakProcessorCount(Platform.numberOfProcessors);
+    } catch (_) {
+      return false;
+    }
   }
+
+  /// A count of zero (or less) is the platform not answering, not a
+  /// weak phone: it used to read as weak and quietly reduced motion
+  /// for every «حسب الجهاز» member on such a device.
+  static bool isWeakProcessorCount(int processors) =>
+      processors > 0 && processors <= 4;
 
   /// Tolerant parse: a missing, unrecognised or wrong-typed stored
   /// value (a bool/int under this key made `getString` throw) means
   /// the auto default, never a crash.
-  static QsMotionMode parseStored(Object? value) =>
-      QsMotionMode.values.firstWhere((m) => m.name == value,
-          orElse: () => QsMotionMode.auto);
+  static QsMotionMode parseStored(Object? value) {
+    final stored = value is String ? value.trim().toLowerCase() : value;
+    return QsMotionMode.values.firstWhere((m) => m.name == stored,
+        orElse: () => QsMotionMode.auto);
+  }
 
   /// Never throws. This load is awaited before the first frame, so a
   /// storage failure here used to bubble into main's catch and open
@@ -245,7 +257,10 @@ class _QsRiseState extends State<QsRise> with SingleTickerProviderStateMixin {
   void _retime() {
     final delay = qsStaggerDelay(widget.index);
     _controller.duration = widget.duration + delay;
-    final start = delay.inMilliseconds / _controller.duration!.inMilliseconds;
+    // A zero duration at index 0 divided 0 by 0 and handed the
+    // interval a NaN start.
+    final totalMs = _controller.duration!.inMilliseconds;
+    final start = totalMs <= 0 ? 0.0 : delay.inMilliseconds / totalMs;
     _progress?.dispose();
     _progress = CurvedAnimation(
       parent: _controller,
@@ -698,6 +713,12 @@ class _QsShimmerState extends State<QsShimmer>
   @override
   void didUpdateWidget(covariant QsShimmer oldWidget) {
     super.didUpdateWidget(oldWidget);
+    // The sweep length is baked into the controller at init; a new
+    // delay used to leave the wait fraction dividing by the old
+    // total, so the band started at the wrong point (or never).
+    if (oldWidget.delay != widget.delay) {
+      _controller.duration = QsMotion.shimmer + widget.delay;
+    }
     // Reduced motion wins over enabled here too: toggling enabled
     // back on used to restart the repeat ticker behind the static
     // child build() returns in reduced mode.
@@ -874,6 +895,23 @@ class _QsPopState extends State<QsPop> with SingleTickerProviderStateMixin {
   }
 }
 
+/// Opacity of a reduced-motion route fade at animation [value].
+///
+/// The route's own durations stay 280/200ms (they are fixed when the
+/// route is built, before any context can read the setting), so the
+/// 120ms [QsMotion.reducedFade] the design promises is mapped onto
+/// the first slice of the transition instead of stretching the fade
+/// across the whole of it, as a bare [FadeTransition] did.
+double qsReducedRouteOpacity(double value, {required bool reversing}) {
+  final total = reversing ? QsMotion.routeExit : QsMotion.route;
+  final fadeFraction =
+      QsMotion.reducedFade.inMilliseconds / total.inMilliseconds;
+  final progress =
+      (reversing ? (1 - value) / fadeFraction : value / fadeFraction)
+          .clamp(0.0, 1.0);
+  return reversing ? 1 - progress : progress;
+}
+
 /// A pushed route on the shared axis: fade + 24px travel from the start
 /// side (the right in RTL), 280ms in on [QsMotion.easeTravel], 200ms out
 /// on [QsMotion.easeExit]. Reduced motion cross-fades in 120ms.
@@ -905,8 +943,22 @@ class QsRoute<T> extends PageRouteBuilder<T> {
             ),
           ),
           transitionsBuilder: (context, animation, secondaryAnimation, child) {
+            // «إيقاف» means no movement at all, the fade included;
+            // it used to be indistinguishable from «مخفف» here.
+            if (QsMotionPref.instance.mode == QsMotionMode.off) {
+              return child;
+            }
             if (qsReduceMotion(context)) {
-              return FadeTransition(opacity: animation, child: child);
+              return AnimatedBuilder(
+                animation: animation,
+                child: RepaintBoundary(child: child),
+                builder: (context, child) => Opacity(
+                  opacity: qsReducedRouteOpacity(animation.value,
+                      reversing:
+                          animation.status == AnimationStatus.reverse),
+                  child: child,
+                ),
+              );
             }
             final rtl = Directionality.of(context) == TextDirection.rtl;
             // Curve applied by hand: building a CurvedAnimation inside

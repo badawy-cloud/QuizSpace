@@ -121,7 +121,7 @@ const _channels = [
     value: '+20 101 899 5002',
     copyValue: '01018995002',
     copyLabel: 'تم نسخ رقم الهاتف',
-    uri: 'tel:01018995002',
+    uri: 'tel:+201018995002',
     icon: Icons.call_rounded,
     tone: _Tone.brick,
   ),
@@ -161,6 +161,10 @@ const _faqs = [
         'نزّل النسخة الجديدة من شاشة التحديث اللي ظهرتلك وثبّتها فوق النسخة الحالية. حسابك واختباراتك ونقاطك محفوظة على حسابك ومش هتضيع مع التحديث.',
   ),
 ];
+
+/// The copyright year, read once when the page is first built rather
+/// than hardcoded — the sheet still said 2026 in January 2027.
+final int _copyrightYear = DateTime.now().year;
 
 class SupportScreen extends StatelessWidget {
   const SupportScreen({super.key});
@@ -312,7 +316,7 @@ class SupportScreen extends StatelessWidget {
                   textAlign: TextAlign.center,
                 ),
                 const SizedBox(height: 4),
-                QsBidiText('© 2026 Quiz Space', style: QsType.micro(t)),
+                QsBidiText('© $_copyrightYear Quiz Space', style: QsType.micro(t)),
               ],
             ),
           ),
@@ -322,17 +326,40 @@ class SupportScreen extends StatelessWidget {
   }
 }
 
-class _ChannelCard extends StatelessWidget {
+class _ChannelCard extends StatefulWidget {
   const _ChannelCard({required this.channel});
 
   final _SupportChannel channel;
 
-  Future<void> _copy(BuildContext context) async {
+  @override
+  State<_ChannelCard> createState() => _ChannelCardState();
+}
+
+class _ChannelCardState extends State<_ChannelCard> {
+  _SupportChannel get channel => widget.channel;
+
+  /// One open/copy at a time: a double tap used to launch the
+  /// external app twice (or queue two copy snackbars).
+  bool _busy = false;
+
+  Future<void> _copy() async {
+    if (_busy) return;
+    _busy = true;
     final messenger = ScaffoldMessenger.maybeOf(context);
-    await Clipboard.setData(ClipboardData(text: channel.copyValue));
+    var copied = true;
+    try {
+      await Clipboard.setData(ClipboardData(text: channel.copyValue));
+    } catch (_) {
+      copied = false;
+    } finally {
+      _busy = false;
+    }
+    // A refused clipboard used to throw into the void: the tap looked
+    // dead and nothing was copied. Say which happened.
     messenger?.showSnackBar(
       SnackBar(
-          content: Text(channel.copyLabel),
+          content:
+              Text(copied ? channel.copyLabel : 'النسخ ما تمش. جرّب تاني.'),
           duration: const Duration(seconds: 2),
           behavior: SnackBarBehavior.floating),
     );
@@ -340,15 +367,19 @@ class _ChannelCard extends StatelessWidget {
 
   /// Opens the channel the way the web's card does, and falls back to
   /// copying when the device has nothing that can take the address.
-  Future<void> _open(BuildContext context) async {
+  Future<void> _open() async {
+    if (_busy) return;
+    _busy = true;
     var opened = false;
     try {
       opened = await launchUrl(Uri.parse(channel.uri),
           mode: LaunchMode.externalApplication);
     } catch (_) {
       opened = false;
+    } finally {
+      _busy = false;
     }
-    if (!opened && context.mounted) await _copy(context);
+    if (!opened && mounted) await _copy();
   }
 
   @override
@@ -357,7 +388,7 @@ class _ChannelCard extends StatelessWidget {
     final tone = channel.tone.of(t);
     return QsCard(
       padding: const EdgeInsets.all(QsSpace.md),
-      onTap: () => _open(context),
+      onTap: _open,
       // No semanticLabel: it would exclude the copy button inside from
       // the semantics tree. Merged, the card reads title + value + copy.
       borderColor: channel.primary ? t.brass : null,
@@ -417,7 +448,7 @@ class _ChannelCard extends StatelessWidget {
               const SizedBox(width: QsSpace.xs),
               IconButton(
                 tooltip: 'نسخ',
-                onPressed: () => _copy(context),
+                onPressed: _copy,
                 constraints:
                     const BoxConstraints(minWidth: 44, minHeight: 44),
                 icon: Icon(Icons.copy_rounded, size: 18, color: t.accent),

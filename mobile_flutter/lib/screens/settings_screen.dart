@@ -45,8 +45,23 @@ import 'legal_screen.dart';
 import 'referral_screen.dart';
 
 /// The honest version line: «إصدار التطبيق X (Y)» from the installed APK.
-String settingsVersionLabel(String version, String buildNumber) =>
-    'إصدار التطبيق $version ($buildNumber)';
+/// Empty metadata (a dev/web build can report none) prints no line at
+/// all instead of «إصدار التطبيق  ()»; a lone half prints only itself.
+String settingsVersionLabel(String version, String buildNumber) {
+  final name = version.trim();
+  final build = buildNumber.trim();
+  if (name.isEmpty && build.isEmpty) return '';
+  if (build.isEmpty) return 'إصدار التطبيق $name';
+  if (name.isEmpty) return 'إصدار التطبيق ($build)';
+  return 'إصدار التطبيق $name ($build)';
+}
+
+/// One cached notification switch, read type-tolerantly: a value stored
+/// under the wrong type (an older build, a restored backup) is unknown,
+/// never a `getBool` throw that wedged the whole load before the remote
+/// read — switches disabled forever, no retry banner, no cause shown.
+bool? settingsCachedPreference(Object? stored) =>
+    stored is bool ? stored : null;
 
 /// The quick-update line under the version: which Shorebird patch this
 /// boot is running. «None» is only claimed once Shorebird actually
@@ -60,7 +75,11 @@ String settingsPatchLabelFor(SettingsPatchState state, int? patchNumber) =>
       SettingsPatchState.unknown =>
         'التحديث السريع: معرفناش نقرأ حالة الباتش على الجهاز ده',
       SettingsPatchState.none => 'التحديث السريع: لسه مفيش باتش شغال',
-      SettingsPatchState.running => 'باتش رقم $patchNumber شغال',
+      // A «running» answer without a real number (null, 0, negative)
+      // is not proof of a patch: say unknown, never «باتش رقم 0».
+      SettingsPatchState.running => (patchNumber == null || patchNumber <= 0)
+          ? 'التحديث السريع: معرفناش نقرأ حالة الباتش على الجهاز ده'
+          : 'باتش رقم $patchNumber شغال',
     };
 
 String settingsPatchLabel(int? patchNumber) => settingsPatchLabelFor(
@@ -140,25 +159,44 @@ bool settingsSaveStillForAccount(String saveUid, String? currentUid) =>
 /// The manual update-check line. An «update» answer without its
 /// version is not something to print (or crash on with `info!`):
 /// it reads as could-not-check, which is what we actually know.
+/// The app check and the patch check answer independently, so the
+/// line carries both: a downloaded patch is named even beside an
+/// app update (or an app check that could not answer), and a patch
+/// check that failed is never folded into «مفيش تحديثات جديدة».
 String settingsManualUpdateMessage({
   required UpdateCheckKind kind,
   required bool patchReady,
   String? version,
   bool mandatory = false,
   String? reasonAr,
-}) =>
-    switch (kind) {
-      UpdateCheckKind.upToDate => patchReady
-          ? 'نزل تحديث سريع، اقفل التطبيق وافتحه عشان يشتغل.'
-          : 'إنت على أحدث نسخة، ومفيش تحديثات جديدة.',
-      UpdateCheckKind.update => (version == null || version.isEmpty)
-          ? 'تعذر التحقق من التحديثات دلوقتي. جرّب تاني.'
-          : mandatory
-              ? 'في تحديث مهم ($version) لازم يتثبت.'
-              : 'في تحديث جديد متاح ($version).',
-      UpdateCheckKind.unknown =>
-        reasonAr ?? 'تعذر التحقق من التحديثات دلوقتي. جرّب تاني.',
-    };
+  bool patchCheckFailed = false,
+}) {
+  final base = switch (kind) {
+    UpdateCheckKind.upToDate => patchReady
+        ? 'نزل تحديث سريع، اقفل التطبيق وافتحه عشان يشتغل.'
+        : patchCheckFailed
+            ? 'إنت على أحدث نسخة من التطبيق، بس معرفناش نتحقق من التحديث السريع. جرّب تاني.'
+            : 'إنت على أحدث نسخة، ومفيش تحديثات جديدة.',
+    UpdateCheckKind.update => (version == null || version.trim().isEmpty)
+        ? 'تعذر التحقق من التحديثات دلوقتي. جرّب تاني.'
+        : mandatory
+            ? 'في تحديث مهم (${version.trim()}) لازم يتثبت.'
+            : 'في تحديث جديد متاح (${version.trim()}).',
+    UpdateCheckKind.unknown =>
+      reasonAr ?? 'تعذر التحقق من التحديثات دلوقتي. جرّب تاني.',
+  };
+  if (patchReady && kind != UpdateCheckKind.upToDate) {
+    return '$base وكمان نزل تحديث سريع، اقفل التطبيق وافتحه عشان يشتغل.';
+  }
+  if (patchCheckFailed &&
+      !patchReady &&
+      kind == UpdateCheckKind.update &&
+      version != null &&
+      version.trim().isNotEmpty) {
+    return '$base ومعرفناش نتحقق من التحديث السريع.';
+  }
+  return base;
+}
 
 /// A motion-mode write that failed only reverts the chip when the
 /// member has not already tapped a newer mode over it.
@@ -414,7 +452,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       // remote answer into a phantom change nobody made.
       final cached = <String, bool?>{
         for (final entry in _prefKeys.entries)
-          entry.key: prefs?.getBool(_scopedPrefKey(entry.value, uid)),
+          entry.key: settingsCachedPreference(
+              prefs?.get(_scopedPrefKey(entry.value, uid))),
       };
       if (cached.values.every((value) => value != null)) {
         setState(() {
@@ -558,21 +597,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _checkUpdatesManually() async {
     if (_checkingUpdates) return;
     setState(() => _checkingUpdates = true);
-    String message;
+    // The two checks fail independently: one throwing used to erase
+    // the other's answer — a known app update vanished behind a
+    // failed patch download, and a downloaded patch behind a failed
+    // app check — leaving only a generic «تعذر التحقق».
+    UpdateCheckResult result;
     try {
-      final patchService = ShorebirdPatchService();
-      final result = await AppUpdateService().checkForUpdateDetailed();
-      final patchReady = await patchService.checkAndDownload();
-      message = settingsManualUpdateMessage(
-        kind: result.kind,
-        patchReady: patchReady,
-        version: result.info?.version,
-        mandatory: result.info?.mandatory ?? false,
-        reasonAr: result.reasonAr,
-      );
+      result = await AppUpdateService().checkForUpdateDetailed();
     } catch (_) {
-      message = 'تعذر التحقق من التحديثات دلوقتي. جرّب تاني.';
+      result = const UpdateCheckResult.unknown(
+          'تعذر التحقق من تحديث التطبيق دلوقتي. جرّب تاني.');
     }
+    var patchReady = false;
+    var patchCheckFailed = false;
+    try {
+      patchReady = await ShorebirdPatchService().checkAndDownload();
+    } catch (_) {
+      patchCheckFailed = true;
+    }
+    final message = settingsManualUpdateMessage(
+      kind: result.kind,
+      patchReady: patchReady,
+      version: result.info?.version,
+      mandatory: result.info?.mandatory ?? false,
+      reasonAr: result.reasonAr,
+      patchCheckFailed: patchCheckFailed,
+    );
     try {
       await _loadVersionAndPatch();
     } catch (_) {}
@@ -1240,17 +1290,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
               ),
               const SizedBox(height: QsSpace.xl),
-              if (widget.onReplayTour != null) ...[
-                rise(const _GroupHeader(
-                  icon: Icons.tour_outlined,
-                  title: 'التعرف على التطبيق',
-                )),
-                const SizedBox(height: QsSpace.sm),
-                rise(
-                  QsCard(
-                    padding: EdgeInsets.zero,
-                    child: Column(
-                      children: [
+              // Only the tour row needs the shell's callback; the
+              // referral door beside it used to vanish with it on
+              // the route pushed from «حسابي», for no reason.
+              rise(const _GroupHeader(
+                icon: Icons.tour_outlined,
+                title: 'التعرف على التطبيق',
+              )),
+              const SizedBox(height: QsSpace.sm),
+              rise(
+                QsCard(
+                  padding: EdgeInsets.zero,
+                  child: Column(
+                    children: [
+                      if (widget.onReplayTour != null) ...[
                         _DoorRow(
                           icon: Icons.tour_outlined,
                           title: 'جولة تعريفية',
@@ -1258,20 +1311,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           onTap: widget.onReplayTour!,
                         ),
                         Divider(height: 1, color: t.line),
-                        _DoorRow(
-                          icon: Icons.group_add_outlined,
-                          title: 'ادعُ صاحبك',
-                          subtitle: 'كودك ورابطك، ونقاط ليك وللي تدعيه.',
-                          onTap: () => Navigator.of(context).push(QsRoute(
-                              builder: (_) => ReferralScreen(
-                                  repository: widget.repository))),
-                        ),
                       ],
-                    ),
+                      _DoorRow(
+                        icon: Icons.group_add_outlined,
+                        title: 'ادعُ صاحبك',
+                        subtitle: 'كودك ورابطك، ونقاط ليك وللي تدعيه.',
+                        onTap: () => Navigator.of(context).push(QsRoute(
+                            builder: (_) => ReferralScreen(
+                                repository: widget.repository))),
+                      ),
+                    ],
                   ),
                 ),
-                const SizedBox(height: QsSpace.xl),
-              ],
+              ),
+              const SizedBox(height: QsSpace.xl),
               rise(const _GroupHeader(
                 icon: Icons.description_outlined,
                 title: 'الشروط والسياسات',
@@ -1328,7 +1381,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 style: QsType.cardTitle(t)
                                     .copyWith(fontSize: 15.5)),
                             const SizedBox(height: 2),
-                            if (_versionLabel != null)
+                            if (_versionLabel != null &&
+                                _versionLabel!.isNotEmpty)
                               QsBidiText(_versionLabel!,
                                   style: QsType.micro(t)
                                       .copyWith(color: t.ink, fontSize: 12.5)),
@@ -2227,13 +2281,18 @@ class _MotionModeCard extends StatelessWidget {
                   // The chip moved but the device write did not:
                   // put the choice back (unless a newer tap already
                   // replaced it) instead of showing a mode the next
-                  // launch would silently revert.
-                  if (settingsMotionShouldRevert(
+                  // launch would silently revert. A newer tap owns
+                  // the outcome now — its own save reports for
+                  // itself, so this stale failure stays silent
+                  // instead of alarming over a choice that saved.
+                  if (!settingsMotionShouldRevert(
                       current: QsMotionPref.instance.mode,
                       attempted: mode)) {
-                    await QsMotionPref.instance.setMode(previous);
+                    return;
                   }
-                  if (context.mounted) {
+                  await QsMotionPref.instance.setMode(previous);
+                  if (context.mounted &&
+                      QsMotionPref.instance.mode == previous) {
                     ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(
                             content: Text(

@@ -60,9 +60,9 @@ class CachedUpdateDownload {
   }
 
   factory CachedUpdateDownload.fromMap(Map<dynamic, dynamic> map) {
-    final rawStatus = (map['status'] ?? 'unknown').toString();
+    final rawStatus = (map['status'] ?? 'unknown').toString().trim().toLowerCase();
     return CachedUpdateDownload(
-      version: (map['version'] ?? '').toString(),
+      version: _asVersion(map['version']),
       status: CachedUpdateDownloadStatus.values.firstWhere(
         (value) => value.name == rawStatus,
         orElse: () => CachedUpdateDownloadStatus.unknown,
@@ -74,11 +74,24 @@ class CachedUpdateDownload {
       filePath: (map['filePath'] ?? '').toString().trim().isEmpty
           ? null
           : (map['filePath'] ?? '').toString().trim(),
-      reason: map['reason'] is num ? (map['reason'] as num).toInt() : int.tryParse((map['reason'] ?? '').toString()),
+      reason: map['reason'] == null ? null : _asInt(map['reason']),
     );
   }
 
+  /// A version that arrives as a number (a native run, 200) must read as
+  /// «200», not «200.0»: the state is matched against the update's version
+  /// string, and a mismatch makes a finished download invisible.
+  static String _asVersion(dynamic value) {
+    if (value is num && value.isFinite && value == value.truncateToDouble()) {
+      return value.toInt().toString();
+    }
+    return (value ?? '').toString().trim();
+  }
+
   static int _asInt(dynamic value) {
+    // A non-finite number is not a byte count; converting it throws, and
+    // a malformed native answer must read as unknown, not crash the poll.
+    if (value is num && !value.isFinite) return 0;
     final parsed = value is num ? value.toInt() : int.tryParse(value?.toString() ?? '') ?? 0;
     // Byte counts are never negative; a native -1 («unknown») shown raw
     // reads as a broken download instead of an unknown size.
@@ -125,13 +138,40 @@ class BackgroundUpdateDownloadService {
     return future;
   }
 
+  /// The URL as the native bridge's allowlist expects it. The Dart
+  /// allowlist compares the owner/repository segments without case, but
+  /// the native one compares the path as written, so a stored URL with
+  /// different capitalisation passed here and was refused there as
+  /// untrusted — a mandatory card whose download could never start.
+  /// Canonicalising those two segments (GitHub treats them without case)
+  /// makes the two allowlists agree.
+  static String canonicalUpdateUrl(String rawUrl) {
+    final uri = Uri.tryParse(rawUrl.trim());
+    if (uri == null || uri.host.toLowerCase() != 'github.com') return rawUrl;
+    final segments = uri.pathSegments;
+    if (segments.length < 3 ||
+        segments[0].toLowerCase() != 'badawy-cloud' ||
+        segments[1].toLowerCase() != 'quizspace' ||
+        segments[2].toLowerCase() != 'releases') {
+      return rawUrl;
+    }
+    return uri
+        .replace(pathSegments: [
+          'badawy-cloud',
+          'QuizSpace',
+          'releases',
+          ...segments.skip(3),
+        ])
+        .toString();
+  }
+
   Future<CachedUpdateDownload> _enqueue(AppUpdateInfo update) async {
     // The version becomes part of a file name; anything path-like in it
     // (a malformed tag) must not turn into directories on disk.
     final safeVersion = update.version.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
     final result = await _channel.invokeMethod<dynamic>('enqueue', {
       'version': update.version,
-      'url': update.apkUrl,
+      'url': canonicalUpdateUrl(update.apkUrl),
       'fileName': 'quizspace-update-$safeVersion.apk',
       'extraHosts': updateExtraHosts.toList(growable: false),
     }).timeout(_channelTimeout);

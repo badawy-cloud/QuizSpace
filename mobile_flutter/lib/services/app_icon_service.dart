@@ -102,6 +102,15 @@ class AppIconService {
   static const _autoKey = 'app_icon_auto';
   static const _variantKey = 'app_icon_variant';
 
+  /// The variant a deferred automatic switch may still be holding on
+  /// the native side. The native pending switch is applied when the app
+  /// leaves the screen and an immediate [selectManually] does not clear
+  /// it, so without this record a manual pick made in the same session
+  /// as a queued automatic switch was silently overridden on exit.
+  /// While this key exists, every immediate switch re-points the
+  /// pending one at itself (see [_repointPending]).
+  static const _pendingKey = 'app_icon_pending';
+
   final MethodChannel _channel;
 
   /// Every icon mutation runs one at a time, across instances. Without
@@ -121,10 +130,38 @@ class AppIconService {
   Future<bool> autoEnabled() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      return prefs.getBool(_autoKey) ?? true;
+      // Type-tolerant: a wrong-typed stored value made getBool throw,
+      // and the catch below then read as «automatic on» — overriding a
+      // manual choice whose off-switch was stored as e.g. the string
+      // 'false' by another writer.
+      return switch (prefs.get(_autoKey)) {
+        final bool value => value,
+        'false' => false,
+        'true' => true,
+        _ => true,
+      };
     } catch (_) {
       return true;
     }
+  }
+
+  /// Re-points a possibly-queued deferred automatic switch at
+  /// [variant], so it can no longer land on top of an immediate switch
+  /// (a manual pick, or turning automatic mode off) when the app next
+  /// leaves the screen. The native side clears the pending switch when
+  /// [variant] is the alias this activity was started through and
+  /// otherwise holds [variant] itself, which re-applies the icon
+  /// already showing. Best-effort: the immediate switch has already
+  /// landed, and refusing to record the member's choice over a failed
+  /// re-point would lose more than it saves.
+  Future<void> _repointPending(AppIconVariant variant) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.get(_pendingKey) == null) return;
+      await prefs.setString(_pendingKey, variant.id);
+      await _channel
+          .invokeMethod<bool>('setAutoIcon', {'variant': variant.id});
+    } catch (_) {}
   }
 
   /// The variant the launcher is showing now, asked from Android itself;
@@ -144,7 +181,8 @@ class AppIconService {
     }
     try {
       final prefs = await SharedPreferences.getInstance();
-      return AppIconVariant.fromId(prefs.getString(_variantKey));
+      final stored = prefs.get(_variantKey);
+      return AppIconVariant.fromId(stored is String ? stored : null);
     } catch (_) {
       return AppIconVariant.defaultIcon;
     }
@@ -160,6 +198,9 @@ class AppIconService {
     } catch (_) {
       return false;
     }
+    // The icon has switched, so any deferred automatic switch still
+    // queued from launch must not land over it on exit.
+    await _repointPending(variant);
     // The variant is remembered only after Android accepted the switch,
     // and a failed write is reported, not dressed up as success.
     try {
@@ -185,7 +226,14 @@ class AppIconService {
   /// current icon where it is.
   Future<bool> setAuto(bool enabled, {DateTime? today}) =>
       _serialized(() async {
-        if (!enabled) return _setAuto(false);
+        if (!enabled) {
+          final ok = await _setAuto(false);
+          // Turning automatic mode off leaves the icon where it is —
+          // including against a deferred switch queued at launch,
+          // which would otherwise still land when the app exits.
+          await _repointPending(await currentVariant());
+          return ok;
+        }
         if (!await _apply(
             AppIconSchedule.variantForDate(today ?? DateTime.now()))) {
           return false;
@@ -226,6 +274,13 @@ class AppIconService {
             try {
               final prefs = await SharedPreferences.getInstance();
               await prefs.setString(_variantKey, wanted.id);
+              // A deferred switch queued for some other variant (its
+              // session died before it landed) must not override the
+              // icon that is already right when this session exits.
+              if (prefs.get(_pendingKey) != null &&
+                  prefs.get(_pendingKey) != wanted.id) {
+                await _repointPending(wanted);
+              }
             } catch (_) {}
             return;
           }
@@ -237,6 +292,14 @@ class AppIconService {
           // new icon while the launcher showed the old one, and any
           // launch where the native read failed then skipped the switch
           // for good. Once it has landed, the branch above records it.
+          // Recorded before asking, so a manual pick later this
+          // session knows a deferred switch may be queued even if
+          // this call's answer is lost; a stale record only costs one
+          // harmless re-point.
+          try {
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.setString(_pendingKey, wanted.id);
+          } catch (_) {}
           await _channel
               .invokeMethod<bool>('setAutoIcon', {'variant': wanted.id});
         } catch (_) {}

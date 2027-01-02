@@ -35,6 +35,44 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
   AppUpdateInfo? _update;
   CachedUpdateDownload? _download;
   Timer? _downloadPoller;
+
+  /// Stall tracking for the active download: how many status polls in a
+  /// row saw the same received byte count. A DownloadManager job can sit
+  /// «running» with no bytes arriving for as long as the member stares
+  /// at it; without this the card offered only «refresh status» forever,
+  /// and enqueue alone returns the same stuck job. Polls are counted
+  /// rather than clock time, so only time with the card on screen and
+  /// polling counts toward the stall.
+  int? _lastReceived;
+  int _unchangedPolls = 0;
+  bool _downloadStalled = false;
+
+  /// Polls run every two seconds, so this is about five minutes.
+  static const _stallAfterPolls = 150;
+
+  /// Records a download state for stall purposes. Paused downloads are
+  /// the system's decision and already explain themselves, so they never
+  /// count as stalled; neither does a finished or failed one. Only timer
+  /// polls advance the count: a member tapping «refresh» is not five
+  /// minutes passing.
+  void _noteDownloadState(CachedUpdateDownload? state,
+      {bool fromPoll = false}) {
+    if (state == null ||
+        !state.isActive ||
+        state.status == CachedUpdateDownloadStatus.paused) {
+      _lastReceived = null;
+      _unchangedPolls = 0;
+      _downloadStalled = false;
+      return;
+    }
+    if (_lastReceived != state.received) {
+      _lastReceived = state.received;
+      _unchangedPolls = 0;
+      _downloadStalled = false;
+    } else if (fromPoll && ++_unchangedPolls >= _stallAfterPolls) {
+      _downloadStalled = true;
+    }
+  }
   bool _checking = true;
   bool _busy = false;
   bool _installPermissionBlocked = false;
@@ -208,6 +246,7 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
           _lastCheck = DateTime.now();
           _downloadPoller?.cancel();
           _downloadGeneration++;
+          _noteDownloadState(null);
           setState(() {
             _update = null;
             _download = null;
@@ -231,6 +270,7 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
           // the catch below left _update null, so an update that had been
           // found was never shown.
           _downloadGeneration++;
+          final generation = _downloadGeneration;
           setState(() => _update = update);
           CachedUpdateDownload? cached;
           try {
@@ -240,9 +280,17 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
             cached = null;
           }
           if (!mounted) return;
+          // The member may already have started the download from the
+          // card this check just published; applying this older read now
+          // would overwrite that state and cancel its polling.
+          if (generation != _downloadGeneration ||
+              !identical(_update, update)) {
+            return;
+          }
           if (cached != null && cached.version != update.version) {
             cached = null;
           }
+          _noteDownloadState(cached);
           setState(() => _download = cached);
           _startDownloadPollingIfNeeded();
       }
@@ -288,12 +336,18 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
       return;
     }
     _downloadGeneration++;
+    final generation = _downloadGeneration;
     setState(() => _update = cached);
     try {
       final download = await _service.cachedDownload(cached);
-      if (!mounted) return;
-      setState(() =>
-          _download = download?.version == cached!.version ? download : null);
+      if (!mounted ||
+          generation != _downloadGeneration ||
+          !identical(_update, cached)) {
+        return;
+      }
+      final state = download?.version == cached.version ? download : null;
+      _noteDownloadState(state);
+      setState(() => _download = state);
       _startDownloadPollingIfNeeded();
     } catch (_) {}
   }
@@ -340,8 +394,9 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
       _pollFailures = 0;
       // A ready state for a different version is not this update's file:
       // never offer its install prompt here.
-      setState(
-          () => _download = state?.version == update.version ? state : null);
+      final applied = state?.version == update.version ? state : null;
+      _noteDownloadState(applied, fromPoll: !manual);
+      setState(() => _download = applied);
       if (!(state?.isActive ?? false)) _downloadPoller?.cancel();
     } catch (_) {
       if (!stillCurrent()) return;
@@ -375,18 +430,39 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _startBackgroundDownload(AppUpdateInfo update) async {
+  Future<void> _startBackgroundDownload(AppUpdateInfo update) =>
+      _beginDownload(update, restart: false);
+
+  /// A stalled download's way forward: clear the stuck job and enqueue a
+  /// fresh one, instead of refreshing the same frozen state forever.
+  Future<void> _restartDownload() async {
+    final update = _update;
+    if (update == null || _busy) return;
+    await _beginDownload(update, restart: true);
+  }
+
+  Future<void> _beginDownload(AppUpdateInfo update,
+      {required bool restart}) async {
     setState(() {
       _busy = true;
       _error = null;
       _installPermissionBlocked = false;
     });
     try {
-      final state = await _service.startBackgroundDownload(update);
+      final state = restart
+          ? await _service.restartBackgroundDownload(update)
+          : await _service.startBackgroundDownload(update);
       if (!mounted) return;
+      // A re-check may have replaced the update while this was starting;
+      // the old download's state must not land on the new card.
+      if (!identical(_update, update)) return;
       _downloadGeneration++;
-      setState(
-          () => _download = state.version == update.version ? state : null);
+      _lastReceived = null;
+      _unchangedPolls = 0;
+      _downloadStalled = false;
+      final applied = state.version == update.version ? state : null;
+      _noteDownloadState(applied);
+      setState(() => _download = applied);
       _startDownloadPollingIfNeeded();
     } on StateError catch (error) {
       if (error.message == 'UNTRUSTED_UPDATE_URL') {
@@ -406,12 +482,17 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
       if (mounted) {
         setState(() => _error = error.code == 'INVALID_UPDATE'
             ? 'رابط التحديث غير موثوق. نزّل النسخة من صفحة التحميل في المتصفح.'
-            : 'تعذر بدء تنزيل التحديث. تحقق من الإنترنت وحاول مرة أخرى.');
+            : 'تعذر بدء تنزيل التحديث على الجهاز. حاول مرة أخرى.');
+      }
+    } on TimeoutException {
+      if (mounted) {
+        setState(() => _error =
+            'بدء تنزيل التحديث خد وقت طويل ووقف. حاول مرة أخرى.');
       }
     } catch (_) {
       if (mounted) {
-        setState(() => _error =
-            'تعذر بدء تنزيل التحديث. تحقق من الإنترنت وحاول مرة أخرى.');
+        setState(
+            () => _error = 'تعذر بدء تنزيل التحديث. حاول مرة أخرى.');
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -539,12 +620,14 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
       forcedByCount:
           update.mandatory && update.releasesBehind > maxOptionalReleasesBehind,
       download: _download,
+      downloadStalled: _downloadStalled,
       busy: _busy,
       error: _error,
       installPermissionBlocked: _installPermissionBlocked,
       onDownloadOrInstall: _downloadOrInstall,
       onRetry: _checkForUpdate,
       onRefreshDownload: () => _refreshDownloadStatus(manual: true),
+      onRestartDownload: _restartDownload,
       onOpenInstallSettings: _permissions.openInstallSettings,
       onOpenReleasePage: _openReleasePage,
       // Only an optional update can be put away. A mandatory one has no way out
@@ -638,12 +721,14 @@ class _UpdateRequiredView extends StatelessWidget {
   const _UpdateRequiredView({
     required this.update,
     required this.download,
+    required this.downloadStalled,
     required this.busy,
     required this.error,
     required this.installPermissionBlocked,
     required this.onDownloadOrInstall,
     required this.onRetry,
     required this.onRefreshDownload,
+    required this.onRestartDownload,
     required this.onOpenInstallSettings,
     required this.onOpenReleasePage,
     required this.onDismiss,
@@ -656,6 +741,9 @@ class _UpdateRequiredView extends StatelessWidget {
   /// from a release the admin marked.
   final bool forcedByCount;
   final CachedUpdateDownload? download;
+
+  /// The active download's byte count has not moved for minutes.
+  final bool downloadStalled;
   final bool busy;
   final String? error;
   final bool installPermissionBlocked;
@@ -666,6 +754,9 @@ class _UpdateRequiredView extends StatelessWidget {
   /// moving used to be the end of the page: the only ways on were a button
   /// that starts a second download or one that opens the browser.
   final VoidCallback onRefreshDownload;
+
+  /// Clears the stuck job and starts the download over.
+  final VoidCallback onRestartDownload;
   final VoidCallback onOpenInstallSettings;
   final VoidCallback onOpenReleasePage;
   final VoidCallback? onDismiss;
@@ -809,6 +900,30 @@ class _UpdateRequiredView extends StatelessWidget {
                           onPressed: busy ? null : onRefreshDownload,
                           icon: const Icon(Icons.refresh_rounded),
                           label: const Text('تحديث حالة التنزيل')),
+                      if (downloadStalled) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                            'التنزيل واقف من فترة ومفيش حاجة بتنزل. تقدر تبدأه من جديد.',
+                            textAlign: TextAlign.center,
+                            style: QsType.small(t)
+                                .copyWith(color: t.brick, height: 1.4)),
+                        const SizedBox(height: 8),
+                        SizedBox(
+                            width: double.infinity,
+                            child: OutlinedButton.icon(
+                                key: const ValueKey(
+                                    'update-restart-download'),
+                                onPressed: busy ? null : onRestartDownload,
+                                icon: const Icon(Icons.restart_alt_rounded),
+                                label: const Text('إعادة بدء التنزيل'),
+                                style: OutlinedButton.styleFrom(
+                                    minimumSize: const Size.fromHeight(48),
+                                    foregroundColor: t.ink,
+                                    side: BorderSide(color: t.lineStrong),
+                                    shape: RoundedRectangleBorder(
+                                        borderRadius:
+                                            BorderRadius.circular(16))))),
+                      ],
                     ] else ...[
                       if (isFailed && download?.reasonAr != null) ...[
                         Text(download!.reasonAr!,
@@ -924,19 +1039,30 @@ class _UpdateNotes extends StatelessWidget {
     'إصلاح': Icons.build_outlined,
   };
 
-  /// «إضافة: نص» -> (إضافة, نص). A line with no category of its own is kept
-  /// under one heading rather than thrown away.
+  /// «إضافة: نص» -> (إضافة, نص). A bare «إصلاح:» is the heading of a
+  /// grouped body: it reads as (إصلاح, '') so the lines under it keep
+  /// their category instead of falling into the uncategorized bucket.
+  /// A line with no category of its own is kept rather than thrown away.
   static MapEntry<String, String>? _read(String line) {
     var text = line.trim();
     if (text.isEmpty) return null;
+    // Markdown dressing from a GitHub body (headings, bullets, bold
+    // categories) is not part of the change.
+    text = text.replaceFirst(RegExp(r'^#{1,6}\s*'), '');
+    // Bold first: stripping a bullet marker first would eat one star of
+    // a bold category («**إضافة:**») and leave the other behind.
+    text = text.replaceAll('**', '').trim();
     text = text.replaceFirst(RegExp(r'^[-•*]\s*'), '');
     if (text.isEmpty) return null;
+    // The versionCode marker a fallback release body carries is metadata
+    // for the updater, not a change to show the member.
+    if (RegExp(r'^versionCode\s*:\s*\d+$').hasMatch(text)) return null;
     for (final category in _categories) {
-      if (text.startsWith('$category:') || text.startsWith('$category：')) {
-        final change = text.substring(category.length + 1).trim();
-        // A bare «إصلاح:» is the heading of a grouped body, not a change.
-        if (change.isEmpty) return null;
-        return MapEntry(category, change);
+      final match =
+          RegExp('^${RegExp.escape(category)}\\s*[:：]\\s*(.*)\$')
+              .firstMatch(text);
+      if (match != null) {
+        return MapEntry(category, match.group(1)!.trim());
       }
     }
     return MapEntry('', text);
@@ -945,10 +1071,20 @@ class _UpdateNotes extends StatelessWidget {
   /// The stored notes as sections, in the order above.
   static List<MapEntry<String, List<String>>> sections(String raw) {
     final grouped = <String, List<String>>{};
+    // The category a grouped body is currently under: plain lines after
+    // a category heading (or a categorized line) belong to it, so a
+    // wrapped or grouped change is not reclassified as uncategorized.
+    var current = '';
     for (final line in raw.split('\n')) {
       final entry = _read(line);
       if (entry == null) continue;
-      grouped.putIfAbsent(entry.key, () => <String>[]).add(entry.value);
+      if (entry.key.isNotEmpty) {
+        current = entry.key;
+        if (entry.value.isEmpty) continue;
+        grouped.putIfAbsent(entry.key, () => <String>[]).add(entry.value);
+      } else {
+        grouped.putIfAbsent(current, () => <String>[]).add(entry.value);
+      }
     }
     final ordered = <MapEntry<String, List<String>>>[];
     for (final category in _categories) {

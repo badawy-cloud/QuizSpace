@@ -8,12 +8,21 @@ import 'package:shorebird_code_push/shorebird_code_push.dart';
 class ShorebirdPatchService {
   ShorebirdPatchService(
       {ShorebirdUpdater? updater,
-      Duration checkTimeout = const Duration(seconds: 90)})
+      Duration checkTimeout = const Duration(seconds: 90),
+      Duration hardTimeout = const Duration(minutes: 10)})
       : _updater = updater ?? ShorebirdUpdater(),
-        _checkTimeout = checkTimeout;
+        _checkTimeout = checkTimeout,
+        _hardTimeout = hardTimeout;
 
   final ShorebirdUpdater _updater;
   final Duration _checkTimeout;
+
+  /// The longest the shared slot below may be held. A check that never
+  /// answers (a wedged native patcher) used to hold it for the life of
+  /// the process, so every later check joined the same hung future and
+  /// no patch was ever checked for again. Past this, the check is
+  /// treated as dead and the next caller may start a fresh one.
+  final Duration _hardTimeout;
   static const _channel = MethodChannel('io.quizspace.mobile/update');
 
   /// One check at a time, shared by every instance: the gate's service, a
@@ -38,7 +47,10 @@ class ShorebirdPatchService {
   Future<bool> checkAndDownload() {
     final existing = _inFlight;
     if (existing != null) return existing.timeout(_checkTimeout);
-    final running = _checkAndDownload();
+    // The hard cap bounds the shared future itself, not just the caller:
+    // when it fires the slot frees (below) even though the underlying
+    // native call may still be outstanding.
+    final running = _checkAndDownload().timeout(_hardTimeout);
     _inFlight = running;
     running.whenComplete(() {
       if (identical(_inFlight, running)) _inFlight = null;

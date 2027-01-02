@@ -74,7 +74,10 @@ class FeedbackService {
     if (text.isEmpty) {
       throw const FeedbackException('اكتب رسالتك الأول.');
     }
-    if (text.length > maxMessage) {
+    // Runes, not UTF-16 units: the form's counter counts characters,
+    // so a message of 1,500 emoji read as within the limit there and
+    // was then refused here for being twice as long.
+    if (text.runes.length > maxMessage) {
       throw const FeedbackException('الرسالة طويلة أوي. قصّرها شوية.');
     }
     final replyTo = (email ?? '').trim();
@@ -93,7 +96,18 @@ class FeedbackService {
     final client =
         createPinnedHttpClient(connectionTimeout: const Duration(seconds: 8));
     try {
-      final token = await user.getIdToken(true);
+      // Bounded like every other step: a token refresh that never
+      // answered left the sheet busy forever with no way out.
+      final token =
+          await user.getIdToken(true).timeout(const Duration(seconds: 10));
+      // The account may have switched (or signed out) while the token
+      // was refreshing; the message must not land under the previous
+      // account, and a null token must not go out as «Bearer null».
+      if (token == null ||
+          firebase.FirebaseAuth.instance.currentUser?.uid != user.uid) {
+        throw const FeedbackException(
+            'جلسة الحساب انتهت. سجّل الدخول تاني وجرّب.');
+      }
       final endpoint = Uri.parse(
           '${workerUrl.replaceFirst(RegExp(r'/+$'), '')}/api/feedback');
       final request =
@@ -118,6 +132,19 @@ class FeedbackService {
           .join()
           .timeout(const Duration(seconds: 8));
       if (response.statusCode >= 200 && response.statusCode < 300) {
+        // A 2xx body that itself reports failure is not a delivered
+        // message; claiming «وصلتنا» for it would be a lie.
+        try {
+          final decoded = jsonDecode(raw);
+          if (decoded is Map &&
+              (decoded['ok'] == false || decoded['success'] == false)) {
+            throw FeedbackException(_refusal(response.statusCode, raw));
+          }
+        } on FeedbackException {
+          rethrow;
+        } catch (_) {
+          // A non-JSON 2xx body is still a success.
+        }
         // The reply is not shown to anyone; in a debug build it is printed so
         // a run can say what the worker answered, including the row it
         // archived the report as when it sends one back.
@@ -165,7 +192,14 @@ class FeedbackService {
         // Not JSON: nothing readable to pass on.
       }
     }
-    if (serverMessage != null) return serverMessage;
+    // Only the worker's Arabic, human-sized words reach the member;
+    // an English or stack-trace-shaped server error falls back to
+    // the app's own line for the status.
+    if (serverMessage != null &&
+        serverMessage.length <= 200 &&
+        RegExp(r'[\u0600-\u06FF]').hasMatch(serverMessage)) {
+      return serverMessage;
+    }
     return switch (status) {
       401 || 403 => 'جلسة الحساب انتهت. سجّل الدخول تاني وجرّب.',
       413 => 'الرسالة أطول من المسموح. قصّرها وجرّب تاني.',
@@ -175,10 +209,19 @@ class FeedbackService {
   }
 
   static bool _looksLikeEmail(String value) {
+    // One @, no whitespace anywhere (a pasted address can carry a
+    // tab or newline the old space-only check waved through), and a
+    // sane length, so an oversized paste is refused here with a
+    // readable line instead of by the worker as a bare 413.
+    if (value.length > 254) return false;
+    if (RegExp(r'\s').hasMatch(value)) return false;
     final at = value.indexOf('@');
     if (at <= 0 || at == value.length - 1) return false;
-    if (value.contains(' ')) return false;
+    if (value.indexOf('@', at + 1) != -1) return false;
     final domain = value.substring(at + 1);
-    return domain.contains('.') && !domain.startsWith('.') && !domain.endsWith('.');
+    return domain.contains('.') &&
+        !domain.startsWith('.') &&
+        !domain.endsWith('.') &&
+        !domain.contains('..');
   }
 }

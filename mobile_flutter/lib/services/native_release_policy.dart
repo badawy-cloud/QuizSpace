@@ -44,9 +44,32 @@ class NativeReleaseRow {
   final String notes;
 
   factory NativeReleaseRow.fromJson(Map<String, dynamic> json) {
-    final run = (json['run'] as num?)?.toInt();
-    final apk = json['apk_url'] as String?;
-    final checksum = json['checksum_url'] as String?;
+    // Every field is type-checked, never cast: a wrong-typed value used to
+    // escape as a TypeError (or, for `mandatory`, silently read as false —
+    // a stored «true»/1 turned a forced update optional). A malformed row
+    // is a FormatException, which the table read already treats as «could
+    // not check» instead of clearing a cached mandatory update.
+    int? integral(String key) {
+      final raw = json[key];
+      if (raw == null) return null;
+      // Fractional numbers are malformed, not truncated: 3001013.9 is not
+      // versionCode 3001013, and offering it would fail identity forever.
+      if (raw is num && raw.isFinite && raw == raw.truncateToDouble()) {
+        return raw.toInt();
+      }
+      throw const FormatException('Invalid release row number');
+    }
+
+    String? text(String key) {
+      final raw = json[key];
+      if (raw == null) return null;
+      if (raw is String) return raw;
+      throw const FormatException('Invalid release row text');
+    }
+
+    final run = integral('run');
+    final apk = text('apk_url');
+    final checksum = text('checksum_url');
     if (run == null || run <= 0 || apk == null || checksum == null) {
       throw const FormatException('Invalid release row');
     }
@@ -58,10 +81,27 @@ class NativeReleaseRow {
     if (rawChannel != null && rawChannel != 'native' && rawChannel != 'flutter') {
       throw const FormatException('Unknown release channel');
     }
-    final rawVersionCode = (json['version_code'] as num?)?.toInt();
+    final channel =
+        rawChannel == 'flutter' ? ReleaseChannel.flutter : ReleaseChannel.native;
+    final rawVersionCode = integral('version_code');
     if (rawVersionCode != null && rawVersionCode <= 0) {
       throw const FormatException('Invalid release version code');
     }
+    final seq = integral('seq') ?? 0;
+    if (seq < 0) throw const FormatException('Invalid release row sequence');
+    final rawMandatory = json['mandatory'];
+    if (rawMandatory != null && rawMandatory is! bool) {
+      throw const FormatException('Invalid release mandatory flag');
+    }
+    // The tag is the flutter version name the install identity is checked
+    // against; a tag that is not a version name would make every install
+    // fail identity, delete the file, and loop. It is malformed here,
+    // where the answer is «could not check», not on the member's card.
+    final tag = text('tag') ?? 'native-uat-$run';
+    final tagOk = channel == ReleaseChannel.flutter
+        ? RegExp(r'^flutter-v\d+(\.\d+){2,3}$').hasMatch(tag)
+        : tag == 'native-uat-$run';
+    if (!tagOk) throw const FormatException('Invalid release tag');
     // Both URLs, same allowlist: a row pointing the APK and its checksum at
     // an attacker's server would otherwise verify against itself.
     if (!isTrustedUpdateUrl(apk) || !isTrustedUpdateUrl(checksum)) {
@@ -69,14 +109,14 @@ class NativeReleaseRow {
     }
     return NativeReleaseRow(
       run: run,
-      tag: json['tag'] as String? ?? 'native-uat-$run',
-      seq: (json['seq'] as num?)?.toInt() ?? 0,
-      mandatory: json['mandatory'] == true,
+      tag: tag,
+      seq: seq,
+      mandatory: rawMandatory == true,
       apkUrl: apk,
       checksumUrl: checksum,
-      releaseUrl: json['release_url'] as String? ?? '',
-      notes: json['notes'] as String? ?? '',
-      channel: rawChannel == 'flutter' ? ReleaseChannel.flutter : ReleaseChannel.native,
+      releaseUrl: text('release_url') ?? '',
+      notes: text('notes') ?? '',
+      channel: channel,
       versionCode: rawVersionCode,
     );
   }

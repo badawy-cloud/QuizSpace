@@ -48,6 +48,17 @@ class ThemePref extends ChangeNotifier {
 
   final bool persists;
 
+  /// A mode committed through [set] whose cover has not lifted yet.
+  /// The cover delays the actual commit by its rise, so a second tap
+  /// on the moon inside that window used to read the pre-flip mode
+  /// and target the same sheet as the first tap: two taps, one flip.
+  /// [toggle] bases itself on this queued target instead. The
+  /// generation tells a queued commit that a later [commitPreview]
+  /// has superseded it, so the older tap cannot land over the save.
+  ThemeMode? _queuedMode;
+  int _commitGeneration = 0;
+  int _accentCommitGeneration = 0;
+
   /// The mode on screen right now: the preview while one is running.
   ThemeMode get mode => _previewMode ?? _committedMode;
 
@@ -72,9 +83,11 @@ class ThemePref extends ChangeNotifier {
   /// Parses a stored value tolerantly: a stored choice is honoured
   /// exactly; anything unrecognised (including a missing key on a new
   /// install) means the light default, never a crash.
-  static ThemeMode parseStored(String? value) => switch (value) {
+  static ThemeMode parseStored(String? value) =>
+      switch (value?.trim().toLowerCase()) {
         'dark' => ThemeMode.dark,
         'system' => ThemeMode.system,
+        'light' => ThemeMode.light,
         _ => ThemeMode.light,
       };
 
@@ -133,6 +146,11 @@ class ThemePref extends ChangeNotifier {
   /// survive a restart.
   Future<bool> commitPreview() async {
     if (!hasPreview) return true;
+    // The save is the later intent: a mode commit still waiting under
+    // the cover must not land over it.
+    _commitGeneration++;
+    _accentCommitGeneration++;
+    _queuedMode = null;
     _committedMode = mode;
     _committedAccent = accent;
     _previewMode = null;
@@ -154,7 +172,7 @@ class ThemePref extends ChangeNotifier {
   /// the caller passes it as [platformBrightness]; without it, system
   /// toggles to dark (the old behaviour of the auth-screen moon).
   Future<void> toggle({Brightness? platformBrightness}) {
-    final currentlyDark = switch (mode) {
+    final currentlyDark = switch (_queuedMode ?? mode) {
       ThemeMode.dark => true,
       ThemeMode.light => false,
       ThemeMode.system => platformBrightness == Brightness.dark,
@@ -181,9 +199,15 @@ class ThemePref extends ChangeNotifier {
   /// Commits [mode] immediately (the drawer footer and the auth moon).
   /// An accent preview, if one is running, is left alone — only the
   /// mode half of the draft is resolved by this door.
-  Future<void> set(ThemeMode mode) => _underCover(() => _setNow(mode));
+  Future<void> set(ThemeMode mode) {
+    _queuedMode = mode;
+    final generation = ++_commitGeneration;
+    return _underCover(() => _setNow(mode, generation));
+  }
 
-  Future<void> _setNow(ThemeMode mode) async {
+  Future<void> _setNow(ThemeMode mode, int generation) async {
+    if (generation != _commitGeneration) return;
+    _queuedMode = null;
     final hadPreview = _previewMode != null;
     _previewMode = null;
     if (mode == _committedMode) {
@@ -199,9 +223,13 @@ class ThemePref extends ChangeNotifier {
   }
 
   /// Commits [accent] immediately, leaving a mode preview alone.
-  Future<void> setAccent(QsAccent accent) => _underCover(() => _setAccentNow(accent));
+  Future<void> setAccent(QsAccent accent) {
+    final generation = ++_accentCommitGeneration;
+    return _underCover(() => _setAccentNow(accent, generation));
+  }
 
-  Future<void> _setAccentNow(QsAccent accent) async {
+  Future<void> _setAccentNow(QsAccent accent, int generation) async {
+    if (generation != _accentCommitGeneration) return;
     final hadPreview = _previewAccent != null;
     _previewAccent = null;
     if (accent == _committedAccent) {
