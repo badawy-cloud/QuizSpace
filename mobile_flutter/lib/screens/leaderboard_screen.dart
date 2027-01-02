@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 
 import '../data/quizspace_repository.dart';
 import '../design/qs_motion.dart';
+import '../design/qs_plural.dart';
 import '../design/qs_frames.dart';
 import '../design/qs_tokens.dart';
 import '../design/qs_widgets.dart';
@@ -18,6 +19,84 @@ import '../models/profile_models.dart';
 import 'public_profile_screen.dart';
 
 enum LeaderboardCriteria { xp, accuracy, solved }
+
+/// One member's figure for [criteria], sanitised: a malformed row
+/// must never print a negative XP/solved count or an accuracy past
+/// 100% (the model clamps, the view does not trust it blindly).
+int leaderboardValue(LeaderboardUser user, LeaderboardCriteria criteria) =>
+    switch (criteria) {
+      LeaderboardCriteria.xp => user.xp < 0 ? 0 : user.xp,
+      LeaderboardCriteria.accuracy => user.accuracy.clamp(0, 100),
+      LeaderboardCriteria.solved =>
+        user.quizzesSolved < 0 ? 0 : user.quizzesSolved,
+    };
+
+/// The unit after a figure, counted the Arabic way for solved
+/// quizzes («5 اختبارات», not «5 اختبار»).
+String leaderboardValueSuffix(LeaderboardCriteria criteria, int value) =>
+    switch (criteria) {
+      LeaderboardCriteria.xp => 'XP',
+      LeaderboardCriteria.accuracy => '%',
+      LeaderboardCriteria.solved => arabicCount(value < 0 ? 0 : value,
+          one: 'اختبار', two: 'اختباران', few: 'اختبارات', many: 'اختبار'),
+    };
+
+/// The board as it prints: duplicate ids folded to their strongest
+/// row (the same member twice took two places and collided on its
+/// row key), a deterministic order for exact ties (Dart's sort is
+/// not stable, so tied rows shuffled between rebuilds), and
+/// competition ranks — members level on the criterion and on XP
+/// share a rank instead of one being stamped above the other.
+List<({LeaderboardUser user, int rank})> leaderboardRanked(
+  List<LeaderboardUser> users,
+  LeaderboardCriteria criteria,
+) {
+  int strength(LeaderboardUser user) =>
+      leaderboardValue(user, LeaderboardCriteria.xp);
+  final byId = <String, LeaderboardUser>{};
+  final anonymous = <LeaderboardUser>[];
+  for (final user in users) {
+    if (user.userId.isEmpty) {
+      anonymous.add(user);
+      continue;
+    }
+    final previous = byId[user.userId];
+    if (previous == null ||
+        strength(user) > strength(previous) ||
+        (strength(user) == strength(previous) &&
+            leaderboardValue(user, LeaderboardCriteria.solved) >
+                leaderboardValue(previous, LeaderboardCriteria.solved))) {
+      byId[user.userId] = user;
+    }
+  }
+  final list = [...byId.values, ...anonymous];
+  list.sort((a, b) {
+    var order =
+        leaderboardValue(b, criteria).compareTo(leaderboardValue(a, criteria));
+    if (order != 0) return order;
+    order = strength(b).compareTo(strength(a));
+    if (order != 0) return order;
+    order = leaderboardValue(b, LeaderboardCriteria.solved)
+        .compareTo(leaderboardValue(a, LeaderboardCriteria.solved));
+    if (order != 0) return order;
+    order = leaderboardValue(b, LeaderboardCriteria.accuracy)
+        .compareTo(leaderboardValue(a, LeaderboardCriteria.accuracy));
+    if (order != 0) return order;
+    order = a.name.trim().compareTo(b.name.trim());
+    if (order != 0) return order;
+    return a.userId.compareTo(b.userId);
+  });
+  final ranked = <({LeaderboardUser user, int rank})>[];
+  for (var i = 0; i < list.length; i++) {
+    final tiedWithPrevious = i > 0 &&
+        leaderboardValue(list[i], criteria) ==
+            leaderboardValue(list[i - 1], criteria) &&
+        strength(list[i]) == strength(list[i - 1]);
+    ranked.add(
+        (user: list[i], rank: tiedWithPrevious ? ranked[i - 1].rank : i + 1));
+  }
+  return ranked;
+}
 
 class LeaderboardScreen extends StatefulWidget {
   const LeaderboardScreen({super.key, required this.repository});
@@ -33,10 +112,23 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
   String _ownUserId = '';
   bool _loading = true;
   String? _error;
+
+  /// A refresh / «عرض المزيد» that failed while the board was on
+  /// screen: the rows stay, the member is told why they may be
+  /// stale instead of the tap silently doing nothing.
+  String? _notice;
   LeaderboardCriteria _criteria = LeaderboardCriteria.xp;
   int _limit = 35;
   bool _hasMore = false;
   bool _loadingMore = false;
+
+  /// Generation guard: a retry or pull-refresh racing an earlier
+  /// load (or a «عرض المزيد») must not let the older answer land
+  /// last and shrink the board back.
+  int _loadGeneration = 0;
+
+  /// A double tap on a row must not stack two profile routes.
+  bool _openingProfile = false;
 
   @override
   void initState() {
@@ -44,45 +136,87 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
     _load();
   }
 
-  void _openProfile(LeaderboardUser user) {
-    if (user.userId.isEmpty) return;
-    Navigator.of(context).push(QsRoute(
-      builder: (_) => PublicProfileScreen(
-          repository: widget.repository, userId: user.userId),
-    ));
+  @override
+  void didUpdateWidget(LeaderboardScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.repository != widget.repository) {
+      // Account switch reusing this State: the previous account's
+      // board and own-row marking must not show for the new one,
+      // and in-flight reads must not land.
+      _loadGeneration++;
+      _users = const [];
+      _ownUserId = '';
+      _error = null;
+      _notice = null;
+      _limit = 35;
+      _hasMore = false;
+      _loadingMore = false;
+      _loading = true;
+      _load();
+    }
+  }
+
+  Future<void> _openProfile(LeaderboardUser user) async {
+    if (user.userId.isEmpty || _openingProfile) return;
+    _openingProfile = true;
+    try {
+      await Navigator.of(context).push(QsRoute(
+        builder: (_) => PublicProfileScreen(
+            repository: widget.repository, userId: user.userId),
+      ));
+    } finally {
+      _openingProfile = false;
+    }
   }
 
   Future<void> _load() async {
+    final generation = ++_loadGeneration;
     if (mounted) {
       setState(() {
-        _loading = true;
+        // A refresh keeps the board on screen; only a first load
+        // with nothing to show becomes the skeleton. This load
+        // also invalidates an in-flight «عرض المزيد», so its flag
+        // clears here or the button wedges on «جاري التحميل…».
+        _loading = _users.isEmpty;
         _error = null;
+        _notice = null;
+        _loadingMore = false;
       });
     }
     // The board and who "you" are on it are independent reads, so they
     // travel together. A profile read that fails must not take the
-    // board down with it — the rows simply go unmarked.
+    // board down with it — the rows simply go unmarked, never marked
+    // with a previous account's id.
     final ownIdFuture = widget.repository
         .loadOwnProfile()
         .then((profile) => profile.id)
-        .catchError((_) => _ownUserId);
+        .catchError((_) => '');
     try {
       final users =
           await widget.repository.loadGlobalLeaderboard(limit: _limit);
       final ownUserId = await ownIdFuture;
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _users = users;
         _ownUserId = ownUserId;
         _hasMore = users.length >= _limit && _limit < 200;
         _loading = false;
+        _error = null;
+        _notice = null;
       });
-    } catch (_) {
-      if (!mounted) return;
+    } catch (error) {
+      if (!mounted || generation != _loadGeneration) return;
+      final message = error is MobileSessionException
+          ? error.message
+          : 'مش قادرين نجيب لوحة المتصدرين دلوقتي. اتأكد من الاتصال وجرّب تاني.';
       setState(() {
-        _error =
-            'مش قادرين نجيب لوحة المتصدرين دلوقتي. اتأكد من الاتصال وجرّب تاني.';
         _loading = false;
+        if (_users.isEmpty) {
+          _error = message;
+        } else {
+          _notice =
+              'التحديث ما كملش، والترتيب اللي شايفه ممكن يكون قديم. $message';
+        }
       });
     }
   }
@@ -91,22 +225,29 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
   /// المزيد» asks for a taller board and replaces the rows — ranks stay
   /// the server's, nothing duplicates.
   Future<void> _loadMore() async {
-    if (_loadingMore) return;
+    if (_loadingMore || _limit >= 200) return;
+    final generation = _loadGeneration;
     setState(() => _loadingMore = true);
     try {
       final nextLimit = (_limit + 35).clamp(0, 200);
       final users =
           await widget.repository.loadGlobalLeaderboard(limit: nextLimit);
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _limit = nextLimit;
         _users = users;
         _hasMore = users.length >= nextLimit && nextLimit < 200;
         _loadingMore = false;
+        _notice = null;
       });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() => _loadingMore = false);
+    } catch (error) {
+      if (!mounted || generation != _loadGeneration) return;
+      setState(() {
+        _loadingMore = false;
+        _notice = error is MobileSessionException
+            ? error.message
+            : 'تعذر تحميل باقي الترتيب دلوقتي. اتأكد من الاتصال وجرّب تاني.';
+      });
     }
   }
 
@@ -117,7 +258,9 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
       ownUserId: _ownUserId,
       loading: _loading,
       errorMessage: _error,
+      noticeMessage: _notice,
       onRetry: _load,
+      onRefresh: _load,
       criteria: _criteria,
       onCriteria: (criteria) => setState(() => _criteria = criteria),
       onOpenProfile: _openProfile,
@@ -136,7 +279,9 @@ class LeaderboardView extends StatelessWidget {
     this.ownUserId = '',
     required this.loading,
     required this.errorMessage,
+    this.noticeMessage,
     required this.onRetry,
+    this.onRefresh,
     required this.criteria,
     required this.onCriteria,
     this.onOpenProfile,
@@ -152,7 +297,14 @@ class LeaderboardView extends StatelessWidget {
   final String ownUserId;
   final bool loading;
   final String? errorMessage;
+
+  /// Why the board on screen may be stale (a failed refresh or
+  /// «عرض المزيد»), shown above the rows it could not update.
+  final String? noticeMessage;
   final VoidCallback onRetry;
+
+  /// Pull-to-refresh; null in captures, which render one fixed state.
+  final Future<void> Function()? onRefresh;
   final LeaderboardCriteria criteria;
   final ValueChanged<LeaderboardCriteria> onCriteria;
 
@@ -167,17 +319,10 @@ class LeaderboardView extends StatelessWidget {
 
   static const _criteriaLabels = ['XP', 'الدقة', 'المحلولة'];
 
-  int _valueOf(LeaderboardUser user) => switch (criteria) {
-        LeaderboardCriteria.xp => user.xp,
-        LeaderboardCriteria.accuracy => user.accuracy,
-        LeaderboardCriteria.solved => user.quizzesSolved,
-      };
+  int _valueOf(LeaderboardUser user) => leaderboardValue(user, criteria);
 
-  String get _suffix => switch (criteria) {
-        LeaderboardCriteria.xp => 'XP',
-        LeaderboardCriteria.accuracy => '%',
-        LeaderboardCriteria.solved => 'اختبار',
-      };
+  String _suffixOf(LeaderboardUser user) =>
+      leaderboardValueSuffix(criteria, _valueOf(user));
 
   String get _criteriaName => switch (criteria) {
         LeaderboardCriteria.xp => 'نقاط الخبرة',
@@ -185,33 +330,24 @@ class LeaderboardView extends StatelessWidget {
         LeaderboardCriteria.solved => 'الاختبارات المحلولة',
       };
 
-  List<LeaderboardUser> get _sorted {
-    final list = [...users];
-    list.sort((a, b) {
-      final byValue = _valueOf(b).compareTo(_valueOf(a));
-      return byValue != 0 ? byValue : b.xp.compareTo(a.xp);
-    });
-    return list;
-  }
-
   bool _isOwn(LeaderboardUser user) =>
       ownUserId.isNotEmpty && user.userId == ownUserId;
 
   @override
   Widget build(BuildContext context) {
-    final sorted = _sorted;
-    final podium = sorted.take(3).toList();
-    final restCount = sorted.length > 3 ? sorted.length - 3 : 0;
-    final ownIndex = sorted.indexWhere(_isOwn);
+    final ranked = leaderboardRanked(users, criteria);
+    final podium = ranked.take(3).toList();
+    final restCount = ranked.length > 3 ? ranked.length - 3 : 0;
+    final ownIndex = ranked.indexWhere((entry) => _isOwn(entry.user));
     // Pinned only when the member is below the podium: on the podium they
     // are already the first thing on the screen.
-    final pinned = ownIndex >= 3 ? sorted[ownIndex] : null;
+    final pinned = ownIndex >= 3 ? ranked[ownIndex] : null;
 
     final showRows = !loading && errorMessage == null && restCount > 0;
     final showFooter = onLoadMore != null &&
         !loading &&
         errorMessage == null &&
-        sorted.isNotEmpty;
+        ranked.isNotEmpty;
     // Header (title, criteria, podium) is cheap; the rank rows build
     // lazily near the viewport. The old ListView(children:) built
     // every row on the board — up to ~197, each with a QsRise
@@ -246,14 +382,16 @@ class LeaderboardView extends StatelessWidget {
         onSelect: (index) => onCriteria(LeaderboardCriteria.values[index]),
       ),
       const SizedBox(height: QsSpace.md),
+      if (noticeMessage != null && !loading && errorMessage == null) ...[
+        _NoticeCard(message: noticeMessage!),
+        const SizedBox(height: QsSpace.md),
+      ],
       if (loading)
         const QsCatalogSkeleton(cards: 3, label: 'نجهّز لوحة المتصدرين…')
       else if (errorMessage != null)
         QsErrorState(
-            title: 'تعذّر تحميل اللوحة',
-            body: errorMessage!,
-            onRetry: onRetry)
-      else if (sorted.isEmpty)
+            title: 'تعذّر تحميل اللوحة', body: errorMessage!, onRetry: onRetry)
+      else if (ranked.isEmpty)
         QsEmptyState(
           icon: Icons.emoji_events_outlined,
           title: 'لسه مفيش متصدرين',
@@ -282,59 +420,62 @@ class LeaderboardView extends StatelessWidget {
           children: [
             if (podium.length > 1)
               Expanded(
-                key: podium[1].userId.isEmpty
+                key: podium[1].user.userId.isEmpty
                     ? null
-                    : ValueKey(podium[1].userId),
+                    : ValueKey(podium[1].user.userId),
                 child: QsRise(
                   index: 2,
                   child: _PodiumCard(
-                    user: podium[1],
-                    rank: 2,
-                    value: _valueOf(podium[1]),
-                    suffix: _suffix,
-                    isOwn: _isOwn(podium[1]),
+                    user: podium[1].user,
+                    rank: podium[1].rank,
+                    position: 2,
+                    value: _valueOf(podium[1].user),
+                    suffix: _suffixOf(podium[1].user),
+                    isOwn: _isOwn(podium[1].user),
                     onTap: onOpenProfile == null
                         ? null
-                        : () => onOpenProfile!(podium[1]),
+                        : () => onOpenProfile!(podium[1].user),
                   ),
                 ),
               ),
             if (podium.length > 1) const SizedBox(width: QsSpace.sm),
             Expanded(
-              key: podium[0].userId.isEmpty
+              key: podium[0].user.userId.isEmpty
                   ? null
-                  : ValueKey(podium[0].userId),
+                  : ValueKey(podium[0].user.userId),
               child: QsRise(
                 index: 1,
                 child: _PodiumCard(
-                  user: podium[0],
-                  rank: 1,
-                  value: _valueOf(podium[0]),
-                  suffix: _suffix,
-                  isOwn: _isOwn(podium[0]),
+                  user: podium[0].user,
+                  rank: podium[0].rank,
+                  position: 1,
+                  value: _valueOf(podium[0].user),
+                  suffix: _suffixOf(podium[0].user),
+                  isOwn: _isOwn(podium[0].user),
                   onTap: onOpenProfile == null
                       ? null
-                      : () => onOpenProfile!(podium[0]),
+                      : () => onOpenProfile!(podium[0].user),
                 ),
               ),
             ),
             if (podium.length > 2) const SizedBox(width: QsSpace.sm),
             if (podium.length > 2)
               Expanded(
-                key: podium[2].userId.isEmpty
+                key: podium[2].user.userId.isEmpty
                     ? null
-                    : ValueKey(podium[2].userId),
+                    : ValueKey(podium[2].user.userId),
                 child: QsRise(
                   index: 3,
                   child: _PodiumCard(
-                    user: podium[2],
-                    rank: 3,
-                    value: _valueOf(podium[2]),
-                    suffix: _suffix,
-                    isOwn: _isOwn(podium[2]),
+                    user: podium[2].user,
+                    rank: podium[2].rank,
+                    position: 3,
+                    value: _valueOf(podium[2].user),
+                    suffix: _suffixOf(podium[2].user),
+                    isOwn: _isOwn(podium[2].user),
                     onTap: onOpenProfile == null
                         ? null
-                        : () => onOpenProfile!(podium[2]),
+                        : () => onOpenProfile!(podium[2].user),
                   ),
                 ),
               ),
@@ -343,7 +484,8 @@ class LeaderboardView extends StatelessWidget {
         if (restCount > 0) const SizedBox(height: QsSpace.md),
       ],
     ];
-    final board = ListView.builder(
+    final list = ListView.builder(
+      physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsetsDirectional.fromSTEB(
           QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.xl),
       itemCount:
@@ -352,7 +494,8 @@ class LeaderboardView extends StatelessWidget {
         if (index < header.length) return header[index];
         final i = index - header.length;
         if (showRows && i < restCount) {
-          final user = sorted[i + 3];
+          final entry = ranked[i + 3];
+          final user = entry.user;
           return Padding(
             padding: EdgeInsets.only(top: i > 0 ? 6 : 0),
             child: QsRise(
@@ -360,9 +503,9 @@ class LeaderboardView extends StatelessWidget {
               index: 4 + i,
               child: _RankRow(
                 user: user,
-                rank: i + 4,
+                rank: entry.rank,
                 value: _valueOf(user),
-                suffix: _suffix,
+                suffix: _suffixOf(user),
                 isOwn: _isOwn(user),
                 onTap:
                     onOpenProfile == null ? null : () => onOpenProfile!(user),
@@ -377,24 +520,59 @@ class LeaderboardView extends StatelessWidget {
             loading: loadingMore,
             onPressed: onLoadMore,
             label: 'عرض المزيد من المتصدرين',
-            endLabel: users.isEmpty ? null : 'ده آخر الترتيب',
+            endLabel: ranked.isEmpty ? null : 'ده آخر الترتيب',
           ),
         );
       },
     );
 
+    // Kept-alive tab: ranks go stale while the member solves
+    // elsewhere, so the board answers pull-to-refresh like its
+    // siblings instead of waiting for a fresh shell.
+    final refresh = onRefresh;
+    final board = refresh == null
+        ? list
+        : RefreshIndicator(
+            onRefresh: refresh,
+            color: context.qs.accent,
+            backgroundColor: context.qs.paperRaised,
+            child: list,
+          );
     if (pinned == null || loading || errorMessage != null) return board;
     return Column(
       children: [
         Expanded(child: board),
         _PinnedOwnRow(
-          user: pinned,
-          rank: ownIndex + 1,
-          value: _valueOf(pinned),
-          suffix: _suffix,
-          onTap: onOpenProfile == null ? null : () => onOpenProfile!(pinned),
+          user: pinned.user,
+          rank: pinned.rank,
+          value: _valueOf(pinned.user),
+          suffix: _suffixOf(pinned.user),
+          onTap:
+              onOpenProfile == null ? null : () => onOpenProfile!(pinned.user),
         ),
       ],
+    );
+  }
+}
+
+/// The stale-board note: what failed, in Arabic, above the rows.
+class _NoticeCard extends StatelessWidget {
+  const _NoticeCard({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return QsCard(
+      padding: const EdgeInsets.all(QsSpace.md),
+      child: Row(
+        children: [
+          Icon(Icons.cloud_off_rounded, size: 20, color: t.brick),
+          const SizedBox(width: QsSpace.sm),
+          Expanded(child: Text(message, style: QsType.small(t))),
+        ],
+      ),
     );
   }
 }
@@ -495,6 +673,7 @@ class _PodiumCard extends StatelessWidget {
   const _PodiumCard({
     required this.user,
     required this.rank,
+    required this.position,
     required this.value,
     required this.suffix,
     required this.isOwn,
@@ -502,7 +681,13 @@ class _PodiumCard extends StatelessWidget {
   });
 
   final LeaderboardUser user;
+
+  /// The competition rank printed on the seal (ties share it).
   final int rank;
+
+  /// The podium step this card stands on (1–3), which drives its
+  /// height and styling even when [rank] is shared.
+  final int position;
   final int value;
   final String suffix;
   final bool isOwn;
@@ -511,10 +696,11 @@ class _PodiumCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final first = rank == 1;
+    final first = position == 1;
     final nameColor = first ? t.onPrimary : t.ink;
     final handleColor = first ? t.onPrimary : t.inkSoft;
-    final pedestalHeight = switch (rank) { 1 => 46.0, 2 => 34.0, _ => 26.0 };
+    final pedestalHeight =
+        switch (position) { 1 => 46.0, 2 => 34.0, _ => 26.0 };
     final displayName = user.name.trim().isEmpty ? 'متعلم' : user.name.trim();
     final card = Semantics(
       label:
@@ -543,7 +729,7 @@ class _PodiumCard extends StatelessWidget {
                     Icon(Icons.workspace_premium_rounded,
                         color: t.brassBright, size: 26),
                   if (first) const SizedBox(height: 4),
-                  _FramedAvatar(user: user, rank: rank),
+                  _FramedAvatar(user: user, rank: rank, position: position),
                   const SizedBox(height: QsSpace.sm),
                   _NameBlock(
                     user: user,
@@ -602,15 +788,17 @@ class _PodiumCard extends StatelessWidget {
 /// The avatar inside its rank frame: the member's equipped store frame
 /// when named, a brass ring, and a stamped rank seal at the corner.
 class _FramedAvatar extends StatelessWidget {
-  const _FramedAvatar({required this.user, required this.rank});
+  const _FramedAvatar(
+      {required this.user, required this.rank, required this.position});
 
   final LeaderboardUser user;
   final int rank;
+  final int position;
 
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final first = rank == 1;
+    final first = position == 1;
     final radius = first ? 27.0 : 22.0;
     return Stack(
       clipBehavior: Clip.none,

@@ -171,13 +171,47 @@ Future<Uint8List> shrinkProfileImagePng(Uint8List bytes, int maxBytes) async {
   return current;
 }
 
+/// An upload fraction safe to draw: a NaN tick (a zero-byte total
+/// upstream) used to reach `round()` and the progress bar, both of
+/// which throw on NaN.
+double profileUploadFraction(double fraction) =>
+    fraction.isFinite ? fraction.clamp(0.0, 1.0) : 0.0;
+
 /// Whether an upload-progress tick changes anything on screen. The UI
 /// shows whole percent (chip text and the progress bar), so ticks inside
 /// the same percent used to rebuild the whole account screen for no
 /// visible change — upload callbacks can fire many times a second.
 bool profileUploadProgressChanged(double current, double next) =>
-    (current.clamp(0.0, 1.0) * 100).round() !=
-    (next.clamp(0.0, 1.0) * 100).round();
+    (profileUploadFraction(current) * 100).round() !=
+    (profileUploadFraction(next) * 100).round();
+
+/// The name the header draws; a whitespace-only name is no name.
+String profileDisplayName(String name) =>
+    name.trim().isEmpty ? 'عضو Quiz Space' : name.trim();
+
+/// A stat value safe to draw: counts never read negative, however
+/// malformed the row behind them.
+int profileStatCount(int value) => value < 0 ? 0 : value;
+
+/// Questions answered across completions, each row's total clamped
+/// so one malformed negative row cannot subtract from the rest.
+int profileAnsweredCount(Iterable<int> totals) =>
+    totals.fold(0, (sum, total) => sum + profileStatCount(total));
+
+/// Published quizzes as the library counts them: blank ids dropped,
+/// duplicates collapsed, so the profile stat matches the cards.
+int profileCreatedQuizCount(Iterable<String> ids) =>
+    ids.where((id) => id.trim().isNotEmpty).toSet().length;
+
+/// Frames the picker may draw: blank ids dropped, duplicates
+/// collapsed to the first row so selection is unambiguous.
+List<StoreItem> visibleProfileFrames(List<StoreItem> frames) {
+  final seen = <String>{};
+  return [
+    for (final frame in frames)
+      if (frame.id.trim().isNotEmpty && seen.add(frame.id)) frame,
+  ];
+}
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key, required this.repository});
@@ -224,12 +258,39 @@ class _ProfileScreenState extends State<ProfileScreen> {
   /// second could fire a second sign-out after the first settled.
   bool _signOutFlowActive = false;
 
+  /// One flow at a time each: double taps used to stack two edit
+  /// dialogs / frame sheets / image pickers, and menu rows stacked
+  /// duplicate routes.
+  bool _editFlowActive = false;
+  bool _pickFlowActive = false;
+  bool _frameFlowActive = false;
+  bool _navBusy = false;
+  bool _sheetBusy = false;
+
+  String get _currentUid => widget.repository.currentUser?.uid ?? '';
+
   @override
   void initState() {
     super.initState();
     _adminConfirmed = widget.repository.confirmedAdminAccess ?? false;
     widget.repository.adminAccess.addListener(_onAdminAccessChanged);
     _load();
+  }
+
+  @override
+  void didUpdateWidget(ProfileScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.repository != widget.repository) {
+      oldWidget.repository.adminAccess
+          .removeListener(_onAdminAccessChanged);
+      widget.repository.adminAccess.addListener(_onAdminAccessChanged);
+      _adminConfirmed = widget.repository.confirmedAdminAccess ?? false;
+      _profile = null;
+      _profileOwnerUid = '';
+      _error = null;
+      _loading = true;
+      _load();
+    }
   }
 
   @override
@@ -271,9 +332,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
         _loading = true;
       });
     }
-    if (_profile == null) {
+    if (_profile == null && uid.isNotEmpty) {
       // The device's copy first, so a cold start draws the account (cover
-      // and frame included) while the server is asked again.
+      // and frame included) while the server is asked again. Signed
+      // out there is no owner to file the cache under, and drawing
+      // the previous account's copy would outlive its session.
       try {
         final cached = await widget.repository.cachedOwnProfile();
         if (cached != null &&
@@ -323,7 +386,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
       });
     } catch (error) {
       if (!mounted || superseded() || accountChanged()) return;
-      if (_profile == null) setState(() => _error = error);
+      if (_profile == null) {
+        setState(() => _error = error);
+      } else {
+        // A failed refresh over a shown profile used to settle
+        // silently, reading as a successful refresh of stale data.
+        _note(_errorText(
+          error,
+          'تعذر تحديث الحساب، واللي شايفه آخر نسخة وصلت. اتأكد من الاتصال وجرّب تاني.',
+        ));
+      }
     } finally {
       if (mounted && !superseded() && !accountChanged()) {
         setState(() => _loading = false);
@@ -344,6 +416,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
   Future<void> _signOut() async {
     if (_signOutFlowActive) return;
     _signOutFlowActive = true;
+    // Confirming after an account switch must not sign out whoever
+    // signed in next; the dialog was about the account at tap time.
+    final uid = _currentUid;
     try {
       final confirmed = await QsDialog.show<bool>(
         context,
@@ -353,6 +428,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
         ),
       );
       if (confirmed != true) return;
+      if (_currentUid != uid) {
+        _note('الحساب اتغيّر، فما سجّلناش خروج حد.');
+        return;
+      }
       try {
         await widget.repository.signOut();
       } catch (_) {
@@ -364,30 +443,61 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Future<void> _editProfile(ProfileModel profile) async {
-    final saved = await QsDialog.show<bool>(
-      context,
-      builder: (dialogContext) => _EditProfileForm(
-        profile: profile,
-        onSave: (name, bio, location) async {
-          final user = await widget.repository
-              .updateOwnProfile(name: name, bio: bio, location: location);
-          if (mounted) {
-            setState(() {
-              _profile = _profile?.copyWith(
-                name: (user['name'] ?? name).toString(),
-                bio: (user['bio'] ?? bio).toString(),
-                location: (user['location'] ?? location).toString(),
+    if (_editFlowActive) return;
+    _editFlowActive = true;
+    // The form carries this account's fields; saving after an
+    // account switch used to write them onto the next account.
+    final uid = _currentUid;
+    try {
+      final saved = await QsDialog.show<bool>(
+        context,
+        builder: (dialogContext) => _EditProfileForm(
+          profile: profile,
+          onSave: (name, bio, location) async {
+            if (_currentUid != uid) {
+              throw const MobileSessionException(
+                'الحساب اتغيّر أثناء التعديل، فما حفظناش حاجة. افتح التعديل من حسابك الحالي.',
               );
-            });
-          }
-        },
-      ),
-    );
-    if (saved == true) _note('اتحفظت بياناتك.');
+            }
+            final user = await widget.repository
+                .updateOwnProfile(name: name, bio: bio, location: location);
+            if (mounted && _currentUid == uid) {
+              setState(() {
+                _profile = _profile?.copyWith(
+                  name: (user['name'] ?? name).toString(),
+                  bio: (user['bio'] ?? bio).toString(),
+                  location: (user['location'] ?? location).toString(),
+                );
+              });
+            }
+          },
+        ),
+      );
+      if (saved == true && _currentUid == uid) _note('اتحفظت بياناتك.');
+    } finally {
+      _editFlowActive = false;
+    }
   }
 
   Future<void> _pickAndUpload(ProfileImageKind kind) async {
-    if (_uploadKind != null) return;
+    // Guarded from the tap, not from the upload: double taps used
+    // to stack two pickers and two crop sheets before _uploadKind
+    // was ever set.
+    if (_pickFlowActive || _uploadKind != null) return;
+    _pickFlowActive = true;
+    try {
+      await _pickAndUploadInner(kind);
+    } finally {
+      _pickFlowActive = false;
+    }
+  }
+
+  Future<void> _pickAndUploadInner(ProfileImageKind kind) async {
+    // The picker/crop/upload chain is long; attaching the result
+    // after an account switch used to put this account's image on
+    // the next account's profile.
+    final uid = _currentUid;
+    bool switched() => _currentUid != uid;
     final FilePickerResult? picked;
     try {
       picked = await FilePicker.pickFiles(
@@ -421,6 +531,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
       builder: (_) => ProfileCropSheet(bytes: bytes, kind: kind),
     );
     if (cropped == null || !mounted) return;
+    if (switched()) {
+      _note('الحساب اتغيّر، فما رفعناش الصورة على حساب تاني.');
+      return;
+    }
 
     setState(() {
       _uploadKind = kind;
@@ -438,6 +552,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
           'الصورة كبيرة زيادة حتى بعد تصغيرها. اختر صورة أصغر وجرّب تاني، صورتك الحالية ما اتغيرتش.',
         );
       }
+      if (switched()) {
+        throw const MobileSessionException(
+          'الحساب اتغيّر أثناء تجهيز الصورة، فما رفعناهاش على حساب تاني.',
+        );
+      }
       final upload = await widget.repository.requestProfileImageUpload(
         kind: kind,
         mimeType: 'image/png',
@@ -452,17 +571,22 @@ class _ProfileScreenState extends State<ProfileScreen> {
               !profileUploadProgressChanged(_uploadFraction, fraction)) {
             return;
           }
-          setState(() => _uploadFraction = fraction);
+          setState(() => _uploadFraction = profileUploadFraction(fraction));
         },
         isCancelled: () => _cancelUpload,
       );
       // The profile points at the new image only now that the bytes are
       // stored; every failure above left the old image in place.
+      if (switched()) {
+        throw const MobileSessionException(
+          'الحساب اتغيّر أثناء الرفع، فما حطيناش الصورة على حساب تاني.',
+        );
+      }
       final user = kind == ProfileImageKind.avatar
           ? await widget.repository.updateOwnProfile(photoUrl: upload.publicUrl)
           : await widget.repository
               .updateOwnProfile(coverUrl: upload.publicUrl);
-      if (!mounted) return;
+      if (!mounted || switched()) return;
       setState(() {
         _profile = _profile?.copyWith(
           photoUrl: kind == ProfileImageKind.avatar
@@ -497,49 +621,100 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Future<void> _openFramePicker(ProfileModel profile) async {
+    if (_frameFlowActive) return;
+    _frameFlowActive = true;
+    // The sheet previews on this account's avatar and equips on
+    // this account; after a switch its actions must not land on
+    // the next account.
+    final uid = _currentUid;
+    void requireSameAccount() {
+      if (_currentUid != uid) {
+        throw const MobileSessionException(
+          'الحساب اتغيّر، فما غيّرناش إطار حساب تاني. افتح الإطارات من حسابك الحالي.',
+        );
+      }
+    }
+
     var changed = false;
-    await QsSheet.show<void>(
-      context,
-      builder: (sheetContext) => ProfileFramePickerSheet(
-        profile: profile,
-        loadFrames: () async {
-          final items = await widget.repository.loadStoreItems();
-          return items.where((item) => item.type == 'frame').toList();
-        },
-        onEquip: (frameId) async {
-          await widget.repository.equipFrame(frameId);
-          changed = true;
-          if (mounted) {
-            setState(
-                () => _profile = _profile?.copyWith(activeFrameId: frameId));
-          }
-        },
-        onUnequip: () async {
-          await widget.repository.unequipFrame();
-          changed = true;
-          if (mounted) {
-            setState(() => _profile = _profile?.copyWith(activeFrameId: ''));
-          }
-        },
-        onOpenStore: () {
-          Navigator.of(sheetContext).pop();
-          _openStore();
-        },
-      ),
-    );
-    if (changed) _note('اتحدّث إطار صورتك.');
+    try {
+      await QsSheet.show<void>(
+        context,
+        builder: (sheetContext) => ProfileFramePickerSheet(
+          profile: profile,
+          loadFrames: () async {
+            requireSameAccount();
+            final items = await widget.repository.loadStoreItems();
+            requireSameAccount();
+            return items.where((item) => item.type == 'frame').toList();
+          },
+          onEquip: (frameId) async {
+            requireSameAccount();
+            await widget.repository.equipFrame(frameId);
+            if (_currentUid != uid) return;
+            changed = true;
+            if (mounted) {
+              setState(() =>
+                  _profile = _profile?.copyWith(activeFrameId: frameId));
+            }
+          },
+          onUnequip: () async {
+            requireSameAccount();
+            await widget.repository.unequipFrame();
+            if (_currentUid != uid) return;
+            changed = true;
+            if (mounted) {
+              setState(() => _profile = _profile?.copyWith(activeFrameId: ''));
+            }
+          },
+          onOpenStore: () {
+            Navigator.of(sheetContext).pop();
+            _openStore();
+          },
+        ),
+      );
+    } finally {
+      _frameFlowActive = false;
+    }
+    if (changed && _currentUid == uid) _note('اتحدّث إطار صورتك.');
   }
 
   Future<void> _openStore() async {
-    await Navigator.of(context).push(
-      QsRoute(builder: (_) => StoreScreen(repository: widget.repository)),
-    );
+    if (_navBusy) return;
+    _navBusy = true;
+    try {
+      await Navigator.of(context).push(
+        QsRoute(builder: (_) => StoreScreen(repository: widget.repository)),
+      );
+    } finally {
+      _navBusy = false;
+    }
     // A frame bought (or equipped) in the store shows here on return.
     if (mounted) await _load();
   }
 
-  void _open(Widget screen) {
-    Navigator.of(context).push(QsRoute(builder: (_) => screen));
+  Future<void> _open(Widget screen) async {
+    // Menu double taps stacked duplicate routes; one push at a
+    // time, released when the member comes back.
+    if (_navBusy) return;
+    _navBusy = true;
+    try {
+      await Navigator.of(context).push(QsRoute(builder: (_) => screen));
+    } finally {
+      _navBusy = false;
+    }
+  }
+
+  Future<void> _openPermissions() async {
+    if (_sheetBusy) return;
+    _sheetBusy = true;
+    try {
+      await QsSheet.show<void>(
+        context,
+        builder: (_) => const PermissionsSheet(),
+      );
+    } finally {
+      _sheetBusy = false;
+    }
   }
 
   @override
@@ -573,10 +748,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         }
         _open(AdminOverviewScreen(repository: widget.repository));
       },
-      onPermissions: () => QsSheet.show<void>(
-        context,
-        builder: (_) => const PermissionsSheet(),
-      ),
+      onPermissions: _openPermissions,
       uploadKind: _uploadKind,
       uploadFraction: _uploadFraction,
       onCancelUpload: () => setState(() => _cancelUpload = true),
@@ -840,7 +1012,7 @@ class _ProfileHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.qs;
     final uploading = uploadKind != null;
-    final name = profile.name.isEmpty ? 'عضو Quiz Space' : profile.name;
+    final name = profileDisplayName(profile.name);
     final frame = QsFrames.assetFor(profile.activeFrameId);
     final reduceMotion = qsReduceMotion(context);
     return Column(
@@ -919,7 +1091,7 @@ class _ProfileHeader extends StatelessWidget {
                 end: 0,
                 bottom: 0,
                 child: LinearProgressIndicator(
-                  value: uploadFraction.clamp(0.0, 1.0),
+                  value: profileUploadFraction(uploadFraction),
                   minHeight: 3,
                   backgroundColor: t.paperDeep,
                   valueColor: AlwaysStoppedAnimation(t.accent),
@@ -941,12 +1113,12 @@ class _ProfileHeader extends StatelessWidget {
             uploadKind: uploadKind,
           ),
         ),
-        if (profile.bio.isNotEmpty)
+        if (profile.bio.trim().isNotEmpty)
           Padding(
             padding: const EdgeInsets.fromLTRB(
                 QsSpace.page, QsSpace.sm, QsSpace.page, 0),
             child: Text(
-              profile.bio,
+              profile.bio.trim(),
               maxLines: 4,
               overflow: TextOverflow.ellipsis,
               style: QsType.body(t).copyWith(color: t.inkSoft),
@@ -1124,9 +1296,10 @@ class _IdentityCard extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: QsType.title(t),
                 ),
-                if (profile.customId.isNotEmpty) ...[
+                if (profile.customId.trim().isNotEmpty) ...[
                   const SizedBox(height: 1),
-                  QsBidiText('@${profile.customId}', style: QsType.small(t)),
+                  QsBidiText('@${profile.customId.trim()}',
+                      style: QsType.small(t)),
                 ],
                 const SizedBox(height: QsSpace.sm),
                 Wrap(
@@ -1146,7 +1319,7 @@ class _IdentityCard extends StatelessWidget {
                       tone: QsPillTone.brass,
                       filled: profile.isFounder || profile.isPremium,
                     ),
-                    if (profile.displayLocation.isNotEmpty)
+                    if (profile.displayLocation.trim().isNotEmpty)
                       Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -1203,7 +1376,7 @@ class _UploadChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final percent = (fraction.clamp(0.0, 1.0) * 100).round();
+    final percent = (profileUploadFraction(fraction) * 100).round();
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
       decoration: BoxDecoration(
@@ -1291,7 +1464,7 @@ class _FrameRow extends StatelessWidget {
           QsAvatar(
             photoUrl: profile.photoUrl,
             frameAsset: QsFrames.assetFor(profile.activeFrameId),
-            name: profile.name,
+            name: profileDisplayName(profile.name),
             radius: 20,
           ),
           const SizedBox(width: QsSpace.md),
@@ -1306,7 +1479,7 @@ class _FrameRow extends StatelessWidget {
                 Text(
                   hasFrame
                       ? 'فيه إطار مجهّز على صورتك'
-                      : profile.activeFrameId.isEmpty
+                      : profile.activeFrameId.trim().isEmpty
                           ? 'من غير إطار دلوقتي'
                           : 'إطارك الحالي مش موجود في النسخة دي',
                   style: QsType.micro(t),
@@ -1419,18 +1592,26 @@ class _StatsGrid extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final answered = profile.completions
-        .fold<int>(0, (sum, item) => sum + item.totalQuestions);
+    final answered = profileAnsweredCount(
+        profile.completions.map((item) => item.totalQuestions));
+    // Completions with no valid question total carry no accuracy;
+    // drawing the model's 0 there read as «always wrong».
+    final hasAccuracy =
+        profile.completions.any((item) => item.totalQuestions > 0);
     final cells = <Widget>[
       _StatCell(
         label: 'الدقة',
-        // No completions yet is not 0% accuracy.
-        value: profile.completions.isEmpty ? null : profile.accuracy,
+        value: hasAccuracy ? profile.accuracy.clamp(0, 100) : null,
         suffix: '%',
       ),
       _StatCell(label: 'أسئلة محلولة', value: answered),
-      _StatCell(label: 'الحلول', value: profile.quizzesTaken),
-      _StatCell(label: 'اختبارات منشورة', value: profile.createdQuizzes.length),
+      _StatCell(
+          label: 'الحلول', value: profileStatCount(profile.quizzesTaken)),
+      _StatCell(
+        label: 'اختبارات منشورة',
+        value: profileCreatedQuizCount(
+            profile.createdQuizzes.map((quiz) => quiz.id)),
+      ),
     ];
     return QsCard(
       padding: const EdgeInsets.symmetric(vertical: QsSpace.md),
@@ -1706,6 +1887,10 @@ class _EditProfileFormState extends State<_EditProfileForm> {
   }
 
   Future<void> _save() async {
+    // Same-frame double taps could both pass before the button
+    // disabled: two saves, and the second pop closed the screen
+    // under the dialog.
+    if (_saving) return;
     if (_name.text.trim().isEmpty) {
       setState(() => _error = 'الاسم لازم يكون مكتوب. اكتب اسمك واحفظ تاني.');
       return;
@@ -1715,7 +1900,8 @@ class _EditProfileFormState extends State<_EditProfileForm> {
       _error = null;
     });
     try {
-      await widget.onSave(_name.text, _bio.text, _location.text);
+      await widget.onSave(
+          _name.text.trim(), _bio.text.trim(), _location.text.trim());
       if (mounted) Navigator.of(context).pop(true);
     } catch (error) {
       if (!mounted) return;
@@ -1784,13 +1970,31 @@ class _EditProfileFormState extends State<_EditProfileForm> {
 /// A frame's price in words, from the shelf row's own prices. The server
 /// owns the numbers; this only names the currency.
 String framePriceLabel(StoreItem item) {
-  if (item.pricedInCoins) return '${item.priceCoins} عملة';
-  if (item.pricedInPoints) return '${item.pricePoints} نقطة';
+  if (item.pricedInCoins) {
+    final n = item.priceCoins;
+    return switch (n) {
+      1 => 'عملة واحدة',
+      2 => 'عملتان',
+      >= 3 && <= 10 => '$n عملات',
+      _ => '$n عملة',
+    };
+  }
+  if (item.pricedInPoints) {
+    final n = item.pricePoints;
+    return switch (n) {
+      1 => 'نقطة واحدة',
+      2 => 'نقطتان',
+      >= 3 && <= 10 => '$n نقاط',
+      _ => '$n نقطة',
+    };
+  }
   if (item.pricedInCash) {
     final egp = item.priceEgp;
     return '${egp % 1 == 0 ? egp.toInt() : egp} جنيه';
   }
-  return 'مجاني';
+  // An unknown price (negative sentinel / NaN) is not free; only an
+  // explicit zero in every currency is.
+  return item.free ? 'مجاني' : 'السعر مش معروف دلوقتي';
 }
 
 bool frameIsOwned(StoreItem item, String activeFrameId) =>
@@ -1829,6 +2033,7 @@ class _ProfileFramePickerSheetState extends State<ProfileFramePickerSheet> {
   bool _loading = true;
   bool _busy = false;
   String? _actionError;
+  int _loadGeneration = 0;
 
   /// The frame being previewed; empty means no frame.
   late String _selectedId = widget.profile.activeFrameId;
@@ -1840,19 +2045,22 @@ class _ProfileFramePickerSheetState extends State<ProfileFramePickerSheet> {
   }
 
   Future<void> _load() async {
+    // Retry taps overlap: only the newest read may land, so a slow
+    // older answer cannot overwrite (or error over) a newer one.
+    final generation = ++_loadGeneration;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
       final frames = await widget.loadFrames();
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
-        _frames = frames;
+        _frames = visibleProfileFrames(frames);
         _loading = false;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _error = error;
         _loading = false;
@@ -1870,6 +2078,9 @@ class _ProfileFramePickerSheetState extends State<ProfileFramePickerSheet> {
 
 
   Future<void> _equip() async {
+    // Same-frame double taps: two equips and a second pop closing
+    // the screen under the sheet.
+    if (_busy) return;
     setState(() {
       _busy = true;
       _actionError = null;
@@ -1889,6 +2100,7 @@ class _ProfileFramePickerSheetState extends State<ProfileFramePickerSheet> {
   }
 
   Future<void> _unequip() async {
+    if (_busy) return;
     setState(() {
       _busy = true;
       _actionError = null;
@@ -1939,7 +2151,7 @@ class _ProfileFramePickerSheetState extends State<ProfileFramePickerSheet> {
               child: QsAvatar(
                 photoUrl: profile.photoUrl,
                 frameAsset: QsFrames.assetFor(_selectedId),
-                name: profile.name,
+                name: profileDisplayName(profile.name),
                 radius: 46,
               ),
             ),
@@ -1949,8 +2161,8 @@ class _ProfileFramePickerSheetState extends State<ProfileFramePickerSheet> {
             child: Text(
               _selectedId.isEmpty
                   ? 'من غير إطار'
-                  : (selected?.nameAr.isNotEmpty == true
-                      ? selected!.nameAr
+                  : (selected?.nameAr.trim().isNotEmpty == true
+                      ? selected!.nameAr.trim()
                       : 'إطارك الحالي'),
               style: QsType.small(t)
                   .copyWith(color: t.ink, fontWeight: FontWeight.w800),
@@ -1980,7 +2192,13 @@ class _ProfileFramePickerSheetState extends State<ProfileFramePickerSheet> {
           else if (_error != null)
             QsErrorState(
               title: 'تعذر تحميل الإطارات',
-              body: 'اتأكد من الاتصال وحاول مرة أخرى. إطارك الحالي زي ما هو.',
+              body: _error is MobileSessionException &&
+                      (_error as MobileSessionException)
+                          .message
+                          .trim()
+                          .isNotEmpty
+                  ? (_error as MobileSessionException).message
+                  : 'اتأكد من الاتصال وحاول مرة أخرى. إطارك الحالي زي ما هو.',
               onRetry: _load,
             )
           else if ((_frames ?? const []).isEmpty)
@@ -2071,7 +2289,11 @@ class _FrameCell extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.qs;
     final owned = frameIsOwned(frame, profile.activeFrameId);
-    final name = frame.nameAr.isNotEmpty ? frame.nameAr : frame.name;
+    final name = frame.nameAr.trim().isNotEmpty
+        ? frame.nameAr.trim()
+        : frame.name.trim().isNotEmpty
+            ? frame.name.trim()
+            : 'إطار';
     return QsPressable(
       borderRadius: QsRadius.tile,
       onTap: onTap,
@@ -2100,7 +2322,7 @@ class _FrameCell extends StatelessWidget {
                   child: QsAvatar(
                     photoUrl: profile.photoUrl,
                     frameAsset: QsFrames.assetFor(frame.id),
-                    name: profile.name,
+                    name: profileDisplayName(profile.name),
                     radius: 26,
                   ),
                 ),

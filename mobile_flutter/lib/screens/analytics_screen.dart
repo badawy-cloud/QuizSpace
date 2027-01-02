@@ -13,6 +13,7 @@ import 'package:flutter/material.dart';
 
 import '../data/quizspace_repository.dart';
 import '../design/qs_motion.dart';
+import '../design/qs_plural.dart';
 import '../design/qs_tokens.dart';
 import '../design/qs_widgets.dart';
 import '../models/parity_depth3_models.dart';
@@ -30,6 +31,152 @@ List<int> analyticsTrendPercents(List<CompletionModel> completions,
     {int count = 12}) {
   final latest = completions.take(count).toList().reversed;
   return [for (final item in latest) analyticsPercent(item)];
+}
+
+/// «محاولة» counted the Arabic way for [count] (never negative).
+String analyticsAttemptsLabel(int count) {
+  final n = count < 0 ? 0 : count;
+  return '$n ${arabicCount(n, one: 'محاولة', two: 'محاولتان', few: 'محاولات', many: 'محاولة')}';
+}
+
+/// «طالب» counted the Arabic way for [count] (never negative).
+String analyticsStudentsLabel(int count) {
+  final n = count < 0 ? 0 : count;
+  return '$n ${arabicCount(n, one: 'طالب', two: 'طالبان', few: 'طلاب', many: 'طالب')}';
+}
+
+/// «سؤال» counted the Arabic way for [count] (never negative).
+String analyticsQuestionsLabel(int count) {
+  final n = count < 0 ? 0 : count;
+  return '$n ${arabicCount(n, one: 'سؤال', two: 'سؤالان', few: 'أسئلة', many: 'سؤالًا')}';
+}
+
+/// A score as it may honestly print: the correct count never exceeds
+/// its question count and neither side is negative, so «15 / 10» and
+/// «-2 / 10» from a malformed row read as the attempt they clamp to.
+String analyticsScoreLabel(int score, int totalQuestions) {
+  final total = totalQuestions < 0 ? 0 : totalQuestions;
+  final correct = score < 0 ? 0 : (score > total ? total : score);
+  return '$correct / $total';
+}
+
+/// The stat-tile totals, normalised per attempt the same way
+/// [analyticsPercent] clamps, so the printed correct/question counts
+/// always produce the printed overall percent.
+({int correct, int questions, int percent}) analyticsTotals(
+    List<CompletionModel> completions) {
+  var correct = 0;
+  var questions = 0;
+  for (final item in completions) {
+    if (item.totalQuestions <= 0) continue;
+    questions += item.totalQuestions;
+    correct += item.score < 0
+        ? 0
+        : (item.score > item.totalQuestions ? item.totalQuestions : item.score);
+  }
+  return (
+    correct: correct,
+    questions: questions,
+    percent:
+        questions > 0 ? (correct / questions * 100).round().clamp(0, 100) : 0,
+  );
+}
+
+/// A stored instant as a local calendar day. Server stamps arrive in
+/// UTC; printing the UTC day put late-evening attempts on yesterday.
+String analyticsDateLabel(DateTime? date) {
+  if (date == null) return 'محاولة محفوظة';
+  final local = date.toLocal();
+  return qsIsolate('${local.day}/${local.month}/${local.year}');
+}
+
+/// The teacher picker with duplicate quiz ids folded to their first
+/// row: the same quiz twice read as two quizzes and both chips
+/// selected together.
+List<TeacherQuiz> analyticsTeacherQuizzesDeduped(List<TeacherQuiz> quizzes) {
+  final seen = <String>{};
+  return [
+    for (final quiz in quizzes)
+      if (quiz.id.isEmpty || seen.add(quiz.id)) quiz,
+  ];
+}
+
+/// Category rows merged by name: a duplicated category printed twice
+/// with two accuracies; merged, attempts/questions add up and the
+/// accuracy is weighted by the questions behind each copy.
+List<AnalyticsCategory> analyticsCategoriesMerged(
+    List<AnalyticsCategory> categories) {
+  final order = <String>[];
+  final merged = <String, AnalyticsCategory>{};
+  final weight = <String, int>{};
+  for (final row in categories) {
+    final name = row.category.trim().isEmpty ? 'عام' : row.category.trim();
+    final attempts = row.attempts < 0 ? 0 : row.attempts;
+    final questions = row.questions < 0 ? 0 : row.questions;
+    final accuracy = row.accuracy.clamp(0, 100);
+    final w = questions > 0 ? questions : attempts;
+    final previous = merged[name];
+    if (previous == null) {
+      order.add(name);
+      merged[name] = AnalyticsCategory(
+        category: name,
+        attempts: attempts,
+        accuracy: accuracy,
+        questions: questions,
+      );
+      weight[name] = w;
+    } else {
+      final totalWeight = weight[name]! + w;
+      merged[name] = AnalyticsCategory(
+        category: name,
+        attempts: previous.attempts + attempts,
+        accuracy: totalWeight > 0
+            ? ((previous.accuracy * weight[name]! + accuracy * w) / totalWeight)
+                .round()
+                .clamp(0, 100)
+            : previous.accuracy,
+        questions: previous.questions + questions,
+      );
+      weight[name] = totalWeight;
+    }
+  }
+  return [for (final name in order) merged[name]!];
+}
+
+/// One row per student: a duplicated roster row counted the same
+/// student twice in the list under the summary pills.
+List<TeacherStudentProgress> analyticsStudentsDeduped(
+    List<TeacherStudentProgress> students) {
+  final seen = <String>{};
+  return [
+    for (final student in students)
+      if (student.studentId.isEmpty || seen.add(student.studentId)) student,
+  ];
+}
+
+/// A student's percent from the score printed beside it, so the pill
+/// can never disagree with «score / total» on the same row.
+int analyticsStudentPercent(TeacherStudentProgress student) {
+  final total = student.totalQuestions ?? 0;
+  if (total > 0) {
+    final score = student.score ?? 0;
+    final correct = score < 0 ? 0 : (score > total ? total : score);
+    return (correct / total * 100).round().clamp(0, 100);
+  }
+  return (student.percent ?? 0).clamp(0, 100);
+}
+
+/// An attempts-table percent from its own printed score, likewise.
+int analyticsAttemptPercent(AnalyticsAttempt attempt) {
+  if (attempt.totalQuestions > 0) {
+    final correct = attempt.score < 0
+        ? 0
+        : (attempt.score > attempt.totalQuestions
+            ? attempt.totalQuestions
+            : attempt.score);
+    return (correct / attempt.totalQuestions * 100).round().clamp(0, 100);
+  }
+  return attempt.percent.clamp(0, 100);
 }
 
 /// Score spread in four bands: under 50, 50–69, 70–84, 85 and up.
@@ -83,6 +230,11 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
   /// Why the teacher list could not be read, shown with a retry
   /// instead of the section silently vanishing.
   String? _teacherListError;
+
+  /// A refresh that failed while numbers were already on screen: the
+  /// old numbers stay, but the member is told they may be stale
+  /// instead of the pull silently doing nothing.
+  String? _refreshNotice;
   TeacherQuizProgress? _teacherProgress;
   String? _teacherQuizId;
   bool _teacherLoading = false;
@@ -94,6 +246,35 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     _load();
   }
 
+  @override
+  void didUpdateWidget(AnalyticsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.repository != widget.repository) {
+      // Account switch reusing this State: the previous account's
+      // numbers, teacher quizzes and student progress must not show
+      // for the new account, and in-flight reads must not land.
+      _loadGeneration++;
+      _teacherProgressGeneration++;
+      _profile = null;
+      _depth = null;
+      _depthFailed = false;
+      _teacherQuizzes = const [];
+      _teacherHasMore = false;
+      _loadingMoreTeacher = false;
+      _teacherNextOffset = 0;
+      _teacherListError = null;
+      _teacherProgress = null;
+      _teacherQuizId = null;
+      _teacherLoading = false;
+      _teacherError = null;
+      _refreshNotice = null;
+      _failed = false;
+      _failedMessage = null;
+      _loading = true;
+      _load();
+    }
+  }
+
   Future<void> _load() async {
     final generation = ++_loadGeneration;
     if (mounted) {
@@ -101,6 +282,11 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
         _loading = _profile == null;
         _failed = false;
         _failedMessage = null;
+        _refreshNotice = null;
+        // This load invalidates any in-flight «عرض المزيد»; its
+        // answer will be dropped by generation, so the flag it set
+        // must clear here or pagination wedges on «جاري التحميل…».
+        _loadingMoreTeacher = false;
       });
     }
     // Depth and teacher reads are independent of the profile, so they
@@ -112,6 +298,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
       setState(() {
         _profile = profile;
         _loading = false;
+        _refreshNotice = null;
       });
     } catch (error) {
       if (!mounted || generation != _loadGeneration) return;
@@ -122,6 +309,9 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
         _failedMessage = error is MobileSessionException
             ? error.message
             : 'مش قادرين نجيب أرقامك دلوقتي. اتأكد من الاتصال وجرّب تاني.';
+        _refreshNotice = _profile == null
+            ? null
+            : 'التحديث ما كملش، والأرقام اللي شايفها ممكن تكون قديمة. $_failedMessage';
         _loading = false;
       });
     }
@@ -147,10 +337,21 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
         final quizzes = await widget.repository.loadTeacherQuizzes();
         if (!current()) return;
         setState(() {
-          _teacherQuizzes = quizzes;
+          _teacherQuizzes = analyticsTeacherQuizzesDeduped(quizzes);
           _teacherNextOffset = quizzes.length;
           _teacherHasMore = quizzes.length >= 100;
           _teacherListError = null;
+          // A progress card whose quiz left the refreshed list (or
+          // fell past the first page) would sit orphaned under chips
+          // with none selected; drop it with its selection.
+          if (_teacherQuizId != null &&
+              !_teacherQuizzes.any((quiz) => quiz.id == _teacherQuizId)) {
+            _teacherQuizId = null;
+            _teacherProgress = null;
+            _teacherError = null;
+            _teacherProgressGeneration++;
+            _teacherLoading = false;
+          }
         });
       } catch (error) {
         if (!current()) return;
@@ -172,11 +373,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
           .loadTeacherQuizzes(offset: _teacherNextOffset);
       if (!mounted || generation != _loadGeneration) return;
       setState(() {
-        final known = _teacherQuizzes.map((quiz) => quiz.id).toSet();
-        _teacherQuizzes = [
-          ..._teacherQuizzes,
-          ...page.where((quiz) => !known.contains(quiz.id)),
-        ];
+        _teacherQuizzes =
+            analyticsTeacherQuizzesDeduped([..._teacherQuizzes, ...page]);
         _teacherNextOffset += page.length;
         _teacherHasMore = page.length >= 100;
         _teacherListError = null;
@@ -196,7 +394,10 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
   int _teacherProgressGeneration = 0;
 
   Future<void> _openTeacherQuiz(String quizId) async {
-    if (_teacherLoading) return;
+    // A second tap on the quiz already loading is a duplicate; a tap
+    // on a different quiz is a switch and must not be swallowed —
+    // the generation guard drops the older answer.
+    if (_teacherLoading && _teacherQuizId == quizId) return;
     final generation = ++_teacherProgressGeneration;
     setState(() {
       _teacherQuizId = quizId;
@@ -240,6 +441,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
       loadingMoreTeacher: _loadingMoreTeacher,
       onLoadMoreTeacher: _loadMoreTeacherQuizzes,
       teacherListError: _teacherListError,
+      noticeMessage: _refreshNotice,
       failedMessage: _failedMessage,
       onRefresh: _load,
     );
@@ -267,6 +469,7 @@ class AnalyticsView extends StatelessWidget {
     this.loadingMoreTeacher = false,
     this.onLoadMoreTeacher,
     this.teacherListError,
+    this.noticeMessage,
     this.failedMessage,
     this.onRefresh,
   });
@@ -293,6 +496,9 @@ class AnalyticsView extends StatelessWidget {
 
   /// Why the teacher list failed to load; shown with a retry.
   final String? teacherListError;
+
+  /// Why the numbers on screen may be stale (a failed refresh).
+  final String? noticeMessage;
 
   /// The real cause behind [failed], when the server named one.
   final String? failedMessage;
@@ -357,27 +563,31 @@ class AnalyticsView extends StatelessWidget {
           ListView(
             physics: const AlwaysScrollableScrollPhysics(),
             padding: _padding,
-          children: [
-            if (Navigator.of(context).canPop()) const _BackRow(),
-            const QsSectionHeader(
-              title: 'ملخص الأداء',
-              subtitle:
-                  'حل اختبار واحد على الأقل، وهتلاقي دقتك واتجاه مستواك هنا.',
-            ),
-            const SizedBox(height: QsSpace.lg),
-            _TeacherSection(
-              quizzes: teacherQuizzes,
-              progress: teacherProgress,
-              selectedQuizId: teacherQuizId,
-              loading: teacherLoading,
-              error: teacherError,
-              onOpen: onOpenTeacherQuiz,
-              hasMore: teacherHasMore,
-              loadingMore: loadingMoreTeacher,
-              onLoadMore: onLoadMoreTeacher,
-              listError: teacherListError,
-              onRetryList: onRetry,
-            ),
+            children: [
+              if (Navigator.of(context).canPop()) const _BackRow(),
+              if (noticeMessage != null) ...[
+                _NoticeCard(message: noticeMessage!),
+                const SizedBox(height: QsSpace.md),
+              ],
+              const QsSectionHeader(
+                title: 'ملخص الأداء',
+                subtitle:
+                    'حل اختبار واحد على الأقل، وهتلاقي دقتك واتجاه مستواك هنا.',
+              ),
+              const SizedBox(height: QsSpace.lg),
+              _TeacherSection(
+                quizzes: teacherQuizzes,
+                progress: teacherProgress,
+                selectedQuizId: teacherQuizId,
+                loading: teacherLoading,
+                error: teacherError,
+                onOpen: onOpenTeacherQuiz,
+                hasMore: teacherHasMore,
+                loadingMore: loadingMoreTeacher,
+                onLoadMore: onLoadMoreTeacher,
+                listError: teacherListError,
+                onRetryList: onRetry,
+              ),
             ],
           ),
         );
@@ -389,39 +599,67 @@ class AnalyticsView extends StatelessWidget {
           padding: _padding,
           children: [
             if (Navigator.of(context).canPop()) const _BackRow(),
+            if (noticeMessage != null) ...[
+              _NoticeCard(message: noticeMessage!),
+              const SizedBox(height: QsSpace.md),
+            ],
             QsEmptyState(
-            icon: Icons.insights_rounded,
-            title: 'لسه مفيش أرقام نقرأها',
-            body:
-                'حل اختبار واحد على الأقل، وهتلاقي دقتك واتجاه مستواك وتوزيع درجاتك مرسومين هنا.',
-            action: QsPrimaryButton(
-              label: 'حدّث التحليلات',
-              icon: Icons.refresh_rounded,
-              expand: false,
+              icon: Icons.insights_rounded,
+              title: 'لسه مفيش أرقام نقرأها',
+              body:
+                  'حل اختبار واحد على الأقل، وهتلاقي دقتك واتجاه مستواك وتوزيع درجاتك مرسومين هنا.',
+              action: QsPrimaryButton(
+                label: 'حدّث التحليلات',
+                icon: Icons.refresh_rounded,
+                expand: false,
                 onPressed: onRetry,
               ),
             ),
-            ],
-          ),
-        );
+          ],
+        ),
+      );
     }
     return _refreshable(
       context,
       _AnalyticsBody(
-      profile: me,
-      depth: depth,
-      depthFailed: depthFailed,
-      teacherQuizzes: teacherQuizzes,
-      teacherProgress: teacherProgress,
-      teacherQuizId: teacherQuizId,
-      teacherLoading: teacherLoading,
-      teacherError: teacherError,
-      onOpenTeacherQuiz: onOpenTeacherQuiz,
+        profile: me,
+        depth: depth,
+        depthFailed: depthFailed,
+        teacherQuizzes: teacherQuizzes,
+        teacherProgress: teacherProgress,
+        teacherQuizId: teacherQuizId,
+        teacherLoading: teacherLoading,
+        teacherError: teacherError,
+        onOpenTeacherQuiz: onOpenTeacherQuiz,
         teacherHasMore: teacherHasMore,
         loadingMoreTeacher: loadingMoreTeacher,
         onLoadMoreTeacher: onLoadMoreTeacher,
         teacherListError: teacherListError,
+        noticeMessage: noticeMessage,
         onRetry: onRetry,
+      ),
+    );
+  }
+}
+
+/// The stale-numbers note: what failed, in Arabic, above the numbers
+/// it could not refresh.
+class _NoticeCard extends StatelessWidget {
+  const _NoticeCard({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return QsCard(
+      padding: const EdgeInsets.all(QsSpace.md),
+      child: Row(
+        children: [
+          Icon(Icons.cloud_off_rounded, size: 20, color: t.brick),
+          const SizedBox(width: QsSpace.sm),
+          Expanded(child: Text(message, style: QsType.small(t))),
+        ],
       ),
     );
   }
@@ -457,6 +695,7 @@ class _AnalyticsBody extends StatelessWidget {
     this.loadingMoreTeacher = false,
     this.onLoadMoreTeacher,
     this.teacherListError,
+    this.noticeMessage,
     this.onRetry,
   });
 
@@ -473,22 +712,18 @@ class _AnalyticsBody extends StatelessWidget {
   final bool loadingMoreTeacher;
   final VoidCallback? onLoadMoreTeacher;
   final String? teacherListError;
+  final String? noticeMessage;
   final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context) {
     final completions = profile.completions;
-    // One pass for both totals: completions are unbounded and this
-    // runs on every rebuild (depth/teacher answers land separately).
-    var totalQuestions = 0;
-    var totalCorrect = 0;
-    for (final item in completions) {
-      totalQuestions += item.totalQuestions;
-      totalCorrect += item.score;
-    }
-    final overall = totalQuestions > 0
-        ? (totalCorrect / totalQuestions * 100).round().clamp(0, 100)
-        : 0;
+    // One pass for both totals, normalised per attempt so the
+    // printed counts produce the printed percent.
+    final totals = analyticsTotals(completions);
+    final totalQuestions = totals.questions;
+    final totalCorrect = totals.correct;
+    final overall = totals.percent;
     final trend = analyticsTrendPercents(completions);
     final buckets = analyticsScoreBuckets(completions);
 
@@ -505,6 +740,10 @@ class _AnalyticsBody extends StatelessWidget {
     // controller — on the first frame.
     final header = <Widget>[
       if (Navigator.of(context).canPop()) const _BackRow(),
+      if (noticeMessage != null) ...[
+        _NoticeCard(message: noticeMessage!),
+        const SizedBox(height: QsSpace.md),
+      ],
       const QsRise(
         child: QsSectionHeader(
           title: 'ملخص الأداء',
@@ -568,7 +807,10 @@ class _AnalyticsBody extends StatelessWidget {
       if (depth != null && depth!.categories.isNotEmpty) ...[
         const SizedBox(height: QsSpace.lg),
         _CategorySection(categories: depth!.categories),
-      ] else if (depthFailed) ...[
+      ],
+      // Also when old categories are still showing: they may be
+      // stale, and the member should know the refresh failed.
+      if (depthFailed) ...[
         const SizedBox(height: QsSpace.lg),
         _DepthFailedNote(onRetry: onRetry),
       ],
@@ -593,13 +835,14 @@ class _AnalyticsBody extends StatelessWidget {
         QsSectionHeader(
           title: 'جدول المحاولات',
           subtitle:
-              'أحدث ${attempts.length} محاولة محفوظة، الأحدث الأول، بالمادة والنتيجة.',
+              'أحدث ${analyticsAttemptsLabel(attempts.length)} محفوظة، الأحدث الأول، بالمادة والنتيجة.',
         ),
         const SizedBox(height: QsSpace.md),
       ] else ...[
         QsSectionHeader(
           title: 'آخر المحاولات',
-          subtitle: 'أحدث $tileCount محاولة محفوظة، الأحدث الأول.',
+          subtitle:
+              'أحدث ${analyticsAttemptsLabel(tileCount)} محفوظة، الأحدث الأول.',
         ),
         const SizedBox(height: QsSpace.md),
       ],
@@ -703,7 +946,7 @@ class _TrendCard extends StatelessWidget {
     final rtl = Directionality.of(context) == TextDirection.rtl;
     final summary = trend.isEmpty
         ? 'مفيش محاولات بعد'
-        : 'اتجاه الدقة في آخر ${trend.length} محاولة: '
+        : 'اتجاه الدقة في آخر ${analyticsAttemptsLabel(trend.length)}: '
             'بدأت ${trend.first}% ووصلت ${trend.last}%، '
             'وأعلى نقطة ${trend.reduce(math.max)}%';
     return QsCard(
@@ -719,7 +962,7 @@ class _TrendCard extends StatelessWidget {
                         .copyWith(color: t.ink, fontWeight: FontWeight.w800)),
               ),
               QsPill(
-                label: qsIsolate('آخر ${trend.length} محاولة'),
+                label: qsIsolate('آخر ${analyticsAttemptsLabel(trend.length)}'),
                 tone: QsPillTone.neutral,
               ),
             ],
@@ -921,10 +1164,12 @@ class _BucketsCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final total = buckets.fold<int>(0, (sum, count) => sum + count);
+    // A malformed negative count must not print or paint below zero.
+    final counts = [for (final count in buckets) count < 0 ? 0 : count];
+    final total = counts.fold<int>(0, (sum, count) => sum + count);
     final summary = [
-      for (var i = 0; i < buckets.length; i++)
-        '${_labels[i]}: ${buckets[i]} محاولة',
+      for (var i = 0; i < counts.length; i++)
+        '${_labels[i]}: ${analyticsAttemptsLabel(counts[i])}',
     ].join('، ');
     return QsCard(
       padding: const EdgeInsets.all(QsSpace.md),
@@ -939,7 +1184,7 @@ class _BucketsCard extends StatelessWidget {
                         .copyWith(color: t.ink, fontWeight: FontWeight.w800)),
               ),
               QsPill(
-                label: qsIsolate('$total محاولة'),
+                label: qsIsolate(analyticsAttemptsLabel(total)),
                 tone: QsPillTone.neutral,
               ),
             ],
@@ -963,7 +1208,7 @@ class _BucketsCard extends StatelessWidget {
                       key: const Key('analytics-buckets-chart'),
                       size: const Size(double.infinity, 118),
                       painter: _BucketsPainter(
-                        buckets: buckets,
+                        buckets: counts,
                         progress: progress,
                         rtl: Directionality.of(context) == TextDirection.rtl,
                         fills: [t.brick, t.brass, t.accent, t.success],
@@ -975,12 +1220,12 @@ class _BucketsCard extends StatelessWidget {
                   const SizedBox(height: 6),
                   Row(
                     children: [
-                      for (var i = 0; i < buckets.length; i++)
+                      for (var i = 0; i < counts.length; i++)
                         Expanded(
                           child: Column(
                             children: [
                               QsBidiText(
-                                '${buckets[i]}',
+                                '${counts[i]}',
                                 textAlign: TextAlign.center,
                                 style: QsType.small(t).copyWith(
                                     color: t.ink, fontWeight: FontWeight.w900),
@@ -1098,7 +1343,6 @@ class _CompletionTile extends StatelessWidget {
     final t = context.qs;
     final percentage = analyticsPercent(item);
     final strong = percentage >= 80;
-    final date = item.createdAt;
     return QsCard(
       padding: const EdgeInsetsDirectional.fromSTEB(
           QsSpace.md, QsSpace.sm, QsSpace.md, QsSpace.sm),
@@ -1117,16 +1361,13 @@ class _CompletionTile extends StatelessWidget {
                 Row(
                   children: [
                     QsBidiText(
-                      '${item.score} / ${item.totalQuestions}',
+                      analyticsScoreLabel(item.score, item.totalQuestions),
                       style: QsType.cardTitle(t).copyWith(fontSize: 15.5),
                     ),
                     const SizedBox(width: QsSpace.sm),
                     Expanded(
                       child: Text(
-                        date == null
-                            ? 'محاولة محفوظة'
-                            : qsIsolate(
-                                '${date.day}/${date.month}/${date.year}'),
+                        analyticsDateLabel(item.createdAt),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: QsType.micro(t),
@@ -1155,10 +1396,6 @@ class _CompletionTile extends StatelessWidget {
   }
 }
 
-String _analyticsDate(DateTime? date) => date == null
-    ? 'محاولة محفوظة'
-    : qsIsolate('${date.day}/${date.month}/${date.year}');
-
 /// The category breakdown: accuracy per subject with its attempt count,
 /// so a weak subject reads at a glance instead of hiding in the average.
 class _CategorySection extends StatelessWidget {
@@ -1169,6 +1406,7 @@ class _CategorySection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
+    final rows = analyticsCategoriesMerged(categories);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1181,19 +1419,19 @@ class _CategorySection extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              for (var i = 0; i < categories.length; i++) ...[
+              for (var i = 0; i < rows.length; i++) ...[
                 if (i > 0) Divider(color: t.line, height: QsSpace.lg),
                 Row(
                   children: [
                     Expanded(
-                      child: Text(categories[i].category,
+                      child: Text(rows[i].category,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: QsType.cardTitle(t).copyWith(fontSize: 15)),
                     ),
                     QsPill(
-                      label: qsIsolate('${categories[i].accuracy}%'),
-                      tone: categories[i].accuracy >= 80
+                      label: qsIsolate('${rows[i].accuracy}%'),
+                      tone: rows[i].accuracy >= 80
                           ? QsPillTone.ink
                           : QsPillTone.brass,
                     ),
@@ -1201,14 +1439,14 @@ class _CategorySection extends StatelessWidget {
                 ),
                 const SizedBox(height: 6),
                 QsProgressBar(
-                  value: categories[i].accuracy,
+                  value: rows[i].accuracy,
                   total: 100,
                   showLabel: false,
                   height: 7,
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  '${qsIsolate('${categories[i].questions}')} سؤالًا في ${categories[i].attempts} محاولة',
+                  '${analyticsQuestionsLabel(rows[i].questions)} في ${analyticsAttemptsLabel(rows[i].attempts)}',
                   style: QsType.micro(t),
                 ),
               ],
@@ -1259,7 +1497,8 @@ class _AttemptTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final strong = attempt.percent >= 80;
+    final percent = analyticsAttemptPercent(attempt);
+    final strong = percent >= 80;
     return QsCard(
       padding: const EdgeInsetsDirectional.fromSTEB(
           QsSpace.md, QsSpace.sm, QsSpace.md, QsSpace.sm),
@@ -1276,16 +1515,16 @@ class _AttemptTile extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  attempt.quizTitle.isEmpty
+                  attempt.quizTitle.trim().isEmpty
                       ? 'اختبار محفوظ'
-                      : attempt.quizTitle,
+                      : attempt.quizTitle.trim(),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: QsType.cardTitle(t).copyWith(fontSize: 15),
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  '${attempt.category} · ${qsIsolate('${attempt.score} / ${attempt.totalQuestions}')} · ${_analyticsDate(attempt.createdAt)}',
+                  '${attempt.category.trim().isEmpty ? 'عام' : attempt.category.trim()} · ${qsIsolate(analyticsScoreLabel(attempt.score, attempt.totalQuestions))} · ${analyticsDateLabel(attempt.createdAt)}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: QsType.micro(t),
@@ -1295,7 +1534,7 @@ class _AttemptTile extends StatelessWidget {
           ),
           const SizedBox(width: QsSpace.sm),
           QsPill(
-            label: qsIsolate('${attempt.percent}%'),
+            label: qsIsolate('$percent%'),
             tone: strong ? QsPillTone.ink : QsPillTone.brass,
           ),
         ],
@@ -1434,7 +1673,7 @@ class _TeacherQuizChip extends StatelessWidget {
     final t = context.qs;
     return QsPressable(
       borderRadius: QsRadius.chip,
-      semanticLabel: quiz.title,
+      semanticLabel: quiz.title.trim().isEmpty ? 'اختبار' : quiz.title.trim(),
       onTap: onTap,
       child: Container(
         constraints: const BoxConstraints(minHeight: 44, maxWidth: 300),
@@ -1456,7 +1695,7 @@ class _TeacherQuizChip extends StatelessWidget {
             const SizedBox(width: 6),
             Flexible(
               child: Text(
-                quiz.title,
+                quiz.title.trim().isEmpty ? 'اختبار' : quiz.title.trim(),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: QsType.micro(t).copyWith(
@@ -1481,13 +1720,23 @@ class _TeacherProgressCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final students = progress.students;
+    final students = analyticsStudentsDeduped(progress.students);
+    // The summary must agree with the list under it: a completed
+    // count past the roster (or below zero) reads as broken maths.
+    final completed = progress.completedCount < 0
+        ? 0
+        : (progress.completedCount > students.length
+            ? students.length
+            : progress.completedCount);
+    final attempts = progress.attemptsCount < 0 ? 0 : progress.attemptsCount;
     return QsCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            progress.quizTitle,
+            progress.quizTitle.trim().isEmpty
+                ? 'اختبار'
+                : progress.quizTitle.trim(),
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: QsType.cardTitle(t).copyWith(fontSize: 16),
@@ -1504,16 +1753,17 @@ class _TeacherProgressCard extends StatelessWidget {
             spacing: QsSpace.sm,
             runSpacing: QsSpace.sm,
             children: [
-              QsPill(label: '${progress.completedCount} خلّصوا'),
+              QsPill(label: completed == 1 ? '1 خلّص' : '$completed خلّصوا'),
               QsPill(
-                  label: '${progress.students.length} طالب',
+                  label: analyticsStudentsLabel(students.length),
                   tone: QsPillTone.neutral),
               if (progress.averagePercent != null)
                 QsPill(
-                    label: 'متوسط ${qsIsolate('${progress.averagePercent}%')}',
+                    label:
+                        'متوسط ${qsIsolate('${progress.averagePercent!.clamp(0, 100)}%')}',
                     tone: QsPillTone.brass),
               QsPill(
-                  label: '${progress.attemptsCount} محاولة',
+                  label: analyticsAttemptsLabel(attempts),
                   tone: QsPillTone.neutral),
             ],
           ),
@@ -1545,6 +1795,12 @@ class _StudentRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.qs;
     final done = student.completed;
+    final percent = analyticsStudentPercent(student);
+    // A completed student has sat it at least once, whatever a
+    // malformed attempts count claims.
+    final attempts = student.attemptsCount < (done ? 1 : 0)
+        ? (done ? 1 : 0)
+        : student.attemptsCount;
     return Row(
       children: [
         QsIconTile(
@@ -1558,7 +1814,9 @@ class _StudentRow extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                student.studentName,
+                student.studentName.trim().isEmpty
+                    ? 'طالب'
+                    : student.studentName.trim(),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: QsType.cardTitle(t)
@@ -1567,7 +1825,7 @@ class _StudentRow extends StatelessWidget {
               const SizedBox(height: 2),
               Text(
                 done
-                    ? '${qsIsolate('${student.score ?? 0} / ${student.totalQuestions ?? 0}')} · ${student.attemptsCount} محاولة · ${_analyticsDate(student.completedAt)}'
+                    ? '${qsIsolate(analyticsScoreLabel(student.score ?? 0, student.totalQuestions ?? 0))} · ${analyticsAttemptsLabel(attempts)} · ${analyticsDateLabel(student.completedAt)}'
                     : 'لسه مابدأش الاختبار',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
@@ -1579,10 +1837,8 @@ class _StudentRow extends StatelessWidget {
         const SizedBox(width: QsSpace.sm),
         if (done)
           QsPill(
-            label: qsIsolate('${student.percent ?? 0}%'),
-            tone: (student.percent ?? 0) >= 80
-                ? QsPillTone.ink
-                : QsPillTone.brass,
+            label: qsIsolate('$percent%'),
+            tone: percent >= 80 ? QsPillTone.ink : QsPillTone.brass,
           )
         else
           const QsPill(label: 'في الانتظار', tone: QsPillTone.neutral),

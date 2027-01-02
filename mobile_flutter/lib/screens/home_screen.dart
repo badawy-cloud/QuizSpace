@@ -126,30 +126,88 @@ int? homeOfferDiscountPercent(BillingOffer offer) {
 /// The offers a popup may actually raise: a usable id to record as
 /// seen, a slug the «شوف العرض» door can open (a blank slug pushed
 /// the detail page into its error state), some words to read, and
-/// not already seen by this account.
+/// not already seen by this account. Ids compare trimmed on both
+/// sides — a seen list written when the server padded its ids
+/// (« abc») never matched the same offer unpadded, so its popup
+/// came back — and a duplicated server row raises one popup, not
+/// the same offer twice in the fresh list.
 @visibleForTesting
 List<BillingOffer> homeFreshOffers(
-        List<BillingOffer> offers, List<String> seenIds) =>
-    offers
-        .where((offer) =>
-            offer.id.trim().isNotEmpty &&
-            offer.slug.trim().isNotEmpty &&
-            (offer.title.trim().isNotEmpty || offer.body.trim().isNotEmpty) &&
-            !seenIds.contains(offer.id))
-        .toList(growable: false);
+    List<BillingOffer> offers, List<String> seenIds) {
+  final seen = {
+    for (final id in seenIds)
+      if (id.trim().isNotEmpty) id.trim(),
+  };
+  final raised = <String>{};
+  return offers
+      .where((offer) =>
+          offer.id.trim().isNotEmpty &&
+          offer.slug.trim().isNotEmpty &&
+          (offer.title.trim().isNotEmpty || offer.body.trim().isNotEmpty) &&
+          !seen.contains(offer.id.trim()) &&
+          raised.add(offer.id.trim()))
+      .toList(growable: false);
+}
 
 /// The seen-offer ids kept on the device: blanks and repeats dropped
 /// (a legacy list full of repeats filled the cap and pushed real ids
-/// out, so their popups returned), newest 100 kept.
+/// out, so their popups returned), newest 100 kept. Ids are stored
+/// trimmed, so « abc» and «abc» are one entry, not two slots.
 @visibleForTesting
 List<String> homeTrimSeenOffers(List<String> seen) {
   final unique = <String>[];
   for (final id in seen) {
-    if (id.trim().isEmpty) continue;
-    unique.remove(id);
-    unique.add(id);
+    final trimmed = id.trim();
+    if (trimmed.isEmpty) continue;
+    unique.remove(trimmed);
+    unique.add(trimmed);
   }
   return unique.length <= 100 ? unique : unique.sublist(unique.length - 100);
+}
+
+/// The coupon as the strip may advertise and billing may redeem it:
+/// the code trimmed. A padded code (« SAVE10 ») passed the usability
+/// check, then billing was handed the padding with the code and the
+/// dismissal comparison missed the same code stored unpadded, so
+/// the strip came back after being dismissed.
+@visibleForTesting
+ActiveCoupon homeCouponWithTrimmedCode(ActiveCoupon coupon) => ActiveCoupon(
+      code: coupon.code.trim(),
+      percent: coupon.percent,
+      planLabel: coupon.planLabel,
+      vip: coupon.vip,
+      validTo: coupon.validTo,
+      validFrom: coupon.validFrom,
+      active: coupon.active,
+    );
+
+/// Why a home search failed, in words that name the real cause when
+/// the server gave one (an expired session is not «الشبكة قطعت»),
+/// and a plain retry line only when nothing better is known. A
+/// blank server message is no message at all.
+@visibleForTesting
+String homeSearchErrorText(Object error) {
+  if (error is MobileSessionException && error.message.trim().isNotEmpty) {
+    return error.message.trim();
+  }
+  return 'مش قادرين ندوّر على السيرفر دلوقتي. جرّب تاني.';
+}
+
+/// An Arabic count phrase with the noun agreeing with the number:
+/// one and two carry no numeral («محاولة واحدة», «محاولتين»),
+/// 3–10 take the plural, 11+ the singular. The dashboard printed
+/// «1 محاولة» and «2 مرة حل» for every count.
+@visibleForTesting
+String homeCountPhrase(int count,
+    {required String one,
+    required String two,
+    required String few,
+    required String many}) {
+  final n = count < 0 ? 0 : count;
+  if (n == 1) return one;
+  if (n == 2) return two;
+  if (n >= 3 && n <= 10) return '$n $few';
+  return '$n $many';
 }
 
 /// Attempts as the takers sheet may print them: a member on that
@@ -382,7 +440,9 @@ class _HomeScreenState extends State<HomeScreen> {
       final catalog =
           await widget.repository.loadBillingCatalog(forceRefresh: true);
       if (!current()) return;
-      final coupon = catalog.activeCoupon;
+      final rawCoupon = catalog.activeCoupon;
+      final coupon =
+          rawCoupon == null ? null : homeCouponWithTrimmedCode(rawCoupon);
       if (coupon == null || !homeCouponIsDisplayable(coupon, DateTime.now())) {
         // A refresh that finds no (usable) active coupon takes the
         // strip down instead of leaving yesterday's code on screen.
@@ -403,7 +463,7 @@ class _HomeScreenState extends State<HomeScreen> {
         }
       }
       if (!current()) return;
-      if (dismissed == coupon.code) {
+      if (dismissed?.trim() == coupon.code) {
         _applyCoupon(null, account);
         return;
       }
@@ -570,7 +630,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 title: offer.title,
                 body: offer.body,
                 discountPercent: homeOfferDiscountPercent(offer),
-                onOpen: () => unawaited(_openOffer(dialogContext, offer)),
+                onOpen: () =>
+                    unawaited(_openOffer(dialogContext, offer, account)),
                 onClose: () => Navigator.of(dialogContext).pop(),
               ),
             ),
@@ -584,7 +645,16 @@ class _HomeScreenState extends State<HomeScreen> {
       // meant a popup swallowed by navigation was still «seen».
       // Keep the newest 100: keeping the first 100 meant offer 101
       // was never recorded and its popup came back on every visit.
-      await prefs.setStringList(key, homeTrimSeenOffers([...seen, offer.id]));
+      // A failed write is swallowed here, not by the outer catch:
+      // that catch clears the checked marker as «read failed», so a
+      // popup the member just saw and dismissed was raised again on
+      // the next refresh.
+      try {
+        await prefs.setStringList(
+            key, homeTrimSeenOffers([...seen, offer.id]));
+      } catch (_) {
+        // Seen for this visit via the checked marker either way.
+      }
       // The account changed while the popup was up: the new member
       // still gets their own coupon/offer check.
       if (mounted && _accountId != null && _accountId != account) {
@@ -602,18 +672,22 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _openOffer(
-      BuildContext dialogContext, BillingOffer offer) async {
+      BuildContext dialogContext, BillingOffer offer, String account) async {
     if (_routeOpening) return;
     _routeOpening = true;
     Navigator.of(dialogContext).pop();
-    if (!mounted) {
+    // The account changed while the popup was up: this offer was
+    // raised for the previous member, so it closes without opening
+    // its detail page under the new member. The slug goes trimmed —
+    // a padded slug landed the detail page in its error state.
+    if (!mounted || _accountId != account) {
       _routeOpening = false;
       return;
     }
     try {
       await Navigator.of(context).push(QsRoute(
-        builder: (_) =>
-            OfferDetailScreen(repository: widget.repository, slug: offer.slug),
+        builder: (_) => OfferDetailScreen(
+            repository: widget.repository, slug: offer.slug.trim()),
       ));
     } finally {
       _routeOpening = false;
@@ -928,8 +1002,12 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
   final HomeActionGate _actionGate = HomeActionGate();
 
   void _openQuiz(String id) {
-    if (_actionGate.claim('open:$id', DateTime.now())) {
-      widget.onOpenQuiz?.call(id);
+    // The trimmed id is the quiz's id; a padded row opened
+    // «رقم الاختبار غير صحيح», and a blank one opened nothing real.
+    final trimmed = id.trim();
+    if (trimmed.isEmpty) return;
+    if (_actionGate.claim('open:$trimmed', DateTime.now())) {
+      widget.onOpenQuiz?.call(trimmed);
     }
   }
 
@@ -1043,11 +1121,13 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
         _results = homeDedupeQuizzesById(rows);
         _searching = false;
       });
-    } catch (_) {
+    } catch (error) {
       if (!current()) return;
       setState(() {
         _searching = false;
-        _searchError = 'مش قادرين ندوّر على السيرفر دلوقتي. جرّب تاني.';
+        // The server's own reason when it gave one; a generic line
+        // for every cause hid an expired session behind «try again».
+        _searchError = homeSearchErrorText(error);
       });
     }
   }
@@ -1310,7 +1390,9 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
                 key: const ValueKey('home-empty-search-error'),
                 icon: Icons.cloud_off_rounded,
                 title: 'البحث مكملش',
-                body: 'ممكن تكون الشبكة قطعت لحظة. جرّب تاني.',
+                // The note above names the cause; this line must not
+                // invent a different one («الشبكة قطعت») under it.
+                body: 'اضغط «حاول تاني» وهنسأل السيرفر من جديد.',
                 action: QsPrimaryButton(
                     label: 'حاول تاني',
                     icon: Icons.refresh_rounded,
@@ -1874,8 +1956,8 @@ class _ContinueRail extends StatelessWidget {
                           style: QsType.cardTitle(t).copyWith(fontSize: 15)),
                     ),
                     Text(
-                      '${qsIsolate('${quiz.totalPlays < 0 ? 0 : quiz.totalPlays}')} مرة حل · '
-                      '${qsIsolate('${quiz.questionsCount < 0 ? 0 : quiz.questionsCount}')} سؤال',
+                      '${qsIsolate(homeCountPhrase(quiz.totalPlays, one: 'مرة حل واحدة', two: 'مرتين حل', few: 'مرات حل', many: 'مرة حل'))} · '
+                      '${qsIsolate(homeCountPhrase(quiz.questionsCount, one: 'سؤال واحد', two: 'سؤالين', few: 'أسئلة', many: 'سؤال'))}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: QsType.micro(t),
@@ -1913,13 +1995,20 @@ class _QuizTakersSheetState extends State<QuizTakersSheet> {
   /// the loser's error landed as an unhandled async error.
   bool _readInFlight = false;
 
+  /// Which read is the current one: a superseded read (the sheet was
+  /// re-pointed at another quiz) finishing late must not clear the
+  /// in-flight flag of the read that replaced it — that let a
+  /// double tap on «حاول تاني» fire a second read over the new one.
+  int _readGeneration = 0;
+
   void _startRead() {
+    final generation = ++_readGeneration;
     _readInFlight = true;
     _takers = widget.repository.loadQuizTakers(widget.quiz.id);
     _takers.then((_) {
-      _readInFlight = false;
+      if (generation == _readGeneration) _readInFlight = false;
     }, onError: (_) {
-      _readInFlight = false;
+      if (generation == _readGeneration) _readInFlight = false;
     });
   }
 
@@ -2045,7 +2134,12 @@ class _TakerTile extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: QsType.cardTitle(t).copyWith(fontSize: 14.5)),
                 Text(
-                    '${qsIsolate('${homeTakerAttempts(taker.attemptsCount)}')} محاولة',
+                    qsIsolate(homeCountPhrase(
+                        homeTakerAttempts(taker.attemptsCount),
+                        one: 'محاولة واحدة',
+                        two: 'محاولتين',
+                        few: 'محاولات',
+                        many: 'محاولة')),
                     style: QsType.micro(t)),
               ],
             ),

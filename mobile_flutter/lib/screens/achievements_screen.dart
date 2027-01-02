@@ -12,11 +12,55 @@ import 'package:flutter/material.dart';
 
 import '../data/quizspace_repository.dart';
 import '../design/qs_motion.dart';
+import '../design/qs_plural.dart';
 import '../design/qs_tokens.dart';
 import '../design/qs_widgets.dart';
 import '../models/leveling.dart';
 import '../models/profile_models.dart';
 import '../widgets/badge_detail_sheet.dart';
+
+/// Overall accuracy the same way «التحليلات» computes it — total
+/// correct over total questions, each attempt clamped — so the two
+/// screens never print different numbers under the same label. (The
+/// profile model's mean-of-ratios read 50% for 1/1 plus 0/99 where
+/// analytics read 1%.) Null when no attempt has questions: that is
+/// «لسه», not a zero score.
+int? achievementsAccuracy(List<CompletionModel> completions) {
+  var correct = 0;
+  var questions = 0;
+  for (final item in completions) {
+    if (item.totalQuestions <= 0) continue;
+    questions += item.totalQuestions;
+    correct += item.score < 0
+        ? 0
+        : (item.score > item.totalQuestions ? item.totalQuestions : item.score);
+  }
+  if (questions == 0) return null;
+  return (correct / questions * 100).round().clamp(0, 100);
+}
+
+/// Best attempt percent, stopping at 100 — nothing can beat it.
+/// Null when no attempt has questions.
+int? achievementsBestPercent(List<CompletionModel> completions) {
+  int? best;
+  for (final item in completions) {
+    if (item.totalQuestions <= 0) continue;
+    final percent =
+        ((item.score / item.totalQuestions) * 100).round().clamp(0, 100);
+    if (best == null || percent > best) {
+      best = percent;
+      if (best == 100) break;
+    }
+  }
+  return best;
+}
+
+/// «شارة» counted the Arabic way, for the shelf subtitle — the count
+/// comes from the badges themselves, not a hardcoded «خمس».
+String achievementsBadgesLabel(int count) {
+  final n = count < 0 ? 0 : count;
+  return '$n ${arabicCount(n, one: 'شارة', two: 'شارتان', few: 'شارات', many: 'شارة')}';
+}
 
 class AchievementsScreen extends StatefulWidget {
   const AchievementsScreen({super.key, required this.repository});
@@ -32,6 +76,11 @@ class _AchievementsScreenState extends State<AchievementsScreen> {
   bool _loading = true;
   String? _error;
 
+  /// A refresh that failed while the shelf was on screen: the
+  /// badges stay, but the member is told they may be stale instead
+  /// of the pull silently doing nothing.
+  String? _refreshNotice;
+
   /// Generation guard: a pull-refresh racing an earlier load must not
   /// let the older answer land last on this kept-alive tab.
   int _loadGeneration = 0;
@@ -42,12 +91,29 @@ class _AchievementsScreenState extends State<AchievementsScreen> {
     _load();
   }
 
+  @override
+  void didUpdateWidget(AchievementsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.repository != widget.repository) {
+      // Account switch reusing this State: the previous account's
+      // shelf must not show for the new account, and an in-flight
+      // read must not land on it.
+      _loadGeneration++;
+      _profile = null;
+      _error = null;
+      _refreshNotice = null;
+      _loading = true;
+      _load();
+    }
+  }
+
   Future<void> _load() async {
     final generation = ++_loadGeneration;
     if (mounted) {
       setState(() {
         _loading = _profile == null;
         _error = null;
+        _refreshNotice = null;
       });
     }
     try {
@@ -56,17 +122,20 @@ class _AchievementsScreenState extends State<AchievementsScreen> {
       setState(() {
         _profile = profile;
         _loading = false;
+        _refreshNotice = null;
       });
     } catch (error) {
       if (!mounted || generation != _loadGeneration) return;
       setState(() {
         // A failed refresh keeps the shelf already on screen; the
         // error page is only for a first load with nothing to show.
-        _error = _profile == null
-            ? (error is MobileSessionException
-                ? error.message
-                : 'مش قادرين نجيب إنجازاتك دلوقتي. اتأكد من الاتصال وجرّب تاني.')
-            : null;
+        final message = error is MobileSessionException
+            ? error.message
+            : 'مش قادرين نجيب إنجازاتك دلوقتي. اتأكد من الاتصال وجرّب تاني.';
+        _error = _profile == null ? message : null;
+        _refreshNotice = _profile == null
+            ? null
+            : 'التحديث ما كملش، والإنجازات اللي شايفها ممكن تكون قديمة. $message';
         _loading = false;
       });
     }
@@ -78,6 +147,7 @@ class _AchievementsScreenState extends State<AchievementsScreen> {
       profile: _profile,
       loading: _loading,
       errorMessage: _error,
+      noticeMessage: _refreshNotice,
       onRetry: _load,
       onRefresh: _load,
     );
@@ -91,6 +161,7 @@ class AchievementsView extends StatelessWidget {
     required this.profile,
     required this.loading,
     required this.errorMessage,
+    this.noticeMessage,
     required this.onRetry,
     this.onRefresh,
   });
@@ -98,6 +169,9 @@ class AchievementsView extends StatelessWidget {
   final ProfileModel? profile;
   final bool loading;
   final String? errorMessage;
+
+  /// Why the shelf on screen may be stale (a failed refresh).
+  final String? noticeMessage;
   final VoidCallback onRetry;
 
   /// Pull-to-refresh; null in captures, which render one fixed state.
@@ -151,114 +225,120 @@ class AchievementsView extends StatelessWidget {
         physics: const AlwaysScrollableScrollPhysics(),
         padding: _padding,
         children: [
+          if (noticeMessage != null) ...[
+            _NoticeCard(message: noticeMessage!),
+            const SizedBox(height: QsSpace.md),
+          ],
           QsRise(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const QsIconTile(icon: Icons.workspace_premium_rounded, size: 44),
-              const SizedBox(width: QsSpace.sm),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('إنجازاتك وشاراتك', style: QsType.title(context.qs)),
-                    const SizedBox(height: 2),
-                    Text(
-                      'اضغط على أي شارة، مفتوحة أو مقفولة، لتعرف إزاي تكسبها وإيه اللي باقي لك.',
-                      style: QsType.small(context.qs),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: QsSpace.md),
-        QsRise(index: 1, child: _LevelLadder(xp: xp)),
-        const SizedBox(height: QsSpace.sm),
-        QsRise(
-          index: 2,
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: _StatTile(
-                  icon: Icons.track_changes_rounded,
-                  label: 'الدقة الإجمالية',
-                  value: me.completions.isEmpty ? null : me.accuracy,
-                  suffix: '%',
-                ),
-              ),
-              const SizedBox(width: QsSpace.sm),
-              Expanded(
-                child: _StatTile(
-                  icon: Icons.emoji_events_rounded,
-                  label: 'أعلى علامة مسجلة',
-                  value: me.completions.isEmpty ? null : _bestPercent(me),
-                  suffix: '%',
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: QsSpace.sm),
-        QsRise(
-          index: 3,
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: _StatTile(
-                  icon: Icons.workspace_premium_rounded,
-                  label: 'شارات مفتوحة',
-                  value: unlocked,
-                  suffix: 'من ${badges.length}',
-                ),
-              ),
-              const SizedBox(width: QsSpace.sm),
-              Expanded(
-                child: _StatTile(
-                  icon: Icons.task_alt_rounded,
-                  label: 'اختبارات محلولة',
-                  value: me.completions.length,
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: QsSpace.md),
-        if (nextBadge != null)
-          QsRise(index: 4, child: _NextBadgeCard(badge: nextBadge))
-        else
-          const QsRise(index: 4, child: _AllBadgesCard()),
-        const SizedBox(height: QsSpace.lg),
-        const QsSectionHeader(
-          title: 'الشارات',
-          subtitle: 'خمس شارات، وكل واحدة تحكي إزاي اتكسبت أو إيه اللي ناقصها.',
-        ),
-        const SizedBox(height: QsSpace.sm),
-        LayoutBuilder(
-          builder: (context, constraints) {
-            const gap = QsSpace.sm;
-            final width = (constraints.maxWidth - gap) / 2;
-            return Wrap(
-              spacing: gap,
-              runSpacing: gap,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                for (var i = 0; i < badges.length; i++)
-                  SizedBox(
-                    width: width,
-                    child: QsRise(
-                      index: 5 + i,
-                      child: _BadgeCard(badge: badges[i]),
-                    ),
+                const QsIconTile(
+                    icon: Icons.workspace_premium_rounded, size: 44),
+                const SizedBox(width: QsSpace.sm),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('إنجازاتك وشاراتك', style: QsType.title(context.qs)),
+                      const SizedBox(height: 2),
+                      Text(
+                        'اضغط على أي شارة، مفتوحة أو مقفولة، لتعرف إزاي تكسبها وإيه اللي باقي لك.',
+                        style: QsType.small(context.qs),
+                      ),
+                    ],
                   ),
+                ),
               ],
-            );
+            ),
+          ),
+          const SizedBox(height: QsSpace.md),
+          QsRise(index: 1, child: _LevelLadder(xp: xp)),
+          const SizedBox(height: QsSpace.sm),
+          QsRise(
+            index: 2,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: _StatTile(
+                    icon: Icons.track_changes_rounded,
+                    label: 'الدقة الإجمالية',
+                    value: achievementsAccuracy(me.completions),
+                    suffix: '%',
+                  ),
+                ),
+                const SizedBox(width: QsSpace.sm),
+                Expanded(
+                  child: _StatTile(
+                    icon: Icons.emoji_events_rounded,
+                    label: 'أعلى علامة مسجلة',
+                    value: achievementsBestPercent(me.completions),
+                    suffix: '%',
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: QsSpace.sm),
+          QsRise(
+            index: 3,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: _StatTile(
+                    icon: Icons.workspace_premium_rounded,
+                    label: 'شارات مفتوحة',
+                    value: unlocked,
+                    suffix: 'من ${badges.length}',
+                  ),
+                ),
+                const SizedBox(width: QsSpace.sm),
+                Expanded(
+                  child: _StatTile(
+                    icon: Icons.task_alt_rounded,
+                    label: 'اختبارات محلولة',
+                    value: me.completions.length,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: QsSpace.md),
+          if (nextBadge != null)
+            QsRise(index: 4, child: _NextBadgeCard(badge: nextBadge))
+          else if (badges.isNotEmpty)
+            const QsRise(index: 4, child: _AllBadgesCard()),
+          const SizedBox(height: QsSpace.lg),
+          QsSectionHeader(
+            title: 'الشارات',
+            subtitle:
+                '${achievementsBadgesLabel(badges.length)}، وكل واحدة تحكي إزاي اتكسبت أو إيه اللي ناقصها.',
+          ),
+          const SizedBox(height: QsSpace.sm),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              const gap = QsSpace.sm;
+              final width = (constraints.maxWidth - gap) / 2;
+              return Wrap(
+                spacing: gap,
+                runSpacing: gap,
+                children: [
+                  for (var i = 0; i < badges.length; i++)
+                    SizedBox(
+                      width: width,
+                      child: QsRise(
+                        index: 5 + i,
+                        child: _BadgeCard(badge: badges[i]),
+                      ),
+                    ),
+                ],
+              );
             },
           ),
-          ],
-        ),
+        ],
+      ),
     );
   }
 
@@ -275,22 +355,27 @@ class AchievementsView extends StatelessWidget {
       child: list,
     );
   }
+}
 
-  /// Best attempt percent in one pass over the (unbounded) completions,
-  /// stopping at 100 — nothing can beat it. The old map+reduce walked
-  /// the whole history through an intermediate iterable on every build.
-  static int _bestPercent(ProfileModel profile) {
-    var best = 0;
-    for (final c in profile.completions) {
-      if (c.totalQuestions == 0) continue;
-      final percent =
-          ((c.score / c.totalQuestions) * 100).round().clamp(0, 100);
-      if (percent > best) {
-        best = percent;
-        if (best == 100) break;
-      }
-    }
-    return best;
+/// The stale-shelf note: what failed, in Arabic, above the badges.
+class _NoticeCard extends StatelessWidget {
+  const _NoticeCard({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return QsCard(
+      padding: const EdgeInsets.all(QsSpace.md),
+      child: Row(
+        children: [
+          Icon(Icons.cloud_off_rounded, size: 20, color: t.brick),
+          const SizedBox(width: QsSpace.sm),
+          Expanded(child: Text(message, style: QsType.small(t))),
+        ],
+      ),
+    );
   }
 }
 
@@ -695,7 +780,8 @@ class _BadgeCardState extends State<_BadgeCard> {
                     child: Align(
                       alignment: AlignmentDirectional.centerEnd,
                       child: QsPill(
-                        label: qsIsolate('+${badge.rewardXp} XP'),
+                        label: qsIsolate(
+                            '+${badge.rewardXp < 0 ? 0 : badge.rewardXp} XP'),
                         tone: QsPillTone.brass,
                         filled: true,
                       ),
@@ -718,7 +804,8 @@ class _BadgeCardState extends State<_BadgeCard> {
                     child: Align(
                       alignment: AlignmentDirectional.centerStart,
                       child: QsPill(
-                        label: qsIsolate('+${badge.rewardXp} XP'),
+                        label: qsIsolate(
+                            '+${badge.rewardXp < 0 ? 0 : badge.rewardXp} XP'),
                         tone: QsPillTone.neutral,
                       ),
                     ),

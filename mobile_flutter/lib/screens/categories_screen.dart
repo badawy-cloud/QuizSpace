@@ -30,13 +30,13 @@ const qsCategoryTracks = [
     id: 'ai',
     title: 'الذكاء الاصطناعي',
     icon: Icons.psychology_alt_rounded,
-    keywords: ['ai', 'intelligence', 'artificial', 'gpt', 'ذكاء'],
+    keywords: ['ai', 'intelligence', 'artificial', 'gpt', 'chatgpt', 'ذكاء'],
   ),
   QsCategoryTrack(
     id: 'web',
     title: 'تطوير الويب وبرمجة المواقع',
     icon: Icons.public_rounded,
-    keywords: ['web', 'html', 'css', 'javascript', 'ويب', 'برمجة'],
+    keywords: ['web', 'website', 'html', 'css', 'javascript', 'ويب', 'برمجة'],
   ),
   QsCategoryTrack(
     id: 'physics',
@@ -58,20 +58,63 @@ const qsCategoryTracks = [
   ),
 ];
 
-/// Every track's quizzes in one pass: each quiz's title and description
-/// are lowercased once, not once per track. A quiz can land in several
-/// tracks; the general track is everything that matched none of the
-/// other four.
+bool _isLatinLetter(String char) =>
+    char.length == 1 && char.codeUnitAt(0) >= 0x61 && char.codeUnitAt(0) <= 0x7a;
+
+bool _isLatinAlphanumeric(String char) =>
+    _isLatinLetter(char) ||
+    (char.length == 1 &&
+        char.codeUnitAt(0) >= 0x30 &&
+        char.codeUnitAt(0) <= 0x39);
+
+/// Whether [keyword] (already lowercased) occurs in [haystack]
+/// (already lowercased) as a word of its own. Latin keywords used
+/// to match as bare substrings, so «daily» and «email» landed in
+/// the AI track, «workspace» in physics and «updates» in history.
+/// A Latin keyword now needs a non-alphanumeric edge before it and
+/// no letter after it (a trailing digit or plural «s» still counts:
+/// html5, websites). Arabic keywords keep substring matching —
+/// «الفيزياء» carries «فيزياء» inside it.
+bool _keywordMatches(String haystack, String keyword) {
+  if (keyword.isEmpty) return false;
+  if (!_isLatinLetter(keyword[0])) return haystack.contains(keyword);
+  var from = 0;
+  while (true) {
+    final at = haystack.indexOf(keyword, from);
+    if (at < 0) return false;
+    final beforeOk = at == 0 || !_isLatinAlphanumeric(haystack[at - 1]);
+    final after = at + keyword.length;
+    var afterOk = after >= haystack.length || !_isLatinLetter(haystack[after]);
+    if (!afterOk &&
+        haystack[after] == 's' &&
+        (after + 1 >= haystack.length ||
+            !_isLatinLetter(haystack[after + 1]))) {
+      afterOk = true;
+    }
+    if (beforeOk && afterOk) return true;
+    from = at + 1;
+  }
+}
+
+/// Every track's quizzes in one pass: each quiz's searchable text is
+/// lowercased once, not once per track. Title and description, and
+/// also the category and tags the server classified it with — a
+/// quiz filed under «فيزياء» whose title says only «اختبار ١» used
+/// to land in the general track. A quiz can land in several
+/// tracks; the general track is everything that matched none of
+/// the other four.
 Map<String, List<QuizModel>> quizzesByTrack(List<QuizModel> quizzes) {
   final byTrack = {
     for (final track in qsCategoryTracks) track.id: <QuizModel>[],
   };
   for (final quiz in quizzes) {
-    final haystack = '${quiz.title} ${quiz.description}'.toLowerCase();
+    final haystack =
+        '${quiz.title} ${quiz.description} ${quiz.category} ${quiz.tags.join(' ')}'
+            .toLowerCase();
     var matched = false;
     for (final track in qsCategoryTracks) {
       if (track.id == 'general') continue;
-      if (track.keywords.any(haystack.contains)) {
+      if (track.keywords.any((keyword) => _keywordMatches(haystack, keyword))) {
         matched = true;
         byTrack[track.id]!.add(quiz);
       }
@@ -81,9 +124,60 @@ Map<String, List<QuizModel>> quizzesByTrack(List<QuizModel> quizzes) {
   return byTrack;
 }
 
-/// Quizzes that belong to [trackId].
+/// Quizzes that belong to [trackId]. An id no track carries (a stale
+/// selection from an older build) is an empty track, not a crash.
 List<QuizModel> quizzesInTrack(String trackId, List<QuizModel> quizzes) =>
-    quizzesByTrack(quizzes)[trackId]!;
+    quizzesByTrack(quizzes)[trackId] ?? const [];
+
+/// The selected track id the view may actually draw, or null for
+/// «all»: an unknown id used to crash the page on a null check and
+/// a firstWhere with no match.
+@visibleForTesting
+String? categoriesResolveSelected(String? selected) =>
+    qsCategoryTracks.any((track) => track.id == selected) ? selected : null;
+
+/// One row per quiz id, first copy wins, blank ids dropped, ids
+/// compared trimmed: a padded duplicate (« abc» beside «abc»)
+/// double-counted its track and opened a padded id when tapped.
+@visibleForTesting
+List<QuizModel> categoriesDedupeQuizzes(List<QuizModel> quizzes) {
+  final seen = <String>{};
+  return [
+    for (final quiz in quizzes)
+      if (quiz.id.trim().isNotEmpty && seen.add(quiz.id.trim())) quiz,
+  ];
+}
+
+/// A «عرض المزيد» page folded into what is already loaded, with the
+/// same trimmed-id dedupe across the seam.
+@visibleForTesting
+List<QuizModel> categoriesMergePage(
+        List<QuizModel> loaded, List<QuizModel> page) =>
+    categoriesDedupeQuizzes([...loaded, ...page]);
+
+/// «N اختبار متاح» with the noun and adjective agreeing with the
+/// number, and honest about paging: while more pages exist the
+/// count is what is loaded so far, not the track's total.
+@visibleForTesting
+String categoriesAvailableLabel(int count, {required bool hasMore}) {
+  final n = count < 0 ? 0 : count;
+  final phrase = switch (n) {
+    1 => 'اختبار واحد متاح',
+    2 => 'اختباران متاحان',
+    >= 3 && <= 10 => '$n اختبارات متاحة',
+    _ => '$n اختبار متاح',
+  };
+  return hasMore ? '$phrase لحد دلوقتي' : phrase;
+}
+
+/// The noun beside a track card's odometer number, agreeing with it.
+@visibleForTesting
+String categoriesQuizNoun(int count) {
+  final n = count < 0 ? 0 : count;
+  if (n == 2) return 'اختباران';
+  if (n >= 3 && n <= 10) return 'اختبارات';
+  return 'اختبار';
+}
 
 class CategoriesScreen extends StatefulWidget {
   const CategoriesScreen(
@@ -121,50 +215,66 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
     setState(() {
       _loading = _quizzes.isEmpty;
       _error = null;
+      // A load-more still in flight belongs to the list this load
+      // replaces; its answer is dropped by the generation check,
+      // and the flag must not stay up wedging «عرض المزيد» forever.
+      _loadingMore = false;
     });
     try {
       final quizzes = await widget.repository.loadCategoryQuizzes();
       if (!mounted || generation != _loadGeneration) return;
       setState(() {
-        _quizzes = quizzes;
+        _quizzes = categoriesDedupeQuizzes(quizzes);
+        // Offset and has-more read the raw page, before dedupe.
         _nextOffset = quizzes.length;
         _hasMore = quizzes.length >= 40;
         _loading = false;
       });
     } catch (error) {
       if (!mounted || generation != _loadGeneration) return;
-      setState(() {
-        _error = error is MobileSessionException
-            ? error.message
-            : 'مش قادرين نجيب الاختبارات دلوقتي. جرّب تاني بعد شوية.';
-        _loading = false;
-      });
+      final message = error is MobileSessionException &&
+              error.message.trim().isNotEmpty
+          ? error.message.trim()
+          : 'مش قادرين نجيب الاختبارات دلوقتي. جرّب تاني بعد شوية.';
+      if (_quizzes.isEmpty) {
+        setState(() {
+          _error = message;
+          _loading = false;
+        });
+      } else {
+        // A failed reload must not blank a page that already has
+        // quizzes on it: they stay, and the failure is announced.
+        setState(() => _loading = false);
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(message)));
+      }
     }
   }
 
   Future<void> _loadMore() async {
-    if (_loadingMore) return;
+    if (_loadingMore || _loading || !_hasMore || _error != null) return;
+    final generation = _loadGeneration;
     setState(() => _loadingMore = true);
     try {
       final page =
           await widget.repository.loadCategoryQuizzes(offset: _nextOffset);
-      if (!mounted) return;
+      // A fresh load replaced the list while this page was in
+      // flight: appending it would resurrect the old window and
+      // jump the offset past quizzes never shown.
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
-        final known = _quizzes.map((quiz) => quiz.id).toSet();
-        _quizzes = [
-          ..._quizzes,
-          ...page.where((quiz) => !known.contains(quiz.id)),
-        ];
+        _quizzes = categoriesMergePage(_quizzes, page);
         _nextOffset += page.length;
         _hasMore = page.length >= 40;
         _loadingMore = false;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() => _loadingMore = false);
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(error is MobileSessionException
-              ? error.message
+          content: Text(error is MobileSessionException &&
+                  error.message.trim().isNotEmpty
+              ? error.message.trim()
               : 'تعذر تحميل المزيد دلوقتي. جرّب تاني.')));
     }
   }
@@ -245,7 +355,8 @@ class _CategoriesViewState extends State<CategoriesView> {
     final quizzes = widget.quizzes;
     final loading = widget.loading;
     final errorMessage = widget.errorMessage;
-    final selectedCategory = widget.selectedCategory;
+    // An unknown selection draws «all» instead of crashing.
+    final selectedCategory = categoriesResolveSelected(widget.selectedCategory);
     final byTrack = _byTrack;
     final activeQuizzes =
         selectedCategory == null ? quizzes : byTrack[selectedCategory]!;
@@ -339,17 +450,32 @@ class _CategoriesViewState extends State<CategoriesView> {
                 overflow: TextOverflow.ellipsis,
               ),
             ),
-            Text('${qsIsolate('${activeQuizzes.length}')} اختبار متاح',
-                style: QsType.micro(t).copyWith(color: t.inkSoft)),
+            // Flexible, not intrinsic: the «لحد دلوقتي» label is
+            // long enough to overflow the row on a narrow phone at
+            // a large text scale once the title has shrunk away.
+            Flexible(
+              child: Text(
+                  qsIsolate(categoriesAvailableLabel(activeQuizzes.length,
+                      hasMore: widget.hasMore)),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.end,
+                  style: QsType.micro(t).copyWith(color: t.inkSoft)),
+            ),
           ],
         ),
         const SizedBox(height: QsSpace.sm),
         if (activeQuizzes.isEmpty)
           QsEmptyState(
             icon: Icons.diamond_outlined,
-            title: 'المسار ده لسه مفيش فيه اختبارات',
-            body:
-                'اختار مسار تاني من فوق، أو اضغط تاني على نفس المسار عشان ترجع لكل الاختبارات.',
+            // While pages remain unloaded, «لسه مفيش فيه» claims
+            // more than the loaded window can know.
+            title: widget.hasMore
+                ? 'مفيش اختبارات في المسار ده لحد دلوقتي'
+                : 'المسار ده لسه مفيش فيه اختبارات',
+            body: widget.hasMore
+                ? 'لسه في اختبارات ما اتحمّلتش. اضغط «عرض المزيد» تحت، أو اختار مسار تاني من فوق.'
+                : 'اختار مسار تاني من فوق، أو اضغط تاني على نفس المسار عشان ترجع لكل الاختبارات.',
           ),
       ],
     ];
@@ -374,7 +500,7 @@ class _CategoriesViewState extends State<CategoriesView> {
                 quiz: quiz,
                 onOpen: widget.onOpenQuiz == null
                     ? null
-                    : () => widget.onOpenQuiz!(quiz.id),
+                    : () => widget.onOpenQuiz!(quiz.id.trim()),
               ),
             ),
           );
@@ -414,7 +540,8 @@ class _TrackCard extends StatelessWidget {
     final t = context.qs;
     return QsPressable(
       borderRadius: QsRadius.card,
-      semanticLabel: '${track.title}، $count اختبار',
+      semanticLabel:
+          '${track.title}، ${categoriesAvailableLabel(count, hasMore: false)}',
       squashX: QsMotion.pressTileScaleX,
       squashY: QsMotion.pressTileScaleY,
       onTap: onTap,
@@ -455,16 +582,20 @@ class _TrackCard extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Row(
-              mainAxisSize: MainAxisSize.min,
               children: [
                 QsOdometer(
                   value: count,
                   style: QsType.metric(t).copyWith(fontSize: 17),
-                  semanticsLabel: '$count اختبار',
+                  semanticsLabel:
+                      categoriesAvailableLabel(count, hasMore: false),
                 ),
                 const SizedBox(width: 5),
-                Text('اختبار',
-                    style: QsType.micro(t).copyWith(color: t.inkSoft)),
+                Flexible(
+                  child: Text(categoriesQuizNoun(count),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: QsType.micro(t).copyWith(color: t.inkSoft)),
+                ),
                 if (selected) ...[
                   const SizedBox(width: 6),
                   Icon(Icons.check_circle_rounded, size: 16, color: t.accent),

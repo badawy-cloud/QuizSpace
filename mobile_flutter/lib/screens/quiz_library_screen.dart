@@ -27,6 +27,48 @@ import 'quiz_creator_screen.dart';
 String quizShareUrl(QuizModel quiz) =>
     'https://quiz-space.live/#/quiz/${Uri.encodeComponent(quiz.id)}';
 
+/// The library count pill in words that agree with the number.
+String libraryQuizCountLabel(int count) {
+  final n = count < 0 ? 0 : count;
+  return switch (n) {
+    0 => 'مفيش اختبارات',
+    1 => 'اختبار واحد',
+    2 => 'اختباران',
+    >= 3 && <= 10 => '${qsIsolate('$n')} اختبارات',
+    _ => '${qsIsolate('$n')} اختبارًا',
+  };
+}
+
+/// The search-result line in words that agree with the number.
+String librarySearchResultLabel(int count) {
+  final n = count < 0 ? 0 : count;
+  return switch (n) {
+    0 => 'مفيش نتائج للبحث',
+    1 => 'نتيجة واحدة للبحث',
+    2 => 'نتيجتان للبحث',
+    >= 3 && <= 10 => '${qsIsolate('$n')} نتائج للبحث',
+    _ => '${qsIsolate('$n')} نتيجة للبحث',
+  };
+}
+
+/// Rows the library may draw: blank ids dropped (they can neither
+/// open, edit nor delete honestly), duplicates collapsed to the
+/// first row so the count matches the cards, and this session's
+/// deletions kept out.
+List<QuizModel> visibleLibraryQuizzes(
+  List<QuizModel> quizzes,
+  Set<String> hiddenQuizIds,
+) {
+  final seen = <String>{};
+  return [
+    for (final quiz in quizzes)
+      if (quiz.id.trim().isNotEmpty &&
+          !hiddenQuizIds.contains(quiz.id) &&
+          seen.add(quiz.id))
+        quiz,
+  ];
+}
+
 class QuizLibraryScreen extends StatefulWidget {
   const QuizLibraryScreen(
       {super.key, required this.repository, this.onOpenQuiz});
@@ -134,6 +176,11 @@ class _QuizLibraryScreenState extends State<QuizLibraryScreen> {
     final inFlight = _loadInFlight;
     if (inFlight != null && !force) return inFlight;
     final generation = ++_loadGeneration;
+    // Captured before the await: a read that started for one account
+    // must not land on whoever signed in next, even if the auth
+    // listener's reset was missed.
+    final uid = _currentUid;
+    bool switched() => _currentUid != uid;
     // A bookmark load that failed earlier gets another chance on
     // every refresh instead of hiding the save buttons for good.
     if (!_bookmarks.ready) _loadBookmarks();
@@ -146,6 +193,14 @@ class _QuizLibraryScreenState extends State<QuizLibraryScreen> {
     final future = () async {
       try {
         final profile = await widget.repository.loadOwnProfile();
+        if (mounted && generation == _loadGeneration && switched()) {
+          // The listener normally reset already (which would have
+          // bumped the generation); if it was missed, reset now
+          // instead of filing this profile under the new account.
+          _knownUid = _currentUid;
+          _resetForAccount();
+          return;
+        }
         if (mounted && generation == _loadGeneration) {
           setState(() {
             _profile = profile;
@@ -153,7 +208,7 @@ class _QuizLibraryScreenState extends State<QuizLibraryScreen> {
           });
         }
       } catch (error) {
-        if (mounted && generation == _loadGeneration) {
+        if (mounted && generation == _loadGeneration && !switched()) {
           // With a list already on screen the error becomes a
           // banner over it (see the view), never a full error
           // hiding the member's quizzes.
@@ -212,6 +267,7 @@ class _QuizLibraryScreenState extends State<QuizLibraryScreen> {
   Future<void> _edit(QuizModel quiz) async {
     if (_editBusy) return;
     _editBusy = true;
+    final uid = _currentUid;
     try {
       await Navigator.of(context).push(QsRoute(
         builder: (_) => Scaffold(
@@ -222,12 +278,19 @@ class _QuizLibraryScreenState extends State<QuizLibraryScreen> {
     } finally {
       _editBusy = false;
     }
-    if (mounted) _load(force: true);
+    // On an account switch the reset already reloads for the new
+    // member; a forced reload here would only supersede it.
+    if (mounted && _currentUid == uid) _load(force: true);
   }
 
   Future<void> _delete(QuizModel quiz) async {
     if (_dialogOpen || _deleting.contains(quiz.id)) return;
     _dialogOpen = true;
+    // Captured with the tap: confirming after an account switch
+    // used to fire the delete as the new account, and the result
+    // (snackbar, tombstone, reload) landed on their screen.
+    final uid = _currentUid;
+    final title = quiz.title.trim().isEmpty ? 'الاختبار' : quiz.title.trim();
     final bool? confirmed;
     try {
       confirmed = await QsDialog.show<bool>(
@@ -238,21 +301,38 @@ class _QuizLibraryScreenState extends State<QuizLibraryScreen> {
       _dialogOpen = false;
     }
     if (confirmed != true || !mounted) return;
+    if (_currentUid != uid) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('الحساب اتغيّر، فما حذفناش حاجة.')));
+      return;
+    }
+    // The row may have left the list under the dialog (deleted on
+    // the web, a refresh landed): deleting a snapshot the member no
+    // longer sees is not what they confirmed.
+    final stillListed = _profile?.createdQuizzes
+            .any((row) => row.id == quiz.id) ??
+        false;
+    if (!stillListed || _deletedIds.contains(quiz.id)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('الاختبار ده مش موجود في قائمتك دلوقتي.')));
+      _load(force: true);
+      return;
+    }
     if (!_deleting.add(quiz.id)) return;
     try {
       final deleted = await widget.repository.deleteQuiz(quiz.id);
-      if (!mounted) return;
+      if (!mounted || _currentUid != uid) return;
       if (deleted) {
         _deletedIds.add(quiz.id);
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('اتحذف «${quiz.title}».')));
+            .showSnackBar(SnackBar(content: Text('اتحذف «$title».')));
         _load(force: true);
       } else {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
             content: Text('مقدرناش نحذفه. يمكن مش من اختباراتك.')));
       }
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || _currentUid != uid) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(error is MobileSessionException
               ? error.message
@@ -353,11 +433,10 @@ class _QuizLibraryViewState extends State<QuizLibraryView> {
     }
   }
 
-  List<QuizModel> get _allQuizzes => [
-        for (final quiz
-            in widget.profile?.createdQuizzes ?? const <QuizModel>[])
-          if (!widget.hiddenQuizIds.contains(quiz.id)) quiz,
-      ];
+  List<QuizModel> get _allQuizzes => visibleLibraryQuizzes(
+        widget.profile?.createdQuizzes ?? const <QuizModel>[],
+        widget.hiddenQuizIds,
+      );
 
   /// Lowercased search fields per quiz, so a keystroke re-checks
   /// `contains` only instead of re-lowercasing every title,
@@ -427,10 +506,14 @@ class _QuizLibraryViewState extends State<QuizLibraryView> {
                     style: QsType.hero(t).copyWith(fontSize: 24))),
             // A bare «0» between the refresh chip and the heading read
             // as a stray badge; it is the count of the member's quizzes.
-            QsPill(
-                label: '${qsIsolate('${quizzes.length}')} اختبار',
-                tone: QsPillTone.brass),
-            const SizedBox(width: QsSpace.sm),
+            // Hidden until a profile has actually answered, so a
+            // loading or failed first read never claims «مفيش اختبارات».
+            if (widget.profile != null && !widget.loading) ...[
+              QsPill(
+                  label: libraryQuizCountLabel(quizzes.length),
+                  tone: QsPillTone.brass),
+              const SizedBox(width: QsSpace.sm),
+            ],
             QsPressable(
               borderRadius: QsRadius.chip,
               minHitSize: 44,
@@ -514,7 +597,7 @@ class _QuizLibraryViewState extends State<QuizLibraryView> {
         )
       else if (searching) ...[
         Text(
-          '${qsIsolate('${visible.length}')} نتيجة للبحث',
+          librarySearchResultLabel(visible.length),
           style: QsType.micro(t)
               .copyWith(color: t.inkSoft, fontWeight: FontWeight.w800),
         ),
@@ -624,6 +707,14 @@ class _QuizShareSheetState extends State<QuizShareSheet> {
     try {
       await Clipboard.setData(
           ClipboardData(text: quizShareUrl(widget.quiz)));
+    } catch (_) {
+      // A clipboard refusal used to escape as an uncaught async
+      // error and leave the button claiming nothing happened.
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('تعذر نسخ الرابط دلوقتي. جرّب تاني.')));
+      }
+      return;
     } finally {
       _copying = false;
     }
@@ -636,10 +727,12 @@ class _QuizShareSheetState extends State<QuizShareSheet> {
   Future<void> _open() async {
     if (_opening) return;
     _opening = true;
-    final bool opened;
+    var opened = false;
     try {
       final uri = Uri.parse(quizShareUrl(widget.quiz));
       opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {
+      opened = false;
     } finally {
       _opening = false;
     }
@@ -669,7 +762,10 @@ class _QuizShareSheetState extends State<QuizShareSheet> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text('شارك الاختبار', style: QsType.title(t)),
-                    Text(widget.quiz.title,
+                    Text(
+                        widget.quiz.title.trim().isEmpty
+                            ? 'اختبار من غير عنوان'
+                            : widget.quiz.title.trim(),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: QsType.small(t)),
@@ -738,7 +834,8 @@ class _DeleteQuizDialog extends StatelessWidget {
       children: [
         Text('تحذف الاختبار؟', style: QsType.title(t)),
         const SizedBox(height: QsSpace.sm),
-        Text('«${quiz.title}» هيتشال من كل مكان، ومش هينفع نرجّعه.',
+        Text(
+            '«${quiz.title.trim().isEmpty ? 'الاختبار' : quiz.title.trim()}» هيتشال من كل مكان، ومش هينفع نرجّعه.',
             style: QsType.small(t)),
         const SizedBox(height: QsSpace.lg),
         Row(

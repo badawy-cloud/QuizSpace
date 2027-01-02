@@ -15,6 +15,43 @@ import '../models/inbox_models.dart';
 import '../models/profile_models.dart';
 import 'quiz_solve_screen.dart';
 
+/// The saved-count pill in words that agree with the number: «1 اختبار
+/// محفوظ» / «2 اختبار محفوظ» read as machine Arabic beside the cards.
+String bookmarksCountLabel(int count) {
+  final n = count < 0 ? 0 : count;
+  return switch (n) {
+    0 => 'مفيش اختبارات محفوظة',
+    1 => 'اختبار محفوظ واحد',
+    2 => 'اختباران محفوظان',
+    >= 3 && <= 10 => '${qsIsolate('$n')} اختبارات محفوظة',
+    _ => '${qsIsolate('$n')} اختبارًا محفوظًا',
+  };
+}
+
+/// Rows the list may draw: blank ids dropped (a card keyed by '' can
+/// neither open nor be removed honestly), duplicates collapsed to the
+/// first row, and this session's removals kept out.
+List<BookmarkedQuiz> visibleBookmarkedQuizzes(
+  List<BookmarkedQuiz> items,
+  Set<String> removedIds,
+) {
+  final seen = <String>{};
+  return [
+    for (final item in items)
+      if (item.quizId.trim().isNotEmpty &&
+          !removedIds.contains(item.quizId) &&
+          seen.add(item.quizId))
+        item,
+  ];
+}
+
+/// A title safe to quote in a snackbar; a blank title used to leave
+/// «اتشال «» من المحفوظة».
+String bookmarkQuizTitle(BookmarkedQuiz item) {
+  final title = item.quiz?.title.trim() ?? '';
+  return title.isEmpty ? 'الاختبار' : title;
+}
+
 class BookmarksScreen extends StatefulWidget {
   const BookmarksScreen({super.key, required this.repository, this.onOpenQuiz});
 
@@ -43,15 +80,91 @@ class _BookmarksScreenState extends State<BookmarksScreen> {
   final Set<String> _removing = {};
   bool _navBusy = false;
   DateTime? _lastOpenAt;
+  StreamSubscription<dynamic>? _authSubscription;
+  String? _knownUid;
+
+  String? get _currentUid {
+    try {
+      final uid = widget.repository.currentUser?.uid;
+      return (uid == null || uid.isEmpty) ? null : uid;
+    } catch (_) {
+      return null;
+    }
+  }
 
   @override
   void initState() {
     super.initState();
+    _knownUid = _currentUid;
+    // The shell is keyed by uid, so an account switch normally
+    // recreates this screen; this listener is the belt to that brace
+    // for any host that keeps it mounted across accounts — the
+    // previous member's saved list (and its removal tombstones) must
+    // never stay on the next member's screen.
+    _listenAuth();
     _load();
+  }
+
+  void _listenAuth() {
+    try {
+      _authSubscription = widget.repository.authChanges.listen((user) {
+        final uid = (user?.uid ?? '').isEmpty ? null : user!.uid;
+        if (uid == _knownUid) return;
+        _knownUid = uid;
+        _resetForAccount();
+      }, onError: (_) {});
+    } catch (_) {
+      _authSubscription = null;
+    }
+  }
+
+  @override
+  void didUpdateWidget(BookmarksScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.repository != widget.repository) {
+      _authSubscription?.cancel();
+      _knownUid = _currentUid;
+      _listenAuth();
+      _resetForAccount();
+    }
+  }
+
+  @override
+  void dispose() {
+    _authSubscription?.cancel();
+    super.dispose();
+  }
+
+  void _resetForAccount() {
+    _loadGeneration++;
+    _removedIds.clear();
+    if (!mounted) return;
+    setState(() {
+      _items = const [];
+      _failed = false;
+      _failureMessage = null;
+      _loading = true;
+    });
+    _load();
+  }
+
+  /// True when the account changed since [uid] was captured. The auth
+  /// listener normally resets first; if its event was missed, reset
+  /// here so a stale result never lands on the new account.
+  bool _switchedSince(String? uid) {
+    if (_currentUid == uid) return false;
+    if (_knownUid == _currentUid) {
+      // Listener already reset for this account.
+      return true;
+    }
+    _knownUid = _currentUid;
+    _resetForAccount();
+    return true;
   }
 
   Future<void> _load() async {
     final generation = ++_loadGeneration;
+    final uid = _currentUid;
     if (mounted) {
       setState(() {
         _loading = _items.isEmpty;
@@ -66,20 +179,17 @@ class _BookmarksScreenState extends State<BookmarksScreen> {
     try {
       final result = await widget.repository.loadBookmarks();
       if (!mounted || generation != _loadGeneration) return;
-      final seen = <String>{};
+      if (_switchedSince(uid)) return;
       setState(() {
-        _items = [
-          for (final item in result.items)
-            if (!_removedIds.contains(item.quizId) &&
-                seen.add(item.quizId))
-              item,
-        ];
+        _items = visibleBookmarkedQuizzes(result.items, _removedIds);
         _failed = false;
         _failureMessage = null;
       });
     } catch (error) {
       // One honest state with a retry, naming the real cause.
-      if (mounted && generation == _loadGeneration) {
+      if (mounted &&
+          generation == _loadGeneration &&
+          !_switchedSince(uid)) {
         setState(() {
           _failed = true;
           _failureMessage = error is MobileSessionException
@@ -126,6 +236,10 @@ class _BookmarksScreenState extends State<BookmarksScreen> {
     // A second remove tap on the same row used to race the first:
     // whichever failed restored the row over the other's success.
     if (!_removing.add(item.quizId)) return;
+    // Captured with the tap: the server call below runs as this
+    // account, and its result (snackbar, restore) must not land on
+    // whoever signs in next while it is in flight.
+    final uid = _currentUid;
     final removedIndex = _items.indexWhere((row) => row.quizId == item.quizId);
     if (removedIndex < 0) {
       _removing.remove(item.quizId);
@@ -141,12 +255,13 @@ class _BookmarksScreenState extends State<BookmarksScreen> {
         ]);
     try {
       await widget.repository.removeBookmark(item.quizId);
-      if (!mounted) return;
+      if (!mounted || _switchedSince(uid)) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(item.quiz == null
               ? 'اتشال من المحفوظة.'
-              : 'اتشال «${item.quiz!.title}» من المحفوظة.')));
+              : 'اتشال «${bookmarkQuizTitle(item)}» من المحفوظة.')));
     } catch (error) {
+      if (_switchedSince(uid)) return;
       _removedIds.remove(item.quizId);
       if (!mounted) return;
       // Re-insert only this item: restoring a whole snapshot would
@@ -221,7 +336,7 @@ class BookmarksView extends StatelessWidget {
             ),
             if (!loading && items.isNotEmpty)
               QsPill(
-                label: '${qsIsolate('${items.length}')} اختبار محفوظ',
+                label: bookmarksCountLabel(items.length),
                 icon: Icons.bookmark_rounded,
                 tone: QsPillTone.brass,
               ),
@@ -404,10 +519,20 @@ class BookmarkToggle {
   int _loadGeneration = 0;
   Object? _activeLoad;
 
+  /// Bumped by [reset]. A toggle still in flight for the previous
+  /// account must settle silently: its failure used to revert the
+  /// *new* account's saved set (the ids can coincide) and its
+  /// snackbar landed on the new account's screen.
+  int _epoch = 0;
+
   /// Drops every trace of the previous account (or a stale session):
   /// in-flight loads are invalidated and the save buttons hide until
-  /// the next [load] answers.
+  /// the next [load] answers. [_busy] is deliberately kept: the
+  /// in-flight toggle owns its entry until it settles, and clearing
+  /// it would let the new account start a second toggle whose busy
+  /// entry the first one's `finally` would then remove.
   void reset() {
+    _epoch++;
     _loadGeneration++;
     _activeLoad = null;
     savedIds = null;
@@ -422,9 +547,10 @@ class BookmarkToggle {
     final token = Object();
     _activeLoad = token;
     final generation = ++_loadGeneration;
+    final epoch = _epoch;
     try {
       final result = await repository.loadBookmarks();
-      if (generation != _loadGeneration) return;
+      if (generation != _loadGeneration || epoch != _epoch) return;
       final ids = result.quizIds.toSet();
       for (final entry in _pendingIntent.entries) {
         if (entry.value) {
@@ -454,6 +580,8 @@ class BookmarkToggle {
   ) async {
     final ids = savedIds;
     if (ids == null || _busy.contains(quiz.id)) return;
+    final epoch = _epoch;
+    final title = quiz.title.trim().isEmpty ? 'الاختبار' : quiz.title.trim();
     final wasSaved = ids.contains(quiz.id);
     _busy.add(quiz.id);
     _pendingIntent[quiz.id] = !wasSaved;
@@ -471,13 +599,17 @@ class BookmarkToggle {
       } else {
         await repository.addBookmark(quiz.id);
       }
+      if (epoch != _epoch) return;
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
             content: Text(wasSaved
-                ? 'اتشال «${quiz.title}» من المحفوظة.'
-                : 'اتحفظ «${quiz.title}» في المحفوظة.')));
+                ? 'اتشال «$title» من المحفوظة.'
+                : 'اتحفظ «$title» في المحفوظة.')));
       }
-    } catch (_) {
+    } catch (error) {
+      // Previous account's toggle: settle silently, never revert or
+      // announce on the account signed in now.
+      if (epoch != _epoch) return;
       // Revert only if the optimistic value is still what's shown;
       // a reset/account switch may have replaced the set meanwhile.
       final current = savedIds;
@@ -490,8 +622,11 @@ class BookmarkToggle {
       }
       onChanged();
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('تعذر تحديث المحفوظة دلوقتي. جرّب تاني.')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(error is MobileSessionException &&
+                    error.message.trim().isNotEmpty
+                ? error.message
+                : 'تعذر تحديث المحفوظة دلوقتي. جرّب تاني.')));
       }
     } finally {
       _busy.remove(quiz.id);
