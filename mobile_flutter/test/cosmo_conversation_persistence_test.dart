@@ -10,6 +10,7 @@ import 'package:quizspace_mobile/design/qs_tokens.dart';
 import 'package:quizspace_mobile/models/cosmo_history_models.dart';
 import 'package:quizspace_mobile/screens/cosmo_screen.dart';
 import 'package:quizspace_mobile/services/cosmo_attachments.dart';
+import 'package:quizspace_mobile/models/study_subjects_models.dart';
 import 'package:quizspace_mobile/services/mobile_ai_service.dart';
 import 'package:quizspace_mobile/widgets/cosmo_depth_widgets.dart';
 
@@ -53,6 +54,12 @@ class _StoredRepository extends QuizSpaceRepository {
 }
 
 class _Answerer implements CosmoAnswerer {
+  @override
+  Future<StudyExplainRequestResult> explainStudyMaterial(String materialId) =>
+      throw UnimplementedError();
+  @override
+  Future<StudyExplainRequestResult> retryStudyExplanation(String explanationId) =>
+      throw UnimplementedError();
   @override
   Future<CosmoReply> askRich(
     String prompt, {

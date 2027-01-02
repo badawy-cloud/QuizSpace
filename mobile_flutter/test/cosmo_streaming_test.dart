@@ -10,6 +10,7 @@ import 'package:quizspace_mobile/design/qs_tokens.dart';
 import 'package:quizspace_mobile/models/cosmo_history_models.dart';
 import 'package:quizspace_mobile/screens/cosmo_screen.dart';
 import 'package:quizspace_mobile/services/cosmo_attachments.dart';
+import 'package:quizspace_mobile/models/study_subjects_models.dart';
 import 'package:quizspace_mobile/services/mobile_ai_service.dart';
 
 void main() {
@@ -249,6 +250,12 @@ void main() {
 
 /// Emits pieces when the test says so, then finishes or is cancelled.
 class _StreamingAnswerer implements CosmoAnswerer {
+  @override
+  Future<StudyExplainRequestResult> explainStudyMaterial(String materialId) =>
+      throw UnimplementedError();
+  @override
+  Future<StudyExplainRequestResult> retryStudyExplanation(String explanationId) =>
+      throw UnimplementedError();
   bool cancelled = false;
   void Function(String)? _onPartial;
   Completer<CosmoReply>? _completer;
@@ -314,6 +321,12 @@ class _StreamingAnswerer implements CosmoAnswerer {
 }
 
 class _FlakyAnswerer implements CosmoAnswerer {
+  @override
+  Future<StudyExplainRequestResult> explainStudyMaterial(String materialId) =>
+      throw UnimplementedError();
+  @override
+  Future<StudyExplainRequestResult> retryStudyExplanation(String explanationId) =>
+      throw UnimplementedError();
   int asked = 0;
 
   @override

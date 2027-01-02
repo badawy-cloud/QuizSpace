@@ -14,6 +14,7 @@ import 'package:quizspace_mobile/models/cosmo_history_models.dart';
 import 'package:quizspace_mobile/models/parity_depth3_models.dart';
 import 'package:quizspace_mobile/screens/cosmo_screen.dart';
 import 'package:quizspace_mobile/services/cosmo_attachments.dart';
+import 'package:quizspace_mobile/models/study_subjects_models.dart';
 import 'package:quizspace_mobile/services/mobile_ai_service.dart';
 import 'package:quizspace_mobile/widgets/cosmo_depth_widgets.dart';
 import 'package:quizspace_mobile/widgets/cosmo_media_widgets.dart';
@@ -84,6 +85,12 @@ class _Repo extends QuizSpaceRepository {
 }
 
 class _Answerer implements CosmoAnswerer {
+  @override
+  Future<StudyExplainRequestResult> explainStudyMaterial(String materialId) =>
+      throw UnimplementedError();
+  @override
+  Future<StudyExplainRequestResult> retryStudyExplanation(String explanationId) =>
+      throw UnimplementedError();
   _Answerer(this.handler);
 
   final Future<CosmoReply> Function(
