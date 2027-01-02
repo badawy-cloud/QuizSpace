@@ -86,7 +86,21 @@ class _CosmoAudioPlayerState extends State<_CosmoAudioPlayer> {
       if (mounted) setState(() => _playing = state == PlayerState.playing);
     }, onError: (_) {}));
     _subs.add(_player.onPositionChanged.listen((position) {
-      if (mounted) setState(() => _position = position);
+      if (!mounted) return;
+      // The stream ticks far oftener than the card can show: the
+      // clock reads in seconds and the bar in hundredths, so a
+      // tick that changes neither must not rebuild the whole card
+      // (pressable, texts, progress) under the scrolling reply.
+      final sameSecond = position.inSeconds == _position.inSeconds;
+      final total = _duration.inMilliseconds;
+      final fractionDelta = total == 0
+          ? 0.0
+          : (position.inMilliseconds - _position.inMilliseconds).abs() /
+              total;
+      // _position stays at the last shown value while skipping, so
+      // the delta accumulates and the bar still steps every 1%.
+      if (sameSecond && fractionDelta < 0.01) return;
+      setState(() => _position = position);
     }, onError: (_) {}));
     _subs.add(_player.onDurationChanged.listen((duration) {
       if (mounted) setState(() => _duration = duration);

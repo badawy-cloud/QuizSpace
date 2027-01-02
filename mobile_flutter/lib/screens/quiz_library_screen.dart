@@ -359,14 +359,39 @@ class _QuizLibraryViewState extends State<QuizLibraryView> {
           if (!widget.hiddenQuizIds.contains(quiz.id)) quiz,
       ];
 
-  List<QuizModel> get _visible {
-    final all = _allQuizzes;
+  /// Lowercased search fields per quiz, so a keystroke re-checks
+  /// `contains` only instead of re-lowercasing every title,
+  /// description and category in the library. Keyed by the quiz
+  /// object itself and dropped when the profile hands over a new
+  /// list, so it never outlives the rows it describes. The three
+  /// fields stay separate: joining them would let a query match
+  /// across a field boundary, which the old filter never did.
+  final Map<QuizModel, (String, String, String)> _searchFields = {};
+  List<QuizModel>? _searchSource;
+
+  (String, String, String) _fieldsOf(QuizModel quiz) =>
+      _searchFields.putIfAbsent(
+        quiz,
+        () => (
+          quiz.title.toLowerCase(),
+          quiz.description.toLowerCase(),
+          quiz.category.toLowerCase(),
+        ),
+      );
+
+  List<QuizModel> _visibleIn(List<QuizModel> all) {
     final query = _query.trim().toLowerCase();
     if (query.isEmpty) return all;
+    final source = widget.profile?.createdQuizzes;
+    if (!identical(_searchSource, source)) {
+      _searchSource = source;
+      _searchFields.clear();
+    }
     return all.where((quiz) {
-      return quiz.title.toLowerCase().contains(query) ||
-          quiz.description.toLowerCase().contains(query) ||
-          quiz.category.toLowerCase().contains(query);
+      final fields = _fieldsOf(quiz);
+      return fields.$1.contains(query) ||
+          fields.$2.contains(query) ||
+          fields.$3.contains(query);
     }).toList(growable: false);
   }
 
@@ -383,152 +408,160 @@ class _QuizLibraryViewState extends State<QuizLibraryView> {
   Widget build(BuildContext context) {
     final t = context.qs;
     final quizzes = _allQuizzes;
-    final visible = _visible;
+    final visible = _visibleIn(quizzes);
     final searching = _query.trim().isNotEmpty;
+    // Header widgets are cheap; the quiz cards build lazily near the
+    // viewport. The old ListView(children:) built every card (and a
+    // QsRise animation controller per card) on the first frame,
+    // however large the member's library.
+    final showCards = !widget.loading &&
+        !(widget.errorMessage != null && widget.profile == null) &&
+        quizzes.isNotEmpty &&
+        visible.isNotEmpty;
+    final header = <Widget>[
+      QsRise(
+        child: Row(
+          children: [
+            Expanded(
+                child: Text('اختباراتي',
+                    style: QsType.hero(t).copyWith(fontSize: 24))),
+            // A bare «0» between the refresh chip and the heading read
+            // as a stray badge; it is the count of the member's quizzes.
+            QsPill(
+                label: '${qsIsolate('${quizzes.length}')} اختبار',
+                tone: QsPillTone.brass),
+            const SizedBox(width: QsSpace.sm),
+            QsPressable(
+              borderRadius: QsRadius.chip,
+              minHitSize: 44,
+              semanticLabel: 'تحديث القائمة',
+              onTap: () => widget.onRefresh(),
+              child: Container(
+                height: 40,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                decoration: BoxDecoration(
+                  color: t.paperRaised,
+                  borderRadius: BorderRadius.circular(QsRadius.chip),
+                  border: Border.all(color: t.lineStrong),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.refresh_rounded,
+                        size: 15, color: t.accent),
+                    const SizedBox(width: 5),
+                    Text('تحديث القائمة',
+                        style: QsType.micro(t)
+                            .copyWith(color: t.ink, fontSize: 12)),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: 6),
+      QsRise(
+        index: 1,
+        child: Text(
+          'كل اختباراتك في مكان واحد — عدّل، شارك، وتابع الحالّين',
+          style: QsType.small(t),
+        ),
+      ),
+      const SizedBox(height: QsSpace.md),
+      QsRise(
+        index: 2,
+        child: QsSearchField(
+          controller: _searchController,
+          hint: 'دوّر في اختباراتك…',
+          onChanged: (value) => setState(() => _query = value),
+        ),
+      ),
+      const SizedBox(height: QsSpace.lg),
+      if (widget.errorMessage != null && widget.profile != null) ...[
+        _RefreshErrorBanner(message: widget.errorMessage!),
+        const SizedBox(height: QsSpace.md),
+      ],
+      if (widget.loading)
+        const QsCatalogSkeleton(cards: 3)
+      else if (widget.errorMessage != null && widget.profile == null)
+        QsErrorState(
+            title: 'تعذر تحميل اختباراتك',
+            body: widget.errorMessage!,
+            onRetry: () => widget.onRefresh())
+      else if (quizzes.isEmpty)
+        // One refresh, in the header above: the empty state used to
+        // carry a second one under the same words.
+        const QsEmptyState(
+          icon: Icons.menu_book_rounded,
+          title: 'لسه مفيش اختبارات منشورة',
+          body:
+              'استخدم تبويب إنشاء لعمل اختبار يدوي أو تجهيز اختبار من ملف.',
+        )
+      else if (visible.isEmpty)
+        QsEmptyState(
+          icon: Icons.search_off_rounded,
+          title: 'مفيش اختبار بالاسم ده',
+          body: 'جرّب كلمة تانية، أو امسح البحث وشوف الكل.',
+          action: QsGhostButton(
+            label: 'امسح البحث',
+            icon: Icons.close_rounded,
+            onPressed: () {
+              _searchController.clear();
+              setState(() => _query = '');
+            },
+          ),
+        )
+      else if (searching) ...[
+        Text(
+          '${qsIsolate('${visible.length}')} نتيجة للبحث',
+          style: QsType.micro(t)
+              .copyWith(color: t.inkSoft, fontWeight: FontWeight.w800),
+        ),
+        const SizedBox(height: QsSpace.sm),
+      ],
+    ];
     return QsPaper(
       child: RefreshIndicator(
         onRefresh: widget.onRefresh,
         color: t.accent,
         backgroundColor: t.paperRaised,
-        child: ListView(
+        child: ListView.builder(
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(
               QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.xl),
-          children: [
-            QsRise(
-              child: Row(
-                children: [
-                  Expanded(
-                      child: Text('اختباراتي',
-                          style: QsType.hero(t).copyWith(fontSize: 24))),
-                  // A bare «0» between the refresh chip and the heading read
-                  // as a stray badge; it is the count of the member's quizzes.
-                  QsPill(
-                      label: '${qsIsolate('${quizzes.length}')} اختبار',
-                      tone: QsPillTone.brass),
-                  const SizedBox(width: QsSpace.sm),
-                  QsPressable(
-                    borderRadius: QsRadius.chip,
-                    minHitSize: 44,
-                    semanticLabel: 'تحديث القائمة',
-                    onTap: () => widget.onRefresh(),
-                    child: Container(
-                      height: 40,
-                      padding: const EdgeInsets.symmetric(horizontal: 14),
-                      decoration: BoxDecoration(
-                        color: t.paperRaised,
-                        borderRadius: BorderRadius.circular(QsRadius.chip),
-                        border: Border.all(color: t.lineStrong),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.refresh_rounded,
-                              size: 15, color: t.accent),
-                          const SizedBox(width: 5),
-                          Text('تحديث القائمة',
-                              style: QsType.micro(t)
-                                  .copyWith(color: t.ink, fontSize: 12)),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 6),
-            QsRise(
-              index: 1,
-              child: Text(
-                'كل اختباراتك في مكان واحد — عدّل، شارك، وتابع الحالّين',
-                style: QsType.small(t),
-              ),
-            ),
-            const SizedBox(height: QsSpace.md),
-            QsRise(
-              index: 2,
-              child: QsSearchField(
-                controller: _searchController,
-                hint: 'دوّر في اختباراتك…',
-                onChanged: (value) => setState(() => _query = value),
-              ),
-            ),
-            const SizedBox(height: QsSpace.lg),
-            if (widget.errorMessage != null && widget.profile != null) ...[
-              _RefreshErrorBanner(message: widget.errorMessage!),
-              const SizedBox(height: QsSpace.md),
-            ],
-            if (widget.loading)
-              const QsCatalogSkeleton(cards: 3)
-            else if (widget.errorMessage != null && widget.profile == null)
-              QsErrorState(
-                  title: 'تعذر تحميل اختباراتك',
-                  body: widget.errorMessage!,
-                  onRetry: () => widget.onRefresh())
-            else if (quizzes.isEmpty)
-              // One refresh, in the header above: the empty state used to
-              // carry a second one under the same words.
-              const QsEmptyState(
-                icon: Icons.menu_book_rounded,
-                title: 'لسه مفيش اختبارات منشورة',
-                body:
-                    'استخدم تبويب إنشاء لعمل اختبار يدوي أو تجهيز اختبار من ملف.',
-              )
-            else if (visible.isEmpty)
-              QsEmptyState(
-                icon: Icons.search_off_rounded,
-                title: 'مفيش اختبار بالاسم ده',
-                body: 'جرّب كلمة تانية، أو امسح البحث وشوف الكل.',
-                action: QsGhostButton(
-                  label: 'امسح البحث',
-                  icon: Icons.close_rounded,
-                  onPressed: () {
-                    _searchController.clear();
-                    setState(() => _query = '');
-                  },
+          itemCount: header.length + (showCards ? visible.length : 0),
+          itemBuilder: (context, index) {
+            if (index < header.length) return header[index];
+            final i = index - header.length;
+            final quiz = visible[i];
+            return QsRise(
+              index: 3 + i.clamp(0, 4),
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: QsSpace.md),
+                child: QsQuizCard(
+                  quiz: quiz,
+                  showCreatorTools: true,
+                  onOpen: widget.onOpenQuiz == null
+                      ? null
+                      : () => widget.onOpenQuiz!(quiz.id),
+                  onShowTakers: widget.onShowTakers == null
+                      ? null
+                      : () => widget.onShowTakers!(quiz),
+                  onShare: () => _share(quiz),
+                  onEdit:
+                      widget.onEdit == null ? null : () => widget.onEdit!(quiz),
+                  onDelete: widget.onDelete == null
+                      ? null
+                      : () => widget.onDelete!(quiz),
+                  bookmarked: widget.bookmarkedIds?.contains(quiz.id) ?? false,
+                  onToggleBookmark: widget.onToggleBookmark == null
+                      ? null
+                      : () => widget.onToggleBookmark!(quiz),
                 ),
-              )
-            else ...[
-              if (searching) ...[
-                Text(
-                  '${qsIsolate('${visible.length}')} نتيجة للبحث',
-                  style: QsType.micro(t)
-                      .copyWith(color: t.inkSoft, fontWeight: FontWeight.w800),
-                ),
-                const SizedBox(height: QsSpace.sm),
-              ],
-              for (var i = 0; i < visible.length; i++)
-                QsRise(
-                  index: 3 + i.clamp(0, 4),
-                  child: Padding(
-                    padding: const EdgeInsets.only(bottom: QsSpace.md),
-                    child: QsQuizCard(
-                      quiz: visible[i],
-                      showCreatorTools: true,
-                      onOpen: widget.onOpenQuiz == null
-                          ? null
-                          : () => widget.onOpenQuiz!(visible[i].id),
-                      onShowTakers: widget.onShowTakers == null
-                          ? null
-                          : () => widget.onShowTakers!(visible[i]),
-                      onShare: () => _share(visible[i]),
-                      onEdit: widget.onEdit == null
-                          ? null
-                          : () => widget.onEdit!(visible[i]),
-                      onDelete: widget.onDelete == null
-                          ? null
-                          : () => widget.onDelete!(visible[i]),
-                      bookmarked:
-                          widget.bookmarkedIds?.contains(visible[i].id) ??
-                              false,
-                      onToggleBookmark: widget.onToggleBookmark == null
-                          ? null
-                          : () => widget.onToggleBookmark!(visible[i]),
-                    ),
-                  ),
-                ),
-            ],
-          ],
+              ),
+            );
+          },
         ),
       ),
     );

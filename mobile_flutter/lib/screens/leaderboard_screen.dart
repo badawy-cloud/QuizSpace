@@ -201,173 +201,186 @@ class LeaderboardView extends StatelessWidget {
   Widget build(BuildContext context) {
     final sorted = _sorted;
     final podium = sorted.take(3).toList();
-    final rest = sorted.skip(3).toList();
+    final restCount = sorted.length > 3 ? sorted.length - 3 : 0;
     final ownIndex = sorted.indexWhere(_isOwn);
     // Pinned only when the member is below the podium: on the podium they
     // are already the first thing on the screen.
     final pinned = ownIndex >= 3 ? sorted[ownIndex] : null;
 
-    final board = ListView(
-      padding: const EdgeInsetsDirectional.fromSTEB(
-          QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.xl),
-      children: [
-        QsRise(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const QsIconTile(icon: Icons.emoji_events_rounded, size: 44),
-              const SizedBox(width: QsSpace.sm),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('لوحة المتصدرين', style: QsType.title(context.qs)),
-                    const SizedBox(height: 2),
-                    Text(
-                      'ترتيب المتعلمين على المنصة. اضغط على أي عضو عشان تشوف ملفه، وصفّك مثبّت تحت.',
-                      style: QsType.small(context.qs),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: QsSpace.md),
-        QsSegmentedTabs(
-          labels: _criteriaLabels,
-          selectedIndex: criteria.index,
-          onSelect: (index) => onCriteria(LeaderboardCriteria.values[index]),
-        ),
-        const SizedBox(height: QsSpace.md),
-        if (loading)
-          const QsCatalogSkeleton(cards: 3, label: 'نجهّز لوحة المتصدرين…')
-        else if (errorMessage != null)
-          QsErrorState(
-              title: 'تعذّر تحميل اللوحة',
-              body: errorMessage!,
-              onRetry: onRetry)
-        else if (sorted.isEmpty)
-          QsEmptyState(
-            icon: Icons.emoji_events_outlined,
-            title: 'لسه مفيش متصدرين',
-            body: 'أول ما يبدأ الناس يحلوا اختبارات، الترتيب هيظهر هنا.',
-            action: QsPrimaryButton(
-              label: 'حدّث اللوحة',
-              icon: Icons.refresh_rounded,
-              expand: false,
-              onPressed: onRetry,
-            ),
-          )
-        else ...[
-          Semantics(
-            label: 'الترتيب حسب $_criteriaName',
-            child: ExcludeSemantics(
-              child: Text('الترتيب حسب $_criteriaName',
-                  style: QsType.small(context.qs)
-                      .copyWith(fontWeight: FontWeight.w800)),
-            ),
-          ),
-          const SizedBox(height: QsSpace.sm),
-          // RTL: the first child sits at the start (right), so second place
-          // stands right of the winner and third to the left.
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              if (podium.length > 1)
-                Expanded(
-                  key: podium[1].userId.isEmpty
-                      ? null
-                      : ValueKey(podium[1].userId),
-                  child: QsRise(
-                    index: 2,
-                    child: _PodiumCard(
-                      user: podium[1],
-                      rank: 2,
-                      value: _valueOf(podium[1]),
-                      suffix: _suffix,
-                      isOwn: _isOwn(podium[1]),
-                      onTap: onOpenProfile == null
-                          ? null
-                          : () => onOpenProfile!(podium[1]),
-                    ),
+    final showRows = !loading && errorMessage == null && restCount > 0;
+    final showFooter = onLoadMore != null &&
+        !loading &&
+        errorMessage == null &&
+        sorted.isNotEmpty;
+    // Header (title, criteria, podium) is cheap; the rank rows build
+    // lazily near the viewport. The old ListView(children:) built
+    // every row on the board — up to ~197, each with a QsRise
+    // animation controller and an avatar — on the first frame.
+    final header = <Widget>[
+      QsRise(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const QsIconTile(icon: Icons.emoji_events_rounded, size: 44),
+            const SizedBox(width: QsSpace.sm),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('لوحة المتصدرين', style: QsType.title(context.qs)),
+                  const SizedBox(height: 2),
+                  Text(
+                    'ترتيب المتعلمين على المنصة. اضغط على أي عضو عشان تشوف ملفه، وصفّك مثبّت تحت.',
+                    style: QsType.small(context.qs),
                   ),
-                ),
-              if (podium.length > 1) const SizedBox(width: QsSpace.sm),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: QsSpace.md),
+      QsSegmentedTabs(
+        labels: _criteriaLabels,
+        selectedIndex: criteria.index,
+        onSelect: (index) => onCriteria(LeaderboardCriteria.values[index]),
+      ),
+      const SizedBox(height: QsSpace.md),
+      if (loading)
+        const QsCatalogSkeleton(cards: 3, label: 'نجهّز لوحة المتصدرين…')
+      else if (errorMessage != null)
+        QsErrorState(
+            title: 'تعذّر تحميل اللوحة',
+            body: errorMessage!,
+            onRetry: onRetry)
+      else if (sorted.isEmpty)
+        QsEmptyState(
+          icon: Icons.emoji_events_outlined,
+          title: 'لسه مفيش متصدرين',
+          body: 'أول ما يبدأ الناس يحلوا اختبارات، الترتيب هيظهر هنا.',
+          action: QsPrimaryButton(
+            label: 'حدّث اللوحة',
+            icon: Icons.refresh_rounded,
+            expand: false,
+            onPressed: onRetry,
+          ),
+        )
+      else ...[
+        Semantics(
+          label: 'الترتيب حسب $_criteriaName',
+          child: ExcludeSemantics(
+            child: Text('الترتيب حسب $_criteriaName',
+                style: QsType.small(context.qs)
+                    .copyWith(fontWeight: FontWeight.w800)),
+          ),
+        ),
+        const SizedBox(height: QsSpace.sm),
+        // RTL: the first child sits at the start (right), so second place
+        // stands right of the winner and third to the left.
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            if (podium.length > 1)
               Expanded(
-                key: podium[0].userId.isEmpty
+                key: podium[1].userId.isEmpty
                     ? null
-                    : ValueKey(podium[0].userId),
+                    : ValueKey(podium[1].userId),
                 child: QsRise(
-                  index: 1,
+                  index: 2,
                   child: _PodiumCard(
-                    user: podium[0],
-                    rank: 1,
-                    value: _valueOf(podium[0]),
+                    user: podium[1],
+                    rank: 2,
+                    value: _valueOf(podium[1]),
                     suffix: _suffix,
-                    isOwn: _isOwn(podium[0]),
+                    isOwn: _isOwn(podium[1]),
                     onTap: onOpenProfile == null
                         ? null
-                        : () => onOpenProfile!(podium[0]),
+                        : () => onOpenProfile!(podium[1]),
                   ),
                 ),
               ),
-              if (podium.length > 2) const SizedBox(width: QsSpace.sm),
-              if (podium.length > 2)
-                Expanded(
-                  key: podium[2].userId.isEmpty
-                      ? null
-                      : ValueKey(podium[2].userId),
-                  child: QsRise(
-                    index: 3,
-                    child: _PodiumCard(
-                      user: podium[2],
-                      rank: 3,
-                      value: _valueOf(podium[2]),
-                      suffix: _suffix,
-                      isOwn: _isOwn(podium[2]),
-                      onTap: onOpenProfile == null
-                          ? null
-                          : () => onOpenProfile!(podium[2]),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-          if (rest.isNotEmpty) ...[
-            const SizedBox(height: QsSpace.md),
-            for (var i = 0; i < rest.length; i++) ...[
-              if (i > 0) const SizedBox(height: 6),
-              QsRise(
-                key: rest[i].userId.isEmpty
-                    ? null
-                    : ValueKey(rest[i].userId),
-                index: 4 + i,
-                child: _RankRow(
-                  user: rest[i],
-                  rank: i + 4,
-                  value: _valueOf(rest[i]),
+            if (podium.length > 1) const SizedBox(width: QsSpace.sm),
+            Expanded(
+              key: podium[0].userId.isEmpty
+                  ? null
+                  : ValueKey(podium[0].userId),
+              child: QsRise(
+                index: 1,
+                child: _PodiumCard(
+                  user: podium[0],
+                  rank: 1,
+                  value: _valueOf(podium[0]),
                   suffix: _suffix,
-                  isOwn: _isOwn(rest[i]),
+                  isOwn: _isOwn(podium[0]),
                   onTap: onOpenProfile == null
                       ? null
-                      : () => onOpenProfile!(rest[i]),
+                      : () => onOpenProfile!(podium[0]),
                 ),
               ),
-            ],
-          ],
-          if (onLoadMore != null && !loading && errorMessage == null) ...[
-            const SizedBox(height: QsSpace.md),
-            QsShowMoreButton(
-              hasMore: hasMore,
-              loading: loadingMore,
-              onPressed: onLoadMore,
-              label: 'عرض المزيد من المتصدرين',
-              endLabel: users.isEmpty ? null : 'ده آخر الترتيب',
             ),
+            if (podium.length > 2) const SizedBox(width: QsSpace.sm),
+            if (podium.length > 2)
+              Expanded(
+                key: podium[2].userId.isEmpty
+                    ? null
+                    : ValueKey(podium[2].userId),
+                child: QsRise(
+                  index: 3,
+                  child: _PodiumCard(
+                    user: podium[2],
+                    rank: 3,
+                    value: _valueOf(podium[2]),
+                    suffix: _suffix,
+                    isOwn: _isOwn(podium[2]),
+                    onTap: onOpenProfile == null
+                        ? null
+                        : () => onOpenProfile!(podium[2]),
+                  ),
+                ),
+              ),
           ],
-        ],
+        ),
+        if (restCount > 0) const SizedBox(height: QsSpace.md),
       ],
+    ];
+    final board = ListView.builder(
+      padding: const EdgeInsetsDirectional.fromSTEB(
+          QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.xl),
+      itemCount:
+          header.length + (showRows ? restCount : 0) + (showFooter ? 1 : 0),
+      itemBuilder: (context, index) {
+        if (index < header.length) return header[index];
+        final i = index - header.length;
+        if (showRows && i < restCount) {
+          final user = sorted[i + 3];
+          return Padding(
+            padding: EdgeInsets.only(top: i > 0 ? 6 : 0),
+            child: QsRise(
+              key: user.userId.isEmpty ? null : ValueKey(user.userId),
+              index: 4 + i,
+              child: _RankRow(
+                user: user,
+                rank: i + 4,
+                value: _valueOf(user),
+                suffix: _suffix,
+                isOwn: _isOwn(user),
+                onTap:
+                    onOpenProfile == null ? null : () => onOpenProfile!(user),
+              ),
+            ),
+          );
+        }
+        return Padding(
+          padding: const EdgeInsets.only(top: QsSpace.md),
+          child: QsShowMoreButton(
+            hasMore: hasMore,
+            loading: loadingMore,
+            onPressed: onLoadMore,
+            label: 'عرض المزيد من المتصدرين',
+            endLabel: users.isEmpty ? null : 'ده آخر الترتيب',
+          ),
+        );
+      },
     );
 
     if (pinned == null || loading || errorMessage != null) return board;

@@ -235,6 +235,13 @@ bool profileRowMatchesAccount(String appUid, Map<String, dynamic> user) {
   return rowUid.isEmpty || rowUid == appUid.trim();
 }
 
+/// The leaderboard board size the client will ask for. The screen
+/// tops out at 200 rows; clamping here keeps a stray caller from
+/// over-fetching the whole board (or, with a negative limit, from
+/// crashing the client-side `take` after the round trip).
+@visibleForTesting
+int clampLeaderboardLimit(int limit) => limit.clamp(1, 200);
+
 enum MobileAuthNoticeKind { success, error }
 
 /// The server's Arabic sentence when it sent one, else [fallback]: a raw
@@ -1034,12 +1041,7 @@ class QuizSpaceRepository {
     final payload = await _invokeAdmin('admin_quiz_key_problems',
         extra: {'limit': limit},
         failure: 'تعذر تحميل الأسئلة الناقصة دلوقتي. جرّب تاني.');
-    final rows = payload['problems'];
-    if (rows is! List) return const [];
-    return rows
-        .whereType<Map>()
-        .map((item) => Map<String, dynamic>.from(item))
-        .toList(growable: false);
+    return _asListOfMaps(payload['problems']);
   }
 
   /// One quiz with the server's own verdict on every question's key.
@@ -3226,9 +3228,8 @@ class QuizSpaceRepository {
     if (items is! List) {
       throw const MobileSessionException('تعذر تحميل المتجر دلوقتي.');
     }
-    return items
-        .whereType<Map>()
-        .map((row) => StoreItem.fromMap(Map<String, dynamic>.from(row)))
+    return _asListOfMaps(items)
+        .map(StoreItem.fromMap)
         .where((item) => item.id.isNotEmpty)
         .toList(growable: false);
   }
@@ -4897,9 +4898,11 @@ class QuizSpaceRepository {
   /// never sorts or invents a ranking of its own. The roster call it replaces
   /// returned no points column at all, which is why every row used to read 0.
   Future<List<LeaderboardUser>> loadGlobalLeaderboard({int limit = 35}) {
-    // A read like the session ones, just on its own RPC door.
-    return _dedupeRead('rpc:get_leaderboard|$limit',
-        () => _loadGlobalLeaderboardOnce(limit: limit));
+    // A read like the session ones, just on its own RPC door. The
+    // clamp runs before the dedupe key so equivalent asks share.
+    final bounded = clampLeaderboardLimit(limit);
+    return _dedupeRead('rpc:get_leaderboard|$bounded',
+        () => _loadGlobalLeaderboardOnce(limit: bounded));
   }
 
   Future<List<LeaderboardUser>> _loadGlobalLeaderboardOnce(
@@ -4910,8 +4913,9 @@ class QuizSpaceRepository {
     }
     final endpoint = Uri.parse(
         '${supabaseUrl.replaceFirst(RegExp(r'/+$'), '')}/rest/v1/rpc/get_leaderboard');
-    final httpClient =
-        createPinnedHttpClient(connectionTimeout: const Duration(seconds: 8));
+    // Same Supabase host as the session function, so the same
+    // pooled client (and its TLS connection) serves both.
+    final httpClient = _sharedSessionClient();
     try {
       final request = await httpClient
           .postUrl(endpoint)
@@ -4934,9 +4938,8 @@ class QuizSpaceRepository {
       }
       final decoded =
           rawBody.trim().isEmpty ? const <dynamic>[] : jsonDecode(rawBody);
-      final rows = decoded is List ? decoded.whereType<Map>() : const <Map>[];
-      final users = rows
-          .map((row) => LeaderboardUser.fromMap(Map<String, dynamic>.from(row)))
+      final users = _asListOfMaps(decoded)
+          .map(LeaderboardUser.fromMap)
           .where((user) => user.userId.isNotEmpty || user.name.isNotEmpty)
           .toList();
       users.sort((a, b) => b.xp.compareTo(a.xp));
@@ -4964,9 +4967,8 @@ class QuizSpaceRepository {
       throw const MobileSessionException(
           'وصل رد غير مكتمل من الخادم. حاول مرة أخرى.',
           transient: true);
-    } finally {
-      httpClient.close(force: true);
     }
+    // No close: shared pooled client, as in [_invokeMobileSessionOnce].
   }
 
   /// The device's FCM token is registered through the session function, which
@@ -5004,7 +5006,7 @@ class QuizSpaceRepository {
     if (raw is List) {
       for (final item in raw) {
         if (item is! Map) continue;
-        final map = Map<String, dynamic>.from(item);
+        final map = _asMap(item)!;
         final role = (map['role'] ?? '').toString();
         final text = (map['text'] ?? '').toString();
         if (text.trim().isEmpty) continue;
@@ -5718,6 +5720,40 @@ class QuizSpaceRepository {
         failure: 'تعذر حفظ تركيز الشهر دلوقتي. جرّب تاني.');
   }
 
+  /// One pinned client for every session-function and leaderboard
+  /// call in the process, so bursts of reads (shell + home + badges
+  /// landing together) reuse the pooled TLS connection instead of
+  /// paying a fresh TCP+TLS handshake per request — each call used
+  /// to build its own client and force-close it, which also killed
+  /// keep-alive for the next call. Recreated when the pinning switch
+  /// flips, exactly like the connectivity probe client: a pooled
+  /// client keeps the trust store it was born with, so reusing it
+  /// across a flip would silently keep the old pinning decision.
+  /// The default 15s idle timeout still retires idle sockets, and
+  /// no account state rides on the client — every request carries
+  /// its own Authorization header — so sharing it crosses no
+  /// account boundary.
+  static HttpClient? _sessionClient;
+  static bool? _sessionClientPinned;
+
+  static HttpClient _sharedSessionClient() {
+    final existing = _sessionClient;
+    if (existing != null && _sessionClientPinned == pinningAllowed) {
+      return existing;
+    }
+    existing?.close(force: true);
+    final client =
+        createPinnedHttpClient(connectionTimeout: const Duration(seconds: 8));
+    _sessionClient = client;
+    _sessionClientPinned = pinningAllowed;
+    return client;
+  }
+
+  /// Test seam for the pooled-client reuse above: identity across
+  /// calls, and a fresh client after the pinning switch flips.
+  @visibleForTesting
+  static HttpClient debugSharedSessionClient() => _sharedSessionClient();
+
   /// The one door to the session function. Reads on [_readActions]
   /// dedupe while in flight (see [_dedupeRead]); everything else —
   /// writes, payments, claims — always makes its own request.
@@ -5792,8 +5828,7 @@ class QuizSpaceRepository {
 
     final endpoint = Uri.parse(
         '${supabaseUrl.replaceFirst(RegExp(r'/+$'), '')}/functions/v1/mobile-firebase-session-v2');
-    final httpClient =
-        createPinnedHttpClient(connectionTimeout: const Duration(seconds: 8));
+    final httpClient = _sharedSessionClient();
     try {
       final request = await httpClient
           .postUrl(endpoint)
@@ -5908,21 +5943,28 @@ class QuizSpaceRepository {
     } catch (_) {
       throw const MobileSessionException(
           'تعذر تحميل حسابك الآن. تحقق من الإنترنت وحاول مرة أخرى.');
-    } finally {
-      httpClient.close(force: true);
     }
+    // No close: the client is the shared pooled one (see
+    // [_sharedSessionClient]); closing it here would kill keep-alive
+    // for every concurrent and following call.
   }
 
   static Map<String, dynamic>? _asMap(dynamic value) {
+    // JSON-decoded payloads already arrive as Map<String, dynamic>;
+    // copying one shallowly bought no isolation (nested maps stayed
+    // shared, and deduped concurrent readers share the payload map
+    // itself) while every list read paid a copy per row. Only a
+    // differently-typed map still converts.
+    if (value is Map<String, dynamic>) return value;
     if (value is Map) return Map<String, dynamic>.from(value);
     return null;
   }
 
   static List<Map<String, dynamic>> _asListOfMaps(dynamic value) {
     if (value is! List) return const <Map<String, dynamic>>[];
-    return value
-        .whereType<Map>()
-        .map((item) => Map<String, dynamic>.from(item))
-        .toList(growable: false);
+    return [
+      for (final item in value)
+        if (item is Map) _asMap(item)!,
+    ];
   }
 }

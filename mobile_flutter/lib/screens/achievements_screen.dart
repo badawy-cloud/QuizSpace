@@ -276,11 +276,22 @@ class AchievementsView extends StatelessWidget {
     );
   }
 
-  static int _bestPercent(ProfileModel profile) => profile.completions
-      .map((c) => c.totalQuestions == 0
-          ? 0
-          : ((c.score / c.totalQuestions) * 100).round().clamp(0, 100))
-      .reduce((a, b) => a > b ? a : b);
+  /// Best attempt percent in one pass over the (unbounded) completions,
+  /// stopping at 100 — nothing can beat it. The old map+reduce walked
+  /// the whole history through an intermediate iterable on every build.
+  static int _bestPercent(ProfileModel profile) {
+    var best = 0;
+    for (final c in profile.completions) {
+      if (c.totalQuestions == 0) continue;
+      final percent =
+          ((c.score / c.totalQuestions) * 100).round().clamp(0, 100);
+      if (percent > best) {
+        best = percent;
+        if (best == 100) break;
+      }
+    }
+    return best;
+  }
 }
 
 /// The level ladder: the rung you stand on, the one behind and the one

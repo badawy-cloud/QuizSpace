@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import 'qs_motion.dart';
 import 'qs_tokens.dart';
 
 /// The loading moment: the letter Q drawn as a ring with its tail, sweeping a
@@ -19,7 +20,21 @@ class QsSplashView extends StatefulWidget {
 }
 
 class _QsSplashViewState extends State<QsSplashView> with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(vsync: this, duration: const Duration(milliseconds: 1500))..repeat();
+  late final AnimationController _controller =
+      AnimationController(vsync: this, duration: const Duration(milliseconds: 1500));
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // The ring swept forever even in reduced/off mode (and on the
+    // weak devices auto mode senses): hold the mark still instead.
+    if (qsReduceMotion(context)) {
+      _controller.stop();
+      _controller.value = 0;
+    } else if (!_controller.isAnimating) {
+      _controller.repeat();
+    }
+  }
 
   @override
   void dispose() {

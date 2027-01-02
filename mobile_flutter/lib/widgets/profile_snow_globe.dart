@@ -302,7 +302,9 @@ class _QsSnowGlobeState extends State<QsSnowGlobe>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _reducedMotion = MediaQuery.disableAnimationsOf(context);
+    // qsReduceMotion, not the system flag alone: the in-app
+    // setting / weak-device sensor must still the snow too.
+    _reducedMotion = qsReduceMotion(context);
     if (_reducedMotion) {
       _ticker.stop();
       _lastTick = null;

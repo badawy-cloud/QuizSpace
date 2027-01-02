@@ -428,6 +428,10 @@ class ReceiptField extends StatelessWidget {
               current.previewBytes,
               width: 54,
               height: 54,
+              // A camera receipt decoded whole for a 54dp thumb held
+              // megapixels in the image cache; decode at display size.
+              cacheWidth:
+                  (54 * MediaQuery.devicePixelRatioOf(context)).ceil(),
               fit: BoxFit.cover,
               errorBuilder: (_, __, ___) => Container(
                 width: 54,

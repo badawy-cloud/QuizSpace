@@ -340,6 +340,10 @@ class _QuizCompanionState extends State<QuizCompanion> {
           alignment: Alignment.topCenter,
           child: Image.asset(
             asset,
+            // 480px poster in a ~92dp disc: decode at display size.
+            cacheWidth:
+                (widget.size * MediaQuery.devicePixelRatioOf(context))
+                    .ceil(),
             fit: BoxFit.cover,
             alignment: Alignment.topCenter,
             filterQuality: FilterQuality.medium,
@@ -361,6 +365,12 @@ class _QuizCompanionState extends State<QuizCompanion> {
             asset,
             width: bustHeight * 640 / 800,
             height: bustHeight,
+            // 640x800 artwork at bust width, not full decode.
+            cacheWidth: (bustHeight *
+                    640 /
+                    800 *
+                    MediaQuery.devicePixelRatioOf(context))
+                .ceil(),
             fit: BoxFit.contain,
             filterQuality: FilterQuality.medium,
             gaplessPlayback: true,

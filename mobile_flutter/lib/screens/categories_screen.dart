@@ -188,7 +188,9 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
 }
 
 /// Pure view, so the capture harness can render it without a repository.
-class CategoriesView extends StatelessWidget {
+/// Stateful only to memoise the track grouping (see [_CategoriesViewState]);
+/// it owns no user-visible state.
+class CategoriesView extends StatefulWidget {
   const CategoriesView({
     super.key,
     required this.quizzes,
@@ -217,138 +219,177 @@ class CategoriesView extends StatelessWidget {
   final VoidCallback? onLoadMore;
 
   @override
+  State<CategoriesView> createState() => _CategoriesViewState();
+}
+
+class _CategoriesViewState extends State<CategoriesView> {
+  /// Track grouping memoised on the quiz list's identity: grouping
+  /// lowercases every title and description, and a track tap (which
+  /// changes only the selection) used to redo it over the whole
+  /// loaded bank. The screen only ever replaces its list, never
+  /// mutates it, so identity is a sound key.
+  List<QuizModel>? _groupedSource;
+  Map<String, List<QuizModel>>? _grouped;
+
+  Map<String, List<QuizModel>> get _byTrack {
+    if (!identical(_groupedSource, widget.quizzes)) {
+      _groupedSource = widget.quizzes;
+      _grouped = quizzesByTrack(widget.quizzes);
+    }
+    return _grouped!;
+  }
+
+  @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final byTrack = quizzesByTrack(quizzes);
+    final quizzes = widget.quizzes;
+    final loading = widget.loading;
+    final errorMessage = widget.errorMessage;
+    final selectedCategory = widget.selectedCategory;
+    final byTrack = _byTrack;
     final activeQuizzes =
-        selectedCategory == null ? quizzes : byTrack[selectedCategory!]!;
+        selectedCategory == null ? quizzes : byTrack[selectedCategory]!;
     final activeTrack = selectedCategory == null
         ? null
         : qsCategoryTracks.firstWhere((track) => track.id == selectedCategory);
+    final showCards =
+        !loading && errorMessage == null && activeQuizzes.isNotEmpty;
+    final showFooter =
+        !loading && errorMessage == null && widget.onLoadMore != null;
 
-    return QsPaper(
-        child: ListView(
-      padding: const EdgeInsets.fromLTRB(
-          QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.xl),
-      children: [
-        QsRise(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              QsIconTile(icon: Icons.layers_rounded),
-              const SizedBox(width: QsSpace.sm),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('الفئات والمسارات الأكاديمية',
-                        style: QsType.cardTitle(t)),
-                    const SizedBox(height: 2),
-                    Text(
-                        'تصفح مسارات علمية حية ومنتقاة بعناية لزيادة تحصيلك المعرفي والتفوق الأكاديمي.',
-                        style: QsType.small(t)),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 6),
-        Text(
-          'المسارات دي بتتجمّع من موضوع كل اختبار (عنوانه ووصفه)، فالاختبار ممكن يظهر في أكتر من مسار. اضغط على مسار تشوف اختباراته.',
-          style: QsType.micro(t).copyWith(color: t.inkSoft),
-        ),
-        const SizedBox(height: QsSpace.md),
-        if (loading)
-          const QsCatalogSkeleton(label: 'نجهّز المسارات لك…')
-        else if (errorMessage != null)
-          QsErrorState(
-              title: 'تعذّر تحميل المسارات',
-              body: errorMessage!,
-              onRetry: onRetry)
-        else ...[
-          LayoutBuilder(
-            builder: (context, constraints) {
-              const gap = QsSpace.sm;
-              final width = (constraints.maxWidth - gap) / 2;
-              return Wrap(
-                spacing: gap,
-                runSpacing: gap,
+    // Header widgets are cheap; the quiz cards build lazily near the
+    // viewport instead of every loaded card (each with a QsRise
+    // animation controller) building on the first frame.
+    final header = <Widget>[
+      QsRise(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            QsIconTile(icon: Icons.layers_rounded),
+            const SizedBox(width: QsSpace.sm),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  for (var i = 0; i < qsCategoryTracks.length; i++)
-                    SizedBox(
-                      key: ValueKey(qsCategoryTracks[i].id),
-                      width: width,
-                      child: QsRise(
-                        index: i,
-                        child: _TrackCard(
-                          track: qsCategoryTracks[i],
-                          count: byTrack[qsCategoryTracks[i].id]!.length,
-                          selected: selectedCategory == qsCategoryTracks[i].id,
-                          onTap: () =>
-                              onSelectCategory?.call(qsCategoryTracks[i].id),
-                        ),
-                      ),
-                    ),
+                  Text('الفئات والمسارات الأكاديمية',
+                      style: QsType.cardTitle(t)),
+                  const SizedBox(height: 2),
+                  Text(
+                      'تصفح مسارات علمية حية ومنتقاة بعناية لزيادة تحصيلك المعرفي والتفوق الأكاديمي.',
+                      style: QsType.small(t)),
                 ],
-              );
-            },
-          ),
-          const SizedBox(height: QsSpace.lg),
-          Row(
-            children: [
-              Icon(Icons.diamond_outlined, size: 16, color: t.accent),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  activeTrack == null
-                      ? 'الاختبارات المتوفرة:'
-                      : 'الاختبارات المتوفرة: ${activeTrack.title}',
-                  style: QsType.cardTitle(t),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
               ),
-              Text('${qsIsolate('${activeQuizzes.length}')} اختبار متاح',
-                  style: QsType.micro(t).copyWith(color: t.inkSoft)),
-            ],
-          ),
-          const SizedBox(height: QsSpace.sm),
-          if (activeQuizzes.isEmpty)
-            QsEmptyState(
-              icon: Icons.diamond_outlined,
-              title: 'المسار ده لسه مفيش فيه اختبارات',
-              body:
-                  'اختار مسار تاني من فوق، أو اضغط تاني على نفس المسار عشان ترجع لكل الاختبارات.',
-            )
-          else
-            for (var i = 0; i < activeQuizzes.length; i++) ...[
-              if (i > 0) const SizedBox(height: QsSpace.sm),
-              QsRise(
-                key: activeQuizzes[i].id.isEmpty
-                    ? null
-                    : ValueKey(activeQuizzes[i].id),
-                index: i,
-                child: QsQuizCard(
-                  quiz: activeQuizzes[i],
-                  onOpen: onOpenQuiz == null
-                      ? null
-                      : () => onOpenQuiz!(activeQuizzes[i].id),
-                ),
-              ),
-            ],
-          if (onLoadMore != null) ...[
-            const SizedBox(height: QsSpace.md),
-            QsShowMoreButton(
-              hasMore: hasMore,
-              loading: loadingMore,
-              onPressed: onLoadMore,
-              label: 'عرض المزيد من الاختبارات',
-              endLabel: quizzes.isEmpty ? null : 'دي كل الاختبارات المتاحة',
             ),
           ],
-        ],
+        ),
+      ),
+      const SizedBox(height: 6),
+      Text(
+        'المسارات دي بتتجمّع من موضوع كل اختبار (عنوانه ووصفه)، فالاختبار ممكن يظهر في أكتر من مسار. اضغط على مسار تشوف اختباراته.',
+        style: QsType.micro(t).copyWith(color: t.inkSoft),
+      ),
+      const SizedBox(height: QsSpace.md),
+      if (loading)
+        const QsCatalogSkeleton(label: 'نجهّز المسارات لك…')
+      else if (errorMessage != null)
+        QsErrorState(
+            title: 'تعذّر تحميل المسارات',
+            body: errorMessage,
+            onRetry: widget.onRetry)
+      else ...[
+        LayoutBuilder(
+          builder: (context, constraints) {
+            const gap = QsSpace.sm;
+            final width = (constraints.maxWidth - gap) / 2;
+            return Wrap(
+              spacing: gap,
+              runSpacing: gap,
+              children: [
+                for (var i = 0; i < qsCategoryTracks.length; i++)
+                  SizedBox(
+                    key: ValueKey(qsCategoryTracks[i].id),
+                    width: width,
+                    child: QsRise(
+                      index: i,
+                      child: _TrackCard(
+                        track: qsCategoryTracks[i],
+                        count: byTrack[qsCategoryTracks[i].id]!.length,
+                        selected: selectedCategory == qsCategoryTracks[i].id,
+                        onTap: () =>
+                            widget.onSelectCategory?.call(qsCategoryTracks[i].id),
+                      ),
+                    ),
+                  ),
+              ],
+            );
+          },
+        ),
+        const SizedBox(height: QsSpace.lg),
+        Row(
+          children: [
+            Icon(Icons.diamond_outlined, size: 16, color: t.accent),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                activeTrack == null
+                    ? 'الاختبارات المتوفرة:'
+                    : 'الاختبارات المتوفرة: ${activeTrack.title}',
+                style: QsType.cardTitle(t),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            Text('${qsIsolate('${activeQuizzes.length}')} اختبار متاح',
+                style: QsType.micro(t).copyWith(color: t.inkSoft)),
+          ],
+        ),
+        const SizedBox(height: QsSpace.sm),
+        if (activeQuizzes.isEmpty)
+          QsEmptyState(
+            icon: Icons.diamond_outlined,
+            title: 'المسار ده لسه مفيش فيه اختبارات',
+            body:
+                'اختار مسار تاني من فوق، أو اضغط تاني على نفس المسار عشان ترجع لكل الاختبارات.',
+          ),
       ],
+    ];
+    return QsPaper(
+        child: ListView.builder(
+      padding: const EdgeInsets.fromLTRB(
+          QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.xl),
+      itemCount: header.length +
+          (showCards ? activeQuizzes.length : 0) +
+          (showFooter ? 1 : 0),
+      itemBuilder: (context, index) {
+        if (index < header.length) return header[index];
+        final i = index - header.length;
+        if (showCards && i < activeQuizzes.length) {
+          final quiz = activeQuizzes[i];
+          return Padding(
+            padding: EdgeInsets.only(top: i > 0 ? QsSpace.sm : 0),
+            child: QsRise(
+              key: quiz.id.isEmpty ? null : ValueKey(quiz.id),
+              index: i,
+              child: QsQuizCard(
+                quiz: quiz,
+                onOpen: widget.onOpenQuiz == null
+                    ? null
+                    : () => widget.onOpenQuiz!(quiz.id),
+              ),
+            ),
+          );
+        }
+        return Padding(
+          padding: const EdgeInsets.only(top: QsSpace.md),
+          child: QsShowMoreButton(
+            hasMore: widget.hasMore,
+            loading: widget.loadingMore,
+            onPressed: widget.onLoadMore,
+            label: 'عرض المزيد من الاختبارات',
+            endLabel: quizzes.isEmpty ? null : 'دي كل الاختبارات المتاحة',
+          ),
+        );
+      },
     ));
   }
 }

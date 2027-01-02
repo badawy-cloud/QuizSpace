@@ -698,9 +698,15 @@ class _QsShimmerState extends State<QsShimmer>
   @override
   void didUpdateWidget(covariant QsShimmer oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.enabled && !_controller.isAnimating) {
+    // Reduced motion wins over enabled here too: toggling enabled
+    // back on used to restart the repeat ticker behind the static
+    // child build() returns in reduced mode.
+    if (widget.enabled &&
+        !qsReduceMotion(context) &&
+        !_controller.isAnimating) {
       _controller.repeat();
-    } else if (!widget.enabled && _controller.isAnimating) {
+    } else if ((!widget.enabled || qsReduceMotion(context)) &&
+        _controller.isAnimating) {
       _controller.stop();
     }
   }

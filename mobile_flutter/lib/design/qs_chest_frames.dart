@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'qs_motion.dart';
+
 /// The chest is the web's own model, rendered frame by frame in one light setup
 /// and played here as a still sequence. It keeps the object the user asked for
 /// instead of a drawing of it, and the same frames serve both themes.
@@ -25,18 +27,22 @@ class _QsChestFramesState extends State<QsChestFrames> {
   Timer? _timer;
   int _frame = 0;
 
-  @override
-  void initState() {
-    super.initState();
-    if (widget.open) _play();
-  }
+  bool _reducedMotion = false;
+
+  // Playback starts in didChangeDependencies, where the reduce
+  // setting can be read; initState cannot read it.
 
   @override
   void didUpdateWidget(QsChestFrames old) {
     super.didUpdateWidget(old);
     if (old.open == widget.open) return;
     if (widget.open) {
-      _play();
+      if (_reducedMotion) {
+        _timer?.cancel();
+        setState(() => _frame = _lastFrame);
+      } else {
+        _play();
+      }
     } else {
       _timer?.cancel();
       setState(() => _frame = 0);
@@ -61,6 +67,15 @@ class _QsChestFramesState extends State<QsChestFrames> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _reducedMotion = qsReduceMotion(context);
+    if (_reducedMotion) {
+      // No 45ms frame timer and no 13-frame precache in reduced
+      // mode: the chest simply stands open (or closed).
+      _timer?.cancel();
+      _frame = widget.open ? _lastFrame : 0;
+      return;
+    }
+    if (widget.open && _timer == null && _frame == 0) _play();
     if (_precached) return;
     _precached = true;
     // Decode the whole 13-frame sequence up front at display size:

@@ -35,23 +35,25 @@ ExploreSort exploreSortFromName(String name) => switch (name) {
 /// which lands everyday titles in the order a reader expects.
 String arabicSortKey(String raw) {
   final buffer = StringBuffer();
+  // Rune ints, not one-char strings: this runs per title on the
+  // discover page, and allocating a String per rune (plus a string
+  // switch) was the bulk of its cost.
   for (final rune in raw.trim().toLowerCase().runes) {
-    final char = String.fromCharCode(rune);
-    switch (char) {
-      case 'إ' || 'أ' || 'آ' || 'ٱ':
-        buffer.write('ا');
-      case 'ة':
-        buffer.write('ه');
-      case 'ى' || 'ئ':
-        buffer.write('ي');
-      case 'ؤ':
-        buffer.write('و');
-      case 'ـ':
-        break; // tatweel carries no order
+    switch (rune) {
+      case 0x0625 || 0x0623 || 0x0622 || 0x0671: // إ أ آ ٱ
+        buffer.writeCharCode(0x0627); // ا
+      case 0x0629: // ة
+        buffer.writeCharCode(0x0647); // ه
+      case 0x0649 || 0x0626: // ى ئ
+        buffer.writeCharCode(0x064A); // ي
+      case 0x0624: // ؤ
+        buffer.writeCharCode(0x0648); // و
+      case 0x0640: // ـ tatweel carries no order
+        break;
       default:
         // Arabic diacritics U+064B..U+0652 and superscript alef U+0670.
         if (rune >= 0x064B && rune <= 0x0652 || rune == 0x0670) break;
-        buffer.write(char);
+        buffer.writeCharCode(rune);
     }
   }
   return buffer.toString();
@@ -188,13 +190,22 @@ List<RankedQuiz> rankExploreQuizzes(
       });
       return [for (final row in indexed) RankedQuiz(quiz: row.quiz)];
     case ExploreSort.alpha:
-      indexed.sort((a, b) {
-        final byTitle =
-            arabicSortKey(a.quiz.title).compareTo(arabicSortKey(b.quiz.title));
-        if (byTitle != 0) return byTitle;
-        return stable(_newestFirst(a.quiz, b.quiz), a.index, b.index);
-      });
-      return [for (final row in indexed) RankedQuiz(quiz: row.quiz)];
+      // Each title's key is folded once, up front: folding inside the
+      // comparator re-ran the whole normalization O(n log n) times —
+      // two fresh keys per comparison — on every discover rebuild.
+      final keyed = [
+        for (final row in indexed)
+          (
+            index: row.index,
+            quiz: row.quiz,
+            key: arabicSortKey(row.quiz.title)
+          ),
+      ]..sort((a, b) {
+          final byTitle = a.key.compareTo(b.key);
+          if (byTitle != 0) return byTitle;
+          return stable(_newestFirst(a.quiz, b.quiz), a.index, b.index);
+        });
+      return [for (final row in keyed) RankedQuiz(quiz: row.quiz)];
     case ExploreSort.forYou:
       final affinity = subjectAffinityOf(quizzes, signals);
       final at = now ?? DateTime.now();
@@ -239,5 +250,5 @@ List<String> exploreTopTags(List<QuizModel> quizzes, {int cap = 10}) {
       final byCount = counts[b]!.compareTo(counts[a]!);
       return byCount != 0 ? byCount : a.compareTo(b);
     });
-  return tags.take(cap).toList(growable: false);
+  return tags.take(cap < 0 ? 0 : cap).toList(growable: false);
 }

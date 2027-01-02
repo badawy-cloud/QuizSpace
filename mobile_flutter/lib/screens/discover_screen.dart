@@ -283,20 +283,51 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   /// Subject chips come from the loaded page, so every chip has results
   /// behind it. A remembered subject stays listed even when this page
   /// has none of it, so the member can see and clear their own filter.
+  // Chip lists are pure functions of the loaded page plus the selected
+  // filter, and the page list is only ever replaced, never mutated, so
+  // they are memoised on its identity: a bookmark toggle or an admin
+  // signal rebuilding this kept-alive tab must not rescan (and, for
+  // tags, re-sort) every loaded quiz. _visible is deliberately not
+  // memoised: the «لك» ranking reads the clock for its freshness term.
+  List<QuizModel>? _chipSource;
+  String? _chipCategory;
+  String? _chipTag;
+  List<String>? _categoriesCache;
+  List<String>? _tagsCache;
+
+  void _dropChipCacheIfStale() {
+    if (identical(_chipSource, _quizzes) &&
+        _chipCategory == _category &&
+        _chipTag == _tag) {
+      return;
+    }
+    _chipSource = _quizzes;
+    _chipCategory = _category;
+    _chipTag = _tag;
+    _categoriesCache = null;
+    _tagsCache = null;
+  }
+
   List<String> get _categories {
+    _dropChipCacheIfStale();
+    final cached = _categoriesCache;
+    if (cached != null) return cached;
     final seen = <String>{};
     for (final quiz in _quizzes) {
       final category = quiz.category.trim();
       if (category.isNotEmpty) seen.add(category);
     }
     if (_category != _allCategories) seen.add(_category);
-    return [_allCategories, ...seen];
+    return _categoriesCache = [_allCategories, ...seen];
   }
 
   List<String> get _tags {
-    final tags = exploreTopTags(_quizzes);
+    _dropChipCacheIfStale();
+    final cached = _tagsCache;
+    if (cached != null) return cached;
+    final tags = [...exploreTopTags(_quizzes)];
     if (_tag != _allTags && !tags.contains(_tag)) tags.add(_tag);
-    return [_allTags, ...tags];
+    return _tagsCache = [_allTags, ...tags];
   }
 
   List<RankedQuiz> get _visible {
@@ -411,6 +442,8 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   Widget build(BuildContext context) {
     final t = context.qs;
     final quizzes = _visible;
+    final categories = _categories;
+    final tags = _tags;
     // No Scaffold and no AppBar: the shell already draws the header for this tab,
     // and a second title bar under it read as two headers for one page.
     // Header widgets are cheap objects; the quiz cards below build
@@ -486,7 +519,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           ],
         ),
       ),
-      if (_categories.length > 1) ...[
+      if (categories.length > 1) ...[
         const SizedBox(height: QsSpace.md),
         Row(
           children: [
@@ -497,7 +530,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
         ),
         const SizedBox(height: QsSpace.xs),
         QsFilterChips(
-          labels: _categories,
+          labels: categories,
           selected: _category,
           onSelect: (value) {
             setState(() => _category = value);
@@ -505,7 +538,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           },
         ),
       ],
-      if (_tags.length > 1) ...[
+      if (tags.length > 1) ...[
         const SizedBox(height: QsSpace.md),
         Row(
           children: [
@@ -516,7 +549,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
         ),
         const SizedBox(height: QsSpace.xs),
         QsFilterChips(
-          labels: _tags,
+          labels: tags,
           selected: _tag,
           onSelect: (value) {
             setState(() => _tag = value);

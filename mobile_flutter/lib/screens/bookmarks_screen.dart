@@ -206,85 +206,93 @@ class BookmarksView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
+    final showCards =
+        !loading && !(failed && items.isEmpty) && items.isNotEmpty;
+    // Header widgets are cheap; the saved cards build lazily near
+    // the viewport instead of every bookmark (each with a QsRise
+    // animation controller) building on the first frame.
+    final header = <Widget>[
+      QsRise(
+        child: Row(
+          children: [
+            Expanded(
+              child: Text('المحفوظة',
+                  style: QsType.hero(t).copyWith(fontSize: 24)),
+            ),
+            if (!loading && items.isNotEmpty)
+              QsPill(
+                label: '${qsIsolate('${items.length}')} اختبار محفوظ',
+                icon: Icons.bookmark_rounded,
+                tone: QsPillTone.brass,
+              ),
+          ],
+        ),
+      ),
+      const SizedBox(height: 6),
+      QsRise(
+        index: 1,
+        child: Text(
+          'الاختبارات اللي حفظتها عشان ترجعلها بسرعة وتحلها تاني.',
+          style: QsType.small(t),
+        ),
+      ),
+      const SizedBox(height: QsSpace.lg),
+      if (failed && items.isNotEmpty) ...[
+        _RefreshErrorBanner(message: failureMessage),
+        const SizedBox(height: QsSpace.md),
+      ],
+      if (loading)
+        const QsCatalogSkeleton(cards: 3, label: 'نجهّز المحفوظة لك…')
+      else if (failed && items.isEmpty)
+        QsErrorState(
+          title: 'تعذر تحميل المحفوظة',
+          body: failureMessage ??
+              'يمكن الاتصال أو الخدمة لسه بتتفعّل على السيرفر. اتأكد من الإنترنت وجرّب تاني.',
+          onRetry: () => onRefresh(),
+        )
+      else if (items.isEmpty)
+        QsEmptyState(
+          icon: Icons.bookmark_border_rounded,
+          title: 'لسه مفيش حاجة محفوظة',
+          body:
+              'اضغط علامة الحفظ على بطاقة أي اختبار في الاستكشاف أو اختباراتي، وهيظهر هنا.',
+          action: QsPrimaryButton(
+            label: 'تحديث',
+            icon: Icons.refresh_rounded,
+            expand: false,
+            onPressed: () => onRefresh(),
+          ),
+        )
+    ];
     return QsPaper(
       child: RefreshIndicator(
         onRefresh: onRefresh,
         color: t.accent,
         backgroundColor: t.paperRaised,
-        child: ListView(
+        child: ListView.builder(
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(
               QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.xl),
-          children: [
-            QsRise(
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text('المحفوظة',
-                        style: QsType.hero(t).copyWith(fontSize: 24)),
-                  ),
-                  if (!loading && items.isNotEmpty)
-                    QsPill(
-                      label: '${qsIsolate('${items.length}')} اختبار محفوظ',
-                      icon: Icons.bookmark_rounded,
-                      tone: QsPillTone.brass,
-                    ),
-                ],
+          itemCount: header.length + (showCards ? items.length : 0),
+          itemBuilder: (context, index) {
+            if (index < header.length) return header[index];
+            final i = index - header.length;
+            final item = items[i];
+            return QsRise(
+              index: 2 + i.clamp(0, 5),
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: QsSpace.md),
+                child: item.quiz == null
+                    ? _GoneQuizCard(item: item, onRemove: () => onRemove(item))
+                    : QsQuizCard(
+                        quiz: item.quiz!,
+                        bookmarked: true,
+                        onToggleBookmark: () => onRemove(item),
+                        onOpen: () => onOpen(item),
+                      ),
               ),
-            ),
-            const SizedBox(height: 6),
-            QsRise(
-              index: 1,
-              child: Text(
-                'الاختبارات اللي حفظتها عشان ترجعلها بسرعة وتحلها تاني.',
-                style: QsType.small(t),
-              ),
-            ),
-            const SizedBox(height: QsSpace.lg),
-            if (failed && items.isNotEmpty) ...[
-              _RefreshErrorBanner(message: failureMessage),
-              const SizedBox(height: QsSpace.md),
-            ],
-            if (loading)
-              const QsCatalogSkeleton(cards: 3, label: 'نجهّز المحفوظة لك…')
-            else if (failed && items.isEmpty)
-              QsErrorState(
-                title: 'تعذر تحميل المحفوظة',
-                body: failureMessage ??
-                    'يمكن الاتصال أو الخدمة لسه بتتفعّل على السيرفر. اتأكد من الإنترنت وجرّب تاني.',
-                onRetry: () => onRefresh(),
-              )
-            else if (items.isEmpty)
-              QsEmptyState(
-                icon: Icons.bookmark_border_rounded,
-                title: 'لسه مفيش حاجة محفوظة',
-                body:
-                    'اضغط علامة الحفظ على بطاقة أي اختبار في الاستكشاف أو اختباراتي، وهيظهر هنا.',
-                action: QsPrimaryButton(
-                  label: 'تحديث',
-                  icon: Icons.refresh_rounded,
-                  expand: false,
-                  onPressed: () => onRefresh(),
-                ),
-              )
-            else
-              for (var i = 0; i < items.length; i++)
-                QsRise(
-                  index: 2 + i.clamp(0, 5),
-                  child: Padding(
-                    padding: const EdgeInsets.only(bottom: QsSpace.md),
-                    child: items[i].quiz == null
-                        ? _GoneQuizCard(
-                            item: items[i], onRemove: () => onRemove(items[i]))
-                        : QsQuizCard(
-                            quiz: items[i].quiz!,
-                            bookmarked: true,
-                            onToggleBookmark: () => onRemove(items[i]),
-                            onOpen: () => onOpen(items[i]),
-                          ),
-                  ),
-                ),
-          ],
+            );
+          },
         ),
       ),
     );

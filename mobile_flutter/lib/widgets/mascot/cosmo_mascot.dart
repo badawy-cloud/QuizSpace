@@ -16,6 +16,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../design/qs_motion.dart';
 import '../../design/qs_tokens.dart';
 import 'mascot_video_options.dart';
 
@@ -166,7 +167,10 @@ class _CosmoMascotState extends State<CosmoMascot>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _reduceMotion = MediaQuery.disableAnimationsOf(context);
+    // The in-app «تقليل الأنيميشن» setting and the weak-device
+    // sensor, not only the system flag: the mascot kept bouncing
+    // (and playing its video) in reduced/off mode.
+    _reduceMotion = qsReduceMotion(context);
     _devicePixelRatio = MediaQuery.devicePixelRatioOf(context);
     if (_reduceMotion) {
       _controller.stop();

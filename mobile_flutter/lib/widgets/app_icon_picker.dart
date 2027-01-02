@@ -257,7 +257,14 @@ class _DrawerHeader extends StatelessWidget {
           children: [
             ClipRRect(
               borderRadius: BorderRadius.circular(12),
-              child: Image.asset(current.previewAsset, width: 44, height: 44),
+              child: Image.asset(
+                current.previewAsset,
+                width: 44,
+                height: 44,
+                // 512px source in a 44dp slot: decode at display size.
+                cacheWidth:
+                    (44 * MediaQuery.devicePixelRatioOf(context)).ceil(),
+              ),
             ),
             const SizedBox(width: QsSpace.sm),
             Expanded(
@@ -335,7 +342,14 @@ class _IconChoice extends StatelessWidget {
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(17),
                   child:
-                      Image.asset(variant.previewAsset, width: 62, height: 62),
+                      Image.asset(
+                        variant.previewAsset,
+                        width: 62,
+                        height: 62,
+                        cacheWidth: (62 *
+                                MediaQuery.devicePixelRatioOf(context))
+                            .ceil(),
+                      ),
                 ),
               ),
               if (selected)

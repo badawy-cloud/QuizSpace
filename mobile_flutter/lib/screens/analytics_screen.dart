@@ -8,6 +8,7 @@
 // that is right → left, the direction the eye already travels.
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 
 import '../data/quizspace_repository.dart';
@@ -477,137 +478,149 @@ class _AnalyticsBody extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final completions = profile.completions;
-    final totalQuestions =
-        completions.fold<int>(0, (sum, item) => sum + item.totalQuestions);
-    final totalCorrect =
-        completions.fold<int>(0, (sum, item) => sum + item.score);
+    // One pass for both totals: completions are unbounded and this
+    // runs on every rebuild (depth/teacher answers land separately).
+    var totalQuestions = 0;
+    var totalCorrect = 0;
+    for (final item in completions) {
+      totalQuestions += item.totalQuestions;
+      totalCorrect += item.score;
+    }
     final overall = totalQuestions > 0
         ? (totalCorrect / totalQuestions * 100).round().clamp(0, 100)
         : 0;
     final trend = analyticsTrendPercents(completions);
     final buckets = analyticsScoreBuckets(completions);
 
-    return ListView(
-      physics: const AlwaysScrollableScrollPhysics(),
-      padding: AnalyticsView._padding,
-      children: [
-        if (Navigator.of(context).canPop()) const _BackRow(),
-        const QsRise(
-          child: QsSectionHeader(
-            title: 'ملخص الأداء',
-            subtitle: 'قراءة مباشرة من محاولاتك المحفوظة في حسابك.',
-          ),
+    final attempts = depth?.attempts ?? const <AnalyticsAttempt>[];
+    final showAttempts = attempts.isNotEmpty;
+    // The old loop re-evaluated completions.take(30).length on every
+    // iteration; the count is computed once here.
+    final tileCount = showAttempts
+        ? attempts.length
+        : (completions.length < 30 ? completions.length : 30);
+    // Header widgets are cheap; the attempt tiles build lazily near
+    // the viewport. The old ListView(children:) built every tile —
+    // up to 100 depth attempts, each with a QsRise animation
+    // controller — on the first frame.
+    final header = <Widget>[
+      if (Navigator.of(context).canPop()) const _BackRow(),
+      const QsRise(
+        child: QsSectionHeader(
+          title: 'ملخص الأداء',
+          subtitle: 'قراءة مباشرة من محاولاتك المحفوظة في حسابك.',
+        ),
+      ),
+      const SizedBox(height: QsSpace.md),
+      QsRise(
+        index: 1,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: _StatTile(
+                icon: Icons.track_changes_rounded,
+                label: 'الدقة الإجمالية',
+                value: overall,
+                suffix: '%',
+              ),
+            ),
+            const SizedBox(width: QsSpace.sm),
+            Expanded(
+              child: _StatTile(
+                icon: Icons.assignment_turned_in_outlined,
+                label: 'عدد المحاولات المحفوظة',
+                value: completions.length,
+              ),
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: QsSpace.sm),
+      QsRise(
+        index: 2,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: _StatTile(
+                icon: Icons.check_circle_outline_rounded,
+                label: 'إجابات صحيحة',
+                value: totalCorrect,
+                tone: context.qs.success,
+              ),
+            ),
+            const SizedBox(width: QsSpace.sm),
+            Expanded(
+              child: _StatTile(
+                icon: Icons.quiz_outlined,
+                label: 'أسئلة تمت رؤيتها',
+                value: totalQuestions,
+              ),
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: QsSpace.lg),
+      QsRise(index: 3, child: _TrendCard(trend: trend)),
+      const SizedBox(height: QsSpace.sm),
+      QsRise(index: 4, child: _BucketsCard(buckets: buckets)),
+      if (depth != null && depth!.categories.isNotEmpty) ...[
+        const SizedBox(height: QsSpace.lg),
+        _CategorySection(categories: depth!.categories),
+      ] else if (depthFailed) ...[
+        const SizedBox(height: QsSpace.lg),
+        _DepthFailedNote(onRetry: onRetry),
+      ],
+      if (teacherQuizzes.isNotEmpty || teacherListError != null) ...[
+        const SizedBox(height: QsSpace.lg),
+        _TeacherSection(
+          quizzes: teacherQuizzes,
+          progress: teacherProgress,
+          selectedQuizId: teacherQuizId,
+          loading: teacherLoading,
+          error: teacherError,
+          onOpen: onOpenTeacherQuiz,
+          hasMore: teacherHasMore,
+          loadingMore: loadingMoreTeacher,
+          onLoadMore: onLoadMoreTeacher,
+          listError: teacherListError,
+          onRetryList: onRetry,
+        ),
+      ],
+      const SizedBox(height: QsSpace.lg),
+      if (showAttempts) ...[
+        QsSectionHeader(
+          title: 'جدول المحاولات',
+          subtitle:
+              'أحدث ${attempts.length} محاولة محفوظة، الأحدث الأول، بالمادة والنتيجة.',
         ),
         const SizedBox(height: QsSpace.md),
-        QsRise(
-          index: 1,
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: _StatTile(
-                  icon: Icons.track_changes_rounded,
-                  label: 'الدقة الإجمالية',
-                  value: overall,
-                  suffix: '%',
-                ),
-              ),
-              const SizedBox(width: QsSpace.sm),
-              Expanded(
-                child: _StatTile(
-                  icon: Icons.assignment_turned_in_outlined,
-                  label: 'عدد المحاولات المحفوظة',
-                  value: completions.length,
-                ),
-              ),
-            ],
-          ),
+      ] else ...[
+        QsSectionHeader(
+          title: 'آخر المحاولات',
+          subtitle: 'أحدث $tileCount محاولة محفوظة، الأحدث الأول.',
         ),
-        const SizedBox(height: QsSpace.sm),
-        QsRise(
-          index: 2,
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: _StatTile(
-                  icon: Icons.check_circle_outline_rounded,
-                  label: 'إجابات صحيحة',
-                  value: totalCorrect,
-                  tone: context.qs.success,
-                ),
-              ),
-              const SizedBox(width: QsSpace.sm),
-              Expanded(
-                child: _StatTile(
-                  icon: Icons.quiz_outlined,
-                  label: 'أسئلة تمت رؤيتها',
-                  value: totalQuestions,
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: QsSpace.lg),
-        QsRise(index: 3, child: _TrendCard(trend: trend)),
-        const SizedBox(height: QsSpace.sm),
-        QsRise(index: 4, child: _BucketsCard(buckets: buckets)),
-        if (depth != null && depth!.categories.isNotEmpty) ...[
-          const SizedBox(height: QsSpace.lg),
-          _CategorySection(categories: depth!.categories),
-        ] else if (depthFailed) ...[
-          const SizedBox(height: QsSpace.lg),
-          _DepthFailedNote(onRetry: onRetry),
-        ],
-        if (teacherQuizzes.isNotEmpty || teacherListError != null) ...[
-          const SizedBox(height: QsSpace.lg),
-          _TeacherSection(
-            quizzes: teacherQuizzes,
-            progress: teacherProgress,
-            selectedQuizId: teacherQuizId,
-            loading: teacherLoading,
-            error: teacherError,
-            onOpen: onOpenTeacherQuiz,
-            hasMore: teacherHasMore,
-            loadingMore: loadingMoreTeacher,
-            onLoadMore: onLoadMoreTeacher,
-            listError: teacherListError,
-            onRetryList: onRetry,
-          ),
-        ],
-        const SizedBox(height: QsSpace.lg),
-        if (depth != null && depth!.attempts.isNotEmpty) ...[
-          QsSectionHeader(
-            title: 'جدول المحاولات',
-            subtitle:
-                'أحدث ${depth!.attempts.length} محاولة محفوظة، الأحدث الأول، بالمادة والنتيجة.',
-          ),
-          const SizedBox(height: QsSpace.md),
-          for (var i = 0; i < depth!.attempts.length; i++)
-            QsRise(
-              index: 5 + i,
-              child: Padding(
-                padding: const EdgeInsets.only(bottom: QsSpace.sm),
-                child: _AttemptTile(attempt: depth!.attempts[i]),
-              ),
-            ),
-        ] else ...[
-          QsSectionHeader(
-            title: 'آخر المحاولات',
-            subtitle:
-                'أحدث ${completions.take(30).length} محاولة محفوظة، الأحدث الأول.',
-          ),
-          const SizedBox(height: QsSpace.md),
-          for (var i = 0; i < completions.take(30).length; i++)
-            QsRise(
-              index: 5 + i,
-              child: Padding(
-                padding: const EdgeInsets.only(bottom: QsSpace.sm),
-                child: _CompletionTile(item: completions[i]),
-              ),
-            ),
-        ],
+        const SizedBox(height: QsSpace.md),
       ],
+    ];
+    return ListView.builder(
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: AnalyticsView._padding,
+      itemCount: header.length + tileCount,
+      itemBuilder: (context, index) {
+        if (index < header.length) return header[index];
+        final i = index - header.length;
+        return QsRise(
+          index: 5 + i,
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: QsSpace.sm),
+            child: showAttempts
+                ? _AttemptTile(attempt: attempts[i])
+                : _CompletionTile(item: completions[i]),
+          ),
+        );
+      },
     );
   }
 }
@@ -887,7 +900,7 @@ class _TrendPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_TrendPainter old) =>
-      old.percents != percents ||
+      !listEquals(old.percents, percents) ||
       old.progress != progress ||
       old.rtl != rtl ||
       old.ink != ink ||
@@ -1067,10 +1080,10 @@ class _BucketsPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_BucketsPainter old) =>
-      old.buckets != buckets ||
+      !listEquals(old.buckets, buckets) ||
       old.progress != progress ||
       old.rtl != rtl ||
-      old.fills != fills ||
+      !listEquals(old.fills, fills) ||
       old.edge != edge ||
       old.baseline != baseline;
 }

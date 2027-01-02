@@ -2661,26 +2661,34 @@ abstract final class QsGlass {
     BorderRadius borderRadius = BorderRadius.zero,
     EdgeInsets padding = EdgeInsets.zero,
   }) {
+    final pane = Container(
+      padding: padding,
+      decoration: BoxDecoration(
+        color: tint(context),
+        borderRadius: borderRadius,
+      ),
+      // The rim is painted over the pane, not laid out inside it: a
+      // border in the box decoration would inset everything the pane
+      // holds by a pixel, and the top row's icons would shift the
+      // moment the material arrived.
+      foregroundDecoration: BoxDecoration(
+        borderRadius: borderRadius,
+        border: Border.all(color: edge(context)),
+      ),
+      child: child,
+    );
+    // Reduced/off mode (or a weak device in auto): the live
+    // sigma-20 backdrop blur over scrolling content is the most
+    // expensive paint in the chrome, so the pane keeps its tint
+    // and rim and drops the blur.
+    if (qsReduceMotion(context)) {
+      return ClipRRect(borderRadius: borderRadius, child: pane);
+    }
     return ClipRRect(
       borderRadius: borderRadius,
       child: BackdropFilter(
         filter: ImageFilter.blur(sigmaX: blur, sigmaY: blur),
-        child: Container(
-          padding: padding,
-          decoration: BoxDecoration(
-            color: tint(context),
-            borderRadius: borderRadius,
-          ),
-          // The rim is painted over the pane, not laid out inside it: a
-          // border in the box decoration would inset everything the pane
-          // holds by a pixel, and the top row's icons would shift the
-          // moment the material arrived.
-          foregroundDecoration: BoxDecoration(
-            borderRadius: borderRadius,
-            border: Border.all(color: edge(context)),
-          ),
-          child: child,
-        ),
+        child: pane,
       ),
     );
   }

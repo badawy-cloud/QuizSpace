@@ -362,12 +362,27 @@ class PresetArt extends StatelessWidget {
         placeholderBuilder: (_) => _PresetFallback(color: t.paperDeep),
       );
     }
-    return Image(
-      image: CachedPhoto(url),
-      fit: fit,
-      errorBuilder: (_, __, ___) => _PresetFallback(color: t.paperDeep),
-      loadingBuilder: (context, child, progress) =>
-          progress == null ? child : _PresetFallback(color: t.paperDeep),
+    // Grid tiles are a quarter/half screen wide; the preset art was
+    // decoded at full size for every tile in both galleries.
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final tileWidth = constraints.hasBoundedWidth
+            ? constraints.maxWidth
+            : MediaQuery.sizeOf(context).width;
+        return Image(
+          image: ResizeImage(
+            CachedPhoto(url),
+            width: (tileWidth * MediaQuery.devicePixelRatioOf(context))
+                .ceil()
+                .clamp(1, 1 << 30),
+          ),
+          fit: fit,
+          errorBuilder: (_, __, ___) =>
+              _PresetFallback(color: t.paperDeep),
+          loadingBuilder: (context, child, progress) =>
+              progress == null ? child : _PresetFallback(color: t.paperDeep),
+        );
+      },
     );
   }
 }
