@@ -18,6 +18,14 @@ class AppPermissionsService {
   /// dialogs for camera/photos/install.
   static final Map<NativePermissionType, Future<bool>> _requestsInFlight = {};
 
+  /// The tail of the native-dialog queue. Dedupe above only stopped
+  /// the *same* permission stacking: camera and photos (or the
+  /// notification prompt, which bypassed the map entirely) could still
+  /// raise two system dialogs at once, and Android answers the second
+  /// with an instant denial nobody chose. Every native request now
+  /// waits its turn behind the previous one.
+  static Future<void> _dialogQueue = Future<void>.value();
+
   /// One settings launch at a time; a double tap opened the system
   /// settings page twice.
   static Future<void>? _settingsInFlight;
@@ -64,8 +72,12 @@ class AppPermissionsService {
         if (await _wasPrompted()) {
           return isGranted(NativePermissionType.notifications);
         }
+        // Through the shared queue, not straight to the channel: a
+        // camera/photos dialog already up must finish first. The raw
+        // form rethrows, so a channel failure still leaves the
+        // prompted flag untouched below.
         final granted =
-            await _native.request(NativePermissionType.notifications);
+            await _requestRaw(NativePermissionType.notifications);
         // The dialog was shown and answered (granted or denied): only
         // now is «prompted» true.
         try {
@@ -113,18 +125,39 @@ class AppPermissionsService {
   /// A channel failure is a «not granted», not a crash for the caller:
   /// these booleans gate features, and an uncaught PlatformException
   /// took the whole tap down with it.
-  Future<bool> _request(NativePermissionType permission) {
+  Future<bool> _request(NativePermissionType permission) async {
+    try {
+      return await _requestRaw(permission);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// One deduplicated, serialized native request. Concurrent callers
+  /// for the same permission share the one dialog; a different
+  /// permission queues behind it instead of stacking a second dialog.
+  /// Failures rethrow — the notification prompt must tell «the dialog
+  /// never happened» apart from «denied» before recording itself.
+  Future<bool> _requestRaw(NativePermissionType permission) {
     final inFlight = _requestsInFlight[permission];
     if (inFlight != null) return inFlight;
+    final previous = _dialogQueue;
+    final turn = Completer<void>();
+    _dialogQueue = turn.future;
     final request = () async {
       try {
+        await previous;
         return await _native.request(permission);
-      } catch (_) {
-        return false;
+      } finally {
+        // Release the next dialog even when this one failed: a wedged
+        // queue would silence every later permission door.
+        turn.complete();
       }
     }();
     _requestsInFlight[permission] = request;
-    unawaited(request.whenComplete(() {
+    // The error arm matters: a bare whenComplete on a failed request
+    // would leave an unlistened error future behind the caller's back.
+    unawaited(request.then<void>((_) {}, onError: (_) {}).whenComplete(() {
       if (identical(_requestsInFlight[permission], request)) {
         _requestsInFlight.remove(permission);
       }

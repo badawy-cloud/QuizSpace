@@ -64,11 +64,11 @@ class _AdminQuestion {
       ].join('\u0001');
 
   Map<String, dynamic> toMap() {
-    final options = isEssay
-        ? const <String>[]
-        : optionControllers
-            .map((controller) => controller.text.trim())
-            .toList(growable: false);
+    // An essay carries no options and sends none; its option
+    // controllers are empty by construction.
+    final options = optionControllers
+        .map((controller) => controller.text.trim())
+        .toList(growable: false);
     final text = textController.text.trim();
     return {
       ...preserved,
@@ -132,6 +132,26 @@ class _AdminQuizEditorScreenState extends State<AdminQuizEditorScreen> {
   /// The editable state as last read from (or saved to) the server.
   /// Anything different on screen is unsaved work the guard protects.
   String _savedFingerprint = '';
+
+  /// Questions the audit sent that could not be read into the editor
+  /// (a non-map entry, or a questions payload that is not a list).
+  /// Saving replaces questions wholesale, so saving past them would
+  /// delete them silently; the save is blocked while this is set.
+  int _unreadableQuestions = 0;
+
+  /// Latest-wins counters for the three reads. Two opens (or searches,
+  /// or problem reloads) racing used to apply in *arrival* order: a
+  /// slow first answer overwrote the quiz the admin had just opened,
+  /// and save/delete then acted on the stale one under its title.
+  int _openGeneration = 0;
+  int _searchGeneration = 0;
+  int _problemsGeneration = 0;
+
+  /// One confirm sheet at a time: a double tap on delete (or repeated
+  /// back presses) stacked sheets, and confirming the second one
+  /// re-ran the action after the first had already finished.
+  bool _confirmingDelete = false;
+  bool _confirmingDiscard = false;
 
   bool _loadingProblems = true;
   bool _searching = false;
@@ -199,10 +219,11 @@ class _AdminQuizEditorScreenState extends State<AdminQuizEditorScreen> {
   }
 
   Future<void> _loadProblems() async {
+    final generation = ++_problemsGeneration;
     setState(() => _loadingProblems = true);
     try {
       final problems = await widget.repository.loadAdminQuizKeyProblems();
-      if (mounted) {
+      if (mounted && generation == _problemsGeneration) {
         setState(() {
           _problems = problems;
           if (_visibleProblems > problems.length) {
@@ -211,17 +232,20 @@ class _AdminQuizEditorScreenState extends State<AdminQuizEditorScreen> {
         });
       }
     } catch (error) {
-      if (mounted) {
+      if (mounted && generation == _problemsGeneration) {
         setState(() => _error = error is MobileSessionException
             ? error.message
             : 'تعذر تحميل الأسئلة الناقصة. اضغط تحديث للمحاولة تاني.');
       }
     } finally {
-      if (mounted) setState(() => _loadingProblems = false);
+      if (mounted && generation == _problemsGeneration) {
+        setState(() => _loadingProblems = false);
+      }
     }
   }
 
   Future<void> _search() async {
+    final generation = ++_searchGeneration;
     setState(() {
       _searching = true;
       _error = null;
@@ -229,26 +253,31 @@ class _AdminQuizEditorScreenState extends State<AdminQuizEditorScreen> {
     try {
       final quizzes = await widget.repository
           .loadPublicQuizzes(search: _searchController.text.trim(), limit: 20);
-      if (mounted) {
+      if (mounted && generation == _searchGeneration) {
         setState(() {
           _results = quizzes;
           _searched = true;
         });
       }
     } catch (error) {
-      if (mounted) {
+      if (mounted && generation == _searchGeneration) {
         setState(() => _error = error is MobileSessionException
             ? error.message
             : 'تعذر البحث في الاختبارات. جرّب تاني.');
       }
     } finally {
-      if (mounted) setState(() => _searching = false);
+      if (mounted && generation == _searchGeneration) {
+        setState(() => _searching = false);
+      }
     }
   }
 
   /// Opening another quiz throws the current edits away, so it goes
   /// through the same guard as leaving the screen.
   Future<void> _openGuarded(String quizId) async {
+    // A problem row without a quiz id has nothing to open; asking the
+    // server for quiz «» only produced a confusing read error.
+    if (quizId.trim().isEmpty) return;
     if (quizId == _openQuizId) return;
     // A save or delete in flight owns the open quiz until it lands;
     // opening another one under it would let its re-read yank the screen
@@ -264,6 +293,12 @@ class _AdminQuizEditorScreenState extends State<AdminQuizEditorScreen> {
   /// newer than the re-read and must not be overwritten by it. Returns
   /// whether the read was applied.
   Future<bool> _open(String quizId, {String? expectedFingerprint}) async {
+    final generation = ++_openGeneration;
+    // Declared outside the try so a parse failure halfway (a question
+    // map with non-string keys, say) disposes the controllers already
+    // built instead of leaking them.
+    final next = <_AdminQuestion>[];
+    var applied = false;
     setState(() {
       _opening = true;
       _error = null;
@@ -274,22 +309,34 @@ class _AdminQuizEditorScreenState extends State<AdminQuizEditorScreen> {
     try {
       final audit = await widget.repository.loadAdminQuizAudit(quizId);
       final rawQuestions = audit['questions'];
-      final next = <_AdminQuestion>[];
+      // Entries that cannot be read are counted, not silently skipped:
+      // a save replaces questions wholesale, so dropping one here and
+      // saving would delete it from the server without a word.
+      var unreadable = 0;
       if (rawQuestions is List) {
         for (final raw in rawQuestions) {
-          if (raw is! Map) continue;
+          if (raw is! Map) {
+            unreadable += 1;
+            continue;
+          }
           final map = Map<String, dynamic>.from(raw);
-          final type =
-              (map['type'] ?? 'mcq').toString().trim().toLowerCase();
+          final type = _scalarText(map['type']).trim().toLowerCase();
+          // Scalar options only: a null entry used to become the
+          // literal option «null» and a nested map «{...}», ready to
+          // be saved as if the admin had typed them. They read as
+          // blank now, and validation blocks saving a blank.
           final storedOptions = map['options'] is List
               ? (map['options'] as List)
-                  .map((item) => item.toString())
+                  .map(_scalarText)
                   .toList(growable: false)
               : const <String>[];
-          // No fabricated options: an essay has none, a true/false has
-          // exactly its two, and an MCQ with none stored gets the minimum
-          // two blank fields to fill (validation blocks saving them blank)
-          // instead of four invented ones.
+          // No fabricated options, and the editor normalises by type:
+          // an essay carries none (stored ones are corrupt data, not
+          // choices to preserve), a true/false is exactly two — padded
+          // when short, cut when a corrupt row stored more — and an
+          // MCQ with none stored gets the minimum two blank fields to
+          // fill (validation blocks saving them blank) instead of four
+          // invented ones.
           final options = switch (type) {
             'essay' => const <String>[],
             'tf' => [
@@ -298,9 +345,7 @@ class _AdminQuizEditorScreenState extends State<AdminQuizEditorScreen> {
               ],
             _ => storedOptions.isEmpty ? const ['', ''] : storedOptions,
           };
-          final rawIndex = map['correct_index'] is num
-              ? (map['correct_index'] as num).round()
-              : -1;
+          final rawIndex = _parseCorrectIndex(map['correct_index']);
           // An index naming no option is not a saved key, whatever
           // has_key claims; it opens as a problem for a human to settle.
           final correctIndex =
@@ -325,19 +370,34 @@ class _AdminQuizEditorScreenState extends State<AdminQuizEditorScreen> {
             preserved
               ..remove('correctAnswer')
               ..remove('correct_answer');
+          } else if (map.containsKey('correct_index')) {
+            // An essay has no picker to re-derive a key from; whatever
+            // index it arrived with rides back instead of being wiped.
+            preserved['correct_index'] = map['correct_index'];
           }
           next.add(_AdminQuestion(
-            id: (map['question_id'] ?? map['id'] ?? '').toString(),
+            id: _scalarText(map['question_id'] ?? map['id']),
             type: type.isEmpty ? 'mcq' : type,
-            text: (map['text'] ?? map['question'] ?? '').toString(),
+            text: _scalarText(map['text'] ?? map['question']),
             options: options,
             correctIndex: correctIndex,
             hasKey: map['has_key'] == true && correctIndex >= 0,
             preserved: preserved,
           ));
         }
+      } else if (rawQuestions != null) {
+        // A questions payload that is not a list at all: nothing was
+        // read, and saving the empty editor must not empty the quiz.
+        unreadable = 1;
       }
-      if (!mounted) return false;
+      if (!mounted || generation != _openGeneration) {
+        // Gone, or a newer open owns the screen: this answer is stale
+        // and its controllers must not leak or land.
+        for (final question in next) {
+          question.dispose();
+        }
+        return false;
+      }
       if (expectedFingerprint != null &&
           (_openQuizId != quizId || _fingerprint() != expectedFingerprint)) {
         // Newer edits (or another quiz) own the screen now; the re-read
@@ -356,28 +416,42 @@ class _AdminQuizEditorScreenState extends State<AdminQuizEditorScreen> {
           controller.addListener(_onEdited);
         }
       }
+      applied = true;
       setState(() {
         _openQuizId = quizId;
-        _titleController.text = (audit['title'] ?? '').toString();
-        _descriptionController.text = (audit['description'] ?? '').toString();
-        _categoryController.text = (audit['category'] ?? '').toString();
-        _timeLimitController.text = (audit['time_limit'] is num
+        _titleController.text = _scalarText(audit['title']);
+        _descriptionController.text = _scalarText(audit['description']);
+        _categoryController.text = _scalarText(audit['category']);
+        _timeLimitController.text = (audit['time_limit'] is num &&
+                    (audit['time_limit'] as num).isFinite
                 ? (audit['time_limit'] as num).round()
                 : 0)
             .toString();
         _questions = next;
+        _unreadableQuestions = unreadable;
+        if (unreadable > 0) {
+          _error = 'في أسئلة ما اتقرتش من الخادم، والحفظ مقفول عشان ما '
+              'تتمسحش. حدّث الصفحة أو افتح الاختبار تاني.';
+        }
         _savedFingerprint = _fingerprint();
       });
       return true;
     } catch (error) {
-      if (mounted) {
+      if (!applied) {
+        for (final question in next) {
+          question.dispose();
+        }
+      }
+      if (mounted && generation == _openGeneration) {
         setState(() => _error = error is MobileSessionException
             ? error.message
             : 'تعذر قراءة أسئلة الاختبار. اضغط على الاختبار تاني.');
       }
       return false;
     } finally {
-      if (mounted) setState(() => _opening = false);
+      if (mounted && generation == _openGeneration) {
+        setState(() => _opening = false);
+      }
     }
   }
 
@@ -403,6 +477,10 @@ class _AdminQuizEditorScreenState extends State<AdminQuizEditorScreen> {
   /// the worklist this screen exists to settle one at a time, and fixing
   /// a title must not wait on every key.
   String? _validationError() {
+    if (_unreadableQuestions > 0) {
+      return 'في أسئلة ما اتقرتش من الخادم. الحفظ دلوقتي هيمسحها — '
+          'حدّث الصفحة أو افتح الاختبار تاني الأول.';
+    }
     if (_titleController.text.trim().isEmpty) {
       return 'اسم الاختبار فاضي. اكتب اسمًا قبل الحفظ.';
     }
@@ -440,7 +518,10 @@ class _AdminQuizEditorScreenState extends State<AdminQuizEditorScreen> {
 
   Future<void> _save() async {
     final quizId = _openQuizId;
-    if (quizId == null || _saving || _deleting) return;
+    // While another quiz is opening, the visible one is on its way
+    // out; saving it now would race the open and its re-read could
+    // supersede the quiz the admin just chose.
+    if (quizId == null || _saving || _deleting || _opening) return;
     final minutes = _validatedMinutes();
     if (minutes == null) return;
     final validation = _validationError();
@@ -528,6 +609,16 @@ class _AdminQuizEditorScreenState extends State<AdminQuizEditorScreen> {
   }
 
   Future<bool> _confirmDiscard() async {
+    if (_confirmingDiscard) return false;
+    _confirmingDiscard = true;
+    try {
+      return await _confirmDiscardSheet();
+    } finally {
+      _confirmingDiscard = false;
+    }
+  }
+
+  Future<bool> _confirmDiscardSheet() async {
     final discard = await QsSheet.show<bool>(
       context,
       origin: Directionality.of(context) == TextDirection.rtl
@@ -546,7 +637,17 @@ class _AdminQuizEditorScreenState extends State<AdminQuizEditorScreen> {
 
   Future<void> _delete() async {
     final quizId = _openQuizId;
-    if (quizId == null || _saving || _deleting) return;
+    if (quizId == null || _saving || _deleting || _opening) return;
+    if (_confirmingDelete) return;
+    _confirmingDelete = true;
+    try {
+      await _deleteConfirmed(quizId);
+    } finally {
+      _confirmingDelete = false;
+    }
+  }
+
+  Future<void> _deleteConfirmed(String quizId) async {
     final title = _titleController.text.trim();
     final confirmed = await QsSheet.show<bool>(
       context,
@@ -561,7 +662,18 @@ class _AdminQuizEditorScreenState extends State<AdminQuizEditorScreen> {
         destructive: true,
       ),
     );
-    if (confirmed != true || !mounted) return;
+    // Re-check after the sheet: while it was up the screen may have
+    // moved on (another quiz opened, a save started, this quiz already
+    // deleted through a stacked sheet). Deleting the captured id
+    // anyway would delete a quiz the admin is no longer looking at.
+    if (confirmed != true ||
+        !mounted ||
+        _openQuizId != quizId ||
+        _saving ||
+        _deleting ||
+        _opening) {
+      return;
+    }
     setState(() {
       _deleting = true;
       _error = null;
@@ -583,6 +695,7 @@ class _AdminQuizEditorScreenState extends State<AdminQuizEditorScreen> {
               if (quiz.id != quizId) quiz,
           ];
           _savedFingerprint = '';
+          _unreadableQuestions = 0;
           _notice = 'اتحذف الاختبار نهائيًا.';
         });
         await _loadProblems();
@@ -980,8 +1093,8 @@ List<_ProblemGroup> _groupProblems(List<Map<String, dynamic>> visible) {
   final groups = <_ProblemGroup>[];
   final byKey = <String, _ProblemGroup>{};
   for (final problem in visible) {
-    final quizId = (problem['quiz_id'] ?? '').toString();
-    final title = (problem['quiz_title'] ?? '').toString();
+    final quizId = _scalarText(problem['quiz_id']);
+    final title = _scalarText(problem['quiz_title']);
     final key = quizId.isNotEmpty ? quizId : title;
     var group = byKey[key];
     if (group == null) {
@@ -1084,7 +1197,7 @@ class _ProblemsCard extends StatelessWidget {
                       child: Row(children: [
                         Expanded(
                           child: Text(
-                            (problem['text'] ?? '').toString(),
+                            _scalarText(problem['text']),
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: QsType.small(t)
@@ -1548,4 +1661,34 @@ class _Banner extends StatelessWidget {
       ]),
     );
   }
+}
+
+/// A text field as the audit may have encoded it: a string as-is, a
+/// finite number printed plainly, anything else (null, bool, map,
+/// list) as absent — never the stringified «{...}» or «null» that
+/// used to land in a title, question or option ready to be saved.
+String _scalarText(dynamic value) {
+  if (value is String) return value;
+  if (value is num && value.isFinite) {
+    return value == value.roundToDouble()
+        ? value.round().toString()
+        : value.toString();
+  }
+  return '';
+}
+
+/// The stored correct-answer index, or -1 when there is no usable
+/// one. A stringified «1» is a real key and must read as one —
+/// treating it as keyless let a save wipe it. A fractional 1.6 is
+/// not a key at all: rounding it would silently re-key the question
+/// to a different option.
+int _parseCorrectIndex(dynamic value) {
+  final parsed = value is num
+      ? value.toDouble()
+      : value is String
+          ? double.tryParse(value.trim())
+          : null;
+  if (parsed == null || !parsed.isFinite) return -1;
+  if (parsed != parsed.roundToDouble()) return -1;
+  return parsed.round();
 }

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
@@ -50,8 +51,26 @@ InputDecoration adminFieldDecoration(
   );
 }
 
-String adminErrorText(Object error, String fallback) =>
-    error is MobileSessionException ? error.message : fallback;
+/// The Arabic sentence for [error], or [fallback] when the exception
+/// carries nothing a member should read: an empty message rendered a
+/// blank error card, and a bare snake_case server code (`not_found`)
+/// is a code, not a sentence — the repository translates the codes it
+/// knows, so one reaching a screen untranslated must not leak raw.
+String adminErrorText(Object error, String fallback) {
+  if (error is! MobileSessionException) return fallback;
+  final message = error.message.trim();
+  if (message.isEmpty || RegExp(r'^[a-z][a-z0-9_]*$').hasMatch(message)) {
+    return fallback;
+  }
+  return message;
+}
+
+/// A waiting/platform counter as it may be shown. The server counts
+/// rows, so a negative value is a malformed payload, not a fact: it
+/// used to print «-3 منتظر» (and be spoken that way) while the badge
+/// logic hid it. Null stays null — unknown is not zero.
+int? adminDisplayCount(int? count) =>
+    count == null ? null : (count < 0 ? 0 : count);
 
 /// Whether [error] is the server saying this account is not an admin:
 /// the raw code before translation, or the translated sentence the
@@ -60,7 +79,12 @@ String adminErrorText(Object error, String fallback) =>
 /// screen itself.
 bool isAdminAccessLost(Object error) =>
     error is MobileSessionException &&
-    (error.message == 'admin_required' ||
+    // The stable code rides in `code`, not the Arabic message (see
+    // adminErrorCode in the repository): reading the message alone
+    // missed a demotion whose sentence was worded any other way.
+    (error.code == 'admin_required' ||
+        error.code == 'forbidden' ||
+        error.message == 'admin_required' ||
         error.message == 'forbidden' ||
         error.message.startsWith('الصلاحية الإدارية مطلوبة'));
 
@@ -349,18 +373,19 @@ class AdminQueueHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
+    final shown = adminDisplayCount(count);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
           children: [
             Expanded(child: Text(title, style: QsType.hero(t))),
-            if (count != null) ...[
+            if (shown != null) ...[
               const SizedBox(width: QsSpace.sm),
               QsPill(
-                label: count == 0 ? 'لا شيء منتظر' : '$count منتظر',
-                tone: count == 0 ? QsPillTone.brass : QsPillTone.brick,
-                filled: count != 0,
+                label: shown == 0 ? 'لا شيء منتظر' : '$shown منتظر',
+                tone: shown == 0 ? QsPillTone.brass : QsPillTone.brick,
+                filled: shown != 0,
               ),
             ],
           ],
@@ -393,7 +418,9 @@ class AdminFact extends StatelessWidget {
                 style: QsType.micro(t).copyWith(fontWeight: FontWeight.w800)),
           ),
           Expanded(
-            child: Text(value,
+            // An empty fact (a blank member note, a missing email)
+            // rendered as a label over nothing; say it is missing.
+            child: Text(value.trim().isEmpty ? 'غير مذكور' : value,
                 style: QsType.small(t).copyWith(color: t.ink, height: 1.45)),
           ),
         ],
@@ -402,9 +429,41 @@ class AdminFact extends StatelessWidget {
   }
 }
 
+/// One admin sheet at a time, across confirm/reason/receipt. The
+/// sheets are modal once open, but a fast double tap on the button
+/// behind one (approve, reject, receipt) used to stack a second copy
+/// before the first had mounted: answering the top one ran the action
+/// while its twin still waited underneath, ready to run it again.
+/// The second call is refused as a cancel instead.
+bool _adminSheetOpen = false;
+
 /// Confirm-before-it-counts sheet. Returns true only on the explicit
 /// confirm tap; dismissing is a no.
 Future<bool> showAdminConfirm(
+  BuildContext context, {
+  required String title,
+  required String body,
+  required String confirmLabel,
+  IconData icon = Icons.verified_rounded,
+  bool danger = false,
+}) async {
+  if (_adminSheetOpen) return false;
+  _adminSheetOpen = true;
+  try {
+    return await _showAdminConfirm(
+      context,
+      title: title,
+      body: body,
+      confirmLabel: confirmLabel,
+      icon: icon,
+      danger: danger,
+    );
+  } finally {
+    _adminSheetOpen = false;
+  }
+}
+
+Future<bool> _showAdminConfirm(
   BuildContext context, {
   required String title,
   required String body,
@@ -466,16 +525,22 @@ Future<String?> showAdminReason(
   required String body,
   required String confirmLabel,
   required String hint,
-}) {
-  return QsSheet.show<String>(
-    context,
-    builder: (_) => _AdminReasonSheet(
-      title: title,
-      body: body,
-      confirmLabel: confirmLabel,
-      hint: hint,
-    ),
-  );
+}) async {
+  if (_adminSheetOpen) return null;
+  _adminSheetOpen = true;
+  try {
+    return await QsSheet.show<String>(
+      context,
+      builder: (_) => _AdminReasonSheet(
+        title: title,
+        body: body,
+        confirmLabel: confirmLabel,
+        hint: hint,
+      ),
+    );
+  } finally {
+    _adminSheetOpen = false;
+  }
 }
 
 class _AdminReasonSheet extends StatefulWidget {
@@ -585,6 +650,25 @@ Future<void> showAdminReceipt(
   required String id,
   required String title,
 }) async {
+  // Claimed before the fetch, not when the sheet mounts: a double
+  // tap fetched twice and stacked two receipt sheets.
+  if (_adminSheetOpen) return;
+  _adminSheetOpen = true;
+  try {
+    await _showAdminReceipt(context,
+        repository: repository, kind: kind, id: id, title: title);
+  } finally {
+    _adminSheetOpen = false;
+  }
+}
+
+Future<void> _showAdminReceipt(
+  BuildContext context, {
+  required QuizSpaceRepository repository,
+  required String kind,
+  required String id,
+  required String title,
+}) async {
   final ownerUid = repository.currentUser?.uid ?? '';
   String receipt;
   try {
@@ -653,14 +737,63 @@ Future<void> showAdminReceipt(
   );
 }
 
-class _ReceiptImage extends StatelessWidget {
+/// Decodes a `data:image/...;base64,` receipt, or null when it is
+/// not one this viewer can honestly show. The stored value is server
+/// data: it arrives with line breaks, URL-safe alphabets and missing
+/// padding from some upload paths (all of which the strict decoder
+/// rejected as a broken image), as an SVG the raster viewer cannot
+/// draw, as a percent-encoded payload with no `;base64` marker, and —
+/// worst — at a size no phone should decode into memory. Each of
+/// those reads as the broken-image note instead of a crash or a
+/// multi-megabyte decode on every rebuild.
+Uint8List? decodeAdminReceiptDataUrl(String receipt) {
+  const maxBytes = 12 * 1024 * 1024;
+  final value = receipt.trim();
+  if (!value.toLowerCase().startsWith('data:image/')) return null;
+  final comma = value.indexOf(',');
+  if (comma < 0) return null;
+  final header = value.substring(5, comma).toLowerCase();
+  if (!header.endsWith(';base64')) return null;
+  if (header.split(';').first == 'image/svg+xml') return null;
+  var payload = value
+      .substring(comma + 1)
+      .replaceAll(RegExp(r'\s'), '')
+      .replaceAll('-', '+')
+      .replaceAll('_', '/');
+  if (payload.isEmpty || payload.length > ((maxBytes + 2) ~/ 3) * 4) {
+    return null;
+  }
+  final remainder = payload.length % 4;
+  if (remainder == 1) return null;
+  if (remainder != 0) {
+    payload = payload.padRight(payload.length + 4 - remainder, '=');
+  }
+  try {
+    final bytes = base64Decode(payload);
+    return bytes.isEmpty || bytes.length > maxBytes ? null : bytes;
+  } catch (_) {
+    return null;
+  }
+}
+
+class _ReceiptImage extends StatefulWidget {
   const _ReceiptImage({required this.receipt});
 
   final String receipt;
 
   @override
+  State<_ReceiptImage> createState() => _ReceiptImageState();
+}
+
+class _ReceiptImageState extends State<_ReceiptImage> {
+  /// Decoded once at mount: decoding in build re-ran base64 over the
+  /// whole receipt on every rebuild (zoom, theme, keyboard).
+  late final Uint8List? _bytes = decodeAdminReceiptDataUrl(widget.receipt);
+
+  @override
   Widget build(BuildContext context) {
     final t = context.qs;
+    final receipt = widget.receipt.trim();
     Widget broken() => Container(
           height: 220,
           color: t.paperDeep,
@@ -672,16 +805,11 @@ class _ReceiptImage extends StatelessWidget {
             style: QsType.small(t).copyWith(height: 1.5),
           ),
         );
-    if (receipt.startsWith('data:image/')) {
-      final comma = receipt.indexOf(',');
-      if (comma < 0) return broken();
-      try {
-        final bytes = base64Decode(receipt.substring(comma + 1));
-        return Image.memory(bytes,
-            fit: BoxFit.contain, errorBuilder: (_, __, ___) => broken());
-      } catch (_) {
-        return broken();
-      }
+    if (receipt.toLowerCase().startsWith('data:')) {
+      final bytes = _bytes;
+      if (bytes == null) return broken();
+      return Image.memory(bytes,
+          fit: BoxFit.contain, errorBuilder: (_, __, ___) => broken());
     }
     if (isAdminReceiptUrl(receipt)) {
       return Image.network(receipt,

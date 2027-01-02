@@ -31,6 +31,12 @@ class _AdminEssayQueueScreenState extends State<AdminEssayQueueScreen> {
   /// context, locked (see AdminStaleBanner).
   bool _stale = false;
 
+  /// A detail route is already opening/open: a double tap used to
+  /// stack two detail screens for the same attempt, each able to
+  /// submit a grade.
+  bool _opening = false;
+  int _loadGeneration = 0;
+
   @override
   void initState() {
     super.initState();
@@ -38,6 +44,12 @@ class _AdminEssayQueueScreenState extends State<AdminEssayQueueScreen> {
   }
 
   Future<void> _load() async {
+    final generation = ++_loadGeneration;
+    final uid = widget.repository.currentUser?.uid ?? '';
+    bool current() =>
+        mounted &&
+        generation == _loadGeneration &&
+        (widget.repository.currentUser?.uid ?? '') == uid;
     if (_attempts.isEmpty) {
       setState(() {
         _loading = true;
@@ -46,15 +58,21 @@ class _AdminEssayQueueScreenState extends State<AdminEssayQueueScreen> {
     }
     try {
       final attempts = await widget.repository.loadAdminEssayQueue();
-      if (mounted) {
+      if (current()) {
         setState(() {
-          _attempts = attempts;
+          // Empty/duplicated completion ids cannot be graded safely.
+          final seen = <String>{};
+          _attempts = attempts
+              .where((row) =>
+                  row.completionId.trim().isNotEmpty &&
+                  seen.add(row.completionId))
+              .toList(growable: false);
           _error = null;
           _stale = false;
         });
       }
     } catch (error) {
-      if (mounted) {
+      if (current()) {
         setState(() {
           _error = adminErrorText(error,
               'تعذر تحميل قائمة التصحيح. اسحب لتحت أو اضغط إعادة المحاولة.');
@@ -62,21 +80,33 @@ class _AdminEssayQueueScreenState extends State<AdminEssayQueueScreen> {
         });
       }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (current()) setState(() => _loading = false);
     }
   }
 
   Future<void> _open(AdminEssayAttempt attempt) async {
-    final graded = await Navigator.of(context).push<bool>(QsRoute<bool>(
-      builder: (_) => AdminEssayDetailScreen(
-          repository: widget.repository, attempt: attempt),
-    ));
-    if (graded == true && mounted) {
-      setState(() => _attempts = _attempts
-          .where((row) => row.completionId != attempt.completionId)
-          .toList(growable: false));
+    if (_opening || _stale || attempt.completionId.trim().isEmpty) return;
+    final uid = widget.repository.currentUser?.uid ?? '';
+    setState(() => _opening = true);
+    try {
+      final graded = await Navigator.of(context).push<bool>(QsRoute<bool>(
+        builder: (_) => AdminEssayDetailScreen(
+            repository: widget.repository, attempt: attempt),
+      ));
+      // Account switched while grading: do not apply the result or
+      // reload the queue under the new account from this screen.
+      if (!mounted || (widget.repository.currentUser?.uid ?? '') != uid) {
+        return;
+      }
+      if (graded == true) {
+        setState(() => _attempts = _attempts
+            .where((row) => row.completionId != attempt.completionId)
+            .toList(growable: false));
+      }
+      await _load();
+    } finally {
+      if (mounted) setState(() => _opening = false);
     }
-    if (mounted) await _load();
   }
 
   @override
@@ -140,8 +170,7 @@ class _AdminEssayQueueScreenState extends State<AdminEssayQueueScreen> {
                             index: i + 1,
                             child: _AttemptCard(
                               attempt: _attempts[i],
-                              onTap:
-                                  _stale ? null : () => _open(_attempts[i]),
+                              onTap: _stale ? null : () => _open(_attempts[i]),
                             ),
                           ),
                           if (i < _attempts.length - 1)
@@ -204,16 +233,14 @@ class _AttemptCard extends StatelessWidget {
             children: [
               QsPill(
                   label:
-                      'الموضوعي ${attempt.score} من ${attempt.totalQuestions}',
+                      'الموضوعي ${adminEssayScoreLabel(attempt.score, attempt.totalQuestions)}',
                   tone: QsPillTone.neutral),
               QsPill(
-                  label: attempt.essayCount == 1
-                      ? 'سؤال مقالي واحد'
-                      : '${attempt.essayCount} أسئلة مقالية',
+                  label: adminEssayCountLabel(attempt.essayCount),
                   tone: QsPillTone.brass),
               if (attempt.isGuest)
                 const QsPill(label: 'زائر', tone: QsPillTone.ink),
-              if (attempt.attemptNumber != null)
+              if (attempt.attemptNumber != null && attempt.attemptNumber! > 0)
                 QsPill(
                     label: 'المحاولة ${attempt.attemptNumber}',
                     tone: QsPillTone.neutral),
@@ -258,6 +285,15 @@ class _AdminEssayDetailScreenState extends State<AdminEssayDetailScreen> {
   bool _stale = false;
   String? _scoreError;
 
+  /// Confirm sheet up, claimed before it: _submitting alone claimed
+  /// only after the sheet, so stacked confirms could grade twice.
+  bool _confirming = false;
+  int _loadGeneration = 0;
+
+  /// The score field was seeded from the server once; a later
+  /// refresh must not wipe a grade the admin already typed.
+  bool _scoreSeeded = false;
+
   @override
   void initState() {
     super.initState();
@@ -273,6 +309,12 @@ class _AdminEssayDetailScreenState extends State<AdminEssayDetailScreen> {
   }
 
   Future<void> _load() async {
+    final generation = ++_loadGeneration;
+    final uid = widget.repository.currentUser?.uid ?? '';
+    bool current() =>
+        mounted &&
+        generation == _loadGeneration &&
+        (widget.repository.currentUser?.uid ?? '') == uid;
     setState(() {
       _loading = true;
       _error = null;
@@ -280,18 +322,22 @@ class _AdminEssayDetailScreenState extends State<AdminEssayDetailScreen> {
     try {
       final detail = await widget.repository.loadAdminEssayDetail(
           widget.attempt.completionId, widget.attempt.isGuest);
-      if (mounted) {
+      if (current()) {
         setState(() {
           _detail = detail;
           _stale = false;
-          _scoreController.text = '${detail.attempt.score}';
+          if (!_scoreSeeded) {
+            _scoreSeeded = true;
+            _scoreController.text =
+                '${adminEssayClampedScore(detail.attempt.score, detail.attempt.totalQuestions)}';
+          }
           if (_feedbackController.text.isEmpty) {
             _feedbackController.text = detail.creatorFeedback;
           }
         });
       }
     } catch (error) {
-      if (mounted) {
+      if (current()) {
         setState(() {
           _error =
               adminErrorText(error, 'تعذر فتح المحاولة دي. ارجع وحاول تاني.');
@@ -299,36 +345,53 @@ class _AdminEssayDetailScreenState extends State<AdminEssayDetailScreen> {
         });
       }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (current()) setState(() => _loading = false);
     }
   }
 
   Future<void> _submit() async {
     final detail = _detail;
-    if (detail == null || _submitting) return;
-    final total = detail.attempt.totalQuestions;
-    final awarded = int.tryParse(_scoreController.text.trim());
-    if (awarded == null || awarded < 0 || awarded > total) {
-      setState(() => _scoreError = 'الدرجة لازم تكون رقمًا من 0 إلى $total.');
+    if (detail == null || _submitting || _confirming || _stale) return;
+    if (!detail.isPending || detail.attempt.completionId.trim().isEmpty) {
       return;
     }
-    setState(() => _scoreError = null);
-    final confirmed = await showAdminConfirm(
-      context,
-      title: 'رصد الدرجة النهائية؟',
-      body:
-          'درجة ${detail.attempt.takerName} في «${detail.attempt.quizTitle}» هتبقى $awarded من $total، وهيوصله إشعار بالنتيجة. الرصد ده نهائي ومش هيتكرر.',
-      confirmLabel: 'ارصد الدرجة',
-      icon: Icons.rate_review_rounded,
-    );
-    if (!confirmed || !mounted) return;
-    setState(() => _submitting = true);
+    final total = detail.attempt.totalQuestions;
+    final error = adminEssayGradeError(_scoreController.text, total);
+    if (error != null) {
+      setState(() => _scoreError = error);
+      return;
+    }
+    final awarded = int.parse(_scoreController.text.trim());
+    final uid = widget.repository.currentUser?.uid ?? '';
+    setState(() {
+      _scoreError = null;
+      _confirming = true;
+    });
     try {
+      final confirmed = await showAdminConfirm(
+        context,
+        title: 'رصد الدرجة النهائية؟',
+        body:
+            'درجة ${detail.attempt.takerName} في «${detail.attempt.quizTitle}» هتبقى $awarded من $total، وهيوصله إشعار بالنتيجة. الرصد ده نهائي ومش هيتكرر.',
+        confirmLabel: 'ارصد الدرجة',
+        icon: Icons.rate_review_rounded,
+      );
+      // Re-check after the sheet: a refresh may have marked the
+      // attempt graded/stale, or the account may have switched,
+      // while the confirm was up.
+      if (!confirmed ||
+          !mounted ||
+          _stale ||
+          _detail?.isPending != true ||
+          (widget.repository.currentUser?.uid ?? '') != uid) {
+        return;
+      }
+      setState(() => _submitting = true);
       await widget.repository.gradeAdminEssay(
         completionId: detail.attempt.completionId,
         isGuest: detail.attempt.isGuest,
         awardedScore: awarded,
-        feedback: _feedbackController.text,
+        feedback: _feedbackController.text.trim(),
       );
       if (!mounted) return;
       adminSnack(context, 'اتصححت المحاولة واترصدت الدرجة $awarded من $total.');
@@ -339,7 +402,12 @@ class _AdminEssayDetailScreenState extends State<AdminEssayDetailScreen> {
             adminErrorText(error, 'تعذر رصد الدرجة دلوقتي. جرّب تاني.'));
       }
     } finally {
-      if (mounted) setState(() => _submitting = false);
+      if (mounted) {
+        setState(() {
+          _submitting = false;
+          _confirming = false;
+        });
+      }
     }
   }
 
@@ -357,12 +425,12 @@ class _AdminEssayDetailScreenState extends State<AdminEssayDetailScreen> {
       onRefresh: _loading ? null : _load,
       child: _loading && detail == null
           ? const AdminQueueSkeleton(label: 'نفتح المحاولة…')
-          : _error != null && detail == null
+          : detail == null
               ? Padding(
                   padding: const EdgeInsets.all(QsSpace.page),
                   child: QsErrorState(
                     title: 'المحاولة ما اتفتحتش',
-                    body: _error!,
+                    body: _error ?? 'تعذر فتح المحاولة دي. ارجع وحاول تاني.',
                     onRetry: _load,
                   ),
                 )
@@ -373,7 +441,7 @@ class _AdminEssayDetailScreenState extends State<AdminEssayDetailScreen> {
                     QsRise(
                       index: 0,
                       child: AdminQueueHeader(
-                        title: detail!.attempt.takerName,
+                        title: detail.attempt.takerName,
                         body:
                             '${detail.attempt.quizTitle} — إجابات مقالية مستنية درجة نهائية، والدرجة الموضوعية الحالية مكتوبة في نموذج الرصد تحت.',
                       ),
@@ -429,8 +497,8 @@ class _AdminEssayDetailScreenState extends State<AdminEssayDetailScreen> {
                           scoreController: _scoreController,
                           feedbackController: _feedbackController,
                           scoreError: _scoreError,
-                          submitting: _submitting,
-                          locked: _stale,
+                          submitting: _submitting || _confirming,
+                          locked: _stale || detail.attempt.totalQuestions <= 0,
                           onSubmit: _submit,
                         ),
                       ),
@@ -680,4 +748,32 @@ class _GradeForm extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Objective score clamped into its own total for display/seeding;
+/// malformed payloads carried negative or over-total scores.
+int adminEssayClampedScore(int score, int total) =>
+    total <= 0 ? 0 : score.clamp(0, total);
+
+String adminEssayScoreLabel(int score, int total) => total <= 0
+    ? 'غير مسجلة'
+    : '${adminEssayClampedScore(score, total)} من $total';
+
+String adminEssayCountLabel(int count) => count == 1
+    ? 'سؤال مقالي واحد'
+    : count > 1
+        ? '$count أسئلة مقالية'
+        : 'أسئلة مقالية';
+
+/// Arabic validation error for the grade field, or null when valid.
+/// A non-positive total is a malformed attempt, not a 0/0 grade.
+String? adminEssayGradeError(String text, int total) {
+  if (total <= 0) {
+    return 'إجمالي درجات المحاولة مش مسجل، فمش هنقدر نرصد درجة من هنا. راجعها من الموقع.';
+  }
+  final awarded = int.tryParse(text.trim());
+  if (awarded == null || awarded < 0 || awarded > total) {
+    return 'الدرجة لازم تكون رقمًا من 0 إلى $total.';
+  }
+  return null;
 }

@@ -7,6 +7,18 @@ import '../design/qs_widgets.dart';
 import '../models/admin_models.dart';
 import 'admin_widgets.dart';
 
+/// One card per report id, first row wins. A duplicated id in the
+/// server payload rendered two actionable cards for one report:
+/// resolving either removed both, and the twin's confirm could still
+/// be open over a report that no longer existed.
+List<AdminContentReport> dedupeAdminReports(List<AdminContentReport> reports) {
+  final seen = <String>{};
+  return [
+    for (final report in reports)
+      if (seen.add(report.id)) report,
+  ];
+}
+
 /// Content reports queue: open reports with the reported words beside
 /// the complaint. Resolve keeps the content, dismiss closes without
 /// action, and delete removes the post/message in the same server
@@ -30,6 +42,13 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
   bool _stale = false;
   final Set<String> _busy = <String>{};
 
+  /// Bumped by every load and by every successful resolve:
+  /// overlapping refreshes used to land in network order, so an
+  /// older answer could overwrite newer rows — and a refresh that
+  /// started before a resolve could resurrect the resolved report
+  /// (delete button live again) after the server had closed it.
+  int _loadGeneration = 0;
+
   @override
   void initState() {
     super.initState();
@@ -37,6 +56,12 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
   }
 
   Future<void> _load() async {
+    final generation = ++_loadGeneration;
+    final uid = widget.repository.currentUser?.uid ?? '';
+    bool current() =>
+        mounted &&
+        generation == _loadGeneration &&
+        (widget.repository.currentUser?.uid ?? '') == uid;
     if (_reports.isEmpty) {
       setState(() {
         _loading = true;
@@ -45,15 +70,15 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
     }
     try {
       final reports = await widget.repository.loadAdminReportsQueue();
-      if (mounted) {
+      if (current()) {
         setState(() {
-          _reports = reports;
+          _reports = dedupeAdminReports(reports);
           _error = null;
           _stale = false;
         });
       }
     } catch (error) {
-      if (mounted) {
+      if (current()) {
         setState(() {
           _error = adminErrorText(
               error, 'تعذر تحميل البلاغات. اسحب لتحت أو اضغط إعادة المحاولة.');
@@ -61,7 +86,7 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
         });
       }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (current()) setState(() => _loading = false);
     }
   }
 
@@ -70,6 +95,11 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
     required bool reviewed,
     required bool deleteTarget,
   }) async {
+    // Buttons lock while busy/stale, but the lock is only as good as
+    // the tap that read it: refuse here too, so no path (a second
+    // tap racing the rebuild, a stale row) opens a confirm at all.
+    if (_busy.contains(report.id) || _stale) return;
+    final uid = widget.repository.currentUser?.uid ?? '';
     final targetLabel = adminReportTargetLabel(report.targetType);
     final confirmed = await showAdminConfirm(
       context,
@@ -93,6 +123,19 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
       danger: deleteTarget,
     );
     if (!confirmed || !mounted) return;
+    // The sheet was open while the world moved: a refresh failed
+    // (rows stale, buttons locked), another admin closed this
+    // report, or the account changed. The confirm the admin tapped
+    // described the old rows, so it must not execute against the new
+    // state — above all not the irreversible delete.
+    if (_busy.contains(report.id) ||
+        _stale ||
+        (widget.repository.currentUser?.uid ?? '') != uid ||
+        !_reports.any((row) => row.id == report.id)) {
+      adminSnack(context,
+          'البلاغ ده اتغيّر وانت بتأكد، فمفيش حاجة اتنفذت. حدّث القائمة وراجعه من جديد.');
+      return;
+    }
     setState(() => _busy.add(report.id));
     try {
       final deleted = await widget.repository.resolveAdminReport(
@@ -101,6 +144,10 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
         deleteTarget: deleteTarget,
       );
       if (!mounted) return;
+      // Invalidate any refresh still in flight from before the
+      // resolve: its snapshot still holds this report.
+      _loadGeneration++;
+      if ((widget.repository.currentUser?.uid ?? '') != uid) return;
       setState(() => _reports =
           _reports.where((row) => row.id != report.id).toList(growable: false));
       adminSnack(
@@ -114,7 +161,7 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
                 : 'اتجاهل البلاغ واتقفل.',
       );
     } catch (error) {
-      if (mounted) {
+      if (mounted && (widget.repository.currentUser?.uid ?? '') == uid) {
         adminSnack(context,
             adminErrorText(error, 'تعذر حسم البلاغ دلوقتي. جرّب تاني.'));
       }
@@ -226,6 +273,7 @@ class _ReportCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
+    final age = adminRelativeTime(report.createdAt);
     return QsCard(
       borderColor: t.brick,
       child: Column(
@@ -255,10 +303,7 @@ class _ReportCard extends StatelessWidget {
                   ],
                 ),
               ),
-              if (adminRelativeTime(report.createdAt).isNotEmpty)
-                QsPill(
-                    label: adminRelativeTime(report.createdAt),
-                    tone: QsPillTone.neutral),
+              if (age.isNotEmpty) QsPill(label: age, tone: QsPillTone.neutral),
             ],
           ),
           const SizedBox(height: QsSpace.md),

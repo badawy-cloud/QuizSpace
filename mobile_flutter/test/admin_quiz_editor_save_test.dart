@@ -72,6 +72,9 @@ class _StubRepository extends QuizSpaceRepository {
 }
 
 Future<void> _openEditor(WidgetTester tester, QuizSpaceRepository repository) async {
+  // The editor sits behind AdminAccessGuard, which fails closed until a
+  // confirmed admin answer is noted; this harness is the confirmed admin.
+  repository.noteAdminAccess('', true);
   // A phone-sized surface, so the editor's save row is laid out and tappable.
   tester.view.physicalSize = const Size(1080, 2400);
   tester.view.devicePixelRatio = 1.0;

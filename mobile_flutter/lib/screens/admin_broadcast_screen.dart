@@ -81,6 +81,10 @@ class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
         setState(() {
           _settings = settings;
           _settingsStale = false;
+          // A successful admin read proves access again: without
+          // this, one transient forbidden locked the form for the
+          // life of the screen even after the retry succeeded.
+          _accessLost = false;
         });
       }
     } catch (error) {
@@ -98,10 +102,9 @@ class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
   }
 
   Future<void> _send() async {
-    final title = _titleController.text.trim();
-    final body = _bodyController.text.trim();
-    if (title.isEmpty ||
-        body.isEmpty ||
+    final title = adminBroadcastCleanText(_titleController.text);
+    final body = adminBroadcastCleanText(_bodyController.text);
+    if (!adminBroadcastReady(title, body) ||
         _sending ||
         _confirmingSend ||
         _accessLost) {
@@ -138,9 +141,15 @@ class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
       if (!mounted || (widget.repository.currentUser?.uid ?? '') != uid) {
         return;
       }
-      _titleController.clear();
-      _bodyController.clear();
-      adminSnack(context, 'اتبعت الإشعار ووصل لـ$recipients عضو.');
+      // Only clear the draft that was sent: text typed while the
+      // send was in flight is a new draft, not this broadcast.
+      if (adminBroadcastDraftUnchanged(_titleController.text, title)) {
+        _titleController.clear();
+      }
+      if (adminBroadcastDraftUnchanged(_bodyController.text, body)) {
+        _bodyController.clear();
+      }
+      adminSnack(context, adminBroadcastRecipientsLabel(recipients));
     } catch (error) {
       if (mounted && (widget.repository.currentUser?.uid ?? '') == uid) {
         if (isAdminAccessLost(error)) setState(() => _accessLost = true);
@@ -159,7 +168,6 @@ class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
     // Claimed before the sheet, like the broadcast: stacked confirms
     // flipped maintenance twice.
     final uid = widget.repository.currentUser?.uid ?? '';
-    _settingsGeneration++;
     setState(() => _confirmingToggle = true);
     final confirmed = await showAdminConfirm(
       context,
@@ -178,6 +186,11 @@ class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
       if (mounted) setState(() => _confirmingToggle = false);
       return;
     }
+    // Invalidate reads started before the toggle only now that it
+    // will really run: bumping before the sheet meant a cancelled
+    // confirm stranded an in-flight load (its finally could no
+    // longer clear the loading state).
+    _settingsGeneration++;
     setState(() {
       _confirmingToggle = false;
       _toggling = true;
@@ -187,7 +200,12 @@ class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
       if (!mounted || (widget.repository.currentUser?.uid ?? '') != uid) {
         return;
       }
-      setState(() => _settings = settings);
+      setState(() {
+        _settings = settings;
+        _settingsLoading = false;
+        _settingsStale = false;
+        _accessLost = false;
+      });
       adminSnack(
           context,
           settings.maintenanceMode
@@ -271,14 +289,15 @@ class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
                 ValueListenableBuilder<TextEditingValue>(
               valueListenable: _bodyController,
               builder: (context, bodyValue, _) {
-                final ready = titleValue.text.trim().isNotEmpty &&
-                    bodyValue.text.trim().isNotEmpty;
+                final ready = adminBroadcastReady(
+                    adminBroadcastCleanText(titleValue.text),
+                    adminBroadcastCleanText(bodyValue.text));
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     TextField(
                       controller: _titleController,
-                      enabled: !_accessLost,
+                      enabled: !_accessLost && !_sending,
                       maxLength: 120,
                       style:
                           QsType.body(t).copyWith(fontWeight: FontWeight.w800),
@@ -286,12 +305,12 @@ class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
                           label: 'عنوان الإشعار',
                           hint: 'مثال: تحديث جديد وصل',
                           counter: qsIsolate(
-                              '${titleValue.text.trim().length} / 120')),
+                              '${adminBroadcastCleanText(titleValue.text).length} / 120')),
                     ),
                     const SizedBox(height: QsSpace.sm),
                     TextField(
                       controller: _bodyController,
-                      enabled: !_accessLost,
+                      enabled: !_accessLost && !_sending,
                       maxLines: 4,
                       minLines: 3,
                       maxLength: 800,
@@ -300,7 +319,7 @@ class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
                           label: 'نص الإشعار',
                           hint: 'اكتب الخبر باختصار، سطرين يكفوا.',
                           counter: qsIsolate(
-                              '${bodyValue.text.trim().length} / 800')),
+                              '${adminBroadcastCleanText(bodyValue.text).length} / 800')),
                     ),
                     const SizedBox(height: QsSpace.md),
                     QsPrimaryButton(
@@ -432,3 +451,31 @@ class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
     );
   }
 }
+
+/// Strips invisible/bidi control characters and trims. Trim alone
+/// let a title of zero-width spaces count as content and broadcast
+/// an apparently empty notification to every member.
+String adminBroadcastCleanText(String raw) => raw
+    .replaceAll(RegExp('[\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]'), '')
+    .trim();
+
+/// Sendable only with visible title and body inside the field caps
+/// (the caps count raw text, so cleaned text is checked again).
+bool adminBroadcastReady(String title, String body) {
+  final cleanTitle = adminBroadcastCleanText(title);
+  final cleanBody = adminBroadcastCleanText(body);
+  return cleanTitle.isNotEmpty &&
+      cleanBody.isNotEmpty &&
+      cleanTitle.length <= 120 &&
+      cleanBody.length <= 800;
+}
+
+/// Whether the field still holds exactly the text that was sent.
+bool adminBroadcastDraftUnchanged(String current, String sent) =>
+    adminBroadcastCleanText(current) == sent;
+
+/// Recipients line; an implausible count is not shown as fact.
+String adminBroadcastRecipientsLabel(int recipients) =>
+    recipients >= 0 && recipients <= 10000000
+        ? 'اتبعت الإشعار ووصل لـ$recipients عضو.'
+        : 'اتبعت الإشعار لكل الأعضاء.';

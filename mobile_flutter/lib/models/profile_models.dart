@@ -59,14 +59,25 @@ class QuizModel {
 
   factory QuizModel.fromMap(Map<String, dynamic> map) {
     return QuizModel(
-      id: (map['id'] ?? '').toString(),
-      title: (map['title'] ?? 'اختبار بدون اسم').toString(),
-      description: (map['description'] ?? '').toString(),
-      creatorName: (map['creator_name'] ?? map['creatorName'] ?? '').toString(),
-      creatorId: (map['creator_id'] ?? map['creatorId'] ?? '').toString(),
-      category: (map['category'] ?? 'عام').toString(),
+      // Scalar text only: a map/list in a text column used to stringify
+      // into a bogus id («{...}») or title instead of reading as absent.
+      id: _asScalarText(map['id']),
+      title: _asScalarText(map['title']).isEmpty
+          ? 'اختبار بدون اسم'
+          : _asScalarText(map['title']),
+      description: _asScalarText(map['description']),
+      creatorName:
+          _asScalarText(map['creator_name'] ?? map['creatorName']),
+      creatorId: _asScalarText(map['creator_id'] ?? map['creatorId']),
+      category: _asScalarText(map['category']).isEmpty
+          ? 'عام'
+          : _asScalarText(map['category']),
       totalPlays: _asInt(map['total_plays'] ?? map['totalPlays']),
-      averageRating: _asDouble(map['avg_rating'] ?? map['averageRating']),
+      // Ratings are a 0-5 scale; a NaN or a 999 from a malformed row
+      // must not print as the quiz's rating.
+      averageRating: _asDouble(map['avg_rating'] ?? map['averageRating'])
+          .clamp(0, 5)
+          .toDouble(),
       questionsCount: _asInt(
         // The column is `question_count` (singular). Reading only the
         // plural spellings left every card and the home «سؤال محفوظ»
@@ -79,13 +90,16 @@ class QuizModel {
       ),
       timeLimit: _asInt(map['time_limit'] ?? map['timeLimit']),
       creatorPhotoUrl:
-          (map['creator_photo_url'] ?? map['creatorPhotoUrl'] ?? '').toString(),
+          _asText(map['creator_photo_url'] ?? map['creatorPhotoUrl']),
       creatorCustomId:
-          (map['creator_custom_id'] ?? map['creatorCustomId'] ?? '').toString(),
+          _asScalarText(map['creator_custom_id'] ?? map['creatorCustomId']),
       coverUrl: (map['cover_url'] ?? map['coverUrl'] ?? '').toString().trim(),
+      // Only real string tags: a null entry used to become the literal
+      // tag «null», and a nested map became «{...}».
       tags: map['tags'] is List
           ? (map['tags'] as List)
-              .map((tag) => tag.toString().trim())
+              .whereType<String>()
+              .map((tag) => tag.trim())
               .where((tag) => tag.isNotEmpty)
               .toList(growable: false)
           : const [],
@@ -281,10 +295,10 @@ class ProfileModel {
   }) {
     return ProfileModel(
       id: id,
-      name: (user['name'] ?? '').toString(),
-      customId: (user['custom_id'] ?? '').toString(),
-      bio: (user['bio'] ?? '').toString(),
-      location: (user['location'] ?? '').toString(),
+      name: _asScalarText(user['name']),
+      customId: _asScalarText(user['custom_id']),
+      bio: _asScalarText(user['bio']),
+      location: _asScalarText(user['location']),
       photoUrl: _asText(user['photo_url']),
       // An older server (or an older device cache) sends no cover at all:
       // missing, null and non-string values all read as "no cover", never
@@ -298,7 +312,10 @@ class ProfileModel {
       activeVerificationBadgeId: _asText(user['active_verification_badge_id']),
       // Privilege flags grant only on an exact boolean true: a
       // stringified or numeric copy must never promote an account.
-      isPremium: user['is_premium'] == true,
+      // An expired membership must not lift the gate even when the
+      // boolean was never flipped back: when the row carries an expiry
+      // and it has passed (or cannot be read at all), premium is off.
+      isPremium: user['is_premium'] == true && _premiumStillValid(user),
       isFounder: user['is_founder'] == true,
       isAdmin: user['is_admin'] == true,
       // Suspension is the mirror image: it restricts, so its truthy
@@ -333,8 +350,9 @@ class TakerModel {
 
   factory TakerModel.fromMap(Map<String, dynamic> map) {
     return TakerModel(
-      name:
-          (map['taker_name'] ?? map['takerName'] ?? 'عضو بدون اسم').toString(),
+      name: _asScalarText(map['taker_name'] ?? map['takerName']).isEmpty
+          ? 'عضو بدون اسم'
+          : _asScalarText(map['taker_name'] ?? map['takerName']),
       score: _asInt(map['best_score'] ?? map['score']),
       totalQuestions: _asInt(map['total_questions'] ?? map['totalQuestions']),
       attemptsCount: _asInt(map['attempts_count'] ?? map['attemptNumber'] ?? 1),
@@ -350,13 +368,68 @@ class TakerModel {
 String _asText(dynamic value) => value is String ? value.trim() : '';
 
 /// A restricting flag (`is_suspended`) as the server or a device
-/// cache may have encoded it: boolean true, numeric 1, or the string
-/// "true" all mean the restriction stands. Everything else — false,
-/// 0, "false", missing — means it does not.
+/// cache may have encoded it: boolean true, a non-zero number, or the
+/// strings "true"/"1"/"yes" all mean the restriction stands — the
+/// string "1" used to read as «not suspended» and fail open.
+/// Everything else — false, 0, "false", missing — means it does not.
 bool _asRestrictionFlag(dynamic value) =>
     value == true ||
-    value == 1 ||
-    (value is String && value.trim().toLowerCase() == 'true');
+    (value is num && value.isFinite && value != 0) ||
+    (value is String &&
+        const {'true', '1', 'yes'}.contains(value.trim().toLowerCase()));
+
+/// Whether a premium row's own expiry, when it carries one, is still
+/// ahead. No expiry key (the common payload) means the boolean alone
+/// decides. A present-but-unreadable expiry fails closed: a gate must
+/// not lift on a date nobody can parse.
+bool _premiumStillValid(Map<String, dynamic> user) {
+  for (final key in const [
+    'premium_expires_at',
+    'membership_expires_at',
+    'premium_until',
+    'membership_until',
+  ]) {
+    final raw = user[key];
+    if (raw == null) continue;
+    final expiry = _asExpiry(raw);
+    return expiry != null && expiry.isAfter(DateTime.now());
+  }
+  return true;
+}
+
+/// An expiry as an instant: an ISO string, or epoch seconds/millis as
+/// a number or numeric string. Null when it is none of those.
+DateTime? _asExpiry(dynamic value) {
+  if (value is String) {
+    final parsed = DateTime.tryParse(value.trim());
+    if (parsed != null) return parsed;
+    final numeric = double.tryParse(value.trim());
+    return numeric == null ? null : _epochToDate(numeric);
+  }
+  if (value is num) return _epochToDate(value.toDouble());
+  return null;
+}
+
+DateTime? _epochToDate(double value) {
+  if (!value.isFinite || value <= 0) return null;
+  // Below ~1e11 the value is epoch seconds; above it, milliseconds.
+  final millis = value < 1e11 ? value * 1000 : value;
+  return DateTime.fromMillisecondsSinceEpoch(millis.round());
+}
+
+/// A text column that may legitimately arrive as a number (a numeric
+/// id or handle): strings pass trimmed, finite numbers print plainly,
+/// and anything else (null, bool, map, list) reads as absent instead
+/// of stringifying into «{...}» or «null».
+String _asScalarText(dynamic value) {
+  if (value is String) return value.trim();
+  if (value is num && value.isFinite) {
+    return value == value.roundToDouble()
+        ? value.round().toString()
+        : value.toString();
+  }
+  return '';
+}
 
 /// Which profile image an upload is for. The wire names are the edge
 /// function's `kind` values.
@@ -409,17 +482,26 @@ class ProfileImageUpload {
 }
 
 double _asDouble(dynamic value) {
-  if (value is num) return value.toDouble();
-  return double.tryParse(value?.toString() ?? '') ?? 0;
+  final parsed =
+      value is num ? value.toDouble() : double.tryParse('${value ?? ''}'.trim());
+  // «NaN»/«Infinity» parse as doubles too; neither is a rating.
+  if (parsed == null || !parsed.isFinite || parsed < 0) return 0;
+  return parsed;
 }
 
+/// A count/stat column: never negative, never non-finite. `double.nan`
+/// and the string «NaN» used to reach `.round()` and throw out of the
+/// factory, taking the whole profile/quiz list down with one bad row;
+/// a negative count printed as-is (or, for a time limit, read as a
+/// negative duration). Absurd magnitudes cap instead of overflowing.
 int _asInt(dynamic value) {
-  if (value is int) return value;
-  if (value is num) return value.round();
-  // A numeric column can arrive stringified with its decimal point
-  // («120.0»); int.tryParse refuses that and the stat printed zero.
-  final parsed = double.tryParse(value?.toString().trim() ?? '');
-  return parsed == null ? 0 : parsed.round();
+  final parsed = value is num
+      ? value.toDouble()
+      // A numeric column can arrive stringified with its decimal point
+      // («120.0»); int.tryParse refuses that and the stat printed zero.
+      : double.tryParse(value?.toString().trim() ?? '');
+  if (parsed == null || !parsed.isFinite || parsed <= 0) return 0;
+  return parsed > 1e12 ? 1000000000000 : parsed.round();
 }
 
 /// One row of the global leaderboard (public.get_leaderboard).
@@ -448,19 +530,20 @@ class LeaderboardUser {
   final int quizzesSolved;
   final bool isPremium;
 
-  static int _int(dynamic v) =>
-      v is num ? v.toInt() : int.tryParse('${v ?? ''}') ?? 0;
+  // Same hardening as the profile counts: a NaN xp used to throw in
+  // toInt, a stringified «120.0» read as zero, negatives printed.
+  static int _int(dynamic v) => _asInt(v);
 
   factory LeaderboardUser.fromMap(Map<String, dynamic> map) => LeaderboardUser(
-        userId:
-            '${map['user_id'] ?? map['userId'] ?? map['uid'] ?? map['id'] ?? ''}',
-        name: '${map['name'] ?? map['display_name'] ?? ''}'.trim(),
-        customId: '${map['custom_id'] ?? map['customId'] ?? ''}',
+        userId: _asScalarText(
+            map['user_id'] ?? map['userId'] ?? map['uid'] ?? map['id']),
+        name: _asScalarText(map['name'] ?? map['display_name']),
+        customId: _asScalarText(map['custom_id'] ?? map['customId']),
         photoUrl: _asText(map['photo_url'] ?? map['photoUrl']),
         activeFrameId: _asText(map['active_frame_id'] ?? map['activeFrameId']),
         coverUrl: _asText(map['cover_url'] ?? map['coverUrl']),
         xp: _int(map['xp']),
-        accuracy: _int(map['accuracy']),
+        accuracy: _int(map['accuracy']).clamp(0, 100),
         quizzesSolved: _int(map['quizzes_solved'] ?? map['quizzesSolved']),
         isPremium: map['is_premium'] == true || map['isPremium'] == true,
       );

@@ -124,8 +124,13 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
         setState(() {
           _problems = problems;
           _problemsError = null;
+          // Clamp to what is left instead of snapping back to the
+          // first page: fixing questions in the editor shrinks the
+          // list, and the admin returning to it lost their place.
           if (_visibleProblems > problems.length) {
-            _visibleProblems = _problemsPageSize;
+            _visibleProblems = problems.length < _problemsPageSize
+                ? _problemsPageSize
+                : problems.length;
           }
         });
       }
@@ -143,8 +148,17 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
       final queues = await widget.repository.loadAdminQueues();
       if (current()) setState(() => _queues = queues);
     } catch (_) {
-      if (current() && _queues == null) {
-        setState(() => _queues = const AdminQueueCounts());
+      if (current()) {
+        setState(() {
+          if (_queues == null) {
+            _queues = const AdminQueueCounts();
+          } else {
+            // Old waiting counters stay, but labelled stale: they
+            // used to pose as current after a failed refresh while
+            // the overview numbers beside them were fresh.
+            _stale = true;
+          }
+        });
       }
     }
   }
@@ -185,8 +199,9 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
           mode: LaunchMode.externalApplication);
     } catch (_) {
       opened = false;
+    } finally {
+      _opening = false;
     }
-    _opening = false;
     if (!opened && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(
@@ -244,7 +259,14 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
                         QsRise(index: 0, child: _OverviewHeader()),
                         if (_stale) ...[
                           const SizedBox(height: QsSpace.md),
-                          AdminStaleBanner(onRetry: _load),
+                          // This screen's rows stay tappable (the
+                          // queues re-read on open), so the banner
+                          // must not claim locked buttons here.
+                          AdminStaleBanner(
+                            onRetry: _load,
+                            message:
+                                'جزء من التحديث فشل، فبعض الأرقام اللي شايفها من آخر قراءة ناجحة. حدّث قبل ما تعتمد عليها.',
+                          ),
                         ],
                         const SizedBox(height: QsSpace.md),
                         QsRise(
@@ -371,6 +393,9 @@ class _AdminMetric extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
+    // The odometer clamps its digits, but the spoken label used the
+    // raw value: a malformed negative count was announced as-is.
+    final shown = adminDisplayCount(value) ?? 0;
     return QsCard(
       padding: const EdgeInsets.symmetric(
           horizontal: QsSpace.sm, vertical: QsSpace.md),
@@ -383,8 +408,8 @@ class _AdminMetric extends StatelessWidget {
             fit: BoxFit.scaleDown,
             alignment: AlignmentDirectional.centerStart,
             child: QsOdometer(
-              value: value,
-              semanticsLabel: '$label $value',
+              value: shown,
+              semanticsLabel: '$label $shown',
               style: QsType.metric(t).copyWith(fontSize: 23),
             ),
           ),
@@ -400,8 +425,8 @@ class _AdminMetric extends StatelessWidget {
 }
 
 /// One quiz's slice of the visible worklist page.
-class _ProblemGroup {
-  const _ProblemGroup(
+class AdminKeyProblemGroup {
+  const AdminKeyProblemGroup(
       {required this.quizId, required this.title, required this.problems});
 
   final String quizId;
@@ -411,16 +436,20 @@ class _ProblemGroup {
 
 /// Groups the visible page by quiz, first-seen order kept. A quiz whose
 /// problems straddle a page boundary simply heads the next page too.
-List<_ProblemGroup> _groupProblems(List<Map<String, dynamic>> visible) {
-  final groups = <_ProblemGroup>[];
-  final byKey = <String, _ProblemGroup>{};
+/// Ids and titles are trimmed: a whitespace-only id used to head its
+/// own group and open the editor on an id that trims to nothing, and
+/// a padded title split one quiz into two groups.
+List<AdminKeyProblemGroup> groupAdminKeyProblems(
+    List<Map<String, dynamic>> visible) {
+  final groups = <AdminKeyProblemGroup>[];
+  final byKey = <String, AdminKeyProblemGroup>{};
   for (final problem in visible) {
-    final quizId = (problem['quiz_id'] ?? '').toString();
-    final title = (problem['quiz_title'] ?? '').toString();
+    final quizId = (problem['quiz_id'] ?? '').toString().trim();
+    final title = (problem['quiz_title'] ?? '').toString().trim();
     final key = quizId.isNotEmpty ? quizId : title;
     var group = byKey[key];
     if (group == null) {
-      group = _ProblemGroup(quizId: quizId, title: title, problems: []);
+      group = AdminKeyProblemGroup(quizId: quizId, title: title, problems: []);
       byKey[key] = group;
       groups.add(group);
     }
@@ -496,7 +525,7 @@ class _KeyProblemsCard extends StatelessWidget {
     }
 
     final visible = problems.take(visibleCount).toList(growable: false);
-    final groups = _groupProblems(visible);
+    final groups = groupAdminKeyProblems(visible);
     final remaining = problems.length - visible.length;
     return QsCard(
       borderColor: t.brick,
@@ -542,7 +571,11 @@ class _KeyProblemsCard extends StatelessWidget {
             ),
             for (final problem in group.problems)
               _ProblemRow(
-                text: (problem['text'] ?? '').toString(),
+                // A blank question rendered as an empty tappable row
+                // with an empty spoken label.
+                text: (problem['text'] ?? '').toString().trim().isEmpty
+                    ? 'سؤال من غير نص'
+                    : (problem['text'] ?? '').toString().trim(),
                 onTap: () => onOpenQuiz(group.quizId),
               )
           ],
@@ -655,8 +688,10 @@ class _QueuesCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final payments = queues?.paymentsPending;
-    final store = queues?.storeOrdersPending;
+    // Clamp each counter before summing: one malformed negative
+    // used to eat real waiting orders from the other queue.
+    final payments = adminDisplayCount(queues?.paymentsPending);
+    final store = adminDisplayCount(queues?.storeOrdersPending);
     final moneyCount = payments == null && store == null
         ? null
         : (payments ?? 0) + (store ?? 0);
@@ -681,7 +716,7 @@ class _QueuesCard extends StatelessWidget {
             icon: Icons.rate_review_rounded,
             title: 'تصحيح الأسئلة المقالية',
             body: 'إجابات معلّقة مستنية درجة نهائية وملاحظة.',
-            count: queues?.essayPending,
+            count: adminDisplayCount(queues?.essayPending),
             onTap: onOpenEssay,
           ),
           const Divider(),
@@ -697,7 +732,7 @@ class _QueuesCard extends StatelessWidget {
             icon: Icons.flag_rounded,
             title: 'بلاغات المحتوى',
             body: 'منشورات ورسائل مُبلَّغ عنها، بنصها قدامك للحسم.',
-            count: queues?.reportsOpen,
+            count: adminDisplayCount(queues?.reportsOpen),
             onTap: onOpenReports,
           ),
           const Divider(),
