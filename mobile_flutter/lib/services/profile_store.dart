@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:firebase_auth/firebase_auth.dart' as firebase;
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// The last profile the server gave this device, kept as the envelope it sent.
@@ -24,6 +25,34 @@ class ProfileStore {
 
   static String _keyFor(String ownerUid) => '$_keyPrefix$ownerUid';
 
+  /// Every operation runs one at a time, in the order it was asked
+  /// for. A save and sign-out's clearAll used to interleave their
+  /// preference writes, so the save's slot (or its last-owner stamp)
+  /// could land after the clear that was meant to drop it.
+  static Future<void> _chain = Future<void>.value();
+
+  static Future<T> _serialized<T>(Future<T> Function() operation) {
+    final run = _chain.then((_) => operation());
+    _chain = run.then((_) {}, onError: (_) {});
+    return run;
+  }
+
+  /// Whether an envelope stamped with auth uid [ownerUid] may be
+  /// written now. A profile read that was still in flight when its
+  /// account signed out (or the next account signed in) used to save
+  /// on landing: the cleared cache resurrected, and the last-owner
+  /// stamp pointed at the signed-out account. The envelope is only
+  /// filed while its owner is the signed-in account. Before Firebase
+  /// is ready (cold start, tests) there is no session to compare
+  /// against, and the write proceeds as it always did.
+  static bool _ownerMaySave(String ownerUid) {
+    try {
+      return firebase.FirebaseAuth.instance.currentUser?.uid == ownerUid;
+    } catch (_) {
+      return true;
+    }
+  }
+
   /// The account a stored envelope belongs to: the auth uid the repository
   /// stamped on it, falling back to the app uid inside it.
   static String? _ownerOf(Map<String, dynamic> envelope) {
@@ -37,7 +66,10 @@ class ProfileStore {
   /// uid (Firebase has not restored the session yet on a cold start) the
   /// last owner's slot is read; sign-out clears every slot, so a signed-out
   /// device holds nothing for this to find.
-  Future<Map<String, dynamic>?> load({String? ownerUid}) async {
+  Future<Map<String, dynamic>?> load({String? ownerUid}) =>
+      _serialized(() => _load(ownerUid: ownerUid));
+
+  Future<Map<String, dynamic>?> _load({String? ownerUid}) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final owner = (ownerUid ?? prefs.getString(_ownerKey) ?? '').trim();
@@ -57,10 +89,18 @@ class ProfileStore {
     }
   }
 
-  Future<void> save(Map<String, dynamic> envelope) async {
+  Future<void> save(Map<String, dynamic> envelope) =>
+      _serialized(() => _save(envelope));
+
+  Future<void> _save(Map<String, dynamic> envelope) async {
     try {
       final owner = _ownerOf(envelope);
       if (owner == null) return;
+      // Only an explicit auth-uid stamp can be compared with the
+      // session; an app-uid-only envelope (legacy shape, test seeds)
+      // has nothing to compare and saves as before.
+      final authOwner = (envelope['owner_uid'] ?? '').toString().trim();
+      if (authOwner.isNotEmpty && !_ownerMaySave(authOwner)) return;
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_keyFor(owner), jsonEncode(envelope));
       await prefs.setString(_ownerKey, owner);
@@ -72,7 +112,9 @@ class ProfileStore {
 
   /// Drops every account's cached profile. Sign-out calls this: nothing one
   /// account left on the device may be drawn for the next.
-  Future<void> clearAll() async {
+  Future<void> clearAll() => _serialized(_clearAll);
+
+  Future<void> _clearAll() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       for (final key in prefs.getKeys().toList()) {
@@ -90,9 +132,12 @@ class ProfileStore {
   /// the new cover/frame/photo instead of yesterday's. Keys the row does
   /// not carry keep their stored values; with no stored envelope there is
   /// nothing to fold into and the next full read writes one.
-  Future<void> mergeUser(Map<String, dynamic> user, {String? ownerUid}) async {
+  Future<void> mergeUser(Map<String, dynamic> user, {String? ownerUid}) =>
+      _serialized(() => _mergeUser(user, ownerUid: ownerUid));
+
+  Future<void> _mergeUser(Map<String, dynamic> user, {String? ownerUid}) async {
     if (user.isEmpty) return;
-    final stored = await load(ownerUid: ownerUid);
+    final stored = await _load(ownerUid: ownerUid);
     if (stored == null) return;
     final profile = stored['profile'];
     if (profile is! Map) return;
@@ -103,6 +148,6 @@ class ProfileStore {
       ...user,
     };
     stored['profile'] = envelope;
-    await save(stored);
+    await _save(stored);
   }
 }

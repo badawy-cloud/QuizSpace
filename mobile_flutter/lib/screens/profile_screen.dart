@@ -198,6 +198,24 @@ class _ProfileScreenState extends State<ProfileScreen> {
   bool _cancelUpload = false;
   String? _coverNote;
 
+  /// Bumped by every load: only the newest generation may write the
+  /// profile, the error or the admin flag. Overlapping loads (init,
+  /// pull-refresh, returning from the store) used to land in whatever
+  /// order the network answered, so an older read could overwrite a
+  /// newer one — including a stale admin flag.
+  int _loadGeneration = 0;
+
+  /// The auth uid [_profile] was read for. The profile's own id is the
+  /// app uid, which cannot be compared with the session, so the owner
+  /// is tracked beside it: a kept-alive page must never keep drawing
+  /// (or offering the admin door of) the previous account.
+  String _profileOwnerUid = '';
+
+  /// The sign-out flow owns the screen from the confirmation dialog
+  /// until it settles: two taps used to stack two dialogs, and the
+  /// second could fire a second sign-out after the first settled.
+  bool _signOutFlowActive = false;
+
   @override
   void initState() {
     super.initState();
@@ -213,22 +231,51 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   void _onAdminAccessChanged() {
-    final confirmed = widget.repository.confirmedAdminAccess;
-    if (!mounted || confirmed == null || confirmed == _adminConfirmed) {
-      return;
-    }
+    if (!mounted) return;
+    // Null means "no confirmed role for the account signed in now" —
+    // a revocation on sign-out/account switch, or a confirmed answer
+    // that names the previous account. Either way the door closes:
+    // keeping the last true here left a previous admin's door standing
+    // on the next account's page.
+    final confirmed = widget.repository.confirmedAdminAccess ?? false;
+    if (confirmed == _adminConfirmed) return;
     setState(() => _adminConfirmed = confirmed);
   }
 
   Future<void> _load() async {
+    final generation = ++_loadGeneration;
+    // Captured before any await, rechecked after each: a read that
+    // started for one account must not land on whoever signed in next
+    // on this kept-alive page.
+    final uid = widget.repository.currentUser?.uid ?? '';
+    bool superseded() => generation != _loadGeneration;
+    bool accountChanged() => (widget.repository.currentUser?.uid ?? '') != uid;
+    if (uid.isNotEmpty &&
+        _profileOwnerUid.isNotEmpty &&
+        _profileOwnerUid != uid) {
+      // The page is still drawing the previous account: drop it (and
+      // its admin door) before asking for the new account's.
+      setState(() {
+        _profile = null;
+        _profileOwnerUid = '';
+        _adminConfirmed = false;
+        _error = null;
+        _loading = true;
+      });
+    }
     if (_profile == null) {
       // The device's copy first, so a cold start draws the account (cover
       // and frame included) while the server is asked again.
       try {
         final cached = await widget.repository.cachedOwnProfile();
-        if (cached != null && mounted && _profile == null) {
+        if (cached != null &&
+            mounted &&
+            !superseded() &&
+            !accountChanged() &&
+            _profile == null) {
           setState(() {
             _profile = cached;
+            _profileOwnerUid = uid;
             _loading = false;
           });
         }
@@ -236,7 +283,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
         // No cache is a slow start, not a broken one.
       }
     }
-    if (mounted && _profile == null) {
+    if (superseded() || !mounted) return;
+    if (accountChanged()) {
+      // Start over for whoever is signed in now instead of asking the
+      // server as them and filing the answer under this load.
+      if ((widget.repository.currentUser?.uid ?? '').isNotEmpty) {
+        unawaited(_load());
+      }
+      return;
+    }
+    if (_profile == null) {
       setState(() {
         _loading = true;
         _error = null;
@@ -244,17 +300,26 @@ class _ProfileScreenState extends State<ProfileScreen> {
     }
     try {
       final profile = await widget.repository.loadOwnProfile();
-      if (mounted) {
-        setState(() {
-          _profile = profile;
-          _error = null;
-          _adminConfirmed = profile.isAdmin;
-        });
+      if (!mounted || superseded()) return;
+      if (accountChanged()) {
+        if ((widget.repository.currentUser?.uid ?? '').isNotEmpty) {
+          unawaited(_load());
+        }
+        return;
       }
+      setState(() {
+        _profile = profile;
+        _profileOwnerUid = uid;
+        _error = null;
+        _adminConfirmed = profile.isAdmin;
+      });
     } catch (error) {
-      if (mounted && _profile == null) setState(() => _error = error);
+      if (!mounted || superseded() || accountChanged()) return;
+      if (_profile == null) setState(() => _error = error);
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && !superseded() && !accountChanged()) {
+        setState(() => _loading = false);
+      }
     }
   }
 
@@ -269,18 +334,24 @@ class _ProfileScreenState extends State<ProfileScreen> {
       arabicErrorOrFallback(error, fallback);
 
   Future<void> _signOut() async {
-    final confirmed = await QsDialog.show<bool>(
-      context,
-      builder: (dialogContext) => _SignOutConfirm(
-        onCancel: () => Navigator.of(dialogContext).pop(false),
-        onConfirm: () => Navigator.of(dialogContext).pop(true),
-      ),
-    );
-    if (confirmed != true) return;
+    if (_signOutFlowActive) return;
+    _signOutFlowActive = true;
     try {
-      await widget.repository.signOut();
-    } catch (_) {
-      _note('تعذر تسجيل الخروج دلوقتي. جرّب تاني.');
+      final confirmed = await QsDialog.show<bool>(
+        context,
+        builder: (dialogContext) => _SignOutConfirm(
+          onCancel: () => Navigator.of(dialogContext).pop(false),
+          onConfirm: () => Navigator.of(dialogContext).pop(true),
+        ),
+      );
+      if (confirmed != true) return;
+      try {
+        await widget.repository.signOut();
+      } catch (_) {
+        _note('تعذر تسجيل الخروج دلوقتي. جرّب تاني.');
+      }
+    } finally {
+      _signOutFlowActive = false;
     }
   }
 

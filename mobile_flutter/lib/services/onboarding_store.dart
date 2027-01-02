@@ -78,6 +78,12 @@ class OnboardingStore {
     await prefs.setString(_birthdateKey, answers.birthdate);
     if (answers.name.trim().isNotEmpty) {
       await prefs.setString(_pendingNameKey, answers.name.trim());
+    } else {
+      // No name this time means no pending name: leaving an earlier
+      // capture's pending name in place re-stamped it with this
+      // save's email above, so it would rename this account to the
+      // previous sign-up's name on its first verified session.
+      await prefs.remove(_pendingNameKey);
     }
   }
 

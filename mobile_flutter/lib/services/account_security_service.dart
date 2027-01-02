@@ -10,6 +10,8 @@
 import 'package:firebase_auth/firebase_auth.dart' as firebase;
 import 'package:google_sign_in/google_sign_in.dart';
 
+import 'account_security_api.dart';
+
 /// Minimum length from the web policy (`PASSWORD_MIN_LENGTH`).
 const int qsPasswordMinLength = 10;
 
@@ -96,7 +98,11 @@ String accountSecurityErrorMessage(String code, {required String fallback}) {
       'كلمة المرور الحالية غير صحيحة. راجعها وحاول مرة أخرى.',
     'weak-password' => qsPasswordRequirementMessage,
     'requires-recent-login' =>
-      'لأمان حسابك، سجّل خروجك وادخل مرة أخرى ثم غيّر كلمة المرور.',
+      'لأمان حسابك، سجّل خروجك وادخل مرة أخرى ثم حاول مرة أخرى.',
+    'user-mismatch' =>
+      'الحساب اللي اخترته مش هو الحساب المسجّل دخوله. اختار نفس الحساب وحاول مرة أخرى.',
+    'account-exists-with-different-credential' =>
+      'البريد ده مرتبط بطريقة دخول تانية. سجّل دخولك بيها الأول ثم اربط الحساب.',
     'network-request-failed' =>
       'مفيش اتصال بالإنترنت. راجع الشبكة وحاول مرة أخرى.',
     'too-many-requests' =>
@@ -166,7 +172,14 @@ abstract interface class AccountSecurityService {
 }
 
 class FirebaseAccountSecurityService implements AccountSecurityService {
-  const FirebaseAccountSecurityService();
+  const FirebaseAccountSecurityService({
+    Future<void> Function()? revokeOtherSessions,
+  }) : _revokeOtherSessions = revokeOtherSessions;
+
+  /// Ends the account's other device sessions after a password
+  /// change. Injectable for tests; defaults to the account-security
+  /// server's existing `revoke_others` action.
+  final Future<void> Function()? _revokeOtherSessions;
 
   firebase.User? get _user {
     try {
@@ -189,8 +202,33 @@ class FirebaseAccountSecurityService implements AccountSecurityService {
     );
   }
 
+  /// The captured user must still be the signed-in one before a
+  /// sensitive write lands on it: an account switch mid-flow (Google
+  /// picker, re-auth) must not let the write hit either account.
+  void _requireStillSignedIn(String uid) {
+    if (_user?.uid != uid) {
+      throw const AccountSecurityException(
+          'اتغيّر الحساب المسجّل دخوله أثناء العملية. سجّل دخولك بالحساب المطلوب وحاول مرة أخرى.');
+    }
+  }
+
   @override
-  Future<AccountSecurityInfo?> snapshot() async => _infoOf(_user);
+  Future<AccountSecurityInfo?> snapshot() async {
+    final user = _user;
+    if (user == null) return null;
+    try {
+      // Provider data goes stale after linking on another device (or
+      // in a previous session): reload so settings never offers to
+      // add a password/Google link that already exists, or hides one
+      // that was removed.
+      await user.reload();
+    } catch (_) {
+      // Offline: the cached snapshot is still better than none.
+    }
+    final current = _user;
+    if (current == null) return null;
+    return _infoOf(current.uid == user.uid ? user : current);
+  }
 
   @override
   Future<void> changePassword({
@@ -203,13 +241,17 @@ class FirebaseAccountSecurityService implements AccountSecurityService {
       throw const AccountSecurityException(
           'مفيش جلسة دخول نشطة. سجّل دخولك الأول ثم غيّر كلمة المرور.');
     }
+    final uid = user.uid;
     try {
       final credential = firebase.EmailAuthProvider.credential(
         email: email,
         password: currentPassword,
       );
       await user.reauthenticateWithCredential(credential);
+      _requireStillSignedIn(uid);
       await user.updatePassword(newPassword);
+    } on AccountSecurityException {
+      rethrow;
     } on firebase.FirebaseAuthException catch (error) {
       throw AccountSecurityException(accountSecurityErrorMessage(
         error.code,
@@ -218,6 +260,28 @@ class FirebaseAccountSecurityService implements AccountSecurityService {
     } catch (_) {
       throw const AccountSecurityException(
           'تعذر تغيير كلمة المرور الآن. راجع اتصالك وحاول مرة أخرى.');
+    }
+    // A password change that leaves every other device signed in does
+    // not lock out whoever prompted the change. End the other device
+    // sessions through the server's existing revoke_others action.
+    // If that leg fails the password has still changed, so say exactly
+    // that instead of a plain failure the member would retry with the
+    // old password. A security service that is not switched on (or a
+    // build without its configuration) has no device sessions to end.
+    if (_user?.uid != uid) return;
+    try {
+      await (_revokeOtherSessions ??
+          AccountSecurityApi.instance.revokeOthers)();
+    } on AccountSecurityApiException catch (error) {
+      if (error.code == 'security_not_ready' ||
+          error.code == 'security_config_missing') {
+        return;
+      }
+      throw const AccountSecurityException(
+          'اتغيّرت كلمة المرور، لكن تعذر إنهاء جلسات الأجهزة التانية. انهيها من قسم الأجهزة في إعدادات الأمان.');
+    } catch (_) {
+      throw const AccountSecurityException(
+          'اتغيّرت كلمة المرور، لكن تعذر إنهاء جلسات الأجهزة التانية. انهيها من قسم الأجهزة في إعدادات الأمان.');
     }
   }
 
@@ -229,7 +293,10 @@ class FirebaseAccountSecurityService implements AccountSecurityService {
           'مفيش جلسة دخول نشطة. سجّل دخولك الأول ثم اطلب رسالة التأكيد.');
     }
     try {
+      _requireStillSignedIn(user.uid);
       await user.sendEmailVerification();
+    } on AccountSecurityException {
+      rethrow;
     } on firebase.FirebaseAuthException catch (error) {
       throw AccountSecurityException(accountSecurityErrorMessage(
         error.code,
@@ -256,6 +323,8 @@ class FirebaseAccountSecurityService implements AccountSecurityService {
       throw const AccountSecurityException(
           'تعذر تحديث حالة التأكيد الآن. راجع اتصالك وحاول مرة أخرى.');
     }
+    // The account switched while reloading: report the account that
+    // is actually signed in now, not the stale captured one.
     return _user?.emailVerified ?? false;
   }
 
@@ -264,6 +333,16 @@ class FirebaseAccountSecurityService implements AccountSecurityService {
     required String email,
     required String password,
   }) async {
+    // The transient sign-in below replaces whoever is signed in and
+    // the sign-out would end that session for good. This flow is for
+    // the signed-out post-sign-up step; refuse to destroy a different
+    // account's live session.
+    final existing = _user;
+    if (existing != null &&
+        (existing.email ?? '').toLowerCase() != email.trim().toLowerCase()) {
+      throw const AccountSecurityException(
+          'في حساب تاني مسجّل دخوله دلوقتي. سجّل خروجك الأول ثم اطلب رسالة التأكيد.');
+    }
     firebase.User? user;
     try {
       final credential =
@@ -296,7 +375,7 @@ class FirebaseAccountSecurityService implements AccountSecurityService {
       // standing: the server refuses it and the shell would only show
       // errors. But a failed sign-in created nothing — signing out
       // then would end whatever session already existed.
-      if (user != null) {
+      if (user != null && _user?.uid == user.uid) {
         try {
           await firebase.FirebaseAuth.instance.signOut();
         } catch (_) {}
@@ -327,13 +406,21 @@ class FirebaseAccountSecurityService implements AccountSecurityService {
   Future<firebase.User> _reauthenticated({
     String? currentPassword,
     required String fallback,
+    String? expectedUid,
   }) async {
     final user = _user;
     if (user == null) {
       throw const AccountSecurityException(
           'مفيش جلسة دخول نشطة. سجّل دخولك الأول ثم حاول مرة أخرى.');
     }
+    if (expectedUid != null) _requireStillSignedIn(expectedUid);
     try {
+      // Decide the re-auth door from fresh provider data, not a
+      // snapshot that may predate a link made elsewhere.
+      try {
+        await user.reload();
+      } catch (_) {}
+      if (expectedUid != null) _requireStillSignedIn(expectedUid);
       if (currentPassword != null && currentPassword.isNotEmpty) {
         final email = user.email;
         if (email == null || email.isEmpty) {
@@ -362,6 +449,10 @@ class FirebaseAccountSecurityService implements AccountSecurityService {
     } catch (_) {
       throw AccountSecurityException(fallback);
     }
+    // The Google picker is a long window for an account switch; the
+    // caller writes to the returned user, so it must still be the
+    // signed-in account.
+    _requireStillSignedIn(user.uid);
     return user;
   }
 
@@ -375,18 +466,23 @@ class FirebaseAccountSecurityService implements AccountSecurityService {
       throw const AccountSecurityException(
           'اكتب بريدًا إلكترونيًا صحيحًا، زي name@example.com');
     }
+    final capturedUid = _user?.uid;
     final user = await _reauthenticated(
       currentPassword: currentPassword,
       fallback: 'تعذر تغيير البريد الآن. راجع البيانات وحاول مرة أخرى.',
+      expectedUid: capturedUid,
     );
     if (email.toLowerCase() == (user.email ?? '').toLowerCase()) {
       throw const AccountSecurityException(
           'ده بريدك الحالي بالفعل. اكتب بريدًا مختلفًا.');
     }
     try {
+      _requireStillSignedIn(user.uid);
       // The address changes only when the link mailed to the new
       // address is tapped; until then the old email keeps working.
       await user.verifyBeforeUpdateEmail(email);
+    } on AccountSecurityException {
+      rethrow;
     } on firebase.FirebaseAuthException catch (error) {
       throw AccountSecurityException(accountSecurityErrorMessage(
         error.code,
@@ -400,37 +496,47 @@ class FirebaseAccountSecurityService implements AccountSecurityService {
 
   @override
   Future<void> addPassword({required String newPassword}) async {
-    final user = _user;
-    final email = user?.email;
-    if (user == null || email == null || email.isEmpty) {
+    final captured = _user;
+    final email = captured?.email;
+    if (captured == null || email == null || email.isEmpty) {
       throw const AccountSecurityException(
           'مفيش جلسة دخول نشطة ببريد. سجّل دخولك الأول ثم حاول مرة أخرى.');
     }
-    Future<void> link() => user.linkWithCredential(
-          firebase.EmailAuthProvider.credential(
-              email: email, password: newPassword),
-        );
     try {
-      await link();
-    } on firebase.FirebaseAuthException catch (error) {
-      if (error.code != 'requires-recent-login') {
-        throw AccountSecurityException(accountSecurityErrorMessage(
-          error.code,
-          fallback: 'تعذر إضافة كلمة المرور الآن. حاول مرة أخرى.',
-        ));
-      }
-      // Stale session: prove it is really the owner, then link.
-      await _reauthenticated(
-        fallback: 'تعذر إضافة كلمة المرور الآن. حاول مرة أخرى.',
+      await captured.reload();
+    } catch (_) {}
+    _requireStillSignedIn(captured.uid);
+    if (captured.providerData.any((info) => info.providerId == 'password')) {
+      throw const AccountSecurityException(
+          'كلمة المرور مرتبطة بحسابك بالفعل. غيّرها من قسم كلمة المرور لو حابب.');
+    }
+    // Unconditional re-authentication before adding a new sign-in
+    // door: a borrowed unlocked phone with a stale session must not
+    // mint a password for the account. (This used to link first and
+    // re-auth only when Firebase demanded a recent login.)
+    final user = await _reauthenticated(
+      fallback: 'تعذر إضافة كلمة المرور الآن. حاول مرة أخرى.',
+      expectedUid: captured.uid,
+    );
+    // Re-auth reloads provider data: if a password already exists
+    // (added on another device since the snapshot), say so plainly.
+    if (user.providerData.any((info) => info.providerId == 'password')) {
+      throw const AccountSecurityException(
+          'كلمة المرور مرتبطة بحسابك بالفعل. غيّرها من قسم كلمة المرور لو حابب.');
+    }
+    try {
+      _requireStillSignedIn(captured.uid);
+      await user.linkWithCredential(
+        firebase.EmailAuthProvider.credential(
+            email: email, password: newPassword),
       );
-      try {
-        await link();
-      } on firebase.FirebaseAuthException catch (retryError) {
-        throw AccountSecurityException(accountSecurityErrorMessage(
-          retryError.code,
-          fallback: 'تعذر إضافة كلمة المرور الآن. حاول مرة أخرى.',
-        ));
-      }
+    } on AccountSecurityException {
+      rethrow;
+    } on firebase.FirebaseAuthException catch (error) {
+      throw AccountSecurityException(accountSecurityErrorMessage(
+        error.code,
+        fallback: 'تعذر إضافة كلمة المرور الآن. حاول مرة أخرى.',
+      ));
     } catch (_) {
       throw const AccountSecurityException(
           'تعذر إضافة كلمة المرور الآن. راجع اتصالك وحاول مرة أخرى.');
@@ -439,13 +545,33 @@ class FirebaseAccountSecurityService implements AccountSecurityService {
 
   @override
   Future<void> linkGoogle() async {
-    final user = _user;
-    if (user == null) {
+    final captured = _user;
+    if (captured == null) {
       throw const AccountSecurityException(
           'مفيش جلسة دخول نشطة. سجّل دخولك الأول ثم حاول مرة أخرى.');
     }
     try {
-      await user.linkWithCredential(await _googleCredential());
+      // Fresh provider data first: never open the Google picker to
+      // link a provider that is already linked.
+      try {
+        await captured.reload();
+      } catch (_) {}
+      _requireStillSignedIn(captured.uid);
+      if (captured.providerData
+          .any((info) => info.providerId == 'google.com')) {
+        throw const AccountSecurityException(
+            'حساب Google مرتبط بحسابك بالفعل.');
+      }
+      // No unconditional re-auth here: the account reaching this flow
+      // is password-only and the interface carries no current
+      // password to re-authenticate with. Firebase still enforces
+      // recent login for linking, and that refusal is mapped to the
+      // sign-out-and-back-in instruction. What is enforced locally is
+      // the captured account: the picker must not let the link land
+      // after an account switch.
+      final credential = await _googleCredential();
+      _requireStillSignedIn(captured.uid);
+      await captured.linkWithCredential(credential);
     } on AccountSecurityException {
       rethrow;
     } on firebase.FirebaseAuthException catch (error) {

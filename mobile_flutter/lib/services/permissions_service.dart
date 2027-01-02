@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'native_permissions.dart';
@@ -6,13 +8,17 @@ class AppPermissionsService {
   static const _notificationPromptKey = 'notification_permission_prompted_v1';
   final _native = NativePermissionService();
 
+  /// One notification prompt at a time, across every service instance:
+  /// two callers racing (sheet + automatic prompt) used to stack two
+  /// system dialogs, and the second answer overwrote the first.
+  static Future<bool>? _notificationPromptInFlight;
+
   Future<bool> requestNotificationsOnce() async {
     final preferences = await SharedPreferences.getInstance();
     if (preferences.getBool(_notificationPromptKey) ?? false) {
-      return _native.isGranted(NativePermissionType.notifications);
+      return isGranted(NativePermissionType.notifications);
     }
-    await preferences.setBool(_notificationPromptKey, true);
-    return _native.request(NativePermissionType.notifications);
+    return _promptNotifications();
   }
 
   /// The explicit tap in the permissions sheet. The once-guard above is for
@@ -21,27 +27,88 @@ class AppPermissionsService {
   /// first prompt Android will not show the dialog again reliably, so the
   /// honest door is the app's system settings page.
   Future<bool> requestNotificationsFromSheet() async {
-    if (await _native.isGranted(NativePermissionType.notifications)) {
+    if (await isGranted(NativePermissionType.notifications)) {
       return true;
     }
     final preferences = await SharedPreferences.getInstance();
     if (preferences.getBool(_notificationPromptKey) ?? false) {
-      await _native.openAppSettings();
+      await openAppSettings();
       return false;
     }
-    await preferences.setBool(_notificationPromptKey, true);
-    return _native.request(NativePermissionType.notifications);
+    return _promptNotifications();
   }
 
-  Future<bool> requestCamera() => _native.request(NativePermissionType.camera);
+  /// Shows the system dialog and only then records that the member was
+  /// prompted. The flag used to be written before the request: a channel
+  /// failure (or the process dying with the dialog up) left it set for a
+  /// prompt that never happened, and every later door treated the member
+  /// as someone who had already denied. A failed request returns false
+  /// with the flag untouched, so the next attempt can still prompt.
+  Future<bool> _promptNotifications() {
+    final inFlight = _notificationPromptInFlight;
+    if (inFlight != null) return inFlight;
+    final prompt = () async {
+      try {
+        final granted =
+            await _native.request(NativePermissionType.notifications);
+        // The dialog was shown and answered (granted or denied): only
+        // now is «prompted» true.
+        try {
+          final preferences = await SharedPreferences.getInstance();
+          await preferences.setBool(_notificationPromptKey, true);
+        } catch (_) {
+          // Losing the flag only means one more prompt next time; the
+          // answer the member just gave still stands.
+        }
+        return granted;
+      } catch (_) {
+        return false;
+      }
+    }();
+    _notificationPromptInFlight = prompt;
+    unawaited(prompt.whenComplete(() {
+      if (identical(_notificationPromptInFlight, prompt)) {
+        _notificationPromptInFlight = null;
+      }
+    }));
+    return prompt;
+  }
 
-  Future<bool> requestPhotos() => _native.request(NativePermissionType.photos);
+  Future<bool> requestCamera() => _request(NativePermissionType.camera);
 
-  Future<bool> requestInstallPackages() => _native.request(NativePermissionType.installPackages);
+  Future<bool> requestPhotos() => _request(NativePermissionType.photos);
 
-  Future<bool> isGranted(NativePermissionType permission) => _native.isGranted(permission);
+  Future<bool> requestInstallPackages() =>
+      _request(NativePermissionType.installPackages);
 
-  Future<void> openAppSettings() => _native.openAppSettings();
+  /// A channel failure is a «not granted», not a crash for the caller:
+  /// these booleans gate features, and an uncaught PlatformException
+  /// took the whole tap down with it.
+  Future<bool> _request(NativePermissionType permission) async {
+    try {
+      return await _native.request(permission);
+    } catch (_) {
+      return false;
+    }
+  }
 
-  Future<void> openInstallSettings() => _native.openInstallSettings();
+  Future<bool> isGranted(NativePermissionType permission) async {
+    try {
+      return await _native.isGranted(permission);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> openAppSettings() async {
+    try {
+      await _native.openAppSettings();
+    } catch (_) {}
+  }
+
+  Future<void> openInstallSettings() async {
+    try {
+      await _native.openInstallSettings();
+    } catch (_) {}
+  }
 }

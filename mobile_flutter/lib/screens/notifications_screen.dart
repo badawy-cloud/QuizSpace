@@ -5,6 +5,8 @@
 // then the resource it points at — through the same deep-link router the
 // shell uses for shared links. A row with no target opens in place.
 // Dismiss is a real delete on the server, not a read flag.
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../data/quizspace_repository.dart';
@@ -13,6 +15,47 @@ import '../design/qs_tokens.dart';
 import '../design/qs_widgets.dart';
 import '../models/inbox_models.dart';
 import '../services/deep_link_service.dart';
+import '../services/push_service.dart';
+
+/// A server unread count adjusted by the optimistic mutations still in
+/// flight. A load that lands while a mark-read is on its way carries a
+/// count from before that mark; publishing it raw bounced the badge
+/// back up (and a load-more did the same). The pending delta is what
+/// the screen has already promised the badge.
+int unreadWithPendingDelta(int serverUnread, int pendingDelta) {
+  final adjusted = serverUnread + pendingDelta;
+  return adjusted < 0 ? 0 : adjusted;
+}
+
+/// The unread count a failed mark-all rolls back to: the restored rows
+/// still on screen plus the unread that were beyond the loaded page.
+/// An assignment, not an increment — a dismiss rollback that landed
+/// meanwhile had already counted its row, and adding the full restored
+/// count on top counted that row twice.
+int markAllRollbackUnread({
+  required int previousUnread,
+  required int wasUnreadLoaded,
+  required int restoredPresent,
+}) {
+  final beyondPage = previousUnread - wasUnreadLoaded;
+  final total = restoredPresent + (beyondPage > 0 ? beyondPage : 0);
+  return total < 0 ? 0 : total;
+}
+
+/// The next page's server offset. Rows dismissed (or being dismissed)
+/// since the fetch are no longer at their old positions: counting only
+/// confirmed dismissals meant a load-more during a dismiss skipped the
+/// row that had shifted into the dismissed row's place, while counting
+/// a dismissal that later fails only repeats a row, which the id
+/// filter drops. Repeating is safe; skipping loses a notification.
+int nextNotificationsOffset({
+  required int fetchedCount,
+  required int dismissedCount,
+  required int pendingDismissCount,
+}) {
+  final offset = fetchedCount - dismissedCount - pendingDismissCount;
+  return offset < 0 ? 0 : offset;
+}
 
 /// Where a notification row leads, or null when it is read in place. The
 /// stored link wins (it is the exact door the sender chose); the resource
@@ -108,16 +151,85 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   int _loadGeneration = 0;
   String? _loadError;
   DateTime? _lastOpenAt;
+  String? _lastOpenId;
+
+  /// Optimistic unread changes whose server call has not settled yet,
+  /// summed. Loads publish `server count + this` (see
+  /// [unreadWithPendingDelta]); each mutation removes its own delta
+  /// when it settles.
+  int _pendingUnreadDelta = 0;
+
+  /// Dismissals optimistic on screen but not yet confirmed, for the
+  /// paging offset (see [nextNotificationsOffset]).
+  int _pendingDismissCount = 0;
+
+  /// Loads that actually landed. A mutation that settles after a load
+  /// landed during it reconciles the badge from the server, because
+  /// that load's snapshot may predate the mutation.
+  int _loadsLanded = 0;
+
+  /// The load already running, so pull-to-refresh spam joins it
+  /// instead of stacking identical requests.
+  Future<void>? _activeLoad;
+
+  /// The account this list belongs to. A direct account switch with
+  /// the screen still mounted must not show or mutate the previous
+  /// account's inbox.
+  String? _ownerUid;
+
+  String? get _currentUid {
+    try {
+      return widget.repository.currentUser?.uid;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// True when the signed-in account is no longer the list's owner:
+  /// the list resets to the new account and reloads, and the caller's
+  /// action (a tap meant for the old account's row) does not run.
+  bool _ownerChanged() {
+    final uid = _currentUid;
+    if (uid == _ownerUid) return false;
+    _ownerUid = uid;
+    if (mounted) {
+      setState(() {
+        _items = const [];
+        _unread = 0;
+        _fetchedCount = 0;
+        _dismissedCount = 0;
+        _hasMore = false;
+        _failed = false;
+        _loadError = null;
+      });
+      _publishUnread();
+    }
+    unawaited(_load());
+    return true;
+  }
 
   @override
   void initState() {
     super.initState();
+    _ownerUid = _currentUid;
     _load();
   }
 
   void _publishUnread() => widget.onUnreadChanged?.call(_unread);
 
-  Future<void> _load() async {
+  Future<void> _load() {
+    final active = _activeLoad;
+    if (active != null) return active;
+    final future = _loadNow();
+    _activeLoad = future;
+    unawaited(future.whenComplete(() {
+      if (identical(_activeLoad, future)) _activeLoad = null;
+    }));
+    return future;
+  }
+
+  Future<void> _loadNow() async {
+    final ownerAtStart = _currentUid;
     final generation = ++_generation;
     final loadGeneration = ++_loadGeneration;
     if (mounted) {
@@ -129,10 +241,23 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     }
     try {
       final result = await widget.repository.loadNotifications();
-      if (!mounted || generation != _generation) return;
+      if (!mounted) return;
+      if (_currentUid != ownerAtStart) {
+        // The account switched under this load: its rows belong to
+        // the previous account. Reset and load the new account's.
+        _ownerUid = _currentUid;
+        setState(() {
+          _items = const [];
+          _unread = 0;
+        });
+        _publishUnread();
+        return _loadNow();
+      }
+      if (generation != _generation) return;
+      _loadsLanded += 1;
       setState(() {
         _items = result.items;
-        _unread = result.unreadCount;
+        _unread = unreadWithPendingDelta(result.unreadCount, _pendingUnreadDelta);
         _fetchedCount = result.items.length;
         _dismissedCount = 0;
         _hasMore = result.items.length >= 50;
@@ -156,26 +281,44 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   }
 
   Future<void> _loadMore() async {
-    if (_loadingMore) return;
+    if (_loadingMore || _loading) return;
+    if (_ownerChanged()) return;
     final generation = _generation;
+    final ownerAtStart = _ownerUid;
     setState(() => _loadingMore = true);
     try {
-      final result = await widget.repository
-          .loadNotifications(offset: _fetchedCount - _dismissedCount);
+      final result = await widget.repository.loadNotifications(
+          offset: nextNotificationsOffset(
+        fetchedCount: _fetchedCount,
+        dismissedCount: _dismissedCount,
+        pendingDismissCount: _pendingDismissCount,
+      ));
       if (!mounted) return;
+      if (_currentUid != ownerAtStart) {
+        setState(() => _loadingMore = false);
+        _ownerChanged();
+        return;
+      }
       if (generation != _generation) {
         setState(() => _loadingMore = false);
         return;
       }
+      _loadsLanded += 1;
       setState(() {
-        _fetchedCount += result.items.length;
         _hasMore = result.items.length >= 50;
-        _unread = result.unreadCount;
+        // Paging must not bounce the badge back over an optimistic
+        // mark-read still in flight.
+        _unread =
+            unreadWithPendingDelta(result.unreadCount, _pendingUnreadDelta);
         final known = _items.map((row) => row.id).toSet();
-        _items = [
-          ..._items,
-          ...result.items.where((row) => !known.contains(row.id)),
-        ];
+        final fresh =
+            result.items.where((row) => !known.contains(row.id)).toList();
+        // Only rows actually added advance the offset: a page that
+        // repeated a row (the list shifted under it) used to count
+        // the repeat and skip an older notification on the next page.
+        _fetchedCount += fresh.length;
+        _items = [..._items, ...fresh];
+        _now = DateTime.now();
         _loadingMore = false;
       });
       _publishUnread();
@@ -189,40 +332,68 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     }
   }
 
+  /// Re-reads the badge from the server after a mutation settled over
+  /// a load that may have snapshotted before it. Returns false when
+  /// the server could not be asked, so the caller can fall back to
+  /// its own arithmetic.
+  Future<bool> _reconcileUnread() async {
+    try {
+      final count = await widget.repository.loadUnreadNotificationCount();
+      if (!mounted) return false;
+      setState(() =>
+          _unread = unreadWithPendingDelta(count, _pendingUnreadDelta));
+      _publishUnread();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> _markRead(AppNotification item) async {
+    if (_ownerChanged()) return;
     // Judge by the row as it stands now, not the captured copy: a
     // second tap with the stale object decremented the badge twice.
     final current = _items.where((row) => row.id == item.id).firstOrNull;
     if (current == null || current.isRead) return;
+    final loadsAtStart = _loadsLanded;
+    _pendingUnreadDelta -= 1;
     setState(() {
       _items = [
         for (final row in _items)
           row.id == item.id ? row.copyWith(isRead: true) : row
       ];
       if (_unread > 0) _unread--;
+      _now = DateTime.now();
     });
     _publishUnread();
+    // Its tray copy goes with the read.
+    unawaited(PushService.cancelTrayNotification(item.id));
     try {
       await widget.repository.markNotificationRead(item.id);
+      _pendingUnreadDelta += 1;
+      if (mounted && _loadsLanded != loadsAtStart) {
+        await _reconcileUnread();
+      }
     } catch (_) {
+      _pendingUnreadDelta += 1;
       // The row stays read on screen (interrupting navigation for a
       // read flag would be worse), but the badge must not keep a
-      // decrement the server never accepted: reconcile quietly.
-      if (mounted) {
-        try {
-          final result = await widget.repository.loadNotifications();
-          if (!mounted) return;
-          setState(() => _unread = result.unreadCount);
-          _publishUnread();
-        } catch (_) {}
+      // decrement the server never accepted: reconcile quietly, and
+      // if even that fails, give the decrement back.
+      if (mounted && !await _reconcileUnread() && mounted) {
+        setState(() => _unread += 1);
+        _publishUnread();
       }
     }
   }
 
   Future<void> _markAllRead() async {
     if (_unread == 0 || _markingAll) return;
+    if (_ownerChanged()) return;
     _generation += 1;
+    final loadsAtStart = _loadsLanded;
     final previousUnread = _unread;
+    _pendingUnreadDelta -= previousUnread;
     final wasUnreadIds = {
       for (final row in _items)
         if (!row.isRead) row.id
@@ -235,21 +406,34 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     _publishUnread();
     try {
       await widget.repository.markAllNotificationsRead();
+      _pendingUnreadDelta += previousUnread;
+      if (mounted && _loadsLanded != loadsAtStart) {
+        await _reconcileUnread();
+      }
     } catch (error) {
+      _pendingUnreadDelta += previousUnread;
       if (!mounted) return;
       // Surgical rollback: only the rows this action flipped go back,
-      // so a dismiss that succeeded meanwhile stays dismissed.
+      // so a dismiss that succeeded meanwhile stays dismissed. The
+      // badge is assigned, not incremented: a dismiss rollback that
+      // landed meanwhile already counted its row once.
       setState(() {
         _items = [
           for (final row in _items)
             wasUnreadIds.contains(row.id) ? row.copyWith(isRead: false) : row
         ];
-        // Restored rows still present, plus the unread beyond the
-        // loaded page that this action had also zeroed.
-        _unread += _items.where((row) => wasUnreadIds.contains(row.id)).length +
-            (previousUnread - wasUnreadIds.length);
+        _unread = markAllRollbackUnread(
+          previousUnread: previousUnread,
+          wasUnreadLoaded: wasUnreadIds.length,
+          restoredPresent:
+              _items.where((row) => wasUnreadIds.contains(row.id)).length,
+        );
       });
       _publishUnread();
+      if (_loadsLanded != loadsAtStart) {
+        await _reconcileUnread();
+        if (!mounted) return;
+      }
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(arabicErrorOrFallback(
               error, 'تعذر تحديد الكل كمقروء دلوقتي. جرّب تاني.'))));
@@ -259,22 +443,36 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   }
 
   Future<void> _dismiss(AppNotification item) async {
+    if (_ownerChanged()) return;
     final index = _items.indexWhere((row) => row.id == item.id);
     if (index < 0) return;
     final current = _items[index];
     _generation += 1;
+    final loadsAtStart = _loadsLanded;
+    _pendingDismissCount += 1;
+    if (!current.isRead) _pendingUnreadDelta -= 1;
     setState(() {
       _items = [
         for (final row in _items)
           if (row.id != item.id) row
       ];
       if (!current.isRead && _unread > 0) _unread--;
+      _now = DateTime.now();
     });
     _publishUnread();
+    // Its tray copy goes with the dismissal.
+    unawaited(PushService.cancelTrayNotification(item.id));
     try {
       await widget.repository.dismissNotification(item.id);
+      _pendingDismissCount -= 1;
+      if (!current.isRead) _pendingUnreadDelta += 1;
       _dismissedCount += 1;
+      if (mounted && _loadsLanded != loadsAtStart) {
+        await _reconcileUnread();
+      }
     } catch (error) {
+      _pendingDismissCount -= 1;
+      if (!current.isRead) _pendingUnreadDelta += 1;
       if (!mounted) return;
       // Put only this row back, where it was; concurrent changes stay.
       setState(() {
@@ -285,6 +483,13 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         }
       });
       _publishUnread();
+      // A mark-all that settled meanwhile may already have read this
+      // row on the server; the badge follows the server, not the
+      // rollback arithmetic, whenever that race is possible.
+      if (_markingAll || _loadsLanded != loadsAtStart) {
+        await _reconcileUnread();
+        if (!mounted) return;
+      }
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(arabicErrorOrFallback(
               error, 'تعذر إخفاء الإشعار دلوقتي. جرّب تاني.'))));
@@ -292,12 +497,17 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   }
 
   void _open(AppNotification item) {
+    if (_ownerChanged()) return;
     final now = DateTime.now();
-    if (_lastOpenAt != null &&
+    // Debounce the same row's double-tap only: the old global window
+    // swallowed a deliberate tap on a different row right after.
+    if (_lastOpenId == item.id &&
+        _lastOpenAt != null &&
         now.difference(_lastOpenAt!) < const Duration(milliseconds: 600)) {
       return;
     }
     _lastOpenAt = now;
+    _lastOpenId = item.id;
     _markRead(item);
     final target = notificationTarget(item);
     final router = widget.onOpenTarget;
@@ -314,7 +524,9 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       builder: (sheetContext) => QsSheetSurface(
         child: _NotificationDetail(
           item: item,
-          now: _now,
+          // Fresh at open: _now is the last load's clock, and a sheet
+          // opened minutes later showed a stale relative time.
+          now: DateTime.now(),
           onDismiss: () {
             Navigator.of(sheetContext).pop();
             _dismiss(item);

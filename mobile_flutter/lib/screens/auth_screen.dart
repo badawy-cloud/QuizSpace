@@ -147,7 +147,7 @@ class _AuthScreenState extends State<AuthScreen> {
   }
 
   void _backToForm({bool register = false}) {
-    if (_loading) return;
+    if (_loading || _googleLoading) return;
     setState(() {
       _stage = _AuthStage.form;
       _isRegister = register;
@@ -198,7 +198,9 @@ class _AuthScreenState extends State<AuthScreen> {
   /// that counts, because the server re-reads the verified flag and
   /// refuses the session until the mail link has been tapped.
   Future<void> _checkVerified() async {
-    if (_loading) return;
+    if (_loading || _googleLoading) return;
+    final email = _emailController.text;
+    final password = _passwordController.text;
     setState(() {
       _loading = true;
       _error = null;
@@ -206,10 +208,10 @@ class _AuthScreenState extends State<AuthScreen> {
     });
     try {
       await widget.repository.signIn(
-        email: _emailController.text,
-        password: _passwordController.text,
+        email: email,
+        password: password,
       );
-      await _applyPendingOnboardingName();
+      await _applyPendingOnboardingName(email: email);
     } on FirebaseAuthException catch (error) {
       if (mounted) {
         setState(() => _error = error.code == 'email-not-verified'
@@ -226,15 +228,24 @@ class _AuthScreenState extends State<AuthScreen> {
   }
 
   Future<void> _resendVerification() async {
-    if (_loading) return;
+    // Busy-guarded like every other auth action: the resend signs in
+    // transiently and back out, so a second resend — or «أكّدت بريدي»
+    // landing mid-flight — raced that sign-out, which could end the
+    // real session the check had just opened (or the other resend's).
+    // Holding _loading serialises the whole sheet behind it and
+    // disables the panel's buttons through `busy`.
+    if (_loading || _googleLoading) return;
+    final email = _emailController.text;
+    final password = _passwordController.text;
     setState(() {
+      _loading = true;
       _error = null;
       _success = null;
     });
     try {
       await widget.securityService.resendVerificationForCredentials(
-        email: _emailController.text,
-        password: _passwordController.text,
+        email: email,
+        password: password,
       );
       if (mounted) {
         setState(() => _success =
@@ -242,6 +253,13 @@ class _AuthScreenState extends State<AuthScreen> {
       }
     } on AccountSecurityException catch (error) {
       if (mounted) setState(() => _error = error.message);
+    } catch (_) {
+      if (mounted) {
+        setState(() =>
+            _error = 'تعذر إرسال رسالة التأكيد. راجع اتصالك وحاول مرة أخرى.');
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
     }
   }
 
@@ -249,11 +267,21 @@ class _AuthScreenState extends State<AuthScreen> {
   /// first verified session, through the existing profile update.
   /// Best-effort: a failure leaves the name pending for settings to
   /// apply, and never blocks the sign-in that just succeeded.
-  Future<void> _applyPendingOnboardingName() async {
+  Future<void> _applyPendingOnboardingName({required String email}) async {
     try {
-      final name = await widget.onboardingStore
-          .pendingName(email: _emailController.text);
+      final name = await widget.onboardingStore.pendingName(email: email);
       if (name == null) return;
+      // The name was captured for [email]'s sign-up; write it only if
+      // that is still the signed-in account. If the session changed
+      // under the awaits above, leave the name pending for its owner
+      // instead of renaming whoever holds the phone now.
+      final currentEmail =
+          widget.repository.currentUser?.email?.trim().toLowerCase();
+      if (currentEmail != null &&
+          currentEmail.isNotEmpty &&
+          currentEmail != email.trim().toLowerCase()) {
+        return;
+      }
       await widget.repository.updateOwnProfile(name: name);
       await widget.onboardingStore.clearPendingName();
     } catch (_) {}
@@ -271,6 +299,9 @@ class _AuthScreenState extends State<AuthScreen> {
   Future<void> _submit() async {
     if (_loading || _googleLoading) return;
     if (!_formKey.currentState!.validate()) return;
+    final email = _emailController.text;
+    final password = _passwordController.text;
+    final register = _isRegister;
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _loading = true;
@@ -281,10 +312,10 @@ class _AuthScreenState extends State<AuthScreen> {
     String? nextError;
     String? nextSuccess;
     try {
-      if (_isRegister) {
+      if (register) {
         await widget.repository.signUp(
-          email: _emailController.text,
-          password: _passwordController.text,
+          email: email,
+          password: password,
         );
         // The new account is signed out until its email is verified;
         // the verify step owns the wait, and the onboarding sheet
@@ -298,14 +329,14 @@ class _AuthScreenState extends State<AuthScreen> {
         }
       } else {
         await widget.repository.signIn(
-          email: _emailController.text,
-          password: _passwordController.text,
+          email: email,
+          password: password,
         );
-        await _applyPendingOnboardingName();
+        await _applyPendingOnboardingName(email: email);
         if (mounted) setState(() => _offerWebsiteLink = false);
       }
     } on FirebaseAuthException catch (error) {
-      nextError = _firebaseErrorMessage(error.code, register: _isRegister);
+      nextError = _firebaseErrorMessage(error.code, register: register);
       // Only a sign-in can mean "this account lives on the website". A
       // failed sign-up has its own reasons and must not point at this
       // route.
@@ -314,10 +345,10 @@ class _AuthScreenState extends State<AuthScreen> {
           error.code == 'user-not-found';
       if (mounted) {
         setState(() {
-          _offerWebsiteLink = !_isRegister && unknownHere;
+          _offerWebsiteLink = !register && unknownHere;
           // An unverified account gets the verify step, where the
           // resend and the re-check live, not a dead-end error line.
-          if (!_isRegister && error.code == 'email-not-verified') {
+          if (!register && error.code == 'email-not-verified') {
             _stage = _AuthStage.verifyEmail;
             nextError = null;
           }
@@ -619,10 +650,20 @@ class _MaskRiseWords extends StatefulWidget {
 
 class _MaskRiseWordsState extends State<_MaskRiseWords>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 780),
-  )..forward();
+  // Created in initState, not lazily: under reduced motion build
+  // never touches the controller, so a lazy field was first read in
+  // dispose — creating a ticker on a deactivated element, which
+  // throws. Eager creation makes dispose always safe.
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 780),
+    )..forward();
+  }
 
   @override
   void dispose() {

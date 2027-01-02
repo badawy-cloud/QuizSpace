@@ -682,16 +682,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
         // fields changed here override them. If the re-read fails
         // (offline above all, where the save itself queues), fall
         // back to the snapshot rather than refusing the save.
-        var accountChanged = false;
+        bool accountChanged() =>
+            (widget.repository.currentUser?.uid ?? '') != uid;
         try {
-          final fresh =
-              await widget.repository.loadNotificationPreferences();
-          if (uid.isNotEmpty &&
-              (widget.repository.currentUser?.uid ?? '') != uid) {
-            // The fresh copy belongs to whoever signed in next; it
-            // must neither merge into this save nor be written over.
-            accountChanged = true;
-          } else {
+          final fresh = await widget.repository.loadNotificationPreferences();
+          if (!accountChanged()) {
             bool pick(String key, bool freshValue) =>
                 draft[key] != baseline[key] ? draft[key]! : freshValue;
             toSave = NotificationPreferences(
@@ -701,10 +696,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
               pushEnabled: pick('notifications', fresh.pushEnabled),
             );
           }
+          // A changed account's fresh copy neither merges into this
+          // save nor gets written over: the check below refuses it.
         } catch (_) {
-          // Fall through with the snapshot.
+          // Fall through with the snapshot — but only for the account
+          // the draft belongs to. A failed re-read used to skip the
+          // account check entirely, so a switch during the re-read
+          // wrote this account's draft onto whoever signed in next.
         }
-        if (accountChanged) {
+        if (accountChanged()) {
           throw const MobileSessionException(
               'الحساب اتغيّر أثناء الحفظ، فالتعديلات ما اتحفظتش.');
         }
@@ -721,7 +721,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
           'rank': saved.rankUpdates,
           'weekly': saved.weeklyReports,
         }, uid);
-        if (mounted) {
+        // The cache above is scoped to the captured uid either way;
+        // the screen's baseline only adopts the answer while it still
+        // shows that account — a switch during the save must not
+        // baseline the next account on this one's values.
+        if (mounted && !accountChanged()) {
           setState(() {
             // The account's answer is the new baseline. A field still
             // showing its snapshot value adopts the answer; a field

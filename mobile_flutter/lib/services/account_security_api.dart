@@ -23,6 +23,55 @@ class AccountSecurityApiException implements Exception {
   String toString() => message;
 }
 
+/// A JSON scalar as text; maps/lists/null read as absent instead of
+/// stringifying into a bogus id or code.
+String? _scalarString(Object? value) =>
+    value is String || value is num || value is bool
+        ? value.toString()
+        : null;
+
+/// A JSON number as an int; anything else (a string from a malformed
+/// payload used to throw on the cast) reads as absent.
+int? _intOrNull(Object? value) => value is num ? value.toInt() : null;
+
+/// Recovery codes from a TOTP payload: only non-empty strings count.
+/// A malformed list reads as no codes, never as "[object Object]"-style
+/// text the member would save as a recovery code.
+List<String> qsRecoveryCodesFromPayload(Object? raw) => raw is List
+    ? [
+        for (final value in raw)
+          if (value is String && value.trim().isNotEmpty) value.trim(),
+      ]
+    : const [];
+
+/// Whether a register answer may claim the legacy unowned token for the
+/// signed-in account. Only the server saying so explicitly counts: a
+/// trusted answer alone proves nothing about the presented legacy token
+/// (an account without two-factor is trusted regardless, and a trusted
+/// session can predate the token), so claiming on `trusted` filed one
+/// account's token under another account sharing the phone.
+bool qsLegacyTokenClaimAllowed(
+  Map<String, dynamic> body, {
+  required bool presentedLegacy,
+}) =>
+    presentedLegacy && body['legacy_token_valid'] == true;
+
+/// The wire payload for one account-security call. [extra] is spread
+/// first so a caller-supplied key can never override the protected
+/// action / device / session-token fields.
+Map<String, dynamic> qsSecurityCallPayload({
+  required String action,
+  required String? deviceId,
+  required String sessionToken,
+  Map<String, dynamic> extra = const {},
+}) =>
+    {
+      ...extra,
+      'action': action,
+      'device_id': deviceId,
+      'session_token': sessionToken,
+    };
+
 /// What register_session answered: whether this phone must still prove
 /// itself, the number a trusted device must pick, and any scheduled
 /// deletion the member can cancel.
@@ -83,10 +132,9 @@ class SecurityGateState {
       trusted: body['trusted'] == true,
       needsVerification: body['needs_verification'] == true,
       challengeId:
-          challenge is Map ? challenge['id']?.toString() : null,
-      matchNumber: challenge is Map
-          ? (challenge['match_number'] as num?)?.toInt()
-          : null,
+          challenge is Map ? _scalarString(challenge['id']) : null,
+      matchNumber:
+          challenge is Map ? _intOrNull(challenge['match_number']) : null,
       trustedRecent: body['trusted_recent'] == true,
       emailAvailable: body['email_available'] == true,
       trustedDeviceAvailable: body['trusted_device_available'] != false,
@@ -101,10 +149,16 @@ class SecurityGateState {
 
 /// What a failed register means for the gate. [hasToken] is whether this
 /// installation already holds a session token for the signed-in account
-/// (it proved itself before). A server that is simply not switched on
-/// yet never blocks the app; a transient failure on an installation
-/// with no token fails closed, because whether two-factor is owed is
-/// exactly what the failed call was supposed to answer.
+/// (it proved itself before) — that account's own token only, never the
+/// legacy unowned one. A server that is simply not switched on yet
+/// (`security_not_ready` from the server) never blocks the app; a
+/// transient failure — or a build missing its security configuration
+/// (`security_config_missing`, a client defect, not the server being
+/// off) — on an installation with no token fails closed, because
+/// whether two-factor is owed is exactly what the failed call was
+/// supposed to answer. A proven installation keeps browsing either way,
+/// so fresh installs on a correctly configured build and offline
+/// trusted devices are not locked out.
 SecurityGateState securityGateFailureState({
   required String code,
   required String message,
@@ -172,14 +226,15 @@ class DeviceSessionInfo {
 
   static DeviceSessionInfo fromPayload(Map<String, dynamic> row) {
     return DeviceSessionInfo(
-      id: row['id']?.toString() ?? '',
-      platform: row['platform']?.toString() ?? 'web',
-      deviceName: row['device_name']?.toString() ?? '',
+      id: _scalarString(row['id']) ?? '',
+      platform: _scalarString(row['platform']) ?? 'web',
+      deviceName: _scalarString(row['device_name']) ?? '',
       current: row['current'] == true,
       trusted: row['trusted'] == true,
-      ipAddress: row['ip_address']?.toString(),
-      location: row['location']?.toString(),
-      lastSeenAt: DateTime.tryParse(row['last_seen_at']?.toString() ?? '')?.toLocal(),
+      ipAddress: _scalarString(row['ip_address']),
+      location: _scalarString(row['location']),
+      lastSeenAt:
+          DateTime.tryParse(_scalarString(row['last_seen_at']) ?? '')?.toLocal(),
     );
   }
 }
@@ -205,16 +260,20 @@ class PendingApprovalInfo {
   static PendingApprovalInfo fromPayload(Map<String, dynamic> row) {
     final rawOptions = row['options'];
     return PendingApprovalInfo(
-      id: row['id']?.toString() ?? '',
+      id: _scalarString(row['id']) ?? '',
+      // Non-numeric entries are skipped, not cast: one malformed option
+      // used to throw and take the whole approval overlay down.
       options: rawOptions is List
-          ? rawOptions
-              .map((value) => (value as num?)?.toInt() ?? 0)
-              .where((value) => value > 0)
-              .toList()
+          ? [
+              for (final value in rawOptions)
+                if (_intOrNull(value) case final option? when option > 0)
+                  option,
+            ]
           : const [],
-      deviceName: row['requester_device_name']?.toString() ?? '',
-      ipAddress: row['requester_ip']?.toString(),
-      expiresAt: DateTime.tryParse(row['expires_at']?.toString() ?? '')?.toLocal(),
+      deviceName: _scalarString(row['requester_device_name']) ?? '',
+      ipAddress: _scalarString(row['requester_ip']),
+      expiresAt:
+          DateTime.tryParse(_scalarString(row['expires_at']) ?? '')?.toLocal(),
     );
   }
 }
@@ -237,11 +296,19 @@ class AccountSecurityApi {
   static const String _deviceKey = 'qs_security_device_id';
 
   /// Legacy single-token key, from before tokens were kept per account.
-  /// It is presented only to register_session until a trusted answer
-  /// claims it for the signed-in account; it is never handed to another
-  /// account's calls.
+  /// It is presented only to register_session, and claimed for an
+  /// account only when the server explicitly answers
+  /// `legacy_token_valid` (see [qsLegacyTokenClaimAllowed]); until then
+  /// it counts as proof for nobody.
   static const String _tokenKey = 'qs_security_session_token';
   static const String _tokensKey = 'qs_security_session_tokens';
+
+  /// Per-account device ids (uid -> device id). Accounts start on the
+  /// shared legacy device id — that is where their existing server
+  /// sessions live — but a revocation rotates only that account's id,
+  /// so one account ending its session no longer forgets every other
+  /// account sharing the phone.
+  static const String _deviceIdsKey = 'qs_security_device_ids';
 
   final String _supabaseUrl;
   final String _supabaseAnonKey;
@@ -249,9 +316,31 @@ class AccountSecurityApi {
   final String? Function()? _currentUidOverride;
 
   String? _deviceId;
+  Map<String, String> _deviceIds = {};
   Map<String, String> _tokens = {};
   String? _legacyToken;
   Future<void>? _loadFuture;
+
+  /// Bumped by every forget: a call or load that started before a
+  /// revocation must not resurrect the revoked token/device when it
+  /// lands afterwards.
+  int _generation = 0;
+
+  /// Serializes token/device mutations so concurrent calls and a
+  /// forget cannot interleave their keystore writes.
+  Future<void> _mutationTail = Future<void>.value();
+
+  /// Last call sequence that stored a token per account: a slow older
+  /// response must not overwrite a newer token (the server rotates the
+  /// hash on every issue, so the older one is already dead).
+  final Map<String, int> _tokenSeq = {};
+  int _callSeq = 0;
+
+  /// Keystore reads that failed: while a value could not be read, its
+  /// stored copy must not be overwritten with the in-memory guess.
+  bool _deviceReadFailed = false;
+  bool _deviceIdsReadFailed = false;
+  bool _tokensReadFailed = false;
 
   String? get _currentUid {
     final override = _currentUidOverride;
@@ -264,47 +353,123 @@ class AccountSecurityApi {
   }
 
   /// The token this installation may present for [uid]: that account's
-  /// own, never another account's. The legacy token counts only while
-  /// registering, until it is claimed.
+  /// own, never another account's. The legacy token rides along only
+  /// while registering, so the server can say whether it is valid for
+  /// this account; it is never presented anywhere else.
   String _tokenFor(String? uid, {bool forRegister = false}) {
     if (uid != null && (_tokens[uid] ?? '').isNotEmpty) return _tokens[uid]!;
     if (forRegister && (_legacyToken ?? '').isNotEmpty) return _legacyToken!;
     return '';
   }
 
+  /// Whether this installation already proved itself for [uid]. Only
+  /// that account's own token counts: the legacy token is unowned, so
+  /// counting it let any account on the phone browse past a failed
+  /// gate check on another account's proof.
   bool _hasTokenFor(String? uid) =>
-      _tokenFor(uid, forRegister: true).isNotEmpty;
+      uid != null && (_tokens[uid] ?? '').isNotEmpty;
+
+  Future<T> _serialized<T>(Future<T> Function() operation) {
+    final result = _mutationTail.then((_) => operation());
+    _mutationTail = result.then<void>((_) {}, onError: (_) {});
+    return result;
+  }
+
+  static String _newDeviceId() {
+    final random = Random.secure();
+    final suffix = List.generate(
+            16, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'))
+        .join();
+    return 'android-$suffix';
+  }
 
   /// Memoized: gate register, push bind and shell bootstrap all fire at
   /// sign-in, and the old flag was set before the first await, so
   /// concurrent callers read a null device id (crash in [deviceId], or
   /// 'device_id': null on the wire) and an empty session token.
-  Future<void> _load() => _loadFuture ??= _doLoad();
+  Future<void> _load() {
+    final existing = _loadFuture;
+    if (existing != null) return existing;
+    final generation = _generation;
+    late final Future<void> future;
+    future = _doLoad(generation).whenComplete(() {
+      // A load that could not read the keystore is not memoized: the
+      // next caller retries, instead of the whole run living on the
+      // in-memory guess (and later persisting it over the real data).
+      if (identical(_loadFuture, future) &&
+          (_deviceReadFailed || _deviceIdsReadFailed || _tokensReadFailed)) {
+        _loadFuture = null;
+      }
+    });
+    _loadFuture = future;
+    return future;
+  }
 
-  Future<void> _doLoad() async {
+  Future<({String? value, bool ok})> _readKey(String key) async {
     try {
-      _deviceId = await _storage.read(key: _deviceKey);
-      _tokens = decodeSessionTokens(await _storage.read(key: _tokensKey));
-      _legacyToken = await _storage.read(key: _tokenKey);
+      return (value: await _storage.read(key: key), ok: true);
     } catch (_) {
-      // Keystore unavailable: in-memory identity for this run only.
-    }
-    if (_deviceId == null || _deviceId!.isEmpty) {
-      final random = Random.secure();
-      final suffix = List.generate(
-          16, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'))
-          .join();
-      _deviceId = 'android-$suffix';
-      try {
-        await _storage.write(key: _deviceKey, value: _deviceId);
-      } catch (_) {}
+      return (value: null, ok: false);
     }
   }
 
-  Future<String> deviceId() async {
-    await _load();
-    return _deviceId!;
+  Future<void> _doLoad(int generation) async {
+    final device = await _readKey(_deviceKey);
+    final deviceIds = await _readKey(_deviceIdsKey);
+    final tokens = await _readKey(_tokensKey);
+    final legacy = await _readKey(_tokenKey);
+    // A forget landed while reading: its state wins, this stale read
+    // must not resurrect the revoked identity or tokens.
+    if (generation != _generation) return;
+    _deviceReadFailed = !device.ok;
+    _deviceIdsReadFailed = !deviceIds.ok;
+    _tokensReadFailed = !tokens.ok;
+    if (device.value != null && device.value!.isNotEmpty) {
+      // Keep an identity already in use this run (a session may have
+      // registered under it while the keystore was unreadable); the
+      // stored one is never overwritten either way.
+      _deviceId ??= device.value;
+    }
+    if (deviceIds.ok) {
+      _deviceIds = {...decodeSessionTokens(deviceIds.value), ..._deviceIds};
+    }
+    if (tokens.ok) {
+      _tokens = {...decodeSessionTokens(tokens.value), ..._tokens};
+    }
+    _legacyToken ??= legacy.value;
+    if (_deviceId == null || _deviceId!.isEmpty) {
+      _deviceId = _newDeviceId();
+      // Persist only when the read actually answered "nothing stored":
+      // writing after a failed read would replace the real device
+      // identity with this run's guess.
+      if (!_deviceReadFailed) {
+        try {
+          await _storage.write(key: _deviceKey, value: _deviceId);
+        } catch (_) {}
+      }
+    }
   }
+
+  /// This account's device id, assigning the shared legacy id on first
+  /// use (existing server sessions live under it). Serialized with the
+  /// other mutations so a concurrent revocation rotation cannot be
+  /// overwritten by a stale assignment.
+  Future<String> _deviceIdFor(String? uid) async {
+    await _load();
+    if (uid == null || uid.isEmpty) return _deviceId!;
+    final known = _deviceIds[uid];
+    if (known != null && known.isNotEmpty) return known;
+    return _serialized(() async {
+      final assigned = _deviceIds[uid];
+      if (assigned != null && assigned.isNotEmpty) return assigned;
+      final deviceId = _deviceId!;
+      _deviceIds = {..._deviceIds, uid: deviceId};
+      await _persistDeviceIds();
+      return deviceId;
+    });
+  }
+
+  Future<String> deviceId() => _deviceIdFor(_currentUid);
 
   /// The signed-in account's own session token, or empty. Another
   /// account's token is never returned here, so the worker handshake
@@ -315,51 +480,112 @@ class AccountSecurityApi {
     return _tokenFor(_currentUid);
   }
 
+  /// Callers hold the mutation lock. A map whose stored copy could not
+  /// be read is never persisted: writing the partial in-memory map
+  /// would erase the other accounts' stored tokens/device ids.
   Future<void> _persistTokens() async {
+    if (_tokensReadFailed) return;
     try {
       await _storage.write(
           key: _tokensKey, value: encodeSessionTokens(_tokens));
     } catch (_) {}
   }
 
-  Future<void> _keepToken(Object? token, String? uid) async {
-    if (token is String && token.isNotEmpty && uid != null && uid.isNotEmpty) {
+  Future<void> _persistDeviceIds() async {
+    if (_deviceIdsReadFailed) return;
+    try {
+      await _storage.write(
+          key: _deviceIdsKey, value: encodeSessionTokens(_deviceIds));
+    } catch (_) {}
+  }
+
+  Future<void> _keepToken(
+    Object? token,
+    String? uid, {
+    required int generation,
+    required int sequence,
+  }) {
+    if (token is! String ||
+        token.isEmpty ||
+        uid == null ||
+        uid.isEmpty) {
+      return Future<void>.value();
+    }
+    return _serialized(() async {
+      // A forget (revocation) or a newer call landed first: this token
+      // belongs to a dead session and must not resurrect it.
+      if (generation != _generation) return;
+      if (sequence < (_tokenSeq[uid] ?? 0)) return;
+      _tokenSeq[uid] = sequence;
       _tokens = {..._tokens, uid: token};
       await _persistTokens();
-    }
+    });
   }
 
-  /// A trusted register answer proves the legacy token belongs to the
-  /// signed-in account: file it under that account and drop the legacy
-  /// slot, so it can never be presented for anyone else again.
-  Future<void> _claimLegacyToken(String? uid) async {
-    final legacy = _legacyToken;
-    if (legacy == null || legacy.isEmpty || uid == null || uid.isEmpty) {
-      return;
-    }
-    _legacyToken = null;
-    if ((_tokens[uid] ?? '').isEmpty) {
-      _tokens = {..._tokens, uid: legacy};
-      await _persistTokens();
-    }
-    try {
-      await _storage.delete(key: _tokenKey);
-    } catch (_) {}
+  /// The server explicitly validated the legacy token for [uid]: file
+  /// it under that account and drop the legacy slot, so it can never
+  /// be presented for anyone else again.
+  Future<void> _claimLegacyToken(String? uid, {required int generation}) {
+    if (uid == null || uid.isEmpty) return Future<void>.value();
+    return _serialized(() async {
+      if (generation != _generation) return;
+      final legacy = _legacyToken;
+      if (legacy == null || legacy.isEmpty) return;
+      _legacyToken = null;
+      if ((_tokens[uid] ?? '').isEmpty) {
+        _tokens = {..._tokens, uid: legacy};
+        await _persistTokens();
+      }
+      try {
+        await _storage.delete(key: _tokenKey);
+      } catch (_) {}
+    });
   }
 
-  /// After revocation: drop every token and rotate the device id so the
-  /// next deliberate sign-in registers as a fresh device.
-  Future<void> forgetInstallation() async {
-    _tokens = {};
-    _legacyToken = null;
-    _loadFuture = null;
-    _deviceId = null;
-    try {
-      await _storage.delete(key: _tokenKey);
-      await _storage.delete(key: _tokensKey);
-      await _storage.delete(key: _deviceKey);
-    } catch (_) {}
+  /// After revocation. With [onlyUid], only that account is forgotten:
+  /// its token drops and its device id rotates so its next deliberate
+  /// sign-in registers as a fresh device, while other accounts on the
+  /// phone keep their tokens and device ids. The unowned legacy token
+  /// drops too — it may be the revoked account's, and it counts as
+  /// proof for nobody until the server validates it. Without
+  /// [onlyUid] the whole installation is forgotten.
+  ///
+  /// Serialized and generation-guarded: a call still in flight when
+  /// the revocation lands cannot write its token back afterwards.
+  Future<void> forgetInstallation({String? onlyUid}) async {
     await _load();
+    // One retry when the keystore read failed, so the forget can
+    // actually reach the stored copy instead of only memory.
+    if (_deviceReadFailed || _deviceIdsReadFailed || _tokensReadFailed) {
+      await _load();
+    }
+    await _serialized(() async {
+      _generation++;
+      _legacyToken = null;
+      try {
+        await _storage.delete(key: _tokenKey);
+      } catch (_) {}
+      if (onlyUid != null && onlyUid.isNotEmpty) {
+        _tokens = {..._tokens}..remove(onlyUid);
+        _tokenSeq.remove(onlyUid);
+        _deviceIds = {..._deviceIds, onlyUid: _newDeviceId()};
+        await _persistTokens();
+        await _persistDeviceIds();
+        return;
+      }
+      _tokens = {};
+      _tokenSeq.clear();
+      _deviceIds = {};
+      _deviceId = _newDeviceId();
+      _deviceReadFailed = false;
+      _deviceIdsReadFailed = false;
+      _tokensReadFailed = false;
+      try {
+        await _storage.delete(key: _tokensKey);
+        await _storage.delete(key: _deviceIdsKey);
+        await _storage.write(key: _deviceKey, value: _deviceId);
+      } catch (_) {}
+    });
   }
 
   Future<Map<String, dynamic>> call(String action,
@@ -371,9 +597,15 @@ class AccountSecurityApi {
           'unauthorized', 'سجّل الدخول مرة أخرى.');
     }
     if (_supabaseUrl.trim().isEmpty || _supabaseAnonKey.trim().isEmpty) {
-      throw const AccountSecurityApiException(
-          'security_not_ready', 'أدوات الأمان لسه بتتفعّل على السيرفر.');
+      // A build defect, not the server being switched off: its own
+      // code, so the gate does not fail open on it (see
+      // [securityGateFailureState]).
+      throw const AccountSecurityApiException('security_config_missing',
+          'إعدادات الاتصال بخدمة الأمان ناقصة في النسخة دي. حدّث التطبيق أو تواصل مع الدعم.');
     }
+    final generation = _generation;
+    final sequence = ++_callSeq;
+    final deviceId = await _deviceIdFor(user.uid);
     final String? idToken;
     try {
       idToken = await user.getIdToken();
@@ -394,15 +626,15 @@ class AccountSecurityApi {
         ..set('apikey', _supabaseAnonKey)
         ..set(HttpHeaders.authorizationHeader, 'Bearer $idToken')
         ..set('x-qs-auth', 'firebase');
-      request.add(utf8.encode(jsonEncode({
-        'action': action,
-        'device_id': _deviceId,
+      request.add(utf8.encode(jsonEncode(qsSecurityCallPayload(
+        action: action,
+        deviceId: deviceId,
         // Only this account's own token; the legacy slot rides along
-        // solely while registering, until a trusted answer claims it.
-        'session_token':
+        // solely while registering, until the server validates it.
+        sessionToken:
             _tokenFor(user.uid, forRegister: action == 'register_session'),
-        ...extra,
-      })));
+        extra: extra,
+      ))));
       final httpResponse =
           await request.close().timeout(const Duration(seconds: 18));
       final rawBody = await httpResponse
@@ -412,21 +644,29 @@ class AccountSecurityApi {
       Map<String, dynamic> body = <String, dynamic>{};
       if (rawBody.trim().isNotEmpty) {
         final decoded = jsonDecode(rawBody);
-        if (decoded is Map) body = Map<String, dynamic>.from(decoded);
+        if (decoded is Map) {
+          body = Map<String, dynamic>.from(decoded);
+        } else if (httpResponse.statusCode >= 200 &&
+            httpResponse.statusCode < 300) {
+          // A 2xx that is not a JSON object is not a success this
+          // client can act on; treating it as an empty body hid it.
+          throw const FormatException('non-object security response');
+        }
       }
       if (httpResponse.statusCode < 200 || httpResponse.statusCode >= 300) {
         // The server's Arabic sentence when it sent one; an English
         // refusal code must never reach the member raw.
-        final serverError = body['error']?.toString().trim() ?? '';
+        final serverError = _scalarString(body['error'])?.trim() ?? '';
         throw AccountSecurityApiException(
-          body['code']?.toString() ?? 'server_error',
+          _scalarString(body['code']) ?? 'server_error',
           serverError.isNotEmpty &&
                   RegExp(r'[\u0600-\u06FF]').hasMatch(serverError)
               ? serverError
               : 'حصلت مشكلة. حاول مرة أخرى.',
         );
       }
-      await _keepToken(body['session_token'], user.uid);
+      await _keepToken(body['session_token'], user.uid,
+          generation: generation, sequence: sequence);
       return body;
     } on AccountSecurityApiException {
       rethrow;
@@ -460,6 +700,14 @@ class AccountSecurityApi {
   /// endpoint, and sensitive actions are server-checked either way.
   Future<SecurityGateState> register() async {
     final uid = _currentUid;
+    await _load();
+    final generation = _generation;
+    // The legacy token is presented only when this account has no
+    // token of its own; remember that, so a claim can only follow a
+    // presentation the server actually judged.
+    final presentedLegacy = uid != null &&
+        (_tokens[uid] ?? '').isEmpty &&
+        (_legacyToken ?? '').isNotEmpty;
     try {
       final body = await call('register_session', {
         'platform': Platform.isIOS ? 'ios' : 'android',
@@ -468,13 +716,19 @@ class AccountSecurityApi {
         'location': DateTime.now().timeZoneName,
       });
       final state = SecurityGateState.fromPayload(body);
-      if (state.trusted && !state.needsVerification) {
-        await _claimLegacyToken(uid);
+      if (_currentUid == uid &&
+          qsLegacyTokenClaimAllowed(body,
+              presentedLegacy: presentedLegacy)) {
+        await _claimLegacyToken(uid, generation: generation);
       }
       return state;
     } on AccountSecurityApiException catch (error) {
       if (error.code == 'session_revoked') {
-        await forgetInstallation();
+        // Only the revoked account is forgotten; other accounts on
+        // this phone keep their sessions.
+        if (uid != null && uid.isNotEmpty) {
+          await forgetInstallation(onlyUid: uid);
+        }
         return const SecurityGateState(
           twoFactorEnabled: false,
           trusted: false,
@@ -513,24 +767,34 @@ class AccountSecurityApi {
 
   Future<String> requestEmailCode() async {
     final body = await call('request_email_code');
-    return body['challenge_id']?.toString() ?? '';
+    final challengeId = _scalarString(body['challenge_id']) ?? '';
+    if (challengeId.isEmpty) {
+      throw const AccountSecurityApiException(
+          'server_error', 'تعذر بدء التحقق بالبريد. حاول مرة أخرى.');
+    }
+    return challengeId;
   }
 
   /// Switch the one live channel back to trusted-device approval.
   Future<({String challengeId, int? matchNumber})> requestApproval() async {
     final body = await call('request_approval');
     final challenge = body['challenge'];
+    final challengeId =
+        challenge is Map ? _scalarString(challenge['id']) ?? '' : '';
+    if (challengeId.isEmpty) {
+      throw const AccountSecurityApiException(
+          'server_error', 'تعذر بدء طلب الموافقة. حاول مرة أخرى.');
+    }
     return (
-      challengeId: challenge is Map ? challenge['id']?.toString() ?? '' : '',
-      matchNumber: challenge is Map
-          ? (challenge['match_number'] as num?)?.toInt()
-          : null,
+      challengeId: challengeId,
+      matchNumber:
+          challenge is Map ? _intOrNull(challenge['match_number']) : null,
     );
   }
 
   Future<String> pollChallenge(String challengeId) async {
     final body = await call('poll_challenge', {'challenge_id': challengeId});
-    return body['status']?.toString() ?? 'pending';
+    return _scalarString(body['status']) ?? 'pending';
   }
 
   Future<List<PendingApprovalInfo>> pendingApprovals() async {
@@ -584,24 +848,27 @@ class AccountSecurityApi {
               .toList()
           : const <DeviceSessionInfo>[],
       twoFactorEnabled: body['two_factor_enabled'] == true,
-      recoveryCodesLeft:
-          (body['recovery_codes_left'] as num?)?.toInt() ?? 0,
+      recoveryCodesLeft: _intOrNull(body['recovery_codes_left']) ?? 0,
       deletionDeleteAfter: deletion is Map
-          ? DateTime.tryParse(deletion['delete_after']?.toString() ?? '')?.toLocal()
+          ? DateTime.tryParse(_scalarString(deletion['delete_after']) ?? '')
+              ?.toLocal()
           : null,
     );
   }
 
   Future<bool> revokeSession(String sessionId) async {
+    final uid = _currentUid;
     final body = await call('revoke_session', {'session_id': sessionId});
     final wasCurrent = body['was_current'] == true;
-    if (wasCurrent) {
-      // Ending your own session revokes this installation server-side;
-      // keeping its device id would make the next deliberate sign-in
-      // read session_revoked and sign straight back out, so the member
-      // had to sign in twice. Rotate now, exactly as a remote
-      // revocation does when the gate notices it.
-      await forgetInstallation();
+    if (wasCurrent && uid != null && uid.isNotEmpty) {
+      // Ending your own session revokes this account's device session
+      // server-side; keeping its device id would make the next
+      // deliberate sign-in read session_revoked and sign straight back
+      // out, so the member had to sign in twice. Rotate that
+      // account's id now — other accounts sharing the phone keep
+      // theirs, exactly as a remote revocation does when the gate
+      // notices it.
+      await forgetInstallation(onlyUid: uid);
     }
     return wasCurrent;
   }
@@ -612,16 +879,32 @@ class AccountSecurityApi {
 
   Future<({String secret, String otpauthUrl})> totpEnrollStart() async {
     final body = await call('totp_enroll_start');
-    return (
-      secret: body['secret']?.toString() ?? '',
-      otpauthUrl: body['otpauth_url']?.toString() ?? '',
-    );
+    final secret = _scalarString(body['secret'])?.trim() ?? '';
+    final otpauthUrl = _scalarString(body['otpauth_url'])?.trim() ?? '';
+    if (secret.isEmpty || !otpauthUrl.startsWith('otpauth://')) {
+      // Never show an empty/garbled secret as if enrollment could
+      // proceed: the member would save an authenticator entry that
+      // can never produce a valid code.
+      throw const AccountSecurityApiException('invalid_totp_enrollment',
+          'تعذر بدء تفعيل التحقق بخطوتين. حاول مرة أخرى.');
+    }
+    return (secret: secret, otpauthUrl: otpauthUrl);
+  }
+
+  Future<List<String>> _recoveryCodes(
+      Map<String, dynamic> body, String failureMessage) async {
+    final codes = qsRecoveryCodesFromPayload(body['recovery_codes']);
+    if (codes.isEmpty) {
+      throw AccountSecurityApiException(
+          'invalid_recovery_codes', failureMessage);
+    }
+    return codes;
   }
 
   Future<List<String>> totpEnrollConfirm(String code) async {
     final body = await call('totp_enroll_confirm', {'code': code});
-    final codes = body['recovery_codes'];
-    return codes is List ? codes.map((value) => value.toString()).toList() : const [];
+    return _recoveryCodes(body,
+        'اتفعّل التحقق بخطوتين لكن أكواد الاسترداد ما وصلتش. أعد توليدها من إعدادات الأمان.');
   }
 
   Future<void> totpDisable(String code) async {
@@ -630,8 +913,8 @@ class AccountSecurityApi {
 
   Future<List<String>> recoveryRegenerate(String code) async {
     final body = await call('recovery_regenerate', {'code': code});
-    final codes = body['recovery_codes'];
-    return codes is List ? codes.map((value) => value.toString()).toList() : const [];
+    return _recoveryCodes(
+        body, 'تعذر توليد أكواد استرداد جديدة. حاول مرة أخرى.');
   }
 
   Future<DateTime?> deletionRequest(String confirmEmail,
@@ -640,7 +923,7 @@ class AccountSecurityApi {
       'confirm_email': confirmEmail,
       if (code != null && code.isNotEmpty) 'code': code,
     });
-    return DateTime.tryParse(body['delete_after']?.toString() ?? '');
+    return DateTime.tryParse(_scalarString(body['delete_after']) ?? '');
   }
 
   Future<void> deletionCancel() async {

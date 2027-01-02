@@ -46,6 +46,62 @@ bool pushDataExpired(Map<String, dynamic> data, {DateTime? now}) {
   return !expiresAt.isAfter(now ?? DateTime.now());
 }
 
+/// Whether a foreground push earns a tray copy. A data-only sync push
+/// (no notification block, no title/body of its own) and an expired push
+/// used to draw an empty «Quiz Space» shell whose tap led nowhere; only
+/// a real notice — or an approval request, whose tray copy is the record
+/// if the overlay is dismissed — is drawn.
+bool shouldDrawForegroundPush({
+  required bool expired,
+  required bool hasNotificationBlock,
+  required String title,
+  required String body,
+  required bool isApproval,
+}) {
+  if (expired) return false;
+  if (isApproval || hasNotificationBlock) return true;
+  return title.trim().isNotEmpty || body.trim().isNotEmpty;
+}
+
+/// The stable tray tag a foreground-drawn push carries, so reading or
+/// dismissing the matching inbox row can cancel its tray copy by the
+/// same name. Approval pushes keep their existing tag; a general push
+/// uses the notification id the payload names (the inbox row's id),
+/// falling back to the FCM message id.
+String? pushTrayTag(
+  Map<String, dynamic> data, {
+  String? messageId,
+  String? approvalId,
+}) {
+  if (approvalId != null) return 'security-approval-$approvalId';
+  final id = (data['notification_id'] ?? data['id'] ?? '').toString().trim();
+  if (id.isNotEmpty) return 'quizspace-notification-$id';
+  final message = (messageId ?? '').trim();
+  if (message.isNotEmpty) return 'quizspace-push-$message';
+  return null;
+}
+
+/// True when the payload names an account that is not the signed-in one.
+/// A push for the previous account can still land after a direct switch
+/// (it was already in flight); drawing or routing it would leak that
+/// account's notice into the new account's session. Payloads that name
+/// no account are not judged here.
+bool pushPayloadForOtherAccount(Map<String, dynamic> data, String? currentUid) {
+  final owner =
+      (data['uid'] ?? data['user_id'] ?? data['owner_uid'] ?? '').toString().trim();
+  if (owner.isEmpty) return false;
+  return owner != (currentUid ?? '');
+}
+
+/// A register retry for a token FCM has since replaced must not run:
+/// it would re-bind the stale token on the server over the refreshed
+/// one that already registered.
+bool isSupersededRegisterRetry({
+  required String? retryToken,
+  required String? currentToken,
+}) =>
+    retryToken != null && currentToken != null && retryToken != currentToken;
+
 /// The native side of the notification surface: creating the channel and drawing
 /// a notification for a push that arrived while the app was open.
 const MethodChannel _notifications = MethodChannel('io.quizspace.mobile/notifications');
@@ -134,6 +190,29 @@ class PushService {
   int _registerAttempts = 0;
   bool _registered = false;
 
+  /// True when the last permission answer was an explicit denial, so a
+  /// foreground push is not drawn into a tray the system will suppress.
+  /// Re-checked on resume: the member may have allowed it in settings.
+  bool _permissionDenied = false;
+
+  /// Serialises start/ensureRegistered. A second start() during an
+  /// in-flight first start (direct account switch) used to take the
+  /// "already running" rebind path and bump the generation, which
+  /// aborted the first start before it installed its listeners — the
+  /// new account was left with no push listeners at all. Queued starts
+  /// run one at a time; the second then rebinds a fully started
+  /// service. stop() is deliberately not queued (sign-out must
+  /// invalidate at once); it invalidates synchronously and captures
+  /// the subscriptions it owns, and a queued start that runs after it
+  /// re-checks who is signed in before starting anything.
+  Future<void> _lifecycleQueue = Future<void>.value();
+
+  Future<void> _enqueueLifecycle(Future<void> Function() task) {
+    final run = _lifecycleQueue.then((_) => task());
+    _lifecycleQueue = run.then((_) {}, onError: (_) {});
+    return run;
+  }
+
   /// The account the token is currently bound to. A direct account
   /// switch (no signed-out frame) used to leave the token bound to the
   /// previous account: their pushes kept arriving, the new account got
@@ -150,7 +229,9 @@ class PushService {
 
   bool get isSupported => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
 
-  Future<void> start() async {
+  Future<void> start() => _enqueueLifecycle(_start);
+
+  Future<void> _start() async {
     if (!isSupported) return;
     if (_started) {
       // Already running: only an account switch needs work — rebind
@@ -166,14 +247,19 @@ class PushService {
         _registerRetryTimer?.cancel();
         _bindAttempts = 0;
         _registerAttempts = 0;
-        try {
-          await _register(await FirebaseMessaging.instance.getToken());
-        } catch (error) {
-          if (kDebugMode) debugPrint('push rebind failed: $error');
-        }
+        // The previous account's tray notifications leave with it on a
+        // direct switch too, not only on sign-out.
+        await _clearTrayNotifications();
+        // A getToken failure here schedules its own retry instead of
+        // leaving the new account unreachable.
+        await _fetchAndRegister();
       }
       return;
     }
+    // A start queued before sign-out runs after stop(): with nobody
+    // signed in there is no account to bind, so it must not resurrect
+    // listeners or a token registration for the signed-out account.
+    if (_currentUid == null) return;
     _started = true;
     _boundUid = _currentUid;
     final generation = ++_generation;
@@ -186,7 +272,18 @@ class PushService {
       await _ensureChannel(id: securityPushChannelId, name: 'تسجيل الدخول والأمان');
       if (stale()) return;
       final messaging = FirebaseMessaging.instance;
-      await messaging.requestPermission(alert: true, badge: true, sound: true);
+      final settings = await messaging.requestPermission(
+          alert: true, badge: true, sound: true);
+      // The answer used to be discarded: a denial still drew foreground
+      // tray copies the system suppresses. Listeners and the token
+      // registration continue either way — if the member allows
+      // notifications later in settings, this same token starts
+      // delivering without a relaunch — but drawing stops while denied.
+      _permissionDenied =
+          settings.authorizationStatus == AuthorizationStatus.denied;
+      if (_permissionDenied && kDebugMode) {
+        debugPrint('push permission denied; tray drawing paused');
+      }
       await messaging.setForegroundNotificationPresentationOptions(alert: true, badge: true, sound: true);
       if (stale()) return;
 
@@ -198,7 +295,9 @@ class PushService {
       if (stale()) return;
       if (initial != null) _openFrom(initial);
 
-      await _register(await messaging.getToken());
+      // A getToken failure must not tear down the listeners just
+      // installed: it schedules a retry and the service stays up.
+      await _fetchAndRegister();
       if (stale()) return;
       _refreshSubscription = messaging.onTokenRefresh.listen(_register);
     } catch (error, stack) {
@@ -215,6 +314,8 @@ class PushService {
         _messageSubscription = null;
         _openedSubscription = null;
         _refreshSubscription = null;
+        _bindRetryTimer?.cancel();
+        _registerRetryTimer?.cancel();
         _started = false;
         _boundUid = null;
       }
@@ -224,12 +325,39 @@ class PushService {
   /// Re-attempts registration when the app comes back to the front signed
   /// in but the token never reached the server (offline sign-in, server
   /// hiccup). Without this the phone stays unreachable until next launch.
-  Future<void> ensureRegistered() async {
-    if (!_started || _registered || !isSupported) return;
+  Future<void> ensureRegistered() => _enqueueLifecycle(_ensureRegistered);
+
+  Future<void> _ensureRegistered() async {
+    if (!_started || !isSupported) return;
+    if (_permissionDenied) {
+      // Back in front is when a settings change shows: re-read the
+      // answer so tray drawing resumes once notifications are allowed.
+      try {
+        final settings =
+            await FirebaseMessaging.instance.getNotificationSettings();
+        _permissionDenied =
+            settings.authorizationStatus == AuthorizationStatus.denied;
+      } catch (_) {}
+    }
+    if (_registered) return;
+    // A manual attempt restarts the backoff budget: the capped retries
+    // may have run out while the phone was offline for a long stretch.
+    _registerAttempts = 0;
+    await _fetchAndRegister();
+  }
+
+  /// Fetches the FCM token and registers it, retrying on failure. A
+  /// getToken throw (Play services hiccup, no network) used to end the
+  /// attempt silently — in start() it even tore the listeners down.
+  Future<void> _fetchAndRegister() async {
+    if (!_started) return;
     try {
       await _register(await FirebaseMessaging.instance.getToken());
     } catch (error) {
-      if (kDebugMode) debugPrint('push re-register failed: $error');
+      if (!_started) return;
+      if (kDebugMode) debugPrint('push getToken failed: $error');
+      _registered = false;
+      _scheduleRegisterRetry(null);
     }
   }
 
@@ -259,16 +387,48 @@ class PushService {
     _refreshSubscription = null;
     _openedSubscription = null;
     _messageSubscription = null;
+    // Initiated now, awaited after the cancels: a start queued behind
+    // an aborted start must not draw a tray copy that this clear then
+    // lands on top of.
+    final trayClear = _clearTrayNotifications();
     await refresh?.cancel();
     await opened?.cancel();
     await message?.cancel();
-    // The previous account's tray notifications leave with it.
-    if (Platform.isAndroid) {
-      try {
-        await _notifications.invokeMethod<bool>('cancelAll');
-      } catch (error) {
-        if (kDebugMode) debugPrint('push cancelAll failed: $error');
-      }
+    await trayClear;
+  }
+
+  /// Clears every tray notification this app drew. Runs on Android and
+  /// iOS alike: where the native side has no such handler (iOS builds
+  /// without one) the channel answers MissingPluginException, which is
+  /// a quiet no-op rather than a reason to keep the previous account's
+  /// notices on the lock screen where a handler does exist.
+  Future<void> _clearTrayNotifications() async {
+    if (!Platform.isAndroid && !Platform.isIOS) return;
+    try {
+      await _notifications.invokeMethod<bool>('cancelAll');
+    } on MissingPluginException {
+      // No native handler on this platform/build: nothing to clear
+      // through Dart alone.
+    } catch (error) {
+      if (kDebugMode) debugPrint('push cancelAll failed: $error');
+    }
+  }
+
+  /// Cancels the tray copy of one inbox notification, by the stable
+  /// tag [pushTrayTag] gave it when it was drawn in the foreground.
+  /// Best-effort: a native side without a 'cancel' handler answers
+  /// MissingPluginException and the copy simply stays until tapped.
+  static Future<void> cancelTrayNotification(String notificationId) async {
+    final id = notificationId.trim();
+    if (id.isEmpty) return;
+    if (!Platform.isAndroid && !Platform.isIOS) return;
+    try {
+      await _notifications.invokeMethod<bool>(
+          'cancel', <String, Object?>{'tag': 'quizspace-notification-$id'});
+    } on MissingPluginException {
+      // No native cancel handler in this build.
+    } catch (error) {
+      if (kDebugMode) debugPrint('push cancel failed: $error');
     }
   }
 
@@ -289,23 +449,39 @@ class PushService {
   /// the payload named, and comes back through the activity's deep-link road, so
   /// it lands where a tap from the tray would.
   Future<void> _showWhileOpen(RemoteMessage message) async {
-    _foregroundArrivals.add(null);
     final data = message.data;
+    // Already in flight for the previous account when the switch
+    // happened: neither drawn nor routed under the new account.
+    if (pushPayloadForOtherAccount(data, _currentUid)) return;
+    _foregroundArrivals.add(null);
     final approvalId = approvalChallengeIdFromPushData(data);
+    final expired = pushDataExpired(data);
+    if (expired) {
+      // Dead on arrival, approval or not: no overlay and no tray copy
+      // either — its tap could only produce the expired notice.
+      return;
+    }
     if (approvalId != null) {
-      if (pushDataExpired(data)) {
-        // Dead on arrival: no overlay, and no tray copy either — its
-        // tap could only produce the expired notice.
-        return;
-      }
       // The gate opens the number choices at once; the tray copy below is
       // the record if the member dismisses the overlay.
       noteApprovalRequest(approvalId);
     }
     if (!Platform.isAndroid) return;
     final notification = message.notification;
-    final title = (notification?.title ?? data['title'] ?? 'Quiz Space').toString();
+    final rawTitle = (notification?.title ?? data['title'] ?? '').toString();
     final body = (notification?.body ?? data['body'] ?? '').toString();
+    if (!shouldDrawForegroundPush(
+      expired: expired,
+      hasNotificationBlock: notification != null,
+      title: rawTitle,
+      body: body,
+      isApproval: approvalId != null,
+    )) {
+      // Data-only sync push: the badge refresh above is its whole job.
+      return;
+    }
+    if (_permissionDenied) return;
+    final title = rawTitle.trim().isEmpty ? 'Quiz Space' : rawTitle;
     final link = approvalId != null
         ? securityApprovalLink(approvalId)
         : (data['link'] ?? data['url'] ?? '').toString();
@@ -319,8 +495,14 @@ class PushService {
         'link': link.isEmpty ? null : link,
         // Native builds that know these fields expire the tray copy with
         // the challenge and keep its details off the lock screen; older
-        // natives ignore the extra arguments.
-        if (approvalId != null) 'tag': 'security-approval-$approvalId',
+        // natives ignore the extra arguments. Every drawn copy carries
+        // its stable tag so reading/dismissing the inbox row can
+        // cancel exactly this tray copy.
+        if (pushTrayTag(data,
+                messageId: message.messageId, approvalId: approvalId) !=
+            null)
+          'tag': pushTrayTag(data,
+              messageId: message.messageId, approvalId: approvalId),
         if (expiresAt != null)
           'timeoutAtMillis': expiresAt.millisecondsSinceEpoch,
         if (approvalId != null) 'category': 'call',
@@ -331,14 +513,26 @@ class PushService {
     }
   }
 
-  Future<void> _register(String? token) async {
+  /// Registrations run one at a time, in arrival order. Without this a
+  /// slow retry for an old token could reach the server after the
+  /// refreshed token's registration and re-bind the stale token over
+  /// the live one; queued, the refreshed token always lands last.
+  Future<void> _registerQueue = Future<void>.value();
+
+  Future<void> _register(String? token) {
+    final run = _registerQueue.then((_) => _registerNow(token));
+    _registerQueue = run.then((_) {}, onError: (_) {});
+    return run;
+  }
+
+  Future<void> _registerNow(String? token) async {
+    if (!_started) return;
     if (token == null || token.isEmpty) {
       // No token yet (Play services hiccup): retry instead of staying
       // silently unreachable for the whole session.
       _scheduleRegisterRetry(null);
       return;
     }
-    if (!_started) return;
     _token = token;
     _bindAttempts = 0;
     final generation = _generation;
@@ -351,6 +545,10 @@ class PushService {
       _registered = true;
       _boundUid = uid;
       _registerAttempts = 0;
+      // Success cancels any pending retry: a timer left armed here
+      // fired later with its captured (by then possibly stale) token.
+      _registerRetryTimer?.cancel();
+      _registerRetryTimer = null;
     } catch (error) {
       if (stale()) return;
       // A failed registration used to end here, debug-print only: sign in
@@ -372,12 +570,17 @@ class PushService {
     _registerRetryTimer?.cancel();
     _registerRetryTimer = Timer(
       Duration(seconds: 5 * _registerAttempts * _registerAttempts),
-      () => unawaited(token != null
-          ? _register(token)
-          : FirebaseMessaging.instance
-              .getToken()
-              .then(_register)
-              .catchError((Object _) {})),
+      () {
+        if (!_started) return;
+        if (token == null) {
+          // A getToken throw inside the retry reschedules through
+          // _fetchAndRegister instead of ending the chain silently.
+          unawaited(_fetchAndRegister());
+        } else if (!isSupersededRegisterRetry(
+            retryToken: token, currentToken: _token)) {
+          unawaited(_register(token));
+        }
+      },
     );
   }
 
@@ -397,6 +600,8 @@ class PushService {
         return;
       }
       _bindAttempts = 0;
+      _bindRetryTimer?.cancel();
+      _bindRetryTimer = null;
     } catch (error) {
       if (!_started || generation != _generation || _currentUid != uid) {
         return;
@@ -413,6 +618,9 @@ class PushService {
   }
 
   void _openFrom(RemoteMessage message) {
+    // A tray tap for the previous account's push, after a switch:
+    // routing it would open that account's target in this session.
+    if (pushPayloadForOtherAccount(message.data, _currentUid)) return;
     final approvalId = approvalChallengeIdFromPushData(message.data);
     if (approvalId != null) {
       // Even an expired tap is noted: the gate answers it with an honest

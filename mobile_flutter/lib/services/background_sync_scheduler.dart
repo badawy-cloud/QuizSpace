@@ -23,16 +23,26 @@ class BackgroundSyncScheduler {
   static const String expeditedUniqueName = 'quizspace-background-sync-now';
   static const String taskName = 'quizspaceSync';
 
+  /// WorkManager itself is up: expedited requests may be made. Kept
+  /// apart from [_periodicRegistered] — a periodic registration the
+  /// platform refused used to mark the whole scheduler uninitialised,
+  /// so every expedited request retried the same failing periodic
+  /// registration and never reached its own one-off task.
   static bool _initialized = false;
+  static bool _periodicRegistered = false;
   static Future<void>? _initializing;
   static void Function()? _dispatcher;
 
   /// Registers the periodic pass (15 minutes is Android's floor for
   /// periodic work) and remembers that expedited requests may be
   /// made. Safe to call on every launch: `keep` leaves the existing
-  /// schedule untouched instead of resetting its clock.
+  /// schedule untouched instead of resetting its clock. A later call
+  /// after a failed periodic registration retries that registration
+  /// only; WorkManager is not initialised twice.
   static Future<void> initialize(void Function() callbackDispatcher) {
-    if (_initialized || kIsWeb) return Future<void>.value();
+    if ((_initialized && _periodicRegistered) || kIsWeb) {
+      return Future<void>.value();
+    }
     // Coalesce concurrent launches, and let scheduleExpedited wait
     // for this instead of registering work before WorkManager is up
     // (which threw, was swallowed, and lost the expedited pass).
@@ -42,21 +52,28 @@ class BackgroundSyncScheduler {
 
   static Future<void> _initialize(void Function() callbackDispatcher) async {
     try {
-      await Workmanager().initialize(callbackDispatcher);
-      await Workmanager().registerPeriodicTask(
-        periodicUniqueName,
-        taskName,
-        frequency: const Duration(minutes: 15),
-        constraints: Constraints(networkType: NetworkType.connected),
-        existingWorkPolicy: ExistingPeriodicWorkPolicy.keep,
-        backoffPolicy: BackoffPolicy.exponential,
-        backoffPolicyDelay: const Duration(minutes: 1),
-      );
-      _initialized = true;
+      if (!_initialized) {
+        await Workmanager().initialize(callbackDispatcher);
+        _initialized = true;
+      }
+      if (!_periodicRegistered) {
+        await Workmanager().registerPeriodicTask(
+          periodicUniqueName,
+          taskName,
+          frequency: const Duration(minutes: 15),
+          constraints: Constraints(networkType: NetworkType.connected),
+          existingWorkPolicy: ExistingPeriodicWorkPolicy.keep,
+          backoffPolicy: BackoffPolicy.exponential,
+          backoffPolicyDelay: const Duration(minutes: 1),
+        );
+        _periodicRegistered = true;
+      }
     } catch (_) {
       // A phone that refuses background work still syncs in the
-      // foreground; never let scheduling break a launch.
-      _initialized = false;
+      // foreground; never let scheduling break a launch. Whichever
+      // step failed stays unmarked, so the next attempt retries
+      // exactly that step — and a periodic refusal no longer blocks
+      // expedited work once WorkManager itself is up.
     } finally {
       _initializing = null;
     }
@@ -73,7 +90,8 @@ class BackgroundSyncScheduler {
       if (initializing != null) await initializing;
       // One failed initialize at launch used to disable background
       // sync for the whole session silently: retry it here, where
-      // work is actually being asked for.
+      // work is actually being asked for. Only WorkManager itself
+      // gates this pass — a refused periodic registration does not.
       if (!_initialized) {
         final dispatcher = _dispatcher;
         if (dispatcher == null) return;
