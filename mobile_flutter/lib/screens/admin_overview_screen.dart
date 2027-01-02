@@ -75,15 +75,51 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
   /// the same queue, each with its own loaded rows.
   bool _opening = false;
 
+  /// The load currently running, and whether another was asked for
+  /// while it ran. A double tap on refresh (or pull-plus-button)
+  /// used to start a second full load beside the first — three more
+  /// admin requests racing the same numbers. Now the extra ask is
+  /// remembered and runs once, after the current load lands, so a
+  /// return-from-queue reload asked for mid-refresh is not lost.
+  Future<void>? _loadInFlight;
+  bool _loadQueued = false;
+
   @override
   void initState() {
     super.initState();
     _load();
   }
 
+  Future<void> _load() {
+    final inFlight = _loadInFlight;
+    if (inFlight != null) {
+      _loadQueued = true;
+      return inFlight;
+    }
+    final future = _loadLoop();
+    _loadInFlight = future;
+    return future.whenComplete(() {
+      if (identical(_loadInFlight, future)) _loadInFlight = null;
+    });
+  }
+
+  Future<void> _loadLoop() async {
+    // A queued rerun belongs to the account that asked for it: after
+    // a switch it must not fire admin reads as whoever holds the
+    // phone now (the guard closes the screen, but the request would
+    // still go out under the new account).
+    final uid = widget.repository.currentUser?.uid ?? '';
+    do {
+      _loadQueued = false;
+      await _loadOnce();
+    } while (_loadQueued &&
+        mounted &&
+        (widget.repository.currentUser?.uid ?? '') == uid);
+  }
+
   /// First load shows the skeleton; a refresh (pull or button) keeps the
   /// numbers on screen and rolls the odometers to the new values.
-  Future<void> _load() async {
+  Future<void> _loadOnce() async {
     final generation = ++_loadGeneration;
     final uid = widget.repository.currentUser?.uid ?? '';
     bool current() =>
@@ -108,9 +144,11 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
     } catch (error) {
       if (current()) {
         setState(() {
-          _error = error is MobileSessionException
-              ? error.message
-              : 'تعذر تحميل لوحة الإدارة. اسحب لتحت أو اضغط إعادة المحاولة.';
+          // Through adminErrorText like every queue: the raw
+          // exception message could be a bare server code or an
+          // untranslated English sentence on the panel's front door.
+          _error = adminErrorText(error,
+              'تعذر تحميل لوحة الإدارة. اسحب لتحت أو اضغط إعادة المحاولة.');
           _stale = _overview != null;
         });
       }
@@ -136,9 +174,8 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
       }
     } catch (error) {
       if (current()) {
-        setState(() => _problemsError = error is MobileSessionException
-            ? error.message
-            : 'تعذر تحميل الأسئلة الناقصة. اسحب لتحت للمحاولة تاني.');
+        setState(() => _problemsError = adminErrorText(
+            error, 'تعذر تحميل الأسئلة الناقصة. اسحب لتحت للمحاولة تاني.'));
       }
     }
     // Queue counters fail soft on their own: a queue whose table or
@@ -163,20 +200,29 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
     }
   }
 
+  /// The reload after a desk closes belongs to the account that
+  /// opened it. If the account switched (or signed out) while the
+  /// queue was up, the guard is already closing this screen; firing
+  /// the reload anyway sent admin reads under the new holder.
+  bool _sameAccount(String uid) =>
+      mounted && (widget.repository.currentUser?.uid ?? '') == uid;
+
   Future<void> _openQueue(Widget screen) async {
     if (_opening) return;
     _opening = true;
+    final uid = widget.repository.currentUser?.uid ?? '';
     try {
       await Navigator.of(context).push(QsRoute<void>(builder: (_) => screen));
     } finally {
       _opening = false;
     }
-    if (mounted) await _load();
+    if (_sameAccount(uid)) await _load();
   }
 
   Future<void> _openEditor({String? quizId}) async {
     if (_opening) return;
     _opening = true;
+    final uid = widget.repository.currentUser?.uid ?? '';
     try {
       await Navigator.of(context).push(QsRoute<void>(
         builder: (_) => AdminQuizEditorScreen(
@@ -187,7 +233,7 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
     }
     // Keys fixed (or a quiz deleted) in the editor change this list, so
     // the worklist re-reads instead of showing yesterday's problems.
-    if (mounted) await _load();
+    if (_sameAccount(uid)) await _load();
   }
 
   Future<void> _openWebsite() async {
@@ -576,7 +622,12 @@ class _KeyProblemsCard extends StatelessWidget {
                 text: (problem['text'] ?? '').toString().trim().isEmpty
                     ? 'سؤال من غير نص'
                     : (problem['text'] ?? '').toString().trim(),
-                onTap: () => onOpenQuiz(group.quizId),
+                // No quiz id on the row: there is nothing the
+                // editor could open, so the row reads as a fact
+                // instead of a button that opens an empty editor.
+                onTap: group.quizId.isEmpty
+                    ? null
+                    : () => onOpenQuiz(group.quizId),
               )
           ],
           if (remaining > 0) ...[
@@ -597,7 +648,9 @@ class _ProblemRow extends StatelessWidget {
   const _ProblemRow({required this.text, required this.onTap});
 
   final String text;
-  final VoidCallback onTap;
+
+  /// Null when the row carries no quiz id to open (see the caller).
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -605,7 +658,7 @@ class _ProblemRow extends StatelessWidget {
     return QsPressable(
       borderRadius: QsRadius.tile,
       onTap: onTap,
-      semanticLabel: 'افتح في المحرر: $text',
+      semanticLabel: onTap == null ? text : 'افتح في المحرر: $text',
       child: ConstrainedBox(
         constraints: const BoxConstraints(minHeight: 44),
         child: Padding(
@@ -619,8 +672,10 @@ class _ProblemRow extends StatelessWidget {
                 style: QsType.small(t).copyWith(color: t.ink, height: 1.45),
               ),
             ),
-            const SizedBox(width: QsSpace.sm),
-            Icon(Icons.edit_rounded, size: 18, color: t.accent),
+            if (onTap != null) ...[
+              const SizedBox(width: QsSpace.sm),
+              Icon(Icons.edit_rounded, size: 18, color: t.accent),
+            ],
           ]),
         ),
       ),
@@ -689,12 +744,16 @@ class _QueuesCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.qs;
     // Clamp each counter before summing: one malformed negative
-    // used to eat real waiting orders from the other queue.
+    // used to eat real waiting orders from the other queue. When
+    // only one side could be read, the sum is a floor, not the
+    // total: it used to print as the exact waiting count while the
+    // unread queue's orders sat uncounted beside it.
     final payments = adminDisplayCount(queues?.paymentsPending);
     final store = adminDisplayCount(queues?.storeOrdersPending);
     final moneyCount = payments == null && store == null
         ? null
         : (payments ?? 0) + (store ?? 0);
+    final moneyIsMinimum = (payments == null) != (store == null);
     return QsCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -725,6 +784,7 @@ class _QueuesCard extends StatelessWidget {
             title: 'اعتماد المدفوعات والمتجر',
             body: 'طلبات اشتراك وطلبات نقاط نقدية، بالإيصال قبل القرار.',
             count: moneyCount,
+            countIsMinimum: moneyIsMinimum,
             onTap: onOpenPayments,
           ),
           const Divider(),
@@ -755,6 +815,7 @@ class _QueueRow extends StatelessWidget {
     required this.title,
     required this.body,
     required this.count,
+    this.countIsMinimum = false,
     required this.onTap,
   });
 
@@ -762,6 +823,11 @@ class _QueueRow extends StatelessWidget {
   final String title;
   final String body;
   final int? count;
+
+  /// The count is a floor (part of it could not be read), so the
+  /// badge and the spoken label say «على الأقل» instead of stating
+  /// an exact total the server never gave.
+  final bool countIsMinimum;
   final VoidCallback onTap;
 
   @override
@@ -770,9 +836,11 @@ class _QueueRow extends StatelessWidget {
     return QsPressable(
       borderRadius: QsRadius.tile,
       onTap: onTap,
-      semanticLabel: count == null || count == 0
+      semanticLabel: count == null || (count == 0 && !countIsMinimum)
           ? 'افتح $title'
-          : 'افتح $title، $count منتظر',
+          : countIsMinimum
+              ? 'افتح $title، على الأقل $count منتظر'
+              : 'افتح $title، $count منتظر',
       child: ConstrainedBox(
         constraints: const BoxConstraints(minHeight: 56),
         child: Padding(
@@ -793,9 +861,11 @@ class _QueueRow extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: QsSpace.sm),
-              if (count != null && count! > 0)
+              if (count != null && (count! > 0 || countIsMinimum))
                 QsPill(
-                    label: '$count منتظر', tone: QsPillTone.brick, filled: true)
+                    label: countIsMinimum ? '$count+ منتظر' : '$count منتظر',
+                    tone: QsPillTone.brick,
+                    filled: true)
               else if (count == 0)
                 const QsPill(label: 'نضيفة', tone: QsPillTone.brass),
               const SizedBox(width: 4),

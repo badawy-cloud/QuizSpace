@@ -118,6 +118,11 @@ class _AdminPaymentsScreenState extends State<AdminPaymentsScreen> {
       (widget.repository.currentUser?.uid ?? '') == uid;
 
   Future<void> _approvePayment(AdminPaymentRequest request) async {
+    if (!adminPaymentApprovable(request)) {
+      adminSnack(context,
+          'القبول مقفول هنا لأن بيانات الطلب ناقصة أو مش سليمة. راجعه من الموقع أو ارفضه بسبب.');
+      return;
+    }
     final key = 'payment:${request.id}';
     final uid = _claim(key, request.id);
     if (uid == null) return;
@@ -132,18 +137,27 @@ class _AdminPaymentsScreenState extends State<AdminPaymentsScreen> {
         icon: Icons.verified_rounded,
       );
       if (!confirmed ||
-          !_stillValid(uid, _requests.any((row) => row.id == request.id))) {
+          !_stillValid(
+              uid,
+              _requests
+                  .any((row) => adminPaymentRequestUnchanged(row, request)))) {
         return;
       }
       setState(() => _busy.add(key));
       await widget.repository.approveAdminPayment(request.id);
-      if (!mounted) return;
+      // Invalidate refreshes started before the approval: their
+      // snapshot still holds this row and landing after it
+      // resurrected an already-activated request for a second tap.
+      _loadGeneration++;
+      if (!mounted || (widget.repository.currentUser?.uid ?? '') != uid) {
+        return;
+      }
       setState(() => _requests = _requests
           .where((row) => row.id != request.id)
           .toList(growable: false));
       adminSnack(context, 'اتقبل الطلب واتفعّل اشتراك ${request.name}.');
     } catch (error) {
-      if (mounted) {
+      if (mounted && (widget.repository.currentUser?.uid ?? '') == uid) {
         adminSnack(context,
             adminErrorText(error, 'تعذر قبول الطلب دلوقتي. جرّب تاني.'));
       }
@@ -172,18 +186,24 @@ class _AdminPaymentsScreenState extends State<AdminPaymentsScreen> {
       );
       if (reason == null ||
           reason.trim().isEmpty ||
-          !_stillValid(uid, _requests.any((row) => row.id == request.id))) {
+          !_stillValid(
+              uid,
+              _requests
+                  .any((row) => adminPaymentRequestUnchanged(row, request)))) {
         return;
       }
       setState(() => _busy.add(key));
       await widget.repository.rejectAdminPayment(request.id, reason.trim());
-      if (!mounted) return;
+      _loadGeneration++;
+      if (!mounted || (widget.repository.currentUser?.uid ?? '') != uid) {
+        return;
+      }
       setState(() => _requests = _requests
           .where((row) => row.id != request.id)
           .toList(growable: false));
       adminSnack(context, 'اترفض الطلب ووصل السبب لـ${request.name}.');
     } catch (error) {
-      if (mounted) {
+      if (mounted && (widget.repository.currentUser?.uid ?? '') == uid) {
         adminSnack(context,
             adminErrorText(error, 'تعذر رفض الطلب دلوقتي. جرّب تاني.'));
       }
@@ -198,6 +218,11 @@ class _AdminPaymentsScreenState extends State<AdminPaymentsScreen> {
   }
 
   Future<void> _reviewOrder(AdminStoreOrder order, bool approve) async {
+    if (approve && !adminStoreOrderApprovable(order)) {
+      adminSnack(context,
+          'القبول مقفول هنا لأن بيانات الطلب ناقصة أو مش سليمة. راجعه من الموقع أو ارفضه بسبب.');
+      return;
+    }
     final key = 'order:${order.id}';
     final uid = _claim(key, order.id);
     if (uid == null) return;
@@ -212,13 +237,17 @@ class _AdminPaymentsScreenState extends State<AdminPaymentsScreen> {
           icon: Icons.verified_rounded,
         );
         if (!confirmed ||
-            !_stillValid(uid, _orders.any((row) => row.id == order.id))) {
+            !_stillValid(uid,
+                _orders.any((row) => adminStoreOrderUnchanged(row, order)))) {
           return;
         }
         setState(() => _busy.add(key));
         final points = await widget.repository
             .reviewAdminStoreOrder(orderId: order.id, approve: true);
-        if (!mounted) return;
+        _loadGeneration++;
+        if (!mounted || (widget.repository.currentUser?.uid ?? '') != uid) {
+          return;
+        }
         setState(() => _orders =
             _orders.where((row) => row.id != order.id).toList(growable: false));
         adminSnack(
@@ -237,18 +266,22 @@ class _AdminPaymentsScreenState extends State<AdminPaymentsScreen> {
       );
       if (reason == null ||
           reason.trim().isEmpty ||
-          !_stillValid(uid, _orders.any((row) => row.id == order.id))) {
+          !_stillValid(uid,
+              _orders.any((row) => adminStoreOrderUnchanged(row, order)))) {
         return;
       }
       setState(() => _busy.add(key));
       await widget.repository.reviewAdminStoreOrder(
           orderId: order.id, approve: false, note: reason.trim());
-      if (!mounted) return;
+      _loadGeneration++;
+      if (!mounted || (widget.repository.currentUser?.uid ?? '') != uid) {
+        return;
+      }
       setState(() => _orders =
           _orders.where((row) => row.id != order.id).toList(growable: false));
       adminSnack(context, 'اترفض طلب المتجر واتسجل السبب.');
     } catch (error) {
-      if (mounted) {
+      if (mounted && (widget.repository.currentUser?.uid ?? '') == uid) {
         adminSnack(
             context,
             adminErrorText(
@@ -444,6 +477,70 @@ List<T> adminDedupeById<T>(List<T> rows, String Function(T row) idOf) {
   }).toList(growable: false);
 }
 
+bool _adminSameMoney(double? a, double? b) =>
+    a == b || (a != null && b != null && a.isNaN && b.isNaN);
+
+/// Whether the row still listed is the row the confirm sheet
+/// described. A refresh landing under the sheet could swap the
+/// amount, plan or member behind the same id, and an id-only check
+/// then approved figures the admin never saw.
+bool adminPaymentRequestUnchanged(
+        AdminPaymentRequest a, AdminPaymentRequest b) =>
+    a.id == b.id &&
+    a.userId == b.userId &&
+    a.name == b.name &&
+    a.email == b.email &&
+    a.planName == b.planName &&
+    a.planId == b.planId &&
+    _adminSameMoney(a.planPrice, b.planPrice) &&
+    _adminSameMoney(a.amount, b.amount) &&
+    a.paymentMethod == b.paymentMethod &&
+    a.trialDays == b.trialDays &&
+    a.durationMonths == b.durationMonths &&
+    a.receiptKind == b.receiptKind &&
+    a.hasReceipt == b.hasReceipt;
+
+bool adminStoreOrderUnchanged(AdminStoreOrder a, AdminStoreOrder b) =>
+    a.id == b.id &&
+    a.userId == b.userId &&
+    a.userName == b.userName &&
+    a.itemId == b.itemId &&
+    a.itemName == b.itemName &&
+    a.amountPoints == b.amountPoints &&
+    _adminSameMoney(a.amountEgp, b.amountEgp) &&
+    a.paymentMethod == b.paymentMethod &&
+    a.paymentReference == b.paymentReference &&
+    a.notes == b.notes &&
+    a.receiptKind == b.receiptKind &&
+    a.hasReceipt == b.hasReceipt;
+
+bool _adminSaneMoney(double? value) =>
+    value != null && value.isFinite && value >= 0 && value <= 1000000000;
+
+/// Fail-closed approval gate. The card already tells the admin a
+/// receipt-less subscription request must be reviewed on the web
+/// before any acceptance, yet the approve button stayed live; a
+/// malformed amount/trial length likewise approved figures shown
+/// only as «غير مسجل». Rejection stays available either way.
+bool adminPaymentApprovable(AdminPaymentRequest request) {
+  if (request.id.trim().isEmpty) return false;
+  if (request.isTrial) {
+    final days = request.trialDays!;
+    return days > 0 && days <= 365;
+  }
+  return request.hasReceipt &&
+      _adminSaneMoney(request.amount ?? request.planPrice);
+}
+
+/// A store approval credits points against a transfer: sane points
+/// and amount, plus some evidence of the transfer — a receipt, or
+/// the operation reference the card says the decision rests on.
+bool adminStoreOrderApprovable(AdminStoreOrder order) =>
+    order.id.trim().isNotEmpty &&
+    adminSanePoints(order.amountPoints) &&
+    _adminSaneMoney(order.amountEgp) &&
+    (order.hasReceipt || (order.paymentReference ?? '').trim().isNotEmpty);
+
 class _PaymentCard extends StatelessWidget {
   const _PaymentCard({
     required this.request,
@@ -537,6 +634,13 @@ class _PaymentCard extends StatelessWidget {
                   : 'مفيش صورة إيصال مرفقة بالطلب ده. راجعه من الموقع قبل أي قبول.',
               style: QsType.small(t).copyWith(height: 1.5),
             ),
+          if (!adminPaymentApprovable(request)) ...[
+            const SizedBox(height: QsSpace.sm),
+            Text(
+              'القبول مقفول هنا لحد ما بيانات الطلب تكتمل وتتأكد منها من الموقع؛ الرفض بسبب متاح.',
+              style: QsType.small(t).copyWith(height: 1.5),
+            ),
+          ],
           const SizedBox(height: QsSpace.md),
           Row(
             children: [
@@ -546,7 +650,9 @@ class _PaymentCard extends StatelessWidget {
                   icon: Icons.verified_rounded,
                   height: 48,
                   busy: busy,
-                  onPressed: busy || locked ? null : onApprove,
+                  onPressed: busy || locked || !adminPaymentApprovable(request)
+                      ? null
+                      : onApprove,
                 ),
               ),
               const SizedBox(width: QsSpace.sm),
@@ -643,6 +749,13 @@ class _StoreOrderCard extends StatelessWidget {
               'مفيش صورة إيصال مرفقة؛ الاعتماد هنا على رقم العملية ومراجعة التحويل نفسه.',
               style: QsType.small(t).copyWith(height: 1.5),
             ),
+          if (!adminStoreOrderApprovable(order)) ...[
+            const SizedBox(height: QsSpace.sm),
+            Text(
+              'القبول مقفول هنا لحد ما بيانات الطلب تكتمل وتتأكد منها من الموقع؛ الرفض بسبب متاح.',
+              style: QsType.small(t).copyWith(height: 1.5),
+            ),
+          ],
           const SizedBox(height: QsSpace.md),
           Row(
             children: [
@@ -652,7 +765,9 @@ class _StoreOrderCard extends StatelessWidget {
                   icon: Icons.verified_rounded,
                   height: 48,
                   busy: busy,
-                  onPressed: busy || locked ? null : onApprove,
+                  onPressed: busy || locked || !adminStoreOrderApprovable(order)
+                      ? null
+                      : onApprove,
                 ),
               ),
               const SizedBox(width: QsSpace.sm),

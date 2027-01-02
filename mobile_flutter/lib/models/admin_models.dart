@@ -6,13 +6,65 @@
 /// nulls instead of invented defaults.
 library;
 
-int? _intOrNull(dynamic value) =>
-    value is num ? value.round() : int.tryParse('${value ?? ''}');
+/// A count/score/index as an int, or null when the row does not carry
+/// a usable one. Non-finite numbers are malformed, not facts:
+/// `double.nan.round()` throws, and a JSON `1e999` decodes to
+/// Infinity, so either used to crash the queue parse outright. The
+/// magnitude cap keeps an absurd exponent from saturating into a
+/// count the admin would read as real.
+int? _intOrNull(dynamic value) {
+  final parsed = value is num
+      ? value.toDouble()
+      : double.tryParse('${value ?? ''}'.trim());
+  if (parsed == null || !parsed.isFinite || parsed.abs() > 1e15) return null;
+  // A fractional string ('3.5') is not a count the server meant; a
+  // fractional number (3.0 from JSON) still rounds as before.
+  if (value is! num && parsed != parsed.roundToDouble()) return null;
+  return parsed.round();
+}
 
-double? _doubleOrNull(dynamic value) =>
-    value is num ? value.toDouble() : double.tryParse('${value ?? ''}');
+double? _doubleOrNull(dynamic value) {
+  final parsed = value is num
+      ? value.toDouble()
+      : double.tryParse('${value ?? ''}'.trim());
+  return parsed == null || !parsed.isFinite ? null : parsed;
+}
 
-String _text(dynamic value) => (value ?? '').toString().trim();
+/// A short field as text. A nested map/list in a name/id/title slot is
+/// a malformed row: its `toString()` used to render as a raw
+/// `{key: value}` dump on the card (and in the spoken label).
+String _text(dynamic value) =>
+    value == null || value is Map || value is List
+        ? ''
+        : value.toString().trim();
+
+/// A long field (an answer, a model answer) with its own whitespace
+/// kept, under the same malformed-row rule as [_text].
+String _longText(dynamic value) =>
+    value == null || value is Map || value is List ? '' : value.toString();
+
+/// A boolean the server may have stored as a bool, a 0/1 number, or a
+/// 'true'/'false' string (older rows and RPC casts do all three).
+/// Null when the row says nothing recognisable, so each field keeps
+/// its own honest default instead of a string 'false' reading as
+/// true merely for not being the bool `false`.
+bool? _boolOrNull(dynamic value) {
+  if (value is bool) return value;
+  if (value is num) return value != 0;
+  return switch ('${value ?? ''}'.trim().toLowerCase()) {
+    'true' || '1' => true,
+    'false' || '0' => false,
+    _ => null,
+  };
+}
+
+/// [row] with only its string keys kept: `Map<String, dynamic>.from`
+/// throws on a non-string key, and one malformed nested row must not
+/// take the whole queue down with it.
+Map<String, dynamic> _stringKeyMap(Map<dynamic, dynamic> row) => {
+      for (final entry in row.entries)
+        if (entry.key is String) entry.key as String: entry.value,
+    };
 
 /// The four waiting counters behind the overview entry cards. A null
 /// count means that queue could not be read (its table or migration
@@ -76,7 +128,7 @@ class AdminEssayAttempt {
         takerName: _text(map['taker_name']).isEmpty
             ? 'طالب'
             : _text(map['taker_name']),
-        isGuest: map['is_guest'] == true,
+        isGuest: _boolOrNull(map['is_guest']) ?? false,
         score: _intOrNull(map['score']) ?? 0,
         totalQuestions: _intOrNull(map['total_questions']) ?? 0,
         essayCount: _intOrNull(map['essay_count']) ?? 0,
@@ -116,15 +168,15 @@ class AdminEssayQuestion {
   factory AdminEssayQuestion.fromMap(Map<String, dynamic> map) {
     final verdict = map['ai_verdict'];
     final verdictMap = verdict is Map
-        ? Map<String, dynamic>.from(verdict)
+        ? _stringKeyMap(verdict)
         : const <String, dynamic>{};
     return AdminEssayQuestion(
       index: _intOrNull(map['index']) ?? 0,
       text: _text(map['text']),
-      studentAnswer: (map['student_answer'] ?? '').toString(),
+      studentAnswer: _longText(map['student_answer']),
       modelAnswer: _text(map['model_answer']).isEmpty
           ? null
-          : (map['model_answer'] ?? '').toString(),
+          : _longText(map['model_answer']),
       aiCorrect:
           verdictMap['correct'] is bool ? verdictMap['correct'] as bool : null,
       aiFeedback: _text(verdictMap['feedback']).isEmpty
@@ -160,7 +212,7 @@ class AdminEssayDetail {
           ? rawQuestions
               .whereType<Map>()
               .map((row) =>
-                  AdminEssayQuestion.fromMap(Map<String, dynamic>.from(row)))
+                  AdminEssayQuestion.fromMap(_stringKeyMap(row)))
               .toList(growable: false)
           : const [],
     );
@@ -209,7 +261,11 @@ class AdminPaymentRequest {
   final bool hasReceipt;
   final String? createdAt;
 
-  bool get isTrial => trialDays != null;
+  /// A trial marker with a real length. A stored 0 or negative
+  /// `trial_days` is a malformed row, not a trial: it used to hide
+  /// the amount, payment method and missing-receipt warning behind
+  /// the trial card, so the admin approved a payment row blind.
+  bool get isTrial => trialDays != null && trialDays! > 0;
 
   factory AdminPaymentRequest.fromMap(Map<String, dynamic> map) =>
       AdminPaymentRequest(
@@ -231,7 +287,7 @@ class AdminPaymentRequest {
         receiptKind: _text(map['receipt_kind']).isEmpty
             ? 'none'
             : _text(map['receipt_kind']),
-        hasReceipt: map['has_receipt'] == true,
+        hasReceipt: _boolOrNull(map['has_receipt']) ?? false,
         createdAt:
             _text(map['created_at']).isEmpty ? null : _text(map['created_at']),
       );
@@ -285,7 +341,7 @@ class AdminStoreOrder {
         receiptKind: _text(map['receipt_kind']).isEmpty
             ? 'none'
             : _text(map['receipt_kind']),
-        hasReceipt: map['has_receipt'] == true,
+        hasReceipt: _boolOrNull(map['has_receipt']) ?? false,
         createdAt:
             _text(map['created_at']).isEmpty ? null : _text(map['created_at']),
       );
@@ -324,22 +380,33 @@ class AdminContentReport {
   final bool targetExists;
   final String? createdAt;
 
-  bool get canDeleteTarget =>
-      targetExists && (targetType == 'post' || targetType == 'message');
+  /// The delete-and-close action needs both ids it sends: a row
+  /// whose target (or report) id came back blank used to offer the
+  /// destructive button anyway, and the tap could only fail — or,
+  /// worse, aim at whatever an empty id resolves to server-side.
+  bool get canDeleteTarget {
+    final kind = targetType.trim().toLowerCase();
+    return targetExists &&
+        id.trim().isNotEmpty &&
+        targetId.trim().isNotEmpty &&
+        (kind == 'post' || kind == 'message');
+  }
 
   factory AdminContentReport.fromMap(Map<String, dynamic> map) =>
       AdminContentReport(
         id: _text(map['id']),
         reporterName: _text(map['reporter_name']),
-        targetType: _text(map['target_type']),
+        targetType: _text(map['target_type']).toLowerCase(),
         targetId: _text(map['target_id']),
         targetUserName: _text(map['target_user_name']),
-        reason: _text(map['reason']),
+        reason: _text(map['reason']).toLowerCase(),
         details: _text(map['details']),
-        targetText: map['target_text'] == null
+        targetText: map['target_text'] == null ||
+                map['target_text'] is Map ||
+                map['target_text'] is List
             ? null
-            : (map['target_text'] ?? '').toString(),
-        targetExists: map['target_exists'] == true,
+            : _longText(map['target_text']),
+        targetExists: _boolOrNull(map['target_exists']) ?? false,
         createdAt:
             _text(map['created_at']).isEmpty ? null : _text(map['created_at']),
       );
@@ -360,15 +427,18 @@ class AdminPlatformSettings {
 
   factory AdminPlatformSettings.fromMap(Map<String, dynamic> map) =>
       AdminPlatformSettings(
-        maintenanceMode: map['maintenance_mode'] == true,
-        allowRegistrations: map['allow_registrations'] != false,
+        maintenanceMode: _boolOrNull(map['maintenance_mode']) ?? false,
+        allowRegistrations: _boolOrNull(map['allow_registrations']) ?? true,
         updatedAt:
             _text(map['updated_at']).isEmpty ? null : _text(map['updated_at']),
       );
 }
 
-/// Arabic label for a report reason code.
-String adminReportReasonLabel(String reason) => switch (reason) {
+/// Arabic label for a report reason code. Codes are matched trimmed
+/// and lowercased: a row stored as ' Spam ' read as «سبب آخر» and
+/// hid the actual complaint from the admin deciding on it.
+String adminReportReasonLabel(String reason) =>
+    switch (reason.trim().toLowerCase()) {
       'spam' => 'محتوى مزعج أو مكرر',
       'harassment' => 'مضايقة أو تنمر',
       'hate' => 'خطاب كراهية',
@@ -378,8 +448,9 @@ String adminReportReasonLabel(String reason) => switch (reason) {
       _ => 'سبب آخر',
     };
 
-/// Arabic label for a reported target kind.
-String adminReportTargetLabel(String targetType) => switch (targetType) {
+/// Arabic label for a reported target kind, matched like the reason.
+String adminReportTargetLabel(String targetType) =>
+    switch (targetType.trim().toLowerCase()) {
       'post' => 'منشور مجتمع',
       'message' => 'رسالة مباشرة',
       'user' => 'حساب عضو',
@@ -387,22 +458,40 @@ String adminReportTargetLabel(String targetType) => switch (targetType) {
     };
 
 /// Arabic label for a payment method code, as stored by web and app.
-String adminPaymentMethodLabel(String? method) =>
-    switch ((method ?? '').trim().toLowerCase()) {
-      'vodafone_cash' || 'vodafone' => 'فودافون كاش',
-      'instapay' => 'إنستاباي',
-      'points' => 'نقاط',
-      'request' || '' => 'طلب اشتراك',
-      _ => method!.trim(),
-    };
+/// `bank_transfer` is a code the billing side stores and labels, but
+/// this label missed it, so the raw English code printed on the
+/// approval card. Any other unmapped code-shaped value
+/// (`orange_cash`, …) reads as another method instead of leaking the
+/// stored code; a free-text value a human typed keeps its words.
+String adminPaymentMethodLabel(String? method) {
+  final code = (method ?? '').trim().toLowerCase();
+  return switch (code) {
+    'vodafone_cash' || 'vodafone' => 'فودافون كاش',
+    'instapay' => 'إنستاباي',
+    'bank_transfer' => 'تحويل بنكي',
+    'points' => 'نقاط',
+    'request' || '' => 'طلب اشتراك',
+    _ => RegExp(r'^[a-z][a-z0-9_]*$').hasMatch(code)
+        ? 'طريقة دفع أخرى'
+        : method!.trim(),
+  };
+}
 
-/// «منذ ٣ ساعات»-style relative time for queue rows, in the 12-hour
+/// «منذ 3 ساعة»-style relative time for queue rows, in the 12-hour
 /// world the owner reads; older than a week falls back to the date.
+/// A stamp further in the future than clock skew explains is a
+/// malformed row, not «دلوقتي»: it used to read as brand new
+/// however far ahead it sat, so a broken `created_at` jumped the
+/// queue visually.
 String adminRelativeTime(String? iso, {DateTime? now}) {
   final parsed = DateTime.tryParse(iso ?? '');
   if (parsed == null) return '';
-  final diff = (now ?? DateTime.now()).difference(parsed.toLocal());
-  if (diff.isNegative || diff.inMinutes < 1) return 'دلوقتي';
+  final local = parsed.toLocal();
+  final diff = (now ?? DateTime.now()).difference(local);
+  if (diff < const Duration(minutes: -5)) {
+    return '${local.day}/${local.month}/${local.year}';
+  }
+  if (diff.inMinutes < 1) return 'دلوقتي';
   if (diff.inMinutes < 60) return 'منذ ${diff.inMinutes} دقيقة';
   if (diff.inHours < 24) {
     return diff.inHours == 1 ? 'منذ ساعة' : 'منذ ${diff.inHours} ساعة';
@@ -410,6 +499,5 @@ String adminRelativeTime(String? iso, {DateTime? now}) {
   if (diff.inDays < 7) {
     return diff.inDays == 1 ? 'منذ يوم' : 'منذ ${diff.inDays} يوم';
   }
-  final local = parsed.toLocal();
   return '${local.day}/${local.month}/${local.year}';
 }

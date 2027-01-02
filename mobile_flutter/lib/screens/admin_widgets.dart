@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart' show SchedulerPhase;
 
 import '../data/quizspace_repository.dart';
 import '../design/qs_motion.dart';
@@ -56,10 +57,16 @@ InputDecoration adminFieldDecoration(
 /// blank error card, and a bare snake_case server code (`not_found`)
 /// is a code, not a sentence — the repository translates the codes it
 /// knows, so one reaching a screen untranslated must not leak raw.
+/// The same goes for a whole untranslated English sentence
+/// («Permission denied for table …», a JWT complaint): it carries no
+/// Arabic at all, while every sentence the repository hands a screen
+/// does, brand names inside it included.
 String adminErrorText(Object error, String fallback) {
   if (error is! MobileSessionException) return fallback;
   final message = error.message.trim();
-  if (message.isEmpty || RegExp(r'^[a-z][a-z0-9_]*$').hasMatch(message)) {
+  if (message.isEmpty ||
+      RegExp(r'^[a-z][a-z0-9_]*$').hasMatch(message) ||
+      !RegExp('[\u0600-\u06FF]').hasMatch(message)) {
     return fallback;
   }
   return message;
@@ -77,30 +84,41 @@ int? adminDisplayCount(int? count) =>
 /// repository hands the screens. Forms that stay mounted after it
 /// (broadcast) lock themselves on this; the guard below closes the
 /// screen itself.
-bool isAdminAccessLost(Object error) =>
-    error is MobileSessionException &&
-    // The stable code rides in `code`, not the Arabic message (see
-    // adminErrorCode in the repository): reading the message alone
-    // missed a demotion whose sentence was worded any other way.
-    (error.code == 'admin_required' ||
-        error.code == 'forbidden' ||
-        error.message == 'admin_required' ||
-        error.message == 'forbidden' ||
-        error.message.startsWith('الصلاحية الإدارية مطلوبة'));
+bool isAdminAccessLost(Object error) {
+  if (error is! MobileSessionException) return false;
+  // The stable code rides in `code`, not the Arabic message (see
+  // adminErrorCode in the repository): reading the message alone
+  // missed a demotion whose sentence was worded any other way. The
+  // code is matched trimmed and lowercased — a server path answering
+  // ' Forbidden ' is the same refusal, and the screens that lock
+  // themselves on this must not stay live through it.
+  final code = (error.code ?? '').trim().toLowerCase();
+  final message = error.message.trim();
+  final messageCode = message.toLowerCase();
+  return code == 'admin_required' ||
+      code == 'forbidden' ||
+      messageCode == 'admin_required' ||
+      messageCode == 'forbidden' ||
+      message.startsWith('الصلاحية الإدارية مطلوبة');
+}
 
 /// Whether an admin screen opened by [ownerUid] may render its rows
 /// under the repository's latest [state]. Fail-closed: no server
 /// answer yet (`state == null`) is not permission, a non-admin answer
-/// is not permission, and an answer naming a different account than
-/// the one that opened the screen is not permission — a screen that
-/// predates the signed-in account (empty owner, named state) cannot
-/// prove it belongs to them. An empty state uid is the repository's
-/// transient no-uid note and does not by itself revoke a named owner.
+/// is not permission, an unconfirmed claim is not permission (only a
+/// server answer confirms the role; the repository's unconfirmed
+/// notes are revocations, so an unconfirmed «admin» state must never
+/// be the thing that opens a screen), and an answer naming a
+/// different account than the one that opened the screen is not
+/// permission — a screen that predates the signed-in account (empty
+/// owner, named state) cannot prove it belongs to them. An empty
+/// state uid is the repository's transient no-uid note and does not
+/// by itself revoke a named owner.
 bool adminAccessRevokedFor({
   required String ownerUid,
   required ({String uid, bool isAdmin, bool confirmed})? state,
 }) {
-  if (state == null || !state.isAdmin) return true;
+  if (state == null || !state.isAdmin || !state.confirmed) return true;
   return state.uid.isNotEmpty && state.uid != ownerUid;
 }
 
@@ -202,6 +220,22 @@ class _AdminAccessGuardState extends State<AdminAccessGuard> {
   }
 
   @override
+  void didUpdateWidget(AdminAccessGuard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // A rebuilt guard over a different repository (a fresh session
+    // object after sign-in) kept listening to the old one's signal:
+    // revocations on the live repository never reached this screen,
+    // and the closed door's recheck asked the stale one. The owner
+    // uid deliberately stays the account that opened the screen, so
+    // a different account's confirmed role still cannot adopt it.
+    if (!identical(oldWidget.repository, widget.repository)) {
+      oldWidget.repository.adminAccess.removeListener(_onAccessChanged);
+      widget.repository.adminAccess.addListener(_onAccessChanged);
+      if (_shouldPop) _schedulePop();
+    }
+  }
+
+  @override
   void dispose() {
     widget.repository.adminAccess.removeListener(_onAccessChanged);
     super.dispose();
@@ -209,15 +243,28 @@ class _AdminAccessGuardState extends State<AdminAccessGuard> {
 
   void _onAccessChanged() {
     if (!mounted) return;
-    setState(() {});
+    // A role note can land while another widget is building (a
+    // bootstrap finishing inside a frame); setState in that phase
+    // throws and the revocation never renders. Defer to post-frame.
+    if (WidgetsBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) setState(() {});
+      });
+    } else {
+      setState(() {});
+    }
     if (_shouldPop) _schedulePop();
   }
 
   /// Pops this screen's route and anything stacked above it (a
   /// confirm/reason/receipt sheet opened from the admin screen carries
   /// the same rows), leaving unrelated routes below it alone. The
-  /// shell's own admin tab is the first route: nothing pops there, the
-  /// closed-door view below stands until the shell evicts the tab.
+  /// shell's own admin tab is the first route: the tab itself stays
+  /// (the closed-door view stands until the shell evicts it), but a
+  /// sheet above it still pops — it used to survive demotion there,
+  /// so a confirm sheet opened as admin could still be answered
+  /// after the role was gone, and a receipt stayed readable.
   void _schedulePop() {
     if (_popScheduled) return;
     _popScheduled = true;
@@ -226,9 +273,9 @@ class _AdminAccessGuardState extends State<AdminAccessGuard> {
       if (!mounted || !_shouldPop) return;
       final navigator = Navigator.maybeOf(context);
       final route = ModalRoute.of(context);
-      if (navigator == null || route == null || route.isFirst) return;
+      if (navigator == null || route == null) return;
       navigator.popUntil((candidate) => candidate == route);
-      if (navigator.canPop()) navigator.pop();
+      if (!route.isFirst && navigator.canPop()) navigator.pop();
     });
   }
 

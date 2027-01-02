@@ -42,6 +42,10 @@ class PlatformGateView extends StatelessWidget {
   bool get _maintenance => kind == PlatformGateKind.maintenance;
   bool get _unknown => kind == PlatformGateKind.unknown;
 
+  /// The retry note as shown, or null: a blank note used to render
+  /// an orphan info icon over empty space.
+  String? get _note => platformGateRetryNote(retryNote);
+
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
@@ -99,19 +103,25 @@ class PlatformGateView extends StatelessWidget {
                                     : 'إدارة المنصة أوقفت الحساب ده، فمش هتقدر تستخدم التطبيق دلوقتي. لو شايف إن ده حصل بالغلط، كلّم الدعم وهنراجع الحالة معاك.',
                             style: QsType.body(t),
                           ),
-                          if (retryNote != null) ...[
+                          if (_note != null) ...[
                             const SizedBox(height: QsSpace.md),
-                            Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Icon(Icons.info_outline_rounded,
-                                    size: 18, color: t.inkFaint),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child:
-                                      Text(retryNote!, style: QsType.small(t)),
-                                ),
-                              ],
+                            // Live region: the retry result is the one
+                            // thing that changes on this screen, and a
+                            // screen reader must hear that the tap
+                            // landed and the gate is still closed.
+                            Semantics(
+                              liveRegion: true,
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Icon(Icons.info_outline_rounded,
+                                      size: 18, color: t.inkFaint),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(_note!, style: QsType.small(t)),
+                                  ),
+                                ],
+                              ),
                             ),
                           ],
                           const SizedBox(height: QsSpace.lg),
@@ -130,10 +140,18 @@ class PlatformGateView extends StatelessWidget {
                             onPressed: onSupport,
                           ),
                           const SizedBox(height: 10),
-                          QsGhostButton(
-                            label: 'تسجيل الخروج',
-                            icon: Icons.logout_rounded,
-                            onPressed: onSignOut,
+                          // Sign-out waits out an in-flight retry: the
+                          // retry answer belongs to this account, and
+                          // landing it after sign-out would stamp the
+                          // gate of whoever signs in next. Support
+                          // stays live above as the escape hatch.
+                          Opacity(
+                            opacity: retrying ? .45 : 1,
+                            child: QsGhostButton(
+                              label: 'تسجيل الخروج',
+                              icon: Icons.logout_rounded,
+                              onPressed: retrying ? null : onSignOut,
+                            ),
                           ),
                         ],
                       ),
@@ -147,4 +165,10 @@ class PlatformGateView extends StatelessWidget {
       ),
     );
   }
+}
+
+/// The retry note as it may be shown: trimmed, or null when blank.
+String? platformGateRetryNote(String? note) {
+  final trimmed = (note ?? '').trim();
+  return trimmed.isEmpty ? null : trimmed;
 }

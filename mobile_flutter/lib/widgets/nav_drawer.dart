@@ -134,18 +134,40 @@ class _QsNavDrawerState extends State<QsNavDrawer> {
   late final Set<String> _expanded = {
     if (widget.groups.isNotEmpty) widget.groups.first.label,
     for (final group in widget.groups)
-      if (group.destinations.any((d) => d.id == widget.selectedId))
-        group.label,
+      if (group.destinations.any((d) => d.id == widget.selectedId)) group.label,
   };
+
+  /// Group labels already presented, so a group that appears later —
+  /// «الإدارة» the moment a promotion lands while the drawer is
+  /// open — can unfold itself once without re-unfolding a group the
+  /// member deliberately folded on every rebuild. Seeded in
+  /// [initState], not a late initializer: first access happens in
+  /// [didUpdateWidget], when widget.groups already holds the new
+  /// group and the seed would swallow it.
+  final Set<String> _seenGroupLabels = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _seenGroupLabels.addAll(widget.groups.map((group) => group.label));
+  }
 
   @override
   void didUpdateWidget(QsNavDrawer oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.selectedId != widget.selectedId) {
-      for (final group in widget.groups) {
-        if (group.destinations.any((d) => d.id == widget.selectedId)) {
-          _expanded.add(group.label);
-        }
+    for (final group in widget.groups) {
+      final isNew = _seenGroupLabels.add(group.label);
+      final holdsSelected =
+          group.destinations.any((d) => d.id == widget.selectedId);
+      // The selected tab's group unfolds when selection moves into
+      // it or it newly appears around the selection; a brand-new
+      // stamped (admin) group unfolds so the promotion is visible,
+      // not hidden behind a folded header nobody asked for. A group
+      // the member folded by hand stays folded across rebuilds.
+      if ((holdsSelected &&
+              (isNew || oldWidget.selectedId != widget.selectedId)) ||
+          (isNew && group.destinations.any((d) => d.stamped))) {
+        _expanded.add(group.label);
       }
     }
   }
@@ -172,19 +194,7 @@ class _QsNavDrawerState extends State<QsNavDrawer> {
   Widget build(BuildContext context) {
     final t = context.qs;
     final searching = _query.isNotEmpty;
-    final visibleGroups = <QsNavGroup>[
-      for (final group in widget.groups)
-        if (!searching)
-          group
-        else if (group.destinations.any((d) => d.label.contains(_query)))
-          QsNavGroup(
-            label: group.label,
-            destinations: [
-              for (final d in group.destinations)
-                if (d.label.contains(_query)) d,
-            ],
-          ),
-    ];
+    final visibleGroups = qsDrawerVisibleGroups(widget.groups, _query);
     var riseIndex = 0;
     return Container(
       width: 300,
@@ -203,8 +213,7 @@ class _QsNavDrawerState extends State<QsNavDrawer> {
                   QsSpace.md, QsSpace.sm, QsSpace.md, QsSpace.xs),
               child: TextField(
                 controller: _searchController,
-                onChanged: (value) =>
-                    setState(() => _query = value.trim()),
+                onChanged: (value) => setState(() => _query = value.trim()),
                 textInputAction: TextInputAction.search,
                 style: QsType.body(t),
                 decoration: InputDecoration(
@@ -212,8 +221,8 @@ class _QsNavDrawerState extends State<QsNavDrawer> {
                   isDense: true,
                   filled: true,
                   fillColor: t.paper,
-                  prefixIcon: Icon(Icons.search_rounded,
-                      size: 19, color: t.inkSoft),
+                  prefixIcon:
+                      Icon(Icons.search_rounded, size: 19, color: t.inkSoft),
                   suffixIcon: searching
                       ? IconButton(
                           icon: Icon(Icons.close_rounded,
@@ -260,14 +269,13 @@ class _QsNavDrawerState extends State<QsNavDrawer> {
                               index: riseIndex++,
                               child: _GroupHeader(
                                 label: group.label,
-                                expanded:
-                                    searching || _expanded.contains(group.label),
+                                expanded: searching ||
+                                    _expanded.contains(group.label),
                                 searching: searching,
                                 foldedBadge: searching ||
                                         _expanded.contains(group.label)
                                     ? 0
-                                    : group.destinations.fold(
-                                        0, (sum, d) => sum + d.badgeCount),
+                                    : qsDrawerFoldedBadge(group.destinations),
                                 onTap: () => _toggleGroup(group.label),
                               ),
                             ),
@@ -348,11 +356,10 @@ class _GroupHeader extends StatelessWidget {
           if (!searching)
             AnimatedRotation(
               turns: expanded ? 0.5 : 0,
-              duration: qsReduceMotion(context)
-                  ? Duration.zero
-                  : QsMotion.tabSwitch,
-              child: Icon(Icons.expand_more_rounded,
-                  size: 19, color: t.inkSoft),
+              duration:
+                  qsReduceMotion(context) ? Duration.zero : QsMotion.tabSwitch,
+              child:
+                  Icon(Icons.expand_more_rounded, size: 19, color: t.inkSoft),
             ),
         ],
       ),
@@ -398,7 +405,7 @@ class _DrawerProfileHeader extends StatelessWidget {
         ringColor: t.paperRaised,
       ),
       title: name.isEmpty ? 'حسابي' : name,
-      subtitle: handle.isEmpty ? null : '@$handle',
+      subtitle: qsDrawerHandleLabel(handle),
       trailing: p.planLabel.trim().isEmpty
           ? null
           : QsPill(label: p.planLabel.trim(), tone: QsPillTone.brass),
@@ -453,7 +460,11 @@ class _DrawerRow extends StatelessWidget {
           Icon(
             selected ? destination.selectedIcon : destination.icon,
             size: 21,
-            color: selected ? const Color(0xFF101014) : stamped ? t.accent : t.inkSoft,
+            color: selected
+                ? const Color(0xFF101014)
+                : stamped
+                    ? t.accent
+                    : t.inkSoft,
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -735,4 +746,77 @@ class _FooterDoor extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Search text as members actually type it: «الاداره» must find
+/// «لوحة الإدارة» and «اعدادات» must find «الإعدادات». Folds hamza
+/// forms, ة/ه and ى/ي, and drops diacritics and tatweel.
+String qsDrawerSearchNormalize(String value) {
+  final buffer = StringBuffer();
+  for (final rune in value.trim().toLowerCase().runes) {
+    // Arabic diacritics and tatweel carry no search meaning.
+    if ((rune >= 0x064B && rune <= 0x0652) || rune == 0x0640) continue;
+    buffer.writeCharCode(switch (rune) {
+      0x0622 || 0x0623 || 0x0625 || 0x0671 => 0x0627, // آ أ إ ٱ -> ا
+      0x0629 => 0x0647, // ة -> ه
+      0x0649 => 0x064A, // ى -> ي
+      0x0624 => 0x0648, // ؤ -> و
+      0x0626 => 0x064A, // ئ -> ي
+      _ => rune,
+    });
+  }
+  return buffer.toString();
+}
+
+/// The groups the drawer may render for [query]: destinations with
+/// no id or no label are dead rows and drop out, a duplicated id
+/// keeps its first row only (two rows cannot both be the selected
+/// tab, and a second «admin» row must not appear), empty groups
+/// drop out, and search matches labels and group names alike —
+/// typing «الإدارة» shows the admin group, not an empty menu.
+List<QsNavGroup> qsDrawerVisibleGroups(List<QsNavGroup> groups, String query) {
+  final needle = qsDrawerSearchNormalize(query);
+  final seenIds = <String>{};
+  final visible = <QsNavGroup>[];
+  for (final group in groups) {
+    final destinations = <QsNavDestination>[];
+    for (final destination in group.destinations) {
+      if (destination.id.trim().isEmpty ||
+          destination.label.trim().isEmpty ||
+          !seenIds.add(destination.id)) {
+        continue;
+      }
+      destinations.add(destination);
+    }
+    if (destinations.isEmpty) continue;
+    if (needle.isEmpty) {
+      visible.add(QsNavGroup(label: group.label, destinations: destinations));
+      continue;
+    }
+    if (qsDrawerSearchNormalize(group.label).contains(needle)) {
+      visible.add(QsNavGroup(label: group.label, destinations: destinations));
+      continue;
+    }
+    final matches = [
+      for (final destination in destinations)
+        if (qsDrawerSearchNormalize(destination.label).contains(needle))
+          destination,
+    ];
+    if (matches.isNotEmpty) {
+      visible.add(QsNavGroup(label: group.label, destinations: matches));
+    }
+  }
+  return visible;
+}
+
+/// Unread count waiting inside a folded group. A malformed negative
+/// count must not cancel a real one beside it.
+int qsDrawerFoldedBadge(List<QsNavDestination> destinations) => destinations
+    .fold(0, (sum, d) => sum + (d.badgeCount < 0 ? 0 : d.badgeCount));
+
+/// The header's handle line: exactly one leading `@`, however the
+/// profile stored it, or null when there is no handle to show.
+String? qsDrawerHandleLabel(String handle) {
+  final bare = handle.trim().replaceFirst(RegExp(r'^@+'), '').trim();
+  return bare.isEmpty ? null : '@$bare';
 }

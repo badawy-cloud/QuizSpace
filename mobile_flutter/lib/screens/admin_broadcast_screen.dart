@@ -197,6 +197,11 @@ class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
     });
     try {
       final settings = await widget.repository.setAdminMaintenance(enabled);
+      // Invalidate settings reads started while the toggle was in
+      // flight: one landing after this success carried the
+      // pre-toggle state and reverted the switch display, so the
+      // next tap confirmed the opposite of what the admin meant.
+      _settingsGeneration++;
       if (!mounted || (widget.repository.currentUser?.uid ?? '') != uid) {
         return;
       }
@@ -456,16 +461,31 @@ class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
 /// let a title of zero-width spaces count as content and broadcast
 /// an apparently empty notification to every member.
 String adminBroadcastCleanText(String raw) => raw
-    .replaceAll(RegExp('[\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]'), '')
+    .replaceAll(
+        RegExp('[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F'
+            '\u00AD\u061C\u180E'
+            '\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]'),
+        '')
     .trim();
+
+/// Whether [text] holds anything a member would actually see.
+/// Combining marks and variation selectors alone render as nothing,
+/// so a title of Arabic diacritics passed the old non-empty check
+/// and broadcast an apparently blank notification to everyone.
+bool adminBroadcastHasVisibleText(String text) => text
+    .replaceAll(
+        RegExp('[\u0300-\u036F\u064B-\u065F\u0670\u06D6-\u06ED'
+            '\uFE00-\uFE0F\\s]'),
+        '')
+    .isNotEmpty;
 
 /// Sendable only with visible title and body inside the field caps
 /// (the caps count raw text, so cleaned text is checked again).
 bool adminBroadcastReady(String title, String body) {
   final cleanTitle = adminBroadcastCleanText(title);
   final cleanBody = adminBroadcastCleanText(body);
-  return cleanTitle.isNotEmpty &&
-      cleanBody.isNotEmpty &&
+  return adminBroadcastHasVisibleText(cleanTitle) &&
+      adminBroadcastHasVisibleText(cleanBody) &&
       cleanTitle.length <= 120 &&
       cleanBody.length <= 800;
 }

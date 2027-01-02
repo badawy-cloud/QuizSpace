@@ -15,9 +15,27 @@ List<AdminContentReport> dedupeAdminReports(List<AdminContentReport> reports) {
   final seen = <String>{};
   return [
     for (final report in reports)
-      if (seen.add(report.id)) report,
+      // An empty id is not actionable (every such row would share
+      // one busy key and resolve against nothing), and ids that
+      // differ only by padding are the same report twice.
+      if (report.id.trim().isNotEmpty && seen.add(report.id.trim())) report,
   ];
 }
+
+/// Whether the row still listed is the report the confirm sheet
+/// described. A refresh landing under the sheet could replace the
+/// reported text (edited post, new details) behind the same id, and
+/// an id-only check then deleted content the admin never read.
+bool adminReportUnchanged(AdminContentReport a, AdminContentReport b) =>
+    a.id == b.id &&
+    a.reporterName == b.reporterName &&
+    a.targetType == b.targetType &&
+    a.targetId == b.targetId &&
+    a.targetUserName == b.targetUserName &&
+    a.reason == b.reason &&
+    a.details == b.details &&
+    a.targetText == b.targetText &&
+    a.targetExists == b.targetExists;
 
 /// Content reports queue: open reports with the reported words beside
 /// the complaint. Resolve keeps the content, dismiss closes without
@@ -98,7 +116,15 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
     // Buttons lock while busy/stale, but the lock is only as good as
     // the tap that read it: refuse here too, so no path (a second
     // tap racing the rebuild, a stale row) opens a confirm at all.
-    if (_busy.contains(report.id) || _stale) return;
+    if (_busy.contains(report.id) ||
+        _stale ||
+        report.id.trim().isEmpty ||
+        // The delete button only renders for a deletable target, but
+        // refuse here too: no path may ask the server to delete a
+        // user report or an already-gone target as a side effect.
+        (deleteTarget && !report.canDeleteTarget)) {
+      return;
+    }
     final uid = widget.repository.currentUser?.uid ?? '';
     final targetLabel = adminReportTargetLabel(report.targetType);
     final confirmed = await showAdminConfirm(
@@ -131,7 +157,8 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
     if (_busy.contains(report.id) ||
         _stale ||
         (widget.repository.currentUser?.uid ?? '') != uid ||
-        !_reports.any((row) => row.id == report.id)) {
+        !_reports.any((row) => adminReportUnchanged(row, report)) ||
+        (deleteTarget && !report.canDeleteTarget)) {
       adminSnack(context,
           'البلاغ ده اتغيّر وانت بتأكد، فمفيش حاجة اتنفذت. حدّث القائمة وراجعه من جديد.');
       return;
