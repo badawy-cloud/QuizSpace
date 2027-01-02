@@ -53,6 +53,7 @@ String _displayDescription(StoreItem item) =>
         : item.description.trim();
 
 String _egpLabel(double priceEgp) {
+  if (!priceEgp.isFinite || priceEgp < 0) return 'السعر لسه هيتحدد';
   final value = priceEgp == priceEgp.roundToDouble()
       ? priceEgp.toStringAsFixed(0)
       : priceEgp.toStringAsFixed(2);
@@ -150,6 +151,14 @@ String _planLabel(String plan) {
 bool _submitAnswerUnknown(Object error) =>
     (error is OfflineNetworkException && error.ambiguous) ||
     (error is MobileSessionException && error.transient);
+
+/// True when the server definitively refused (or the request never
+/// left): nothing was stored under the idempotency key, so the key
+/// must rotate — replaying it could replay the stored refusal forever
+/// even after the member tops up or upgrades. Any other error type is
+/// treated as unknown and keeps its key.
+bool _submitAnswerDefinitive(Object error) =>
+    error is MobileSessionException && !_submitAnswerUnknown(error);
 
 /// A cash row: a points bundle, the only type the server's cash-order
 /// flow accepts. A non-bundle item priced in pounds must never reach
@@ -271,11 +280,29 @@ class _StoreScreenState extends State<StoreScreen> {
   String? _exchangeRequestId;
   int? _exchangeRequestAmount;
 
+  /// Locked after an ambiguous exchange failure: the stars may already
+  /// be converted under [_exchangeRequestId], so a different amount
+  /// (which would mint a fresh key) is refused until the same amount
+  /// retries to a definitive answer.
+  bool _exchangeKeyLocked = false;
+
+  /// Cash-order drafts live in the parent, keyed by item: closing the
+  /// sheet after an ambiguous submit must not lose the idempotency
+  /// key (or the locked form) and let a reopen mint a second order.
+  final Map<String, _CashOrderDraft> _cashDrafts = {};
+
   /// Cash-order state: destinations + membership from the billing
   /// catalog read, and the member's own orders. All fail-soft — the
   /// shelf never waits on them.
   PaymentDestinations _storeDestinations = const PaymentDestinations();
   int _memberRank = 1;
+
+  /// Only the newest profile / cash-catalog / orders read may write:
+  /// a slow read started before an equip, a plan change or an account
+  /// switch must not resurrect the old frame, rank or order list.
+  int _profileGeneration = 0;
+  int _cashGeneration = 0;
+  int _ordersGeneration = 0;
   List<StoreCashOrder> _orders = const [];
   bool _ordersHasMore = false;
   bool _loadingMoreOrders = false;
@@ -338,11 +365,20 @@ class _StoreScreenState extends State<StoreScreen> {
       _itemsError = null;
     });
     try {
-      final items = await widget.repository.loadStoreItems();
+      final rawItems = await widget.repository.loadStoreItems();
       if (!mounted || generation != _itemsGeneration) return;
+      // Duplicate or id-less rows would share busy marks, purchase
+      // keys and list keys; the first row per id wins.
+      final seenIds = <String>{};
+      final items = rawItems
+          .where((item) => item.id.isNotEmpty && seenIds.add(item.id))
+          .toList(growable: false);
       setState(() {
         _items = items;
         _loadingItems = false;
+        // A category the refreshed shelf no longer carries (e.g.
+        // «أخرى» emptied) must not leave a -1 segment selection.
+        if (!_categories.contains(_category)) _category = 'all';
       });
     } catch (error) {
       if (!mounted || generation != _itemsGeneration) return;
@@ -358,15 +394,55 @@ class _StoreScreenState extends State<StoreScreen> {
   /// «مجهّز» mark. The device cache answers at once; a fresh read follows.
   /// Either failing leaves the initials preview — never a blocked store.
   Future<void> _loadProfile() async {
+    final generation = ++_profileGeneration;
+    void apply(ProfileModel? profile) {
+      if (!mounted || generation != _profileGeneration || profile == null) {
+        return;
+      }
+      final previousId = _profile?.id ?? '';
+      if (previousId.isNotEmpty &&
+          profile.id.isNotEmpty &&
+          profile.id != previousId) {
+        // Account switch under a surviving screen: nothing of the old
+        // account — balance, shelf, orders, rank, idempotency keys or
+        // cash drafts — may be shown or replayed for the new one.
+        _balanceGeneration++;
+        _itemsGeneration++;
+        _cashGeneration++;
+        _ordersGeneration++;
+        setState(() {
+          _profile = profile;
+          _balance = null;
+          _items = null;
+          _orders = const [];
+          _ordersHasMore = false;
+          _memberRank = 1;
+          _storeDestinations = const PaymentDestinations();
+          _busyItems.clear();
+          _purchaseRequestIds.clear();
+          _cashDrafts.clear();
+          _exchangeRequestId = null;
+          _exchangeRequestAmount = null;
+          _exchangeKeyLocked = false;
+          _exchangeBusy = false;
+          _note = null;
+          _exchangeNote = null;
+        });
+        unawaited(_loadBalance());
+        unawaited(_loadItems());
+        unawaited(_loadCashState(forceRefresh: true));
+        return;
+      }
+      setState(() => _profile = profile);
+    }
+
     try {
-      final cached = await widget.repository.cachedOwnProfile();
-      if (mounted && cached != null) setState(() => _profile = cached);
+      apply(await widget.repository.cachedOwnProfile());
     } catch (_) {
       // Fail soft: the preview falls back to initials.
     }
     try {
-      final profile = await widget.repository.loadOwnProfile();
-      if (mounted) setState(() => _profile = profile);
+      apply(await widget.repository.loadOwnProfile());
     } catch (_) {
       // Fail soft: the cached profile (if any) stays on screen.
     }
@@ -376,13 +452,15 @@ class _StoreScreenState extends State<StoreScreen> {
   /// no destinations means the cash sheet words the web door, no orders
   /// means no history section.
   Future<void> _loadCashState({bool forceRefresh = false}) async {
+    final cashGeneration = ++_cashGeneration;
+    final ordersGeneration = ++_ordersGeneration;
     // Catalog and own orders are independent; neither waits for the
     // other, and each still fails soft on its own.
     Future<void> catalog() async {
       try {
         final result = await widget.repository
             .loadBillingCatalog(forceRefresh: forceRefresh);
-        if (!mounted) return;
+        if (!mounted || cashGeneration != _cashGeneration) return;
         setState(() {
           _storeDestinations = result.storePaymentMethods;
           final membership = result.membership;
@@ -396,7 +474,7 @@ class _StoreScreenState extends State<StoreScreen> {
     Future<void> orders() async {
       try {
         final result = await widget.repository.loadMyStoreOrders();
-        if (mounted) {
+        if (mounted && ordersGeneration == _ordersGeneration) {
           setState(() {
             _orders = result;
             _ordersHasMore = result.length >= 20;
@@ -412,11 +490,18 @@ class _StoreScreenState extends State<StoreScreen> {
 
   Future<void> _loadMoreOrders() async {
     if (_loadingMoreOrders) return;
+    final generation = _ordersGeneration;
     setState(() => _loadingMoreOrders = true);
     try {
       final page = await widget.repository
           .loadMyStoreOrders(offset: _orders.length);
       if (!mounted) return;
+      if (generation != _ordersGeneration) {
+        // The list was refreshed (or the account switched) while this
+        // page was in flight; appending it would resurrect old rows.
+        setState(() => _loadingMoreOrders = false);
+        return;
+      }
       setState(() {
         final known = _orders.map((order) => order.id).toSet();
         _orders = [
@@ -465,6 +550,8 @@ class _StoreScreenState extends State<StoreScreen> {
       context,
       builder: (_) => _CashOrderSheet(
         item: item,
+        draft: _cashDrafts.putIfAbsent(item.id, _CashOrderDraft.new),
+        onSuccess: () => _cashDrafts.remove(item.id),
         destinations: _storeDestinations,
         onSubmit: ({
           required method,
@@ -486,6 +573,14 @@ class _StoreScreenState extends State<StoreScreen> {
 
   Future<void> _exchange(int amount) async {
     if (_exchangeBusy || amount < 1) return;
+    if (_exchangeKeyLocked && amount != _exchangeRequestAmount) {
+      setState(() {
+        _exchangeNote =
+            'الرد اللي فات ما وصلش وممكن تكون النجوم اتحوّلت فعلًا. حوّل نفس العدد تاني عشان نتأكد، وبعدها اختار عدد تاني.';
+        _exchangeNoteIsError = true;
+      });
+      return;
+    }
     setState(() {
       _exchangeBusy = true;
       _exchangeAmount = amount;
@@ -501,6 +596,7 @@ class _StoreScreenState extends State<StoreScreen> {
           clientRequestId: _exchangeRequestId);
       _exchangeRequestId = null;
       _exchangeRequestAmount = null;
+      _exchangeKeyLocked = false;
       if (!mounted) return;
       _balanceGeneration++;
       setState(() {
@@ -512,6 +608,15 @@ class _StoreScreenState extends State<StoreScreen> {
         _exchangeNote = 'اتحوّلت لـ${result.coinsAwarded} عملة.';
       });
     } catch (error) {
+      // Unknown answer: lock key+amount. Definitive refusal: rotate,
+      // so a retry is a fresh intent, not a replayed refusal.
+      if (_submitAnswerDefinitive(error)) {
+        _exchangeRequestId = null;
+        _exchangeRequestAmount = null;
+        _exchangeKeyLocked = false;
+      } else {
+        _exchangeKeyLocked = true;
+      }
       if (!mounted) return;
       setState(() {
         _exchangeNote =
@@ -558,12 +663,18 @@ class _StoreScreenState extends State<StoreScreen> {
       }
       await Future.wait([_loadBalance(), _loadItems()]);
       return purchase;
+    } catch (error) {
+      if (_submitAnswerDefinitive(error)) {
+        _purchaseRequestIds.remove(item.id);
+      }
+      rethrow;
     } finally {
       if (mounted) setState(() => _busyItems.remove(item.id));
     }
   }
 
   Future<String> _equip(StoreItem item) async {
+    if (_busyItems.contains(item.id)) return item.id;
     setState(() => _busyItems.add(item.id));
     try {
       final frameId = await widget.repository.equipFrame(item.id);
@@ -590,6 +701,7 @@ class _StoreScreenState extends State<StoreScreen> {
   }
 
   Future<void> _unequip(StoreItem item) async {
+    if (_busyItems.contains(item.id)) return;
     setState(() => _busyItems.add(item.id));
     try {
       await widget.repository.unequipFrame();
@@ -1807,6 +1919,7 @@ class _BuySheetState extends State<_BuySheet> {
   }
 
   Future<void> _equipNow() async {
+    if (_equipping || _equipped) return;
     setState(() {
       _equipping = true;
       _equipFailure = null;
@@ -2042,15 +2155,32 @@ class _BuySheetState extends State<_BuySheet> {
 /// transfer reference and/or receipt, then the order lands in
 /// reward_store_orders for admin review — the web's flow, native. The
 /// amount and points are the item row's, re-read server-side on submit.
+/// One cash order's form + idempotency key, owned by the store screen
+/// so it survives the sheet closing — above all after an ambiguous
+/// submit, when reopening must replay the same key and locked form
+/// instead of minting a second order for the same transfer.
+class _CashOrderDraft {
+  String key = newQuizAttemptKey();
+  String method = 'vodafone_cash';
+  String reference = '';
+  ReceiptPick? receipt;
+  bool locked = false;
+  bool touched = false;
+}
+
 class _CashOrderSheet extends StatefulWidget {
   const _CashOrderSheet({
     required this.item,
+    required this.draft,
+    required this.onSuccess,
     required this.destinations,
     required this.onSubmit,
     required this.onDone,
   });
 
   final StoreItem item;
+  final _CashOrderDraft draft;
+  final VoidCallback onSuccess;
   final PaymentDestinations destinations;
   final Future<StoreCashOrder> Function({
     required String method,
@@ -2066,13 +2196,24 @@ class _CashOrderSheet extends StatefulWidget {
 
 class _CashOrderSheetState extends State<_CashOrderSheet> {
   String _method = 'vodafone_cash';
-  final TextEditingController _referenceController = TextEditingController();
+  late final TextEditingController _referenceController;
   ReceiptPick? _receipt;
   bool _pickingReceipt = false;
   bool _submitting = false;
   bool _done = false;
   String? _note;
   String _clientRequestId = newQuizAttemptKey();
+
+  /// Mirror the form into the parent-owned draft on every change.
+  void _syncDraft() {
+    final draft = widget.draft;
+    draft.key = _clientRequestId;
+    draft.method = _method;
+    draft.reference = _referenceController.text;
+    draft.receipt = _receipt;
+    draft.locked = _keyLocked;
+    draft.touched = true;
+  }
 
   /// Locked after an ambiguous/transient submit failure: the order
   /// may already be stored under [_clientRequestId], so edits (which
@@ -2083,8 +2224,16 @@ class _CashOrderSheetState extends State<_CashOrderSheet> {
   @override
   void initState() {
     super.initState();
-    // Start on a configured door when there is one.
-    if (!widget.destinations.hasVodafone && widget.destinations.hasInstapay) {
+    final draft = widget.draft;
+    _clientRequestId = draft.key;
+    _receipt = draft.receipt;
+    _keyLocked = draft.locked;
+    _referenceController = TextEditingController(text: draft.reference);
+    if (draft.touched) {
+      _method = draft.method;
+    } else if (!widget.destinations.hasVodafone &&
+        widget.destinations.hasInstapay) {
+      // Start on a configured door when there is one.
       _method = 'instapay';
     }
   }
@@ -2105,6 +2254,7 @@ class _CashOrderSheetState extends State<_CashOrderSheet> {
         _receipt = picked;
         _clientRequestId = newQuizAttemptKey();
       });
+      _syncDraft();
     } on ReceiptPickException catch (error) {
       if (mounted) setState(() => _note = error.message);
     } finally {
@@ -2136,6 +2286,7 @@ class _CashOrderSheetState extends State<_CashOrderSheet> {
         receiptBase64: _receipt?.dataUrl,
         clientRequestId: _clientRequestId,
       );
+      widget.onSuccess();
       if (!mounted) return;
       setState(() {
         _done = true;
@@ -2151,12 +2302,14 @@ class _CashOrderSheetState extends State<_CashOrderSheet> {
       });
       await widget.onDone();
     } catch (error) {
+      // Unknown answer: lock key+form (in the draft too, so closing
+      // and reopening replays them). A definitive refusal stored
+      // nothing: rotate the key so a resubmit is a fresh intent.
+      _keyLocked = !_submitAnswerDefinitive(error);
+      if (!_keyLocked) _clientRequestId = newQuizAttemptKey();
+      _syncDraft();
       if (mounted) {
         setState(() {
-          // Unknown answer: lock the key and the form with it. A
-          // definitive refusal (including the plan gate) clears the
-          // lock — nothing was stored, edits are safe again.
-          _keyLocked = _submitAnswerUnknown(error);
           _note = error is MobileSessionException &&
                   error.code == 'plan_required'
               ? 'الباقة دي محتاجة باقة اشتراك أعلى. اشترك الأول وبعدين اطلبها.'
@@ -2245,6 +2398,7 @@ class _CashOrderSheetState extends State<_CashOrderSheet> {
                     _method = method;
                     _clientRequestId = newQuizAttemptKey();
                   });
+                  _syncDraft();
                 },
               ),
               const SizedBox(height: QsSpace.sm),
@@ -2257,7 +2411,10 @@ class _CashOrderSheetState extends State<_CashOrderSheet> {
               TextField(
                 controller: _referenceController,
                 enabled: !_keyLocked,
-                onChanged: (_) => _clientRequestId = newQuizAttemptKey(),
+                onChanged: (_) {
+                  _clientRequestId = newQuizAttemptKey();
+                  _syncDraft();
+                },
                 textDirection: TextDirection.ltr,
                 textAlign: TextAlign.center,
                 style: QsType.body(t).copyWith(fontWeight: FontWeight.w900),
@@ -2277,6 +2434,7 @@ class _CashOrderSheetState extends State<_CashOrderSheet> {
                     _receipt = null;
                     _clientRequestId = newQuizAttemptKey();
                   });
+                  _syncDraft();
                 },
               ),
               if (_keyLocked) ...[

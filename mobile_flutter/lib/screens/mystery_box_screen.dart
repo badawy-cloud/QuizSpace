@@ -54,13 +54,85 @@ class _MysteryBoxScreenState extends State<MysteryBoxScreen>
   bool _claiming = false;
   String? _note;
 
+  /// The ask's answer was lost (ambiguous timeout, a 5xx/truncated reply,
+  /// or an error that is not a judged refusal): the claim may already be
+  /// recorded and paid, so this visit must not offer the box again.
+  /// Leaving and re-entering is the retry — the server then answers
+  /// spent or pays, once.
+  bool _uncertain = false;
+
+  /// The account this visit's result/lock belongs to. A switch while the
+  /// screen is open must neither show nor spend the other account's box.
+  String? _seenUid;
+  StreamSubscription<dynamic>? _authSub;
+
+  /// Bumped whenever account-bound state is reset, so a claim that lands
+  /// after a switch/reset cannot write its result (or clear a newer
+  /// claim's busy flag) over the new account's screen.
+  int _claimGeneration = 0;
+
   /// Set when the server pays something the local seven-day table does not
   /// predict. The table below is a copy, so a mismatch is the only warning
   /// anyone gets that the copy has gone stale — it must never stay silent.
   String? _drift;
 
   @override
+  void initState() {
+    super.initState();
+    _seenUid = widget.repository.currentUser?.uid;
+    _watchAccount();
+  }
+
+  void _watchAccount() {
+    try {
+      _authSub = widget.repository.authChanges.listen(
+        (user) {
+          final uid = user?.uid;
+          if (uid == _seenUid) return;
+          _seenUid = uid;
+          // Nothing account-bound on screen yet: just follow the account.
+          if (_result == null && !_uncertain && !_claiming) return;
+          _claimGeneration++;
+          if (mounted) {
+            setState(() {
+              _started = false;
+              _result = null;
+              _claiming = false;
+              _uncertain = false;
+              _note = null;
+              _drift = null;
+            });
+          }
+        },
+        onError: (_) {},
+      );
+    } catch (_) {
+      // Firebase not ready yet (cold start, tests): no stream to watch;
+      // the claim itself still checks the account when it lands.
+      _authSub = null;
+    }
+  }
+
+  @override
+  void didUpdateWidget(MysteryBoxScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.repository, widget.repository)) {
+      unawaited(_authSub?.cancel() ?? Future<void>.value());
+      _claimGeneration++;
+      _seenUid = widget.repository.currentUser?.uid;
+      _started = false;
+      _result = null;
+      _claiming = false;
+      _uncertain = false;
+      _note = null;
+      _drift = null;
+      _watchAccount();
+    }
+  }
+
+  @override
   void dispose() {
+    unawaited(_authSub?.cancel() ?? Future<void>.value());
     _anticipation.dispose();
     super.dispose();
   }
@@ -93,7 +165,13 @@ class _MysteryBoxScreenState extends State<MysteryBoxScreen>
   }
 
   Future<void> _claim() async {
-    if (_claiming || _doneToday) return;
+    if (_claiming || _doneToday || _uncertain) return;
+    final generation = _claimGeneration;
+    final claimUid = widget.repository.currentUser?.uid;
+    bool stillMine() =>
+        mounted &&
+        generation == _claimGeneration &&
+        widget.repository.currentUser?.uid == claimUid;
     setState(() {
       _claiming = true;
       _note = null;
@@ -101,16 +179,22 @@ class _MysteryBoxScreenState extends State<MysteryBoxScreen>
     });
     // Anticipation runs beside the server ask, never instead of it.
     if (!qsReduceMotion(context)) {
-      unawaited(_anticipation.forward(from: 0));
+      unawaited(_anticipation
+          .forward(from: 0)
+          .then((_) {}, onError: (_) {}));
     }
     try {
       final result = await widget.repository.claimDailyGift();
-      if (!mounted) return;
+      if (!stillMine()) return;
+      final coins = result.coins < 0 ? 0 : result.coins;
+      final points = result.points < 0 ? 0 : result.points;
       setState(() {
         _result = result;
-        _note = result.claimed
-            ? 'فتحت الصندوق: ${result.coins} عملة و${result.points} خبرة.'
-            : 'الصندوق ده اتفتح خلاص، مرة واحدة بس لكل حساب.';
+        _note = !result.claimed
+            ? 'الصندوق ده اتفتح خلاص، مرة واحدة بس لكل حساب.'
+            : coins == 0 && points == 0
+                ? 'اتفتح الصندوق، بس ما وصلش مبلغ جايزة في الرد. راجع رصيدك.'
+                : 'فتحت الصندوق: $coins عملة و$points خبرة.';
         if (result.claimed && result.dayNumber >= 1 && result.dayNumber <= 7) {
           final day = result.dayNumber - 1;
           // Coins may legitimately be higher than the table because a VIP tier
@@ -119,22 +203,34 @@ class _MysteryBoxScreenState extends State<MysteryBoxScreen>
           if (mysteryBoxPoints[day] != result.points ||
               result.coins < mysteryBoxCoins[day]) {
             _drift = 'أرقام السلسلة في التطبيق مش مطابقة للسيرفر '
-                '(السيرفر دفع ${result.coins} عملة و${result.points} خبرة في اليوم ${result.dayNumber}).';
+                '(السيرفر دفع $coins عملة و$points خبرة في اليوم ${result.dayNumber}).';
           }
         }
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!stillMine()) return;
+      // A judged refusal (a plain session exception: offline pre-check,
+      // sign-in, the server saying no) never spent the box and stays
+      // retryable. Anything else — an ambiguous timeout, a transient
+      // 5xx/truncated reply, or an unknown error after the ask — may
+      // already be recorded and paid, so this visit locks instead of
+      // offering a second ask; leaving and re-entering is the retry.
+      final uncertain =
+          (error is OfflineNetworkException && error.ambiguous) ||
+              (error is MobileSessionException && error.transient) ||
+              error is! MobileSessionException;
+      final refusal =
+          error is MobileSessionException ? error.message.trim() : '';
       setState(() {
-        _note = error is OfflineNetworkException && error.ambiguous
-            ? 'الرد اتأخر، وممكن يكون الصندوق اتفتح وجايزته نزلت في رصيدك. راجع رصيدك قبل ما تحاول تاني.'
-            : error is MobileSessionException &&
-                    error.message.trim().isNotEmpty
-                ? error.message
+        _uncertain = uncertain;
+        _note = uncertain
+            ? 'الرد اتأخر، وممكن يكون الصندوق اتفتح وجايزته نزلت في رصيدك. راجع رصيدك، ولو منزلتش اخرج وادخل تاني وحاول.'
+            : refusal.isNotEmpty
+                ? refusal
                 : 'تعذر فتح الصندوق دلوقتي.';
       });
     } finally {
-      if (mounted) setState(() => _claiming = false);
+      if (stillMine()) setState(() => _claiming = false);
     }
   }
 
@@ -171,12 +267,22 @@ class _MysteryBoxScreenState extends State<MysteryBoxScreen>
     // Server numbers when the server paid; the table's numbers only for a
     // capture preview of a claimed day. Pre-claim there is no honest
     // «جايزة النهاردة» to print, so none is printed.
-    final showPrize = (paid != null && paid.claimed) || widget.previewClaimed;
+    // A prize is never negative: a malformed amount renders as zero,
+    // never as «+-50». A claimed box that paid nothing in the reply
+    // gets no prize panel and no celebration — only the honest note.
+    final paidCoins =
+        (paid != null && paid.coins > 0) ? paid.coins : 0;
+    final paidPoints =
+        (paid != null && paid.points > 0) ? paid.points : 0;
+    final showPrize = widget.previewClaimed ||
+        (paid != null &&
+            paid.claimed &&
+            (paidCoins > 0 || paidPoints > 0));
     final points = (paid != null && paid.claimed)
-        ? paid.points
+        ? paidPoints
         : mysteryBoxPoints[(day - 1).clamp(0, 6)];
     final coins = (paid != null && paid.claimed)
-        ? paid.coins
+        ? paidCoins
         : mysteryBoxCoins[(day - 1).clamp(0, 6)];
     return QsPaper(
       child: Stack(
@@ -272,7 +378,9 @@ class _MysteryBoxScreenState extends State<MysteryBoxScreen>
                             ? 'الصندوق اتفتح'
                             : _claiming
                                 ? 'الصندوق بيفتح'
-                                : 'الصندوق جاهز',
+                                : _uncertain
+                                    ? 'الصندوق مش مؤكد'
+                                    : 'الصندوق جاهز',
                         style: GameType.heading(t,
                             size: 19, color: g.ink, weight: FontWeight.w800),
                       ),
@@ -313,12 +421,15 @@ class _MysteryBoxScreenState extends State<MysteryBoxScreen>
                         ? 'اتعملت خلاص'
                         : _claiming
                             ? 'الصندوق بيفتح'
-                            : 'افتح الصندوق',
+                            : _uncertain
+                                ? 'راجع رصيدك'
+                                : 'افتح الصندوق',
                     icon: Icon(_doneToday
                         ? Icons.check_rounded
                         : Icons.lock_open_rounded),
-                    onPressed:
-                        (_doneToday || _claiming) ? null : _onClaimPressed,
+                    onPressed: (_doneToday || _claiming || _uncertain)
+                        ? null
+                        : _onClaimPressed,
                   ),
                 ),
               ),
@@ -338,7 +449,8 @@ class _MysteryBoxScreenState extends State<MysteryBoxScreen>
               ],
             ],
           ),
-          if (_result?.claimed ?? false)
+          if ((_result?.claimed ?? false) &&
+              ((_result!.coins > 0) || (_result!.points > 0)))
             const Positioned.fill(
               child: QsPaperConfetti(seed: 23),
             ),
@@ -395,7 +507,7 @@ class _PrizePanel extends StatelessWidget {
             ],
           ),
           const SizedBox(height: QsSpace.sm),
-          Text('الصندوق الجاي بعد نص الليل UTC.',
+          Text('مرة واحدة بس لكل حساب.',
               style: GameType.body(t, size: 12.5, color: g.inkSoft)
                   .copyWith(fontWeight: FontWeight.w600)),
         ],
@@ -420,12 +532,20 @@ class _PrizeNumber extends StatefulWidget {
 class _PrizeNumberState extends State<_PrizeNumber> {
   int _shown = 0;
 
+  int get _safeValue => widget.value < 0 ? 0 : widget.value;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) setState(() => _shown = widget.value);
+      if (mounted) setState(() => _shown = _safeValue);
     });
+  }
+
+  @override
+  void didUpdateWidget(_PrizeNumber oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.value != widget.value) _shown = _safeValue;
   }
 
   @override
@@ -434,7 +554,7 @@ class _PrizeNumberState extends State<_PrizeNumber> {
     final g = t.game;
     return Semantics(
       container: true,
-      label: '${widget.label} ${widget.value}',
+      label: '${widget.label} $_safeValue',
       child: ExcludeSemantics(
         child: Column(
           mainAxisSize: MainAxisSize.min,

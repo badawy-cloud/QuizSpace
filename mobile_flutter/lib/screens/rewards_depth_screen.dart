@@ -37,6 +37,11 @@ class _RewardsDepthScreenState extends State<RewardsDepthScreen> {
   bool _enrolling = false;
   String? _note;
 
+  /// Only the newest load may write: a slow refresh started before a
+  /// check-in/brain/enroll must not land after it and resurrect the
+  /// un-claimed state (inviting a second claim tap).
+  int _loadGeneration = 0;
+
   @override
   void initState() {
     super.initState();
@@ -50,6 +55,8 @@ class _RewardsDepthScreenState extends State<RewardsDepthScreen> {
   }
 
   Future<void> _load() async {
+    if (!mounted) return;
+    final generation = ++_loadGeneration;
     setState(() => _loading = true);
     final motivationFuture = widget.repository
         .loadMotivationStatus()
@@ -72,13 +79,13 @@ class _RewardsDepthScreenState extends State<RewardsDepthScreen> {
     final (motivation, motivationError) = await motivationFuture;
     final (season, seasonError) = await seasonFuture;
     final xp = await xpFuture;
-    if (!mounted) return;
+    if (!mounted || generation != _loadGeneration) return;
     setState(() {
       _motivation = motivation;
       _motivationError = motivationError;
       _season = season;
       _seasonError = seasonError;
-      _xp = xp;
+      _xp = (xp != null && xp < 0) ? 0 : xp;
       _loading = false;
     });
   }
@@ -92,19 +99,21 @@ class _RewardsDepthScreenState extends State<RewardsDepthScreen> {
     try {
       final result = await widget.repository.checkInStreak();
       if (!mounted) return;
+      // Busy stays up through the reload: clearing it first would
+      // re-enable the button over the stale un-claimed card.
       setState(() {
-        _checkingIn = false;
         _note = result.alreadyCheckedIn
-            ? 'حضور النهاردة متسجل أصلًا. سلسلتك ${result.streak} يوم.'
-            : 'اتسجل حضورك. سلسلتك ${result.streak} يوم وخدت ${result.points} نقطة.${result.usedProtection ? ' استخدمت يوم حماية عشان السلسلة متتقطعش.' : ''}${result.earnedProtection ? ' وكسبت يوم حماية جديد.' : ''}';
+            ? 'حضور النهاردة متسجل أصلًا. سلسلتك ${result.streak < 0 ? 0 : result.streak} يوم.'
+            : 'اتسجل حضورك. سلسلتك ${result.streak < 0 ? 0 : result.streak} يوم وخدت ${result.points < 0 ? 0 : result.points} نقطة.${result.usedProtection ? ' استخدمت يوم حماية عشان السلسلة متتقطعش.' : ''}${result.earnedProtection ? ' وكسبت يوم حماية جديد.' : ''}';
       });
       await _load();
     } catch (error) {
       if (!mounted) return;
       setState(() {
-        _checkingIn = false;
         _note = arabicErrorOrFallback(error, 'تعذر تسجيل حضور اليوم دلوقتي. جرّب تاني.');
       });
+    } finally {
+      if (mounted) setState(() => _checkingIn = false);
     }
   }
 
@@ -118,21 +127,25 @@ class _RewardsDepthScreenState extends State<RewardsDepthScreen> {
     try {
       final result = await widget.repository.submitBrainChallenge(answer);
       if (!mounted) return;
+      // The attempt is spent whatever the verdict: clear the answer so
+      // a stale un-attempted card after a failed reload cannot resend
+      // it, and keep busy through the reload like check-in.
+      _brainController.clear();
       setState(() {
-        _submittingBrain = false;
         _note = !result.success
             ? 'محاولة النهاردة اتسجلت أصلًا. تعالى بكره لسؤال جديد.'
             : result.isCorrect
-                ? 'إجابة صح. خدت ${result.points} نقطة.'
+                ? 'إجابة صح. خدت ${result.points < 0 ? 0 : result.points} نقطة.'
                 : 'مش دي الإجابة الصح، ومحاولة النهاردة خلصت. تعالى بكره لسؤال جديد.';
       });
       await _load();
     } catch (error) {
       if (!mounted) return;
       setState(() {
-        _submittingBrain = false;
         _note = arabicErrorOrFallback(error, 'تعذر تسجيل إجابتك دلوقتي. جرّب تاني.');
       });
+    } finally {
+      if (mounted) setState(() => _submittingBrain = false);
     }
   }
 
@@ -147,16 +160,16 @@ class _RewardsDepthScreenState extends State<RewardsDepthScreen> {
       await widget.repository.enrollInSeason(seasonId);
       if (!mounted) return;
       setState(() {
-        _enrolling = false;
         _note = 'انضميت للموسم. نقاطك في الموسم هتظهر في اللوحة.';
       });
       await _load();
     } catch (error) {
       if (!mounted) return;
       setState(() {
-        _enrolling = false;
         _note = arabicErrorOrFallback(error, 'تعذر الانضمام للموسم دلوقتي. جرّب تاني.');
       });
+    } finally {
+      if (mounted) setState(() => _enrolling = false);
     }
   }
 
@@ -360,6 +373,10 @@ class _StreakCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
+    final currentStreak = streak.currentStreak < 0 ? 0 : streak.currentStreak;
+    final longestStreak = streak.longestStreak < 0 ? 0 : streak.longestStreak;
+    final protectionDays =
+        streak.protectionDays < 0 ? 0 : streak.protectionDays;
     return QsCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -375,15 +392,15 @@ class _StreakCard extends StatelessWidget {
                   children: [
                     Text('سلسلة الحضور', style: QsType.cardTitle(t)),
                     Text(
-                      streak.currentStreak == 0
+                      currentStreak == 0
                           ? 'لسه مفيش سلسلة. سجّل حضورك النهاردة وابدأ.'
-                          : 'سلسلتك ${streak.currentStreak} يوم، وأطول سلسلة ${streak.longestStreak} يوم.',
+                          : 'سلسلتك $currentStreak يوم، وأطول سلسلة $longestStreak يوم.',
                       style: QsType.small(t),
                     ),
                   ],
                 ),
               ),
-              QsCountUp(value: streak.currentStreak),
+              QsCountUp(value: currentStreak),
             ],
           ),
           const SizedBox(height: QsSpace.md),
@@ -393,9 +410,9 @@ class _StreakCard extends StatelessWidget {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  streak.protectionDays == 0
+                  protectionDays == 0
                       ? 'مفيش أيام حماية دلوقتي. كل ٧ أيام سلسلة بتكسب يوم حماية، لحد يومين.'
-                      : 'عندك ${streak.protectionDays} ${streak.protectionDays == 1 ? 'يوم حماية' : 'يومي حماية'}: لو فاتك يوم، السلسلة بتكمل بدل ما تتقطع.',
+                      : 'عندك $protectionDays ${protectionDays == 1 ? 'يوم حماية' : 'يومي حماية'}: لو فاتك يوم، السلسلة بتكمل بدل ما تتقطع.',
                   style: QsType.small(t),
                 ),
               ),
@@ -513,6 +530,11 @@ class _HappyHourCard extends StatelessWidget {
 
   final HappyHour happyHour;
 
+  String _multiplierLabel(double multiplier) {
+    if (!multiplier.isFinite || multiplier <= 0) return '—';
+    return multiplier.toStringAsFixed(multiplier % 1 == 0 ? 0 : 1);
+  }
+
   String _hourLabel(int hour) {
     final normalized = hour % 24;
     if (normalized == 0) return '١٢ بالليل';
@@ -552,7 +574,7 @@ class _HappyHourCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  'نافذتها من ${_hourLabel(happyHour.startHour)} لـ ${_hourLabel(happyHour.endHour)} بتوقيت القاهرة، والمضاعف المعلن في إعدادات المنصة ×${happyHour.multiplier.toStringAsFixed(happyHour.multiplier % 1 == 0 ? 0 : 1)}. المضاعف ده لسه مش مطبق على أي نقاط بتتكسب، فمش هنوعدك بنقاط مضاعفة لحد ما يشتغل فعليًا.',
+                  'نافذتها من ${_hourLabel(happyHour.startHour)} لـ ${_hourLabel(happyHour.endHour)} بتوقيت القاهرة، والمضاعف المعلن في إعدادات المنصة ×${_multiplierLabel(happyHour.multiplier)}. المضاعف ده لسه مش مطبق على أي نقاط بتتكسب، فمش هنوعدك بنقاط مضاعفة لحد ما يشتغل فعليًا.',
                   style: QsType.small(t),
                 ),
               ],
@@ -581,7 +603,9 @@ class _LevelRoadmapCard extends StatelessWidget {
         ),
       );
     }
-    final level = LevelRoadmap.levelForXp(value);
+    final safeValue = value < 0 ? 0 : value;
+    final rawLevel = LevelRoadmap.levelForXp(safeValue);
+    final level = rawLevel < 1 ? 1 : (rawLevel > 100 ? 100 : rawLevel);
     final nextLevel = level >= 100 ? null : level + 1;
     final currentThreshold = LevelRoadmap.thresholds[level];
     final nextThreshold =
@@ -602,7 +626,7 @@ class _LevelRoadmapCard extends StatelessWidget {
                       'مستوى $level · ${LevelRoadmap.divisionTitle(level)}',
                       style: QsType.cardTitle(t),
                     ),
-                    QsBidiText('$value XP', style: QsType.small(t)),
+                    QsBidiText('$safeValue XP', style: QsType.small(t)),
                   ],
                 ),
               ),
@@ -611,10 +635,10 @@ class _LevelRoadmapCard extends StatelessWidget {
           const SizedBox(height: QsSpace.md),
           if (nextLevel != null && nextThreshold != null) ...[
             QsProgressBar(
-              value: value - currentThreshold,
+              value: safeValue - currentThreshold,
               total: nextThreshold - currentThreshold,
               remainingLabel:
-                  'باقي ${nextThreshold - value} XP لمستوى $nextLevel',
+                  'باقي ${nextThreshold - safeValue} XP لمستوى $nextLevel',
             ),
             const SizedBox(height: QsSpace.md),
           ] else
@@ -623,7 +647,7 @@ class _LevelRoadmapCard extends StatelessWidget {
             _DivisionRow(
               division: division,
               currentLevel: level,
-              xp: value,
+              xp: safeValue,
             ),
           const SizedBox(height: QsSpace.sm),
           Text(
@@ -740,7 +764,7 @@ class _SeasonCard extends StatelessWidget {
                       style: QsType.cardTitle(t),
                     ),
                     Text(
-                      '${season.membersCount} عضو منضم${season.maxParticipants == null ? '' : ' من ${season.maxParticipants}'}${season.myRank == null ? '' : ' · ترتيبك ${season.myRank}'}',
+                      '${season.membersCount < 0 ? 0 : season.membersCount} عضو منضم${(season.maxParticipants == null || season.maxParticipants! < 0) ? '' : ' من ${season.maxParticipants}'}${(season.myRank == null || season.myRank! < 1) ? '' : ' · ترتيبك ${season.myRank}'}',
                       style: QsType.small(t),
                     ),
                   ],
@@ -766,7 +790,7 @@ class _SeasonCard extends StatelessWidget {
                   child: Text(
                     season.myScore == null
                         ? 'أنت منضم للموسم.'
-                        : 'أنت منضم للموسم، ونقاطك فيه ${season.myScore}.',
+                        : 'أنت منضم للموسم، ونقاطك فيه ${season.myScore! < 0 ? 0 : season.myScore}.',
                     style: QsType.body(t),
                   ),
                 ),

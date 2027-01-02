@@ -17,18 +17,43 @@ import 'parity_models.dart' show OfferModel;
 /// stored as 99.6% must read 99, not a full discount it is not; a
 /// string decimal ("99.6") parses the same way instead of failing
 /// int.tryParse and reading as zero.
-int _int(dynamic value) => value is num
-    ? value.floor()
-    : double.tryParse('${value ?? ''}'.trim())?.floor() ?? 0;
+/// Finite double or null: NaN/Infinity (numeric or stringified) must
+/// never reach floor() — it throws — nor render as a price.
+double? _finiteDouble(dynamic value) {
+  final parsed = value is num
+      ? value.toDouble()
+      : double.tryParse('${value ?? ''}'.trim());
+  return (parsed == null || !parsed.isFinite) ? null : parsed;
+}
 
-double _double(dynamic value) =>
-    value is num ? value.toDouble() : double.tryParse('${value ?? ''}') ?? 0;
+int _int(dynamic value) => _finiteDouble(value)?.floor() ?? 0;
 
-double? _doubleOrNull(dynamic value) => value == null
-    ? null
-    : (value is num ? value.toDouble() : double.tryParse('$value'));
+double _double(dynamic value) => _finiteDouble(value) ?? 0;
 
-String _text(dynamic value) => value is String ? value.trim() : '';
+double? _doubleOrNull(dynamic value) =>
+    value == null ? null : _finiteDouble(value);
+
+/// Money amounts are never negative in a verdict/order/request row.
+double _money(dynamic value) {
+  final parsed = _double(value);
+  return parsed < 0 ? 0 : parsed;
+}
+
+double? _moneyOrNull(dynamic value) {
+  final parsed = _doubleOrNull(value);
+  return parsed == null ? null : (parsed < 0 ? 0 : parsed);
+}
+
+bool _bool(dynamic value) =>
+    value == true ||
+    value == 1 ||
+    (value is String && value.trim().toLowerCase() == 'true');
+
+/// Ids, codes and handles sometimes arrive numeric; stringify those
+/// instead of dropping them. Booleans are never text.
+String _text(dynamic value) => value is String
+    ? value.trim()
+    : (value is num ? '$value'.trim() : '');
 
 String? _textOrNull(dynamic value) {
   final text = _text(value);
@@ -51,9 +76,11 @@ Map<String, dynamic>? _map(dynamic value) =>
 /// Money as the member reads it: whole pounds without decimals, piasters
 /// only when the server amount really has them.
 String billingMoneyLabel(double amount, {String currency = 'EGP'}) {
-  final value = amount == amount.roundToDouble()
-      ? amount.toStringAsFixed(0)
-      : amount.toStringAsFixed(2);
+  // A malformed amount reads as 0, never "NaN جنيه" / "-50 جنيه".
+  final safe = amount.isFinite && amount > 0 ? amount : 0.0;
+  final value = safe == safe.roundToDouble()
+      ? safe.toStringAsFixed(0)
+      : safe.toStringAsFixed(2);
   return currency == 'EGP' || currency.isEmpty
       ? '$value جنيه'
       : '$value $currency';
@@ -100,7 +127,7 @@ class BillingPlan {
         id: _text(map['id']),
         name: _text(map['name']),
         nameAr: _textOrNull(map['name_ar']),
-        price: _double(map['price']),
+        price: _money(map['price']),
         currency:
             _text(map['currency']).isEmpty ? 'EGP' : _text(map['currency']),
         durationMonths:
@@ -112,7 +139,7 @@ class BillingPlan {
                 .toList(growable: false)
             : const [],
         badgeStyle: _textOrNull(map['badge_style']),
-        isLifetime: map['is_lifetime'] == true,
+        isLifetime: _bool(map['is_lifetime']),
       );
 }
 
@@ -146,12 +173,16 @@ class MembershipStatus {
   /// premium, and either lifetime, founder, no renewal date recorded,
   /// or a renewal date still in the future. A lapsed row is inactive
   /// whatever its plan label says.
-  bool get isActiveNow =>
-      isPremium &&
-      (isLifetime ||
-          isFounder ||
-          renewalDate == null ||
-          renewalDate!.isAfter(DateTime.now()));
+  bool get isActiveNow {
+    // The server's own expired verdict wins over every label: a lapsed
+    // row must not lift the client plan gate above a cash purchase.
+    if (isExpired || status.trim().toLowerCase() == 'expired') return false;
+    return isPremium &&
+        (isLifetime ||
+            isFounder ||
+            renewalDate == null ||
+            renewalDate!.isAfter(DateTime.now()));
+  }
 
   String get planLabel {
     if (isFounder) return 'مؤسس';
@@ -171,7 +202,9 @@ class MembershipStatus {
   /// Read from the server's own row ([MembershipStatus] comes from the
   /// session function's `membership`), never from a client guess.
   bool get hasGoldOrDiamondAccess {
-    if (!isPremium) return false;
+    if (!isPremium || isExpired || status.trim().toLowerCase() == 'expired') {
+      return false;
+    }
     if (!isLifetime && !isFounder) {
       final until = renewalDate;
       if (until == null || !until.isAfter(DateTime.now())) return false;
@@ -191,16 +224,16 @@ class MembershipStatus {
 
   factory MembershipStatus.fromMap(Map<String, dynamic> map) =>
       MembershipStatus(
-        isPremium: map['is_premium'] == true,
+        isPremium: _bool(map['is_premium']),
         planId: _textOrNull(map['plan_id']),
         planName: _textOrNull(map['plan_name']),
-        isLifetime: map['is_lifetime'] == true,
-        isFounder: map['is_founder'] == true,
+        isLifetime: _bool(map['is_lifetime']),
+        isFounder: _bool(map['is_founder']),
         renewalDate: _date(map['renewal_date']),
         status: _text(map['membership_status']).isEmpty
             ? 'free'
             : _text(map['membership_status']),
-        isExpired: map['is_expired'] == true,
+        isExpired: _bool(map['is_expired']),
       );
 }
 
@@ -212,14 +245,14 @@ class MembershipStatus {
 /// that way); anything else is dropped, leaving the handle/number to copy.
 String? sanitizedPaymentLink(String? raw) {
   final value = raw?.trim() ?? '';
-  if (value.isEmpty) return null;
+  if (value.isEmpty || RegExp(r'\s').hasMatch(value)) return null;
   final uri = Uri.tryParse(value);
   if (uri == null || uri.userInfo.isNotEmpty) return null;
   final host = uri.host.toLowerCase();
   const allowedHosts = {'ipn.eg', 'www.ipn.eg', 'vf.eg', 'www.vf.eg'};
   if (!allowedHosts.contains(host)) return null;
   if (uri.hasPort && uri.port != 443 && uri.port != 80) return null;
-  if (uri.scheme == 'https') return value;
+  if (uri.scheme == 'https') return uri.toString();
   if (uri.scheme == 'http') return uri.replace(scheme: 'https', port: null).toString();
   return null;
 }
@@ -269,6 +302,8 @@ class ActiveCoupon {
     this.planLabel = '',
     this.vip = false,
     this.validTo,
+    this.validFrom,
+    this.active = true,
   });
 
   final String code;
@@ -276,13 +311,35 @@ class ActiveCoupon {
   final String planLabel;
   final bool vip;
   final DateTime? validTo;
+  final DateTime? validFrom;
+
+  /// False when the server row itself says inactive — such a coupon
+  /// must never be advertised as usable.
+  final bool active;
+
+  /// Usable right now: real code from the server, a real percent,
+  /// active, and inside its validity window.
+  bool isUsableAt(DateTime now) =>
+      active &&
+      code.trim().isNotEmpty &&
+      percent >= 1 &&
+      percent <= 100 &&
+      (validFrom == null || !validFrom!.isAfter(now)) &&
+      (validTo == null || validTo!.isAfter(now));
 
   factory ActiveCoupon.fromMap(Map<String, dynamic> map) => ActiveCoupon(
         code: _text(map['code']),
         percent: _int(map['percent']),
         planLabel: _text(map['plan_label']),
-        vip: map['vip'] == true,
+        vip: _bool(map['vip']),
         validTo: _date(map['valid_to']),
+        validFrom: _date(map['valid_from']),
+        // Only an explicit false deactivates; a missing flag is the
+        // server's "active_coupon" contract.
+        active: map['is_active'] != false &&
+            map['active'] != false &&
+            map['is_active'] != 'false' &&
+            map['active'] != 'false',
       );
 }
 
@@ -337,11 +394,17 @@ class BillingCatalog {
           membership: membership,
         );
 
-  factory BillingCatalog.fromPayload(Map<String, dynamic> payload) =>
-      BillingCatalog(
+  factory BillingCatalog.fromPayload(Map<String, dynamic> payload) {
+    // Duplicate plan ids would render duplicate purchase doors; the
+    // first row wins.
+    final seenPlanIds = <String>{};
+    final coupon = _map(payload['active_coupon']) == null
+        ? null
+        : ActiveCoupon.fromMap(_map(payload['active_coupon'])!);
+    return BillingCatalog(
         plans: _maps(payload['plans'])
             .map(BillingPlan.fromMap)
-            .where((plan) => plan.id.isNotEmpty)
+            .where((plan) => plan.id.isNotEmpty && seenPlanIds.add(plan.id))
             .toList(growable: false),
         plansAvailable: payload['plans_available'] != false,
         paymentMethods:
@@ -352,17 +415,23 @@ class BillingCatalog {
             ? (payload['trial_offers'] as List)
                 .map(_int)
                 .where((days) => days == 7 || days == 14 || days == 30)
+                .toSet()
                 .toList(growable: false)
             : const [],
-        trialEligible: payload['trial_eligible'] == true,
+        trialEligible: _bool(payload['trial_eligible']),
         trialReason: _textOrNull(payload['trial_reason']),
         membership: _map(payload['membership']) == null
             ? null
             : MembershipStatus.fromMap(_map(payload['membership'])!),
-        activeCoupon: _map(payload['active_coupon']) == null
-            ? null
-            : ActiveCoupon.fromMap(_map(payload['active_coupon'])!),
-      );
+        // An expired / inactive / not-yet-valid / malformed coupon is
+        // not advertised at all — the code only ever comes from a
+        // live, usable server row.
+        activeCoupon:
+            (coupon != null && coupon.isUsableAt(DateTime.now()))
+                ? coupon
+                : null,
+    );
+  }
 }
 
 /// The server's coupon verdict for one plan, with the amount after.
@@ -386,16 +455,18 @@ class CouponVerdict {
   /// Both belts: the percent alone never skips payment — the server's
   /// amount after must really be zero too.
   bool get isFullDiscount =>
-      valid && discountPercent >= 100 && amountAfter <= 0;
+      valid && discountPercent >= 100 && amountAfter == 0;
 
   String get reasonLabel => couponReasonLabel(reason);
 
   factory CouponVerdict.fromMap(Map<String, dynamic> map) => CouponVerdict(
-        valid: map['valid'] == true,
+        valid: _bool(map['valid']),
         reason: _textOrNull(map['reason']),
-        discountPercent: _int(map['discount_percent']),
-        planPrice: _double(map['plan_price']),
-        amountAfter: _double(map['amount_after']),
+        // A percent outside 0–100 is a malformed row, clamped for
+        // display; the amount after stays the server's own figure.
+        discountPercent: _int(map['discount_percent']).clamp(0, 100),
+        planPrice: _money(map['plan_price']),
+        amountAfter: _money(map['amount_after']),
       );
 }
 
@@ -452,15 +523,15 @@ class BillingRequest {
         id: _text(map['id']),
         planId: _textOrNull(map['plan_id']),
         planName: _text(map['plan_name']),
-        planPrice: _doubleOrNull(map['plan_price']),
-        amount: _doubleOrNull(map['amount']),
+        planPrice: _moneyOrNull(map['plan_price']),
+        amount: _moneyOrNull(map['amount']),
         paymentMethod: _textOrNull(map['payment_method']),
         status: _text(map['status']).isEmpty ? 'pending' : _text(map['status']),
         rejectReason: _textOrNull(map['reject_reason']),
         createdAt: _date(map['created_at']),
-        hasReceipt: map['has_receipt'] == true,
-        isTrial: map['is_trial'] == true,
-        isPromoFree: map['is_promo_free'] == true,
+        hasReceipt: _bool(map['has_receipt']),
+        isTrial: _bool(map['is_trial']),
+        isPromoFree: _bool(map['is_promo_free']),
       );
 }
 
@@ -503,11 +574,11 @@ class BillingSubmitResult {
       BillingSubmitResult(
         requestId: _text(map['request_id']),
         status: _text(map['status']).isEmpty ? 'pending' : _text(map['status']),
-        amount: _doubleOrNull(map['amount']),
+        amount: _moneyOrNull(map['amount']),
         membership: _map(map['membership']) == null
             ? null
             : MembershipStatus.fromMap(_map(map['membership'])!),
-        deduplicated: map['deduplicated'] == true,
+        deduplicated: _bool(map['deduplicated']),
       );
 }
 
@@ -542,8 +613,10 @@ class StoreCashOrder {
         id: _text(map['id']),
         itemId: _text(map['item_id']),
         itemName: _text(map['item_name']),
-        amountPoints: _int(map['amount_points']),
-        amountEgp: _double(map['amount_egp']),
+        amountPoints: _int(map['amount_points']) < 0
+            ? 0
+            : _int(map['amount_points']),
+        amountEgp: _money(map['amount_egp']),
         paymentMethod: _text(map['payment_method']),
         status: _text(map['status']).isEmpty ? 'pending' : _text(map['status']),
         notes: _textOrNull(map['notes']),

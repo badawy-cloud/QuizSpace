@@ -107,6 +107,23 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
   Timer? _clock;
   Timer? _advanceTimer;
 
+  /// The member picked (or started) a level themselves: a progress load
+  /// landing late may merge its unlocks in, but must never yank the
+  /// selection away from the level they chose.
+  bool _selectionTouched = false;
+
+  /// A wrong confirm ignores an accidental double-tap for a beat, so one
+  /// submission can never count as two mistakes (or reveal the word).
+  bool _confirmCooldown = false;
+  Timer? _cooldownTimer;
+
+  String get _uid {
+    try {
+      return widget.repository.currentUser?.uid ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
 
   /// This account's cache key for [base]; progress never crosses accounts.
   String _cacheKey(String base) {
@@ -126,27 +143,67 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
   @override
   void initState() {
     super.initState();
+    // A deep link past either end of the ladder names the nearest real
+    // level, so the start screen never labels a level that cannot open.
+    _selectedLevel = _selectedLevel.clamp(1, missingLettersLevels.length);
     _loadProgress();
+  }
+
+  @override
+  void didUpdateWidget(covariant MissingLettersScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialLevel != widget.initialLevel ||
+        oldWidget.seed != widget.seed) {
+      _clock?.cancel();
+      _advanceTimer?.cancel();
+      _cooldownTimer?.cancel();
+      _confirmCooldown = false;
+      _round++;
+      _phase = _Phase.start;
+      _selectionTouched = false;
+      _selectedLevel =
+          (widget.initialLevel ?? 1).clamp(1, missingLettersLevels.length);
+      _loadProgress();
+    }
   }
 
   @override
   void dispose() {
     _clock?.cancel();
     _advanceTimer?.cancel();
+    _cooldownTimer?.cancel();
     super.dispose();
   }
 
   Future<void> _loadProgress() async {
+    // Captured before any await: the cache slot and the server answer
+    // belong to the account that asked, never to whoever is signed in
+    // when they land.
+    final owner = _uid;
+    final cacheKey = _cacheKey(missingLettersClearedCacheKey);
+    bool ownerChanged() => owner.isNotEmpty && _uid != owner;
+    void apply(int cleared, int? stars, {required bool known}) {
+      setState(() {
+        _clearedLevels = math.max(
+            _clearedLevels, cleared.clamp(0, missingLettersLevels.length));
+        if (stars != null) _serverStars = stars < 0 ? null : stars;
+        if (known) _progressKnown = true;
+        if (widget.initialLevel == null &&
+            !_selectionTouched &&
+            _phase == _Phase.start) {
+          _selectedLevel = _unlockedLevel;
+        }
+      });
+    }
+
     try {
       final prefs = await SharedPreferences.getInstance();
-      final cached = prefs.getInt(_cacheKey(missingLettersClearedCacheKey)) ?? 0;
-      if (!mounted) return;
-      if (cached > 0) {
-        setState(() {
-          _clearedLevels = math.max(_clearedLevels, cached);
-          _progressKnown = true;
-          if (widget.initialLevel == null) _selectedLevel = _unlockedLevel;
-        });
+      final cached = prefs.getInt(cacheKey) ?? 0;
+      if (!mounted || ownerChanged()) return;
+      // An account-scoped cache answering zero is still an answer; a
+      // bare guest slot answering zero proves nothing about the member.
+      if (cached > 0 || owner.isNotEmpty) {
+        apply(cached, null, known: true);
       }
     } catch (_) {
       // No cache is not an error; the server read below may still answer.
@@ -154,21 +211,16 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
     try {
       final progress =
           await widget.repository.loadGameProgress(missingLettersGameId);
-      if (!mounted || progress == null) return;
-      setState(() {
-        _clearedLevels = math.max(_clearedLevels, progress.clearedLevels);
-        _serverStars = progress.stars;
-        _progressKnown = true;
-        if (widget.initialLevel == null) _selectedLevel = _unlockedLevel;
-      });
+      if (!mounted || progress == null || ownerChanged()) return;
+      apply(progress.clearedLevels, progress.stars, known: true);
     } catch (_) {
       // Fail soft: unlocks fall back to the device cache, stats stay hidden.
     }
   }
 
   void _startLevel(int number) {
-    _runTicket =
-        widget.repository.startMiniGameSession(missingLettersGameId);
+    _selectionTouched = true;
+    _runTicket = widget.repository.startMiniGameSession(missingLettersGameId);
     _clock?.cancel();
     _advanceTimer?.cancel();
     setState(() {
@@ -196,6 +248,8 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
   }
 
   void _dealWord() {
+    _cooldownTimer?.cancel();
+    _confirmCooldown = false;
     _bank = missingLettersBankFor(
       _level,
       _wordIndex,
@@ -217,7 +271,9 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
     // The final word is already resolved and only the advance beat
     // remains: the clock must not fail a level that was completed.
     if (_locked && _wordIndex >= _level.words.length - 1) return;
-    final left = (_secondsLeft ?? 0) - 1;
+    final seconds = _secondsLeft;
+    if (seconds == null) return;
+    final left = seconds - 1;
     if (left <= 0) {
       _clock?.cancel();
       _advanceTimer?.cancel();
@@ -232,7 +288,8 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
   }
 
   void _tapBankTile(int tile) {
-    if (_locked || _usedBankTiles.contains(tile)) return;
+    if (_locked || tile < 0 || tile >= _bank.length) return;
+    if (_usedBankTiles.contains(tile)) return;
     final slot = _filled.indexOf(null);
     if (slot < 0) return;
     setState(() {
@@ -244,7 +301,8 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
   }
 
   void _tapSlot(int slot) {
-    if (_locked || _hintSlots.contains(slot) || _filled[slot] == null) return;
+    if (_locked || slot < 0 || slot >= _filled.length) return;
+    if (_hintSlots.contains(slot) || _filled[slot] == null) return;
     setState(() {
       final tile = _slotBankTile[slot];
       if (tile != null) _usedBankTiles.remove(tile);
@@ -257,6 +315,7 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
   void _useHint() {
     if (_locked) return;
     final answers = _word.answers;
+    if (_filled.length != answers.length) return;
     var slot = -1;
     for (var i = 0; i < answers.length; i++) {
       if (_filled[i] != answers[i]) {
@@ -281,9 +340,13 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
       }
       if (tile < 0) {
         for (var i = 0; i < _filled.length; i++) {
+          // Only a wrongly-filled slot gives its tile up: stealing from
+          // a slot that already holds its own answer would charge for
+          // a hint and undo a correct letter in the same press.
           if (_filled[i] == answers[slot] &&
-            _slotBankTile[i] != null &&
-            !_hintSlots.contains(i)) {
+              _filled[i] != answers[i] &&
+              _slotBankTile[i] != null &&
+              !_hintSlots.contains(i)) {
             tile = _slotBankTile[i]!;
             _filled[i] = null;
             _slotBankTile[i] = null;
@@ -312,7 +375,7 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
   }
 
   void _confirm() {
-    if (_locked || !_allFilled) return;
+    if (_locked || _confirmCooldown || !_allFilled) return;
     if (missingLettersCheck(_word, _filled)) {
       final points = missingLettersWordScore(
         wordLength: _word.word.runes.length,
@@ -344,6 +407,11 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
         _locked = true;
       } else {
         _feedback = _Feedback.wrong;
+        _confirmCooldown = true;
+        _cooldownTimer?.cancel();
+        _cooldownTimer = Timer(const Duration(milliseconds: 350), () {
+          _confirmCooldown = false;
+        });
       }
     });
     if (_feedback == _Feedback.revealed) {
@@ -354,8 +422,11 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
 
   void _scheduleAdvance(Duration delay) {
     _advanceTimer?.cancel();
+    final round = _round;
+    final wordIndex = _wordIndex;
     _advanceTimer = Timer(delay, () {
       if (!mounted || _phase != _Phase.playing) return;
+      if (_round != round || _wordIndex != wordIndex) return;
       if (_wordIndex < _level.words.length - 1) {
         setState(() {
           _wordIndex++;
@@ -368,6 +439,7 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
   }
 
   void _finishLevel() {
+    if (_phase != _Phase.playing) return;
     _clock?.cancel();
     setState(() {
       _phase = _Phase.finished;
@@ -387,34 +459,58 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
     final score = _score;
     final stars = _earnedStars;
     final ticket = _runTicket;
+    // Captured before any await: the cleared-level cache slot is the
+    // run owner's, so an account switch mid-settle cannot write this
+    // level into the next account's unlocks.
+    final owner = ticket?.ownerUid ?? _uid;
+    final cacheKey = owner.isNotEmpty
+        ? gameProgressCacheKey(missingLettersClearedCacheKey, owner)
+        : _cacheKey(missingLettersClearedCacheKey);
     if (current()) setState(() => _payoutPending = true);
     try {
       final prefs = await SharedPreferences.getInstance();
-      final cached = prefs.getInt(_cacheKey(missingLettersClearedCacheKey)) ?? 0;
-      await prefs.setInt(
-        _cacheKey(missingLettersClearedCacheKey),
-        math.max(cached, level),
-      );
+      final cached = prefs.getInt(cacheKey) ?? 0;
+      await prefs.setInt(cacheKey, math.max(cached, level));
     } catch (_) {
       // The cache is a convenience; the server ledger is the record.
     }
     // Coins/XP and stars settle concurrently, each write-ahead
     // queued under this run's owner: one refusing never costs the
     // other, and the snapshot above cannot be re-aimed by a new run.
-    final settlement = await widget.repository.settleGameRun(
-      game: missingLettersGameId,
-      score: score,
-      level: level,
-      stars: stars,
-      ticket: ticket,
-    );
+    final GameRunSettlement settlement;
+    try {
+      settlement = await widget.repository.settleGameRun(
+        game: missingLettersGameId,
+        score: score,
+        level: level,
+        stars: stars,
+        ticket: ticket,
+      );
+    } catch (_) {
+      // The payout legs fail soft inside the repository; anything that
+      // still throws must land as an honest note, not a stuck
+      // «جاري تسجيل النتيجة» and an unhandled async error.
+      if (!current()) return;
+      setState(() {
+        _claimNote = 'تعذر تسجيل مكافأة العملات دلوقتي.';
+        _starsNote = 'تعذر تسجيل النجوم دلوقتي.';
+        _payoutPending = false;
+      });
+      return;
+    }
     if (!current()) return;
+    // The awards belong to the run's owner; a different account now on
+    // screen must not be shown (or credited with) this run's payout.
+    if (owner.isNotEmpty && _uid != owner) {
+      setState(() => _payoutPending = false);
+      return;
+    }
     setState(() {
       final play = settlement.play;
       if (play != null) {
         if (play.ok) {
-          _coinsAwarded = play.coinsAwarded;
-          _xpAwarded = play.xpAwarded;
+          _coinsAwarded = math.max(0, play.coinsAwarded);
+          _xpAwarded = math.max(0, play.xpAwarded);
         } else if (play.reason == 'daily_limit') {
           // Level games have no daily cap; never show attempts copy.
           _claimNote = 'تعذر تسجيل مكافأة العملات دلوقتي.';
@@ -435,7 +531,21 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
         if (award['queued_offline'] == true) {
           _starsNote = 'نجومك محفوظة على الجهاز، وهتتزامن أول ما النت يرجع.';
         } else {
-          _starsAwarded = (award['stars_awarded'] as num?)?.toInt();
+          // The award map is the server's raw payload: its number can
+          // arrive as a string, and a NaN/Infinity/negative must land
+          // as a failure note, never a cast crash or a «+-2 نجمة» chip.
+          final raw = award['stars_awarded'];
+          final asDouble = raw is num
+              ? raw.toDouble()
+              : double.tryParse('${raw ?? ''}'.trim());
+          final parsed = (asDouble == null || !asDouble.isFinite)
+              ? null
+              : asDouble.toInt();
+          if (parsed == null || parsed < 0) {
+            _starsNote = 'تعذر تسجيل النجوم دلوقتي.';
+          } else {
+            _starsAwarded = parsed;
+          }
         }
       } else if (settlement.awardError != null) {
         _starsNote = 'تعذر تسجيل النجوم دلوقتي.';
@@ -445,8 +555,11 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
   }
 
   void _backToStart() {
+    _selectionTouched = true;
     _clock?.cancel();
     _advanceTimer?.cancel();
+    _cooldownTimer?.cancel();
+    _confirmCooldown = false;
     setState(() {
       _phase = _Phase.start;
       _selectedLevel = _level.number;
@@ -505,7 +618,10 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
                   locked: level.number > _unlockedLevel,
                   onTap: level.number > _unlockedLevel
                       ? null
-                      : () => setState(() => _selectedLevel = level.number),
+                      : () => setState(() {
+                            _selectionTouched = true;
+                            _selectedLevel = level.number;
+                          }),
                 ),
             ],
           ),

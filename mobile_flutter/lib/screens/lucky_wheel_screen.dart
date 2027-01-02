@@ -73,7 +73,13 @@ class _LuckyWheelScreenState extends State<LuckyWheelScreen>
 
   /// The server said the one spin was already taken: spent, not ready —
   /// the button stays off and the card must not call the wheel waiting.
-  bool _spentToday = false;
+  bool _spent = false;
+
+  /// The ask's answer never arrived (ambiguous timeout / transient 5xx):
+  /// the spin may already be recorded and paid, so this visit must not
+  /// ask again. Leaving and re-entering is the honest retry — the server
+  /// then either spins or says the one spin is spent.
+  bool _uncertain = false;
 
   @override
   void dispose() {
@@ -95,7 +101,8 @@ class _LuckyWheelScreenState extends State<LuckyWheelScreen>
         _spinning ||
         _asking ||
         _landed != null ||
-        _spentToday ||
+        _spent ||
+        _uncertain ||
         _result != null) {
       return;
     }
@@ -113,12 +120,16 @@ class _LuckyWheelScreenState extends State<LuckyWheelScreen>
       result = await ask();
     } catch (error) {
       if (!mounted) return;
+      // A truncated/5xx reply is as unknown as an ambiguous timeout:
+      // the claim may have landed before the answer was lost.
+      final uncertain = (error is OfflineNetworkException && error.ambiguous) ||
+          (error is MobileSessionException && error.transient);
       setState(() {
         _asking = false;
-        _note = error is OfflineNetworkException && error.ambiguous
-            ? 'الرد اتأخر، وممكن تكون اللفة اتسجلت وجايزتها نزلت في رصيدك. راجع رصيدك قبل ما تحاول تاني.'
-            : error is MobileSessionException &&
-                    error.message.trim().isNotEmpty
+        _uncertain = uncertain;
+        _note = uncertain
+            ? 'الرد اتأخر، وممكن تكون اللفة اتسجلت وجايزتها نزلت في رصيدك. راجع رصيدك، ولو منزلتش اخرج وادخل تاني وحاول.'
+            : error is MobileSessionException && error.message.trim().isNotEmpty
                 ? error.message
                 : 'مقدرناش نلف العجلة دلوقتي. جرّب تاني.';
       });
@@ -126,12 +137,19 @@ class _LuckyWheelScreenState extends State<LuckyWheelScreen>
     }
     if (!mounted) return;
     setState(() => _asking = false);
-    if (!result.claimed) {
+    if (result.alreadyClaimed) {
+      // Spent is the server's explicit word, whatever `claimed` says:
+      // never celebrate a prize this ask did not pay.
       setState(() {
-        _spentToday = true;
-        _note =
-            'العجلة دي اتعملت خلاص، مرة واحدة بس لكل حساب.';
+        _spent = true;
+        _note = 'العجلة دي اتعملت خلاص، مرة واحدة بس لكل حساب.';
       });
+      return;
+    }
+    if (!result.claimed) {
+      // Refused without saying the spin is spent (e.g. unavailable):
+      // that is a retryable failure, not a spent wheel.
+      setState(() => _note = 'مقدرناش نلف العجلة دلوقتي. جرّب تاني.');
       return;
     }
     final index = result.segmentIndex;
@@ -157,7 +175,13 @@ class _LuckyWheelScreenState extends State<LuckyWheelScreen>
       // Same landing slice, no 4.8 seconds of travel to watch.
       _controller.value = 1;
     } else {
-      await _controller.forward(from: 0);
+      try {
+        await _controller.forward(from: 0).orCancel;
+      } on TickerCanceled {
+        // Left mid-spin: the claim already paid server-side and a
+        // re-entry will be told the spin is spent. Nothing to land.
+        return;
+      }
     }
     if (!mounted) return;
     setState(() {
@@ -313,8 +337,7 @@ class _LuckyWheelScreenState extends State<LuckyWheelScreen>
                 QsRise(
                     index: 2,
                     child: _PrizePanel(
-                        result: result,
-                        slice: _landed != null ? slice : null))
+                        result: result, slice: _landed != null ? slice : null))
               else
                 QsRise(
                   index: 2,
@@ -335,11 +358,13 @@ class _LuckyWheelScreenState extends State<LuckyWheelScreen>
                           child: Text(
                             _asking || _spinning
                                 ? 'العجلة بتلف'
-                                : _spentToday
+                                : _spent
                                     ? 'اللفة اتعملت خلاص'
-                                    : ready
-                                        ? 'العجلة مستنية'
-                                        : 'هنفعّلها قريب',
+                                    : _uncertain
+                                        ? 'اللفة مش مؤكدة'
+                                        : ready
+                                            ? 'العجلة مستنية'
+                                            : 'هنفعّلها قريب',
                             textAlign: TextAlign.end,
                             style:
                                 GameType.body(t, size: 12.5, color: g.inkSoft)
@@ -356,21 +381,23 @@ class _LuckyWheelScreenState extends State<LuckyWheelScreen>
                 child: SizedBox(
                   width: double.infinity,
                   child: QsGameButton(
-                    label: _landed != null || _spentToday || _result != null
+                    label: _landed != null || _spent || _result != null
                         ? 'اتعملت خلاص'
-                        : _asking || _spinning
-                            ? 'العجلة بتلف'
-                            : 'لف العجلة',
+                        : _uncertain
+                            ? 'راجع رصيدك'
+                            : _asking || _spinning
+                                ? 'العجلة بتلف'
+                                : 'لف العجلة',
                     icon: const Icon(Icons.refresh_rounded),
-                    onPressed:
-                        (!ready ||
-                                _landed != null ||
-                                _spentToday ||
-                                _result != null ||
-                                _asking ||
-                                _spinning)
-                            ? null
-                            : _onSpinPressed,
+                    onPressed: (!ready ||
+                            _landed != null ||
+                            _spent ||
+                            _uncertain ||
+                            _result != null ||
+                            _asking ||
+                            _spinning)
+                        ? null
+                        : _onSpinPressed,
                   ),
                 ),
               ),
@@ -435,24 +462,37 @@ class _PrizePanel extends StatelessWidget {
             ],
           ),
           const SizedBox(height: QsSpace.md),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
-            children: [
-              if (result.coinsAwarded > 0)
-                _PrizeNumber(
-                    label: 'عملات', value: result.coinsAwarded, color: g.brick),
-              if (result.pointsAwarded > 0)
-                _PrizeNumber(
-                    label: 'خبرة',
-                    value: result.pointsAwarded,
-                    color: g.success),
-              if (result.starsAwarded > 0)
-                _PrizeNumber(
-                    label: 'نجوم', value: result.starsAwarded, color: g.brass),
-            ],
-          ),
+          if (result.coinsAwarded > 0 ||
+              result.pointsAwarded > 0 ||
+              result.starsAwarded > 0)
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceAround,
+              children: [
+                if (result.coinsAwarded > 0)
+                  _PrizeNumber(
+                      label: 'عملات',
+                      value: result.coinsAwarded,
+                      color: g.brick),
+                if (result.pointsAwarded > 0)
+                  _PrizeNumber(
+                      label: 'خبرة',
+                      value: result.pointsAwarded,
+                      color: g.success),
+                if (result.starsAwarded > 0)
+                  _PrizeNumber(
+                      label: 'نجوم',
+                      value: result.starsAwarded,
+                      color: g.brass),
+              ],
+            )
+          else
+            // Claimed, but the answer carried no positive amount to
+            // roll up: say where the prize is, invent no number.
+            Text('جايزتك اتسجلت في رصيدك.',
+                style: GameType.body(t, size: 13, color: g.inkSoft)
+                    .copyWith(fontWeight: FontWeight.w700)),
           const SizedBox(height: QsSpace.sm),
-          Text('اللفة الجاية بعد نص الليل UTC.',
+          Text('مرة واحدة بس لكل حساب، واتعملت خلاص.',
               style: GameType.body(t, size: 12.5, color: g.inkSoft)
                   .copyWith(fontWeight: FontWeight.w600)),
         ],

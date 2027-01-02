@@ -110,6 +110,17 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
   bool _finished = false;
   bool _finishedOverlayClosed = false;
   bool _awarding = false;
+
+  /// Bumped every time a fresh board replaces the old one. A clear or a
+  /// drag that started on the previous board must not write its result
+  /// (awarding flag, note, found word) onto the board now on screen.
+  int _boardGeneration = 0;
+
+  /// The account key the progress load resolved (live id, or the cached
+  /// profile's on a cold start), reused to owner-bind a clear without
+  /// another storage read in the payout path.
+  String _progressOwnerKey = '';
+  int _dragGeneration = -1;
   String? _note;
   String? _flash;
   String? _riddleFlash;
@@ -126,6 +137,23 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
     _stage = widget.stageNumber ?? 1;
     _newBoard();
     _loadProgress();
+  }
+
+  @override
+  void didUpdateWidget(covariant SecretWordScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // The same State reused for a different stage/seed (a route update,
+    // a deep link) must not keep playing the previous board while the
+    // header names the new one.
+    if (oldWidget.stageNumber != widget.stageNumber ||
+        oldWidget.seed != widget.seed) {
+      _stage = widget.stageNumber ?? 1;
+      _touched = false;
+      _startDismissed = false;
+      _ladderOpen = false;
+      _resetBoard();
+      _loadProgress();
+    }
   }
 
   /// The signed-in member's id, or nothing. Reading the current user asks
@@ -173,6 +201,7 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
     // onto it: the cleared stages stay, and the stage it opens is drawn from the
     // data in hand. Nothing is cleared or paid by that.
     final key = await _progressKey();
+    _progressOwnerKey = key;
     // The account switched while the key was being read: this load
     // belongs to the previous account and is discarded whole.
     bool ownerChanged() =>
@@ -188,6 +217,7 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
         _openStage(_progress.openStage, rebuild: false);
       }
     });
+    final ownerBeforeRemote = _uid;
     SecretWordProgress? remote;
     try {
       remote = await widget.repository.loadSecretWordProgress();
@@ -196,6 +226,10 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
       remote = null;
     }
     if (!mounted || ownerChanged()) return;
+    // The account changed while the server read was in flight (the key
+    // can be empty on a cold start, so ownerChanged alone misses it):
+    // the answer belongs to the previous account, not this one.
+    if (ownerBeforeRemote.isNotEmpty && _uid != ownerBeforeRemote) return;
     // A fresh final, so the null check holds where the closures below read it:
     // a nullable local assigned in a try is not promoted inside a closure.
     final fromServer = remote?.reconciled();
@@ -249,27 +283,31 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
     return null;
   }
 
-  void _newBoard() {
-    setState(() {
-      _puzzle = _puzzleForStage(_stage);
-      _found.clear();
-      _foundWords.clear();
-      _selection.clear();
-      _picked.clear();
-      _dragStart = null;
-      _pointer = null;
-      _hints = 0;
-      _lastHintedWord = null;
-      _secretLetters = 0;
-      _revealedBankTiles.clear();
-      _wrongTries = 0;
-      _riddleStage = false;
-      _finished = false;
-      _finishedOverlayClosed = false;
-      _note = null;
-      _flash = null;
-      _riddleFlash = null;
-    });
+  void _newBoard() => setState(_resetBoard);
+
+  void _resetBoard() {
+    _boardGeneration++;
+    _dragGeneration = -1;
+    _puzzle = _puzzleForStage(_stage);
+    _bank = [];
+    _awarding = false;
+    _found.clear();
+    _foundWords.clear();
+    _selection.clear();
+    _picked.clear();
+    _dragStart = null;
+    _pointer = null;
+    _hints = 0;
+    _lastHintedWord = null;
+    _secretLetters = 0;
+    _revealedBankTiles.clear();
+    _wrongTries = 0;
+    _riddleStage = false;
+    _finished = false;
+    _finishedOverlayClosed = false;
+    _note = null;
+    _flash = null;
+    _riddleFlash = null;
   }
 
   /// Both hints cost the same: twenty points and a star. A revealed letter of
@@ -360,7 +398,10 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
     final score = _boardScore;
     final hintsUsed = _hints + _secretLetters;
     final wrongAttempts = _wrongTries;
-    final ownerUid = _uid;
+    // Firebase not up yet: the key the progress load resolved names the
+    // account that played, so the clear queues under its owner instead
+    // of being sent under whoever is signed in when it lands.
+    final ownerUid = _uid.isNotEmpty ? _uid : _progressOwnerKey;
     final local = _progress.record(stage, stars);
     if (mounted) setState(() => _progress = local);
     await _progressStore.save(ownerUid, local);
@@ -406,12 +447,13 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
     // played, and leaving or opening another stage mid-save must neither
     // drop the clear nor re-aim it at the new board.
     final stage = _stage;
+    final generation = _boardGeneration;
     final stars = _starsForBoard;
     // The stage is cleared as soon as the answer is right: the ladder
     // opens the next stage whether or not the network answers, and the
     // device keeps the record until the server confirms it.
     final result = await _recordClear(stars);
-    if (!mounted) return;
+    if (!mounted || generation != _boardGeneration) return;
     setState(() {
       _awarding = false;
       // The note belongs to the board that was cleared; a newer stage
@@ -470,6 +512,8 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
   void _onDragStart(Offset point, double size, double gap) {
     _touched = true;
     if (_riddleStage || _finished) return;
+    if (!point.isFinite || !size.isFinite || size <= 0) return;
+    _dragGeneration = _boardGeneration;
     final cell = _cellAt(point, size, gap);
     if (!_puzzle.isWordCell(cell.$1, cell.$2)) return;
     HapticFeedback.selectionClick();
@@ -484,7 +528,8 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
 
   void _onDragUpdate(Offset point, double size, double gap) {
     final start = _dragStart;
-    if (start == null) return;
+    if (start == null || _dragGeneration != _boardGeneration) return;
+    if (!point.isFinite || !size.isFinite || size <= 0) return;
     final cell = _cellAt(point, size, gap);
     final path = cellsBetween(start, cell);
     // A finger that wanders off the line keeps the last straight run it drew
@@ -510,8 +555,23 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
     if (changed) _dragTick.value++;
   }
 
+  /// A cancelled drag (system interrupt, a second finger, the route
+  /// changing under it) submits nothing: the selection is dropped,
+  /// not scored as a word the player never finished drawing.
+  void _onDragCancel() {
+    if (_dragStart == null) return;
+    _dragStart = null;
+    _pointer = null;
+    _selection.clear();
+    _dragTick.value++;
+  }
+
   void _onDragEnd() {
     if (_dragStart == null) return;
+    if (_dragGeneration != _boardGeneration || _riddleStage || _finished) {
+      _onDragCancel();
+      return;
+    }
     final path = [..._selection];
     _dragStart = null;
     _pointer = null;
@@ -562,7 +622,8 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
   // ---- the riddle --------------------------------------------------------
 
   void _pickLetter(int index) {
-    if (_finished) return;
+    if (_finished || !_riddleStage) return;
+    if (index < 0 || index >= _letterBank.length) return;
     _touched = true;
     if (_picked.contains(index) || _revealedBankTiles.contains(index)) return;
     if (_picked.length >= _puzzle.answer.length - _secretLetters) return;
@@ -574,11 +635,17 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
   }
 
   void _undoPick() {
-    if (_picked.isEmpty) return;
+    if (_finished || !_riddleStage || _picked.isEmpty) return;
     setState(() => _picked.removeLast());
   }
 
+  void _clearPicks() {
+    if (_finished || !_riddleStage) return;
+    setState(() => _picked.clear());
+  }
+
   void _checkAnswer() {
+    if (_finished || !_riddleStage) return;
     if (_picked.length < _puzzle.answer.length - _secretLetters) {
       setState(() => _riddleFlash = 'لسه فيه حروف ناقصة.');
       return;
@@ -924,7 +991,7 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
         onRevealLetter: _revealSecretLetter,
         onPick: _pickLetter,
         onUndo: _undoPick,
-        onClear: () => setState(() => _picked.clear()),
+        onClear: _clearPicks,
         onCheck: _checkAnswer,
         footer: _finished && _finishedOverlayClosed
             ? Column(
@@ -984,6 +1051,7 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
           onDragStart: _onDragStart,
           onDragUpdate: _onDragUpdate,
           onDragEnd: _onDragEnd,
+          onDragCancel: _onDragCancel,
           scale: scale,
         ),
       ),
@@ -1582,6 +1650,7 @@ class _Board extends StatelessWidget {
     required this.onDragStart,
     required this.onDragUpdate,
     required this.onDragEnd,
+    required this.onDragCancel,
     this.scale = 1,
     this.gridLines = false,
   });
@@ -1598,6 +1667,7 @@ class _Board extends StatelessWidget {
   final void Function(Offset point, double size, double gap) onDragStart;
   final void Function(Offset point, double size, double gap) onDragUpdate;
   final VoidCallback onDragEnd;
+  final VoidCallback onDragCancel;
 
   /// Below 1 the board draws smaller than the width it is given, so the riddle
   /// can sit under it without the two scrolling apart.
@@ -1626,7 +1696,7 @@ class _Board extends StatelessWidget {
           onPanUpdate: (details) =>
               onDragUpdate(details.localPosition, size, gap),
           onPanEnd: (_) => onDragEnd(),
-          onPanCancel: onDragEnd,
+          onPanCancel: onDragCancel,
           // The board is a spatial grid, not a line of text: its widget tree is
           // laid out left to right whatever the page direction, so the cell
           // under a finger, the cell the trail is drawn over and the cell the

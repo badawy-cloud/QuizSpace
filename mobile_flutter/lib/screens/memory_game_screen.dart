@@ -96,6 +96,12 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
   /// This deal's run ticket: its session and owner, captured at deal
   /// time so the settle pays this board, never a newer one's session.
   GameRunTicket? _runTicket;
+
+  /// Who dealt this board and through which repository, captured at
+  /// deal time: the settle pays through the same door, and its notes
+  /// are only shown while that account is still the signed-in one.
+  String? _dealUid;
+  QuizSpaceRepository? _dealRepository;
   bool _settled = false;
   bool _awarding = false;
   MiniGamePlay? _play;
@@ -107,15 +113,21 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
   Timer? _timer;
   Timer? _flipBackTimer;
 
-
-  /// This account's cache key for [base]; progress never crosses accounts.
-  String _cacheKey(String base) {
+  String? get _uid {
     try {
-      return gameProgressCacheKey(base, widget.repository.currentUser?.uid);
+      return widget.repository.currentUser?.uid;
     } catch (_) {
-      return gameProgressCacheKey(base, null);
+      return null;
     }
   }
+
+  /// This account's cache key for [base]; progress never crosses accounts.
+  String _cacheKey(String base) => gameProgressCacheKey(base, _uid);
+
+  /// The key for a [uid] captured earlier — null stays the guest key
+  /// even if someone has signed in since the capture.
+  String _cacheKeyFor(String base, String? uid) =>
+      gameProgressCacheKey(base, uid);
 
   MemoryLevelSpec get _spec => memoryLevelSpec(_level);
   int get _unlocked => memoryUnlockedLevel(_cleared);
@@ -140,11 +152,16 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
   /// leaves level one open and no progress line shown. The board is
   /// never gated on this.
   Future<void> _loadProgress() async {
+    // Whose progress this read is for, captured before any await: a
+    // sign-in change mid-read must not land the old account's ladder
+    // (or its cache copy) on the new account.
+    final uid = _uid;
+    final repository = widget.repository;
     var cleared = 0;
     var known = false;
     try {
       final prefs = await SharedPreferences.getInstance();
-      final cached = prefs.getInt(_cacheKey(_clearedCacheKey)) ?? 0;
+      final cached = prefs.getInt(_cacheKeyFor(_clearedCacheKey, uid)) ?? 0;
       if (cached > 0) {
         cleared = cached;
         known = true;
@@ -153,7 +170,7 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
       // No cache is not an error worth a message; the server may answer.
     }
     try {
-      final progress = await widget.repository.loadGameProgress('cosmic_match');
+      final progress = await repository.loadGameProgress('cosmic_match');
       if (progress != null) {
         known = true;
         if (progress.clearedLevels > cleared) {
@@ -163,7 +180,7 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
     } catch (_) {
       // Signed out or offline: the cache (or level one) carries the ladder.
     }
-    if (!mounted) return;
+    if (!mounted || _uid != uid) return;
     setState(() {
       if (cleared > _cleared) _cleared = cleared.clamp(0, memoryLevels.length);
       _progressKnown = _progressKnown || known;
@@ -176,12 +193,16 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
   }
 
   void _saveCleared() {
+    // Captured now, not after the prefs await: an account switch in
+    // between must not write this clear into the next account's copy.
+    final key = _cacheKey(_clearedCacheKey);
+    final cleared = _cleared;
     // Total by construction: a cache that cannot be written only means
     // the next visit asks the server again.
     unawaited(() async {
       try {
         final prefs = await SharedPreferences.getInstance();
-        await prefs.setInt(_cacheKey(_clearedCacheKey), _cleared);
+        await prefs.setInt(key, cleared);
       } catch (_) {
         // See above.
       }
@@ -189,6 +210,9 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
   }
 
   void _selectLevel(int level) {
+    // A stale tap landing after the deal must not re-aim the board
+    // being played (its spec, its settle level) at another rung.
+    if (_phase != _Phase.start) return;
     if (level > _unlocked && level != _level) return;
     setState(() {
       _levelTouched = true;
@@ -199,6 +223,12 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
   /// Deals a fresh board at [level] (the selected level by default) and
   /// starts its clock. This is the only place either happens.
   void _deal([int? level]) {
+    // No door redeals a board in play: a double-tap on start/next (or
+    // a stale finished-screen tap) must not mint a second session,
+    // reset the clock, or orphan the first board's ticket.
+    if (_phase == _Phase.playing) return;
+    _dealUid = _uid;
+    _dealRepository = widget.repository;
     _runTicket = widget.repository.startMiniGameSession('cosmic_match');
     _timer?.cancel();
     _flipBackTimer?.cancel();
@@ -269,14 +299,38 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
 
     bool current() => mounted && _deals == round && _phase == _Phase.finished;
 
-    final settlement = await widget.repository.settleGameRun(
-      game: 'cosmic_match',
-      score: score,
-      level: level,
-      stars: arcadeStarsPerRound,
-      ticket: ticket,
-    );
+    GameRunSettlement settlement;
+    try {
+      settlement = await (_dealRepository ?? widget.repository).settleGameRun(
+        game: 'cosmic_match',
+        score: score,
+        level: level,
+        stars: arcadeStarsPerRound,
+        ticket: ticket,
+      );
+    } catch (error) {
+      // The repository captures each leg's error, but a settle that
+      // throws whole must still land honestly: spinner off, both
+      // lines saying so, no unhandled async error, no fake success.
+      if (!current()) return;
+      setState(() {
+        _awarding = false;
+        if (_uid == _dealUid) {
+          _claimNote =
+              'تعذر تسجيل مكافأة العملات دلوقتي، بس نتيجتك محفوظة وتقدر تلعب تاني.';
+          _starsNote =
+              'تعذر تسجيل النجوم دلوقتي، بس مستواك اتفتح وتقدر تكمل لعب.';
+        }
+      });
+      return;
+    }
     if (!current()) return;
+    if (_uid != _dealUid) {
+      // Paid (or queued) for the account that dealt the board; its
+      // numbers are not the new account's to read.
+      setState(() => _awarding = false);
+      return;
+    }
     setState(() {
       final play = settlement.play;
       if (play != null) {
@@ -294,11 +348,15 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
       }
       final award = settlement.award;
       if (award != null) {
-        if (award['queued_offline'] == true) {
+        if (award['queued_offline'] == true ||
+            award['queued_offline'] == 'true') {
           _starsNote = 'نجومك محفوظة على الجهاز، وهتتزامن أول ما النت يرجع.';
         } else {
-          _starsAwarded = (award['stars_awarded'] as num?)?.toInt() ?? 0;
-          _totalStars = (award['total_stars'] as num?)?.toInt();
+          _starsAwarded = _awardInt(award['stars_awarded']) ?? 0;
+          final total = _awardInt(award['total_stars']);
+          // A negative balance is a broken payload, not a number to
+          // print: unknown total, omitted like a missing one.
+          _totalStars = (total == null || total < 0) ? null : total;
         }
       } else if (settlement.awardError != null) {
         final error = settlement.awardError;
@@ -309,6 +367,21 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
       }
       _awarding = false;
     });
+  }
+
+  /// One number out of the raw stars award map. The map is untyped
+  /// server payload: numbers may arrive as strings, and a bare
+  /// `as num?` cast (or `toInt()` on NaN/Infinity) throws inside
+  /// setState and takes the whole payout panel down. Anything that
+  /// is not a finite number reads as absent.
+  static int? _awardInt(Object? value) {
+    final number = switch (value) {
+      num n => n.toDouble(),
+      String text => double.tryParse(text.trim()),
+      _ => null,
+    };
+    if (number == null || !number.isFinite) return null;
+    return number.toInt();
   }
 
   /// What a refused claim says here. The shared refusal copy still knows
@@ -324,6 +397,9 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
 
   void _tap(int index) {
     if (_phase != _Phase.playing || _locked) return;
+    // A stale tap from a bigger previous board must not index past
+    // this deck, and a third card never joins a pair being judged.
+    if (index < 0 || index >= _deck.length || _faceUp.length >= 2) return;
     final card = _deck[index];
     if (card.matched || card.faceUp) return;
     setState(() {
@@ -332,6 +408,11 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
     });
     if (_faceUp.length < 2) return;
 
+    if (_faceUp[0] == _faceUp[1] ||
+        _faceUp.any((i) => i < 0 || i >= _deck.length)) {
+      _faceUp.clear();
+      return;
+    }
     final first = _deck[_faceUp[0]];
     final second = _deck[_faceUp[1]];
     if (first.pairId == second.pairId) {
@@ -371,6 +452,10 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
   }
 
   void _backToStart() {
+    // Only the finished screen offers this; a stale tap mid-board
+    // must not pause the clock by leaving the phase, nor climb a
+    // rung the player has not cleared.
+    if (_phase != _Phase.finished) return;
     _timer?.cancel();
     _flipBackTimer?.cancel();
     setState(() {
@@ -1036,9 +1121,11 @@ class _ServerLines extends StatelessWidget {
     }
     final play = this.play;
     if (play != null) {
+      // Sign-aware: a negative award must never print as «+-5».
+      String signed(int value) => value >= 0 ? '+$value' : '$value';
       lines.add(Text(
-        '+${play.coinsAwarded} ${arabicCoins(play.coinsAwarded)} '
-        'و+${play.xpAwarded} ${arabicXp(play.xpAwarded)}',
+        '${signed(play.coinsAwarded)} ${arabicCoins(play.coinsAwarded.abs())} '
+        'و${signed(play.xpAwarded)} ${arabicXp(play.xpAwarded.abs())}',
         textAlign: TextAlign.center,
         style: body.copyWith(color: g.ink, fontWeight: FontWeight.w800),
       ));

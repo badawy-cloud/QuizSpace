@@ -5,7 +5,7 @@
 // كلمة السر، الكلمة الناقصة، الذاكرة الفضائية، تحدي التسلسل — are open for
 // play and rewards all the time, with no daily cap and no lockout copy
 // anywhere on their cards. Only عجلة الحظ and صندوق الغموض are once-only
-// (one paid play per UTC day), and only their cards say so.
+// (one paid play per account, ever), and only their cards say so.
 //
 // [ArcadeScreen] owns the reads: balance, per-game progress and the local
 // best/cleared caches, each fail-soft and independent — a failed read omits
@@ -65,13 +65,35 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
   int? _memoryCleared;
   int? _sequenceCleared;
 
-  /// This account's cache key for [base]; progress never crosses accounts.
-  String _cacheKey(String base) {
+  String? get _uid {
     try {
-      return gameProgressCacheKey(base, widget.repository.currentUser?.uid);
+      return widget.repository.currentUser?.uid;
     } catch (_) {
-      return gameProgressCacheKey(base, null);
+      return null;
     }
+  }
+
+  /// The cache key for a [uid] captured earlier; progress never
+  /// crosses accounts, and a captured guest stays the guest key.
+  String _cacheKey(String base, String? uid) => gameProgressCacheKey(base, uid);
+
+  @override
+  void didUpdateWidget(covariant ArcadeScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.repository == widget.repository) return;
+    // A new repository is a new session's lobby: the old account's
+    // balance/progress must not sit under the new one, and reads
+    // still in flight for it are stale by generation.
+    _settleReloadTimer?.cancel();
+    _stars = null;
+    _coins = null;
+    _hunterBest = null;
+    _secretCleared = null;
+    _secretNextStage = null;
+    _missingCleared = null;
+    _memoryCleared = null;
+    _sequenceCleared = null;
+    unawaited(_reload());
   }
 
   @override
@@ -87,7 +109,11 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
   Future<void> _reload() async {
     final generation = ++_reloadGeneration;
     final repository = widget.repository;
-    bool stale() => !mounted || generation != _reloadGeneration;
+    // Whose lobby this read is for: an account switch mid-read makes
+    // every line stale, however fresh the generation is — merged-max
+    // progress from the old account must never unlock the new one's.
+    final uid = _uid;
+    bool stale() => !mounted || generation != _reloadGeneration || _uid != uid;
     Future<void> guard(Future<void> Function() read) async {
       try {
         await read();
@@ -120,20 +146,20 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
         });
       }),
       guard(() async {
-        final value =
-            await _loadCleared('missing_letters', 'qs_missing_letters_cleared');
+        final value = await _loadCleared(
+            repository, 'missing_letters', 'qs_missing_letters_cleared', uid);
         if (stale() || value == null) return;
         setState(() => _missingCleared = mergedMax(_missingCleared, value));
       }),
       guard(() async {
-        final value =
-            await _loadCleared('cosmic_match', 'qs_cosmic_match_cleared');
+        final value = await _loadCleared(
+            repository, 'cosmic_match', 'qs_cosmic_match_cleared', uid);
         if (stale() || value == null) return;
         setState(() => _memoryCleared = mergedMax(_memoryCleared, value));
       }),
       guard(() async {
-        final value = await _loadCleared(
-            'sequence_challenge', 'qs_sequence_challenge_cleared');
+        final value = await _loadCleared(repository, 'sequence_challenge',
+            'qs_sequence_challenge_cleared', uid);
         if (stale() || value == null) return;
         setState(() => _sequenceCleared = mergedMax(_sequenceCleared, value));
       }),
@@ -142,7 +168,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
         // with the server read kept so a future stars line has its source.
         await repository.loadGameProgress('word_hunter');
         final prefs = await SharedPreferences.getInstance();
-        final best = prefs.getInt(_cacheKey('qs_word_hunter_best'));
+        final best = prefs.getInt(_cacheKey('qs_word_hunter_best', uid));
         if (stale() || best == null) return;
         setState(() => _hunterBest = mergedMax(_hunterBest, best));
       }),
@@ -151,21 +177,25 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
 
   /// Cleared levels for one ladder game: the further of the server row and
   /// the on-device cache wins; neither answering leaves the line absent.
-  Future<int?> _loadCleared(String game, String cacheKey) async {
+  Future<int?> _loadCleared(QuizSpaceRepository repository, String game,
+      String cacheKey, String? uid) async {
     int? server;
     int? local;
     try {
-      server = (await widget.repository.loadGameProgress(game))?.clearedLevels;
+      server = (await repository.loadGameProgress(game))?.clearedLevels;
     } catch (_) {
       server = null;
     }
     try {
       final prefs = await SharedPreferences.getInstance();
-      local = prefs.getInt(_cacheKey(cacheKey));
+      // The captured account's copy, even if the sign-in changed
+      // while the server read was in flight.
+      local = prefs.getInt(_cacheKey(cacheKey, uid));
     } catch (_) {
       local = null;
     }
-    final known = [server, local].whereType<int>().toList();
+    final known =
+        [server, local].whereType<int>().where((v) => v >= 0).toList();
     if (known.isEmpty) return null;
     return known.reduce(math.max);
   }
@@ -179,10 +209,14 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
     _opening = true;
     try {
       await Navigator.of(context).push(
-      QsRoute<void>(
-        builder: (_) => Scaffold(body: SafeArea(child: screen)),
-      ),
+        QsRoute<void>(
+          builder: (_) => Scaffold(body: SafeArea(child: screen)),
+        ),
       );
+    } catch (_) {
+      // The room never opened (navigator gone mid-tap): no unhandled
+      // async error out of a tap, and the lobby stays usable.
+      return;
     } finally {
       _opening = false;
     }
@@ -237,8 +271,19 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
         repository: repository,
         initialLevel: _continueLevel(_sequenceCleared, 20),
       )),
-      onOpenWheel: (_) =>
-          _open(LuckyWheelScreen(spin: repository.claimLuckyWheel)),
+      onOpenWheel: (_) {
+        // The spin belongs to the account that opened the room: if
+        // the sign-in changed while the wheel sat open, this visit
+        // must not spend (or show) another account's one spin.
+        final uid = _uid;
+        _open(LuckyWheelScreen(spin: () async {
+          if (_uid != uid) {
+            throw const MobileSessionException(
+                'اتغيّر الحساب، اخرج وادخل تاني عشان تلف العجلة.');
+          }
+          return repository.claimLuckyWheel();
+        }));
+      },
       onOpenMysteryBox: (_) => _open(MysteryBoxScreen(repository: repository)),
       onOpenLeaderboard: (_) =>
           _open(LeaderboardScreen(repository: repository)),
@@ -306,8 +351,10 @@ class ArcadeView extends StatelessWidget {
 
   static String? _ladderLine(int? cleared, int total) {
     if (cleared == null) return null;
-    if (cleared >= total) return 'خلصت كل المستويات، واللعب لسه مفتوح';
-    return 'وصلت للمستوى ${cleared + 1} من $total';
+    // A broken payload's negative count is not a rung to print.
+    final known = cleared.clamp(0, total);
+    if (known >= total) return 'خلصت كل المستويات، واللعب لسه مفتوح';
+    return 'وصلت للمستوى ${known + 1} من $total';
   }
 
   @override
@@ -334,7 +381,7 @@ class ArcadeView extends StatelessWidget {
             ? null
             : secretCleared! >= 30
                 ? 'خلصت كل المراحل، واللعب لسه مفتوح'
-                : 'خلصت $secretCleared من 30 مرحلة',
+                : 'خلصت ${secretCleared!.clamp(0, 30)} من 30 مرحلة',
         reward: 'نجوم وعملات كل جولة',
         action: 'ابدأ اللعب',
         onTap: () => onOpenSecretWord(context),
@@ -454,12 +501,12 @@ class ArcadeView extends StatelessWidget {
                 _BalancePill(
                   icon: Icons.star_rounded,
                   label: 'نجوم',
-                  value: stars!,
+                  value: math.max(0, stars!),
                 ),
                 _BalancePill(
                   icon: Icons.paid_rounded,
                   label: 'عملات',
-                  value: coins!,
+                  value: math.max(0, coins!),
                 ),
               ],
             ),

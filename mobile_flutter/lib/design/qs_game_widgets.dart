@@ -38,7 +38,7 @@ import '../widgets/mascot/cosmo_mascot.dart';
 ///
 /// The start screen takes this as documentation of intent, never as a gate:
 /// [QsGameStartScreen] does not disable its hero button for either policy.
-/// A once-only game that has already paid today says so in its own copy
+/// A once-only game that has already paid says so in its own copy
 /// (stats/extra slot); a level game must not imply a daily limit anywhere.
 enum QsGamePlayPolicy { unlimited, onceOnly }
 
@@ -48,7 +48,7 @@ abstract final class QsGamePolicy {
   /// Level/stage games: always playable.
   static const QsGamePlayPolicy levelGames = QsGamePlayPolicy.unlimited;
 
-  /// عجلة الحظ and صندوق الغموض: one paid play a day.
+  /// عجلة الحظ and صندوق الغموض: one paid play per account, ever.
   static const QsGamePlayPolicy oneShotGames = QsGamePlayPolicy.onceOnly;
 
   /// Whether level-game coins/XP are capped per day. They are not: rewards
