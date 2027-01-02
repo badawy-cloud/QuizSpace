@@ -53,6 +53,8 @@ describe('Cosmo gateway', () => {
     // Newest turns survive; the instruction demands a direct, dialect-matched reply.
     expect(composed).toContain('turn-12');
     expect(composed).toContain('ابدأ بالإجابة نفسها');
+    // Every gateway explain/chat reply is capped under the 12000 ceiling.
+    expect(composed).toContain('بحد أقصى 9000 حرف');
     expect(composed).toContain('رد بالمصري');
   });
 

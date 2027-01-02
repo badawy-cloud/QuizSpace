@@ -19,6 +19,13 @@
 // - Idempotency-Key on create prevents duplicate queue entries on retries.
 
 const TTL_MS = 10 * 60 * 1000;
+// A claimed job whose holder heartbeats is actively being worked, so the
+// heartbeat extends its expiry — bounded by this total job life, which
+// matches the QuizSpace worker's 30-minute study-explain/deferred wait
+// window. Before this, a job expired 10 minutes after creation no matter
+// how often the holder heartbeated, and a long explain reply that needed
+// one shortening round-trip died with it (2027-01-02 incident).
+const MAX_JOB_LIFE_MS = 30 * 60 * 1000;
 // File jobs in personal-Muse mode wait for a hook wake + agent spawn, so
 // they get a longer queue life; still bounded and swept after expiry.
 const FILE_TTL_MS = 30 * 60 * 1000;
@@ -200,6 +207,27 @@ function linksSafe(text) {
   if (/\bdata:(?:[a-z]+\/[a-z0-9.+-]+)?[;,]/i.test(text)) return false;
   if (/\bfile:\/\//i.test(text)) return false;
   return true;
+}
+
+const REPLY_TRUNCATION_NOTE = '\n\n> ملحوظة: الشرح كان أطول من الحد المسموح، فاتقص عند آخر قسم كامل. اطلب شرح الجزء اللي ناقص لوحده لو محتاجه.';
+
+// An over-long explain/chat reply is truncated at the last section or
+// paragraph boundary that fits, with an honest note, instead of being
+// refused outright — a refused reply loses the whole answer and the job
+// then expires before a shortened one can arrive. File kinds keep the
+// hard refusal: their replies are parsed as data (JSON/text protocols),
+// where a truncated body is corrupt, not shorter.
+export function truncateReplyAtBoundary(reply, max) {
+  const text = String(reply || '').trim();
+  if (text.length <= max) return text;
+  const budget = Math.max(0, max - REPLY_TRUNCATION_NOTE.length);
+  const head = text.slice(0, budget);
+  // Prefer the last section heading: a paragraph break just after a heading
+  // would otherwise keep the heading and orphan it from its body.
+  const heading = head.lastIndexOf('\n# ');
+  const boundary = heading > budget * 0.5 ? heading : head.lastIndexOf('\n\n');
+  const cut = boundary > budget * 0.5 ? head.slice(0, boundary).trimEnd() : head.trimEnd();
+  return `${cut}${REPLY_TRUNCATION_NOTE}`;
 }
 
 async function readJson(req, maxBytes = MAX_BODY_BYTES) {
@@ -540,9 +568,16 @@ export async function handle(req, env = {}) {
         if (!presented || !m.claim_token_hash || (await sha256Hex(presented)) !== m.claim_token_hash) {
           return json({ error: 'bad_claim_token' }, 403);
         }
+        // Heartbeat = the holder is still working: extend the job expiry
+        // with the lease, bounded by MAX_JOB_LIFE_MS from creation, so a
+        // long explain cannot expire mid-work under an active claim.
+        m.expires_at = Math.min(
+          Math.max(m.expires_at, now() + CLAIM_LEASE_MS),
+          (m.created_at || now()) + MAX_JOB_LIFE_MS,
+        );
         m.claimed_until = Math.min(now() + CLAIM_LEASE_MS, m.expires_at);
         await storePut(env, `msg:${m.id}`, m);
-        return json({ id: m.id, status: 'claimed', claimed_until: m.claimed_until });
+        return json({ id: m.id, status: 'claimed', claimed_until: m.claimed_until, expires_at: m.expires_at });
       }
       // Reply: if a claim token was issued, the replier must present it
       // (when presented it must match; ENFORCE_CLAIM_TOKEN=1 makes it required).
@@ -559,9 +594,13 @@ export async function handle(req, env = {}) {
         return json({ error: 'claim_required' }, 403);
       }
       if (typeof body.reply !== 'string') return json({ error: 'reply_required' }, 400);
-      const reply = body.reply.trim();
+      let reply = body.reply.trim();
       const maxReply = FILE_KINDS.has(m.kind) ? MAX_EXTRACT_REPLY : MAX_REPLY;
-      if (!reply || reply.length > maxReply) return json({ error: `reply_required_max_${maxReply}` }, 400);
+      if (!reply) return json({ error: `reply_required_max_${maxReply}` }, 400);
+      if (reply.length > maxReply) {
+        if (FILE_KINDS.has(m.kind)) return json({ error: `reply_required_max_${maxReply}` }, 400);
+        reply = truncateReplyAtBoundary(reply, maxReply);
+      }
       if (!FILE_KINDS.has(m.kind) && !linksSafe(reply)) return json({ error: 'unsafe_link_in_reply' }, 400);
       m.status = 'done'; m.reply = reply; m.replied_at = now();
       await storePut(env, `msg:${m.id}`, m);

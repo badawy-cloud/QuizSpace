@@ -36,6 +36,20 @@ import { logAiPerformance } from './services/aiLogger';
 const DEFAULT_GATEWAY_URL = 'https://cosmo-gateway.yo01009950871.workers.dev';
 /** Stored explanation ceiling; longer replies are cut, never refused. */
 export const STUDY_EXPLAIN_BODY_MAX = 32768;
+/**
+ * Reply-length contract with the gateway (2027-01-02 incident): the gateway
+ * hard-caps an explain reply at 12000 chars and the job expires 10 minutes
+ * after creation unless the claim holder heartbeats (heartbeat extends the
+ * expiry, bounded by a 30-minute job life that matches the wait window
+ * below). An uncapped «شرح وافي» prompt produced a reply over the cap, the
+ * reply was refused, and the job expired before a shortened one arrived —
+ * so the prompt caps the reply well under the gateway ceiling from the
+ * start, and the gateway truncates at a section boundary instead of
+ * refusing if a reply still runs long.
+ */
+export const STUDY_EXPLAIN_REPLY_TARGET_MAX = 9000;
+/** How long a pending row may wait; aligned with the gateway job life. */
+export const STUDY_EXPLAIN_WAIT_MS = DEFERRED_MAX_AGE_MS;
 
 /** RPC exception code -> HTTP status + the Arabic sentence the member reads. */
 export const STUDY_EXPLAIN_ERRORS: Record<string, { status: number; error: string }> = {
@@ -214,7 +228,7 @@ export function buildStudyExplainPrompt(job: StudyExplainJob, file?: StudyExplai
     '- النقط المتعددة في قوائم بـ -، والخطوات المرتبة في قائمة مرقمة.',
     '- المصطلحات العلمية بالإنجليزي زي ما هي في المنهج جنب شرحها بالمصري أول مرة تظهر.',
     '- اختم بقسم # الخلاصة السريعة فيه أهم ما يتحفظ، وبعده مثال سريع واحد محلول خطوة بخطوة.',
-    '- الشرح يكون وافي على قد الموضوع: غطّي كل أجزاء المحاضرة، ومتختصرش اختصار يضيّع معلومة بتيجي في الامتحان.',
+    `- حد الطول إلزامي: الرد كله بحد أقصى ${STUDY_EXPLAIN_REPLY_TARGET_MAX} حرف. غطّي كل أجزاء المحاضرة باختصار مركز: الأفكار والتعريفات والقوانين ونقط الامتحان أولًا، ومن غير إعادة أو حشو أو أمثلة مكررة. لو الموضوع أكبر من الحد، لخّص الأقسام الأقل أهمية في سطور قصيرة بدل ما تطوّل، وممنوع تتجاوز الحد مهما كان الموضوع كبير — الرد الأطول من كده بيترفض ومش هيوصل للطالب أصلًا. بنوك الأسئلة تتشرح كمفاهيم مجمعة حسب الموضوع، مش سؤال سؤال ولا نسخ مفتاح إجابات.`, 
   );
   return lines.join('\n');
 }
@@ -471,6 +485,25 @@ export function isAckOnlyReply(reply: string): boolean {
   return reply.trim().startsWith('استلمت');
 }
 
+const TRUNCATION_NOTE = '\n\n> ملحوظة: الشرح كان أطول من الحد المسموح، فاتقص عند آخر قسم كامل. اطلب شرح الجزء اللي ناقص لوحده لو محتاجه.';
+
+/**
+ * Cut an over-long reply at the last section/paragraph boundary that fits,
+ * with an honest note — never mid-sentence, never a silent hard slice.
+ */
+export function truncateExplanationBody(reply: string, max = STUDY_EXPLAIN_BODY_MAX): string {
+  const text = String(reply || '').trim();
+  if (text.length <= max) return text;
+  const budget = Math.max(0, max - TRUNCATION_NOTE.length);
+  const head = text.slice(0, budget);
+  // Prefer the last section heading: a paragraph break just after a heading
+  // would otherwise keep the heading and orphan it from its body.
+  const heading = head.lastIndexOf('\n# ');
+  const boundary = heading > budget * 0.5 ? heading : head.lastIndexOf('\n\n');
+  const cut = boundary > budget * 0.5 ? head.slice(0, boundary).trimEnd() : head.trimEnd();
+  return `${cut}${TRUNCATION_NOTE}`;
+}
+
 /**
  * One minute-cron poll: sweep stale rows first, then ask the gateway once
  * about every pending explanation and complete/fail its row. The gateway
@@ -503,7 +536,7 @@ export async function pollStudyExplanations(
   const processRow = async (row: StudyExplainPendingRow): Promise<void> => {
     if (!isUuid(row?.id) || typeof row.user_id !== 'string' || !row.user_id) return;
     const requestedAt = Date.parse(row.requested_at);
-    if (!Number.isFinite(requestedAt) || now() - requestedAt > DEFERRED_MAX_AGE_MS) {
+    if (!Number.isFinite(requestedAt) || now() - requestedAt > STUDY_EXPLAIN_WAIT_MS) {
       if (await failExplanation(env, row.user_id, row.id, row.gateway_id || null, 'timeout', fetchFn)) {
         result.failed += 1;
       }
@@ -518,7 +551,18 @@ export async function pollStudyExplanations(
         ? { headers: { authorization: `Bearer ${env.COSMO_ASSISTANT_TOKEN}` } }
         : undefined,
     ).catch(() => null);
-    if (!status || !status.ok) return;
+    if (!status) return;
+    if (!status.ok) {
+      // 404/410: the gateway job is gone (expired and swept, or never
+      // existed). Fail the row now so the member sees failed + retry
+      // instead of a pending row silently waiting out the full window.
+      // Any other non-OK is treated as transient and retried next minute.
+      if ((status.status === 404 || status.status === 410)
+        && await failExplanation(env, row.user_id, row.id, row.gateway_id, 'gateway_failed', fetchFn)) {
+        result.failed += 1;
+      }
+      return;
+    }
     const body = await status.json().catch(() => null) as {
       status?: string; reply?: string; fallback?: boolean;
     } | null;
@@ -536,7 +580,7 @@ export async function pollStudyExplanations(
         p_actor_uid: row.user_id,
         p_explanation_id: row.id,
         p_gateway_id: row.gateway_id,
-        p_body_md: reply.slice(0, STUDY_EXPLAIN_BODY_MAX),
+        p_body_md: truncateExplanationBody(reply),
       }, fetchFn);
       if (completed.ok && completed.data === true) {
         result.completed += 1;

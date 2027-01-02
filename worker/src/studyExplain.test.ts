@@ -4,6 +4,8 @@ import {
   handleStudyExplainRoutes,
   isAckOnlyReply,
   pollStudyExplanations,
+  STUDY_EXPLAIN_REPLY_TARGET_MAX,
+  truncateExplanationBody,
 } from './studyExplain';
 
 const env = {
@@ -143,6 +145,21 @@ describe('study explain prompt', () => {
     expect(prompt).toContain('> تنبيه امتحان:');
     expect(prompt).toContain('ممنوع تقول «استلمت»');
     expect(prompt).toContain('بنك أسئلة اختيار من متعدد');
+    // Reply-length contract: capped well under the gateway's 12000 ceiling
+    // from the start, so a long explanation is never refused whole.
+    expect(STUDY_EXPLAIN_REPLY_TARGET_MAX).toBe(9000);
+    expect(prompt).toContain('بحد أقصى 9000 حرف');
+    expect(prompt).toContain('مفاهيم مجمعة');
+  });
+
+  it('truncates an over-long reply at a section boundary with an honest note', () => {
+    const body = `# القسم الأول\n\n${'شرح. '.repeat(400)}\n\n# القسم الثاني\n\n${'تفاصيل. '.repeat(400)}`;
+    const cut = truncateExplanationBody(body, 2000);
+    expect(cut.length).toBeLessThanOrEqual(2000);
+    expect(cut).toContain('# القسم الأول');
+    expect(cut).not.toContain('# القسم الثاني');
+    expect(cut).toContain('اتقص عند آخر قسم كامل');
+    expect(truncateExplanationBody('# قصير', 2000)).toBe('# قصير');
   });
 
   it('recognises an ack-only reply', () => {
@@ -330,6 +347,18 @@ describe('study explain poll', () => {
     });
     const result = await pollStudyExplanations(env);
     expect(result.failed).toBe(1);
+    expect(rpcCalls(calls, 'study_explain_fail_for')[0].body.p_error_code).toBe('gateway_failed');
+    expect(logPosts(calls)).toHaveLength(0);
+  });
+
+  it('a gateway job gone (404) fails the row promptly instead of pending silently', async () => {
+    const calls = stubFetch({
+      pendingRows: [pendingRow],
+      gatewayStatus: () => new Response(JSON.stringify({ error: 'not_found' }), { status: 404 }),
+    });
+    const result = await pollStudyExplanations(env);
+    expect(result.failed).toBe(1);
+    expect(result.completed).toBe(0);
     expect(rpcCalls(calls, 'study_explain_fail_for')[0].body.p_error_code).toBe('gateway_failed');
     expect(logPosts(calls)).toHaveLength(0);
   });

@@ -401,6 +401,35 @@ const env = makeEnv({ CLIENT_TOKEN: 'client-secret-not-real' });
   assert(counts.file_pending === 1, 'answer-review counts as a pending file job for the wake hook');
 }
 
+// --- over-long explain reply + heartbeat expiry (2027-01-02 incident):
+// a reply over the 12000 cap is truncated at a section boundary instead of
+// refused whole, and a heartbeat extends the job expiry (bounded by the
+// 30-minute job life) so a claimed explain cannot expire mid-work ---
+{
+  const env = makeEnv();
+  let r = await call(env, 'POST', '/v1/messages', { message: 'اشرح بنك الأسئلة', user_ref: 'u_long', conversation_id: 'c_long' });
+  const created = await r.json();
+  r = await call(env, 'POST', '/v1/assistant/claim', { id: created.id }, auth(env.ASSISTANT_TOKEN));
+  const claim = await r.json();
+  // Age the job to just before its 10-minute expiry, then heartbeat.
+  const stored = env._store.get(`msg:${created.id}`);
+  stored.created_at = Date.now() - 9 * 60 * 1000;
+  stored.expires_at = Date.now() + 30 * 1000;
+  r = await call(env, 'POST', '/v1/assistant/heartbeat', { id: created.id, claim_token: claim.claim_token }, auth(env.ASSISTANT_TOKEN));
+  const beat = await r.json();
+  assert(r.status === 200 && beat.expires_at > Date.now() + 60 * 1000, 'heartbeat extends job expiry past the 10-minute TTL');
+  assert(beat.expires_at <= stored.created_at + 30 * 60 * 1000, 'heartbeat extension bounded by 30-minute job life');
+  const longReply = `# القسم الأول\n\n${'شرح مفصل. '.repeat(900)}\n\n# القسم الثاني\n\n${'تفاصيل. '.repeat(900)}`;
+  assert(longReply.length > 12000, 'fixture reply is over the cap');
+  r = await call(env, 'POST', '/v1/assistant/reply', { id: created.id, reply: longReply, claim_token: claim.claim_token }, auth(env.ASSISTANT_TOKEN));
+  assert(r.status === 200, 'over-long explain reply accepted, not refused');
+  r = await call(env, 'GET', `/v1/messages/${created.id}`, null, { 'x-read-token': created.read_token });
+  const done = await r.json();
+  assert(done.status === 'done' && done.reply.length <= 12000, 'stored reply within the 12000 cap');
+  assert(done.reply.includes('# القسم الأول') && !done.reply.includes('# القسم الثاني'), 'truncated at a section boundary');
+  assert(done.reply.includes('اتقص عند آخر قسم كامل'), 'truncation carries an honest note');
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);
 console.log('ALL TESTS PASSED');
