@@ -171,8 +171,8 @@ class QuizOfflinePack {
       };
 
   static QuizOfflinePack? fromMap(Map<String, dynamic> map) {
-    final quizId = _scalarText(map['quiz_id']);
-    final ownerUid = _scalarText(map['owner_uid']);
+    final quizId = _idText(map['quiz_id']);
+    final ownerUid = _idText(map['owner_uid']);
     final quiz = map['quiz'];
     if (quizId.isEmpty || ownerUid.isEmpty || quiz is! Map) return null;
     return QuizOfflinePack(
@@ -194,6 +194,20 @@ String _scalarText(dynamic value) {
   if (value is String) return value.trim();
   if (value is num && value.isFinite) return '$value';
   return '';
+}
+
+/// An id from a persisted row: like [_scalarText], except an
+/// integral number reads as its integer form. A quiz id stored as
+/// 123.0 must still match the "123" a load asks for, instead of
+/// reading as a different quiz and getting the pack discarded.
+String _idText(dynamic value) {
+  if (value is num &&
+      value.isFinite &&
+      value.abs() < 9007199254740992 &&
+      value == value.truncate()) {
+    return '${value.toInt()}';
+  }
+  return _scalarText(value);
 }
 
 Map<String, dynamic> _stringMap(Map<dynamic, dynamic> map) => {
@@ -335,16 +349,33 @@ class QuizOfflinePackStore {
     return SharedPreferences.getInstance();
   }
 
+  /// A stored value of the wrong type (a tampered or legacy row)
+  /// makes `getString` throw, which would wedge every load/save on
+  /// that row. Read untyped and check: a wrong-typed row reads as
+  /// absent, and the next save/clear overwrites or removes it.
+  static String? _stringPref(SharedPreferences prefs, String key) {
+    final value = prefs.get(key);
+    return value is String ? value : null;
+  }
+
   /// Indexed pack storage keys, oldest first. Legacy index rows
   /// named bare quiz ids; they normalize to their legacy slot.
   List<String> _index(SharedPreferences prefs) {
-    final raw = prefs.getString(_indexKey);
+    final raw = _stringPref(prefs, _indexKey);
     if (raw == null || raw.isEmpty) return [];
     try {
       final decoded = jsonDecode(raw);
       if (decoded is List) {
+        // The shelf holds at most [maxPacks]; an index naming far
+        // more is corrupt or tampered, and walking all of it (with
+        // the rebuild's per-entry removal) would stall every save.
+        // The newest entries are the tail, so keep those; rows the
+        // cap drops are recovered as orphans by the rebuild.
+        final entries = decoded.length > 128
+            ? decoded.sublist(decoded.length - 128)
+            : decoded;
         return [
-          for (final entry in decoded)
+          for (final entry in entries)
             if (_isPackKey(entry.toString()))
               entry.toString()
             else
@@ -407,6 +438,11 @@ class QuizOfflinePackStore {
     final quizId = pack.quizId.trim();
     final ownerUid = pack.ownerUid.trim();
     if (quizId.isEmpty || ownerUid.isEmpty) return;
+    // An already-expired pack (fetched over a week ago, or stamped
+    // far in the future) can never be loaded back, yet saving it
+    // would overwrite a good pack for this quiz and evict another
+    // quiz's pack to make room. Refuse it and keep what stands.
+    if (_expired(pack)) return;
     if (quizId != pack.quizId || ownerUid != pack.ownerUid) {
       pack = QuizOfflinePack(
         quizId: quizId,
@@ -422,8 +458,21 @@ class QuizOfflinePackStore {
       await prefs.reload();
     } catch (_) {}
     final key = _packKey(pack.ownerUid, pack.quizId);
-    final raw = _encode(jsonEncode(pack.toMap()));
-    final stored = await prefs.setString(key, raw);
+    // A quiz map that cannot be encoded (a NaN, a live object) is
+    // a refused save, like a refused write: fail soft and leave the
+    // pack already on the shelf standing instead of throwing.
+    final String raw;
+    try {
+      raw = _encode(jsonEncode(pack.toMap()));
+    } catch (_) {
+      return;
+    }
+    bool stored;
+    try {
+      stored = await prefs.setString(key, raw);
+    } catch (_) {
+      stored = false;
+    }
     // This account's decoded copy is stale the moment a new pack
     // lands (or fails to). Another account's pack for the same quiz
     // is a different slot now and stays valid.
@@ -435,9 +484,11 @@ class QuizOfflinePackStore {
     // legacy row belonging to another account, or unreadable, is
     // left for its owner / clearAll — never overwritten here.
     final legacyKey = '$_legacyPackPrefix${pack.quizId}';
-    final legacyRaw = prefs.getString(legacyKey);
+    final legacyRaw = _stringPref(prefs, legacyKey);
     if (legacyRaw != null && _tryDecode(legacyRaw)?.ownerUid == pack.ownerUid) {
-      await prefs.remove(legacyKey);
+      try {
+        await prefs.remove(legacyKey);
+      } catch (_) {}
     }
     // Rebuild from what is actually stored: a corrupt or lost index
     // recovers its orphans here instead of leaking them past the
@@ -454,16 +505,25 @@ class QuizOfflinePackStore {
       }
       // A refused removal leaves an orphan the next rebuild finds
       // again at the front of the shelf; it is not lost track of.
-      await prefs.remove(evicted);
+      // A throwing removal must not abort the save either: the new
+      // pack is already stored and loadable by its own key.
+      try {
+        await prefs.remove(evicted);
+      } catch (_) {}
     }
     // A refused index write likewise heals on the next save's
     // rebuild from the stored rows.
-    await prefs.setString(_indexKey, jsonEncode(index));
+    try {
+      await prefs.setString(_indexKey, jsonEncode(index));
+    } catch (_) {}
     // The pack just written is the one the next taps will judge with;
     // serving it from memory skips the first decode too. Only when it
     // actually landed — a refused write must not leave a key in memory
-    // that preferences never accepted.
-    _remember(raw, pack);
+    // that preferences never accepted. Cache the decoded copy, not
+    // the caller's object: the caller still holds (and may mutate)
+    // the quiz map it handed over, and the cache must keep judging
+    // by what was actually stored.
+    _remember(raw, _tryDecode(raw) ?? pack);
   }
 
   QuizOfflinePack? _tryDecode(String raw) {
@@ -489,10 +549,10 @@ class QuizOfflinePackStore {
     final prefs = await _prefs();
     // This account's slot first, then the legacy per-quiz slot.
     var key = _packKey(ownerUid, quizId);
-    var raw = prefs.getString(key);
+    var raw = _stringPref(prefs, key);
     if (raw == null || raw.isEmpty) {
       key = '$_legacyPackPrefix$quizId';
-      raw = prefs.getString(key);
+      raw = _stringPref(prefs, key);
     }
     if (raw == null || raw.isEmpty) {
       _forgetPack(quizId, ownerUid);
@@ -505,7 +565,7 @@ class QuizOfflinePackStore {
     Future<QuizOfflinePack?> discard(String judgedKey, String judgedRaw) async {
       final removed =
           await _removePackIfUnchanged(judgedKey, judgedRaw, quizId, ownerUid);
-      final legacyRaw = prefs.getString('$_legacyPackPrefix$quizId');
+      final legacyRaw = _stringPref(prefs, '$_legacyPackPrefix$quizId');
       if (!retried &&
           (!removed ||
               (judgedKey.startsWith(_packPrefix) &&
@@ -548,7 +608,7 @@ class QuizOfflinePackStore {
     // A save/clear that ran while this load was in flight wins: if
     // the stored row is no longer the one decoded, do not serve or
     // re-cache it (a clear must not be undone by a slow load).
-    if (generation != _generation && prefs.getString(key) != raw) {
+    if (generation != _generation && _stringPref(prefs, key) != raw) {
       return retried ? null : _load(quizId, ownerUid, retried: true);
     }
     _remember(raw, pack);
@@ -568,16 +628,23 @@ class QuizOfflinePackStore {
           try {
             await prefs.reload();
           } catch (_) {}
-          if (prefs.getString(key) != expectedRaw) return false;
+          if (_stringPref(prefs, key) != expectedRaw) return false;
           _forgetPack(quizId, ownerUid);
-          final removed = await prefs.remove(key);
+          bool removed;
+          try {
+            removed = await prefs.remove(key);
+          } catch (_) {
+            removed = false;
+          }
           // Rebuild the index from stored rows either way: it heals
           // a corrupt index, and if the removal was refused the row
           // stays indexed (front-of-shelf orphan) instead of lost.
-          await prefs.setString(
-              _indexKey,
-              jsonEncode(
-                  _rebuiltIndex(prefs, excludeKey: removed ? key : null)));
+          try {
+            await prefs.setString(
+                _indexKey,
+                jsonEncode(
+                    _rebuiltIndex(prefs, excludeKey: removed ? key : null)));
+          } catch (_) {}
           return removed;
         }));
   }
@@ -599,9 +666,16 @@ class QuizOfflinePackStore {
     // sign-out must not leave answer keys behind just because the
     // index never recorded them. A refused removal stays findable
     // by the next clear/save scan, and the index goes last.
+    // One throwing removal must not stop the rest: sign-out is
+    // exactly when every remaining key still has to leave.
     for (final key in prefs.getKeys().toList()) {
-      if (_isPackKey(key)) await prefs.remove(key);
+      if (!_isPackKey(key)) continue;
+      try {
+        await prefs.remove(key);
+      } catch (_) {}
     }
-    await prefs.remove(_indexKey);
+    try {
+      await prefs.remove(_indexKey);
+    } catch (_) {}
   }
 }

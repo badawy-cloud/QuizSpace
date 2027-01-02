@@ -31,7 +31,7 @@ class StudySubjectsController extends ChangeNotifier {
     required this.month,
     StudySubjectsStore? store,
     ConnectivityService? connectivity,
-  })  : _uid = uid,
+  })  : _uid = uid.trim(),
         _store = store ?? StudySubjectsStore(),
         _connectivity = connectivity ?? ConnectivityService.instance;
 
@@ -60,9 +60,13 @@ class StudySubjectsController extends ChangeNotifier {
   String? _loadError;
   String? get loadError => _loadError;
 
-  final Set<String> _busyKeys = {};
-  bool isBusy(String key) => _busyKeys.contains(key);
-  bool get anyBusy => _busyKeys.isNotEmpty;
+  /// Busy keys with the write that owns each. Ownership matters on
+  /// an account switch: the old account's write finishing must not
+  /// lift the new account's guard on the same key, and its stale
+  /// guard must not silently swallow the new account's first write.
+  final Map<String, Object> _busyOwners = {};
+  bool isBusy(String key) => _busyOwners.containsKey(key);
+  bool get anyBusy => _busyOwners.isNotEmpty;
 
   Map<String, PendingCompletion> _pending = {};
   int get pendingCount => _pending.length;
@@ -84,16 +88,24 @@ class StudySubjectsController extends ChangeNotifier {
   /// The account settled after first frame (Firebase was not ready):
   /// drop everything of the previous identity and load as this one.
   Future<void> setUid(String uid) async {
-    if (uid.trim().isEmpty || uid == _uid) return;
-    _uid = uid;
+    final next = uid.trim();
+    if (next == _uid) return;
+    // An empty uid after a real one is a sign-out, not "keep
+    // showing the previous account": drop its tree, queue and
+    // write guards, and load nothing until an account settles
+    // (the repository would answer as whoever holds the session,
+    // which is not provably the identity this controller shows).
+    _uid = next;
+    _loadGeneration++;
     _data = null;
     _pending = {};
+    _busyOwners.clear();
     _fromCache = false;
     _cachedAt = null;
     _loadError = null;
-    _loading = true;
+    _loading = next.isNotEmpty;
     _notify();
-    if (_started) await _load();
+    if (_started && next.isNotEmpty) await _load();
   }
 
   void _onConnectivity() {
@@ -264,19 +276,25 @@ class StudySubjectsController extends ChangeNotifier {
   Future<StudyWriteResult> toggleCompleted(StudyMaterial material) async {
     final data = _data;
     if (data == null) return studyWriteOk;
-    final next = !material.completed;
+    final uid = _uid;
+    // Tick from the tree as it stands, not the row object the tap
+    // captured: a fast double-tap hands over the same stale row
+    // twice, and ticking from it sent the same value twice instead
+    // of toggling back.
+    final current = data.materialById(material.id) ?? material;
+    final next = !current.completed;
     final queuedAt = DateTime.now();
     _pending = {
       ..._pending,
       material.id: PendingCompletion(completed: next, queuedAt: queuedAt),
     };
-    _data = data.withMaterial(material.copyWith(
+    _data = data.withMaterial(current.copyWith(
       completed: next,
       completedAt: next ? DateTime.now() : null,
       clearCompletedAt: !next,
     ));
     _notify();
-    await _store.savePending(_uid, _pending);
+    await _store.savePending(uid, _pending);
     try {
       await repository.setStudyMaterialCompleted(
         materialId: material.id,
@@ -285,10 +303,13 @@ class StudySubjectsController extends ChangeNotifier {
       // Only clear the queue entry if a newer tick has not replaced
       // it — same value re-toggled later is a different tick, and
       // clearing it here would lose it if its own send then fails.
-      if (_pending[material.id]?.completed == next &&
+      // An account switch meanwhile owns _pending now; this tick's
+      // stored copy stays under its own account to reconcile there.
+      if (uid == _uid &&
+          _pending[material.id]?.completed == next &&
           _pending[material.id]?.queuedAt == queuedAt) {
         _pending = {..._pending}..remove(material.id);
-        unawaited(_store.savePending(_uid, _pending));
+        unawaited(_store.savePending(uid, _pending));
         _notify();
       }
       return studyWriteOk;
@@ -300,17 +321,19 @@ class StudySubjectsController extends ChangeNotifier {
         upgrade: false,
       );
     } catch (error) {
+      if (uid != _uid) return studyWriteOk;
       if (_pending[material.id]?.completed == next &&
           _pending[material.id]?.queuedAt == queuedAt) {
         _pending = {..._pending}..remove(material.id);
-        unawaited(_store.savePending(_uid, _pending));
-        // Server wins: put the tick back the way the server has it.
-        final current = _data?.materialById(material.id);
-        if (current != null && _data != null) {
-          _data = _data!.withMaterial(current.copyWith(
-            completed: material.completed,
-            completedAt: material.completedAt,
-            clearCompletedAt: material.completedAt == null,
+        unawaited(_store.savePending(uid, _pending));
+        // Server wins: put the tick back the way the server had it
+        // when this tick was made.
+        final shown = _data?.materialById(material.id);
+        if (shown != null && _data != null) {
+          _data = _data!.withMaterial(shown.copyWith(
+            completed: current.completed,
+            completedAt: current.completedAt,
+            clearCompletedAt: current.completedAt == null,
           ));
         }
         _notify();
@@ -323,17 +346,28 @@ class StudySubjectsController extends ChangeNotifier {
     String busyKey,
     Future<void> Function() action,
   ) async {
-    if (_busyKeys.contains(busyKey)) return studyWriteOk;
-    _busyKeys.add(busyKey);
+    if (_busyOwners.containsKey(busyKey)) return studyWriteOk;
+    final owner = Object();
+    final uid = _uid;
+    _busyOwners[busyKey] = owner;
     _notify();
     try {
       await action();
     } catch (error) {
-      _busyKeys.remove(busyKey);
+      if (identical(_busyOwners[busyKey], owner)) {
+        _busyOwners.remove(busyKey);
+      }
       _notify();
-      return _resultFor(error);
+      // A failure from the previous account is not this account's
+      // banner to show.
+      return uid == _uid ? _resultFor(error) : studyWriteOk;
     }
-    _busyKeys.remove(busyKey);
+    if (identical(_busyOwners[busyKey], owner)) {
+      _busyOwners.remove(busyKey);
+    }
+    // The account switched mid-write: setUid already loads the new
+    // account's tree; re-reading here would only churn generations.
+    if (uid != _uid || _disposed) return studyWriteOk;
     // The server is the truth for caps, ordering and progress counts:
     // re-read after every write instead of patching locally.
     await _load();
@@ -430,13 +464,15 @@ class StudySubjectsController extends ChangeNotifier {
     void Function(double fraction)? onProgress,
   }) async {
     final busyKey = 'material-file-${existing?.id ?? subject.id}';
-    if (_busyKeys.contains(busyKey)) return studyWriteOk;
+    if (_busyOwners.containsKey(busyKey)) return studyWriteOk;
     try {
       CosmoAttachments.validateStudyFile(picked.name, bytes.length);
     } on CosmoAttachmentException catch (error) {
       return (error: error.message, upgrade: false);
     }
-    _busyKeys.add(busyKey);
+    final owner = Object();
+    final uid = _uid;
+    _busyOwners[busyKey] = owner;
     _notify();
     String? reservedId;
     try {
@@ -466,11 +502,16 @@ class StudySubjectsController extends ChangeNotifier {
           // Best-effort: the original failure is the one to report.
         }
       }
-      _busyKeys.remove(busyKey);
+      if (identical(_busyOwners[busyKey], owner)) {
+        _busyOwners.remove(busyKey);
+      }
       _notify();
-      return _resultFor(error);
+      return uid == _uid ? _resultFor(error) : studyWriteOk;
     }
-    _busyKeys.remove(busyKey);
+    if (identical(_busyOwners[busyKey], owner)) {
+      _busyOwners.remove(busyKey);
+    }
+    if (uid != _uid || _disposed) return studyWriteOk;
     await _load();
     return studyWriteOk;
   }

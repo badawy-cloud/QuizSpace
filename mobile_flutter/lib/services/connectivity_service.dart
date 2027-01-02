@@ -51,6 +51,12 @@ class ConnectivityService {
   Timer? _timer;
   bool _started = false;
   Future<bool>? _inFlightProbe;
+  int _inFlightGeneration = -1;
+
+  /// One shared re-probe queued behind a stale in-flight probe (see
+  /// [checkNow]); every waiter on the stale probe joins this
+  /// instead of each starting its own.
+  Future<bool>? _pendingRecheck;
 
   /// Bumped by every real-traffic report (and stop): a probe that
   /// started before the report describes an older road and must not
@@ -73,15 +79,39 @@ class ConnectivityService {
     _generation++;
     _timer?.cancel();
     _timer = null;
+    // Unknown again, not whatever the last probe said: leaving a
+    // stale `true` behind let `isOnline` keep answering for a
+    // service nobody was running anymore (and a later [start]
+    // inherited it until its first probe landed). The banner
+    // only shows on an explicit false, so this flashes nothing.
+    if (online.value != null) online.value = null;
   }
 
   /// Probes now and reschedules the next probe from the result. Safe to
   /// call on app resume and after a failed request.
   Future<bool> checkNow() {
     final inFlight = _inFlightProbe;
-    if (inFlight != null) return inFlight;
+    if (inFlight != null) {
+      if (_inFlightGeneration == _generation) return inFlight;
+      // The in-flight probe started before the latest real-traffic
+      // report (or stop), so its answer will be discarded as
+      // stale. Joining it used to make this explicit check a
+      // silent no-check: it returned the pre-report state and the
+      // next real probe waited for the timer. Queue exactly one
+      // fresh probe behind it instead — fresh, so it reads the
+      // road as it is now, and behind it, so probes never pile
+      // up on the shared client.
+      return _pendingRecheck ??= inFlight.then((_) {
+        _pendingRecheck = null;
+        return checkNow();
+      }, onError: (_) {
+        _pendingRecheck = null;
+        return checkNow();
+      });
+    }
     final future = _checkNow();
     _inFlightProbe = future;
+    _inFlightGeneration = _generation;
     return future.whenComplete(() {
       if (identical(_inFlightProbe, future)) _inFlightProbe = null;
     });

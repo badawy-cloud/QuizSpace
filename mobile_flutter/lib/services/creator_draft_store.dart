@@ -53,11 +53,14 @@ class CreatorDraft {
   bool get hasContent =>
       title.trim().isNotEmpty ||
       description.trim().isNotEmpty ||
-      questions.any((question) =>
-          (question['text'] ?? question['question'] ?? '')
-              .toString()
-              .trim()
-              .isNotEmpty);
+      questions.any((question) {
+        // A container where the text belongs is not content: its
+        // "{...}" string form used to make an empty draft worth
+        // offering back.
+        final text = question['text'] ?? question['question'];
+        return text is String && text.trim().isNotEmpty ||
+            text is num && text.isFinite;
+      });
 
   Map<String, dynamic> toJson() => {
         'title': title,
@@ -86,12 +89,21 @@ class CreatorDraft {
       final parsed = value is num
           ? value.toDouble()
           : double.tryParse(scalarText(value).trim());
-      return parsed == null || !parsed.isFinite ? 0 : parsed.round();
+      // Clamp before rounding: a huge-but-finite stored number
+      // must not throw (or saturate) on its way to an int.
+      return parsed == null || !parsed.isFinite
+          ? 0
+          : parsed.clamp(-1000000000, 1000000000).round();
     }
 
     final rawQuestions = map['questions'];
-    final savedAt = DateTime.tryParse(scalarText(map['saved_at']).trim());
+    var savedAt = DateTime.tryParse(scalarText(map['saved_at']).trim());
     if (rawQuestions is! List || savedAt == null) return null;
+    // A stamp far in the future (clock wound back) would label
+    // the restore card with tomorrow; keep the draft, clamp the
+    // label to now instead of dropping the member's writing.
+    final now = DateTime.now();
+    if (savedAt.isAfter(now.add(const Duration(days: 1)))) savedAt = now;
     final validQuestions = rawQuestions
         .whereType<Map>()
         .map((item) => <String, dynamic>{
@@ -175,7 +187,16 @@ class CreatorDraftStore {
       };
     }
     if (value is List) return value.map(_jsonSafe).toList(growable: false);
-    return value;
+    if (value is Set) {
+      return value.map(_jsonSafe).toList(growable: false);
+    }
+    // Anything else (a DateTime, a model object slipped into a
+    // question map) would make jsonEncode throw and lose the whole
+    // autosave; its text form at least keeps the draft restorable.
+    if (value == null || value is String || value is bool || value is num) {
+      return value;
+    }
+    return value.toString();
   }
 
   Future<void> save(CreatorDraft draft, {String memberId = ''}) =>
@@ -198,11 +219,18 @@ class CreatorDraftStore {
         await prefs.remove(legacyKey);
         return;
       }
-      var questions = draft.questions
-          .map((question) => _jsonSafe(question) as Map<String, dynamic>)
-          .toList(growable: false);
       var dropped =
           draft.droppedQuestionCount < 0 ? 0 : draft.droppedQuestionCount;
+      // Cap at the creator's own limit on the way in, counted for
+      // the restore notice, instead of storing (and re-encoding on
+      // every autosave) questions restore would cut anyway.
+      if (draft.questions.length > CreatorDraft.maxQuestions) {
+        dropped += draft.questions.length - CreatorDraft.maxQuestions;
+      }
+      var questions = draft.questions
+          .take(CreatorDraft.maxQuestions)
+          .map((question) => _jsonSafe(question) as Map<String, dynamic>)
+          .toList(growable: false);
       String encode() => jsonEncode(CreatorDraft(
             title: draft.title,
             description: draft.description,
@@ -236,13 +264,24 @@ class CreatorDraftStore {
         questions = questions.sublist(0, keep);
         encoded = encode();
       }
-      if (utf8.encode(encoded).length > maxStoredBytes) return;
+      if (utf8.encode(encoded).length > maxStoredBytes) {
+        // The text alone busts the cap, so this form cannot be
+        // autosaved. Remove the older draft it superseded: leaving
+        // it would offer a stale version back as if it were the
+        // current autosave.
+        await prefs.remove(keyFor(memberId));
+        return;
+      }
       await prefs.setString(keyFor(memberId), encoded);
     } catch (_) {}
   }
 
   CreatorDraft? _decode(String? raw) {
     if (raw == null || raw.isEmpty) return null;
+    // save() caps at maxStoredBytes; anything far beyond it is
+    // corrupt/legacy and decoding it only janks the creator open.
+    // _load deletes the slot when this returns null.
+    if (raw.length > maxStoredBytes * 2) return null;
     try {
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return null;

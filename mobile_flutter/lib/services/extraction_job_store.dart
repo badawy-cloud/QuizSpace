@@ -67,16 +67,20 @@ class ExtractionJobStore {
   }
 
   static bool _isExpired(Object? savedAtMs) {
-    // NaN fails every comparison below, so without the finiteness check
-    // a NaN stamp read as fresh forever.
-    if (savedAtMs is! num || !savedAtMs.isFinite || savedAtMs <= 0) {
-      return true;
-    }
-    final ageMs = DateTime.now().millisecondsSinceEpoch - savedAtMs;
-    // A future stamp (clock wound back, hand-edited value) would
-    // otherwise stay "fresh" for as long as it is ahead; its age
-    // cannot be proven inside the window, so it expires.
-    return ageMs < 0 || ageMs > maxAge.inMilliseconds;
+    // String stamps count (an older/hand-edited copy), but NaN
+    // fails every comparison below, so without the finiteness
+    // check a NaN stamp read as fresh forever.
+    final stamp = savedAtMs is num
+        ? savedAtMs.toDouble()
+        : double.tryParse(savedAtMs?.toString().trim() ?? '');
+    if (stamp == null || !stamp.isFinite || stamp <= 0) return true;
+    final ageMs = DateTime.now().millisecondsSinceEpoch - stamp;
+    // A stamp far in the future (clock wound back, hand-edited
+    // value) would otherwise stay "fresh" for as long as it is
+    // ahead, so it expires; a few minutes of clock skew between
+    // save and read must not kill a job the member just paid for.
+    return ageMs < -const Duration(minutes: 5).inMilliseconds ||
+        ageMs > maxAge.inMilliseconds;
   }
 
   /// Every operation runs one at a time, in the order it was asked
@@ -163,13 +167,22 @@ class ExtractionJobStore {
         return null;
       }
       final id = _scalarText(decoded['id']).trim();
-      if (id.isEmpty || _isExpired(decoded['saved_at_ms'])) {
+      // An id/key far beyond any the worker mints is corrupt;
+      // truncating it would resume nothing, so the slot is dropped
+      // whole instead of handing a megabyte "id" to the resume UI.
+      if (id.isEmpty ||
+          id.length > 512 ||
+          _scalarText(decoded['idempotency_key']).trim().length > 512 ||
+          _isExpired(decoded['saved_at_ms'])) {
         await prefs.remove(keyFor(memberId));
         return null;
       }
+      final storedName = _scalarText(decoded['name']);
       return StoredExtractionJob(
         id: id,
-        fileName: _scalarText(decoded['name']),
+        fileName: storedName.runes.length > 255
+            ? String.fromCharCodes(storedName.runes.take(255))
+            : storedName,
         extractionMode: _scalarText(decoded['mode']).trim() == 'generate'
             ? 'generate'
             : 'literal',
@@ -241,8 +254,12 @@ class ExtractionJobStore {
     if (memberId.trim().isEmpty ||
         fingerprint.trim().isEmpty ||
         candidate.trim().isEmpty) {
-      return candidate;
+      return candidate.trim();
     }
+    // Store and return the same spelling: the stored copy was
+    // trimmed on read-back, so an untrimmed candidate came back
+    // as a different key than the one first handed out.
+    candidate = candidate.trim();
     try {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(attemptKeyFor(memberId));
@@ -301,10 +318,15 @@ class ExtractionJobStore {
           _scalarText(decoded['key']).trim() != idempotencyKey.trim()) {
         return;
       }
+      // Rebuild from the known fields only: spreading the stored
+      // map carried any corrupt/oversized extra fields forward
+      // into every later rewrite of the attempt slot.
       await prefs.setString(
         attemptKeyFor(memberId),
         jsonEncode({
-          ...Map<String, dynamic>.from(decoded),
+          'key': _scalarText(decoded['key']).trim(),
+          'fingerprint': _scalarText(decoded['fingerprint']),
+          'saved_at_ms': decoded['saved_at_ms'],
           'job_id': jobId.trim(),
         }),
       );

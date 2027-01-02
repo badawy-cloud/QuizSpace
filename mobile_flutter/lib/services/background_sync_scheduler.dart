@@ -33,6 +33,36 @@ class BackgroundSyncScheduler {
   static Future<void>? _initializing;
   static void Function()? _dispatcher;
 
+  /// Bumped synchronously by [cancelExpedited]. A [scheduleExpedited]
+  /// asked for before the cancel (sign-out) but still awaiting
+  /// initialisation/registration must not land after it: the cancel
+  /// used to run first, find nothing registered yet, and the pending
+  /// schedule then registered the very pass sign-out meant to kill,
+  /// to wake for nobody — or for the next account.
+  static int _expeditedEpoch = 0;
+  static int _scheduleSeq = 0;
+  static int _newestRegisteredSeq = 0;
+
+  /// Last periodic-registration attempt. A platform that refuses
+  /// periodic work used to be re-asked on every single enqueue
+  /// (each [scheduleExpedited] retried [initialize] first), paying
+  /// a platform round-trip per queued event for a refusal that
+  /// does not change between events.
+  static DateTime? _lastPeriodicAttemptAt;
+  static const Duration _periodicRetryInterval = Duration(minutes: 5);
+
+  @visibleForTesting
+  static void debugResetForTest() {
+    _initialized = false;
+    _periodicRegistered = false;
+    _initializing = null;
+    _dispatcher = null;
+    _expeditedEpoch = 0;
+    _scheduleSeq = 0;
+    _newestRegisteredSeq = 0;
+    _lastPeriodicAttemptAt = null;
+  }
+
   /// Registers the periodic pass (15 minutes is Android's floor for
   /// periodic work) and remembers that expedited requests may be
   /// made. Safe to call on every launch: `keep` leaves the existing
@@ -56,7 +86,16 @@ class BackgroundSyncScheduler {
         await Workmanager().initialize(callbackDispatcher);
         _initialized = true;
       }
-      if (!_periodicRegistered) {
+      // Throttle re-asking a refusing platform (see
+      // [_lastPeriodicAttemptAt]). Only once WorkManager itself is
+      // up: expedited work must never wait on this, and the first
+      // attempt after a launch that failed earlier still runs.
+      final lastAttempt = _lastPeriodicAttemptAt;
+      final periodicThrottled = _initialized &&
+          lastAttempt != null &&
+          DateTime.now().difference(lastAttempt) < _periodicRetryInterval;
+      if (!_periodicRegistered && !periodicThrottled) {
+        _lastPeriodicAttemptAt = DateTime.now();
         await Workmanager().registerPeriodicTask(
           periodicUniqueName,
           taskName,
@@ -84,9 +123,16 @@ class BackgroundSyncScheduler {
   /// when connectivity returns even if the app is closed by then.
   static void scheduleExpedited() {
     if (kIsWeb) return;
+    // Captured at ask time, not after the awaits below: a cancel
+    // that lands while this request is still in flight wins over
+    // it, while a request asked for after the cancel (the next
+    // account queueing work) carries the new epoch and proceeds.
+    final epoch = _expeditedEpoch;
+    final seq = ++_scheduleSeq;
     unawaited(() async {
       final initializing = _initializing;
       if (initializing != null) await initializing;
+      if (epoch != _expeditedEpoch) return;
       // One failed initialize at launch used to disable background
       // sync for the whole session silently: retry it here, where
       // work is actually being asked for. Only WorkManager itself
@@ -97,6 +143,7 @@ class BackgroundSyncScheduler {
         final dispatcher = _dispatcher;
         if (dispatcher != null) await initialize(dispatcher);
         if (!_initialized) return;
+        if (epoch != _expeditedEpoch) return;
       }
       try {
         await Workmanager().registerOneOffTask(
@@ -116,6 +163,17 @@ class BackgroundSyncScheduler {
           backoffPolicy: BackoffPolicy.exponential,
           backoffPolicyDelay: const Duration(seconds: 30),
         );
+        if (seq > _newestRegisteredSeq) _newestRegisteredSeq = seq;
+        // The cancel landed while registration itself was in
+        // flight, so it found nothing to cancel and this pass
+        // landed behind it. Undo it — unless a newer request has
+        // registered since (asked for after the cancel, e.g. by
+        // the next account), whose pass must not be killed here.
+        if (epoch != _expeditedEpoch && _newestRegisteredSeq == seq) {
+          try {
+            await Workmanager().cancelByUniqueName(expeditedUniqueName);
+          } catch (_) {}
+        }
       } catch (_) {}
     }());
   }
@@ -128,6 +186,11 @@ class BackgroundSyncScheduler {
   /// outbox for their owner.
   static Future<void> cancelExpedited() async {
     if (kIsWeb) return;
+    // Synchronous, before any await: pending schedule requests
+    // still awaiting initialisation/registration see the new
+    // epoch and abort (or undo a registration that just landed)
+    // instead of registering behind this cancel.
+    _expeditedEpoch++;
     try {
       await Workmanager().cancelByUniqueName(expeditedUniqueName);
     } catch (_) {

@@ -166,29 +166,82 @@ class OfflineEvent {
       };
 
   static OfflineEvent? fromMap(Map<String, dynamic> map) {
-    final id = (map['id'] ?? '').toString();
-    final type = (map['type'] ?? '').toString();
-    final ownerUid = (map['owner_uid'] ?? '').toString();
+    final id = _asId(map['id']);
+    final type = _asId(map['type']);
+    final ownerUid = _asId(map['owner_uid']);
     final payload = map['payload'];
     if (id.isEmpty || type.isEmpty || ownerUid.isEmpty || payload is! Map) {
       return null;
+    }
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    var createdAtMs = _asInt(map['created_at_ms']);
+    // A creation time far in the future (clock moved forward, then
+    // corrected) would make this row immune to the dedupe removal
+    // that spares newer intents, and sort it last forever. It was
+    // queued by *some* clock reading; the honest bound is now.
+    if (createdAtMs < 0) createdAtMs = 0;
+    if (createdAtMs > nowMs + const Duration(days: 1).inMilliseconds) {
+      createdAtMs = nowMs;
+    }
+    var nextAttemptAtMs = _asInt(map['next_attempt_at_ms']);
+    // The longest backoff this queue ever sets is ~18 minutes. A
+    // retry time days or years out is clock skew, not a schedule:
+    // left alone, a timer flush would never reach the event again
+    // (and the retry timer would arm for that far-off date). Clamp
+    // it to the longest real backoff instead of dropping the event.
+    if (nextAttemptAtMs < 0) nextAttemptAtMs = 0;
+    if (nextAttemptAtMs > nowMs + const Duration(days: 1).inMilliseconds) {
+      nextAttemptAtMs = nowMs + 15 * 60 * 1000;
     }
     return OfflineEvent(
       id: id,
       type: type,
       ownerUid: ownerUid,
-      payload: Map<String, dynamic>.from(payload),
-      createdAtMs: _asInt(map['created_at_ms']),
-      attempts: _asInt(map['attempts']),
-      failures: _asInt(map['failures']),
-      nextAttemptAtMs: _asInt(map['next_attempt_at_ms']),
+      // Stringify keys instead of casting: one non-string key must
+      // not lose an otherwise readable result.
+      payload: {
+        for (final entry in payload.entries) '${entry.key}': entry.value,
+      },
+      createdAtMs: createdAtMs,
+      // A negative counter would stretch the drop ceiling by that
+      // many extra retries; an absurd one is tampering, not history.
+      attempts: _asInt(map['attempts']).clamp(0, 100000),
+      failures: _asInt(map['failures']).clamp(0, 100000),
+      nextAttemptAtMs: nextAttemptAtMs,
     );
   }
 
+  /// An identifier from a persisted row: text, trimmed. A list/map/
+  /// bool is not an id — its `toString()` ("[u1]", "true") must not
+  /// become an owner no account will ever flush for. An integral
+  /// number reads as its integer form ("123", never "123.0").
+  static String _asId(Object? value) {
+    if (value is String) return value.trim();
+    if (value is num &&
+        value.isFinite &&
+        value.abs() < 9007199254740992 &&
+        value == value.truncate()) {
+      return '${value.toInt()}';
+    }
+    return '';
+  }
+
   /// A counter stored as a string (an older build, a hand-edited row)
-  /// must not throw and take the whole outbox down with it.
-  static int _asInt(Object? value) =>
-      value is num ? value.toInt() : int.tryParse('${value ?? ''}') ?? 0;
+  /// must not throw and take the whole outbox down with it. NaN and
+  /// infinity have no integer form (`toInt` throws on them), and a
+  /// huge finite value must clamp instead of overflowing the row
+  /// away; "12.0" from a JSON round-trip still reads as 12.
+  static int _asInt(Object? value) {
+    final parsed = value is num
+        ? value.toDouble()
+        : value is String
+            ? double.tryParse(value.trim())
+            : null;
+    if (parsed == null || !parsed.isFinite) return 0;
+    if (parsed >= 9007199254740992.0) return 9007199254740992;
+    if (parsed <= -9007199254740992.0) return -9007199254740992;
+    return parsed.toInt();
+  }
 }
 
 /// What a flush attempt decided about one event.
@@ -261,11 +314,14 @@ class OfflineQueue {
     return result;
   }
 
-  /// Events whose handler is sending right now, by id. A dedupe
-  /// removal that meets one of these cannot stop the stale send, so
-  /// it reports the conflict and the caller re-queues the newer
-  /// intent to land after it.
-  final Set<String> _inFlightIds = {};
+  /// Events whose handler is sending right now, by (owner, id): ids
+  /// are only unique per account (a caller-supplied key can repeat
+  /// across accounts on one phone), so keying by id alone reported
+  /// one account's send as the other's conflict. A dedupe removal
+  /// that meets one of these cannot stop the stale send, so it
+  /// reports the conflict and the caller re-queues the newer intent
+  /// to land after it.
+  final Set<(String, String)> _inFlight = {};
 
   /// Flushes asked for while a pass was already running, by owner,
   /// with whether any of them forced. A single "again" flag used to
@@ -353,6 +409,21 @@ class OfflineQueue {
     return SharedPreferences.getInstance();
   }
 
+  /// A stored value of the wrong type (a tampered or legacy row)
+  /// makes the typed getters throw, which would wedge every load,
+  /// enqueue and flush on the same row forever. Read untyped and
+  /// check: a wrong-typed queue reads as corrupt/empty and the next
+  /// save overwrites it; a wrong-typed backup reads as absent.
+  static String? _stringPref(SharedPreferences prefs, String key) {
+    final value = prefs.get(key);
+    return value is String ? value : null;
+  }
+
+  static int? _intPref(SharedPreferences prefs, String key) {
+    final value = prefs.get(key);
+    return value is int ? value : null;
+  }
+
   Future<List<OfflineEvent>> _load({bool reload = false}) async {
     final cached = _events;
     if (cached != null && !reload) return cached;
@@ -365,7 +436,7 @@ class OfflineQueue {
         await prefs.reload();
       } catch (_) {}
     }
-    final raw = prefs.getString(_storageKey);
+    final raw = _stringPref(prefs, _storageKey);
     final events = <OfflineEvent>[];
     if (raw != null && raw.isNotEmpty) {
       var droppedRows = false;
@@ -403,8 +474,8 @@ class OfflineQueue {
         // replaced. Stored capped, with its birth time beside it.
         try {
           final nowMs = DateTime.now().millisecondsSinceEpoch;
-          final existingAt = prefs.getInt(_backupAtKey);
-          final existingYoung = prefs.getString(_backupKey) != null &&
+          final existingAt = _intPref(prefs, _backupAtKey);
+          final existingYoung = _stringPref(prefs, _backupKey) != null &&
               existingAt != null &&
               nowMs - existingAt <= _backupMaxAge.inMilliseconds;
           if (!existingYoung) {
@@ -432,9 +503,9 @@ class OfflineQueue {
   /// instead of deleted on sight, so it still gets its week.
   Future<void> _expireBackup(SharedPreferences prefs) async {
     try {
-      if (prefs.getString(_backupKey) == null) return;
+      if (_stringPref(prefs, _backupKey) == null) return;
       final nowMs = DateTime.now().millisecondsSinceEpoch;
-      final backupAt = prefs.getInt(_backupAtKey);
+      final backupAt = _intPref(prefs, _backupAtKey);
       if (backupAt == null) {
         await prefs.setInt(_backupAtKey, nowMs);
       } else if (nowMs - backupAt > _backupMaxAge.inMilliseconds) {
@@ -450,8 +521,17 @@ class OfflineQueue {
   Future<bool> _save() async {
     final events = _events ?? const <OfflineEvent>[];
     final prefs = await _prefs();
-    final stored = await prefs.setString(
-        _storageKey, jsonEncode([for (final e in events) e.toMap()]));
+    // A platform write can throw as well as return false; both mean
+    // "not on disk", and callers' restore paths key off the false.
+    // Letting it throw left memory mutated (dedupe victims removed,
+    // the new event counted) over a disk that never changed.
+    bool stored;
+    try {
+      stored = await prefs.setString(
+          _storageKey, jsonEncode([for (final e in events) e.toMap()]));
+    } catch (_) {
+      return false;
+    }
     if (stored) pendingCount.value = _countPending(events);
     return stored;
   }
@@ -477,6 +557,25 @@ class OfflineQueue {
     Map<String, dynamic> payload,
     String? id,
   ) async {
+    type = type.trim();
+    ownerUid = ownerUid.trim();
+    // An unnamed or unowned intent can never be flushed (flush
+    // refuses an empty owner) yet would occupy the outbox and evict
+    // real results. Refuse it before touching anything.
+    if (type.isEmpty || ownerUid.isEmpty) return null;
+    // Snapshot the payload through JSON before any mutation: a
+    // payload that cannot be encoded (NaN, a live object) must be
+    // refused here, not throw out of the save after the dedupe
+    // removal already mutated memory; and the queued intent must
+    // not change when the caller later mutates its map.
+    final Map<String, dynamic> snapshotPayload;
+    try {
+      snapshotPayload =
+          Map<String, dynamic>.from(jsonDecode(jsonEncode(payload)) as Map);
+    } catch (_) {
+      return null;
+    }
+    payload = snapshotPayload;
     // Always reload: the background isolate may have flushed or
     // queued since this isolate cached the outbox, and saving the
     // stale cache would resurrect judged events (a bookmark re-added
@@ -504,7 +603,7 @@ class OfflineQueue {
     final event = OfflineEvent(
       // A caller that already tried (and may have landed) queues the
       // retry under the very key the first attempt presented.
-      id: (id == null || id.isEmpty) ? _newId() : id,
+      id: (id == null || id.trim().isEmpty) ? _newId() : id.trim(),
       type: type,
       ownerUid: ownerUid,
       payload: payload,
@@ -556,9 +655,7 @@ class OfflineQueue {
   Future<List<OfflineEvent>> pendingFor(String ownerUid) =>
       _serialized(() => QsStorageLock.run(() async {
             final events = await _load(reload: true);
-            return events
-                .where((event) => event.ownerUid == ownerUid)
-                .toList();
+            return events.where((event) => event.ownerUid == ownerUid).toList();
           }));
 
   /// Drops a waiting intent that a successful online send just made
@@ -585,8 +682,8 @@ class OfflineQueue {
               (event.payload['dedupe_key'] ?? '').toString() == dedupeKey &&
               (enqueuedBeforeMs == null ||
                   event.createdAtMs <= enqueuedBeforeMs);
-          final conflict = events.any(
-              (event) => matches(event) && _inFlightIds.contains(event.id));
+          final conflict = events.any((event) =>
+              matches(event) && _inFlight.contains((event.ownerUid, event.id)));
           final snapshot = List<OfflineEvent>.of(events);
           events.removeWhere(matches);
           if (events.length != snapshot.length && !await _save()) {
@@ -669,16 +766,23 @@ class OfflineQueue {
         // background retry loop forever: it backs off on its own
         // clock — force flushes do not burn it — and drops after a
         // long ceiling if no build ever claims it.
-        if (event.nextAttemptAtMs >
-            DateTime.now().millisecondsSinceEpoch) {
+        if (event.nextAttemptAtMs > DateTime.now().millisecondsSinceEpoch) {
           continue;
         }
         await _applyOutcome(event, OfflineFlushOutcome.retryLaterCounted,
             dropAfterAttempts: 50);
         continue;
       }
+      // The due list is a snapshot from the start of the pass. An
+      // event removed since (a newer choice landed online and
+      // dropped this stale copy) or replaced by a newer intent must
+      // not send from the snapshot: that stale send would land
+      // after the newer choice and overwrite it, with the removal
+      // having reported no conflict because this event was not yet
+      // in flight when it was removed.
+      if (!await _isStillQueued(event)) continue;
       OfflineFlushOutcome outcome;
-      _inFlightIds.add(event.id);
+      _inFlight.add((event.ownerUid, event.id));
       try {
         outcome = await handler(event);
       } catch (_) {
@@ -687,7 +791,7 @@ class OfflineQueue {
         // count it so it eventually drops instead of retrying forever.
         outcome = OfflineFlushOutcome.retryLaterCounted;
       } finally {
-        _inFlightIds.remove(event.id);
+        _inFlight.remove((event.ownerUid, event.id));
       }
       if (await _applyOutcome(event, outcome) &&
           outcome == OfflineFlushOutcome.done) {
@@ -715,6 +819,25 @@ class OfflineQueue {
     return (judged: judged, breakerTripped: breakerTripped);
   }
 
+  /// Whether [event] is still the stored row the due snapshot took:
+  /// same owner, type and creation time under its id, with its
+  /// counters untouched. A row another isolate already retried
+  /// (counters moved) is not re-sent by this pass either — it just
+  /// failed there and is backing off.
+  Future<bool> _isStillQueued(OfflineEvent event) {
+    return _serialized(() => QsStorageLock.run(() async {
+          final current = await _load(reload: true);
+          return current.any((e) =>
+              e.id == event.id &&
+              e.ownerUid == event.ownerUid &&
+              e.type == event.type &&
+              e.createdAtMs == event.createdAtMs &&
+              e.attempts == event.attempts &&
+              e.failures == event.failures &&
+              e.nextAttemptAtMs == event.nextAttemptAtMs);
+        }));
+  }
+
   /// Applies one event's outcome to the stored outbox, reloading and
   /// merging first: events queued by the other isolate (or this one)
   /// while the handler was sending survive the save, and an event
@@ -726,7 +849,16 @@ class OfflineQueue {
       {int dropAfterAttempts = maxAttempts}) {
     return _serialized(() => QsStorageLock.run(() async {
           final current = await _load(reload: true);
-          final index = current.indexWhere((e) => e.id == event.id);
+          // Match the row that was sent, not just its id: ids repeat
+          // across accounts, and a newer intent can replace this one
+          // under the same id while the handler runs. Removing by id
+          // alone deleted the other account's (or the newer) row
+          // and left the judged one queued to replay.
+          final index = current.indexWhere((e) =>
+              e.id == event.id &&
+              e.ownerUid == event.ownerUid &&
+              e.type == event.type &&
+              e.createdAtMs == event.createdAtMs);
           if (index < 0) return false;
           final snapshot = List<OfflineEvent>.of(current);
           // The backoff clock starts when this event actually failed,
@@ -782,8 +914,20 @@ class OfflineQueue {
     }
     if (next == null) return;
     var waitMs = next.nextAttemptAtMs - nowMs;
+    // The breaker only ever opens for one backoff (~18 minutes at
+    // most). A longer remainder means the clock moved backwards
+    // after it tripped; honouring it would park due events for
+    // however far the clock had jumped, timer wake after timer
+    // wake. Treat it as closed.
+    if (_circuitOpenUntilMs - nowMs > 30 * 60 * 1000) {
+      _circuitOpenUntilMs = 0;
+    }
     final circuitWaitMs = _circuitOpenUntilMs - nowMs;
     if (circuitWaitMs > waitMs) waitMs = circuitWaitMs;
+    // Never arm a timer for a far-off date: no real wait here
+    // exceeds the backoff ceiling, and a huge duration is a clock
+    // artifact. Waking in half an hour re-checks honestly.
+    if (waitMs > 30 * 60 * 1000) waitMs = 30 * 60 * 1000;
     final ownerUid = next.ownerUid;
     _retryTimer = Timer(
       Duration(milliseconds: waitMs < 1000 ? 1000 : waitMs),

@@ -42,9 +42,67 @@ void quizSpaceBackgroundSyncDispatcher() {
   });
 }
 
+/// Serialises sync passes inside one isolate. A push-triggered
+/// pass, a WorkManager pass and a foreground call can all land in
+/// the same isolate at once; overlapping passes each constructed
+/// a repository (the newest silently becomes the process's active
+/// one) and refreshed the same read caches concurrently, so the
+/// snapshot merge of one could overwrite the other's fields.
+/// Callers who arrive mid-pass join it and queue exactly one
+/// follow-up pass — fresh, so an account that signed in during
+/// the first pass is the one the follow-up serves — instead of
+/// running beside it. The follow-up chain is capped: a burst of
+/// pushes must not keep a background isolate alive pass after
+/// pass; the periodic pass covers whatever is left.
+@visibleForTesting
+class BackgroundPassCoordinator {
+  BackgroundPassCoordinator(this._pass, {this.maxPassesPerChain = 3});
+
+  final Future<bool> Function() _pass;
+  final int maxPassesPerChain;
+  Future<bool>? _inFlight;
+  bool _rerunRequested = false;
+
+  Future<bool> run() {
+    final inFlight = _inFlight;
+    if (inFlight != null) {
+      _rerunRequested = true;
+      return inFlight;
+    }
+    // The in-flight future is published before the chain starts:
+    // a pass that re-asks synchronously during its own start
+    // (before its first await) must join this chain, not find
+    // _inFlight still null and start a nested one.
+    final completer = Completer<bool>();
+    _inFlight = completer.future;
+    _runChain().then(completer.complete, onError: completer.completeError);
+    completer.future.then((_) {
+      if (identical(_inFlight, completer.future)) _inFlight = null;
+    }, onError: (_) {
+      if (identical(_inFlight, completer.future)) _inFlight = null;
+    });
+    return completer.future;
+  }
+
+  Future<bool> _runChain() async {
+    var result = true;
+    for (var pass = 0; pass < maxPassesPerChain; pass++) {
+      _rerunRequested = false;
+      result = await _pass();
+      if (!_rerunRequested) break;
+    }
+    return result;
+  }
+}
+
+final BackgroundPassCoordinator _passCoordinator =
+    BackgroundPassCoordinator(_runBackgroundSyncPassOnce);
+
 /// One sync pass. Also callable from the foreground (resume/sign-in)
 /// so both paths run exactly the same work.
-Future<bool> runBackgroundSyncPass() async {
+Future<bool> runBackgroundSyncPass() => _passCoordinator.run();
+
+Future<bool> _runBackgroundSyncPassOnce() async {
   const supabaseUrl = String.fromEnvironment('SUPABASE_URL');
   const supabaseAnonKey = String.fromEnvironment('SUPABASE_ANON_KEY');
   if (supabaseUrl.isEmpty || supabaseAnonKey.isEmpty) return true;
