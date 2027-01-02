@@ -65,6 +65,16 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
   String? _problemsError;
   int _visibleProblems = _problemsPageSize;
 
+  /// Bumped by every load: overlapping refreshes (pull, button,
+  /// returning from a queue) used to land in network order, so an
+  /// older answer could overwrite newer numbers — or the previous
+  /// account's, after a switch.
+  int _loadGeneration = 0;
+
+  /// One pushed desk at a time: a double tap stacked two copies of
+  /// the same queue, each with its own loaded rows.
+  bool _opening = false;
+
   @override
   void initState() {
     super.initState();
@@ -74,6 +84,12 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
   /// First load shows the skeleton; a refresh (pull or button) keeps the
   /// numbers on screen and rolls the odometers to the new values.
   Future<void> _load() async {
+    final generation = ++_loadGeneration;
+    final uid = widget.repository.currentUser?.uid ?? '';
+    bool current() =>
+        mounted &&
+        generation == _loadGeneration &&
+        (widget.repository.currentUser?.uid ?? '') == uid;
     if (_overview == null) {
       setState(() {
         _loading = true;
@@ -82,7 +98,7 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
     }
     try {
       final overview = await widget.repository.loadAdminOverview();
-      if (mounted) {
+      if (current()) {
         setState(() {
           _overview = overview;
           _error = null;
@@ -90,7 +106,7 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
         });
       }
     } catch (error) {
-      if (mounted) {
+      if (current()) {
         setState(() {
           _error = error is MobileSessionException
               ? error.message
@@ -99,11 +115,12 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
         });
       }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (current()) setState(() => _loading = false);
     }
+    if (!current()) return;
     try {
       final problems = await widget.repository.loadAdminQuizKeyProblems();
-      if (mounted) {
+      if (current()) {
         setState(() {
           _problems = problems;
           _problemsError = null;
@@ -113,7 +130,7 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
         });
       }
     } catch (error) {
-      if (mounted) {
+      if (current()) {
         setState(() => _problemsError = error is MobileSessionException
             ? error.message
             : 'تعذر تحميل الأسئلة الناقصة. اسحب لتحت للمحاولة تاني.');
@@ -121,32 +138,47 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
     }
     // Queue counters fail soft on their own: a queue whose table or
     // migration is not there yet shows no badge, not a broken panel.
+    if (!current()) return;
     try {
       final queues = await widget.repository.loadAdminQueues();
-      if (mounted) setState(() => _queues = queues);
+      if (current()) setState(() => _queues = queues);
     } catch (_) {
-      if (mounted && _queues == null) {
+      if (current() && _queues == null) {
         setState(() => _queues = const AdminQueueCounts());
       }
     }
   }
 
   Future<void> _openQueue(Widget screen) async {
-    await Navigator.of(context).push(QsRoute<void>(builder: (_) => screen));
+    if (_opening) return;
+    _opening = true;
+    try {
+      await Navigator.of(context).push(QsRoute<void>(builder: (_) => screen));
+    } finally {
+      _opening = false;
+    }
     if (mounted) await _load();
   }
 
   Future<void> _openEditor({String? quizId}) async {
-    await Navigator.of(context).push(QsRoute<void>(
-      builder: (_) => AdminQuizEditorScreen(
-          repository: widget.repository, initialQuizId: quizId),
-    ));
+    if (_opening) return;
+    _opening = true;
+    try {
+      await Navigator.of(context).push(QsRoute<void>(
+        builder: (_) => AdminQuizEditorScreen(
+            repository: widget.repository, initialQuizId: quizId),
+      ));
+    } finally {
+      _opening = false;
+    }
     // Keys fixed (or a quiz deleted) in the editor change this list, so
     // the worklist re-reads instead of showing yesterday's problems.
     if (mounted) await _load();
   }
 
   Future<void> _openWebsite() async {
+    if (_opening) return;
+    _opening = true;
     var opened = false;
     try {
       opened = await launchUrl(Uri.parse('https://quiz-space.live/#/admin'),
@@ -154,6 +186,7 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
     } catch (_) {
       opened = false;
     }
+    _opening = false;
     if (!opened && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(

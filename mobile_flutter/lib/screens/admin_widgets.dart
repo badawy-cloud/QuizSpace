@@ -64,6 +64,22 @@ bool isAdminAccessLost(Object error) =>
         error.message == 'forbidden' ||
         error.message.startsWith('الصلاحية الإدارية مطلوبة'));
 
+/// Whether an admin screen opened by [ownerUid] may render its rows
+/// under the repository's latest [state]. Fail-closed: no server
+/// answer yet (`state == null`) is not permission, a non-admin answer
+/// is not permission, and an answer naming a different account than
+/// the one that opened the screen is not permission — a screen that
+/// predates the signed-in account (empty owner, named state) cannot
+/// prove it belongs to them. An empty state uid is the repository's
+/// transient no-uid note and does not by itself revoke a named owner.
+bool adminAccessRevokedFor({
+  required String ownerUid,
+  required ({String uid, bool isAdmin, bool confirmed})? state,
+}) {
+  if (state == null || !state.isAdmin) return true;
+  return state.uid.isNotEmpty && state.uid != ownerUid;
+}
+
 /// The stale-queue notice: a refresh failed while rows from the last
 /// good read are still on screen. The rows stay visible for context,
 /// their action buttons lock, and this banner says why — silently
@@ -144,22 +160,21 @@ class _AdminAccessGuardState extends State<AdminAccessGuard> {
   bool _popScheduled = false;
   bool _rechecking = false;
 
-  bool get _revoked {
-    final state = widget.repository.adminAccess.value;
-    if (state == null) return false;
-    if (_ownerUid.isNotEmpty &&
-        state.uid.isNotEmpty &&
-        state.uid != _ownerUid) {
-      return true;
-    }
-    return !state.isAdmin;
-  }
+  bool get _revoked => adminAccessRevokedFor(
+      ownerUid: _ownerUid, state: widget.repository.adminAccess.value);
+
+  /// Only an explicit revocation (a state that says no, or names
+  /// another account) pops the route. Mere unknown renders the closed
+  /// door with its recheck instead of ejecting an admin whose first
+  /// role answer simply has not landed yet.
+  bool get _shouldPop =>
+      widget.repository.adminAccess.value != null && _revoked;
 
   @override
   void initState() {
     super.initState();
     widget.repository.adminAccess.addListener(_onAccessChanged);
-    if (_revoked) _schedulePop();
+    if (_shouldPop) _schedulePop();
   }
 
   @override
@@ -171,7 +186,7 @@ class _AdminAccessGuardState extends State<AdminAccessGuard> {
   void _onAccessChanged() {
     if (!mounted) return;
     setState(() {});
-    if (_revoked) _schedulePop();
+    if (_shouldPop) _schedulePop();
   }
 
   /// Pops this screen's route and anything stacked above it (a
@@ -184,7 +199,7 @@ class _AdminAccessGuardState extends State<AdminAccessGuard> {
     _popScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _popScheduled = false;
-      if (!mounted || !_revoked) return;
+      if (!mounted || !_shouldPop) return;
       final navigator = Navigator.maybeOf(context);
       final route = ModalRoute.of(context);
       if (navigator == null || route == null || route.isFirst) return;
@@ -198,11 +213,16 @@ class _AdminAccessGuardState extends State<AdminAccessGuard> {
   /// closed, honestly.
   Future<void> _recheck() async {
     if (_rechecking) return;
+    // Captured before the await: a profile read for the account that
+    // asked must never be noted as the role of whoever signed in
+    // while it was in flight.
+    final uid = widget.repository.currentUser?.uid ?? '';
     setState(() => _rechecking = true);
     try {
       final profile = await widget.repository.loadOwnProfile();
-      widget.repository.noteAdminAccess(
-          widget.repository.currentUser?.uid ?? '', profile.isAdmin);
+      if ((widget.repository.currentUser?.uid ?? '') == uid) {
+        widget.repository.noteAdminAccess(uid, profile.isAdmin);
+      }
     } catch (_) {
       // Still unknown: the door stays closed and the retry stays live.
     } finally {
@@ -392,6 +412,15 @@ Future<bool> showAdminConfirm(
   IconData icon = Icons.verified_rounded,
   bool danger = false,
 }) async {
+  // One answer only: a double tap used to pop the sheet and then the
+  // admin screen under it.
+  var answered = false;
+  void answer(BuildContext sheetContext, bool value) {
+    if (answered) return;
+    answered = true;
+    Navigator.of(sheetContext).pop(value);
+  }
+
   final result = await QsSheet.show<bool>(
     context,
     builder: (sheetContext) {
@@ -414,12 +443,12 @@ Future<bool> showAdminConfirm(
             QsPrimaryButton(
               label: confirmLabel,
               icon: icon,
-              onPressed: () => Navigator.of(sheetContext).pop(true),
+              onPressed: () => answer(sheetContext, true),
             ),
             const SizedBox(height: QsSpace.sm),
             QsGhostButton(
               label: 'إلغاء',
-              onPressed: () => Navigator.of(sheetContext).pop(false),
+              onPressed: () => answer(sheetContext, false),
             ),
           ],
         ),
@@ -468,6 +497,16 @@ class _AdminReasonSheet extends StatefulWidget {
 
 class _AdminReasonSheetState extends State<_AdminReasonSheet> {
   final TextEditingController _controller = TextEditingController();
+
+  /// One answer only, like the confirm sheet: the second tap of a
+  /// double tap must not pop the queue under the sheet.
+  bool _answered = false;
+
+  void _answer(String? value) {
+    if (_answered) return;
+    _answered = true;
+    Navigator.of(context).pop(value);
+  }
 
   @override
   void dispose() {
@@ -520,7 +559,7 @@ class _AdminReasonSheetState extends State<_AdminReasonSheet> {
                     icon: Icons.cancel_rounded,
                     onPressed: value.text.trim().isEmpty
                         ? null
-                        : () => Navigator.of(context).pop(value.text.trim()),
+                        : () => _answer(value.text.trim()),
                   ),
                 ],
               ),
@@ -528,7 +567,7 @@ class _AdminReasonSheetState extends State<_AdminReasonSheet> {
             const SizedBox(height: QsSpace.sm),
             QsGhostButton(
               label: 'إلغاء',
-              onPressed: () => Navigator.of(context).pop(),
+              onPressed: () => _answer(null),
             ),
           ],
         ),
@@ -546,6 +585,7 @@ Future<void> showAdminReceipt(
   required String id,
   required String title,
 }) async {
+  final ownerUid = repository.currentUser?.uid ?? '';
   String receipt;
   try {
     receipt = await repository.loadAdminReceipt(kind, id);
@@ -557,6 +597,16 @@ Future<void> showAdminReceipt(
     return;
   }
   if (!context.mounted) return;
+  // The fetch outlived the role (demotion, sign-out, account switch)
+  // while the route itself could not pop: a payment receipt does not
+  // open for whoever holds the phone now.
+  if ((repository.currentUser?.uid ?? '') != ownerUid ||
+      adminAccessRevokedFor(
+          ownerUid: ownerUid, state: repository.adminAccess.value)) {
+    adminSnack(context,
+        'الصلاحية الإدارية مش مؤكدة للحساب الحالي، فالإيصال ما اتفتحش.');
+    return;
+  }
   await QsSheet.show<void>(
     context,
     builder: (sheetContext) {
@@ -646,7 +696,6 @@ class _ReceiptImage extends StatelessWidget {
     return broken();
   }
 }
-
 
 /// A receipt image URL the admin viewer may fetch: https only. The
 /// stored value is server data, and a plain-http receipt would travel

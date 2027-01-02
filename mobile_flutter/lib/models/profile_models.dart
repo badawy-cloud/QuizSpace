@@ -296,10 +296,15 @@ class ProfileModel {
       birthdate: _asText(user['birthdate']),
       onboarded: user['onboarded'] == true,
       activeVerificationBadgeId: _asText(user['active_verification_badge_id']),
+      // Privilege flags grant only on an exact boolean true: a
+      // stringified or numeric copy must never promote an account.
       isPremium: user['is_premium'] == true,
       isFounder: user['is_founder'] == true,
       isAdmin: user['is_admin'] == true,
-      isSuspended: user['is_suspended'] == true,
+      // Suspension is the mirror image: it restricts, so its truthy
+      // encodings (1, "true" from a stringified row) still count —
+      // reading them as "not suspended" would fail open.
+      isSuspended: _asRestrictionFlag(user['is_suspended']),
       xp: _asInt(user['xp']),
       createdQuizzes: quizzes
           .map(QuizModel.fromMap)
@@ -343,6 +348,15 @@ class TakerModel {
 /// null, a number or a missing key from an older payload reads as empty
 /// instead of stringifying into a broken URL or frame id.
 String _asText(dynamic value) => value is String ? value.trim() : '';
+
+/// A restricting flag (`is_suspended`) as the server or a device
+/// cache may have encoded it: boolean true, numeric 1, or the string
+/// "true" all mean the restriction stands. Everything else — false,
+/// 0, "false", missing — means it does not.
+bool _asRestrictionFlag(dynamic value) =>
+    value == true ||
+    value == 1 ||
+    (value is String && value.trim().toLowerCase() == 'true');
 
 /// Which profile image an upload is for. The wire names are the edge
 /// function's `kind` values.

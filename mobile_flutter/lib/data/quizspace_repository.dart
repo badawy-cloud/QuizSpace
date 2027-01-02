@@ -151,6 +151,90 @@ OfflineFlushOutcome syncFlushOutcomeForError(Object error) {
   return OfflineFlushOutcome.retryLaterCounted;
 }
 
+/// The stable refusal code an admin action failed with. The session
+/// layer keeps the member-facing [MobileSessionException.message]
+/// Arabic and puts the server's code (`admin_required`, …) in
+/// [MobileSessionException.code], so reading the message alone never
+/// recognises a demotion — the parity layer already reads the code
+/// first, and admin actions must too.
+@visibleForTesting
+String adminErrorCode(MobileSessionException error) =>
+    error.code ?? error.message;
+
+/// Whether [code] is the server saying this account is not an admin:
+/// the signal that closes every open admin screen at once.
+@visibleForTesting
+bool isAdminRefusalCode(String code) =>
+    code == 'admin_required' || code == 'forbidden';
+
+/// Whether a server role answer stamped for [answerUid] may be
+/// recorded for whoever holds the phone now. Once auth is ready the
+/// answer must name the signed-in account exactly: an empty stamp, a
+/// signed-out phone, or a different account all drop it, so a late
+/// answer for the previous account cannot resurrect its admin access
+/// after sign-out or a switch. Before Firebase is ready (cold start,
+/// tests) there is no session to compare against and the answer
+/// stands, as it always did.
+@visibleForTesting
+bool roleAnswerApplies({
+  required String answerUid,
+  required String? currentUid,
+  required bool authReady,
+}) {
+  if (!authReady) return true;
+  return answerUid.isNotEmpty &&
+      currentUid != null &&
+      currentUid.isNotEmpty &&
+      answerUid == currentUid;
+}
+
+/// The confirmed admin flag in [state] as it applies to the signed-in
+/// account, or null when no server answer for this account has
+/// landed. Fail-closed once auth is ready: signed out, an unstamped
+/// state, or another account's state all read as unknown, never as
+/// the previous holder's role.
+@visibleForTesting
+bool? confirmedAdminFor({
+  required ({String uid, bool isAdmin, bool confirmed})? state,
+  required String? currentUid,
+  required bool authReady,
+}) {
+  if (state == null || !state.confirmed) return null;
+  if (!roleAnswerApplies(
+      answerUid: state.uid, currentUid: currentUid, authReady: authReady)) {
+    return null;
+  }
+  return state.isAdmin;
+}
+
+/// Whether a short-TTL read copy stamped for [ownerUid] may answer
+/// now. An empty stamp never matches — not even a signed-out phone,
+/// whose uid is also empty — so a copy read while nobody (or a
+/// previous account) was signed in cannot serve the next holder.
+@visibleForTesting
+bool readCacheApplies({
+  required String ownerUid,
+  required String? currentUid,
+  required DateTime at,
+  required DateTime now,
+  required Duration ttl,
+}) =>
+    ownerUid.isNotEmpty &&
+    currentUid != null &&
+    ownerUid == currentUid &&
+    now.difference(at) < ttl;
+
+/// Whether a profile payload's user row may describe [appUid]. A row
+/// that names a different account (a mismatched bootstrap answer, a
+/// device cache whose envelope was swapped) must not lend its
+/// admin/premium/suspension flags to this account; a row that names
+/// nobody is the older server shape and stands.
+@visibleForTesting
+bool profileRowMatchesAccount(String appUid, Map<String, dynamic> user) {
+  final rowUid = (user['uid'] ?? user['id'] ?? '').toString().trim();
+  return rowUid.isEmpty || rowUid == appUid.trim();
+}
+
 enum MobileAuthNoticeKind { success, error }
 
 /// The server's Arabic sentence when it sent one, else [fallback]: a raw
@@ -274,8 +358,7 @@ class QuizSpaceRepository {
   static void _onConnectivityChangedStatic() =>
       _activeRepository?._onConnectivityChanged();
 
-  static void _onTrafficOnlineStatic() =>
-      _activeRepository?._onTrafficOnline();
+  static void _onTrafficOnlineStatic() => _activeRepository?._onTrafficOnline();
 
   void _onConnectivityChanged() {
     if (!ConnectivityService.instance.isOnline) return;
@@ -473,9 +556,8 @@ class QuizSpaceRepository {
       {String? id, String? ownerUid, bool flushNow = true}) async {
     // The event belongs to whoever earned it, captured when the claim
     // began — not whoever happens to be signed in when it queues.
-    final uid = (ownerUid != null && ownerUid.isNotEmpty)
-        ? ownerUid
-        : _currentUid;
+    final uid =
+        (ownerUid != null && ownerUid.isNotEmpty) ? ownerUid : _currentUid;
     if (uid == null || uid.isEmpty) return false;
     final queued = await OfflineQueue.instance
         .enqueue(type: type, ownerUid: uid, payload: payload, id: id);
@@ -588,9 +670,8 @@ class QuizSpaceRepository {
     // stale copy is already sending, it cannot be recalled, so this
     // intent queues behind it and lands last instead.
     if (dedupeKey != null && uid != null && uid.isNotEmpty) {
-      final conflict = await OfflineQueue.instance.removeByDedupeKey(
-          uid, dedupeKey,
-          enqueuedBeforeMs: queuedAtMs);
+      final conflict = await OfflineQueue.instance
+          .removeByDedupeKey(uid, dedupeKey, enqueuedBeforeMs: queuedAtMs);
       if (conflict) await _enqueueOffline(type, intent, ownerUid: uid);
     }
   }
@@ -618,6 +699,19 @@ class QuizSpaceRepository {
       return currentUser?.uid;
     } catch (_) {
       return null;
+    }
+  }
+
+  /// Whether Firebase Auth exists yet. Once it does, a null
+  /// [_currentUid] means signed out — a real state role answers must
+  /// fail closed on — while before it (cold start, tests) there is no
+  /// session to compare a role answer against at all.
+  bool get _authReady {
+    try {
+      firebase.FirebaseAuth.instance;
+      return true;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -788,9 +882,12 @@ class QuizSpaceRepository {
   ({String uid, DateTime at, List<OfferModel> offers})? _offersCache;
   ({String uid, DateTime at, List<QuizModel> quizzes})? _categoryQuizzesCache;
 
-  bool _cacheFresh(DateTime at, String uid) =>
-      uid == (currentUser?.uid ?? '') &&
-      DateTime.now().difference(at) < _catalogTtl;
+  bool _cacheFresh(DateTime at, String uid) => readCacheApplies(
+      ownerUid: uid,
+      currentUid: _currentUid,
+      at: at,
+      now: DateTime.now(),
+      ttl: _catalogTtl);
 
   /// Drops every TTL copy. Called on sign-out and after the writes that
   /// can change what a cached read would say (a billing submit or trial
@@ -873,9 +970,11 @@ class QuizSpaceRepository {
     final verdict = pack.verdict(questionIndex, selectedIndex);
     if (verdict == null) return null;
     final rows = pack.questions;
-    final question =
-        questionIndex >= 0 && questionIndex < rows.length ? rows[questionIndex] : null;
-    final key = question == null ? null : QuizOfflinePack.correctIndexOf(question);
+    final question = questionIndex >= 0 && questionIndex < rows.length
+        ? rows[questionIndex]
+        : null;
+    final key =
+        question == null ? null : QuizOfflinePack.correctIndexOf(question);
     final options = question?['options'];
     return QuizAnswerCheck(
       correct: verdict,
@@ -982,42 +1081,49 @@ class QuizSpaceRepository {
     // that asked, and noteAdminAccess drops it for the new holder.
     final uid = _currentUid ?? '';
     try {
-      final payload =
-          await _invokeMobileSession(action: action, extra: extra);
+      final payload = await _invokeMobileSession(action: action, extra: extra);
       // The server accepted an admin action: that is a confirmed role
       // answer, and open admin screens may stay.
       noteAdminAccess(uid, true);
       return payload;
     } on MobileSessionException catch (error) {
-      if (error.message == 'admin_required' || error.message == 'forbidden') {
+      // The refusal code rides in error.code, not the Arabic message
+      // (see [adminErrorCode]): reading the message alone meant a
+      // demotion never closed the open admin screens.
+      final code = adminErrorCode(error);
+      if (isAdminRefusalCode(code)) {
         // Demoted (or never an admin): every open admin screen closes
         // on this signal instead of keeping its loaded rows actionable.
         noteAdminAccess(uid, false);
       }
-      throw MobileSessionException(switch (error.message) {
-        'admin_required' ||
-        'forbidden' =>
-          'الصلاحية الإدارية مطلوبة. الحساب ده مش مشرف على المنصة.',
-        'not_available' =>
-          'القسم ده لسه بيتفعّل على السيرفر. جرّب تاني بعد شوية، أو كمّل من الموقع.',
-        'validation' => 'البيانات اللي اتبعتت مش صحيحة. راجعها وجرّب تاني.',
-        'not_found' => 'اللي بتدوّر عليه مش موجود، يمكن اتحذف أو اتراجع خلاص.',
-        'already_reviewed' =>
-          'ده اتراجع قبل كده، فمش هيتعالج مرتين. حدّث القائمة وشوف اللي باقي.',
-        'trial_cannot_replace_paid' =>
-          'العضو ده عنده اشتراك مدفوع شغال، والتجربة مش هتحل محله. ارفض الطلب.',
-        'trial_already_used' =>
-          'العضو ده استخدم تجربة مجانية قبل كده. ارفض الطلب.',
-        'receipt_too_large' =>
-          'صورة الإيصال كبيرة زيادة على العرض في التطبيق. شوفها من الموقع.',
-        'rate_limited' => 'طلبات كتير في وقت قصير. استنى شوية وجرّب تاني.',
-        'conflict' => failure,
-        // A bare snake_case token is a server code, not a sentence for
-        // the member; an Arabic sentence the server wrote passes as-is.
-        _ => RegExp(r'^[a-z][a-z0-9_]*$').hasMatch(error.message.trim())
-            ? failure
-            : error.message,
-      });
+      throw MobileSessionException(
+          switch (code) {
+            'admin_required' ||
+            'forbidden' =>
+              'الصلاحية الإدارية مطلوبة. الحساب ده مش مشرف على المنصة.',
+            'not_available' =>
+              'القسم ده لسه بيتفعّل على السيرفر. جرّب تاني بعد شوية، أو كمّل من الموقع.',
+            'validation' => 'البيانات اللي اتبعتت مش صحيحة. راجعها وجرّب تاني.',
+            'not_found' =>
+              'اللي بتدوّر عليه مش موجود، يمكن اتحذف أو اتراجع خلاص.',
+            'already_reviewed' =>
+              'ده اتراجع قبل كده، فمش هيتعالج مرتين. حدّث القائمة وشوف اللي باقي.',
+            'trial_cannot_replace_paid' =>
+              'العضو ده عنده اشتراك مدفوع شغال، والتجربة مش هتحل محله. ارفض الطلب.',
+            'trial_already_used' =>
+              'العضو ده استخدم تجربة مجانية قبل كده. ارفض الطلب.',
+            'receipt_too_large' =>
+              'صورة الإيصال كبيرة زيادة على العرض في التطبيق. شوفها من الموقع.',
+            'rate_limited' => 'طلبات كتير في وقت قصير. استنى شوية وجرّب تاني.',
+            'conflict' => failure,
+            // A bare snake_case token is a server code, not a sentence for
+            // the member; an Arabic sentence the server wrote passes as-is.
+            _ => RegExp(r'^[a-z][a-z0-9_]*$').hasMatch(error.message.trim())
+                ? failure
+                : error.message,
+          },
+          transient: error.transient,
+          code: error.code);
     }
   }
 
@@ -1228,8 +1334,7 @@ class QuizSpaceRepository {
         dedupeKey: 'bookmark_${quizId.trim()}',
       );
 
-  Future<void> _removeBookmarkNow(String quizId,
-      {String? expectedUid}) async {
+  Future<void> _removeBookmarkNow(String quizId, {String? expectedUid}) async {
     _guardExpectedUid(expectedUid);
     await _invokeMobileSession(
         action: 'bookmark_remove', extra: {'quiz_id': quizId.trim()});
@@ -1366,105 +1471,111 @@ class QuizSpaceRepository {
       // completion ticks) must see the offline type, not a refusal.
       rethrow;
     } on MobileSessionException catch (error) {
-      throw MobileSessionException(switch (error.code ?? error.message) {
-        'not_available' =>
-          'القسم ده لسه بيتفعّل على السيرفر. جرّب تاني بعد شوية.',
-        'validation' => 'البيانات اللي اتبعتت مش صحيحة. راجعها وجرّب تاني.',
-        'not_found' => 'اللي بتدوّر عليه مش موجود، يمكن اتحذف أو اتغيّر.',
-        'forbidden' => 'العضو ده مخفي القسم ده عن الزوار.',
-        'conflict' => failure,
-        'rate_limited' => 'طلبات كتير في وقت قصير. استنى دقيقة وجرّب تاني.',
-        'plan_unavailable' =>
-          'الباقة دي مش متاحة دلوقتي. حدّث الصفحة وشوف الباقات المتاحة.',
-        'coupon_not_found' ||
-        'coupon_inactive' ||
-        'coupon_expired' ||
-        'coupon_used_up' ||
-        'coupon_not_for_plan' ||
-        'coupon_already_used' =>
-          couponReasonLabel(error.code ?? error.message),
-        'too_many_pending' =>
-          'عندك طلبات لسه قيد المراجعة. استنى نتيجتها الأول وبعدين ابعت طلب جديد.',
-        'trial_unavailable' =>
-          'العرض التجريبي مش متاح لحسابك دلوقتي: يا عندك اشتراك مدفوع شغال، يا استخدمت تجربة قبل كده، يا العرض وقف.',
-        'payment_unavailable' =>
-          'وجهات التحويل لسه مش مفعّلة في التطبيق. كمّل الطلب على الموقع دلوقتي.',
-        'receipt_required' =>
-          'لازم ترفق صورة إيصال التحويل (أو رقم العملية في المتجر) عشان الطلب يتراجع.',
-        'receipt_too_large' =>
-          'صورة الإيصال كبيرة زيادة. اختر صورة أصغر أو قصّها وجرّب تاني.',
-        'classroom_not_found' =>
-          'الفصل ده مش موجود، يمكن اتحذف. راجع الكود وجرّب تاني.',
-        'classroom_forbidden' =>
-          'مش مسموح لك تعمل كده في الفصل ده. دي صلاحية المعلم أو الأعضاء بس.',
-        'classroom_code_invalid' =>
-          'كود الفصل مش صحيح. راجعه من المعلم وجرّب تاني.',
-        'classroom_limit' =>
-          'وصلت لحد الفصول المسموح لحسابك. احذف فصل قديم أو استنى لبكرة.',
-        'classroom_messages_closed' =>
-          'المعلم قافل رسائل الطلاب في الفصل ده دلوقتي.',
-        'classroom_media_closed' =>
-          'المعلم قافل مشاركة الملفات على الطلاب في الفصل ده دلوقتي.',
-        'already_claimed' => 'المكافأة دي اتستلمت قبل كده.',
-        'challenge_incomplete' =>
-          'التحدي لسه ماكتملش. كمّلوا حل اختبارات الفصل الأول.',
-        'season_inactive' => 'الموسم ده مش شغال دلوقتي.',
-        'season_requirement' =>
-          'لسه ماكملتش عدد الاختبارات المطلوب لمكافأة الموسم.',
-        'blocked' =>
-          'مش هينفع تكمل مع العضو ده لأن فيه حظر بينكم. شيل الحظر من قائمة المحظورين لو عايز ترجع تتواصل.',
-        'suspended' =>
-          'حسابك موقوف مؤقتًا من النشر والرسائل. تواصل مع الدعم لو شايف إن ده غلط.',
-        'edit_window_expired' =>
-          'عدّت دقيقتين على النشر، فالتعديل والحذف اتقفلوا زي الموقع بالظبط.',
-        'already_reported' =>
-          'بلغت عن ده قبل كده، والبلاغ وصل للإدارة ولسه قيد المراجعة.',
-        'conversation_not_found' =>
-          'المحادثة دي مش موجودة، يمكن اتحذفت. حدّث القائمة وجرّب تاني.',
-        'mock_pool_empty' =>
-          'لسه مفيش أسئلة عامة كفاية في المادة دي عشان نعمل امتحان. جرّب مادة تانية.',
-        'mock_already_scored' =>
-          'الامتحان ده اتسلّم واتصحح قبل كده. ابدأ امتحانًا جديدًا.',
-        'mock_expired' => 'وقت الامتحان ده خلص من زمان. ابدأ امتحانًا جديدًا.',
-        'duel_not_found' => 'كود التحدي مش صحيح. راجعه من صاحبك وجرّب تاني.',
-        'duel_unavailable' =>
-          'التحدي ده مش متاح دلوقتي: يا حد دخل قبلك، يا وقته خلص. اطلب كودًا جديدًا.',
-        'duel_limit' => 'وصلت لحد التحديات اليومي (٣ في اليوم). جرّب بكرة.',
-        'duel_self_join' =>
-          'ده التحدي بتاعك أنت. ابعت الكود لصاحبك عشان يدخل قصادك.',
-        'duel_not_participant' => 'أنت مش طرف في التحدي ده.',
-        'duel_not_active' =>
-          'التحدي ده مش شغال دلوقتي، يمكن خلص أو وقته انتهى.',
-        'duel_sequence' =>
-          'الإجابة دي اتسجلت أو جه دور سؤال تاني. حدّث التحدي وكمل.',
-        'teacher_forbidden' =>
-          'تقدم الطلاب بيظهر لصاحب الاختبار أو معلم الفصل بس.',
-        'handle_taken' => 'المعرف ده محجوز لعضو تاني. جرّب معرفًا مختلفًا.',
-        'handle_invalid' =>
-          'المعرف لازم يكون من ٣ لـ ٢٤ حرفًا إنجليزيًا صغيرًا أو رقمًا أو _.',
-        'referral_self' =>
-          'مش هينفع تحيل نفسك. ابعت كودك لصاحبك هو اللي يدخّله.',
-        'referral_already' =>
-          'سجّلت قبل كده مين دعاك، والإحالة بتتسجل مرة واحدة بس.',
-        'referral_cap' =>
-          'العضو ده وصل لحد الإحالات الشهر ده (٥). جرّب أول الشهر الجاي.',
-        'referral_not_found' => 'الكود ده مش معروف. راجعه من صاحبك وجرّب تاني.',
-        'season_full' => 'الموسم اكتمل عدد أعضائه. استنى الموسم الجاي.',
-        // «مذاكرتي» plan caps: the screen re-words these with the exact
-        // numbers from the hub payload (studyHubErrorMessage); this is
-        // the honest line when it cannot.
-        'study_subject_limit' =>
-          'وصلت لحد مواد الشهر في باقتك. رقّي باقتك عشان تضيف مواد أكتر، أو أرشف مادة خلصتها.',
-        'study_material_limit' =>
-          'وصلت لحد المحاضرات والسكاشن داخل المادة في باقتك. رقّي باقتك أو امسح عنصر قديم.',
-        'study_explanation_limit' =>
-          'وصلت لحد الشروحات المحفوظة داخل المادة في باقتك. رقّي باقتك أو امسح شرح قديم.',
-        'study_subject_over_plan' =>
-          'المادة دي برّه حد باقتك الحالية، فهي للقراءة بس دلوقتي. رقّي باقتك عشان ترجع تضيف فيها.',
-        'study_quiz_limit' =>
-          'وصلت لحد الاختبارات المرتبطة في باقتك. رقّي باقتك أو فك ارتباط اختبار قديم.',
-        _ => error.message,
-      }, transient: error.transient, code: error.code);
+      throw MobileSessionException(
+          switch (error.code ?? error.message) {
+            'not_available' =>
+              'القسم ده لسه بيتفعّل على السيرفر. جرّب تاني بعد شوية.',
+            'validation' => 'البيانات اللي اتبعتت مش صحيحة. راجعها وجرّب تاني.',
+            'not_found' => 'اللي بتدوّر عليه مش موجود، يمكن اتحذف أو اتغيّر.',
+            'forbidden' => 'العضو ده مخفي القسم ده عن الزوار.',
+            'conflict' => failure,
+            'rate_limited' => 'طلبات كتير في وقت قصير. استنى دقيقة وجرّب تاني.',
+            'plan_unavailable' =>
+              'الباقة دي مش متاحة دلوقتي. حدّث الصفحة وشوف الباقات المتاحة.',
+            'coupon_not_found' ||
+            'coupon_inactive' ||
+            'coupon_expired' ||
+            'coupon_used_up' ||
+            'coupon_not_for_plan' ||
+            'coupon_already_used' =>
+              couponReasonLabel(error.code ?? error.message),
+            'too_many_pending' =>
+              'عندك طلبات لسه قيد المراجعة. استنى نتيجتها الأول وبعدين ابعت طلب جديد.',
+            'trial_unavailable' =>
+              'العرض التجريبي مش متاح لحسابك دلوقتي: يا عندك اشتراك مدفوع شغال، يا استخدمت تجربة قبل كده، يا العرض وقف.',
+            'payment_unavailable' =>
+              'وجهات التحويل لسه مش مفعّلة في التطبيق. كمّل الطلب على الموقع دلوقتي.',
+            'receipt_required' =>
+              'لازم ترفق صورة إيصال التحويل (أو رقم العملية في المتجر) عشان الطلب يتراجع.',
+            'receipt_too_large' =>
+              'صورة الإيصال كبيرة زيادة. اختر صورة أصغر أو قصّها وجرّب تاني.',
+            'classroom_not_found' =>
+              'الفصل ده مش موجود، يمكن اتحذف. راجع الكود وجرّب تاني.',
+            'classroom_forbidden' =>
+              'مش مسموح لك تعمل كده في الفصل ده. دي صلاحية المعلم أو الأعضاء بس.',
+            'classroom_code_invalid' =>
+              'كود الفصل مش صحيح. راجعه من المعلم وجرّب تاني.',
+            'classroom_limit' =>
+              'وصلت لحد الفصول المسموح لحسابك. احذف فصل قديم أو استنى لبكرة.',
+            'classroom_messages_closed' =>
+              'المعلم قافل رسائل الطلاب في الفصل ده دلوقتي.',
+            'classroom_media_closed' =>
+              'المعلم قافل مشاركة الملفات على الطلاب في الفصل ده دلوقتي.',
+            'already_claimed' => 'المكافأة دي اتستلمت قبل كده.',
+            'challenge_incomplete' =>
+              'التحدي لسه ماكتملش. كمّلوا حل اختبارات الفصل الأول.',
+            'season_inactive' => 'الموسم ده مش شغال دلوقتي.',
+            'season_requirement' =>
+              'لسه ماكملتش عدد الاختبارات المطلوب لمكافأة الموسم.',
+            'blocked' =>
+              'مش هينفع تكمل مع العضو ده لأن فيه حظر بينكم. شيل الحظر من قائمة المحظورين لو عايز ترجع تتواصل.',
+            'suspended' =>
+              'حسابك موقوف مؤقتًا من النشر والرسائل. تواصل مع الدعم لو شايف إن ده غلط.',
+            'edit_window_expired' =>
+              'عدّت دقيقتين على النشر، فالتعديل والحذف اتقفلوا زي الموقع بالظبط.',
+            'already_reported' =>
+              'بلغت عن ده قبل كده، والبلاغ وصل للإدارة ولسه قيد المراجعة.',
+            'conversation_not_found' =>
+              'المحادثة دي مش موجودة، يمكن اتحذفت. حدّث القائمة وجرّب تاني.',
+            'mock_pool_empty' =>
+              'لسه مفيش أسئلة عامة كفاية في المادة دي عشان نعمل امتحان. جرّب مادة تانية.',
+            'mock_already_scored' =>
+              'الامتحان ده اتسلّم واتصحح قبل كده. ابدأ امتحانًا جديدًا.',
+            'mock_expired' =>
+              'وقت الامتحان ده خلص من زمان. ابدأ امتحانًا جديدًا.',
+            'duel_not_found' =>
+              'كود التحدي مش صحيح. راجعه من صاحبك وجرّب تاني.',
+            'duel_unavailable' =>
+              'التحدي ده مش متاح دلوقتي: يا حد دخل قبلك، يا وقته خلص. اطلب كودًا جديدًا.',
+            'duel_limit' => 'وصلت لحد التحديات اليومي (٣ في اليوم). جرّب بكرة.',
+            'duel_self_join' =>
+              'ده التحدي بتاعك أنت. ابعت الكود لصاحبك عشان يدخل قصادك.',
+            'duel_not_participant' => 'أنت مش طرف في التحدي ده.',
+            'duel_not_active' =>
+              'التحدي ده مش شغال دلوقتي، يمكن خلص أو وقته انتهى.',
+            'duel_sequence' =>
+              'الإجابة دي اتسجلت أو جه دور سؤال تاني. حدّث التحدي وكمل.',
+            'teacher_forbidden' =>
+              'تقدم الطلاب بيظهر لصاحب الاختبار أو معلم الفصل بس.',
+            'handle_taken' => 'المعرف ده محجوز لعضو تاني. جرّب معرفًا مختلفًا.',
+            'handle_invalid' =>
+              'المعرف لازم يكون من ٣ لـ ٢٤ حرفًا إنجليزيًا صغيرًا أو رقمًا أو _.',
+            'referral_self' =>
+              'مش هينفع تحيل نفسك. ابعت كودك لصاحبك هو اللي يدخّله.',
+            'referral_already' =>
+              'سجّلت قبل كده مين دعاك، والإحالة بتتسجل مرة واحدة بس.',
+            'referral_cap' =>
+              'العضو ده وصل لحد الإحالات الشهر ده (٥). جرّب أول الشهر الجاي.',
+            'referral_not_found' =>
+              'الكود ده مش معروف. راجعه من صاحبك وجرّب تاني.',
+            'season_full' => 'الموسم اكتمل عدد أعضائه. استنى الموسم الجاي.',
+            // «مذاكرتي» plan caps: the screen re-words these with the exact
+            // numbers from the hub payload (studyHubErrorMessage); this is
+            // the honest line when it cannot.
+            'study_subject_limit' =>
+              'وصلت لحد مواد الشهر في باقتك. رقّي باقتك عشان تضيف مواد أكتر، أو أرشف مادة خلصتها.',
+            'study_material_limit' =>
+              'وصلت لحد المحاضرات والسكاشن داخل المادة في باقتك. رقّي باقتك أو امسح عنصر قديم.',
+            'study_explanation_limit' =>
+              'وصلت لحد الشروحات المحفوظة داخل المادة في باقتك. رقّي باقتك أو امسح شرح قديم.',
+            'study_subject_over_plan' =>
+              'المادة دي برّه حد باقتك الحالية، فهي للقراءة بس دلوقتي. رقّي باقتك عشان ترجع تضيف فيها.',
+            'study_quiz_limit' =>
+              'وصلت لحد الاختبارات المرتبطة في باقتك. رقّي باقتك أو فك ارتباط اختبار قديم.',
+            _ => error.message,
+          },
+          transient: error.transient,
+          code: error.code);
     }
   }
 
@@ -1487,7 +1598,7 @@ class QuizSpaceRepository {
         .map(OfferModel.fromMap)
         .where((offer) => offer.slug.isNotEmpty)
         .toList(growable: false);
-    if ((currentUser?.uid ?? '') == ownerUid) {
+    if (ownerUid.isNotEmpty && (currentUser?.uid ?? '') == ownerUid) {
       _offersCache = (uid: ownerUid, at: DateTime.now(), offers: offers);
     }
     return offers;
@@ -1684,7 +1795,7 @@ class QuizSpaceRepository {
     final payload = await _invokeParity('billing_catalog',
         failure: 'تعذر تحميل الاشتراكات دلوقتي. جرّب تاني.');
     final catalog = BillingCatalog.fromPayload(payload);
-    if ((currentUser?.uid ?? '') == ownerUid) {
+    if (ownerUid.isNotEmpty && (currentUser?.uid ?? '') == ownerUid) {
       _billingCatalogCache = (
         uid: ownerUid,
         at: DateTime.now(),
@@ -2547,13 +2658,15 @@ class QuizSpaceRepository {
       String? readUpToCreatedAt,
       String? expectedUid}) async {
     _guardExpectedUid(expectedUid);
-    await _invokeParity('dm_mark_read', extra: {
-      'contact_id': contactId,
-      if (readUpToId != null && readUpToId.isNotEmpty)
-        'read_up_to_id': readUpToId,
-      if (readUpToCreatedAt != null && readUpToCreatedAt.isNotEmpty)
-        'read_up_to_created_at': readUpToCreatedAt,
-    }, failure: 'تعذر تحديث حالة القراءة دلوقتي.');
+    await _invokeParity('dm_mark_read',
+        extra: {
+          'contact_id': contactId,
+          if (readUpToId != null && readUpToId.isNotEmpty)
+            'read_up_to_id': readUpToId,
+          if (readUpToCreatedAt != null && readUpToCreatedAt.isNotEmpty)
+            'read_up_to_created_at': readUpToCreatedAt,
+        },
+        failure: 'تعذر تحديث حالة القراءة دلوقتي.');
   }
 
   Future<void> deleteDm(String messageId) async {
@@ -2896,8 +3009,7 @@ class QuizSpaceRepository {
         return null;
       }
     }();
-    return GameRunTicket(
-        game: game, ownerUid: ownerUid, sessionId: sessionId);
+    return GameRunTicket(game: game, ownerUid: ownerUid, sessionId: sessionId);
   }
 
   /// Records a finished run and returns what the database paid for it. The
@@ -3015,8 +3127,8 @@ class QuizSpaceRepository {
     final starsFuture = starsLeg();
     final (play, playError) = await claimFuture;
     final (award, awardError) = await starsFuture;
-    final stillQueued = play?.reason == 'queued_offline' ||
-        award?['queued_offline'] == true;
+    final stillQueued =
+        play?.reason == 'queued_offline' || award?['queued_offline'] == true;
     if (stillQueued &&
         ownerUid != null &&
         ownerUid.isNotEmpty &&
@@ -3045,8 +3157,7 @@ class QuizSpaceRepository {
       'score': score,
       if (clientEventKey != null && clientEventKey.isNotEmpty)
         'client_event_key': clientEventKey,
-      if (sessionId != null && sessionId.isNotEmpty)
-        'session_id': sessionId,
+      if (sessionId != null && sessionId.isNotEmpty) 'session_id': sessionId,
     });
     final play = _asMap(payload['play']);
     if (play == null) {
@@ -3094,13 +3205,12 @@ class QuizSpaceRepository {
   /// Trades [stars] for coins at the store's fixed rate.
   Future<StarExchangeResult> exchangeStarsForCoins(int stars,
       {String? clientRequestId}) async {
-    final payload = await _invokeMobileSession(
-        action: 'exchange_stars_for_coins',
-        extra: {
-          'stars': stars,
-          if (clientRequestId != null && clientRequestId.isNotEmpty)
-            'client_request_id': clientRequestId,
-        });
+    final payload =
+        await _invokeMobileSession(action: 'exchange_stars_for_coins', extra: {
+      'stars': stars,
+      if (clientRequestId != null && clientRequestId.isNotEmpty)
+        'client_request_id': clientRequestId,
+    });
     final exchange = _asMap(payload['exchange']);
     if (exchange == null) {
       throw const MobileSessionException(
@@ -3127,13 +3237,12 @@ class QuizSpaceRepository {
   /// writes the inventory row the site writes.
   Future<StorePurchase> purchaseStoreItem(String itemId,
       {String? clientRequestId}) async {
-    final payload = await _invokeMobileSession(
-        action: 'store_purchase_item',
-        extra: {
-          'item_id': itemId,
-          if (clientRequestId != null && clientRequestId.isNotEmpty)
-            'client_request_id': clientRequestId,
-        });
+    final payload =
+        await _invokeMobileSession(action: 'store_purchase_item', extra: {
+      'item_id': itemId,
+      if (clientRequestId != null && clientRequestId.isNotEmpty)
+        'client_request_id': clientRequestId,
+    });
     final purchase = _asMap(payload['purchase']);
     if (purchase == null) {
       throw const MobileSessionException(
@@ -3234,6 +3343,7 @@ class QuizSpaceRepository {
   }
 
   Future<void> signIn({required String email, required String password}) async {
+    final previousUid = _currentUid;
     final credential =
         await firebase.FirebaseAuth.instance.signInWithEmailAndPassword(
       email: email.trim(),
@@ -3251,11 +3361,14 @@ class QuizSpaceRepository {
         kind: MobileAuthNoticeKind.error,
       );
       await firebase.FirebaseAuth.instance.signOut();
+      await _dropReplacedAccountState(previousUid, null);
       throw firebase.FirebaseAuthException(code: 'email-not-verified');
     }
+    await _dropReplacedAccountState(previousUid, user.uid);
   }
 
   Future<void> signUp({required String email, required String password}) async {
+    final previousUid = _currentUid;
     final normalizedEmail = email.trim();
     final credential =
         await firebase.FirebaseAuth.instance.createUserWithEmailAndPassword(
@@ -3271,6 +3384,10 @@ class QuizSpaceRepository {
       try {
         await firebase.FirebaseAuth.instance.signOut();
       } catch (_) {}
+      // Creating the account displaced any session that was
+      // standing; its role/gate/device state must not survive for
+      // the next holder, even when sending the mail failed.
+      await _dropReplacedAccountState(previousUid, null);
     }
     _pendingAuthNotice = MobileAuthNotice(
       email: normalizedEmail,
@@ -3281,6 +3398,7 @@ class QuizSpaceRepository {
   }
 
   Future<void> signInWithGoogle() async {
+    final previousUid = _currentUid;
     if (!_googleInitialized) {
       const defined = String.fromEnvironment('GOOGLE_SERVER_CLIENT_ID');
       final serverClientId = defined.isEmpty
@@ -3298,7 +3416,9 @@ class QuizSpaceRepository {
     }
 
     final credential = firebase.GoogleAuthProvider.credential(idToken: idToken);
-    await firebase.FirebaseAuth.instance.signInWithCredential(credential);
+    final signedIn =
+        await firebase.FirebaseAuth.instance.signInWithCredential(credential);
+    await _dropReplacedAccountState(previousUid, signedIn.user?.uid);
   }
 
   /// Device copies of account state, dropped on sign-out. Run twice:
@@ -3352,6 +3472,23 @@ class QuizSpaceRepository {
       // Clearing must never trap someone in an account they asked to leave;
       // the uid-scoped profile read still refuses another account's copy.
     }
+  }
+
+  /// A different account just replaced [previousUid] without a
+  /// sign-out in between (a direct sign-in switch, an unverified
+  /// sign-in signing itself back out, a sign-up displacing the
+  /// session): the previous holder's confirmed role, platform gate
+  /// and device copies leave with it, exactly as on sign-out,
+  /// instead of surviving for the next holder to inherit. The shell
+  /// also revokes on the auth change; the repository does not rely
+  /// on a listener being mounted to keep roles account-scoped.
+  Future<void> _dropReplacedAccountState(
+      String? previousUid, String? nextUid) async {
+    if (previousUid == null || previousUid.isEmpty || previousUid == nextUid) {
+      return;
+    }
+    revokeAdminAccess(nextUid ?? '');
+    await _clearAccountDeviceState(uid: previousUid);
   }
 
   Future<void> signOut() async {
@@ -3450,11 +3587,11 @@ class QuizSpaceRepository {
   /// account that is no longer signed in is dropped: it must not hand
   /// the previous account's role to whoever holds the phone now.
   void noteAdminAccess(String uid, bool isAdmin) {
-    final current = _currentUid;
-    if (uid.isNotEmpty &&
-        current != null &&
-        current.isNotEmpty &&
-        current != uid) {
+    // Fail closed once auth is ready (see [roleAnswerApplies]): a
+    // late answer landing after sign-out, or stamped with no account
+    // at all, must not resurrect the previous holder's admin access.
+    if (!roleAnswerApplies(
+        answerUid: uid, currentUid: _currentUid, authReady: _authReady)) {
       return;
     }
     adminAccess.value = (uid: uid, isAdmin: isAdmin, confirmed: true);
@@ -3469,26 +3606,23 @@ class QuizSpaceRepository {
   /// The confirmed role for the signed-in account, or null when no
   /// server answer for this account has landed yet. Doors that open
   /// admin screens read this, never a cached profile.
-  bool? get confirmedAdminAccess {
-    final state = adminAccess.value;
-    if (state == null || !state.confirmed) return null;
-    final current = _currentUid;
-    if (state.uid.isNotEmpty &&
-        current != null &&
-        current.isNotEmpty &&
-        state.uid != current) {
-      return null;
-    }
-    return state.isAdmin;
-  }
+  bool? get confirmedAdminAccess => confirmedAdminFor(
+      state: adminAccess.value, currentUid: _currentUid, authReady: _authReady);
 
   /// The last platform gate bootstrap (or [loadPlatformGate]) reported
   /// for the currently signed-in account. Null until the first read
   /// lands for this account; the shell fails closed on a bootstrap
   /// failure that is not a plain loss of connection.
   PlatformGate? get lastPlatformGate {
-    final uid = _currentUid;
-    if (uid != null && uid.isNotEmpty && _platformGateUid != uid) {
+    // Signed out is not "whoever the gate described": once auth is
+    // ready the gate answers only for the account it was read for,
+    // so a previous admin's maintenance bypass (or a previous
+    // member's suspension) cannot be handed to a signed-out phone or
+    // the next holder.
+    if (!roleAnswerApplies(
+        answerUid: _platformGateUid ?? '',
+        currentUid: _currentUid,
+        authReady: _authReady)) {
       return null;
     }
     return _platformGate;
@@ -3519,6 +3653,15 @@ class QuizSpaceRepository {
           'تعذر التأكد من حالة المنصة دلوقتي. جرّب تاني.');
     }
     final parsed = PlatformGate.fromMap(gate);
+    if (uid != null && uid.isNotEmpty && _currentUid != uid) {
+      // The account changed while the gate was being read: this
+      // answer describes the previous holder, and returning it would
+      // let the new account's shell apply the old one's admin bypass
+      // or suspension. The new account reads its own gate.
+      throw const MobileSessionException(
+          'تبدّل الحساب أثناء التأكد من حالة المنصة. جرّب تاني.',
+          transient: true);
+    }
     _rememberPlatformGate(parsed, uid);
     if (uid != null && uid.isNotEmpty) noteAdminAccess(uid, parsed.isAdmin);
     return parsed;
@@ -3654,7 +3797,28 @@ class QuizSpaceRepository {
       throw const MobileSessionException(
           'بيانات الحساب غير مكتملة. حاول مرة أخرى.');
     }
-    if (uid != null && uid.isNotEmpty) noteAdminAccess(uid, profile.isAdmin);
+    if (uid != null && uid.isNotEmpty && _currentUid != uid) {
+      // The account changed while this profile was being read.
+      // Returning it would draw the previous holder's plan, admin
+      // flag and suspension for the new account — and callers that
+      // re-note the role under the current uid would hand the old
+      // account's admin access to whoever signed in next. The new
+      // account reads its own profile.
+      throw const MobileSessionException(
+          'تبدّل الحساب أثناء تحميل بيانات الحساب. جرّب تاني.',
+          transient: true);
+    }
+    if (uid != null && uid.isNotEmpty) {
+      noteAdminAccess(uid, profile.isAdmin);
+      // The profile just read is the freshest role answer: fold it
+      // into the remembered gate so a demotion (or a fresh
+      // suspension) also ends the maintenance/suspension bypass a
+      // gate copy read moments earlier still carried.
+      if (_platformGateUid == uid && _platformGate != null) {
+        _platformGate = _platformGate!.copyWith(
+            isAdmin: profile.isAdmin, isSuspended: profile.isSuspended);
+      }
+    }
     // The device keeps what the server just said, so the next cold start has
     // something true to draw while it asks again.
     final envelope = _asMap(payload['profile']);
@@ -3742,8 +3906,7 @@ class QuizSpaceRepository {
         if (balance.points != null) snapshot['points'] = balance.points;
       },
       () async {
-        snapshot['unread_notifications'] =
-            await loadUnreadNotificationCount();
+        snapshot['unread_notifications'] = await loadUnreadNotificationCount();
         snapshotLanded++;
       },
       () async {
@@ -3798,6 +3961,18 @@ class QuizSpaceRepository {
   Future<ProfileModel?> cachedOwnProfile() async {
     final stored = await _profileStore.load(ownerUid: _currentUid);
     if (stored == null) return null;
+    // The account may have switched while the device copy was being
+    // read: a copy stamped for another holder (its plan, admin flag
+    // and suspension included) never answers for this one. A copy
+    // with no stamp is the cold-start shape and stands.
+    final ownerUid = (stored['owner_uid'] ?? '').toString().trim();
+    final current = _currentUid;
+    if (ownerUid.isNotEmpty &&
+        current != null &&
+        current.isNotEmpty &&
+        ownerUid != current) {
+      return null;
+    }
     return _profileFromPayload(stored);
   }
 
@@ -3805,9 +3980,13 @@ class QuizSpaceRepository {
     final appUid = (payload['app_user_uid'] ?? '').toString().trim();
     final envelope = _asMap(payload['profile']);
     if (appUid.isEmpty || envelope == null) return null;
+    final user = _asMap(envelope['user']) ?? <String, dynamic>{};
+    // A user row naming a different account must not lend its
+    // admin/premium/suspension flags to this one.
+    if (!profileRowMatchesAccount(appUid, user)) return null;
     return ProfileModel.fromMaps(
       id: appUid,
-      user: _asMap(envelope['user']) ?? <String, dynamic>{},
+      user: user,
       quizzes: _asListOfMaps(envelope['quizzes']),
       completions: _asListOfMaps(envelope['completions']),
     );
@@ -3828,10 +4007,14 @@ class QuizSpaceRepository {
         return cached.quizzes;
       }
     }
+    // Captured before the read, like the offers/catalog stamps: a
+    // copy stamped with whoever is signed in when it lands would
+    // serve the previous account's list to the next holder.
+    final ownerUid = _currentUid ?? '';
     final quizzes = await loadPublicQuizzes(limit: 40, offset: offset);
-    if (offset == 0) {
+    if (offset == 0 && ownerUid.isNotEmpty && (_currentUid ?? '') == ownerUid) {
       _categoryQuizzesCache =
-          (uid: currentUser?.uid ?? '', at: DateTime.now(), quizzes: quizzes);
+          (uid: ownerUid, at: DateTime.now(), quizzes: quizzes);
     }
     return quizzes;
   }
@@ -4528,8 +4711,7 @@ class QuizSpaceRepository {
     }
     final queuedAtMs = DateTime.now().millisecondsSinceEpoch;
     if (!isDaily &&
-        (ConnectivityService.instance.isOffline ||
-            _accountChanged(ownerUid))) {
+        (ConnectivityService.instance.isOffline || _accountChanged(ownerUid))) {
       if (queued) {
         return _provisionalQuizResult(
             quizId: normalizedQuizId,
@@ -4610,17 +4792,22 @@ class QuizSpaceRepository {
     String feedback = '',
     String? ownerUid,
   }) {
-    return _enqueueOffline('quiz_attempt', {
-      'quiz_id': quizId,
-      'answers': answers,
-      'client_attempt_key': attemptKey,
-      if (rating != null) 'rating': rating,
-      if (feedback.trim().isNotEmpty) 'feedback': feedback.trim(),
-      'essay_answers': {
-        for (final entry in essayAnswers.entries) '${entry.key}': entry.value,
-      },
-      'dedupe_key': 'quiz_attempt_$attemptKey',
-    }, ownerUid: ownerUid, flushNow: false);
+    return _enqueueOffline(
+        'quiz_attempt',
+        {
+          'quiz_id': quizId,
+          'answers': answers,
+          'client_attempt_key': attemptKey,
+          if (rating != null) 'rating': rating,
+          if (feedback.trim().isNotEmpty) 'feedback': feedback.trim(),
+          'essay_answers': {
+            for (final entry in essayAnswers.entries)
+              '${entry.key}': entry.value,
+          },
+          'dedupe_key': 'quiz_attempt_$attemptKey',
+        },
+        ownerUid: ownerUid,
+        flushNow: false);
   }
 
   /// The provisional local result for a queued attempt, so the
@@ -4690,8 +4877,7 @@ class QuizSpaceRepository {
     if (completion == null) {
       // Missing completion field: a truncated/stumbling reply, not
       // a verdict — the queued attempt retries uncounted.
-      throw const MobileSessionException('تعذر حفظ المحاولة.',
-          transient: true);
+      throw const MobileSessionException('تعذر حفظ المحاولة.', transient: true);
     }
     return completion;
   }
@@ -5104,16 +5290,18 @@ class QuizSpaceRepository {
     int sortOrder = 0,
     bool archived = false,
   }) async {
-    await _invokeParity('study_subject_upsert', extra: {
-      'subject_id': subjectId,
-      'name': name.trim(),
-      'target_month': targetMonth,
-      'exam_date': examDate,
-      'color_key': colorKey,
-      'icon_key': iconKey,
-      'sort_order': sortOrder,
-      'archived': archived,
-    }, failure: 'تعذر حفظ المادة دلوقتي. جرّب تاني.');
+    await _invokeParity('study_subject_upsert',
+        extra: {
+          'subject_id': subjectId,
+          'name': name.trim(),
+          'target_month': targetMonth,
+          'exam_date': examDate,
+          'color_key': colorKey,
+          'icon_key': iconKey,
+          'sort_order': sortOrder,
+          'archived': archived,
+        },
+        failure: 'تعذر حفظ المادة دلوقتي. جرّب تاني.');
   }
 
   Future<void> deleteStudySubject(String subjectId) async {
@@ -5133,14 +5321,16 @@ class QuizSpaceRepository {
     String? sourceRef,
     String? note,
   }) async {
-    await _invokeParity('study_material_add', extra: {
-      'subject_id': subjectId.trim(),
-      'material_type': materialType.wire,
-      'kind': kind,
-      'title': title.trim(),
-      'source_ref': sourceRef,
-      'note': note,
-    }, failure: 'تعذر إضافة العنصر دلوقتي. جرّب تاني.');
+    await _invokeParity('study_material_add',
+        extra: {
+          'subject_id': subjectId.trim(),
+          'material_type': materialType.wire,
+          'kind': kind,
+          'title': title.trim(),
+          'source_ref': sourceRef,
+          'note': note,
+        },
+        failure: 'تعذر إضافة العنصر دلوقتي. جرّب تاني.');
   }
 
   /// Edits a material in place (title/type/kind/ref/note); its
@@ -5153,14 +5343,16 @@ class QuizSpaceRepository {
     String? sourceRef,
     String? note,
   }) async {
-    await _invokeParity('study_material_update', extra: {
-      'material_id': materialId.trim(),
-      'material_type': materialType.wire,
-      'kind': kind,
-      'title': title.trim(),
-      'source_ref': sourceRef,
-      'note': note,
-    }, failure: 'تعذر تعديل العنصر دلوقتي. جرّب تاني.');
+    await _invokeParity('study_material_update',
+        extra: {
+          'material_id': materialId.trim(),
+          'material_type': materialType.wire,
+          'kind': kind,
+          'title': title.trim(),
+          'source_ref': sourceRef,
+          'note': note,
+        },
+        failure: 'تعذر تعديل العنصر دلوقتي. جرّب تاني.');
   }
 
   Future<void> deleteStudyMaterial(String materialId) async {
@@ -5175,30 +5367,36 @@ class QuizSpaceRepository {
     required String materialId,
     required bool completed,
   }) async {
-    await _invokeParity('study_material_set_completed', extra: {
-      'material_id': materialId.trim(),
-      'completed': completed,
-    }, failure: 'تعذر حفظ علامة الإكمال دلوقتي. جرّب تاني.');
+    await _invokeParity('study_material_set_completed',
+        extra: {
+          'material_id': materialId.trim(),
+          'completed': completed,
+        },
+        failure: 'تعذر حفظ علامة الإكمال دلوقتي. جرّب تاني.');
   }
 
   Future<void> linkStudyMaterialQuiz({
     required String materialId,
     required String quizId,
   }) async {
-    await _invokeParity('study_material_quiz_link', extra: {
-      'material_id': materialId.trim(),
-      'quiz_id': quizId.trim(),
-    }, failure: 'تعذر ربط الاختبار دلوقتي. جرّب تاني.');
+    await _invokeParity('study_material_quiz_link',
+        extra: {
+          'material_id': materialId.trim(),
+          'quiz_id': quizId.trim(),
+        },
+        failure: 'تعذر ربط الاختبار دلوقتي. جرّب تاني.');
   }
 
   Future<void> unlinkStudyMaterialQuiz({
     required String materialId,
     required String quizId,
   }) async {
-    await _invokeParity('study_material_quiz_unlink', extra: {
-      'material_id': materialId.trim(),
-      'quiz_id': quizId.trim(),
-    }, failure: 'تعذر فك ارتباط الاختبار دلوقتي. جرّب تاني.');
+    await _invokeParity('study_material_quiz_unlink',
+        extra: {
+          'material_id': materialId.trim(),
+          'quiz_id': quizId.trim(),
+        },
+        failure: 'تعذر فك ارتباط الاختبار دلوقتي. جرّب تاني.');
   }
 
   // --- Study-hub file upload: the worker reserves a material + signed
@@ -5270,8 +5468,8 @@ class QuizSpaceRepository {
         await request.flush().catchError((Object _) {});
       }
       final response = await request.close().timeout(
-        const Duration(seconds: 120),
-      );
+            const Duration(seconds: 120),
+          );
       await response.drain<void>();
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw const MobileSessionException(
@@ -5326,7 +5524,7 @@ class QuizSpaceRepository {
   /// 10 MiB the upload enforced, so a corrupt/oversized object is
   /// refused instead of ballooning memory.
   Future<({StudyFileDownloadInfo info, List<int> bytes})>
-  downloadStudyFileBytes(String materialId) async {
+      downloadStudyFileBytes(String materialId) async {
     final info = await studyFileDownloadUrl(materialId);
     if (info.sizeBytes > 10 * 1024 * 1024) {
       throw const MobileSessionException(
@@ -5341,8 +5539,8 @@ class QuizSpaceRepository {
           .getUrl(Uri.parse(info.url))
           .timeout(const Duration(seconds: 15));
       final response = await request.close().timeout(
-        const Duration(seconds: 120),
-      );
+            const Duration(seconds: 120),
+          );
       if (response.statusCode < 200 || response.statusCode >= 300) {
         await response.drain<void>();
         throw const MobileSessionException(
@@ -5398,9 +5596,7 @@ class QuizSpaceRepository {
     try {
       // Bounded: a hung token refresh used to wedge the outbox
       // flush forever (_flushing never released, no retry timer).
-      token = await user
-          .getIdToken(true)
-          .timeout(const Duration(seconds: 10));
+      token = await user.getIdToken(true).timeout(const Duration(seconds: 10));
     } catch (_) {
       throw const MobileSessionException(
         'تعذر تأمين الجلسة. تحقق من الإنترنت وسجّل الدخول مرة أخرى لو استمرت المشكلة.',
@@ -5419,9 +5615,8 @@ class QuizSpaceRepository {
       final endpoint = Uri.parse(
         '${_studyWorkerUrl.replaceFirst(RegExp(r'/+$'), '')}$path',
       );
-      final request = await client
-          .postUrl(endpoint)
-          .timeout(const Duration(seconds: 10));
+      final request =
+          await client.postUrl(endpoint).timeout(const Duration(seconds: 10));
       await attachWorkerDeviceHeaders(request.headers);
       request.headers
         ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
@@ -5429,8 +5624,8 @@ class QuizSpaceRepository {
         ..set(HttpHeaders.acceptHeader, 'application/json');
       request.add(utf8.encode(jsonEncode(body)));
       final response = await request.close().timeout(
-        const Duration(seconds: 60),
-      );
+            const Duration(seconds: 60),
+          );
       final raw = await response
           .transform(utf8.decoder)
           .join()
@@ -5446,16 +5641,16 @@ class QuizSpaceRepository {
       }
       if (response.statusCode < 200 || response.statusCode >= 300) {
         final code = (payload['code'] ?? '').toString().trim();
-        final serverMessage = (payload['message'] ?? payload['error'] ?? '')
-            .toString()
-            .trim();
+        final serverMessage =
+            (payload['message'] ?? payload['error'] ?? '').toString().trim();
         final arabic = RegExp(r'[\u0600-\u06FF]').hasMatch(serverMessage);
         throw MobileSessionException(
           arabic
               ? serverMessage
               : switch (response.statusCode) {
                   401 => 'انتهت الجلسة. سجّل الدخول مرة أخرى.',
-                  404 || 410 =>
+                  404 ||
+                  410 =>
                     'الملف ده مش محفوظ دلوقتي — يمكن مدة حفظه خلصت. ارفعه تاني من تعديل العنصر.',
                   413 =>
                     'حجم الملف لازم يكون 10 ميجابايت أو أقل. اضغطه أو ارفع جزءًا منه.',
@@ -5482,7 +5677,6 @@ class QuizSpaceRepository {
     }
   }
 
-
   /// Saves an explanation Cosmo already produced (generation stays on
   /// the Cosmo gateway and counts against its daily limit), attached
   /// to its material.
@@ -5493,13 +5687,15 @@ class QuizSpaceRepository {
     required String bodyMd,
     String sourceKind = 'cosmo',
   }) async {
-    await _invokeParity('study_explanation_add', extra: {
-      'subject_id': subjectId.trim(),
-      'material_id': materialId,
-      'title': title.trim(),
-      'body_md': bodyMd,
-      'source_kind': sourceKind,
-    }, failure: 'تعذر حفظ الشرح دلوقتي. جرّب تاني.');
+    await _invokeParity('study_explanation_add',
+        extra: {
+          'subject_id': subjectId.trim(),
+          'material_id': materialId,
+          'title': title.trim(),
+          'body_md': bodyMd,
+          'source_kind': sourceKind,
+        },
+        failure: 'تعذر حفظ الشرح دلوقتي. جرّب تاني.');
   }
 
   Future<void> deleteStudyExplanation(String explanationId) async {
@@ -5513,11 +5709,13 @@ class QuizSpaceRepository {
     required String focus,
     int? goalQuizzes,
   }) async {
-    await _invokeParity('study_month_focus_set', extra: {
-      'month': month,
-      'focus': focus.trim(),
-      'goal_quizzes': goalQuizzes,
-    }, failure: 'تعذر حفظ تركيز الشهر دلوقتي. جرّب تاني.');
+    await _invokeParity('study_month_focus_set',
+        extra: {
+          'month': month,
+          'focus': focus.trim(),
+          'goal_quizzes': goalQuizzes,
+        },
+        failure: 'تعذر حفظ تركيز الشهر دلوقتي. جرّب تاني.');
   }
 
   /// The one door to the session function. Reads on [_readActions]
@@ -5560,9 +5758,7 @@ class QuizSpaceRepository {
     try {
       // Bounded: a hung token refresh used to wedge the outbox
       // flush forever (_flushing never released, no retry timer).
-      token = await user
-          .getIdToken(true)
-          .timeout(const Duration(seconds: 10));
+      token = await user.getIdToken(true).timeout(const Duration(seconds: 10));
     } on TimeoutException {
       // The token fetch hung and the bound above cut it: nothing
       // was sent, so this is a plain uncounted retry for the
@@ -5614,12 +5810,10 @@ class QuizSpaceRepository {
       // here wedged the flush exactly the same way. A timeout
       // lands in the TimeoutException mapping below (uncounted
       // retry), releasing the flush and arming its retry timer.
-      final deviceId = await securityApi
-          .deviceId()
-          .timeout(const Duration(seconds: 5));
-      final deviceSessionToken = await securityApi
-          .sessionToken()
-          .timeout(const Duration(seconds: 5));
+      final deviceId =
+          await securityApi.deviceId().timeout(const Duration(seconds: 5));
+      final deviceSessionToken =
+          await securityApi.sessionToken().timeout(const Duration(seconds: 5));
       request.add(utf8.encode(jsonEncode({
         'action': action,
         if (quizId != null) 'quiz_id': quizId,

@@ -34,7 +34,7 @@ class _CommunityScreenState extends State<CommunityScreen> {
   bool _failed = false;
   bool _loadingMore = false;
   bool _isAdmin = false;
-  bool _blocksAvailable = true;
+  bool _blocksAvailable = false;
   String? _cursorCreatedAt;
   String? _cursorId;
   String _ownName = '';
@@ -42,6 +42,14 @@ class _CommunityScreenState extends State<CommunityScreen> {
   String _ownFrameId = '';
   DateTime _now = DateTime.now();
   final Set<String> _reacting = {};
+
+  /// Posts with a delete/report/block/insights action in flight.
+  final Set<String> _acting = {};
+
+  /// Only the newest feed load may land; a load-more that started
+  /// before a refresh must not append its stale page (or its older
+  /// admin answer) over the refreshed feed.
+  int _loadGeneration = 0;
 
   @override
   void initState() {
@@ -65,6 +73,11 @@ class _CommunityScreenState extends State<CommunityScreen> {
     final confirmed = widget.repository.confirmedAdminAccess;
     if (!mounted || confirmed == null || confirmed == _isAdmin) return;
     setState(() => _isAdmin = confirmed);
+    // Per-post canEdit/canDelete/viewsCount are role snapshots from
+    // load time: a demotion must drop admin delete doors on other
+    // members' posts at once, and a promotion must gain them, so
+    // refresh the feed silently behind the current one.
+    _load(silent: true);
   }
 
   Future<void> _loadOwn() async {
@@ -81,8 +94,9 @@ class _CommunityScreenState extends State<CommunityScreen> {
     }
   }
 
-  Future<void> _load() async {
-    if (mounted) {
+  Future<void> _load({bool silent = false}) async {
+    final generation = ++_loadGeneration;
+    if (mounted && !silent) {
       setState(() {
         _loading = true;
         _failed = false;
@@ -91,7 +105,7 @@ class _CommunityScreenState extends State<CommunityScreen> {
     }
     try {
       final page = await widget.repository.loadCommunityFeed();
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _posts = page.posts;
         _isAdmin = page.isAdmin;
@@ -100,21 +114,26 @@ class _CommunityScreenState extends State<CommunityScreen> {
         _cursorId = page.nextCursorId;
       });
     } catch (_) {
-      if (mounted) setState(() => _failed = true);
+      if (mounted && generation == _loadGeneration && !silent) {
+        setState(() => _failed = true);
+      }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && generation == _loadGeneration && !silent) {
+        setState(() => _loading = false);
+      }
     }
   }
 
   Future<void> _loadMore() async {
     if (_loadingMore || _cursorId == null || _cursorCreatedAt == null) return;
+    final generation = _loadGeneration;
     setState(() => _loadingMore = true);
     try {
       final page = await widget.repository.loadCommunityFeed(
         cursorCreatedAt: _cursorCreatedAt,
         cursorId: _cursorId,
       );
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       final known = _posts.map((post) => post.id).toSet();
       setState(() {
         _posts = [
@@ -202,6 +221,10 @@ class _CommunityScreenState extends State<CommunityScreen> {
   }
 
   Future<bool> _edit(CommunityPost post, String text) async {
+    if (!post.canEditAt(DateTime.now(), isAdmin: _isAdmin)) {
+      _notice('انتهت مهلة تعديل المنشور، التعديل متاح خلال دقيقتين من النشر.');
+      return false;
+    }
     try {
       final updated =
           await widget.repository.updateCommunityPost(post.id, text);
@@ -223,6 +246,18 @@ class _CommunityScreenState extends State<CommunityScreen> {
   }
 
   Future<void> _delete(CommunityPost post) async {
+    if (!post.canDeleteAt(DateTime.now(), isAdmin: _isAdmin) ||
+        !_acting.add('delete-${post.id}')) {
+      return;
+    }
+    try {
+      await _deleteConfirmed(post);
+    } finally {
+      _acting.remove('delete-${post.id}');
+    }
+  }
+
+  Future<void> _deleteConfirmed(CommunityPost post) async {
     final confirmed = await confirmSocialDelete(
       context,
       title: 'حذف المنشور؟',
@@ -247,6 +282,17 @@ class _CommunityScreenState extends State<CommunityScreen> {
   }
 
   Future<void> _report(CommunityPost post) async {
+    if (post.isMine || !_blocksAvailable || !_acting.add('report-${post.id}')) {
+      return;
+    }
+    try {
+      await _reportChosen(post);
+    } finally {
+      _acting.remove('report-${post.id}');
+    }
+  }
+
+  Future<void> _reportChosen(CommunityPost post) async {
     final choice = await showReportSheet(context, title: 'الإبلاغ عن المنشور');
     if (choice == null || !mounted) return;
     try {
@@ -265,6 +311,17 @@ class _CommunityScreenState extends State<CommunityScreen> {
   }
 
   Future<void> _block(CommunityPost post) async {
+    if (post.isMine || !_blocksAvailable || !_acting.add('block-${post.id}')) {
+      return;
+    }
+    try {
+      await _blockConfirmed(post);
+    } finally {
+      _acting.remove('block-${post.id}');
+    }
+  }
+
+  Future<void> _blockConfirmed(CommunityPost post) async {
     final confirmed = await confirmBlockChange(
       context,
       memberName: post.authorName,
@@ -296,6 +353,9 @@ class _CommunityScreenState extends State<CommunityScreen> {
   }
 
   Future<void> _openInsights(CommunityPost post) async {
+    // Admin-only at action time too: a demotion since the feed
+    // loaded must close this door even if a stale button remains.
+    if (!_isAdmin || !_acting.add('insights-${post.id}')) return;
     try {
       final insights = await widget.repository.loadCommunityInsights(post.id);
       if (!mounted) return;
@@ -308,6 +368,8 @@ class _CommunityScreenState extends State<CommunityScreen> {
         _notice(_errorText(
             error, 'تعذر تحميل إحصائيات المشاهدات دلوقتي. جرّب تاني.'));
       }
+    } finally {
+      _acting.remove('insights-${post.id}');
     }
   }
 
@@ -438,6 +500,9 @@ class _CommunityViewState extends State<CommunityView> {
   }
 
   Future<void> _postActions(CommunityPost post) async {
+    // Expiry is judged at tap time, not load time: the feed can sit
+    // open past the owner's 2-minute window.
+    final now = DateTime.now();
     final action = await showSocialActions(
       context,
       title: post.isMine ? 'منشورك' : 'منشور ${post.authorName}',
@@ -449,14 +514,14 @@ class _CommunityViewState extends State<CommunityView> {
             label: 'عرض ملف العضو',
             danger: false,
           ),
-        if (post.canEdit)
+        if (post.canEditAt(now, isAdmin: widget.isAdmin))
           (
             key: 'edit',
             icon: Icons.edit_outlined,
             label: 'تعديل المنشور',
             danger: false,
           ),
-        if (post.canDelete)
+        if (post.canDeleteAt(now, isAdmin: widget.isAdmin))
           (
             key: 'delete',
             icon: Icons.delete_outline_rounded,
@@ -900,7 +965,9 @@ class _PostCard extends StatelessWidget {
               post.text,
               style: QsType.body(t).copyWith(height: 1.75, fontSize: 15),
             ),
-          if (post.isMine && post.canEdit) ...[
+          if (post.isMine &&
+              !isAdmin &&
+              post.canEditAt(now, isAdmin: isAdmin)) ...[
             const SizedBox(height: QsSpace.xs),
             Row(
               children: [

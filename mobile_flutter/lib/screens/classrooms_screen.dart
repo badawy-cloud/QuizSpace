@@ -41,6 +41,11 @@ class _ClassroomsScreenState extends State<ClassroomsScreen> {
   List<ClassroomSummary> _classrooms = const [];
   bool _loading = true;
   String? _error;
+  bool _sheetOpen = false;
+
+  /// Only the newest list load may land, so a slow earlier response
+  /// cannot resurrect classrooms (or roles) a newer one dropped.
+  int _loadGeneration = 0;
 
   @override
   void initState() {
@@ -54,7 +59,21 @@ class _ClassroomsScreenState extends State<ClassroomsScreen> {
     }
   }
 
+  @override
+  void didUpdateWidget(ClassroomsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // A fresh join link landing on the already-alive screen opens
+    // its sheet too, not only the code the screen was born with.
+    final code = widget.initialJoinCode?.trim() ?? '';
+    if (code.isNotEmpty && code != (oldWidget.initialJoinCode?.trim() ?? '')) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _openJoinSheet(initialCode: code);
+      });
+    }
+  }
+
   Future<void> _load() async {
+    final generation = ++_loadGeneration;
     if (mounted) {
       setState(() {
         _loading = true;
@@ -63,19 +82,23 @@ class _ClassroomsScreenState extends State<ClassroomsScreen> {
     }
     try {
       final classrooms = await widget.repository.loadClassrooms();
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() => _classrooms = classrooms);
     } on MobileSessionException catch (error) {
       // Edge not deployed yet, offline, session hiccup — one honest
       // state with the reason and a retry, never an empty list
       // pretending the member has no classrooms.
-      if (mounted) setState(() => _error = error.message);
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _error = error.message);
+      }
     } catch (_) {
-      if (mounted) {
+      if (mounted && generation == _loadGeneration) {
         setState(() => _error = 'تعذر تحميل فصولك دلوقتي. جرّب تاني.');
       }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _loading = false);
+      }
     }
   }
 
@@ -99,10 +122,17 @@ class _ClassroomsScreenState extends State<ClassroomsScreen> {
   }
 
   Future<void> _openCreateSheet() async {
-    final created = await QsSheet.show<ClassroomSummary>(
-      context,
-      builder: (_) => _CreateClassroomSheet(repository: widget.repository),
-    );
+    if (_sheetOpen) return;
+    _sheetOpen = true;
+    final ClassroomSummary? created;
+    try {
+      created = await QsSheet.show<ClassroomSummary>(
+        context,
+        builder: (_) => _CreateClassroomSheet(repository: widget.repository),
+      );
+    } finally {
+      _sheetOpen = false;
+    }
     if (created == null || !mounted) return;
     _notice('تم إنشاء فصل «${created.name}». كود الانضمام ${created.code}.');
     _load();
@@ -110,13 +140,20 @@ class _ClassroomsScreenState extends State<ClassroomsScreen> {
   }
 
   Future<void> _openJoinSheet({String? initialCode}) async {
-    final joined = await QsSheet.show<ClassroomSummary>(
-      context,
-      builder: (_) => _JoinClassroomSheet(
-        repository: widget.repository,
-        initialCode: initialCode,
-      ),
-    );
+    if (_sheetOpen) return;
+    _sheetOpen = true;
+    final ClassroomSummary? joined;
+    try {
+      joined = await QsSheet.show<ClassroomSummary>(
+        context,
+        builder: (_) => _JoinClassroomSheet(
+          repository: widget.repository,
+          initialCode: initialCode,
+        ),
+      );
+    } finally {
+      _sheetOpen = false;
+    }
     if (joined == null || !mounted) return;
     _notice('تم الانضمام لفصل «${joined.name}» بنجاح.');
     _load();
@@ -414,6 +451,9 @@ class _CreateClassroomSheetState extends State<_CreateClassroomSheet> {
   }
 
   Future<void> _submit() async {
+    // Keyboard submit reaches here while the button is disabled;
+    // without this a double Enter creates two classrooms.
+    if (_busy) return;
     final name = _name.text.trim();
     if (name.length < 2) {
       setState(() => _error = 'اكتب اسم الفصل الأول (حرفين على الأقل).');
@@ -523,6 +563,7 @@ class _JoinClassroomSheetState extends State<_JoinClassroomSheet> {
   }
 
   Future<void> _submit() async {
+    if (_busy) return;
     final code = _code.text.trim().toUpperCase();
     if (code.length < 3) {
       setState(() => _error = 'اكتب كود الفصل الأول، هتلاقيه عند معلمك.');

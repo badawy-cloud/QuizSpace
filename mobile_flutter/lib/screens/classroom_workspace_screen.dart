@@ -76,6 +76,11 @@ class _ClassroomWorkspaceScreenState extends State<ClassroomWorkspaceScreen> {
   bool _loading = true;
   String? _error;
 
+  /// Only the newest reload may land: an older response arriving late
+  /// must not resurrect a previous role (e.g. creator) over a newer
+  /// snapshot that already demoted or removed this member.
+  int _loadGeneration = 0;
+
   ClassroomSummary get _classroom => _workspace?.classroom ?? widget.classroom;
 
   @override
@@ -85,6 +90,7 @@ class _ClassroomWorkspaceScreenState extends State<ClassroomWorkspaceScreen> {
   }
 
   Future<void> _load() async {
+    final generation = ++_loadGeneration;
     if (mounted) {
       setState(() {
         _loading = true;
@@ -94,16 +100,20 @@ class _ClassroomWorkspaceScreenState extends State<ClassroomWorkspaceScreen> {
     try {
       final workspace =
           await widget.repository.loadClassroomWorkspace(widget.classroom.id);
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() => _workspace = workspace);
     } on MobileSessionException catch (error) {
-      if (mounted) setState(() => _error = error.message);
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _error = error.message);
+      }
     } catch (_) {
-      if (mounted) {
+      if (mounted && generation == _loadGeneration) {
         setState(() => _error = 'تعذر تحميل الفصل دلوقتي. جرّب تاني.');
       }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _loading = false);
+      }
     }
   }
 
@@ -129,7 +139,17 @@ class _ClassroomWorkspaceScreenState extends State<ClassroomWorkspaceScreen> {
   /// classroom_workspace_tabs.dart, keyed by classroom so switching
   /// classes never leaks one class's rows into another.
   Widget _tabBody(ClassroomWorkspace workspace) {
-    final classId = workspace.classroom.id;
+    // Keyed by class, my role and my member id: each tab loads
+    // role-scoped rows (teacher reports, everyone's submissions and
+    // grades, is-me flags), so a demotion, removal-and-rejoin or
+    // account switch must drop the old tab state instead of rendering
+    // the previous standing's rows under the new one.
+    final meId = workspace.members
+        .where((member) => member.isMe)
+        .map((member) => member.studentId)
+        .firstOrNull;
+    final classId =
+        '${workspace.classroom.id}-${workspace.classroom.myRole}-${meId ?? ''}';
     return switch (_tab) {
       ClassroomTab.overview => _OverviewTab(
           workspace: workspace,
@@ -167,6 +187,7 @@ class _ClassroomWorkspaceScreenState extends State<ClassroomWorkspaceScreen> {
           onNotice: _notice,
         ),
       ClassroomTab.members => _MembersTab(
+          key: ValueKey('members-$classId'),
           repository: widget.repository,
           workspace: workspace,
           onChanged: _load,
@@ -179,6 +200,7 @@ class _ClassroomWorkspaceScreenState extends State<ClassroomWorkspaceScreen> {
           onNotice: _notice,
         ),
       ClassroomTab.announcements => _AnnouncementsTab(
+          key: ValueKey('announcements-$classId'),
           repository: widget.repository,
           workspace: workspace,
           onChanged: _load,
@@ -203,6 +225,7 @@ class _ClassroomWorkspaceScreenState extends State<ClassroomWorkspaceScreen> {
           onNotice: _notice,
         ),
       ClassroomTab.settings => _SettingsTab(
+          key: ValueKey('settings-$classId'),
           repository: widget.repository,
           classroom: workspace.classroom,
           onChanged: _load,
@@ -743,7 +766,12 @@ class _DiscussionTabState extends State<_DiscussionTab> {
 
   Future<void> _send() async {
     final text = _composer.text.trim();
-    if (text.isEmpty || _sending) return;
+    // Re-check at send time: the teacher may have closed student
+    // messages (or this member's role changed) while the composer
+    // sat open; the hidden composer alone is not the guard.
+    if (text.isEmpty || _sending || !widget.classroom.canSendMessages) {
+      return;
+    }
     setState(() => _sending = true);
     try {
       final sealed = encryptClassroomMessage(text, widget.classroom.id);
@@ -1009,6 +1037,7 @@ class _MessageBubble extends StatelessWidget {
 /// three reactions. Publishing is the creator's door.
 class _AnnouncementsTab extends StatefulWidget {
   const _AnnouncementsTab({
+    super.key,
     required this.repository,
     required this.workspace,
     required this.onChanged,
@@ -1027,6 +1056,8 @@ class _AnnouncementsTab extends StatefulWidget {
 class _AnnouncementsTabState extends State<_AnnouncementsTab> {
   late List<ClassroomAnnouncement> _announcements =
       widget.workspace.announcements;
+  final Set<String> _reacting = {};
+  bool _creating = false;
 
   @override
   void didUpdateWidget(_AnnouncementsTab oldWidget) {
@@ -1037,6 +1068,10 @@ class _AnnouncementsTabState extends State<_AnnouncementsTab> {
   }
 
   Future<void> _react(ClassroomAnnouncement announcement, String emoji) async {
+    // One in-flight reaction per announcement+emoji: a double tap
+    // must not stack two optimistic +1s (and two server writes).
+    final key = '${announcement.id}|$emoji';
+    if (!_reacting.add(key)) return;
     // Optimistic, then reconciled with the server's counts — the
     // web's own pattern for this board.
     setState(() {
@@ -1079,20 +1114,30 @@ class _AnnouncementsTabState extends State<_AnnouncementsTab> {
         ];
       });
       widget.onNotice('تعذر تسجيل تفاعلك دلوقتي. جرّب تاني.');
+    } finally {
+      _reacting.remove(key);
     }
   }
 
   Future<void> _create() async {
-    final created = await QsSheet.show<ClassroomAnnouncement>(
-      context,
-      builder: (_) => _CreateAnnouncementSheet(
-        repository: widget.repository,
-        classId: widget.workspace.classroom.id,
-      ),
-    );
-    if (created == null || !mounted) return;
-    setState(() => _announcements = [created, ..._announcements]);
-    widget.onNotice('اتنشر الإعلان في لوحة النشرات.');
+    // Creator-only, and one sheet at a time: a double tap must not
+    // stack two publish sheets (two announcements).
+    if (_creating || !widget.workspace.classroom.isCreator) return;
+    _creating = true;
+    try {
+      final created = await QsSheet.show<ClassroomAnnouncement>(
+        context,
+        builder: (_) => _CreateAnnouncementSheet(
+          repository: widget.repository,
+          classId: widget.workspace.classroom.id,
+        ),
+      );
+      if (created == null || !mounted) return;
+      setState(() => _announcements = [created, ..._announcements]);
+      widget.onNotice('اتنشر الإعلان في لوحة النشرات.');
+    } finally {
+      _creating = false;
+    }
   }
 
   @override
@@ -1233,6 +1278,7 @@ class _CreateAnnouncementSheetState extends State<_CreateAnnouncementSheet> {
   }
 
   Future<void> _submit() async {
+    if (_busy) return;
     final content = _content.text.trim();
     if (content.isEmpty) {
       setState(() => _error = 'اكتب نص الإعلان الأول.');
@@ -1324,8 +1370,9 @@ class _CreateAnnouncementSheetState extends State<_CreateAnnouncementSheet> {
 
 /// Members: the roster with roles and presence. Removing a member is
 /// the creator's door, behind a confirm that names the member.
-class _MembersTab extends StatelessWidget {
+class _MembersTab extends StatefulWidget {
   const _MembersTab({
+    super.key,
     required this.repository,
     required this.workspace,
     required this.onChanged,
@@ -1337,7 +1384,32 @@ class _MembersTab extends StatelessWidget {
   final Future<void> Function() onChanged;
   final ValueChanged<String> onNotice;
 
-  Future<void> _remove(BuildContext context, ClassroomMember member) async {
+  @override
+  State<_MembersTab> createState() => _MembersTabState();
+}
+
+class _MembersTabState extends State<_MembersTab> {
+  /// Members with a removal confirm/write already in flight, so a
+  /// double tap cannot open two confirms or remove twice.
+  final Set<String> _removing = {};
+
+  Future<void> _remove(ClassroomMember member) async {
+    // Creator-only at action time too, not just where the icon is
+    // drawn, and never the creator row or myself.
+    if (!widget.workspace.classroom.isCreator ||
+        member.role == 'creator' ||
+        member.isMe ||
+        !_removing.add(member.studentId)) {
+      return;
+    }
+    try {
+      await _removeConfirmed(member);
+    } finally {
+      if (mounted) setState(() => _removing.remove(member.studentId));
+    }
+  }
+
+  Future<void> _removeConfirmed(ClassroomMember member) async {
     final confirmed = await QsDialog.show<bool>(
       context,
       builder: (dialogContext) {
@@ -1369,20 +1441,21 @@ class _MembersTab extends StatelessWidget {
     );
     if (confirmed != true) return;
     try {
-      await repository.removeClassroomMember(
-          workspace.classroom.id, member.studentId);
-      onNotice('اتشال ${member.name} من الفصل.');
-      await onChanged();
+      await widget.repository.removeClassroomMember(
+          widget.workspace.classroom.id, member.studentId);
+      widget.onNotice('اتشال ${member.name} من الفصل.');
+      await widget.onChanged();
     } on MobileSessionException catch (error) {
-      onNotice(error.message);
+      widget.onNotice(error.message);
     } catch (_) {
-      onNotice('تعذر إزالة العضو دلوقتي. جرّب تاني.');
+      widget.onNotice('تعذر إزالة العضو دلوقتي. جرّب تاني.');
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
+    final workspace = widget.workspace;
     final isCreator = workspace.classroom.isCreator;
     final now = DateTime.now();
     return ListView(
@@ -1434,7 +1507,9 @@ class _MembersTab extends StatelessWidget {
                   IconButton(
                     tooltip: 'إزالة ${member.name} من الفصل',
                     icon: Icon(Icons.person_remove_rounded, color: t.brick),
-                    onPressed: () => _remove(context, member),
+                    onPressed: _removing.contains(member.studentId)
+                        ? null
+                        : () => _remove(member),
                   ),
               ],
             ),
@@ -1452,6 +1527,7 @@ class _MembersTab extends StatelessWidget {
 /// here.
 class _SettingsTab extends StatefulWidget {
   const _SettingsTab({
+    super.key,
     required this.repository,
     required this.classroom,
     required this.onChanged,
@@ -1484,6 +1560,7 @@ class _SettingsTabState extends State<_SettingsTab> {
   }
 
   Future<void> _toggle({bool? messages, bool? media}) async {
+    if (_busy || !widget.classroom.isCreator) return;
     final previousMessages = _allowMessages;
     final previousMedia = _allowMedia;
     setState(() {
@@ -1555,6 +1632,7 @@ class _SettingsTabState extends State<_SettingsTab> {
   }
 
   Future<void> _delete() async {
+    if (_busy || !widget.classroom.isCreator) return;
     final confirmed = await _confirm(
       title: 'حذف الفصل نهائيًا؟',
       body:
@@ -1577,6 +1655,9 @@ class _SettingsTabState extends State<_SettingsTab> {
   }
 
   Future<void> _leave() async {
+    // The creator deletes; leaving is the member's door. Guarding
+    // here too keeps a stale button from sending the wrong action.
+    if (_busy || widget.classroom.isCreator) return;
     final confirmed = await _confirm(
       title: 'مغادرة الفصل؟',
       body:

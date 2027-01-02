@@ -100,6 +100,20 @@ class CommunityPost {
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
+  /// Whether edit is still open at [now]. The server's [canEdit] is a
+  /// snapshot from load time; a feed kept alive past the owner's
+  /// 2-minute window must stop offering edit/delete instead of
+  /// promising what the RPC now refuses. Admins are exempt from the
+  /// window (the server sets [canEditUntil] for owners regardless).
+  bool canEditAt(DateTime now, {required bool isAdmin}) =>
+      canEdit &&
+      (isAdmin || canEditUntil == null || now.isBefore(canEditUntil!));
+
+  /// Delete shares the owner's window; see [canEditAt].
+  bool canDeleteAt(DateTime now, {required bool isAdmin}) =>
+      canDelete &&
+      (isAdmin || canEditUntil == null || now.isBefore(canEditUntil!));
+
   int get reactionTotal =>
       reactions.values.fold(0, (sum, count) => sum + count);
 
@@ -212,7 +226,7 @@ class CommunityFeedPage {
   const CommunityFeedPage({
     required this.posts,
     this.isAdmin = false,
-    this.blocksAvailable = true,
+    this.blocksAvailable = false,
     this.nextCursorCreatedAt,
     this.nextCursorId,
   });
@@ -237,7 +251,7 @@ class CommunityFeedPage {
           .where((post) => post.id.isNotEmpty && post.text.isNotEmpty)
           .toList(growable: false),
       isAdmin: payload['is_admin'] == true,
-      blocksAvailable: payload['blocks_available'] != false,
+      blocksAvailable: payload['blocks_available'] == true,
       nextCursorCreatedAt: cursorMap == null
           ? null
           : (_text(cursorMap['created_at']).isEmpty
@@ -334,7 +348,7 @@ class DmThreadsResult {
   const DmThreadsResult({
     required this.threads,
     required this.unreadTotal,
-    this.blocksAvailable = true,
+    this.blocksAvailable = false,
   });
 
   final List<DmThread> threads;
@@ -348,7 +362,7 @@ class DmThreadsResult {
             .where((thread) => thread.contact.uid.isNotEmpty)
             .toList(growable: false),
         unreadTotal: _int(payload['unread_total']),
-        blocksAvailable: payload['blocks_available'] != false,
+        blocksAvailable: payload['blocks_available'] == true,
       );
 }
 

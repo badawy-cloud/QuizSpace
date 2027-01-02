@@ -215,6 +215,8 @@ class _ClassroomQuizzesTabState extends State<ClassroomQuizzesTab> {
   bool _loading = true;
   String? _error;
   String? _expandedQuizId;
+  final Set<String> _assigning = {};
+  bool _sheetOpen = false;
 
   ClassroomSummary get _classroom => widget.workspace.classroom;
 
@@ -243,6 +245,16 @@ class _ClassroomQuizzesTabState extends State<ClassroomQuizzesTab> {
   }
 
   Future<void> _createForClass() async {
+    if (!_classroom.isCreator || _sheetOpen) return;
+    _sheetOpen = true;
+    try {
+      await _createForClassPushed();
+    } finally {
+      _sheetOpen = false;
+    }
+  }
+
+  Future<void> _createForClassPushed() async {
     await Navigator.of(context).push(QsRoute(
       builder: (_) => Scaffold(
         body: SafeArea(
@@ -258,6 +270,7 @@ class _ClassroomQuizzesTabState extends State<ClassroomQuizzesTab> {
   }
 
   Future<void> _assign(ClassroomQuiz quiz) async {
+    if (!_classroom.isCreator || !_assigning.add(quiz.id)) return;
     try {
       await widget.repository.assignQuizToClassroom(_classroom.id, quiz.id);
       if (!mounted) return;
@@ -268,10 +281,25 @@ class _ClassroomQuizzesTabState extends State<ClassroomQuizzesTab> {
         widget.onNotice(
             _errorText(error, 'تعذر تعيين الاختبار للفصل دلوقتي. جرّب تاني.'));
       }
+    } finally {
+      _assigning.remove(quiz.id);
     }
   }
 
   Future<void> _assignSheet(List<ClassroomQuiz> assignable) async {
+    if (!_classroom.isCreator || _sheetOpen) return;
+    _sheetOpen = true;
+    final ClassroomQuiz? picked;
+    try {
+      picked = await _assignSheetShown(assignable);
+    } finally {
+      _sheetOpen = false;
+    }
+    if (picked != null && mounted) await _assign(picked);
+  }
+
+  Future<ClassroomQuiz?> _assignSheetShown(
+      List<ClassroomQuiz> assignable) async {
     final picked = await QsSheet.show<ClassroomQuiz>(
       context,
       builder: (sheetContext) {
@@ -338,7 +366,7 @@ class _ClassroomQuizzesTabState extends State<ClassroomQuizzesTab> {
         );
       },
     );
-    if (picked != null && mounted) await _assign(picked);
+    return picked;
   }
 
   @override
@@ -634,6 +662,7 @@ class _ClassroomAssignmentsTabState extends State<ClassroomAssignmentsTab> {
   ClassroomAssignmentsData? _data;
   bool _loading = true;
   String? _error;
+  bool _sheetOpen = false;
 
   ClassroomSummary get _classroom => widget.workspace.classroom;
 
@@ -663,6 +692,20 @@ class _ClassroomAssignmentsTabState extends State<ClassroomAssignmentsTab> {
   }
 
   Future<void> _create() async {
+    if (!_classroom.isCreator || _sheetOpen) return;
+    _sheetOpen = true;
+    final ClassroomAssignment? created;
+    try {
+      created = await _createShown();
+    } finally {
+      _sheetOpen = false;
+    }
+    if (created == null || !mounted) return;
+    widget.onNotice('اتنشر التكليف «${created.title}».');
+    await _load();
+  }
+
+  Future<ClassroomAssignment?> _createShown() async {
     final created = await QsSheet.show<ClassroomAssignment>(
       context,
       builder: (_) => _CreateAssignmentSheet(
@@ -670,12 +713,29 @@ class _ClassroomAssignmentsTabState extends State<ClassroomAssignmentsTab> {
         classId: _classroom.id,
       ),
     );
-    if (created == null || !mounted) return;
-    widget.onNotice('اتنشر التكليف «${created.title}».');
-    await _load();
+    return created;
   }
 
   Future<void> _submit(
+      ClassroomAssignment assignment, ClassroomSubmission? mine) async {
+    // Students hand work in; the creator grades. A stale submit
+    // door must not let the teacher (or a second sheet) submit.
+    if (_classroom.isCreator || _sheetOpen) return;
+    _sheetOpen = true;
+    final ClassroomSubmission? saved;
+    try {
+      saved = await _submitShown(assignment, mine);
+    } finally {
+      _sheetOpen = false;
+    }
+    if (saved == null || !mounted) return;
+    widget.onNotice(mine == null
+        ? 'اتسلم الحل، بانتظار تقييم المعلم.'
+        : 'اتعدل الحل واتسلم من جديد.');
+    await _load();
+  }
+
+  Future<ClassroomSubmission?> _submitShown(
       ClassroomAssignment assignment, ClassroomSubmission? mine) async {
     final saved = await QsSheet.show<ClassroomSubmission>(
       context,
@@ -685,14 +745,26 @@ class _ClassroomAssignmentsTabState extends State<ClassroomAssignmentsTab> {
         existing: mine,
       ),
     );
-    if (saved == null || !mounted) return;
-    widget.onNotice(mine == null
-        ? 'اتسلم الحل، بانتظار تقييم المعلم.'
-        : 'اتعدل الحل واتسلم من جديد.');
-    await _load();
+    return saved;
   }
 
   Future<void> _grade(
+      ClassroomAssignment assignment, ClassroomSubmission submission) async {
+    if (!_classroom.isCreator || _sheetOpen) return;
+    _sheetOpen = true;
+    final ClassroomSubmission? saved;
+    try {
+      saved = await _gradeShown(assignment, submission);
+    } finally {
+      _sheetOpen = false;
+    }
+    if (saved == null || !mounted) return;
+    widget.onNotice(
+        'اترصدت درجة ${submission.studentName}: ${saved.grade}/${assignment.maxPoints}.');
+    await _load();
+  }
+
+  Future<ClassroomSubmission?> _gradeShown(
       ClassroomAssignment assignment, ClassroomSubmission submission) async {
     final saved = await QsSheet.show<ClassroomSubmission>(
       context,
@@ -702,10 +774,7 @@ class _ClassroomAssignmentsTabState extends State<ClassroomAssignmentsTab> {
         submission: submission,
       ),
     );
-    if (saved == null || !mounted) return;
-    widget.onNotice(
-        'اترصدت درجة ${submission.studentName}: ${saved.grade}/${assignment.maxPoints}.');
-    await _load();
+    return saved;
   }
 
   @override
@@ -992,6 +1061,7 @@ class _CreateAssignmentSheetState extends State<_CreateAssignmentSheet> {
   }
 
   Future<void> _submit() async {
+    if (_busy) return;
     final title = _title.text.trim();
     final points = int.tryParse(_points.text.trim()) ?? 0;
     if (title.isEmpty) {
@@ -1114,6 +1184,7 @@ class _SubmitAssignmentSheetState extends State<_SubmitAssignmentSheet> {
   }
 
   Future<void> _submit() async {
+    if (_busy) return;
     final content = _content.text.trim();
     if (content.isEmpty) {
       setState(() => _error = 'اكتب حلك الأول قبل التسليم.');
@@ -1208,6 +1279,7 @@ class _GradeSubmissionSheetState extends State<_GradeSubmissionSheet> {
   }
 
   Future<void> _submit() async {
+    if (_busy) return;
     final grade = int.tryParse(_grade.text.trim());
     if (grade == null || grade < 0 || grade > widget.assignment.maxPoints) {
       setState(() =>
@@ -1354,7 +1426,23 @@ class _ClassroomChallengesTabState extends State<ClassroomChallengesTab> {
     });
   }
 
+  bool _creating = false;
+
   Future<void> _create() async {
+    if (!_classroom.isCreator || _creating) return;
+    _creating = true;
+    final ClassroomChallenge? created;
+    try {
+      created = await _createShown();
+    } finally {
+      _creating = false;
+    }
+    if (created == null || !mounted) return;
+    widget.onNotice('اتعمل التحدي «${created.title}».');
+    await _load();
+  }
+
+  Future<ClassroomChallenge?> _createShown() async {
     final created = await QsSheet.show<ClassroomChallenge>(
       context,
       builder: (_) => _CreateChallengeSheet(
@@ -1362,12 +1450,14 @@ class _ClassroomChallengesTabState extends State<ClassroomChallengesTab> {
         classId: _classroom.id,
       ),
     );
-    if (created == null || !mounted) return;
-    widget.onNotice('اتعمل التحدي «${created.title}».');
-    await _load();
+    return created;
   }
 
   Future<void> _claim(ClassroomChallenge challenge) async {
+    // One claim in flight across challenges and season alike: two
+    // season choices tapped together must not both claim (the
+    // per-row busy flag alone left the other choices tappable).
+    if (_busyId != null || challenge.claimed || !challenge.completed) return;
     setState(() => _busyId = challenge.id);
     try {
       final points =
@@ -1387,7 +1477,12 @@ class _ClassroomChallengesTabState extends State<ClassroomChallengesTab> {
 
   Future<void> _claimSeason(SeasonRewardChoice choice) async {
     final season = _season;
-    if (season == null) return;
+    if (season == null ||
+        _busyId != null ||
+        season.claimedChoice.isNotEmpty ||
+        season.completedQuizzes < choice.requiredQuizzes) {
+      return;
+    }
     setState(() => _busyId = 'season-${choice.key}');
     try {
       await widget.repository.claimSeasonReward(season.id, choice.key);
@@ -1651,6 +1746,7 @@ class _SeasonSection extends StatelessWidget {
                     selected: active.claimedChoice == choice.key,
                     claimed: active.claimedChoice.isNotEmpty,
                     busy: busyKey == 'season-${choice.key}',
+                    locked: busyKey != null,
                     onClaim: () => onClaim(choice),
                   ),
                   const SizedBox(height: QsSpace.sm),
@@ -1675,6 +1771,7 @@ class _SeasonChoiceRow extends StatelessWidget {
     required this.selected,
     required this.claimed,
     required this.busy,
+    required this.locked,
     required this.onClaim,
   });
 
@@ -1683,6 +1780,9 @@ class _SeasonChoiceRow extends StatelessWidget {
   final bool selected;
   final bool claimed;
   final bool busy;
+
+  /// Another claim (challenge or season) is in flight.
+  final bool locked;
   final VoidCallback onClaim;
 
   @override
@@ -1727,7 +1827,8 @@ class _SeasonChoiceRow extends StatelessWidget {
                 label: claimed ? 'اخترت مكافأة' : 'اختر هذه المكافأة',
                 height: 44,
                 busy: busy,
-                onPressed: ready && !claimed && !busy ? onClaim : null,
+                onPressed:
+                    ready && !claimed && !busy && !locked ? onClaim : null,
               ),
             ),
         ],
@@ -1777,6 +1878,7 @@ class _CreateChallengeSheetState extends State<_CreateChallengeSheet> {
   }
 
   Future<void> _submit() async {
+    if (_busy) return;
     final title = _title.text.trim();
     final target = int.tryParse(_target.text.trim()) ?? 0;
     if (title.length < 3 || title.length > 80) {
@@ -1894,6 +1996,7 @@ class _ClassroomFilesTabState extends State<ClassroomFilesTab> {
   List<ClassroomSharedFile>? _files;
   bool _loading = true;
   bool _busy = false;
+  final Set<String> _deleting = {};
   String? _error;
 
   ClassroomSummary get _classroom => widget.workspace.classroom;
@@ -1936,13 +2039,24 @@ class _ClassroomFilesTabState extends State<ClassroomFilesTab> {
   }
 
   Future<void> _pickFile() async {
+    if (_busy || !_canShare) return;
+    // Busy from the tap, not from the pick: a double tap must not
+    // open two pickers and register the file twice.
+    setState(() => _busy = true);
+    try {
+      await _pickFileShown();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _pickFileShown() async {
     final picked = await FilePicker.pickFiles(
       type: FileType.custom,
       allowedExtensions: const ['pdf', 'png', 'jpg', 'jpeg', 'gif', 'docx'],
     );
     if (picked == null || picked.files.isEmpty || !mounted) return;
     final file = picked.files.first;
-    setState(() => _busy = true);
     try {
       await widget.repository.addClassroomFile(
         _classroom.id,
@@ -1958,12 +2072,24 @@ class _ClassroomFilesTabState extends State<ClassroomFilesTab> {
         widget.onNotice(
             _errorText(error, 'تعذر مشاركة الملف دلوقتي. جرّب تاني.'));
       }
-    } finally {
-      if (mounted) setState(() => _busy = false);
     }
   }
 
   Future<void> _addLink() async {
+    if (_busy || !_canShare) return;
+    _busy = true;
+    final ClassroomSharedFile? added;
+    try {
+      added = await _addLinkShown();
+    } finally {
+      _busy = false;
+    }
+    if (added == null || !mounted) return;
+    widget.onNotice('اتشارك الرابط «${added.name}» في الفصل.');
+    await _load();
+  }
+
+  Future<ClassroomSharedFile?> _addLinkShown() async {
     final added = await QsSheet.show<ClassroomSharedFile>(
       context,
       builder: (_) => _AddFileLinkSheet(
@@ -1971,12 +2097,22 @@ class _ClassroomFilesTabState extends State<ClassroomFilesTab> {
         classId: _classroom.id,
       ),
     );
-    if (added == null || !mounted) return;
-    widget.onNotice('اتشارك الرابط «${added.name}» في الفصل.');
-    await _load();
+    return added;
   }
 
   Future<void> _delete(ClassroomSharedFile file) async {
+    // Owner or creator only, checked at action time, once per file.
+    if (!(file.isMine || _classroom.isCreator) || !_deleting.add(file.id)) {
+      return;
+    }
+    try {
+      await _deleteConfirmed(file);
+    } finally {
+      _deleting.remove(file.id);
+    }
+  }
+
+  Future<void> _deleteConfirmed(ClassroomSharedFile file) async {
     final confirmed = await _confirm(
       context,
       title: 'حذف الملف من الحقيبة؟',
@@ -2176,6 +2312,7 @@ class _AddFileLinkSheetState extends State<_AddFileLinkSheet> {
   }
 
   Future<void> _submit() async {
+    if (_busy) return;
     final name = _name.text.trim();
     final url = _url.text.trim();
     if (name.isEmpty) {
@@ -2286,10 +2423,13 @@ class _ClassroomAttendanceTabState extends State<ClassroomAttendanceTab> {
   }
 
   Future<void> _load() async {
+    final requestedDate = _date;
     try {
-      final data =
-          await widget.repository.loadClassroomAttendance(_classroom.id, _date);
-      if (!mounted) return;
+      final data = await widget.repository
+          .loadClassroomAttendance(_classroom.id, requestedDate);
+      // A slow earlier day must not overwrite the day now on screen
+      // (marking would then write against the wrong register).
+      if (!mounted || requestedDate != _date) return;
       setState(() {
         _data = data;
         _error = null;
@@ -2328,7 +2468,7 @@ class _ClassroomAttendanceTabState extends State<ClassroomAttendanceTab> {
   }
 
   Future<void> _mark(ClassroomMember student, String status) async {
-    if (_busyStudentId != null) return;
+    if (_busyStudentId != null || !_classroom.isCreator) return;
     setState(() => _busyStudentId = student.studentId);
     try {
       final record = await widget.repository.markClassroomAttendance(
@@ -3681,6 +3821,8 @@ class _ClassroomLessonsTabState extends State<ClassroomLessonsTab> {
   List<ClassroomLesson>? _lessons;
   bool _loading = true;
   String? _error;
+  bool _adding = false;
+  final Set<String> _deleting = {};
 
   ClassroomSummary get _classroom => widget.workspace.classroom;
 
@@ -3710,6 +3852,20 @@ class _ClassroomLessonsTabState extends State<ClassroomLessonsTab> {
   }
 
   Future<void> _add() async {
+    if (!_classroom.isCreator || _adding) return;
+    _adding = true;
+    final ClassroomLesson? added;
+    try {
+      added = await _addShown();
+    } finally {
+      _adding = false;
+    }
+    if (added == null || !mounted) return;
+    widget.onNotice('اتضافت الحصة «${added.title}».');
+    await _load();
+  }
+
+  Future<ClassroomLesson?> _addShown() async {
     final added = await QsSheet.show<ClassroomLesson>(
       context,
       builder: (_) => _AddLessonSheet(
@@ -3717,9 +3873,7 @@ class _ClassroomLessonsTabState extends State<ClassroomLessonsTab> {
         classId: _classroom.id,
       ),
     );
-    if (added == null || !mounted) return;
-    widget.onNotice('اتضافت الحصة «${added.title}».');
-    await _load();
+    return added;
   }
 
   Future<void> _open(ClassroomLesson lesson) async {
@@ -3738,6 +3892,15 @@ class _ClassroomLessonsTabState extends State<ClassroomLessonsTab> {
   }
 
   Future<void> _delete(ClassroomLesson lesson) async {
+    if (!_classroom.isCreator || !_deleting.add(lesson.id)) return;
+    try {
+      await _deleteConfirmed(lesson);
+    } finally {
+      _deleting.remove(lesson.id);
+    }
+  }
+
+  Future<void> _deleteConfirmed(ClassroomLesson lesson) async {
     final confirmed = await _confirm(
       context,
       title: 'حذف الحصة؟',
@@ -3964,6 +4127,7 @@ class _AddLessonSheetState extends State<_AddLessonSheet> {
   }
 
   Future<void> _submit() async {
+    if (_busy) return;
     final url = _url.text.trim();
     final title = _title.text.trim();
     if (url.isEmpty || title.isEmpty) {

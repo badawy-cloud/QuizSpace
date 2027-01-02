@@ -552,7 +552,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
       onAnalytics: () => _open(AnalyticsScreen(repository: widget.repository)),
       onSettings: () => _open(SettingsScreen(repository: widget.repository)),
       showAdminDoor: _adminConfirmed,
-      onAdmin: () => _open(AdminOverviewScreen(repository: widget.repository)),
+      // Rechecked at tap time, not only at build: a revocation that
+      // landed between the two does not open the panel.
+      onAdmin: () {
+        if (!_adminConfirmed ||
+            widget.repository.confirmedAdminAccess != true) {
+          return;
+        }
+        _open(AdminOverviewScreen(repository: widget.repository));
+      },
       onPermissions: () => QsSheet.show<void>(
         context,
         builder: (_) => const PermissionsSheet(),

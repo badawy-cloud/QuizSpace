@@ -17,6 +17,16 @@ int _int(dynamic value) =>
 DateTime? _date(dynamic value) =>
     value is String ? DateTime.tryParse(value) : null;
 
+/// Canonical classroom role, fail-closed: only the server's two
+/// privileged spellings keep their powers (case/space-insensitively, so
+/// a real creator is never demoted by casing); anything unknown —
+/// `admin`, `teacher`, a future role this build does not know — reads
+/// as a plain student, never as privileged.
+String _role(dynamic value) {
+  final role = _text(value).toLowerCase();
+  return role == 'creator' || role == 'co-moderator' ? role : 'student';
+}
+
 /// One classroom in «فصولي», with the member's own role in it.
 class ClassroomSummary {
   const ClassroomSummary({
@@ -70,8 +80,7 @@ class ClassroomSummary {
         code: _text(map['code']),
         createdBy: _text(map['created_by']),
         creatorName: _text(map['creator_name']),
-        myRole:
-            _text(map['my_role']).isEmpty ? 'student' : _text(map['my_role']),
+        myRole: _role(map['my_role']),
         memberCount: _int(map['member_count']),
         allowStudentMessages: map['allow_student_messages'] != false,
         allowStudentMedia: map['allow_student_media'] != false,
@@ -144,7 +153,7 @@ class ClassroomMember {
   factory ClassroomMember.fromMap(Map<String, dynamic> map) => ClassroomMember(
         studentId: _text(map['student_id']),
         name: _text(map['student_name']),
-        role: _text(map['role']).isEmpty ? 'student' : _text(map['role']),
+        role: _role(map['role']),
         photoUrl: _text(map['student_photo']),
         joinedAt: _date(map['joined_at']),
         lastActive: _date(map['last_active']),

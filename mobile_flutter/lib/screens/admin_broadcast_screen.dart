@@ -31,6 +31,16 @@ class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
   bool _sending = false;
   bool _toggling = false;
 
+  /// A confirm sheet is up for the send/toggle. Claimed separately
+  /// from [_sending] so the button does not spin behind the sheet.
+  bool _confirmingSend = false;
+  bool _confirmingToggle = false;
+
+  /// Bumped by every settings read (and by a maintenance toggle, so a
+  /// read started before it cannot land after and revert the switch
+  /// display): only the newest generation may write the settings.
+  int _settingsGeneration = 0;
+
   /// The server said this account is not an admin: the form and the
   /// maintenance switch lock at once. The guard closes the screen on
   /// the same signal; this keeps it unusable even in the frame before
@@ -55,36 +65,52 @@ class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
   }
 
   Future<void> _loadSettings() async {
+    final generation = ++_settingsGeneration;
+    final uid = widget.repository.currentUser?.uid ?? '';
+    bool current() =>
+        mounted &&
+        generation == _settingsGeneration &&
+        (widget.repository.currentUser?.uid ?? '') == uid;
     setState(() {
       _settingsLoading = true;
       _settingsError = null;
     });
     try {
       final settings = await widget.repository.loadAdminPlatformSettings();
-      if (mounted) {
+      if (current()) {
         setState(() {
           _settings = settings;
           _settingsStale = false;
         });
       }
     } catch (error) {
-      if (mounted) {
+      if (current()) {
         setState(() {
-          _settingsError =
-              adminErrorText(error, 'تعذر تحميل حالة المنصة دلوقتي. جرّب تاني.');
+          _settingsError = adminErrorText(
+              error, 'تعذر تحميل حالة المنصة دلوقتي. جرّب تاني.');
           _settingsStale = _settings != null;
           if (isAdminAccessLost(error)) _accessLost = true;
         });
       }
     } finally {
-      if (mounted) setState(() => _settingsLoading = false);
+      if (current()) setState(() => _settingsLoading = false);
     }
   }
 
   Future<void> _send() async {
     final title = _titleController.text.trim();
     final body = _bodyController.text.trim();
-    if (title.isEmpty || body.isEmpty || _sending || _accessLost) return;
+    if (title.isEmpty ||
+        body.isEmpty ||
+        _sending ||
+        _confirmingSend ||
+        _accessLost) {
+      return;
+    }
+    // Claimed before the confirm sheet, not after it: two quick taps
+    // used to stack two sheets and confirming both broadcast twice.
+    final uid = widget.repository.currentUser?.uid ?? '';
+    setState(() => _confirmingSend = true);
     final confirmed = await showAdminConfirm(
       context,
       title: 'إرسال لكل الأعضاء؟',
@@ -93,17 +119,30 @@ class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
       confirmLabel: 'ابعت للكل',
       icon: Icons.campaign_rounded,
     );
-    if (!confirmed || !mounted) return;
-    setState(() => _sending = true);
+    // Role revoked or account switched under the sheet: the confirm
+    // was given by the previous holder and does not fire now.
+    if (!confirmed ||
+        !mounted ||
+        _accessLost ||
+        (widget.repository.currentUser?.uid ?? '') != uid) {
+      if (mounted) setState(() => _confirmingSend = false);
+      return;
+    }
+    setState(() {
+      _confirmingSend = false;
+      _sending = true;
+    });
     try {
       final recipients = await widget.repository
           .broadcastAdminNotification(title: title, body: body);
-      if (!mounted) return;
+      if (!mounted || (widget.repository.currentUser?.uid ?? '') != uid) {
+        return;
+      }
       _titleController.clear();
       _bodyController.clear();
       adminSnack(context, 'اتبعت الإشعار ووصل لـ$recipients عضو.');
     } catch (error) {
-      if (mounted) {
+      if (mounted && (widget.repository.currentUser?.uid ?? '') == uid) {
         if (isAdminAccessLost(error)) setState(() => _accessLost = true);
         adminSnack(context,
             adminErrorText(error, 'تعذر إرسال الإشعار دلوقتي. جرّب تاني.'));
@@ -114,7 +153,14 @@ class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
   }
 
   Future<void> _toggleMaintenance(bool enabled) async {
-    if (_toggling || _accessLost || _settingsStale) return;
+    if (_toggling || _confirmingToggle || _accessLost || _settingsStale) {
+      return;
+    }
+    // Claimed before the sheet, like the broadcast: stacked confirms
+    // flipped maintenance twice.
+    final uid = widget.repository.currentUser?.uid ?? '';
+    _settingsGeneration++;
+    setState(() => _confirmingToggle = true);
     final confirmed = await showAdminConfirm(
       context,
       title: enabled ? 'تشغيل وضع الصيانة؟' : 'إيقاف وضع الصيانة؟',
@@ -125,11 +171,22 @@ class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
       icon: Icons.construction_rounded,
       danger: enabled,
     );
-    if (!confirmed || !mounted) return;
-    setState(() => _toggling = true);
+    if (!confirmed ||
+        !mounted ||
+        _accessLost ||
+        (widget.repository.currentUser?.uid ?? '') != uid) {
+      if (mounted) setState(() => _confirmingToggle = false);
+      return;
+    }
+    setState(() {
+      _confirmingToggle = false;
+      _toggling = true;
+    });
     try {
       final settings = await widget.repository.setAdminMaintenance(enabled);
-      if (!mounted) return;
+      if (!mounted || (widget.repository.currentUser?.uid ?? '') != uid) {
+        return;
+      }
       setState(() => _settings = settings);
       adminSnack(
           context,
@@ -137,7 +194,7 @@ class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
               ? 'وضع الصيانة اشتغل على المنصة.'
               : 'وضع الصيانة وقف، المنصة متاحة.');
     } catch (error) {
-      if (mounted) {
+      if (mounted && (widget.repository.currentUser?.uid ?? '') == uid) {
         if (isAdminAccessLost(error)) setState(() => _accessLost = true);
         adminSnack(context,
             adminErrorText(error, 'تعذر تبديل وضع الصيانة دلوقتي. جرّب تاني.'));
@@ -251,7 +308,9 @@ class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
                       icon: Icons.campaign_rounded,
                       busy: _sending,
                       onPressed:
-                          ready && !_sending && !_accessLost ? _send : null,
+                          ready && !_sending && !_confirmingSend && !_accessLost
+                              ? _send
+                              : null,
                     ),
                   ],
                 );
@@ -333,7 +392,10 @@ class _AdminBroadcastScreenState extends State<AdminBroadcastScreen> {
                 ),
                 Switch(
                   value: settings.maintenanceMode,
-                  onChanged: _toggling || _accessLost || _settingsStale
+                  onChanged: _toggling ||
+                          _confirmingToggle ||
+                          _accessLost ||
+                          _settingsStale
                       ? null
                       : _toggleMaintenance,
                 ),

@@ -236,6 +236,12 @@ class _NativeAppShellState extends State<NativeAppShell>
   /// deep link / initial tab). Settled by the first profile read.
   bool _pendingAdminOpen = false;
 
+  /// Bumped by every header-profile read: overlapping reads (resume,
+  /// leaving «حسابي», a deep link asking again) used to land in
+  /// network order, and a stale read noted its role under whoever
+  /// holds the phone now.
+  int _headerLoadGeneration = 0;
+
   /// The account's own id, so a profile deep link can tell «حسابي» from
   /// another member's public profile.
   String _ownId = '';
@@ -967,11 +973,29 @@ class _NativeAppShellState extends State<NativeAppShell>
   /// A role confirmed anywhere (an admin action refused as
   /// admin_required, a profile read on another surface) settles the
   /// shell too: the drawer door and the kept-alive admin tab follow
-  /// at once, not at the next resume. Unconfirmed revocations
-  /// (sign-out/switch) are not role answers and are ignored here.
+  /// at once, not at the next resume. An unconfirmed revocation
+  /// (sign-out/switch) is not a role answer, but it still closes the
+  /// door until the new account's own answer lands.
   void _onAdminAccessChanged() {
+    if (!mounted) return;
     final confirmed = widget.repository.confirmedAdminAccess;
-    if (!mounted || confirmed == null) return;
+    if (confirmed == null) {
+      // No confirmed role for the account signed in now: a sign-out,
+      // a direct switch, or an answer naming the previous account.
+      // The door closes at once instead of standing open on the next
+      // account until its first profile read lands, and a pending
+      // admin destination asked for by the previous holder is dropped
+      // rather than honoured for whoever signs in next.
+      _pendingAdminOpen = false;
+      if (!_isAdmin && !_roleKnown) return;
+      final wasAdmin = _isAdmin;
+      setState(() {
+        _isAdmin = false;
+        _roleKnown = false;
+      });
+      if (wasAdmin) _evictAdminTab();
+      return;
+    }
     if (confirmed == _isAdmin && _roleKnown) return;
     final wasAdmin = _isAdmin;
     setState(() {
@@ -995,12 +1019,20 @@ class _NativeAppShellState extends State<NativeAppShell>
   }
 
   Future<void> _loadHeaderProfile() async {
+    final generation = ++_headerLoadGeneration;
+    final uid = widget.repository.currentUser?.uid ?? '';
+    bool current() =>
+        mounted &&
+        generation == _headerLoadGeneration &&
+        (widget.repository.currentUser?.uid ?? '') == uid;
     try {
       final profile = await widget.repository.loadOwnProfile();
-      if (!mounted) return;
+      // A superseded read, or one for the previous account, writes
+      // nothing: noting its role under the current uid handed the
+      // previous admin's door to whoever signed in next.
+      if (!current()) return;
       // The freshest role answer, shared with every admin door/guard.
-      widget.repository.noteAdminAccess(
-          widget.repository.currentUser?.uid ?? '', profile.isAdmin);
+      widget.repository.noteAdminAccess(uid, profile.isAdmin);
       final wasAdmin = _isAdmin;
       setState(() {
         _coverUrl = profile.coverUrl.isEmpty ? null : profile.coverUrl;
@@ -1035,6 +1067,7 @@ class _NativeAppShellState extends State<NativeAppShell>
       }
       _maybeOfferTour(profile.onboarded);
     } catch (error) {
+      if (!current()) return;
       // Bootstrap failure with no gate answer ever landed: fail closed
       // unless the connection itself is down (offline mode stays
       // usable; the server still refuses every action on its own).
