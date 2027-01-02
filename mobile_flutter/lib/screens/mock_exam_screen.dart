@@ -111,7 +111,14 @@ class _MockExamScreenState extends State<MockExamScreen>
       setState(() {
         _subjects = sanitized.subjects;
         _allCount = sanitized.allCount;
+        // A refresh can retire the picked subject (or empty it):
+        // keeping it selected dead-ended setup on 0 available with
+        // no chip lit, even while other subjects had questions.
+        if (_phase == _Phase.setup) {
+          _subject = mockExamResolveSubject(_subject, _subjects);
+        }
         _loading = false;
+        _error = null;
         if (!_minutesTouched && _phase == _Phase.setup) {
           _minutes = mockExamDefaultMinutes(_effectiveCount);
         }
@@ -163,7 +170,8 @@ class _MockExamScreenState extends State<MockExamScreen>
     // the exam is being dealt must not change its size or clock.
     final subject = _subject;
     final count = _effectiveCount;
-    final minutes = _minutes < 1 ? 1 : _minutes;
+    final capturedMinutes = _minutes < 1 ? 1 : _minutes;
+    final minutesTouched = _minutesTouched;
     setState(() {
       _starting = true;
       _runError = null;
@@ -174,8 +182,17 @@ class _MockExamScreenState extends State<MockExamScreen>
         count: count,
       );
       if (!mounted) return;
+      // The pool can shrink between setup and dealing: an untouched
+      // default clock rescales to the paper actually dealt (one
+      // minute per question), a hand-set clock stays as set.
+      final minutes = mockExamDealtMinutes(
+        capturedMinutes: capturedMinutes,
+        minutesTouched: minutesTouched,
+        dealtCount: session.questions.length,
+      );
       setState(() {
         _session = session;
+        _minutes = minutes;
         _answers.clear();
         _index = 0;
         _result = null;
@@ -298,6 +315,9 @@ class _MockExamScreenState extends State<MockExamScreen>
     _examSeconds = 0;
     setState(() {
       _phase = _Phase.setup;
+      if (!_minutesTouched) {
+        _minutes = mockExamDefaultMinutes(_effectiveCount);
+      }
       _session = null;
       _result = null;
       _answers.clear();
@@ -341,8 +361,13 @@ class _MockExamScreenState extends State<MockExamScreen>
       onPickCount: _pickCount,
       onMinutesChanged: (minutes) {
         if (_starting) return;
+        final clamped = minutes.clamp(1, 180);
+        // Tapping past a bound changes nothing; marking the clock
+        // hand-set there silently stopped the default tracking the
+        // question count from then on.
+        if (clamped == _minutes) return;
         setState(() {
-          _minutes = minutes.clamp(1, 180);
+          _minutes = clamped;
           _minutesTouched = true;
         });
       },
@@ -493,7 +518,16 @@ class _MockExamViewState extends State<MockExamView> {
         context,
         builder: (_) => _UnansweredSubmitDialog(unanswered: unanswered),
       );
-      if (confirmed == true && mounted) onFinish();
+      // The clock can expire (and auto-submit, even land the result)
+      // while this dialog sits open; its «سلّم برضه» must not submit
+      // a second time over that.
+      if (confirmed == true &&
+          mounted &&
+          phase == MockExamPhase.running &&
+          !scoring &&
+          !timeExpired) {
+        onFinish();
+      }
     } finally {
       _confirmOpen = false;
     }
@@ -524,34 +558,34 @@ class _MockExamViewState extends State<MockExamView> {
   @override
   Widget build(BuildContext context) {
     final list = ListView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsetsDirectional.fromSTEB(
-            QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.xl),
-        children: [
-          if (Navigator.of(context).canPop()) const _BackRow(),
-          const QsRise(
-            child: QsSectionHeader(
-              title: 'امتحان تجريبي',
-              subtitle:
-                  'اختر مادة وعدد الأسئلة والوقت، ثم اختبر نفسك كأنه امتحان حقيقي.',
-            ),
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: const EdgeInsetsDirectional.fromSTEB(
+          QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.xl),
+      children: [
+        if (Navigator.of(context).canPop()) const _BackRow(),
+        const QsRise(
+          child: QsSectionHeader(
+            title: 'امتحان تجريبي',
+            subtitle:
+                'اختر مادة وعدد الأسئلة والوقت، ثم اختبر نفسك كأنه امتحان حقيقي.',
           ),
-          const SizedBox(height: QsSpace.md),
-          if (loading)
-            const QsCatalogSkeleton(cards: 3, label: 'بنجهّز بنك الأسئلة…')
-          else if (error != null)
-            QsErrorState(
-              title: 'تعذّر تحميل الامتحان التجريبي',
-              body: error!,
-              onRetry: onRetryLoad,
-            )
-          else
-            switch (phase) {
-              MockExamPhase.setup => _setup(context),
-              MockExamPhase.running => _running(context),
-              MockExamPhase.result => _resultView(context),
-            },
-        ],
+        ),
+        const SizedBox(height: QsSpace.md),
+        if (loading)
+          const QsCatalogSkeleton(cards: 3, label: 'بنجهّز بنك الأسئلة…')
+        else if (error != null)
+          QsErrorState(
+            title: 'تعذّر تحميل الامتحان التجريبي',
+            body: error!,
+            onRetry: onRetryLoad,
+          )
+        else
+          switch (phase) {
+            MockExamPhase.setup => _setup(context),
+            MockExamPhase.running => _running(context),
+            MockExamPhase.result => _resultView(context),
+          },
+      ],
     );
     return QsPaper(
       // Pull-to-refresh only on setup (stale subject counts); during
@@ -587,7 +621,9 @@ class _MockExamViewState extends State<MockExamView> {
     final choices = [
       for (final choice in MockExamView._countChoices)
         if (choice <= available) choice,
-      if (available > 0 && available < 30 && !MockExamView._countChoices.contains(available))
+      if (available > 0 &&
+          available < 30 &&
+          !MockExamView._countChoices.contains(available))
         available,
     ];
     return QsCard(
@@ -843,7 +879,7 @@ class _MockExamViewState extends State<MockExamView> {
           child: Row(
             children: [
               QsScoreRing(
-                  percent: scored.percent.clamp(0, 100),
+                  percent: mockExamDisplayPercent(scored),
                   caption: 'نتيجتك',
                   size: 118),
               const SizedBox(width: QsSpace.md),
@@ -1151,7 +1187,8 @@ class _ReviewTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.qs;
     final item = review;
-    final correct = item?.correct ?? false;
+    final verdict = mockExamReviewVerdict(question, item);
+    final correct = verdict ?? false;
     final picked = item == null || item.pickedIndex < 0
         ? 'لم تُجب'
         : (item.pickedIndex < question.options.length
@@ -1171,9 +1208,17 @@ class _ReviewTile extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Icon(
-                correct ? Icons.check_circle_rounded : Icons.cancel_rounded,
+                verdict == null
+                    ? Icons.help_outline_rounded
+                    : correct
+                        ? Icons.check_circle_rounded
+                        : Icons.cancel_rounded,
                 size: 20,
-                color: correct ? t.success : t.brick,
+                color: verdict == null
+                    ? t.inkFaint
+                    : correct
+                        ? t.success
+                        : t.brick,
               ),
               const SizedBox(width: QsSpace.sm),
               Expanded(
@@ -1184,7 +1229,13 @@ class _ReviewTile extends StatelessWidget {
               ),
             ],
           ),
-          if (!correct) ...[
+          if (verdict == null) ...[
+            const SizedBox(height: 6),
+            QsBidiText(
+              'مراجعة السؤال ده ما وصلتش من الخادم، فمش معروف اتحسب إزاي.',
+              style: QsType.small(t),
+            ),
+          ] else if (!correct) ...[
             const SizedBox(height: 6),
             QsBidiText(
               'إجابتك: $picked'
@@ -1299,8 +1350,11 @@ String mockExamPaperText({
   }
   if (result != null) {
     buffer.writeln('\nمفتاح الإجابات');
-    for (var i = 0; i < result.review.length && i < questions.length; i++) {
-      final correctIndex = result.review[i].correctIndex;
+    // One row per question: a short review used to truncate the key
+    // silently under a «مع مفتاح الإجابات» promise.
+    for (var i = 0; i < questions.length; i++) {
+      final correctIndex =
+          i < result.review.length ? result.review[i].correctIndex : null;
       final inRange = correctIndex != null &&
           correctIndex >= 0 &&
           i < questions.length &&
@@ -1310,7 +1364,6 @@ String mockExamPaperText({
   }
   return buffer.toString();
 }
-
 
 /// Remaining exam seconds: the smaller of the wall-clock reading
 /// (background time counts) and the monotonic stopwatch reading
@@ -1403,8 +1456,7 @@ List<int> mockExamAnswerPayload(
   MockExamResult result,
 ) {
   final total = result.total < 0 ? 0 : result.total;
-  int cap(int value, int room) =>
-      value < 0 ? 0 : (value > room ? room : value);
+  int cap(int value, int room) => value < 0 ? 0 : (value > room ? room : value);
   final correct = cap(result.correct, total);
   final wrong = cap(result.wrong, total - correct);
   final unanswered = cap(result.unanswered, total - correct - wrong);
@@ -1414,6 +1466,63 @@ List<int> mockExamAnswerPayload(
     wrong: wrong,
     unanswered: unanswered,
   );
+}
+
+/// The subject setup may keep selected after a refresh: the pick
+/// itself only while it still exists with questions to deal,
+/// otherwise «كل المواد» instead of a dead 0-available setup.
+String mockExamResolveSubject(
+  String selected,
+  List<MockExamSubject> subjects,
+) {
+  if (selected == '__all__') return selected;
+  final alive = subjects
+      .any((entry) => entry.subject == selected && entry.questionCount > 0);
+  return alive ? selected : '__all__';
+}
+
+/// Clock for the paper actually dealt: a hand-set time is the
+/// member's and stays; the untouched default is one minute per
+/// question, so it rescales when the server deals fewer (or more)
+/// than setup promised.
+int mockExamDealtMinutes({
+  required int capturedMinutes,
+  required bool minutesTouched,
+  required int dealtCount,
+}) {
+  final captured = capturedMinutes.clamp(1, 180);
+  if (minutesTouched || dealtCount <= 0) return captured;
+  return mockExamDefaultMinutes(dealtCount).clamp(1, 180);
+}
+
+/// Percent that agrees with the counts printed beside the ring: a
+/// payload percent contradicting its own correct/total (100% over
+/// 0 correct) must not be the headline.
+int mockExamDisplayPercent(MockExamResult result) {
+  final counts = mockExamDisplayCounts(result);
+  if (counts.total <= 0) return 0;
+  return (counts.correct * 100 / counts.total).round().clamp(0, 100);
+}
+
+/// Review verdict for one question, or null when no review row
+/// arrived (unknown — never printed as wrong/unanswered). When both
+/// indices are real options they decide, over a flag that
+/// contradicts them; a blank/out-of-range pick is never correct.
+bool? mockExamReviewVerdict(
+  MockExamQuestion question,
+  MockExamReviewItem? item,
+) {
+  if (item == null) return null;
+  final pickedValid =
+      item.pickedIndex >= 0 && item.pickedIndex < question.options.length;
+  if (!pickedValid) return false;
+  final correctIndex = item.correctIndex;
+  if (correctIndex != null &&
+      correctIndex >= 0 &&
+      correctIndex < question.options.length) {
+    return item.pickedIndex == correctIndex;
+  }
+  return item.correct;
 }
 
 /// Copies the exam as a paper sheet — the phone's stand-in for the

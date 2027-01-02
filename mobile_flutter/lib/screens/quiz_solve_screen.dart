@@ -89,7 +89,8 @@ int quizResultInt(Object? value) {
 bool quizResultFlag(Object? value) =>
     value == true ||
     value == 1 ||
-    (value is String && value.trim().toLowerCase() == 'true');
+    (value is String &&
+        const {'true', '1'}.contains(value.trim().toLowerCase()));
 
 /// Whether a flag is explicitly false, in any spelling a server door
 /// might use. Absent is not false: only a stored attempt that reports
@@ -97,7 +98,8 @@ bool quizResultFlag(Object? value) =>
 bool quizResultFlagIsFalse(Object? value) =>
     value == false ||
     value == 0 ||
-    (value is String && value.trim().toLowerCase() == 'false');
+    (value is String &&
+        const {'false', '0'}.contains(value.trim().toLowerCase()));
 
 /// One unique, sane server position per local question. A negative or
 /// absurd `serverIndex`, or two questions claiming the same slot, used
@@ -195,6 +197,23 @@ int clampSolvePage(int page, int total) {
   if (page < 0) return 0;
   return page >= total ? total - 1 : page;
 }
+
+/// Whether «التالي»/«إنهاء وحفظ» may leave this question. A multiple-choice
+/// pick is required, but a blank essay is a real submission state (the
+/// review already reports it as unanswered, not pending): requiring text
+/// trapped an untimed paper whose last question was an essay the learner
+/// chose to leave blank, with no submit door at all.
+bool canAdvancePastQuestion({required bool isEssay, required String? answer}) =>
+    isEssay || (answer != null && answer.trim().isNotEmpty);
+
+/// How this paper's essays are graded, as an adverb for the copy that
+/// promises it. The payload carries the creator's choice (`manual`/`ai`);
+/// telling an AI-graded learner a person will mark it by hand is a lie
+/// the solve, card and result copy all used to tell.
+String essayGradingAdverb(String essayGradingMode) =>
+    essayGradingMode.trim().toLowerCase() == 'ai'
+        ? 'بالذكاء الاصطناعي'
+        : 'يدويًا';
 
 class QuizSolveScreen extends StatefulWidget {
   const QuizSolveScreen({
@@ -546,7 +565,9 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
       final claimedIndex = question?.serverIndex;
       final claimedOption = question?.serverOptionIndex(selectedIndex);
       final check = await widget.repository.checkAnswer(
-        quizId: widget.quizId,
+        // The effective id every other door uses: the raw request id
+        // could name a different (or no) paper than the one loaded.
+        quizId: quiz?.id ?? widget.quizId.trim(),
         // Server positions: a filtered-out malformed question or a
         // compacted blank option shifts local pages/options, and the
         // server must be asked about the row it actually stored. A
@@ -619,7 +640,7 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
 
   Future<void> _next() async {
     final quiz = _quiz;
-    if (quiz == null || _submitting) return;
+    if (quiz == null || quiz.questions.isEmpty || _submitting) return;
     if (_page < 0 || _page >= quiz.questions.length) {
       _page = clampSolvePage(_page, quiz.questions.length);
     }
@@ -631,7 +652,10 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
       await _submit();
       return;
     }
-    if (_answers[_page] == null) {
+    if (!canAdvancePastQuestion(
+      isEssay: quiz.questions[_page].isEssay,
+      answer: _page < _answers.length ? _answers[_page] : null,
+    )) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('اختار إجابة الأول عشان تكمل.')),
       );
@@ -645,8 +669,11 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
   }
 
   void _previous() {
-    if (_page <= 0) return;
-    setState(() => _page -= 1);
+    final quiz = _quiz;
+    if (quiz == null || quiz.questions.isEmpty) return;
+    final page = clampSolvePage(_page, quiz.questions.length);
+    if (page <= 0) return;
+    setState(() => _page = page - 1);
   }
 
   void _answerEssay(int page, String text) {
@@ -697,7 +724,9 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
 
   Future<void> _submit() async {
     final quiz = _quiz;
-    if (quiz == null || _submitting || !mounted) return;
+    if (quiz == null || quiz.questions.isEmpty || _submitting || !mounted) {
+      return;
+    }
     final generation = _generation;
     setState(() => _submitting = true);
     try {
@@ -896,6 +925,7 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
   /// once anything is answered. An untouched paper exits silently.
   Future<void> _confirmExit() async {
     if (_exitDialogOpen) return;
+    final generation = _generation;
     if (_submitting) {
       // Leaving mid-save would claim the answers were thrown away while
       // the attempt is in fact landing on the server.
@@ -935,7 +965,11 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
     }
     // The clock may have expired (and auto-submitted) while the dialog
     // stood open; then there is a result to show, not a paper to drop.
-    if (leave == true && mounted && !_submitting && _result == null) {
+    if (leave == true &&
+        mounted &&
+        generation == _generation &&
+        !_submitting &&
+        _result == null) {
       Navigator.of(context).pop();
     }
   }
@@ -977,6 +1011,9 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
                     ? (_error as MobileSessionException).message
                     : 'تعذر فتح الاختبار دلوقتي. جرّب تفتحه تاني، ولو المشكلة فضلت موجودة اختار اختبارًا تاني.',
                 onRetry: () {
+                  // A double tap before the rebuild started two loads;
+                  // the second reset the clock the first had started.
+                  if (_loading) return;
                   setState(() {
                     _loading = true;
                     _error = null;
@@ -1538,7 +1575,7 @@ class _SolveBody extends StatelessWidget {
         view.failedChecks.contains(page);
     final status = question.isEssay
         ? (selected == null
-            ? 'اكتب إجابتك، وهتتصحح يدويًا'
+            ? 'اكتب إجابتك، وهتتصحح ${essayGradingAdverb(quiz.essayGradingMode)}'
             : 'اتسجلت إجابتك، وفي انتظار التصحيح')
         : selected == null
             ? 'بانتظار إجابتك'
@@ -1746,9 +1783,13 @@ class _SolveBody extends StatelessWidget {
                     // discarded by the screen; the field must say so by
                     // refusing them, not by silently eating them.
                     enabled: !view.timeExpired && !view.submitting,
+                    essayGradingMode: quiz.essayGradingMode,
                   ),
-                for (var i = 0; i < question.options.length; i++)
-                  Padding(
+                // An essay that also carries options (malformed payload)
+                // must not draw tappable tiles the screen then refuses.
+                if (!question.isEssay)
+                  for (var i = 0; i < question.options.length; i++)
+                    Padding(
                                   padding: const EdgeInsets.only(
                                     bottom: QsSpace.sm,
                                   ),
@@ -2179,7 +2220,13 @@ class _OptionTile extends StatelessWidget {
     return QsPressable(
       borderRadius: QsRadius.tile,
       onTap: onTap,
-      semanticLabel: label,
+      // Letter and state, not just the text: a screen-reader learner
+      // otherwise hears four options with no way to tell which one they
+      // picked or which one the server marked.
+      semanticLabel: '$letter: $label'
+          '${selected ? '، اختيارك' : ''}'
+          '${correct ? '، الإجابة الصحيحة' : ''}'
+          '${wrong ? '، إجابة خاطئة' : ''}',
       child: AnimatedContainer(
         duration: QsMotion.press,
         curve: QsMotion.easeEnter,
@@ -2375,7 +2422,7 @@ class _FlashcardsDeck extends StatelessWidget {
                       t,
                     ).copyWith(fontSize: 19, height: 1.5),
                   ),
-                  if (question.options.isNotEmpty) ...[
+                  if (!question.isEssay && question.options.isNotEmpty) ...[
                     const SizedBox(height: QsSpace.lg),
                     for (var i = 0; i < question.options.length; i++)
                       Padding(
@@ -2430,6 +2477,7 @@ class _FlashcardsDeck extends StatelessWidget {
               question: question,
               answer: _revealedAnswer(question),
               written: index < answers.length ? answers[index] : null,
+              essayGradingMode: quiz.essayGradingMode,
             ),
           ),
           const SizedBox(height: QsSpace.md),
@@ -2690,11 +2738,13 @@ class _CardBack extends StatelessWidget {
     required this.question,
     required this.answer,
     required this.written,
+    this.essayGradingMode = 'manual',
   });
 
   final QuizQuestionModel question;
   final String? answer;
   final String? written;
+  final String essayGradingMode;
 
   @override
   Widget build(BuildContext context) {
@@ -2718,7 +2768,7 @@ class _CardBack extends StatelessWidget {
             ],
             const SizedBox(height: QsSpace.md),
             Text(
-              'الأسئلة المقالية بتتصحح يدويًا بعد التسليم، فمفيش إجابة جاهزة على ضهر الكارت.',
+              'الأسئلة المقالية بتتصحح ${essayGradingAdverb(essayGradingMode)} بعد التسليم، فمفيش إجابة جاهزة على ضهر الكارت.',
               textAlign: TextAlign.center,
               style: QsType.small(t),
             ),
@@ -2900,7 +2950,10 @@ class _QuizResultViewState extends State<QuizResultView> {
     // never something to print («8 من أصل 6»). While essays are pending
     // the printed denominator is the objective part, so clamp to that.
     final total = _hasPendingEssay ? _objectiveTotal : _total;
-    return total > 0 && raw > total ? total : raw;
+    // A zero denominator (all essays pending, or a malformed total)
+    // cannot carry a positive score: «5 من أصل 0» is not a result.
+    if (total <= 0) return 0;
+    return raw > total ? total : raw;
   }
 
   int get _reportedTotal => _resultInt(widget.result['total_questions']);
@@ -2919,6 +2972,9 @@ class _QuizResultViewState extends State<QuizResultView> {
         (index) =>
             index >= 0 &&
             index < widget.answers.length &&
+            // A verdict already settled this one (AI grading, or a
+            // review row that graded it): it is not still waiting.
+            widget.verdicts[index] == null &&
             (widget.answers[index] ?? '').trim().isNotEmpty,
       );
 
@@ -2946,7 +3002,9 @@ class _QuizResultViewState extends State<QuizResultView> {
 
   String get _verdict {
     if (_hasPendingEssay) {
-      return 'الأسئلة المقالية بانتظار تصحيح صاحب الاختبار. الدرجة النهائية هتظهر بعد التصحيح.';
+      return widget.quiz.essayGradingMode.trim().toLowerCase() == 'ai'
+          ? 'الأسئلة المقالية بانتظار التصحيح بالذكاء الاصطناعي. الدرجة النهائية هتظهر بعد التصحيح.'
+          : 'الأسئلة المقالية بانتظار تصحيح صاحب الاختبار. الدرجة النهائية هتظهر بعد التصحيح.';
     }
     final percent = qsPercent(_score, _total);
     if (percent >= 90) {
@@ -2972,10 +3030,22 @@ class _QuizResultViewState extends State<QuizResultView> {
         challenge: widget.challenge,
       );
 
-  Future<void> _copyChallengeBack() async {
-    await Clipboard.setData(ClipboardData(text: _shareText));
-    _note('اتنسخ رد التحدي. ابعته لصاحبك وخليه يجرّب يجيب أعلى منك.');
+  /// Clipboard writes can be refused (no focus, platform error): an
+  /// unhandled throw left the tap looking dead and said nothing.
+  Future<void> _copyText(String text, String successNote) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+    } catch (_) {
+      _note('تعذر النسخ على الجهاز ده. جرّب تاني.');
+      return;
+    }
+    _note(successNote);
   }
+
+  Future<void> _copyChallengeBack() => _copyText(
+        _shareText,
+        'اتنسخ رد التحدي. ابعته لصاحبك وخليه يجرّب يجيب أعلى منك.',
+      );
 
   void _note(String message) {
     if (!mounted) return;
@@ -2984,10 +3054,10 @@ class _QuizResultViewState extends State<QuizResultView> {
     ).showSnackBar(SnackBar(content: Text(message)));
   }
 
-  Future<void> _copyShareText() async {
-    await Clipboard.setData(ClipboardData(text: _shareText));
-    _note('اتنسخ نص نتيجتك. الصقه في أي مكان تحب تشاركه فيه.');
-  }
+  Future<void> _copyShareText() => _copyText(
+        _shareText,
+        'اتنسخ نص نتيجتك. الصقه في أي مكان تحب تشاركه فيه.',
+      );
 
   /// The printable copy: an honest HTML document on the clipboard, named
   /// as what it is. There is no PDF package in the app, so this never
@@ -3000,10 +3070,13 @@ class _QuizResultViewState extends State<QuizResultView> {
       correctAnswers: widget.correctAnswers,
       essayQuestions: widget.essayQuestions,
       score: _score,
-      total: _total,
+      // Same denominator the screen and share text print: while essays
+      // are pending the score is the objective part only.
+      total: _hasPendingEssay ? _objectiveTotal : _total,
+      pendingEssay: _hasPendingEssay,
     );
-    await Clipboard.setData(ClipboardData(text: html));
-    _note(
+    await _copyText(
+      html,
       'اتنسخت نسخة الطباعة (HTML). الصقها في ملف أو إيميل واطبعها، فيها الأسئلة وإجاباتك والصح.',
     );
   }
@@ -3111,6 +3184,7 @@ class _QuizResultViewState extends State<QuizResultView> {
                                         t,
                                       ).copyWith(fontSize: 16),
                                     ),
+                                  if (_objectiveTotal > 0) ...[
                                   const SizedBox(height: 6),
                                   Row(
                                       mainAxisAlignment:
@@ -3133,6 +3207,7 @@ class _QuizResultViewState extends State<QuizResultView> {
                                       ),
                                     ],
                                   ),
+                                  ],
                                 ],
                               ),
                             )
@@ -3497,8 +3572,9 @@ class _ReviewCard extends StatelessWidget {
             ),
             const SizedBox(height: QsSpace.sm),
           ],
-          for (final row in [
-            for (var i = 0; i < question.options.length; i++)
+          if (!essay)
+            for (final row in [
+              for (var i = 0; i < question.options.length; i++)
               (
                 index: i,
                 // The right option when the server revealed one; and the pick
@@ -3589,6 +3665,7 @@ class _EssayField extends StatefulWidget {
     required this.initialText,
     this.onChanged,
     this.enabled = true,
+    this.essayGradingMode = 'manual',
   });
 
   final int page;
@@ -3598,6 +3675,7 @@ class _EssayField extends StatefulWidget {
   /// False once the clock ran out or the attempt is saving: the text
   /// stays readable, but nothing typed here could be kept.
   final bool enabled;
+  final String essayGradingMode;
 
   @override
   State<_EssayField> createState() => _EssayFieldState();
@@ -3638,7 +3716,7 @@ class _EssayFieldState extends State<_EssayField> {
         Align(
           alignment: AlignmentDirectional.centerStart,
           child: QsPill(
-              label: 'سؤال مقالي — بيتصحح يدويًا',
+              label: 'سؤال مقالي — بيتصحح ${essayGradingAdverb(widget.essayGradingMode)}',
               icon: Icons.edit_note_rounded,
             tone: QsPillTone.brass,
           ),
@@ -3655,9 +3733,11 @@ class _EssayFieldState extends State<_EssayField> {
           decoration: InputDecoration(
             hintText: 'اكتب إجابتك هنا…',
             alignLabelWithHint: true,
+            // Disabled also while saving, when time has not run out:
+            // say the answer is locked, not invent a reason.
             helperText: widget.enabled
                 ? null
-                : 'الوقت خلص، والإجابة اتقفلت على اللي اتكتب.',
+                : 'الإجابة اتقفلت على اللي اتكتب.',
           ),
         ),
       ],
@@ -3727,7 +3807,7 @@ class _QuestionRatingRowState extends State<_QuestionRatingRow> {
       return QsPressable(
         borderRadius: QsRadius.tile,
         onTap: () => _tap(value),
-        semanticLabel: label,
+        semanticLabel: selected ? '$label، مختار' : label,
         child: AnimatedContainer(
           duration: QsMotion.press,
           curve: QsMotion.easeEnter,
@@ -3776,7 +3856,7 @@ class _QuestionRatingRowState extends State<_QuestionRatingRow> {
 /// The quiz's share link; [challenge] carries the web's
 /// `&challenge=true` framing so the next opener lands in the challenge.
 String quizChallengeUrl(String quizId, {bool challenge = true}) =>
-    'https://quiz-space.live/?quiz=${Uri.encodeQueryComponent(quizId)}'
+    'https://quiz-space.live/?quiz=${Uri.encodeQueryComponent(quizId.trim())}'
     '${challenge ? '&challenge=true' : ''}';
 
 /// The shareable result text: the honest line, the quiz name, and —
@@ -3791,21 +3871,25 @@ String resultShareText({
   bool challenge = false,
 }) {
   final safeTotal = total < 0 ? 0 : total;
-  final safeScore = score < 0
+  final safeScore = score < 0 || safeTotal == 0
       ? 0
-      : (safeTotal > 0 && score > safeTotal ? safeTotal : score);
+      : (score > safeTotal ? safeTotal : score);
   final percent =
       safeTotal > 0 ? (safeScore * 100 / safeTotal).round().clamp(0, 100) : 0;
-  final link = quizId.isEmpty
+  final link = quizId.trim().isEmpty
       ? ''
       : ' ${quizChallengeUrl(quizId, challenge: challenge)}';
   if (pendingEssay) {
+    // An all-essay paper has no objective part to quote «0 من 0» from.
+    if (safeTotal == 0) {
+      return 'خلصت اختبار «$quizTitle» على QuizSpace، والأسئلة المقالية بانتظار التصحيح.$link';
+    }
     return 'خلصت اختبار «$quizTitle» على QuizSpace، والأسئلة المقالية بانتظار التصحيح. '
         'في الجزء الموضوعي جبت $safeScore من $safeTotal.$link';
   }
   if (challenge) {
     return 'قبلت التحدي وجبت $safeScore من $safeTotal ($percent%) في اختبار «$quizTitle» على QuizSpace. '
-        'دورك تجيب أعلى مني:$link';
+        'دورك تجيب أعلى مني${link.isEmpty ? '.' : ':$link'}';
   }
   return 'جبت $safeScore من $safeTotal ($percent%) في اختبار «$quizTitle» على QuizSpace. جرّبه وقولّي جبت كام.$link';
 }
@@ -3826,11 +3910,12 @@ String printableResultHtml({
   required Set<int> essayQuestions,
   required int score,
   required int total,
+  bool pendingEssay = false,
 }) {
   final safeTotal = total < 0 ? 0 : total;
-  final safeScore = score < 0
+  final safeScore = score < 0 || safeTotal == 0
       ? 0
-      : (safeTotal > 0 && score > safeTotal ? safeTotal : score);
+      : (score > safeTotal ? safeTotal : score);
   final buffer = StringBuffer()
     ..writeln('<!DOCTYPE html>')
     ..writeln('<html lang="ar" dir="rtl"><head><meta charset="utf-8">')
@@ -3844,7 +3929,13 @@ String printableResultHtml({
       '.wait{color:#A87F33;font-weight:700}</style></head><body>',
     )
     ..writeln('<h1>${_escapeHtml(quiz.title)}</h1>')
-    ..writeln('<p>النتيجة: $safeScore من $safeTotal</p>');
+    ..writeln(
+      pendingEssay
+          ? (safeTotal > 0
+              ? '<p>النتيجة في الجزء الموضوعي: $safeScore من $safeTotal — والأسئلة المقالية بانتظار التصحيح</p>'
+              : '<p>الأسئلة المقالية بانتظار التصحيح</p>')
+          : '<p>النتيجة: $safeScore من $safeTotal</p>',
+    );
   for (var index = 0; index < quiz.questions.length; index++) {
     final question = quiz.questions[index];
     final answer = index < answers.length ? answers[index] : null;
@@ -3951,11 +4042,9 @@ class _ResultShareSheetState extends State<_ResultShareSheet> {
   Widget build(BuildContext context) {
     final t = context.qs;
     final safeTotal = widget.total < 0 ? 0 : widget.total;
-    final safeScore = widget.score < 0
+    final safeScore = widget.score < 0 || safeTotal == 0
         ? 0
-        : (safeTotal > 0 && widget.score > safeTotal
-            ? safeTotal
-            : widget.score);
+        : (widget.score > safeTotal ? safeTotal : widget.score);
     final percent = safeTotal > 0
         ? (safeScore * 100 / safeTotal).round().clamp(0, 100)
         : 0;
@@ -3994,18 +4083,29 @@ class _ResultShareSheetState extends State<_ResultShareSheet> {
                       style: QsType.cardTitle(t).copyWith(height: 1.6),
                     ),
                     const SizedBox(height: QsSpace.md),
-                    Text(
-                      qsIsolate('$percent%'),
-                      style: QsType.metric(
-                        t,
-                      ).copyWith(fontSize: 44, color: t.accent),
-                    ),
-                    Text(
-                      '$safeScore من أصل $safeTotal صحيح',
-                      style: QsType.small(
-                        t,
-                      ).copyWith(fontWeight: FontWeight.w800),
-                    ),
+                    // All-essay paper still being marked: a 0% card
+                    // would read as a failing mark that does not exist.
+                    if (widget.pendingEssay && safeTotal == 0)
+                      Text(
+                        'بانتظار التصحيح',
+                        style: QsType.metric(
+                          t,
+                        ).copyWith(fontSize: 28, color: t.accent),
+                      )
+                    else ...[
+                      Text(
+                        qsIsolate('$percent%'),
+                        style: QsType.metric(
+                          t,
+                        ).copyWith(fontSize: 44, color: t.accent),
+                      ),
+                      Text(
+                        '$safeScore من أصل $safeTotal صحيح',
+                        style: QsType.small(
+                          t,
+                        ).copyWith(fontWeight: FontWeight.w800),
+                      ),
+                    ],
                     const SizedBox(height: QsSpace.md),
                     Text(
                       'QuizSpace',

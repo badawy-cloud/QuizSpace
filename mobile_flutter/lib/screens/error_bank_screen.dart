@@ -55,11 +55,18 @@ class _ErrorBankScreenState extends State<ErrorBankScreen> {
     if (!mounted) return;
     final generation = ++_loadGeneration;
     setState(() {
-      _loading = _items.isEmpty;
+      // Skeleton only before the bank first lands: an empty-but-known
+      // bank refreshing used to flash the full skeleton (and drop
+      // its error banner) where a non-empty bank kept its list.
+      _loading = !_bankLoadedOnce;
       // Keep a previous refresh banner until a load actually lands;
       // clearing it at the start hid the failure behind a spinner.
-      if (_items.isEmpty) _error = null;
+      if (!_bankLoadedOnce) _error = null;
     });
+    // Smart review rides beside the bank, not behind it: awaiting it
+    // here kept pull-to-refresh spinning after the bank had landed
+    // whenever the smart call was slow.
+    unawaited(_loadSmart(generation));
     try {
       final items = await widget.repository.loadErrorBank();
       if (!mounted || generation != _loadGeneration) return;
@@ -80,7 +87,10 @@ class _ErrorBankScreenState extends State<ErrorBankScreen> {
             : 'تعذر تحميل بنك الأخطاء دلوقتي. حاول مرة أخرى.';
       });
     }
-    // Smart review fails soft beside the bank, never instead of it.
+  }
+
+  /// Smart review fails soft beside the bank, never instead of it.
+  Future<void> _loadSmart(int generation) async {
     try {
       final smart = await widget.repository.loadSmartReview();
       if (mounted && generation == _loadGeneration) {
@@ -99,33 +109,36 @@ class _ErrorBankScreenState extends State<ErrorBankScreen> {
   void _note(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
+      ..clearSnackBars()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   /// Resolves once per item even under duplicate taps: concurrent
   /// callers share the same in-flight future and its verdict.
   Future<bool> _resolve(ErrorBankItem item) {
-    if (item.id.trim().isEmpty) {
+    // One canonical id everywhere: a padded copy of a row must share
+    // the in-flight/resolved bookkeeping with its unpadded twin.
+    final id = item.id.trim();
+    if (id.isEmpty) {
       _note('السؤال ده ناقص رقمه، فمش هينفع يخرج من البنك من هنا.');
       return Future.value(false);
     }
     // Already confirmed this screen-life: a late duplicate tap or a
     // sheet retry after success is a success, not a second server
     // call that could answer «not resolved» for a row already gone.
-    if (_resolvedIds.contains(item.id)) return Future.value(true);
-    return _resolveInFlight.putIfAbsent(item.id, () async {
+    if (_resolvedIds.contains(id)) return Future.value(true);
+    return _resolveInFlight.putIfAbsent(id, () async {
       try {
-        final resolved =
-            await widget.repository.resolveErrorBankItem(item.id);
+        final resolved = await widget.repository.resolveErrorBankItem(id);
         if (!mounted) return resolved;
         if (resolved) {
-          _resolvedIds.add(item.id);
+          _resolvedIds.add(id);
           // A refresh still in flight from before the resolve keeps
           // its generation: its snapshot is filtered through
           // _resolvedIds when it lands, so it cannot resurrect this
           // row, and the rest of the refresh is not thrown away.
           setState(() =>
-              _items = _items.where((row) => row.id != item.id).toList());
+              _items = _items.where((row) => row.id.trim() != id).toList());
           _note('اتعلّم السؤال كاتصلح وخرج من البنك.');
         } else {
           _note('الخادم ما أكدش إن السؤال اتصلح، فلسه في البنك. جرّب تاني.');
@@ -137,7 +150,7 @@ class _ErrorBankScreenState extends State<ErrorBankScreen> {
             : 'تعذر تعليم السؤال كاتصلح. حاول مرة أخرى.');
         return false;
       } finally {
-        _resolveInFlight.remove(item.id);
+        _resolveInFlight.remove(id);
       }
     });
   }
@@ -153,7 +166,10 @@ class _ErrorBankScreenState extends State<ErrorBankScreen> {
           : 'مفيش أسئلة متصلحة تتمسح دلوقتي.');
       // Rows the server just cleared may still be on screen as
       // stale unresolved copies; resync instead of trusting them.
-      if (cleared > 0 && mounted) unawaited(_load());
+      // Awaited under the same _clearing guard: a second clear tap
+      // during the resync used to run against the pre-clear snapshot
+      // and report «مفيش» over rows still being refreshed away.
+      if (cleared > 0 && mounted) await _load();
     } catch (error) {
       _note(error is MobileSessionException
           ? error.message
@@ -181,7 +197,8 @@ class _ErrorBankScreenState extends State<ErrorBankScreen> {
   }
 
   Future<void> _openQuiz(String quizId) async {
-    if (_navBusy) return;
+    if (_navBusy || quizId.trim().isEmpty) return;
+    quizId = quizId.trim();
     _navBusy = true;
     try {
       await Navigator.of(context).push(QsRoute(
@@ -299,12 +316,32 @@ class ErrorBankView extends StatelessWidget {
             _RefreshErrorBanner(message: refreshError!),
           ],
           const SizedBox(height: QsSpace.lg),
-          if (smartData != null && smartData.hasData)
+          if (smartData != null && smartData.hasData) ...[
+            if (smartFailed) ...[
+              QsRise(
+                index: 2,
+                child: QsCard(
+                  child: Row(
+                    children: [
+                      Icon(Icons.insights_outlined, size: 19, color: t.accent),
+                      const SizedBox(width: QsSpace.sm),
+                      Expanded(
+                        child: Text(
+                          'تعذر تحديث المراجعة الذكية، واللي تحت آخر نسخة وصلت. اسحب للتحديث.',
+                          style: QsType.small(t).copyWith(height: 1.6),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: QsSpace.md),
+            ],
             QsRise(
               index: 2,
               child: _SmartReviewCard(data: smartData, onOpenQuiz: onOpenQuiz),
-            )
-          else if (smartFailed)
+            ),
+          ] else if (smartFailed)
             QsRise(
               index: 2,
               child: QsCard(
@@ -314,7 +351,7 @@ class ErrorBankView extends StatelessWidget {
                     const SizedBox(width: QsSpace.sm),
                     Expanded(
                       child: Text(
-                        'المراجعة الذكية لسه بتتفعّل على السيرفر. بنك الأخطاء شغال عادي.',
+                        'تعذر تحميل المراجعة الذكية دلوقتي. بنك الأخطاء شغال عادي، اسحب للتحديث.',
                         style: QsType.small(t).copyWith(height: 1.6),
                       ),
                     ),
@@ -328,8 +365,8 @@ class ErrorBankView extends StatelessWidget {
             child: Row(
               children: [
                 Expanded(
-                    child: Text('أسئلة مستنية تتصلح',
-                        style: QsType.section(t))),
+                    child:
+                        Text('أسئلة مستنية تتصلح', style: QsType.section(t))),
                 QsPill(
                     label: qsIsolate('${items.length}'),
                     tone: QsPillTone.brass,
@@ -358,9 +395,11 @@ class ErrorBankView extends StatelessWidget {
                     item: items[index],
                     onRetry: () => onRetry(items[index]),
                     onResolve: () => onResolve(items[index]),
-                    onOpenQuiz: items[index].quizId.isEmpty
-                        ? null
-                        : () => onOpenQuiz(items[index].quizId),
+                    onOpenQuiz:
+                        errorBankFirstQuizId([items[index].quizId]) == null
+                            ? null
+                            : () => onOpenQuiz(
+                                errorBankFirstQuizId([items[index].quizId])!),
                   ),
                 ),
               ),
@@ -419,6 +458,7 @@ class _SmartReviewCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.qs;
     final change = errorBankSafeChange(data.accuracyChange);
+    final cards = errorBankVisibleSmartCards(data.cards);
     return QsCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -431,7 +471,8 @@ class _SmartReviewCard extends StatelessWidget {
                 child: Text('المراجعة الذكية',
                     style: QsType.section(t).copyWith(fontSize: 18)),
               ),
-              QsPill(label: 'آخر ${errorBankSafeWindowDays(data.windowDays)} يوم'),
+              QsPill(
+                  label: 'آخر ${errorBankSafeWindowDays(data.windowDays)} يوم'),
             ],
           ),
           const SizedBox(height: QsSpace.md),
@@ -441,7 +482,8 @@ class _SmartReviewCard extends StatelessWidget {
                 child: _PeriodStat(
                   label: 'آخر 28 يوم',
                   completed: data.currentCompleted,
-                  accuracy: data.currentAccuracy,
+                  accuracy: errorBankPeriodAccuracy(
+                      data.currentCompleted, data.currentAccuracy),
                 ),
               ),
               const SizedBox(width: QsSpace.sm),
@@ -449,12 +491,14 @@ class _SmartReviewCard extends StatelessWidget {
                 child: _PeriodStat(
                   label: 'اللي قبلهم',
                   completed: data.previousCompleted,
-                  accuracy: data.previousAccuracy,
+                  accuracy: errorBankPeriodAccuracy(
+                      data.previousCompleted, data.previousAccuracy),
                 ),
               ),
             ],
           ),
-          if (errorBankSafeCount(data.previousCompleted) > 0) ...[
+          if (errorBankShowAccuracyChange(
+              data.currentCompleted, data.previousCompleted)) ...[
             const SizedBox(height: QsSpace.sm),
             Text(
               change >= 0
@@ -467,13 +511,12 @@ class _SmartReviewCard extends StatelessWidget {
               ),
             ),
           ],
-          if (data.cards.isNotEmpty) ...[
+          if (cards.isNotEmpty) ...[
             const SizedBox(height: QsSpace.md),
             Text('أضعف مواضيعك دلوقتي',
-                style:
-                    QsType.small(t).copyWith(fontWeight: FontWeight.w800)),
+                style: QsType.small(t).copyWith(fontWeight: FontWeight.w800)),
             const SizedBox(height: QsSpace.sm),
-            for (final card in data.cards)
+            for (final card in cards)
               Padding(
                 padding: const EdgeInsets.only(bottom: QsSpace.sm),
                 child: QsPressable(
@@ -590,20 +633,24 @@ class _ErrorBankCard extends StatelessWidget {
             children: [
               Expanded(
                 child: Text(
-                  item.quizTitle.isEmpty ? 'اختبار' : item.quizTitle,
+                  item.quizTitle.trim().isEmpty ? 'اختبار' : item.quizTitle,
                   style: QsType.micro(t).copyWith(fontWeight: FontWeight.w800),
                 ),
               ),
               if (item.mistakeCount > 1)
                 QsPill(
-                    label: 'غلطت فيه ${errorBankSafeCount(item.mistakeCount)} مرات',
+                    label:
+                        'غلطت فيه ${errorBankSafeCount(item.mistakeCount)} مرات',
                     tone: QsPillTone.brick),
             ],
           ),
           const SizedBox(height: QsSpace.sm),
-          Text(item.questionText,
+          Text(
+              item.questionText.trim().isEmpty
+                  ? 'سؤال من غير نص محفوظ'
+                  : item.questionText,
               style: QsType.cardTitle(t).copyWith(fontSize: 15.5, height: 1.6)),
-          if (item.userAnswer.isNotEmpty) ...[
+          if (item.userAnswer.trim().isNotEmpty) ...[
             const SizedBox(height: QsSpace.sm),
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -700,8 +747,7 @@ class _ErrorRetrySheetState extends State<ErrorRetrySheet> {
   Widget build(BuildContext context) {
     final t = context.qs;
     final item = widget.item;
-    final options =
-        errorBankRetryOptions(item.options, item.correctAnswer);
+    final options = errorBankRetryOptions(item.options, item.correctAnswer);
     final correctAnswer = item.correctAnswer.trim();
     final correct = _picked != null && _picked == correctAnswer;
     return SingleChildScrollView(
@@ -728,9 +774,8 @@ class _ErrorRetrySheetState extends State<ErrorRetrySheet> {
               onPressed: () => Navigator.of(context).pop(),
             ),
           ],
-          for (final option in correctAnswer.isEmpty
-              ? const <String>[]
-              : options)
+          for (final option
+              in correctAnswer.isEmpty ? const <String>[] : options)
             Padding(
               padding: const EdgeInsets.only(bottom: QsSpace.sm),
               child: QsPressable(
@@ -738,8 +783,7 @@ class _ErrorRetrySheetState extends State<ErrorRetrySheet> {
                 onTap: _picked == null
                     ? () {
                         setState(() => _picked = option);
-                        if (option == correctAnswer &&
-                            !_resolvedSent) {
+                        if (option == correctAnswer && !_resolvedSent) {
                           _resolvedSent = true;
                           if (widget.onResolveConfirmed != null) {
                             unawaited(_confirmResolve());
@@ -768,8 +812,7 @@ class _ErrorRetrySheetState extends State<ErrorRetrySheet> {
                   ),
                   child: Row(
                     children: [
-                      Expanded(
-                          child: Text(option, style: QsType.small(t))),
+                      Expanded(child: Text(option, style: QsType.small(t))),
                       if (_picked == option)
                         Icon(
                           correct
@@ -794,9 +837,7 @@ class _ErrorRetrySheetState extends State<ErrorRetrySheet> {
                           ? 'صح كده. بنأكد خروج السؤال من بنك أخطائك…'
                           : 'صح كده، بس الخادم ما أكدش خروج السؤال من البنك. هيفضل موجود لحد ما التأكيد يوصل.',
               style: QsType.small(t).copyWith(
-                color: correct && _confirmed != false
-                    ? t.success
-                    : t.brick,
+                color: correct && _confirmed != false ? t.success : t.brick,
                 fontWeight: FontWeight.w800,
                 height: 1.6,
               ),
@@ -831,12 +872,13 @@ List<ErrorBankItem> errorBankVisibleItems(
   Set<String> resolvedIds,
 ) {
   final seen = <String>{};
+  final resolved = {for (final id in resolvedIds) id.trim()};
   return [
     for (final item in items)
       if (item.id.trim().isNotEmpty &&
           !item.resolved &&
-          !resolvedIds.contains(item.id) &&
-          seen.add(item.id))
+          !resolved.contains(item.id.trim()) &&
+          seen.add(item.id.trim()))
         item,
   ];
 }
@@ -852,8 +894,7 @@ List<String> errorBankRetryOptions(
   final seen = <String>{};
   final cleaned = [
     for (final option in options)
-      if (option.trim().isNotEmpty && seen.add(option.trim()))
-        option.trim(),
+      if (option.trim().isNotEmpty && seen.add(option.trim())) option.trim(),
   ];
   final correct = correctAnswer.trim();
   if (correct.isNotEmpty && !cleaned.contains(correct)) {
@@ -886,3 +927,31 @@ String? errorBankFirstQuizId(List<String> quizIds) {
   }
   return null;
 }
+
+/// Weakest-topic cards worth printing: a topic with no attempts has
+/// no accuracy to rank (0% over 0 tries read as the weakest topic),
+/// and a duplicated topic keeps its fullest row once.
+List<SmartReviewCard> errorBankVisibleSmartCards(
+  List<SmartReviewCard> cards,
+) {
+  final byTopic = <String, SmartReviewCard>{};
+  for (final card in cards) {
+    final topic = card.topic.trim();
+    if (topic.isEmpty || card.attempts <= 0) continue;
+    final previous = byTopic[topic];
+    if (previous == null || card.attempts > previous.attempts) {
+      byTopic[topic] = card;
+    }
+  }
+  return byTopic.values.toList(growable: false);
+}
+
+/// A period with nothing completed has no accuracy: printing the
+/// payload's percent over «0 اختبار مكتمل» contradicted itself.
+double errorBankPeriodAccuracy(int completed, double accuracy) =>
+    completed <= 0 ? 0 : errorBankSafePercent(accuracy);
+
+/// The accuracy-change sentence needs both periods real: with no
+/// current completions there is no «دقتك نزلت» to report.
+bool errorBankShowAccuracyChange(int currentCompleted, int previousCompleted) =>
+    currentCompleted > 0 && previousCompleted > 0;
