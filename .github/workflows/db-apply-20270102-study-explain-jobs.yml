@@ -1,0 +1,52 @@
+name: DB apply 20270102 study explain jobs (one-off)
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'supabase/migrations/20270102090000_study_explain_jobs.sql'
+      - '.github/workflows/db-apply-20270102-study-explain-jobs.yml'
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply and verify
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          # Same shape as db-apply-20270101-study-material-files.yml. No secrets printed.
+          set -uo pipefail
+          ref=eqfrxrsstatryaetgerw
+          api="https://api.supabase.com/v1/projects/${ref}"
+          fail=0
+          sqlq() {
+            local label="$1" src="$2" is_file="${3:-0}" code
+            if [ "$is_file" = "1" ]; then jq -Rs '{query: .}' < "$src" > /tmp/body.json
+            else printf '%s' "$src" | jq -Rs '{query: .}' > /tmp/body.json; fi
+            code=$(curl -sS -o /tmp/m.out -w '%{http_code}' -X POST "${api}/database/query" \
+              -H "Authorization: Bearer ${SUPABASE_ACCESS_TOKEN}" -H 'Content-Type: application/json' \
+              --data @/tmp/body.json)
+            echo "HTTP ${code}  ${label}"; head -c 4000 /tmp/m.out; echo
+            case "$code" in 2*) ;; *) fail=1 ;; esac
+          }
+          echo "########## 1. apply 20270102090000"
+          sqlq "apply" supabase/migrations/20270102090000_study_explain_jobs.sql 1
+          echo "########## 2. verify live"
+          sqlq "verify" "select jsonb_build_object(
+           'job_columns', (select count(*) = 9 from information_schema.columns where table_schema='public' and table_name='study_explanations' and column_name in ('status','error_code','gateway_id','request_id','attempt_count','requested_at','completed_at','failed_at','updated_at')),
+           'body_status_check', exists(select 1 from pg_constraint where conname='study_explanations_body_status_check' and conrelid='public.study_explanations'::regclass and contype='c') and exists(select 1 from pg_constraint where conname='study_explanations_status_check' and conrelid='public.study_explanations'::regclass and contype='c') and (select is_nullable='YES' from information_schema.columns where table_schema='public' and table_name='study_explanations' and column_name='body_md'),
+           'job_indexes', (select count(*) = 2 from pg_indexes where schemaname='public' and tablename='study_explanations' and indexname in ('study_explanations_material_status_idx','study_explanations_pending_requested_idx')),
+           'rpcs_service_only', has_function_privilege('service_role','public.study_explain_request_for(text,uuid)','execute') and has_function_privilege('service_role','public.study_explain_retry_for(text,uuid)','execute') and has_function_privilege('service_role','public.study_explain_attach_gateway_for(text,uuid,text,text)','execute') and has_function_privilege('service_role','public.study_explain_complete_for(text,uuid,text,text)','execute') and has_function_privilege('service_role','public.study_explain_fail_for(text,uuid,text,text)','execute') and has_function_privilege('service_role','public.study_explain_pending()','execute') and has_function_privilege('service_role','public.study_explain_sweep_stale()','execute') and has_function_privilege('service_role','public.study_explanation_public_json(public.study_explanations,integer)','execute') and not has_function_privilege('authenticated','public.study_explain_request_for(text,uuid)','execute') and not has_function_privilege('authenticated','public.study_explain_retry_for(text,uuid)','execute') and not has_function_privilege('authenticated','public.study_explain_attach_gateway_for(text,uuid,text,text)','execute') and not has_function_privilege('authenticated','public.study_explain_complete_for(text,uuid,text,text)','execute') and not has_function_privilege('authenticated','public.study_explain_fail_for(text,uuid,text,text)','execute') and not has_function_privilege('authenticated','public.study_explain_pending()','execute') and not has_function_privilege('authenticated','public.study_explain_sweep_stale()','execute') and not has_function_privilege('anon','public.study_explain_request_for(text,uuid)','execute') and not has_function_privilege('anon','public.study_explain_pending()','execute') and not has_function_privilege('anon','public.study_explain_sweep_stale()','execute') and not has_function_privilege('authenticated','public.study_explanation_public_json(public.study_explanations,integer)','execute'),
+           'hub_uses_public_json', pg_get_functiondef('public.study_hub_get_for(text,text)'::regprocedure) like '%study_explanation_public_json%' and pg_get_functiondef('public.study_hub_get_for(text,text)'::regprocedure) not like '%to_jsonb(e)%' and pg_get_functiondef('public.study_hub_get_for(text,text)'::regprocedure) like '%v_explanation_completed_count%',
+           'add_for_public_json', pg_get_functiondef('public.study_explanation_add_for(text,uuid,text,text,text,text,uuid)'::regprocedure) like '%study_explanation_public_json%' and pg_get_functiondef('public.study_explanation_add_for(text,uuid,text,text,text,text,uuid)'::regprocedure) like '%status IN (''completed'', ''pending'')%',
+           'public_json_strips_gateway', pg_get_functiondef('public.study_explanation_public_json(public.study_explanations,integer)'::regprocedure) like '%- ''gateway_id''%' and pg_get_functiondef('public.study_explanation_public_json(public.study_explanations,integer)'::regprocedure) like '%- ''request_id''%',
+           'ack_rows_none_completed', not exists(select 1 from public.study_explanations where source_kind='cosmo' and status='completed' and (body_md like 'استلمت الملف، بقرأه وبشتغل عليه%' or body_md like 'استلمت الملف وطلبك%' or body_md like 'استلمت الرسالة الصوتية%' or body_md like 'الشرح بياخد وقت أطول%' or body_md like 'الشرح اتأخر أكتر من اللازم%' or body_md like 'مقدرتش أكمّل شرح الملف%')),
+           'column_grant_excludes_gateway', not has_column_privilege('authenticated','public.study_explanations','gateway_id','select') and not has_column_privilege('authenticated','public.study_explanations','request_id','select') and has_column_privilege('authenticated','public.study_explanations','status','select') and has_column_privilege('authenticated','public.study_explanations','body_md','select') and not has_table_privilege('anon','public.study_explanations','select')
+          ) as result;"
+          if ! jq -e '.[0].result | to_entries | all(.value == true)' /tmp/m.out > /dev/null; then
+            echo "VERIFY FAILED"; fail=1
+          fi
+          echo "fail=${fail}"; exit $fail

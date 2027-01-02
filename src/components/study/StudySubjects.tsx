@@ -5,19 +5,22 @@ import {
   MoreHorizontal, Music, NotebookPen, Palette, Pencil, Play, Plus, Scale,
   Sparkles, Trash2, Upload, X,
 } from 'lucide-react';
-import { askAI } from '../../services/aiWorkerClient';
+import { buildCosmoBlob, downloadCosmoFile } from '../../lib/cosmoFile';
 import {
-  addStudyExplanation, addStudyMaterial, clearPendingQuizLink, deleteStudyExplanation,
-  deleteStudyMaterial, deleteStudySubject, fetchStudyFileBytes, fetchStudyHub,
-  formatStudyFileSize, groupMaterialsByType,
+  addStudyMaterial, clearPendingQuizLink, completedExplanationsCount,
+  deleteStudyExplanation, deleteStudyMaterial, deleteStudySubject,
+  explainStudyMaterial, explanationStatus, fetchStudyFileBytes, fetchStudyHub,
+  formatStudyFileSize, groupMaterialsByType, hasPendingExplanation,
   isLimitError, linkStudyMaterialQuiz, MATERIAL_TYPE_LABEL, progressOf,
-  readPendingQuizLink, rememberPendingQuizLink, setStudyMaterialCompleted,
-  setStudyMonthFocus, stashStudyQuizFile, STUDY_COLORS, STUDY_FILE_ACCEPT,
-  STUDY_ICON_KEYS, StudyHubError, studyErrorMessage, studyFileToAttachment,
-  studyTitleFromFileName, TIER_LABEL, unlinkStudyMaterialQuiz, updateStudyMaterial,
+  readPendingQuizLink, rememberPendingQuizLink, retryStudyExplanation,
+  setStudyMaterialCompleted, setStudyMonthFocus, stashStudyQuizFile,
+  STUDY_COLORS, STUDY_FILE_ACCEPT, STUDY_ICON_KEYS, StudyHubError,
+  studyErrorMessage, studyExplanationFailureMessage, studyTitleFromFileName,
+  TIER_LABEL, unlinkStudyMaterialQuiz, updateStudyMaterial,
   uploadStudyMaterialFile, upsertStudySubject, validateStudyFile,
-  type StudyHubData, type StudyMaterial, type StudyMaterialFile, type StudyMaterialKind,
-  type StudyMaterialType, type StudySubject,
+  type StudyExplanation, type StudyHubData, type StudyMaterial,
+  type StudyMaterialFile, type StudyMaterialKind, type StudyMaterialType,
+  type StudySubject,
 } from '../../lib/studyHubV2';
 import type { Quiz, QuizCompletion } from '../../types';
 
@@ -87,10 +90,9 @@ export default function StudySubjects({ userId, quizzes, completions, onStartQui
   const [fileAction, setFileAction] = React.useState<null | { materialId: string; action: 'open' | 'download' }>(null);
   const [quizPrepId, setQuizPrepId] = React.useState<string | null>(null);
   const [focusDraft, setFocusDraft] = React.useState<string | null>(null);
-  const [explain, setExplain] = React.useState<null | {
-    subject: StudySubject; material: StudyMaterial;
-    state: 'asking' | 'done' | 'failed'; text: string; saved: boolean; errorText: string;
-  }>(null);
+  const [explainingId, setExplainingId] = React.useState<string | null>(null);
+  const [retryingId, setRetryingId] = React.useState<string | null>(null);
+  const [pdfBusyId, setPdfBusyId] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
 
   const ownQuizzes = React.useMemo(() => quizzes.filter((q) => q.creatorId === userId), [quizzes, userId]);
@@ -112,6 +114,18 @@ export default function StudySubjects({ userId, quizzes, completions, onStartQui
   }, []);
 
   React.useEffect(() => { void reload(); }, [reload]);
+
+  // While any explanation is pending, re-read the hub every 10s so the
+  // finished شرح appears on its own; stop the moment none is pending.
+  const anyPendingExplanation = Boolean(hub) && (
+    hasPendingExplanation(hub?.explanations ?? [])
+    || (hub?.materials ?? []).some((m) => hasPendingExplanation(m.explanations))
+  );
+  React.useEffect(() => {
+    if (!anyPendingExplanation) return undefined;
+    const timer = window.setInterval(() => { void reload(); }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [anyPendingExplanation, reload]);
 
   const fail = (err: unknown) => {
     const code = err instanceof StudyHubError ? err.code : 'unknown';
@@ -180,30 +194,88 @@ export default function StudySubjects({ userId, quizzes, completions, onStartQui
   const generalExplanationsOf = (subjectId: string) =>
     explanationsOf(subjectId).filter((e) => !e.material_id);
 
-  const askExplain = async (subject: StudySubject, material: StudyMaterial) => {
-    setExplain({ subject, material, state: 'asking', text: '', saved: false, errorText: '' });
+  /**
+   * «اشرحلي بالAI»: the server creates a pending explanation and Cosmo
+   * produces the شرح in the background from the material's saved file.
+   * No chat ack is ever saved as the explanation — the pending card
+   * below turns into the شرح when it lands (polled every 10s).
+   */
+  const requestExplain = async (material: StudyMaterial) => {
+    if (explainingId) return;
+    setExplainingId(material.id);
+    setNotice(null);
     try {
-      // A ready stored file is explained FROM ITS BYTES: download them and
-      // attach to askAI in Cosmo's own attachment shape. If the download
-      // fails we say so — never silently explain from the title alone.
-      let attachment: Awaited<ReturnType<typeof studyFileToAttachment>> | undefined;
-      let prompt = `اشرحلي ${MATERIAL_TYPE_LABEL[material.material_type]} «${material.title}» من مادة «${subject.name}» شرح مذاكرة واضح بالمصري: الفكرة الأساسية، أهم النقط اللي بتيجي في الامتحان، ومثال سريع.`;
-      if (material.kind === 'file' && material.file?.ready) {
-        const { file } = await fetchStudyFileBytes(material.id);
-        attachment = await studyFileToAttachment(file);
-        prompt = `اشرحلي من الملف المرفق «${file.name}» — ده ${MATERIAL_TYPE_LABEL[material.material_type]} «${material.title}» من مادة «${subject.name}». اقرأ الملف نفسه واشرح محتواه شرح مذاكرة واضح بالمصري: الفكرة الأساسية، أهم النقط اللي بتيجي في الامتحان، ومثال سريع من الملف.`;
-      }
-      const { text } = await askAI(prompt, {
-        currentPage: 'study-hub',
-        ...(attachment ? { attachment } : {}),
+      const result = await explainStudyMaterial(material.id);
+      await reload();
+      setNotice({
+        text: result.status === 'completed'
+          ? 'الشرح جاهز هنا في العنصر ده.'
+          : 'الشرح بيتجهز عند كوزمو… هيظهر هنا لوحده، وتقدر تقفل وترجع.',
+        upgrade: false,
       });
-      if (!text?.trim()) throw new Error('empty');
-      setExplain({ subject, material, state: 'done', text: text.trim(), saved: false, errorText: '' });
     } catch (err) {
-      setExplain({
-        subject, material, state: 'failed', text: '', saved: false,
-        errorText: err instanceof StudyHubError ? (err.arabicMessage ?? '') : '',
+      fail(err);
+    } finally {
+      setExplainingId(null);
+    }
+  };
+
+  /** «حاول تاني» on a failed explanation row. */
+  const retryExplain = async (exp: StudyExplanation) => {
+    if (retryingId) return;
+    setRetryingId(exp.id);
+    setNotice(null);
+    try {
+      await retryStudyExplanation(exp.id);
+      await reload();
+      setNotice({
+        text: 'الشرح بيتجهز عند كوزمو… هيظهر هنا لوحده، وتقدر تقفل وترجع.',
+        upgrade: false,
       });
+    } catch (err) {
+      fail(err);
+    } finally {
+      setRetryingId(null);
+    }
+  };
+
+  /** «نزّل PDF» for a completed explanation: the styled Cosmo PDF. */
+  const downloadExplanationPdf = async (exp: StudyExplanation) => {
+    if (pdfBusyId) return;
+    setPdfBusyId(exp.id);
+    try {
+      await downloadCosmoFile({
+        format: 'pdf',
+        title: exp.title || 'شرح كوزمو',
+        content: exp.body_md ?? '',
+      });
+    } catch {
+      setNotice({ text: 'تعذر عمل ملف PDF دلوقتي. افتح الشرح وانسخ النص بدل كده.', upgrade: false });
+    } finally {
+      setPdfBusyId(null);
+    }
+  };
+
+  /** «افتح PDF»: same styled bytes, opened in a new tab. */
+  const openExplanationPdf = async (exp: StudyExplanation) => {
+    if (pdfBusyId) return;
+    const tab = window.open('', '_blank');
+    setPdfBusyId(exp.id);
+    try {
+      const blob = await buildCosmoBlob({
+        format: 'pdf',
+        title: exp.title || 'شرح كوزمو',
+        content: exp.body_md ?? '',
+      });
+      const url = URL.createObjectURL(blob);
+      if (tab) tab.location.href = url;
+      else window.open(url, '_blank');
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch {
+      tab?.close();
+      setNotice({ text: 'تعذر عمل ملف PDF دلوقتي. افتح الشرح وانسخ النص بدل كده.', upgrade: false });
+    } finally {
+      setPdfBusyId(null);
     }
   };
 
@@ -355,6 +427,87 @@ export default function StudySubjects({ userId, quizzes, completions, onStartQui
     }
   };
 
+  /** One explanation row by server status: pending / failed+retry / completed+PDF. */
+  const explanationRow = (exp: StudyExplanation) => {
+    const status = explanationStatus(exp);
+    const title = exp.title || (status === 'pending'
+      ? 'شرح بيتجهز'
+      : status === 'failed' ? 'شرح ما كملش' : 'شرح كوزمو');
+    return (
+      <li key={exp.id} className="rounded-xl bg-[#FCF6EE] p-3 dark:bg-slate-900/60">
+        <div className="flex items-center gap-2">
+          {status === 'pending' && <Loader2 className="h-4 w-4 shrink-0 animate-spin text-violet-600 dark:text-violet-300" />}
+          {status === 'completed' ? (
+            <button type="button" aria-expanded={expandedExpId === exp.id}
+              onClick={() => setExpandedExpId(expandedExpId === exp.id ? null : exp.id)}
+              className="flex min-h-11 flex-1 items-center gap-1.5 text-start text-sm font-black text-slate-900 dark:text-white">
+              <ChevronDown className={`h-4 w-4 shrink-0 transition ${expandedExpId === exp.id ? 'rotate-180' : ''}`} />
+              <span className="min-w-0 flex-1 truncate">{title}</span>
+            </button>
+          ) : (
+            <span className="flex min-h-11 flex-1 items-center text-start text-sm font-black text-slate-900 dark:text-white">
+              <span className="min-w-0 flex-1 truncate">{title}</span>
+            </span>
+          )}
+          <span className="shrink-0 rounded-full bg-violet-500/10 px-2.5 py-1 text-[11px] font-black text-violet-700 dark:text-violet-300">
+            {status === 'pending'
+              ? 'بيتجهز…'
+              : status === 'failed'
+                ? 'ما كملش'
+                : exp.source_kind === 'cosmo' ? 'شرح كوزمو' : 'ملاحظتي'}
+          </span>
+          <button type="button" aria-label={`حذف شرح ${title}`}
+            onClick={() => { if (window.confirm(`تمسح شرح «${title}»؟`)) void run(() => deleteStudyExplanation(exp.id), 'اتمسح الشرح.'); }}
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10">
+            <Trash2 className="h-4 w-4" />
+          </button>
+        </div>
+        {status === 'pending' && (
+          <p className="text-sm font-bold leading-7 text-slate-600 dark:text-slate-300" role="status">
+            الشرح بيتجهز عند كوزمو… هيظهر هنا لوحده، وتقدر تقفل وترجع.
+          </p>
+        )}
+        {status === 'failed' && (
+          <div>
+            <p className="text-sm font-bold leading-7 text-rose-700 dark:text-rose-300" role="alert">
+              {studyExplanationFailureMessage(exp.error_code)}
+            </p>
+            <button type="button" disabled={retryingId === exp.id}
+              onClick={() => void retryExplain(exp)}
+              className="mt-2 inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-[#007472] px-5 text-sm font-black text-white hover:bg-[#005E5C] disabled:opacity-50">
+              {retryingId === exp.id && <Loader2 className="h-4 w-4 animate-spin" />}
+              {retryingId === exp.id ? 'بنبعت الطلب لكوزمو…' : 'حاول تاني'}
+            </button>
+          </div>
+        )}
+        {status === 'completed' && expandedExpId === exp.id && (
+          <>
+            <p className="whitespace-pre-wrap text-sm leading-7 text-slate-700 dark:text-slate-200">{exp.body_md}</p>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <button type="button" disabled={pdfBusyId === exp.id}
+                onClick={() => void openExplanationPdf(exp)}
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-[#007472] px-3.5 text-xs font-black text-white hover:bg-[#005E5C] disabled:opacity-50">
+                {pdfBusyId === exp.id
+                  ? <Loader2 className="h-4 w-4 animate-spin" />
+                  : <FileText className="h-4 w-4" />}
+                {pdfBusyId === exp.id ? 'بنجهّز PDF…' : 'افتح PDF'}
+              </button>
+              <button type="button" disabled={pdfBusyId === exp.id}
+                onClick={() => void downloadExplanationPdf(exp)}
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-[#007472]/40 px-3.5 text-xs font-black text-[#007472] hover:bg-[#007472]/10 disabled:opacity-50 dark:text-[#2AC3BB]">
+                {pdfBusyId === exp.id
+                  ? <Loader2 className="h-4 w-4 animate-spin" />
+                  : <Download className="h-4 w-4" />}
+                {pdfBusyId === exp.id ? 'بنجهّز PDF…' : 'نزّل PDF'}
+              </button>
+              <p className="text-[11px] font-bold text-slate-400">محفوظ حتى {fmtDate(exp.visible_until)} — الترقية بتطوّل الاحتفاظ.</p>
+            </div>
+          </>
+        )}
+      </li>
+    );
+  };
+
   const subjectCard = (subject: StudySubject) => {
     const colors = STUDY_COLORS[subject.color_key] ?? STUDY_COLORS.turquoise;
     const Icon = ICONS[subject.icon_key] ?? BookOpen;
@@ -378,7 +531,7 @@ export default function StudySubjects({ userId, quizzes, completions, onStartQui
             </h3>
             <p className="mt-1 text-xs font-bold text-slate-500 dark:text-slate-400">
               {lectures.length} محاضرة{sections.length ? ` · ${sections.length} سكشن` : ''}
-              {' '}· {mats.length}/{limits.materials_per_subject} عنصر · {exps.length}/{limits.explanations_per_subject} شرح
+              {' '}· {mats.length}/{limits.materials_per_subject} عنصر · {completedExplanationsCount(exps)}/{limits.explanations_per_subject} شرح
               {subject.exam_date && (
                 <span className={examSoon ? 'font-black text-[#c85a38] dark:text-[#EE8361]' : ''}>
                   {' '}· الامتحان {fmtDate(`${subject.exam_date}T00:00:00`)}
@@ -490,7 +643,7 @@ export default function StudySubjects({ userId, quizzes, completions, onStartQui
           </button>
           <button type="button" aria-label={`حذف ${material.title}`}
             onClick={() => {
-              if (window.confirm(`تمسح ${typeLabel} «${material.title}»؟ هيتمسح معاها ${material.explanations.length} شرح و${material.quizzes.length} اختبار مرتبط.`)) {
+              if (window.confirm(`تمسح ${typeLabel} «${material.title}»؟ هيتمسح معاها ${completedExplanationsCount(material.explanations)} شرح و${material.quizzes.length} اختبار مرتبط.`)) {
                 void run(() => deleteStudyMaterial(material.id), `اتمسحت ال${typeLabel}.`);
               }
             }}
@@ -537,41 +690,24 @@ export default function StudySubjects({ userId, quizzes, completions, onStartQui
         <div className="mt-3 border-t border-dashed border-[#E7DDCE] pt-3 dark:border-slate-800">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-black text-slate-500 dark:text-slate-400">
-              شروحات ال{typeLabel} ({material.explanations.length})
+              شروحات ال{typeLabel} ({completedExplanationsCount(material.explanations)})
             </span>
-            <button type="button" onClick={() => void askExplain(subject, material)}
-              className="ms-auto inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-violet-400/50 px-3.5 text-xs font-black text-violet-700 hover:bg-violet-500/10 dark:text-violet-300">
-              <Sparkles className="h-4 w-4" /> اشرحلي بالAI
+            <button type="button" disabled={explainingId === material.id}
+              onClick={() => void requestExplain(material)}
+              className="ms-auto inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-violet-400/50 px-3.5 text-xs font-black text-violet-700 hover:bg-violet-500/10 disabled:opacity-50 dark:text-violet-300">
+              {explainingId === material.id
+                ? <Loader2 className="h-4 w-4 animate-spin" />
+                : <Sparkles className="h-4 w-4" />}
+              {explainingId === material.id
+                ? 'بنبعت الطلب لكوزمو…'
+                : hasPendingExplanation(material.explanations)
+                  ? 'في شرح بيتجهز… اطلب شرح تاني'
+                  : 'اشرحلي بالAI'}
             </button>
           </div>
           {material.explanations.length ? (
             <ul className="mt-2 space-y-2">
-              {material.explanations.map((exp) => (
-                <li key={exp.id} className="rounded-xl bg-[#FCF6EE] p-3 dark:bg-slate-900/60">
-                  <div className="flex items-center gap-2">
-                    <button type="button" aria-expanded={expandedExpId === exp.id}
-                      onClick={() => setExpandedExpId(expandedExpId === exp.id ? null : exp.id)}
-                      className="flex min-h-11 flex-1 items-center gap-1.5 text-start text-sm font-black text-slate-900 dark:text-white">
-                      <ChevronDown className={`h-4 w-4 shrink-0 transition ${expandedExpId === exp.id ? 'rotate-180' : ''}`} />
-                      <span className="min-w-0 flex-1 truncate">{exp.title}</span>
-                    </button>
-                    <span className="shrink-0 rounded-full bg-violet-500/10 px-2.5 py-1 text-[11px] font-black text-violet-700 dark:text-violet-300">
-                      {exp.source_kind === 'cosmo' ? 'شرح كوزمو' : 'ملاحظتي'}
-                    </span>
-                    <button type="button" aria-label={`حذف شرح ${exp.title}`}
-                      onClick={() => { if (window.confirm(`تمسح شرح «${exp.title}»؟`)) void run(() => deleteStudyExplanation(exp.id), 'اتمسح الشرح.'); }}
-                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10">
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
-                  {expandedExpId === exp.id && (
-                    <>
-                      <p className="whitespace-pre-wrap text-sm leading-7 text-slate-700 dark:text-slate-200">{exp.body_md}</p>
-                      <p className="mt-2 text-[11px] font-bold text-slate-400">محفوظ حتى {fmtDate(exp.visible_until)} — الترقية بتطوّل الاحتفاظ.</p>
-                    </>
-                  )}
-                </li>
-              ))}
+              {material.explanations.map(explanationRow)}
             </ul>
           ) : (
             <p className="mt-1 text-xs font-bold leading-6 text-slate-400">
@@ -718,29 +854,10 @@ export default function StudySubjects({ userId, quizzes, completions, onStartQui
         {generalExps.length > 0 && (
           <div className="mt-5 border-t border-dashed border-[#E7DDCE] pt-4 dark:border-slate-800">
             <h4 className="text-sm font-black text-slate-500 dark:text-slate-400">
-              شروحات عامة على المادة ({generalExps.length}) — اتحفظت قبل تقسيم المحاضرات والسكاشن
+              شروحات عامة على المادة ({completedExplanationsCount(generalExps)}) — اتحفظت قبل تقسيم المحاضرات والسكاشن
             </h4>
             <ul className="mt-2 space-y-2">
-              {generalExps.map((exp) => (
-                <li key={exp.id} className="rounded-xl bg-[#FCF6EE] p-3 dark:bg-slate-900/60">
-                  <div className="flex items-center gap-2">
-                    <button type="button" aria-expanded={expandedExpId === exp.id}
-                      onClick={() => setExpandedExpId(expandedExpId === exp.id ? null : exp.id)}
-                      className="flex min-h-11 flex-1 items-center gap-1.5 text-start text-sm font-black text-slate-900 dark:text-white">
-                      <ChevronDown className={`h-4 w-4 shrink-0 transition ${expandedExpId === exp.id ? 'rotate-180' : ''}`} />
-                      <span className="min-w-0 flex-1 truncate">{exp.title}</span>
-                    </button>
-                    <button type="button" aria-label={`حذف شرح ${exp.title}`}
-                      onClick={() => { if (window.confirm(`تمسح شرح «${exp.title}»؟`)) void run(() => deleteStudyExplanation(exp.id), 'اتمسح الشرح.'); }}
-                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10">
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
-                  {expandedExpId === exp.id && (
-                    <p className="whitespace-pre-wrap text-sm leading-7 text-slate-700 dark:text-slate-200">{exp.body_md}</p>
-                  )}
-                </li>
-              ))}
+              {generalExps.map(explanationRow)}
             </ul>
           </div>
         )}
@@ -880,68 +997,6 @@ export default function StudySubjects({ userId, quizzes, completions, onStartQui
       )}
 
       {openSubject && subjectDetail(openSubject)}
-
-      {explain && (
-        <section className="rounded-3xl border border-violet-300/60 bg-violet-50 p-5 dark:border-violet-500/30 dark:bg-violet-500/10" aria-label="شرح كوزمو">
-          <div className="flex items-center gap-2">
-            <Sparkles className="h-5 w-5 text-violet-600 dark:text-violet-300" />
-            <h3 className="flex-1 text-base font-black text-slate-900 dark:text-white">
-              شرح كوزمو — {MATERIAL_TYPE_LABEL[explain.material.material_type]} «{explain.material.title}» ({explain.subject.name})
-            </h3>
-            <button type="button" aria-label="اقفل الشرح" onClick={() => setExplain(null)}
-              className="flex h-11 w-11 items-center justify-center rounded-xl hover:bg-violet-100 dark:hover:bg-violet-500/20">
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-          {explain.state === 'asking' && (
-            <p className="mt-3 flex items-center gap-2 text-sm font-bold text-slate-600 dark:text-slate-300">
-              <Loader2 className="h-5 w-5 animate-spin" />
-              {explain.material.kind === 'file' && explain.material.file?.ready
-                ? `بنبعت ملف «${explain.material.file.name}» لكوزمو يقراه ويشرح منه…`
-                : 'كوزمو بيجهز الشرح…'}
-              {' '}ده بيتحسب طلب من حدّك اليومي ({limits.cosmo_per_day}).
-            </p>
-          )}
-          {explain.state === 'failed' && (
-            <div className="mt-3">
-              <p className="text-sm font-bold leading-7 text-slate-600 dark:text-slate-300" role="alert">
-                {explain.errorText
-                  ? `${explain.errorText} ما اتعملش شرح من العنوان بس — الشرح لازم يبقى من الملف نفسه.`
-                  : `كوزمو ما قدرش يرد المرة دي — ممكن يكون حدّك اليومي (${limits.cosmo_per_day} طلب) خلص، أو الاتصال وقع. ما اتحفظش شرح فاضي، وموادك زي ما هي.`}
-              </p>
-              <button type="button" onClick={() => void askExplain(explain.subject, explain.material)}
-                className="mt-3 min-h-11 rounded-xl bg-[#007472] px-5 text-sm font-black text-white hover:bg-[#005E5C]">
-                جرّب تاني
-              </button>
-            </div>
-          )}
-          {explain.state === 'done' && (
-            <>
-              <p className="mt-3 whitespace-pre-wrap text-sm leading-8 text-slate-700 dark:text-slate-200">{explain.text}</p>
-              {explain.saved ? (
-                <p className="mt-4 text-sm font-black text-[#007472] dark:text-[#2AC3BB]" role="status">
-                  اتحفظ الشرح جوّه {MATERIAL_TYPE_LABEL[explain.material.material_type]} «{explain.material.title}» — محفوظ {limits.retention_days} يوم.
-                </p>
-              ) : (
-                <button type="button" disabled={busy}
-                  onClick={() => void run(async () => {
-                    await addStudyExplanation({
-                      subjectId: explain.subject.id,
-                      title: `شرح ${explain.material.title}`,
-                      bodyMd: explain.text.slice(0, 32768),
-                      sourceKind: 'cosmo',
-                      materialId: explain.material.id,
-                    });
-                    setExplain({ ...explain, saved: true });
-                  })}
-                  className="mt-4 min-h-11 rounded-xl bg-[#007472] px-5 text-sm font-black text-white hover:bg-[#005E5C] disabled:opacity-50">
-                  احفظ الشرح في ال{MATERIAL_TYPE_LABEL[explain.material.material_type]}
-                </button>
-              )}
-            </>
-          )}
-        </section>
-      )}
 
       {subjectForm && (
         <form className="rounded-3xl border border-[#E7DDCE] bg-white p-5 dark:border-slate-800 dark:bg-slate-900/60"

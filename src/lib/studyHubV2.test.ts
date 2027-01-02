@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
-  clearStudyQuizFile, formatStudyFileSize, groupMaterialsByType, isLimitError,
-  normalizeStudyHub, normalizeStudyMaterialFile, peekStudyQuizFile, progressOf,
+  clearStudyQuizFile, completedExplanationsCount, explanationStatus,
+  formatStudyFileSize, groupMaterialsByType, hasPendingExplanation,
+  isLimitError, normalizeStudyExplanation, normalizeStudyHub,
+  normalizeStudyMaterialFile, peekStudyQuizFile, progressOf,
   stashStudyQuizFile, STUDY_FILE_MAX_BYTES, studyErrorMessage,
-  studyTitleFromFileName, takeStudyQuizFile, validateStudyFile,
-  type StudyHubData, type StudyLimits, type StudyMaterial,
+  studyExplanationFailureMessage, studyTitleFromFileName, takeStudyQuizFile,
+  validateStudyFile,
+  type StudyExplanation, type StudyHubData, type StudyLimits, type StudyMaterial,
 } from './studyHubV2';
 
 const free: StudyLimits = {
@@ -206,5 +209,84 @@ describe('study file helpers', () => {
     expect(takeStudyQuizFile()?.file).toBe(file);
     expect(takeStudyQuizFile()).toBeNull();
     expect(peekStudyQuizFile()).toBeNull();
+  });
+});
+
+describe('explanation status (server-produced شرح)', () => {
+  const exp = (patch: Partial<StudyExplanation>): StudyExplanation => ({
+    id: 'e', subject_id: 's', material_id: 'm', title: 'شرح', body_md: null,
+    source_kind: 'cosmo', status: 'pending', error_code: null, attempt_count: 1,
+    requested_at: null, completed_at: null, failed_at: null,
+    created_at: '', visible_until: '', ...patch,
+  });
+
+  it('counts completed only; pending is detectable for polling', () => {
+    const rows = [
+      exp({ id: 'done', status: 'completed', body_md: 'النص' }),
+      exp({ id: 'wait', status: 'pending' }),
+      exp({ id: 'ack', status: 'failed', error_code: 'ack_only' }),
+    ];
+    expect(completedExplanationsCount(rows)).toBe(1);
+    expect(hasPendingExplanation(rows)).toBe(true);
+    expect(hasPendingExplanation(rows.filter((r) => r.id !== 'wait'))).toBe(false);
+  });
+
+  it('pre-status rows: body reads completed, bodyless reads failed', () => {
+    const legacy = { status: undefined, body_md: 'شرح قديم' } as unknown as StudyExplanation;
+    const ack = { status: undefined, body_md: null } as unknown as StudyExplanation;
+    expect(explanationStatus(legacy)).toBe('completed');
+    expect(explanationStatus(ack)).toBe('failed');
+  });
+
+  it('normalize nulls body unless completed and fills attempt fields', () => {
+    const pending = normalizeStudyExplanation(exp({ body_md: 'تأكيد استلام بس' }));
+    expect(pending.body_md).toBeNull();
+    expect(pending.attempt_count).toBe(1);
+    const done = normalizeStudyExplanation(
+      exp({ status: 'completed', body_md: 'الشرح الكامل', attempt_count: undefined as never }),
+    );
+    expect(done.body_md).toBe('الشرح الكامل');
+    expect(done.attempt_count).toBe(0);
+  });
+
+  it('failure copy covers every server error_code in Arabic', () => {
+    expect(studyExplanationFailureMessage('ack_only')).toContain('تأكيد استلام');
+    expect(studyExplanationFailureMessage('timeout')).toContain('حاول تاني');
+    expect(studyExplanationFailureMessage('gateway_failed')).toContain('حاول تاني');
+    expect(studyExplanationFailureMessage('gateway_unavailable')).toContain('مش متاحة');
+    expect(studyExplanationFailureMessage('daily_limit')).toContain('حد طلبات');
+    expect(studyExplanationFailureMessage('file_unavailable')).toContain('الملف');
+    expect(studyExplanationFailureMessage('nope')).toContain('حاول تاني');
+    expect(studyExplanationFailureMessage(null)).toContain('حاول تاني');
+  });
+
+  it('normalizeStudyHub carries status into nested material explanations', () => {
+    const raw = {
+      month: '2027-01', rank: 1, tier: 'free', limits: free, retention_days: 7,
+      usage: { subjects: 1, materials: 1, explanations: 2, material_quizzes: 0 },
+      month_focus: null, subjects: [],
+      materials: [{
+        id: 'm1', subject_id: 's', kind: 'file', material_type: 'lecture', title: 'محاضرة 1',
+        source_ref: null, note: null, completed: false, completed_at: null,
+        created_at: '', visible_until: '', file: null, quizzes: [],
+        explanations: [
+          {
+            id: 'e1', subject_id: 's', material_id: 'm1', title: 'شرح', body_md: null,
+            source_kind: 'cosmo', status: 'pending', error_code: null, attempt_count: 1,
+            requested_at: '2027-01-01T00:00:00Z', completed_at: null, failed_at: null,
+            created_at: '', visible_until: '',
+          },
+          {
+            id: 'e2', subject_id: 's', material_id: 'm1', title: 'شرح قديم', body_md: 'نص',
+            source_kind: 'cosmo', created_at: '', visible_until: '',
+          },
+        ],
+      }],
+      explanations: [],
+    } as unknown as StudyHubData;
+    const hub = normalizeStudyHub(raw);
+    expect(hub.materials[0].explanations.map((e) => e.status)).toEqual(['pending', 'completed']);
+    expect(completedExplanationsCount(hub.materials[0].explanations)).toBe(1);
+    expect(hasPendingExplanation(hub.materials[0].explanations)).toBe(true);
   });
 });

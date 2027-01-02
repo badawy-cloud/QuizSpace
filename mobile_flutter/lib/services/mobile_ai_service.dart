@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:firebase_auth/firebase_auth.dart' as firebase;
 
 import '../data/quizspace_repository.dart';
+import '../models/study_subjects_models.dart';
 import '../security/app_integrity.dart';
 import '../security/pinned_http.dart';
 import 'account_security_api.dart';
@@ -165,6 +166,21 @@ abstract class CosmoAnswerer {
     CosmoCancellation? cancellation,
     CosmoChatOptions options = const CosmoChatOptions(),
   });
+
+  /// «اشرحلي» for one study material: the server creates a pending
+  /// explanation row and Cosmo produces the شرح in the background —
+  /// the chat ack is never saved as the explanation. The default
+  /// refuses, so a stand-in answerer keeps working; the real service
+  /// overrides it with the study-explain route.
+  Future<StudyExplainRequestResult> explainStudyMaterial(String materialId) =>
+      throw const MobileSessionException(
+          'خدمة الشرح مش متاحة دلوقتي. جرّب تاني بعد شوية.');
+
+  /// Re-run a failed explanation attempt (same row, back to pending).
+  Future<StudyExplainRequestResult> retryStudyExplanation(
+          String explanationId) =>
+      throw const MobileSessionException(
+          'خدمة الشرح مش متاحة دلوقتي. جرّب تاني بعد شوية.');
 
   /// The reply with whatever action the worker attached (a generated
   /// file/chart, a quiz-studio request). The default is words only, so a
@@ -416,6 +432,53 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
       options: options,
     );
     return reply.text;
+  }
+
+  /// POST /api/ai/study-explain {material_id}: same worker door and
+  /// device headers as [ask] (via [_postJson]); the server reads the
+  /// material's file itself and the finished شرح lands in the hub
+  /// payload as a completed explanation row.
+  @override
+  Future<StudyExplainRequestResult> explainStudyMaterial(
+      String materialId) async {
+    final body = await _postJson(
+      '/api/ai/study-explain',
+      {'material_id': materialId.trim()},
+      timeout: const Duration(seconds: 30),
+      paidMessage: 'شرح المحاضرات بكوزمو متاح حسب حدّك اليومي في باقتك.',
+      failureMessage: 'تعذر بدء الشرح دلوقتي. جرّب تاني بعد شوية.',
+    );
+    return _studyExplainResult(body);
+  }
+
+  /// POST /api/ai/study-explain/retry {explanation_id}.
+  @override
+  Future<StudyExplainRequestResult> retryStudyExplanation(
+      String explanationId) async {
+    final body = await _postJson(
+      '/api/ai/study-explain/retry',
+      {'explanation_id': explanationId.trim()},
+      timeout: const Duration(seconds: 30),
+      paidMessage: 'شرح المحاضرات بكوزمو متاح حسب حدّك اليومي في باقتك.',
+      failureMessage: 'تعذر إعادة الشرح دلوقتي. جرّب تاني بعد شوية.',
+    );
+    return _studyExplainResult(body);
+  }
+
+  StudyExplainRequestResult _studyExplainResult(Map<String, dynamic> body) {
+    final result = StudyExplainRequestResult.fromMap(body);
+    if (body['ok'] != true || result.explanationId.isEmpty) {
+      final error = (body['error'] ?? '').toString().trim();
+      throw MobileSessionException(
+        RegExp(r'[\u0600-\u06FF]').hasMatch(error)
+            ? error
+            : 'تعذر بدء الشرح دلوقتي. جرّب تاني بعد شوية.',
+        code: (body['code'] ?? '').toString().trim().isEmpty
+            ? null
+            : (body['code'] ?? '').toString().trim(),
+      );
+    }
+    return result;
   }
 
   @override

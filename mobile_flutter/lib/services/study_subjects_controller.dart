@@ -15,6 +15,7 @@ import '../data/quizspace_repository.dart';
 import '../models/study_subjects_models.dart';
 import 'connectivity_service.dart';
 import 'cosmo_attachments.dart';
+import 'mobile_ai_service.dart';
 import 'study_subjects_store.dart';
 
 /// What a write wants the screen to say: nothing, or an Arabic line
@@ -503,6 +504,24 @@ class StudySubjectsController extends ChangeNotifier {
                 title: title,
                 bodyMd: bodyMd,
               ));
+
+  /// «اشرحلي بكوزمو»: ask the server to produce the explanation for
+  /// this material (pending row), then re-read the hub so the pending
+  /// card shows at once. The شرح itself arrives later in the payload.
+  Future<StudyWriteResult> requestExplanation(
+    StudyMaterial material, {
+    required CosmoAnswerer answerer,
+  }) =>
+      _write('explanation-request-${material.id}',
+          () => answerer.explainStudyMaterial(material.id));
+
+  /// «حاول تاني» on a failed explanation: same row back to pending.
+  Future<StudyWriteResult> retryExplanation(
+    StudyExplanation explanation, {
+    required CosmoAnswerer answerer,
+  }) =>
+      _write('explanation-retry-${explanation.id}',
+          () => answerer.retryStudyExplanation(explanation.id));
 
   Future<StudyWriteResult> deleteExplanation(StudyExplanation explanation) =>
       _write('explanation-delete-${explanation.id}',

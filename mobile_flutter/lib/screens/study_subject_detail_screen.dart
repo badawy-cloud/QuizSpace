@@ -2,6 +2,7 @@
 // its own Cosmo explanations, its own linked quizzes and its
 // مكتمل/غير مكتمل tick. Nothing here is shared between materials —
 // that separation is the whole point of the structure.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -14,6 +15,7 @@ import '../design/qs_widgets.dart';
 import '../models/profile_models.dart';
 import '../models/study_subjects_models.dart';
 import '../services/cosmo_attachments.dart';
+import '../services/cosmo_pdf.dart';
 import '../services/mobile_ai_service.dart';
 import '../services/study_subjects_controller.dart';
 import 'quiz_creator_screen.dart';
@@ -51,9 +53,51 @@ class _StudySubjectDetailScreenState extends State<StudySubjectDetailScreen> {
   ({String text, bool upgrade})? _notice;
   final Set<String> _expanded = {};
   final Set<String> _explaining = {};
+  final Set<String> _retrying = {};
+  final Set<String> _pdfBusy = {};
   final Set<String> _fileBusy = {};
+  Timer? _pollTimer;
 
   StudySubjectsController get _controller => widget.controller;
+
+  CosmoAnswerer get _answerer => widget.cosmoAnswerer ?? MobileAiService();
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_syncPolling);
+    _syncPolling();
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    _controller.removeListener(_syncPolling);
+    super.dispose();
+  }
+
+  /// While any explanation is pending, re-read the hub every 10s so
+  /// the finished شرح appears on its own; stop the moment none is.
+  /// The uid is captured per timer so an account switch never polls
+  /// (or paints) the previous account's pending rows.
+  void _syncPolling() {
+    final pending = _controller.data?.hasPendingExplanation ?? false;
+    if (!pending) {
+      _pollTimer?.cancel();
+      _pollTimer = null;
+      return;
+    }
+    if (_pollTimer != null) return;
+    final uid = _controller.uid;
+    _pollTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (!mounted || _controller.uid != uid) {
+        _pollTimer?.cancel();
+        _pollTimer = null;
+        return;
+      }
+      unawaited(_controller.refresh());
+    });
+  }
 
   void _showNotice(String text, bool upgrade) {
     if (mounted) setState(() => _notice = (text: text, upgrade: upgrade));
@@ -96,82 +140,81 @@ class _StudySubjectDetailScreenState extends State<StudySubjectDetailScreen> {
     if (mounted) studyResultOk(result, _showNotice);
   }
 
-  /// «اشرحلي» for one material: Cosmo answers (counted against the
-  /// daily Cosmo limit), then the explanation is saved attached to
-  /// this material. A failure at either step says so honestly and
-  /// nothing empty is saved.
+  /// «اشرحلي بكوزمو» for one material: the server creates a pending
+  /// explanation and Cosmo produces the شرح in the background (from
+  /// the material's saved file itself). Nothing is downloaded or
+  /// chatted here, and no ack text is ever saved as the explanation —
+  /// the pending card below turns into the شرح when it lands.
   Future<void> _explain(StudySubject subject, StudyMaterial material) async {
     if (_explaining.contains(material.id)) return;
     setState(() => _explaining.add(material.id));
-    final limits = _controller.data?.limits;
     try {
-      final answerer = widget.cosmoAnswerer ?? MobileAiService();
-      final note = (material.note ?? '').trim();
-      // A saved file rides along as a real Cosmo attachment; a legacy
-      // name-only row says so in the prompt instead of pretending.
-      var attachments = const <CosmoAttachment>[];
-      if (material.hasReadyFile) {
-        final downloaded =
-            await _controller.downloadMaterialFileBytes(material);
-        attachments = [
-          CosmoAttachments.fromBytes(
-            downloaded.info.fileName.isNotEmpty
-                ? downloaded.info.fileName
-                : material.file!.name,
-            downloaded.bytes,
-          ),
-        ];
-        if (!mounted) return;
-      }
-      final reply = await answerer.ask(
-        'اشرحلي ${material.type.label} «${material.title}» من مادة '
-        '«${subject.name}» شرح مذاكرة واضح بالمصري: الفكرة الأساسية، '
-        'أهم النقط اللي بتيجي في الامتحان، ومثال سريع.'
-        '${note.isEmpty ? '' : '\nملاحظتي عنها: $note'}'
-        '${attachments.isNotEmpty ? '\n(الملف المرفق هو ${material.type.label} نفسه، اشرح من محتواه.)' : material.kind == 'file' ? '\n(الملف نفسه مش مرفق، اشرح الموضوع من عنوانه وملاحظتي.)' : ''}',
-        attachments: attachments,
-        options: const CosmoChatOptions(mode: CosmoMode.instant),
-      );
+      final result =
+          await _controller.requestExplanation(material, answerer: _answerer);
       if (!mounted) return;
-      final text = reply.trim();
-      if (text.isEmpty) {
+      if (studyResultOk(result, _showNotice)) {
+        setState(() => _expanded.add(material.id));
+        final pending =
+            _controller.data?.materialById(material.id)?.hasPendingExplanation ??
+                true;
         _showNotice(
-          'كوزمو رد بشرح فاضي، فما اتحفظش حاجة. جرّب تاني — '
-          'وافتكر إنه بيتحسب طلب من حدّك اليومي (${limits?.cosmoPerDay ?? ''}).',
+          pending
+              ? 'الشرح بيتجهز عند كوزمو… هيظهر هنا لوحده، وتقدر تقفل وترجع.'
+              : 'الشرح جاهز هنا في العنصر ده.',
           false,
         );
-        return;
       }
-      // The answer is in: stop the button's busy state before the
-      // sheet opens over it.
-      if (mounted) setState(() => _explaining.remove(material.id));
-      await QsSheet.show<void>(
-        context,
-        builder: (_) => _ExplanationSheet(
-          controller: _controller,
-          subject: subject,
-          material: material,
-          title: 'شرح ${material.title}',
-          body: text,
-          retentionDays: limits?.retentionDays,
-          onNotice: _showNotice,
-        ),
-      );
-      if (mounted) setState(() => _expanded.add(material.id));
-    } catch (error) {
-      if (!mounted) return;
-      final message = error.toString().replaceFirst('Exception: ', '');
-      final arabic = RegExp(r'[\u0600-\u06FF]').hasMatch(message);
-      _showNotice(
-        arabic
-            ? 'كوزمو مقدرش يشرح دلوقتي: $message ما اتحفظش شرح فاضي، وموادك زي ما هي.'
-            : 'كوزمو ما قدرش يرد المرة دي — ممكن يكون حدّك اليومي '
-                '(${limits?.cosmoPerDay ?? ''} طلب) خلص، أو الاتصال وقع. '
-                'ما اتحفظش شرح فاضي، وموادك زي ما هي.',
-        false,
-      );
     } finally {
       if (mounted) setState(() => _explaining.remove(material.id));
+    }
+  }
+
+  /// «حاول تاني» on a failed explanation row.
+  Future<void> _retryExplanation(
+      StudyMaterial material, StudyExplanation explanation) async {
+    if (_retrying.contains(explanation.id)) return;
+    setState(() => _retrying.add(explanation.id));
+    try {
+      final result = await _controller.retryExplanation(explanation,
+          answerer: _answerer);
+      if (!mounted) return;
+      if (studyResultOk(result, _showNotice)) {
+        setState(() => _expanded.add(material.id));
+        _showNotice(
+          'الشرح بيتجهز عند كوزمو… هيظهر هنا لوحده، وتقدر تقفل وترجع.',
+          false,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _retrying.remove(explanation.id));
+    }
+  }
+
+  /// «افتح PDF» / «نزّل PDF» for a completed explanation: the styled
+  /// Cosmo PDF (title + body) through the system save dialog, so the
+  /// member picks where it lands and opens it from there.
+  Future<void> _saveExplanationPdf(StudyExplanation explanation) async {
+    if (_pdfBusy.contains(explanation.id)) return;
+    setState(() => _pdfBusy.add(explanation.id));
+    try {
+      final saved = await saveCosmoStyledPdf(
+        title: explanation.title.isEmpty ? 'شرح كوزمو' : explanation.title,
+        markdown: explanation.bodyMd,
+      );
+      if (!mounted) return;
+      _showNotice(
+        saved == null
+            ? 'مفيش ملف اتحفظ. اضغط تاني واختار مكان الحفظ.'
+            : 'اتحفظ ملف PDF «${saved.split('/').last}» في المكان اللي اخترته.',
+        false,
+      );
+    } catch (_) {
+      if (mounted) {
+        _showNotice('تعذر عمل ملف PDF دلوقتي. افتح الشرح وانسخ النص بدل كده.',
+            false);
+      }
+    } finally {
+      if (mounted) setState(() => _pdfBusy.remove(explanation.id));
     }
   }
 
@@ -650,6 +693,11 @@ class _StudySubjectDetailScreenState extends State<StudySubjectDetailScreen> {
               onOpenFile: () => _openFile(material),
               onEdit: () => _editMaterial(subject, material),
               onDelete: () => _deleteMaterial(material),
+              retryingIds: _retrying,
+              pdfBusyIds: _pdfBusy,
+              onRetryExplanation: (explanation) =>
+                  _retryExplanation(material, explanation),
+              onSaveExplanationPdf: _saveExplanationPdf,
               onDeleteExplanation: (explanation) async {
                 final confirmed = await confirmStudyDelete(
                   context,
@@ -676,6 +724,25 @@ class _StudySubjectDetailScreenState extends State<StudySubjectDetailScreen> {
         for (final explanation in subject.subjectExplanations) ...[
           _ExplanationRow(
             explanation: explanation,
+            retrying: _retrying.contains(explanation.id),
+            pdfBusy: _pdfBusy.contains(explanation.id),
+            onRetry: () async {
+              if (_retrying.contains(explanation.id)) return;
+              setState(() => _retrying.add(explanation.id));
+              try {
+                final result = await _controller.retryExplanation(explanation,
+                    answerer: _answerer);
+                if (mounted && studyResultOk(result, _showNotice)) {
+                  _showNotice(
+                    'الشرح بيتجهز عند كوزمو… هيظهر هنا لوحده، وتقدر تقفل وترجع.',
+                    false,
+                  );
+                }
+              } finally {
+                if (mounted) setState(() => _retrying.remove(explanation.id));
+              }
+            },
+            onSavePdf: () => _saveExplanationPdf(explanation),
             onDelete: () async {
               final confirmed = await confirmStudyDelete(
                 context,
@@ -738,6 +805,10 @@ class _MaterialCard extends StatelessWidget {
     required this.onEdit,
     required this.onDelete,
     required this.onDeleteExplanation,
+    required this.retryingIds,
+    required this.pdfBusyIds,
+    required this.onRetryExplanation,
+    required this.onSaveExplanationPdf,
   });
 
   final StudyMaterial material;
@@ -759,6 +830,10 @@ class _MaterialCard extends StatelessWidget {
   final VoidCallback onEdit;
   final VoidCallback onDelete;
   final ValueChanged<StudyExplanation> onDeleteExplanation;
+  final Set<String> retryingIds;
+  final Set<String> pdfBusyIds;
+  final ValueChanged<StudyExplanation> onRetryExplanation;
+  final ValueChanged<StudyExplanation> onSaveExplanationPdf;
 
   @override
   Widget build(BuildContext context) {
@@ -820,7 +895,13 @@ class _MaterialCard extends StatelessWidget {
                           ),
                           QsPill(label: material.kindLabel),
                           QsPill(
-                              label: 'شروحات ${material.explanations.length}'),
+                              label:
+                                  'شروحات ${material.completedExplanationsCount}'),
+                          if (material.hasPendingExplanation)
+                            const QsPill(
+                              label: 'شرح بيتجهز…',
+                              icon: Icons.hourglass_top_rounded,
+                            ),
                           QsPill(label: 'اختبارات ${material.quizzes.length}'),
                           if (pending)
                             const QsPill(
@@ -899,12 +980,20 @@ class _MaterialCard extends StatelessWidget {
               for (final explanation in material.explanations) ...[
                 _ExplanationRow(
                   explanation: explanation,
+                  retrying: retryingIds.contains(explanation.id),
+                  pdfBusy: pdfBusyIds.contains(explanation.id),
+                  onRetry: () => onRetryExplanation(explanation),
+                  onSavePdf: () => onSaveExplanationPdf(explanation),
                   onDelete: () => onDeleteExplanation(explanation),
                 ),
                 const SizedBox(height: QsSpace.sm),
               ],
             QsPrimaryButton(
-              label: explaining ? 'كوزمو بيجهز الشرح…' : 'اشرحلي بكوزمو',
+              label: explaining
+                  ? 'بنبعت الطلب لكوزمو…'
+                  : material.hasPendingExplanation
+                      ? 'في شرح بيتجهز… اطلب شرح تاني'
+                      : 'اشرحلي بكوزمو',
               icon: Icons.auto_fix_high_rounded,
               height: 48,
               busy: explaining,
@@ -912,8 +1001,8 @@ class _MaterialCard extends StatelessWidget {
             ),
             const SizedBox(height: 6),
             Text(
-              'بيتحسب طلب كوزمو من حدّك اليومي (${cosmoPerDay ?? ''} طلب)، '
-              'والشرح بيتحفظ مربوط بالعنصر ده بس.',
+              'بيتحسب طلب كوزمو من حدّك اليومي (${cosmoPerDay ?? ''} طلب). '
+              'الشرح بيتجهز عند كوزمو وبيظهر هنا لوحده مربوط بالعنصر ده بس.',
               textAlign: TextAlign.center,
               style: QsType.micro(t),
             ),
@@ -1129,242 +1218,205 @@ class _MaterialFileBlock extends StatelessWidget {
   }
 }
 
+/// One explanation row, by its server status: pending (spinner,
+/// appears on its own), failed (Arabic reason + «حاول تاني»), or
+/// completed (text sheet + PDF buttons).
 class _ExplanationRow extends StatelessWidget {
-  const _ExplanationRow({required this.explanation, required this.onDelete});
+  const _ExplanationRow({
+    required this.explanation,
+    required this.onDelete,
+    this.onRetry,
+    this.retrying = false,
+    this.onSavePdf,
+    this.pdfBusy = false,
+  });
 
   final StudyExplanation explanation;
   final VoidCallback onDelete;
+  final VoidCallback? onRetry;
+  final bool retrying;
+  final VoidCallback? onSavePdf;
+  final bool pdfBusy;
 
-  @override
-  Widget build(BuildContext context) {
-    final t = context.qs;
-    return QsCard(
-      padding: const EdgeInsets.all(QsSpace.md),
-      onTap: () => QsSheet.show<void>(
-        context,
-        builder: (sheetContext) => QsSheetSurface(
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
+  void _openText(BuildContext context) {
+    QsSheet.show<void>(
+      context,
+      builder: (sheetContext) => QsSheetSurface(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  const QsIconTile(
+                      icon: Icons.auto_fix_high_rounded, size: 40),
+                  const SizedBox(width: QsSpace.sm),
+                  Expanded(
+                    child: Text(explanation.title,
+                        style: QsType.cardTitle(sheetContext.qs)),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.of(sheetContext).pop(),
+                    icon: const Icon(Icons.close_rounded),
+                    tooltip: 'اقفل الشرح',
+                  ),
+                ],
+              ),
+              const SizedBox(height: QsSpace.sm),
+              SelectableText(
+                explanation.bodyMd,
+                style: QsType.body(sheetContext.qs).copyWith(height: 1.8),
+              ),
+              if (onSavePdf != null) ...[
+                const SizedBox(height: QsSpace.md),
                 Row(
                   children: [
-                    const QsIconTile(
-                        icon: Icons.auto_fix_high_rounded, size: 40),
+                    Expanded(
+                      child: QsQuietButton(
+                        label: pdfBusy ? 'بنجهّز PDF…' : 'افتح PDF',
+                        icon: Icons.open_in_new_rounded,
+                        height: 46,
+                        onPressed: pdfBusy ? null : onSavePdf,
+                      ),
+                    ),
                     const SizedBox(width: QsSpace.sm),
                     Expanded(
-                      child: Text(explanation.title,
-                          style: QsType.cardTitle(sheetContext.qs)),
-                    ),
-                    IconButton(
-                      onPressed: () => Navigator.of(sheetContext).pop(),
-                      icon: const Icon(Icons.close_rounded),
-                      tooltip: 'اقفل الشرح',
+                      child: QsGhostButton(
+                        label: 'نزّل PDF',
+                        icon: Icons.download_rounded,
+                        height: 46,
+                        onPressed: pdfBusy ? null : onSavePdf,
+                      ),
                     ),
                   ],
                 ),
-                const SizedBox(height: QsSpace.sm),
-                SelectableText(
-                  explanation.bodyMd,
-                  style: QsType.body(sheetContext.qs).copyWith(height: 1.8),
-                ),
               ],
-            ),
+            ],
           ),
         ),
       ),
-      semanticLabel: explanation.title,
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const QsIconTile(icon: Icons.auto_fix_high_rounded, size: 36),
-          const SizedBox(width: QsSpace.sm),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(explanation.title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style:
-                        QsType.body(t).copyWith(fontWeight: FontWeight.w800)),
-                const SizedBox(height: 2),
-                Text(
-                  explanation.bodyMd.replaceAll('\n', ' '),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: QsType.micro(t),
-                ),
-                const SizedBox(height: 4),
-                QsPill(
-                  label: explanation.sourceKind == 'cosmo'
-                      ? 'شرح كوزمو'
-                      : 'ملاحظتي',
-                ),
-              ],
-            ),
-          ),
-          IconButton(
-            onPressed: onDelete,
-            icon: const Icon(Icons.delete_outline_rounded, size: 20),
-            color: t.inkFaint,
-            tooltip: 'احذف الشرح',
-          ),
-        ],
-      ),
     );
-  }
-}
-
-/// Cosmo's fresh explanation: shown at once and saved attached to the
-/// material; if the save is refused (cap, connection) the text stays
-/// on screen with a retry instead of vanishing.
-class _ExplanationSheet extends StatefulWidget {
-  const _ExplanationSheet({
-    required this.controller,
-    required this.subject,
-    required this.material,
-    required this.title,
-    required this.body,
-    required this.retentionDays,
-    required this.onNotice,
-  });
-
-  final StudySubjectsController controller;
-  final StudySubject subject;
-  final StudyMaterial material;
-  final String title;
-  final String body;
-  final int? retentionDays;
-  final void Function(String text, bool upgrade) onNotice;
-
-  @override
-  State<_ExplanationSheet> createState() => _ExplanationSheetState();
-}
-
-class _ExplanationSheetState extends State<_ExplanationSheet> {
-  bool _saving = true;
-  bool _saved = false;
-  String? _saveError;
-  bool _saveUpgrade = false;
-
-  @override
-  void initState() {
-    super.initState();
-    // After the first frame: saving notifies the controller, and a
-    // notify during build is a framework error.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _save();
-    });
-  }
-
-  Future<void> _save() async {
-    setState(() {
-      _saving = true;
-      _saveError = null;
-    });
-    final body = widget.body.length > 32768
-        ? widget.body.substring(0, 32768)
-        : widget.body;
-    final result = await widget.controller.addExplanation(
-      subject: widget.subject,
-      material: widget.material,
-      title: widget.title,
-      bodyMd: body,
-    );
-    if (!mounted) return;
-    setState(() {
-      _saving = false;
-      _saved = result.error == null;
-      _saveError = result.error;
-      _saveUpgrade = result.upgrade;
-    });
-    if (result.error != null) widget.onNotice(result.error!, result.upgrade);
   }
 
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    return QsSheetSurface(
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
+    final title = explanation.title.isEmpty
+        ? (explanation.isPending
+            ? 'شرح بيتجهز'
+            : explanation.isFailed
+                ? 'شرح ما كملش'
+                : 'شرح كوزمو')
+        : explanation.title;
+    return QsCard(
+      padding: const EdgeInsets.all(QsSpace.md),
+      onTap: explanation.isCompleted ? () => _openText(context) : null,
+      semanticLabel: title,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (explanation.isPending)
+                const SizedBox(
+                  width: 36,
+                  height: 36,
+                  child: Padding(
+                    padding: EdgeInsets.all(8),
+                    child: CircularProgressIndicator(strokeWidth: 2.5),
+                  ),
+                )
+              else
+                QsIconTile(
+                  icon: explanation.isFailed
+                      ? Icons.error_outline_rounded
+                      : Icons.auto_fix_high_rounded,
+                  size: 36,
+                ),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: QsType.body(t)
+                            .copyWith(fontWeight: FontWeight.w800)),
+                    const SizedBox(height: 2),
+                    if (explanation.isPending)
+                      Text(
+                        'الشرح بيتجهز عند كوزمو… هيظهر هنا لوحده، '
+                        'وتقدر تقفل وترجع.',
+                        style: QsType.small(t).copyWith(height: 1.6),
+                      )
+                    else if (explanation.isFailed)
+                      Text(
+                        explanation.failureMessage,
+                        style: QsType.small(t)
+                            .copyWith(color: t.brick, height: 1.6),
+                      )
+                    else ...[
+                      Text(
+                        explanation.bodyMd.replaceAll('\n', ' '),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: QsType.micro(t),
+                      ),
+                      const SizedBox(height: 4),
+                      QsPill(
+                        label: explanation.sourceKind == 'cosmo'
+                            ? 'شرح كوزمو'
+                            : 'ملاحظتي',
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              IconButton(
+                onPressed: onDelete,
+                icon: const Icon(Icons.delete_outline_rounded, size: 20),
+                color: t.inkFaint,
+                tooltip: 'احذف الشرح',
+              ),
+            ],
+          ),
+          if (explanation.isFailed && onRetry != null) ...[
+            const SizedBox(height: QsSpace.sm),
+            QsQuietButton(
+              label: retrying ? 'بنبعت الطلب لكوزمو…' : 'حاول تاني',
+              icon: Icons.refresh_rounded,
+              height: 46,
+              onPressed: retrying ? null : onRetry,
+            ),
+          ],
+          if (explanation.isCompleted && onSavePdf != null) ...[
+            const SizedBox(height: QsSpace.sm),
             Row(
               children: [
-                const QsIconTile(icon: Icons.auto_fix_high_rounded, size: 40),
-                const SizedBox(width: QsSpace.sm),
                 Expanded(
-                  child: Text(
-                    'شرح كوزمو — ${widget.material.title}',
-                    style: QsType.cardTitle(t),
+                  child: QsQuietButton(
+                    label: pdfBusy ? 'بنجهّز PDF…' : 'افتح PDF',
+                    icon: Icons.picture_as_pdf_rounded,
+                    height: 46,
+                    onPressed: pdfBusy ? null : onSavePdf,
                   ),
                 ),
-                IconButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  icon: const Icon(Icons.close_rounded),
-                  tooltip: 'اقفل الشرح',
+                const SizedBox(width: QsSpace.sm),
+                Expanded(
+                  child: QsGhostButton(
+                    label: 'نزّل PDF',
+                    icon: Icons.download_rounded,
+                    height: 46,
+                    onPressed: pdfBusy ? null : onSavePdf,
+                  ),
                 ),
               ],
             ),
-            const SizedBox(height: QsSpace.sm),
-            if (_saving)
-              Row(
-                children: [
-                  const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-                  const SizedBox(width: QsSpace.sm),
-                  Expanded(
-                    child: Text('بنحفظ الشرح مربوط بالعنصر ده…',
-                        style: QsType.small(t)),
-                  ),
-                ],
-              )
-            else if (_saved)
-              Row(
-                children: [
-                  const Icon(Icons.check_circle_rounded,
-                      size: 18, color: studyTurquoise),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      'اتحفظ الشرح في ${widget.material.type.label} '
-                      '«${widget.material.title}»'
-                      '${widget.retentionDays == null ? '' : '، محفوظ ${widget.retentionDays} يوم حسب باقتك'}.',
-                      style: QsType.small(t),
-                    ),
-                  ),
-                ],
-              )
-            else ...[
-              Text(
-                'الشرح وصل، بس حفظه فشل: ${_saveError ?? ''} '
-                'النص قدامك دلوقتي — انسخه أو جرّب الحفظ تاني.',
-                style: QsType.small(t).copyWith(color: t.brick, height: 1.6),
-              ),
-              const SizedBox(height: QsSpace.sm),
-              QsPrimaryButton(
-                label: _saveUpgrade ? 'جرّب الحفظ تاني' : 'احفظ الشرح',
-                icon: Icons.check_rounded,
-                height: 46,
-                onPressed: _save,
-              ),
-            ],
-            const SizedBox(height: QsSpace.md),
-            SelectableText(widget.body,
-                style: QsType.body(t).copyWith(height: 1.8)),
-            const SizedBox(height: QsSpace.md),
-            QsGhostButton(
-              label: 'تمام',
-              onPressed: () => Navigator.of(context).pop(),
-            ),
           ],
-        ),
+        ],
       ),
     );
   }

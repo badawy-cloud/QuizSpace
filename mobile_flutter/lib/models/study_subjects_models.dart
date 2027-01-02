@@ -51,16 +51,29 @@ class StudyLimits {
       );
 }
 
-/// One saved explanation, attached to its material (or, for v2 rows
-/// saved against the whole subject, to the subject with no material).
+/// One explanation, attached to its material (or, for v2 rows saved
+/// against the whole subject, to the subject with no material).
+///
+/// Explanations are produced server-side now: requesting one creates a
+/// `pending` row, Cosmo's real answer lands in it later (`completed`,
+/// body_md set), or the attempt ends `failed` with a stable
+/// [errorCode] the member can retry from. body_md is null on the wire
+/// unless completed — [bodyMd] stays a plain '' here so no reader has
+/// to null-check before showing text.
 class StudyExplanation {
   const StudyExplanation({
     required this.id,
     required this.subjectId,
     this.materialId,
     required this.title,
-    required this.bodyMd,
+    this.bodyMd = '',
     this.sourceKind = 'cosmo',
+    this.status = 'completed',
+    this.errorCode,
+    this.attemptCount = 0,
+    this.requestedAt,
+    this.completedAt,
+    this.failedAt,
     this.createdAt,
     this.visibleUntil,
   });
@@ -71,19 +84,90 @@ class StudyExplanation {
   final String title;
   final String bodyMd;
   final String sourceKind;
+
+  /// pending | failed | completed.
+  final String status;
+  final String? errorCode;
+  final int attemptCount;
+  final DateTime? requestedAt;
+  final DateTime? completedAt;
+  final DateTime? failedAt;
   final DateTime? createdAt;
   final DateTime? visibleUntil;
 
-  factory StudyExplanation.fromMap(Map<String, dynamic> map) =>
-      StudyExplanation(
-        id: _text(map['id']),
-        subjectId: _text(map['subject_id']),
-        materialId: _textOrNull(map['material_id']),
-        title: _text(map['title']),
-        bodyMd: _text(map['body_md'] ?? map['body']),
-        sourceKind: _text(map['source_kind'], 'cosmo'),
-        createdAt: _date(map['created_at']),
-        visibleUntil: _date(map['visible_until']),
+  bool get isPending => status == 'pending';
+  bool get isFailed => status == 'failed';
+  bool get isCompleted => status == 'completed';
+
+  /// Arabic reason for a failed attempt, by the server's error_code.
+  String get failureMessage => studyExplanationFailureMessage(errorCode);
+
+  factory StudyExplanation.fromMap(Map<String, dynamic> map) {
+    final body = _text(map['body_md'] ?? map['body']);
+    final rawStatus = _text(map['status']);
+    // Pre-status payloads: a row with a body is a finished explanation;
+    // a bodyless one never produced text, so it reads as failed (the
+    // server marks those ack_only itself once it sends status).
+    final status = switch (rawStatus) {
+      'pending' || 'failed' || 'completed' => rawStatus,
+      _ => body.isNotEmpty ? 'completed' : 'failed',
+    };
+    return StudyExplanation(
+      id: _text(map['id']),
+      subjectId: _text(map['subject_id']),
+      materialId: _textOrNull(map['material_id']),
+      title: _text(map['title']),
+      bodyMd: status == 'completed' ? body : '',
+      sourceKind: _text(map['source_kind'], 'cosmo'),
+      status: status,
+      errorCode: _textOrNull(map['error_code']),
+      attemptCount: _int(map['attempt_count'], 0),
+      requestedAt: _date(map['requested_at']),
+      completedAt: _date(map['completed_at']),
+      failedAt: _date(map['failed_at']),
+      createdAt: _date(map['created_at']),
+      visibleUntil: _date(map['visible_until']),
+    );
+  }
+}
+
+/// Arabic copy for a failed explanation attempt, by error_code — the
+/// same wording the web shows.
+String studyExplanationFailureMessage(String? errorCode) => switch (errorCode) {
+      'ack_only' =>
+        'الشرح القديم ده كان مجرد تأكيد استلام، مش شرح فعلي. دوس «حاول تاني» وكوزمو هيشرح من الأول.',
+      'timeout' =>
+        'كوزمو أخد وقت أطول من المسموح والشرح ما كملش. دوس «حاول تاني».',
+      'gateway_failed' =>
+        'حصلت مشكلة عند كوزمو وهو بيجهز الشرح، فما كملش. دوس «حاول تاني».',
+      'gateway_unavailable' =>
+        'خدمة كوزمو مش متاحة دلوقتي، فالشرح ما اتعملش. جرّب تاني بعد شوية.',
+      'daily_limit' =>
+        'وصلت لحد طلبات كوزمو اليومي في باقتك، فالشرح ما اتعملش. جرّب بكرة أو رقّي باقتك.',
+      'file_unavailable' =>
+        'الملف المرتبط بالعنصر ده مش متاح دلوقتي — يمكن مدة حفظه خلصت. ارفعه تاني من تعديل العنصر وبعدين حاول.',
+      _ => 'الشرح ما كملش المرة دي. دوس «حاول تاني».',
+    };
+
+/// study-explain / retry's answer: the row that is now pending.
+class StudyExplainRequestResult {
+  const StudyExplainRequestResult({
+    required this.explanationId,
+    this.status = 'pending',
+    this.existing = false,
+  });
+
+  final String explanationId;
+  final String status;
+
+  /// True when an already-pending row was returned instead of a new one.
+  final bool existing;
+
+  factory StudyExplainRequestResult.fromMap(Map<String, dynamic> map) =>
+      StudyExplainRequestResult(
+        explanationId: _text(map['explanation_id'] ?? map['id']),
+        status: _text(map['status'], 'pending'),
+        existing: map['existing'] == true,
       );
 }
 
@@ -263,6 +347,13 @@ class StudyMaterial {
   final List<StudyExplanation> explanations;
   final List<StudyLinkedQuiz> quizzes;
 
+  /// Finished explanations only — pending/failed rows are shown as
+  /// their own cards and never inflate the «شروحات N» count.
+  int get completedExplanationsCount =>
+      explanations.where((e) => e.isCompleted).length;
+
+  bool get hasPendingExplanation => explanations.any((e) => e.isPending);
+
   /// A file the member can actually open/download right now.
   bool get hasReadyFile => kind == 'file' && (file?.ready ?? false);
 
@@ -392,9 +483,15 @@ class StudySubject {
   int get progressPercent =>
       materials.isEmpty ? 0 : (completedCount * 100 / materials.length).round();
 
+  /// Completed explanations only: a pending or failed attempt is not
+  /// a saved شرح yet and must not count against the cap pill.
   int get explanationsCount =>
-      subjectExplanations.length +
-      materials.fold(0, (sum, m) => sum + m.explanations.length);
+      subjectExplanations.where((e) => e.isCompleted).length +
+      materials.fold(0, (sum, m) => sum + m.completedExplanationsCount);
+
+  bool get hasPendingExplanation =>
+      subjectExplanations.any((e) => e.isPending) ||
+      materials.any((m) => m.hasPendingExplanation);
 
   int get quizzesCount => materials.fold(0, (sum, m) => sum + m.quizzes.length);
 
@@ -462,6 +559,11 @@ class StudyHubData {
         for (final s in subjects)
           if (s.archived) s
       ];
+
+  /// Any explanation still being produced — the detail screen polls
+  /// while this holds so the finished شرح appears on its own.
+  bool get hasPendingExplanation =>
+      subjects.any((s) => s.hasPendingExplanation);
 
   StudySubject? subjectById(String id) {
     for (final subject in subjects) {

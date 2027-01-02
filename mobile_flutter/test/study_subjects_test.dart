@@ -240,6 +240,26 @@ class _FakeRepo extends QuizSpaceRepository {
 class _FakeCosmo extends CosmoAnswerer {
   String? lastPrompt;
   List<CosmoAttachment> lastAttachments = const [];
+  final List<String> explainCalls = [];
+  final List<String> retryCalls = [];
+  void Function(String materialId)? onExplain;
+  void Function(String explanationId)? onRetry;
+
+  @override
+  Future<StudyExplainRequestResult> explainStudyMaterial(
+      String materialId) async {
+    explainCalls.add(materialId);
+    onExplain?.call(materialId);
+    return const StudyExplainRequestResult(explanationId: 'exp-pending');
+  }
+
+  @override
+  Future<StudyExplainRequestResult> retryStudyExplanation(
+      String explanationId) async {
+    retryCalls.add(explanationId);
+    onRetry?.call(explanationId);
+    return StudyExplainRequestResult(explanationId: explanationId);
+  }
 
   @override
   Future<String> ask(
@@ -329,6 +349,79 @@ void main() {
       expect(subject.subjectExplanations.single.id, 'exp-subject');
     });
 
+    test('explanation status parses; count is completed-only', () {
+      final payload = _payload();
+      final lecture = (payload['materials'] as List)[0] as Map;
+      lecture['explanations'] = [
+        {
+          'id': 'exp-done',
+          'subject_id': _subjectId,
+          'material_id': _lectureId,
+          'title': 'شرح جاهز',
+          'body_md': 'النص الكامل',
+          'status': 'completed',
+          'attempt_count': 1,
+          'completed_at': '2027-01-01T09:00:00Z',
+        },
+        {
+          'id': 'exp-pending',
+          'subject_id': _subjectId,
+          'material_id': _lectureId,
+          'title': 'شرح المحاضرة 1',
+          'body_md': null,
+          'status': 'pending',
+          'attempt_count': 1,
+          'requested_at': '2027-01-01T09:05:00Z',
+        },
+        {
+          'id': 'exp-ack',
+          'subject_id': _subjectId,
+          'material_id': _lectureId,
+          'title': 'شرح قديم',
+          'body_md': null,
+          'status': 'failed',
+          'error_code': 'ack_only',
+          'attempt_count': 1,
+          'failed_at': '2027-01-01T09:06:00Z',
+        },
+      ];
+      final data = StudyHubData.fromPayload(payload);
+      final subject = data.subjects.single;
+      final exps = subject.lectures.single.explanations;
+      expect(exps[0].isCompleted, isTrue);
+      expect(exps[1].isPending, isTrue);
+      expect(exps[1].bodyMd, '');
+      expect(exps[1].requestedAt, isNotNull);
+      expect(exps[2].isFailed, isTrue);
+      expect(exps[2].errorCode, 'ack_only');
+      expect(exps[2].failureMessage, contains('تأكيد استلام'));
+      expect(subject.lectures.single.completedExplanationsCount, 1);
+      expect(subject.explanationsCount, 1);
+      expect(data.hasPendingExplanation, isTrue);
+      // Failure copy for every server code.
+      for (final code in [
+        'timeout',
+        'gateway_failed',
+        'gateway_unavailable',
+        'daily_limit',
+        'file_unavailable',
+        'something_new',
+      ]) {
+        expect(studyExplanationFailureMessage(code), isNotEmpty);
+      }
+      expect(
+          studyExplanationFailureMessage('daily_limit'), contains('حد طلبات'));
+    });
+
+    test('pre-status payload: body reads completed, bodyless failed', () {
+      final done = StudyExplanation.fromMap(
+          {'id': 'a', 'subject_id': 's', 'body_md': 'شرح'});
+      final empty = StudyExplanation.fromMap({'id': 'b', 'subject_id': 's'});
+      expect(done.isCompleted, isTrue);
+      expect(empty.isFailed, isTrue);
+      expect(empty.bodyMd, '');
+    });
+
     test('limit copy carries the exact cap and upgrade flag', () {
       const limits = StudyLimits();
       expect(studyHubErrorMessage('study_subject_limit', limits),
@@ -380,17 +473,28 @@ void main() {
 
     test('validation: supported types, 10 MiB ceiling, Arabic errors', () {
       for (final name in [
-        'a.pdf', 'a.doc', 'a.docx', 'a.xls', 'a.xlsx', 'a.ppt',
-        'a.pptx', 'a.txt', 'a.md', 'a.jpg', 'a.png', 'a.webp',
+        'a.pdf',
+        'a.doc',
+        'a.docx',
+        'a.xls',
+        'a.xlsx',
+        'a.ppt',
+        'a.pptx',
+        'a.txt',
+        'a.md',
+        'a.jpg',
+        'a.png',
+        'a.webp',
       ]) {
         expect(CosmoAttachments.studyFileError(name, 1024), isNull,
             reason: name);
       }
-      expect(CosmoAttachments.studyFileError('a.pdf', 10 * 1024 * 1024),
-          isNull);
+      expect(
+          CosmoAttachments.studyFileError('a.pdf', 10 * 1024 * 1024), isNull);
       expect(CosmoAttachments.studyFileError('a.pdf', 10 * 1024 * 1024 + 1),
           contains('10 ميجابايت'));
-      expect(CosmoAttachments.studyFileError('a.zip', 10), contains('مش مدعوم'));
+      expect(
+          CosmoAttachments.studyFileError('a.zip', 10), contains('مش مدعوم'));
       expect(CosmoAttachments.studyFileError('a.pdf', 0), contains('فاضي'));
     });
 
@@ -570,7 +674,7 @@ void main() {
     });
 
     testWidgets(
-        'detail groups محاضرات/سكاشن; explain saves on the material; '
+        'detail groups محاضرات/سكاشن; explain requests pending row; '
         'link existing quiz', (tester) async {
       tester.view.physicalSize = const Size(900, 3200);
       tester.view.devicePixelRatio = 1;
@@ -604,16 +708,48 @@ void main() {
       expect(find.textContaining('بيتحسب طلب كوزمو من حدّك اليومي (10 طلب)'),
           findsOneWidget);
 
-      // Explain with Cosmo: prompt names the material, save carries it.
+      // Explain: the server route is called for THIS material, a
+      // pending row appears, and no chat ack is saved as a شرح.
+      cosmo.onExplain = (_) {
+        final lecture = (repo.payload['materials'] as List)[0] as Map;
+        lecture['explanations'] = [
+          ...(lecture['explanations'] as List),
+          {
+            'id': 'exp-pending',
+            'subject_id': _subjectId,
+            'material_id': _lectureId,
+            'title': 'شرح المحاضرة 1 — العظام',
+            'body_md': null,
+            'status': 'pending',
+            'attempt_count': 1,
+          },
+        ];
+      };
       await tester.ensureVisible(find.text('اشرحلي بكوزمو'));
       await tester.tap(find.text('اشرحلي بكوزمو'));
+      // Pending spinner animates forever: pump frames, never settle.
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(cosmo.explainCalls, [_lectureId]);
+      expect(cosmo.lastPrompt, isNull);
+      expect(repo.explanationsAdded, isEmpty);
+      expect(find.textContaining('الشرح بيتجهز عند كوزمو'), findsWidgets);
+      // Count pill stays completed-only (1) despite the pending row.
+      expect(find.text('شروحات 1'), findsOneWidget);
+      // The شرح lands server-side; the next refresh shows it completed
+      // with its PDF buttons, and polling stops.
+      final pendingRow = (((repo.payload['materials'] as List)[0]
+              as Map)['explanations'] as List)
+          .last as Map;
+      pendingRow['status'] = 'completed';
+      pendingRow['body_md'] = 'شرح العظام الكامل بالمصري…';
+      await controller.refresh();
       await tester.pumpAndSettle();
-      expect(cosmo.lastPrompt, contains('المحاضرة 1'));
-      expect(cosmo.lastPrompt, contains('ركز على الجمجمة'));
-      expect(repo.explanationsAdded.single['material_id'], _lectureId);
-      expect(find.textContaining('اتحفظ الشرح في محاضرة'), findsOneWidget);
-      await tester.tap(find.text('تمام'));
-      await tester.pumpAndSettle();
+      expect(
+          controller.data!.materialById(_lectureId)!.completedExplanationsCount,
+          2);
+      expect(find.text('افتح PDF'), findsWidgets);
+      expect(find.text('نزّل PDF'), findsWidgets);
 
       // Link an existing quiz to the same material.
       await tester.ensureVisible(find.text('اربط اختبار موجود'));
@@ -633,7 +769,8 @@ void main() {
       controller.dispose();
     });
 
-    testWidgets('ready file card: افتح/نزّل + محفوظ حتى; explain attaches it',
+    testWidgets(
+        'ready file card: افتح/نزّل + محفوظ حتى; explain is server-side',
         (tester) async {
       tester.view.physicalSize = const Size(900, 3200);
       tester.view.devicePixelRatio = 1;
@@ -673,9 +810,69 @@ void main() {
       await tester.ensureVisible(find.text('اشرحلي بكوزمو'));
       await tester.tap(find.text('اشرحلي بكوزمو'));
       await tester.pumpAndSettle();
-      expect(repo.fileCalls, contains('download-bytes:$_lectureId'));
-      expect(cosmo.lastAttachments.single.name, 'anatomy.pdf');
-      expect(cosmo.lastPrompt, isNot(contains('مش مرفق')));
+      // The server reads the saved file itself: no download, no chat.
+      expect(cosmo.explainCalls, [_lectureId]);
+      expect(repo.fileCalls, isNot(contains('download-bytes:$_lectureId')));
+      expect(cosmo.lastAttachments, isEmpty);
+      expect(cosmo.lastPrompt, isNull);
+      expect(find.textContaining('الشرح بيتجهز عند كوزمو'), findsOneWidget);
+      controller.dispose();
+    });
+
+    testWidgets('failed explanation shows reason + حاول تاني retries it',
+        (tester) async {
+      tester.view.physicalSize = const Size(900, 3200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      final repo = _FakeRepo();
+      final lecture = (repo.payload['materials'] as List)[0] as Map;
+      lecture['explanations'] = [
+        {
+          'id': 'exp-ack',
+          'subject_id': _subjectId,
+          'material_id': _lectureId,
+          'title': 'شرح المحاضرة 1',
+          'body_md': null,
+          'status': 'failed',
+          'error_code': 'ack_only',
+          'attempt_count': 1,
+        },
+      ];
+      final controller = _controller(repo);
+      await controller.start();
+      final cosmo = _FakeCosmo();
+      cosmo.onRetry = (_) {
+        final row = ((repo.payload['materials'] as List)[0]
+            as Map)['explanations'] as List;
+        (row.single as Map)['status'] = 'pending';
+        (row.single as Map)['error_code'] = null;
+      };
+      await tester.pumpWidget(_host(StudySubjectDetailScreen(
+        controller: controller,
+        subjectId: _subjectId,
+        onOpenQuiz: (_) {},
+        cosmoAnswerer: cosmo,
+      )));
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('المحاضرة 1'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('تأكيد استلام'), findsOneWidget);
+      expect(find.text('شروحات 0'), findsWidgets);
+      await tester.ensureVisible(find.text('حاول تاني'));
+      await tester.tap(find.text('حاول تاني'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(cosmo.retryCalls, ['exp-ack']);
+      expect(find.textContaining('الشرح بيتجهز عند كوزمو'), findsWidgets);
+      // Complete it so the spinner/poll timer stop before teardown.
+      final row = (((repo.payload['materials'] as List)[0]
+              as Map)['explanations'] as List)
+          .single as Map;
+      row['status'] = 'completed';
+      row['body_md'] = 'الشرح الكامل…';
+      await controller.refresh();
+      await tester.pumpAndSettle();
+      expect(find.text('شروحات 1'), findsWidgets);
       controller.dispose();
     });
   });

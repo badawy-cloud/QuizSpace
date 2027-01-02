@@ -95,15 +95,90 @@ export interface StudyMaterial {
   quizzes: StudyMaterialQuiz[];
 }
 
+export type StudyExplanationStatus = 'pending' | 'failed' | 'completed';
+
 export interface StudyExplanation {
   id: string;
   subject_id: string;
   material_id: string | null;
   title: string;
-  body_md: string;
+  /** Null unless status is completed — a pending/failed row has no شرح yet. */
+  body_md: string | null;
   source_kind: 'cosmo' | 'manual';
+  status: StudyExplanationStatus;
+  error_code: string | null;
+  attempt_count: number;
+  requested_at: string | null;
+  completed_at: string | null;
+  failed_at: string | null;
   created_at: string;
   visible_until: string;
+}
+
+/**
+ * Status of one explanation, tolerant of pre-status payloads: a row
+ * with a body is a finished شرح; a bodyless one never produced text
+ * (the server marks those failed/ack_only once it sends status).
+ */
+export function explanationStatus(
+  exp: Pick<StudyExplanation, 'status' | 'body_md'>,
+): StudyExplanationStatus {
+  if (exp.status === 'pending' || exp.status === 'failed' || exp.status === 'completed') {
+    return exp.status;
+  }
+  return exp.body_md?.trim() ? 'completed' : 'failed';
+}
+
+export const isPendingExplanation = (exp: StudyExplanation): boolean =>
+  explanationStatus(exp) === 'pending';
+export const isFailedExplanation = (exp: StudyExplanation): boolean =>
+  explanationStatus(exp) === 'failed';
+export const isCompletedExplanation = (exp: StudyExplanation): boolean =>
+  explanationStatus(exp) === 'completed';
+
+/** «شروحات N» counts finished explanations only, never pending/failed. */
+export function completedExplanationsCount(explanations: StudyExplanation[]): number {
+  return explanations.filter(isCompletedExplanation).length;
+}
+
+export function hasPendingExplanation(explanations: StudyExplanation[]): boolean {
+  return explanations.some(isPendingExplanation);
+}
+
+/** Arabic reason for a failed attempt, by the server's error_code. */
+export function studyExplanationFailureMessage(errorCode: string | null | undefined): string {
+  switch (errorCode) {
+    case 'ack_only':
+      return 'الشرح القديم ده كان مجرد تأكيد استلام، مش شرح فعلي. دوس «حاول تاني» وكوزمو هيشرح من الأول.';
+    case 'timeout':
+      return 'كوزمو أخد وقت أطول من المسموح والشرح ما كملش. دوس «حاول تاني».';
+    case 'gateway_failed':
+      return 'حصلت مشكلة عند كوزمو وهو بيجهز الشرح، فما كملش. دوس «حاول تاني».';
+    case 'gateway_unavailable':
+      return 'خدمة كوزمو مش متاحة دلوقتي، فالشرح ما اتعملش. جرّب تاني بعد شوية.';
+    case 'daily_limit':
+      return 'وصلت لحد طلبات كوزمو اليومي في باقتك، فالشرح ما اتعملش. جرّب بكرة أو رقّي باقتك.';
+    case 'file_unavailable':
+      return 'الملف المرتبط بالعنصر ده مش متاح دلوقتي — يمكن مدة حفظه خلصت. ارفعه تاني من تعديل العنصر وبعدين حاول.';
+    default:
+      return 'الشرح ما كملش المرة دي. دوس «حاول تاني».';
+  }
+}
+
+/** Fill status fields defensively (pre-status payload / malformed row). */
+export function normalizeStudyExplanation(raw: StudyExplanation): StudyExplanation {
+  const status = explanationStatus(raw);
+  return {
+    ...raw,
+    status,
+    body_md: status === 'completed' ? (raw.body_md ?? '') : null,
+    error_code: typeof raw.error_code === 'string' && raw.error_code ? raw.error_code : null,
+    attempt_count: typeof raw.attempt_count === 'number' && Number.isFinite(raw.attempt_count)
+      ? raw.attempt_count : 0,
+    requested_at: raw.requested_at ?? null,
+    completed_at: raw.completed_at ?? null,
+    failed_at: raw.failed_at ?? null,
+  };
 }
 
 export interface StudyHubData {
@@ -224,7 +299,7 @@ export function normalizeStudyMaterialFile(raw: unknown): StudyMaterialFile | nu
 }
 
 export function normalizeStudyHub(raw: StudyHubData): StudyHubData {
-  const explanations = raw.explanations ?? [];
+  const explanations = (raw.explanations ?? []).map(normalizeStudyExplanation);
   const materials = (raw.materials ?? []).map((m) => ({
     ...m,
     material_type: m.material_type === 'section' ? 'section' as const : 'lecture' as const,
@@ -232,7 +307,8 @@ export function normalizeStudyHub(raw: StudyHubData): StudyHubData {
     completed_at: m.completed_at ?? null,
     // Legacy payloads have no file field at all: name-only, no bytes.
     file: normalizeStudyMaterialFile(m.file),
-    explanations: m.explanations ?? explanations.filter((e) => e.material_id === m.id),
+    explanations: (m.explanations ?? explanations.filter((e) => e.material_id === m.id))
+      .map(normalizeStudyExplanation),
     quizzes: m.quizzes ?? [],
   }));
   const subjects = (raw.subjects ?? []).map((s) => ({
@@ -711,6 +787,82 @@ export interface StudyFileDownload {
 export async function getStudyFileDownloadUrl(materialId: string): Promise<StudyFileDownload> {
   return studyFileRequest<StudyFileDownload>('/api/ai/study-file/download-url', {
     material_id: materialId,
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Server-produced explanations (worker /api/ai/study-explain)         */
+/*                                                                     */
+/* «اشرحلي» no longer chats and saves the ack: the worker creates a    */
+/* pending explanation row, Cosmo produces the شرح in the background */
+/* from the material's saved file, and the hub payload carries the    */
+/* row as pending -> completed (body_md) or failed (error_code,       */
+/* retryable). Same auth door as the study-file routes.               */
+/* ------------------------------------------------------------------ */
+
+const STUDY_EXPLAIN_ERROR_AR: Record<string, string> = {
+  daily_limit: 'وصلت لحد طلبات كوزمو اليومي في باقتك، فالشرح ما بدأش. جرّب بكرة أو رقّي باقتك.',
+  gateway_unavailable: 'خدمة كوزمو مش متاحة دلوقتي، فالشرح ما بدأش. جرّب تاني بعد شوية.',
+  gateway_failed: 'حصلت مشكلة عند كوزمو وهو بيبدأ الشرح. جرّب تاني.',
+  timeout: 'بدء الشرح أخد وقت أطول من المسموح. جرّب تاني.',
+  file_unavailable: 'الملف المرتبط بالعنصر ده مش متاح دلوقتي — يمكن مدة حفظه خلصت. ارفعه تاني من تعديل العنصر وبعدين حاول.',
+  study_explanation_limit: 'وصلت لحد الشروحات المحفوظة داخل المادة في باقتك. رقّي باقتك أو امسح شرح قديم.',
+  study_subject_over_plan: 'المادة دي برّه حد باقتك الحالي، فهي للقراءة بس لحد ما ترقّي أو تحذف مواد.',
+  rate_limited: 'طلبات كتير في وقت قصير. استنى دقيقة وجرّب تاني.',
+  study_explanation_attempts_exhausted: 'جرّبت شرح العنصر ده كذا مرة ورا بعض. استنى شوية وحاول تاني.',
+  study_file_expired: 'مدة الاحتفاظ بالملف ده خلصت على باقتك الحالية، فمش هنقدر نشرح منه. ارفع الملف من جديد.',
+  invalid_explanation: 'طلب الشرح مش مظبوط. حدّث الصفحة وحاول تاني.',
+  not_authenticated: 'جلستك انتهت — سجّل الدخول تاني واطلب الشرح من جديد.',
+  not_found: 'العنصر ده مش موجود أو مش بتاعك، فالشرح ما بدأش.',
+};
+
+async function studyExplainRequest<T>(path: string, body: unknown): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetchWithAuth(getApiUrl(path), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    throw new StudyHubError('study_explain_network', 'تعذّر الوصول لخدمة الشرح. راجع الاتصال وجرّب تاني — ما بدأش شرح.');
+  }
+  const payload = await response.json().catch(() => ({})) as T & StudyFileWorkerError;
+  if (response.ok) return payload;
+  const code = typeof payload.code === 'string' && payload.code
+    ? payload.code
+    : typeof payload.error === 'string' && STUDY_EXPLAIN_ERROR_AR[payload.error]
+      ? payload.error
+      : 'study_explain_failed';
+  const serverArabic = typeof payload.error === 'string' && /[؀-ۿ]/.test(payload.error)
+    ? payload.error
+    : null;
+  throw new StudyHubError(
+    code,
+    serverArabic ?? STUDY_EXPLAIN_ERROR_AR[code]
+      ?? 'حصلت مشكلة والشرح ما بدأش. جرّب تاني، ولو استمرت كلّم الدعم.',
+  );
+}
+
+export interface StudyExplainResult {
+  ok: boolean;
+  explanation_id: string;
+  status: StudyExplanationStatus;
+  /** True when an already-pending row came back instead of a new one. */
+  existing?: boolean;
+}
+
+/** Start producing the explanation for one material (pending row). */
+export async function explainStudyMaterial(materialId: string): Promise<StudyExplainResult> {
+  return studyExplainRequest<StudyExplainResult>('/api/ai/study-explain', {
+    material_id: materialId,
+  });
+}
+
+/** Re-run a failed explanation attempt (same row, back to pending). */
+export async function retryStudyExplanation(explanationId: string): Promise<StudyExplainResult> {
+  return studyExplainRequest<StudyExplainResult>('/api/ai/study-explain/retry', {
+    explanation_id: explanationId,
   });
 }
 

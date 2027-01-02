@@ -52,6 +52,7 @@ import { checkAiDailyCap } from './aiDailyCaps';
 import { refundFileUse, reserveFileUse } from './fileUseGate';
 import { handleQuizClassifyRoutes } from './routes/quizClassifyRoutes';
 import { handleStudyFileRoutes, sweepStudyFiles } from './studyFiles';
+import { handleStudyExplainRoutes, pollStudyExplanations } from './studyExplain';
 import { classifyPendingQuizzes, recordSweepRun } from './quizClassification';
 
 // Stamped into /healthz so the running worker can be identified from outside, without
@@ -409,6 +410,10 @@ async function handlerCore(request: Request, env: Env, _ctx: WorkerExecutionCont
     // paid-assistant work, so these paths stay out of PAID_AI_PATHS.
     const studyFileRouteResponse = await handleStudyFileRoutes(routeContext);
     if (studyFileRouteResponse) return studyFileRouteResponse;
+    // «مذاكرتي» explanation job: quota-checked here, charged on delivery,
+    // state on the study_explanations row (studyExplain.ts).
+    const studyExplainRouteResponse = await handleStudyExplainRoutes(routeContext);
+    if (studyExplainRouteResponse) return studyExplainRouteResponse;
     const cosmoRouteResponse = await handleCosmoRoutes(routeContext);
     if (cosmoRouteResponse) return cosmoRouteResponse;
 
@@ -694,6 +699,9 @@ export default {
       ctx.waitUntil(pollDeferredReplies(env)
         .then(result => { if (result.delivered || result.closed) console.log('Deferred replies', JSON.stringify(result)); })
         .catch(error => console.error('Deferred reply poll failed', error)));
+      ctx.waitUntil(pollStudyExplanations(env)
+        .then(result => { if (result.completed || result.failed || result.swept) console.log('Study explanations', JSON.stringify(result)); })
+        .catch(error => console.error('Study explanation poll failed', error)));
       ctx.waitUntil(deleteExpiredDeferredFiles(env)
         .then(result => { if (result.deleted) console.log('Deferred files deleted', JSON.stringify(result)); })
         .catch(error => console.error('Deferred file sweep failed', error)));
