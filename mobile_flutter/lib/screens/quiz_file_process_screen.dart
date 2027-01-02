@@ -194,6 +194,12 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
   bool _aiTitleLocked = false;
   bool _leaving = false;
 
+  /// The error on screen came from picking, not from a job. The file
+  /// already attached (if any) survived the failed pick, so the hero
+  /// action must offer picking again — never silently start (and pay
+  /// for) a job on the old file as if that were the retry.
+  bool _pickFailed = false;
+
   /// True only when a job that actually ran finished failing. A pick or
   /// validation error never ran a job, so leaving after one must not
   /// tell the creator to clear a stored job it may still resume.
@@ -267,6 +273,7 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
     setState(() {
       _phase = QuizFileProcessPhase.picking;
       _error = null;
+      _pickFailed = false;
     });
     try {
       final picked = await widget.pickFile();
@@ -291,22 +298,31 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
                       'اختر ملفًا من الأنواع دي.'
                   : null;
       if (refusal != null) {
+        // A refused replacement must not discard the valid file already
+        // attached: it stays, named in the error, and the maker can
+        // still start with it or pick again. _jobFailed is likewise
+        // left as the earlier job left it.
         setState(() {
           _phase = QuizFileProcessPhase.error;
-          _error = refusal;
-          _fileName = '';
-          _bytes = null;
-          _job = null;
-          _summary = null;
-          _preview = const [];
+          _pickFailed = true;
+          _error = _hasFile
+              ? '$refusal الملف الحالي «$_fileName» لسه مرفق زي ما هو.'
+              : refusal;
           _note = null;
-          _jobFailed = false;
         });
         return;
       }
+      // Re-picking the same file (same name, same bytes) keeps the
+      // original byte instance: the creator recognises a retry of the
+      // same attempt by that instance and reuses its job/idempotency
+      // key instead of uploading and paying for a duplicate.
+      final previous = _bytes;
+      final sameFile = previous != null &&
+          _fileName == picked.name &&
+          quizFileBytesEqual(previous, picked.bytes);
       setState(() {
         _fileName = picked.name;
-        _bytes = picked.bytes;
+        _bytes = sameFile ? previous : picked.bytes;
         _job = null;
         _summary = null;
         _preview = const [];
@@ -321,6 +337,7 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
       if (!mounted || _leaving) return;
       setState(() {
         _phase = QuizFileProcessPhase.error;
+        _pickFailed = true;
         _error = error is MobileSessionException
             ? error.message
             : 'تعذر قراءة الملف من الجهاز. جرّب ملفًا آخر.';
@@ -351,6 +368,7 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
       _preview = const [];
       _error = null;
       _jobFailed = false;
+      _pickFailed = false;
       _note = 'بيتم رفع «$_fileName»...';
     });
     try {
@@ -375,13 +393,22 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
         },
         onJob: (current) {
           if (stale()) return;
+          // A terminal job reported on the way to a retry (the creator
+          // fetches the old job first, then re-uploads if it failed)
+          // must not flip this page to processing or lend its message
+          // to the new attempt: the upload that follows is the truth.
+          if (current.isComplete || current.isFailed) return;
           setState(() {
             _phase = QuizFileProcessPhase.processing;
             if (current.progress > 0 && current.progress <= 100) {
               _jobPercent = math.max(_jobPercent, current.progress);
             }
-            final message = (current.message ?? '').trim();
-            if (message.isNotEmpty) _note = message;
+            // The worker's progress words reach the screen only when
+            // they are member Arabic for this door; a code, a link or
+            // the other door's vocabulary keeps our own note instead.
+            final message =
+                quizFileMemberNote(generate: _generate, raw: current.message);
+            if (message != null) _note = message;
           });
         },
       );
@@ -392,11 +419,16 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
           _phase = QuizFileProcessPhase.error;
           _note = null;
           _jobFailed = true;
+          // Zero usable questions is what the service returned, not
+          // proof the file is at fault: say that, offer the retry
+          // first, and only then another file.
           _error = fileJobFailureMessage(
             mode: _mode,
             raw: _generate
-                ? 'مفيش أسئلة جديدة اتولّدت من شرح الملف ده. جرّب ملفًا أوضح أو عددًا أقل.'
-                : 'مفيش أسئلة صالحة اتقرأت من الملف ده. جرّب ملفًا أوضح.',
+                ? 'الخدمة ما رجّعتش أسئلة جديدة صالحة المرة دي. '
+                    'حاول تاني، ولو اتكررت جرّب عددًا أقل أو ملفًا أوضح.'
+                : 'الخدمة ما رجّعتش أسئلة صالحة المرة دي. '
+                    'حاول تاني، ولو اتكررت جرّب نسخة أوضح من الملف.',
           );
         });
         return;
@@ -458,6 +490,7 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
       _note = null;
       _error = null;
       _jobFailed = false;
+      _pickFailed = false;
       _uploadFraction = 0;
       _jobPercent = 0;
     });
@@ -491,7 +524,10 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
         QuizFileProcessPhase.uploading => 1,
         QuizFileProcessPhase.processing || QuizFileProcessPhase.background => 2,
         QuizFileProcessPhase.done => 3,
-        QuizFileProcessPhase.error => _hasFile ? 2 : 0,
+        // A failed pick failed at choosing, not at reading: the
+        // reading stage must not wear the failure.
+        QuizFileProcessPhase.error =>
+          _pickFailed ? (_hasFile ? 1 : 0) : (_hasFile ? 2 : 0),
       };
 
   @override
@@ -620,6 +656,8 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
                             uploadFraction: _uploadFraction,
                             jobPercent: _jobPercent,
                             note: _note,
+                            fileBytes: _bytes?.length ?? 0,
+                            questionCount: _questionCount,
                           ),
                         ),
                         AnimatedSwitcher(
@@ -637,6 +675,7 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
                                   summary: _summary!,
                                   preview: _preview,
                                   aiTitleLocked: _lockedNow,
+                                  requestedCount: _questionCount,
                                 ),
                               ),
                             QuizFileProcessPhase.error => Padding(
@@ -665,6 +704,7 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
                   phase: _phase,
                   generate: _generate,
                   hasFile: _hasFile,
+                  pickFailed: _pickFailed,
                   startLabel: _startLabel,
                   onPick: _pick,
                   onStart: _start,
@@ -680,7 +720,16 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
   }
 }
 
-typedef _JobSummary = ({int usable, int essays, int needsReview, int unusable});
+typedef _JobSummary = ({
+  int usable,
+  int essays,
+  int needsReview,
+  int unusable,
+
+  /// Questions past the 200 the draft can hold: returned by the job
+  /// but never landing, so the summary must not silently drop them.
+  int dropped,
+});
 
 /// Whether one returned question will land in the draft: the creator
 /// keeps a titled essay, or a titled question with at least two
@@ -768,7 +817,70 @@ _JobSummary _summarizeJob(ExtractionJob job) {
     essays: essays,
     needsReview: needsReview,
     unusable: unusable,
+    dropped: job.questions.length > 200 ? job.questions.length - 200 : 0,
   );
+}
+
+/// Whether two picks carry the same file content, byte for byte.
+bool quizFileBytesEqual(Uint8List a, Uint8List b) {
+  if (identical(a, b)) return true;
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
+/// A worker progress/warning line fit for the member, or null to keep
+/// the page's own words instead: it must be Arabic, carry no code or
+/// link, and speak this door's vocabulary — a generation page never
+/// reports an extraction, and vice versa.
+String? quizFileMemberNote({required bool generate, required String? raw}) {
+  final message = (raw ?? '').trim();
+  if (message.isEmpty) return null;
+  if (!RegExp(r'[\u0600-\u06FF]').hasMatch(message)) return null;
+  if (message.contains('http://') ||
+      message.contains('https://') ||
+      message.contains('www.')) {
+    return null;
+  }
+  if (RegExp(r'[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b')
+      .hasMatch(message)) {
+    return null;
+  }
+  if (generate &&
+      (message.contains('استخراج') ||
+          message.contains('اتستخرج') ||
+          message.contains('المستخرج'))) {
+    return null;
+  }
+  if (!generate &&
+      (message.contains('توليد') ||
+          message.contains('اتولّد') ||
+          message.contains('اتولد'))) {
+    return null;
+  }
+  return message;
+}
+
+/// The waiting reassurance under the stages: a bigger file (and, for
+/// generation, a bigger count) honestly takes longer, and leaving is
+/// safe because the job keeps running in the background.
+String quizFileWaitingNote({
+  required bool generate,
+  required int fileBytes,
+  required int questionCount,
+}) {
+  final bigFile = fileBytes >= 5 * 1024 * 1024;
+  final manyQuestions = generate && questionCount >= 20;
+  final scale = bigFile && manyQuestions
+      ? 'الملف كبير والعدد المطلوب كبير، فالوقت هيطول شوية وده طبيعي.'
+      : bigFile
+          ? 'الملف كبير، فكل ما حجمه أكبر الوقت بيطول شوية وده طبيعي.'
+          : manyQuestions
+              ? 'العدد المطلوب كبير، فالوقت هيطول شوية وده طبيعي.'
+              : 'ممكن تاخد شوية وقت، وكل ما الملف أكبر الوقت بيطول.';
+  return '$scale تقدر ترجع وسيبها تكمّل في الخلفية.';
 }
 
 /// The file itself, named first: what will be read, how big it is, and how
@@ -930,6 +1042,8 @@ class _StagesCard extends StatelessWidget {
     required this.uploadFraction,
     required this.jobPercent,
     required this.note,
+    required this.fileBytes,
+    required this.questionCount,
   });
 
   final bool generate;
@@ -938,6 +1052,8 @@ class _StagesCard extends StatelessWidget {
   final double uploadFraction;
   final int jobPercent;
   final String? note;
+  final int fileBytes;
+  final int questionCount;
 
   @override
   Widget build(BuildContext context) {
@@ -996,6 +1112,17 @@ class _StagesCard extends StatelessWidget {
                 ),
               ),
             ],
+            if (running) ...[
+              const SizedBox(height: QsSpace.sm),
+              Text(
+                quizFileWaitingNote(
+                  generate: generate,
+                  fileBytes: fileBytes,
+                  questionCount: questionCount,
+                ),
+                style: QsType.small(t).copyWith(height: 1.6),
+              ),
+            ],
             const SizedBox(height: QsSpace.md),
             const _ProcessSkeleton(),
           ],
@@ -1014,6 +1141,7 @@ class _DoneCard extends StatelessWidget {
     required this.summary,
     required this.preview,
     required this.aiTitleLocked,
+    required this.requestedCount,
   });
 
   final bool generate;
@@ -1023,9 +1151,22 @@ class _DoneCard extends StatelessWidget {
   final List<String> preview;
   final bool aiTitleLocked;
 
+  /// What the maker asked generation for, so a result that lands
+  /// short of — or past — that count says so before it reaches the
+  /// draft, not only after.
+  final int requestedCount;
+
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
+    // Only warnings written for a member in this door's words are
+    // shown; a code or the other door's vocabulary is dropped.
+    final warnings = [
+      for (final warning in job.warnings)
+        if (quizFileMemberNote(generate: generate, raw: warning)
+            case final note?)
+          note,
+    ];
     return QsCard(
       padding: const EdgeInsets.all(QsSpace.md),
       borderColor: t.accent.withValues(alpha: .45),
@@ -1079,8 +1220,21 @@ class _DoneCard extends StatelessWidget {
                   label: '${summary.unusable} ما نفعش يتحفظ',
                   tone: QsPillTone.neutral,
                 ),
+              if (summary.dropped > 0)
+                QsPill(
+                  label: '${summary.dropped} زيادة عن حد 200 ما اتحطش',
+                  tone: QsPillTone.neutral,
+                ),
             ],
           ),
+          if (generate && summary.usable != requestedCount) ...[
+            const SizedBox(height: QsSpace.sm),
+            Text(
+              'طلبت $requestedCount سؤال، واللي وصل صالح '
+              '${summary.usable} بس. راجع العدد ده قبل ما تعتمده.',
+              style: QsType.small(t).copyWith(height: 1.65),
+            ),
+          ],
           if (preview.isNotEmpty) ...[
             const SizedBox(height: QsSpace.md),
             const Divider(height: 1),
@@ -1107,10 +1261,10 @@ class _DoneCard extends StatelessWidget {
               ),
             ],
           ],
-          if (job.warnings.isNotEmpty) ...[
+          if (warnings.isNotEmpty) ...[
             const SizedBox(height: QsSpace.md),
             Text(
-              job.warnings.join(' '),
+              warnings.join(' '),
               style: QsType.small(t).copyWith(height: 1.6),
             ),
           ],
@@ -1216,6 +1370,7 @@ class _BottomBar extends StatelessWidget {
     required this.phase,
     required this.generate,
     required this.hasFile,
+    required this.pickFailed,
     required this.startLabel,
     required this.onPick,
     required this.onStart,
@@ -1226,6 +1381,10 @@ class _BottomBar extends StatelessWidget {
   final QuizFileProcessPhase phase;
   final bool generate;
   final bool hasFile;
+
+  /// The error was a failed pick: retrying means picking again, and
+  /// starting with the file that survived is the explicit second door.
+  final bool pickFailed;
   final String startLabel;
   final VoidCallback onPick;
   final VoidCallback onStart;
@@ -1258,9 +1417,9 @@ class _BottomBar extends StatelessWidget {
           onLeave,
           false,
         ),
-      QuizFileProcessPhase.error => hasFile
-          ? ('حاول تاني', Icons.refresh_rounded, onStart, false)
-          : ('إرفاق ملف تاني', Icons.upload_file_rounded, onPick, false),
+      QuizFileProcessPhase.error => pickFailed || !hasFile
+          ? ('إرفاق ملف تاني', Icons.upload_file_rounded, onPick, false)
+          : ('حاول تاني', Icons.refresh_rounded, onStart, false),
       QuizFileProcessPhase.background => (
           'ارجع للاختبار',
           Icons.arrow_forward_rounded,
@@ -1283,6 +1442,11 @@ class _BottomBar extends StatelessWidget {
           'اعمل ملف تاني',
           Icons.upload_file_rounded,
           onAnotherFile,
+        ),
+      QuizFileProcessPhase.error when hasFile && pickFailed => (
+          '$startLabel بالملف الحالي',
+          Icons.play_arrow_rounded,
+          onStart,
         ),
       QuizFileProcessPhase.error when hasFile => (
           'تغيير الملف',

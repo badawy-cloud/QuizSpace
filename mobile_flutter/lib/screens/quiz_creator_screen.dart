@@ -55,6 +55,37 @@ final TextInputFormatter creatorDigitsFormatter =
   );
 });
 
+/// The صح/خطأ slot an option text names, or null when it names
+/// neither. A generated true/false can arrive keyed on `True`/`False`
+/// (or on خطأ sitting in the first slot); the card and the server
+/// carry صح first, خطأ second, so the key follows its own text.
+@visibleForTesting
+int? creatorTfKeyForOption(String text) {
+  final trimmed = text.trim();
+  final lower = trimmed.toLowerCase();
+  if (trimmed == 'صح' || lower == 'true') return 0;
+  if (trimmed == 'خطأ' || lower == 'false') return 1;
+  return null;
+}
+
+/// What the review step says the category is. A cleared category
+/// publishes as the default عام, so the review must not claim the
+/// quiz goes out with no category at all.
+@visibleForTesting
+String creatorReviewCategoryLabel(String category) =>
+    category.trim().isEmpty ? 'عام (الافتراضي)' : category.trim();
+
+/// Whose local draft the dispose flush writes. The form's work
+/// belongs to the member who was editing it; if the account switched
+/// while the screen stood open, flushing under the new account would
+/// hand them the previous member's draft.
+@visibleForTesting
+String creatorDraftFlushOwner({
+  required String ownerId,
+  required String currentId,
+}) =>
+    ownerId.isNotEmpty ? ownerId : currentId;
+
 /// One question being edited in the creator. The type is the web's
 /// (`mcq` | `tf` | `essay`); an essay carries a model answer instead of
 /// options, and publishes in the web shape so the private-key trigger
@@ -96,6 +127,12 @@ class QuizQuestionDraft {
   List<String>? _stashedOptions;
   int? _stashedCorrectIndex;
 
+  /// Whether the stashed MCQ key itself still needed review when it
+  /// was set aside. Restoring the options must restore that too: a
+  /// round trip through صح/خطأ used to clear an untrusted landed key
+  /// and make it publishable without the maker ever marking it.
+  bool _stashedKeyNeedsReview = false;
+
   /// Options the card shows: a true/false question shows exactly two,
   /// however many controllers a previous MCQ left behind.
   int get visibleOptionCount =>
@@ -136,6 +173,7 @@ class QuizQuestionDraft {
     } else if (value == 'tf') {
       _stashedOptions = options.map((option) => option.text).toList();
       _stashedCorrectIndex = correctIndex;
+      _stashedKeyNeedsReview = keyNeedsReview;
       final marked = correctIndex >= 0 && correctIndex < options.length
           ? options[correctIndex].text.trim()
           : '';
@@ -144,18 +182,20 @@ class QuizQuestionDraft {
       }
       options[0].text = 'صح';
       options[1].text = 'خطأ';
-      final lower = marked.toLowerCase();
-      if (marked == 'صح' || lower == 'true') {
-        correctIndex = 0;
-        keyNeedsReview = false;
-      } else if (marked == 'خطأ' || lower == 'false') {
-        correctIndex = 1;
-        keyNeedsReview = false;
+      final mapped = creatorTfKeyForOption(marked);
+      if (mapped != null) {
+        correctIndex = mapped;
+        // The text carried over, but a key that was already
+        // untrusted stays untrusted in its new type.
+        keyNeedsReview = _stashedKeyNeedsReview;
       } else {
-        // The old key named an MCQ option صح/خطأ cannot carry. Default
-        // to صح but stay incomplete until the maker marks it.
+        // The old key named an MCQ option صح/خطأ cannot carry — or
+        // a blank slot, which names nothing at all. Default to صح
+        // but stay incomplete until the maker marks it; a blank
+        // mark used to clear the review flag and publish صح as a
+        // key nobody chose.
         correctIndex = 0;
-        keyNeedsReview = marked.isNotEmpty;
+        keyNeedsReview = true;
       }
     } else if (value == 'mcq' &&
         (type == 'tf' || (type == 'essay' && _stashedOptions != null))) {
@@ -170,9 +210,10 @@ class QuizQuestionDraft {
           options[index].text = index < stashed.length ? stashed[index] : '';
         }
         correctIndex = _stashedCorrectIndex ?? 0;
-        keyNeedsReview = false;
+        keyNeedsReview = _stashedKeyNeedsReview;
         _stashedOptions = null;
         _stashedCorrectIndex = null;
+        _stashedKeyNeedsReview = false;
       } else {
         while (options.length < 4) {
           options.add(TextEditingController());
@@ -226,7 +267,33 @@ class QuizQuestionDraft {
     return texts.toSet().length == texts.length;
   }
 
-  Map<String, dynamic> toMap() {
+  /// The publish shape, plus — for the local autosave only — the
+  /// editing state the publish shape cannot carry: the MCQ options
+  /// set aside while the question is صح/خطأ or مقالي, and an essay's
+  /// own options/key. Without them, closing the app mid-detour
+  /// restored the essay/TF and silently threw the maker's MCQ
+  /// options away. The draft-only keys never publish.
+  Map<String, dynamic> toMap({bool forDraft = false}) {
+    final map = _publishMap();
+    if (!forDraft) return map;
+    return {
+      ...map,
+      if (isEssay) ...{
+        'draftOptions': options.map((option) => option.text).toList(),
+        'draftCorrectIndex': correctIndex,
+        'draftKeyNeedsReview': keyNeedsReview,
+      },
+      if (_stashedOptions != null) ...{
+        'draftStashedOptions': _stashedOptions,
+        'draftStashedCorrectIndex': _stashedCorrectIndex,
+        'draftStashedKeyNeedsReview': _stashedKeyNeedsReview,
+      },
+      if (droppedOptionCount > 0)
+        'draftDroppedOptionCount': droppedOptionCount,
+    };
+  }
+
+  Map<String, dynamic> _publishMap() {
     if (isEssay) {
       return {
         if (questionId != null && questionId!.isNotEmpty) 'id': questionId!,
@@ -385,9 +452,47 @@ class QuizQuestionDraft {
     draft.question.text = _storedText(map['text'] ?? map['question']);
     draft.explanation.text = _storedText(map['explanation']);
     draft.imageUrl = _storedText(map['imageUrl'] ?? map['image_url']);
+    // The local autosave's editing state (see toMap): the set-aside
+    // MCQ options and, for an essay, its own options/key come back
+    // with the draft, so a type detour survives closing the app.
+    void restoreDraftState() {
+      final stashed = map['draftStashedOptions'];
+      if (stashed is List) {
+        draft._stashedOptions =
+            stashed.take(8).map(_storedText).toList(growable: false);
+        draft._stashedCorrectIndex =
+            _parseStoredIndex(map['draftStashedCorrectIndex']);
+        draft._stashedKeyNeedsReview =
+            map['draftStashedKeyNeedsReview'] == true;
+      }
+      final dropped = _parseStoredIndex(map['draftDroppedOptionCount']);
+      if (dropped != null && dropped > draft.droppedOptionCount) {
+        draft.droppedOptionCount = dropped;
+      }
+      if (type != 'essay') return;
+      final own = map['draftOptions'];
+      if (own is List) {
+        final texts = own.take(8).map(_storedText).toList(growable: false);
+        while (draft.options.length < texts.length) {
+          draft.options.add(TextEditingController());
+        }
+        for (var index = 0; index < texts.length; index++) {
+          draft.options[index].text = texts[index];
+        }
+        final key = _parseStoredIndex(map['draftCorrectIndex']);
+        if (key != null && draft.options.isNotEmpty) {
+          draft.correctIndex = key.clamp(0, draft.options.length - 1);
+        }
+        if (map['draftKeyNeedsReview'] is bool) {
+          draft.keyNeedsReview = map['draftKeyNeedsReview'] as bool;
+        }
+      }
+    }
+
     if (type == 'essay') {
       draft.modelAnswer.text =
           _storedText(map['correctAnswer'] ?? map['correct_answer']);
+      restoreDraftState();
       return draft;
     }
     if (keyOnBlank) {
@@ -397,6 +502,7 @@ class QuizQuestionDraft {
       }
       draft.correctIndex = parsedEarly.clamp(0, draft.options.length - 1);
       draft.keyNeedsReview = true;
+      restoreDraftState();
       return draft;
     }
     for (var index = 0; index < draft.options.length; index++) {
@@ -445,6 +551,7 @@ class QuizQuestionDraft {
           draft.keyNeedsReview = true;
         }
       }
+      restoreDraftState();
       return draft;
     }
     // The stored position wins when it still names the stored answer —
@@ -481,6 +588,7 @@ class QuizQuestionDraft {
       // position it disagrees with cannot be trusted on its own.
       draft.keyNeedsReview = true;
     }
+    restoreDraftState();
     return draft;
   }
 
@@ -778,6 +886,12 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
   /// then would destroy the newer autosaved work.
   _DraftToken? _restorableToken;
   Timer? _autosaveTimer;
+
+  /// The member whose work the form currently holds, for the local
+  /// autosave. Tracked separately from the signed-in account so a
+  /// switch while this screen stands open cannot flush (or restore
+  /// over) one member's draft under another member's id.
+  String _draftOwnerId = '';
   bool _saving = false;
   int _formEpoch = 0;
 
@@ -1124,6 +1238,7 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       return;
     }
     _draftEpoch++;
+    if (token.memberId.isNotEmpty) _draftOwnerId = token.memberId;
     _clearAiDraft();
     _expectedResult = null;
     _lastMismatch = null;
@@ -1190,7 +1305,8 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
     if (!_formHasContent) return null;
     final title = _titleController.text;
     final description = _descriptionController.text;
-    final questions = _questions.map((item) => item.toMap()).toList();
+    final questions =
+        _questions.map((item) => item.toMap(forDraft: true)).toList();
     final storeSeesContent = title.trim().isNotEmpty ||
         description.trim().isNotEmpty ||
         questions.any((question) =>
@@ -1233,6 +1349,7 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
     if (_isEditing || widget.onQuizCreated != null) return;
     final epoch = _draftEpoch;
     final memberId = _memberId;
+    if (memberId.isNotEmpty) _draftOwnerId = memberId;
     _autosaveTimer?.cancel();
     _autosaveTimer = Timer(const Duration(milliseconds: 800), () {
       if (!mounted || epoch != _draftEpoch) return;
@@ -1356,7 +1473,10 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       final justPublished = _draftEpoch == _publishedEpoch &&
           _contentRevision == _publishedRevision;
       final snapshot = justPublished ? null : _draftSnapshot();
-      final memberId = _memberId;
+      final memberId = creatorDraftFlushOwner(
+        ownerId: _draftOwnerId,
+        currentId: _memberId,
+      );
       if (snapshot != null && memberId.isNotEmpty) {
         unawaited(_enqueueDraftSave(snapshot, memberId));
       }
@@ -1580,6 +1700,7 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
 
   void _resetForm() {
     _draftEpoch++;
+    _draftOwnerId = _memberId;
     _clearAiDraft();
     _expectedResult = null;
     _lastMismatch = null;
@@ -2523,10 +2644,29 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       final keyUsable = question.hasKey &&
           question.correctIndex >= 0 &&
           question.correctIndex < optionCount;
-      draft.correctIndex = keyUsable ? question.correctIndex : 0;
-      if (!keyUsable) {
-        draft.keyNeedsReview = true;
-        needsReview++;
+      if (isTf) {
+        // A generated صح/خطأ can arrive as True/False, or with خطأ in
+        // the first slot. The card and the server carry صح then خطأ,
+        // so normalize the pair and let the key follow its own text
+        // instead of publishing whatever wording/order arrived.
+        final marked = keyUsable &&
+                question.correctIndex < question.options.length
+            ? question.options[question.correctIndex]
+            : '';
+        final mapped = creatorTfKeyForOption(marked);
+        draft.options[0].text = 'صح';
+        draft.options[1].text = 'خطأ';
+        draft.correctIndex = mapped ?? 0;
+        if (mapped == null) {
+          draft.keyNeedsReview = true;
+          needsReview++;
+        }
+      } else {
+        draft.correctIndex = keyUsable ? question.correctIndex : 0;
+        if (!keyUsable) {
+          draft.keyNeedsReview = true;
+          needsReview++;
+        }
       }
       drafts.add(draft);
     }
@@ -2614,13 +2754,65 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
     _onStructuralChanged();
   }
 
-  void _removeQuestion(int index) {
+  bool _removingQuestion = false;
+
+  Future<void> _removeQuestion(int index) async {
     // A stale index (a second tap queued before the rebuild) must
     // not throw past the end of the shortened list.
-    if (_questions.length == 1 || index < 0 || index >= _questions.length) {
+    if (_removingQuestion ||
+        _questions.length == 1 ||
+        index < 0 ||
+        index >= _questions.length) {
       return;
     }
-    final item = _questions.removeAt(index);
+    final item = _questions[index];
+    if (item.hasContent) {
+      // Deleting a filled question is one stray tap beside the
+      // completeness pill, and the autosave that follows overwrites
+      // the draft without it — there is no undo. Ask first; a blank
+      // card still goes in one tap.
+      _removingQuestion = true;
+      final confirmed = await QsDialog.show<bool>(
+        context,
+        builder: (dialogContext) {
+          final t = dialogContext.qs;
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'تحذف السؤال ${index + 1}؟',
+                style: QsType.cardTitle(t),
+              ),
+              const SizedBox(height: QsSpace.sm),
+              Text(
+                'السؤال مكتوب فيه، وحذفه مش هيترجع.',
+                style: QsType.small(t).copyWith(height: 1.6),
+              ),
+              const SizedBox(height: QsSpace.lg),
+              QsPrimaryButton(
+                label: 'احذف السؤال',
+                onPressed: () => Navigator.of(dialogContext).pop(true),
+              ),
+              const SizedBox(height: QsSpace.sm),
+              QsGhostButton(
+                label: 'لا، سيبه',
+                onPressed: () => Navigator.of(dialogContext).pop(false),
+              ),
+            ],
+          );
+        },
+      );
+      _removingQuestion = false;
+      if (!mounted || confirmed != true) return;
+      // A landing may have replaced the list while the dialog stood:
+      // only the exact card the maker confirmed may go.
+      if (index >= _questions.length || !identical(_questions[index], item)) {
+        return;
+      }
+      if (_questions.length == 1) return;
+    }
+    _questions.removeAt(index);
     item.dispose();
     setState(() {});
     _onStructuralChanged();
@@ -4950,7 +5142,7 @@ class _ReviewStep extends StatelessWidget {
                 const Divider(height: 1),
                 _ReviewRow(
                   label: 'التصنيف',
-                  value: category.isEmpty ? 'من غير تصنيف' : category,
+                  value: creatorReviewCategoryLabel(category),
                 ),
                 const Divider(height: 1),
                 _ReviewRow(
