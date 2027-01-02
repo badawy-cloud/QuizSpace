@@ -86,6 +86,65 @@ String creatorDraftFlushOwner({
 }) =>
     ownerId.isNotEmpty ? ownerId : currentId;
 
+/// The time limit as typed, in minutes: an empty field is an open
+/// quiz (0), exactly as the autosave already read it — clearing the
+/// field used to strand the maker on «راجع الحد الزمني» until they
+/// typed the 0 back. Null when what stands there is not a limit the
+/// server carries (0–1440).
+@visibleForTesting
+int? creatorParseTimeLimit(String text) {
+  final trimmed = normalizeCreatorDigits(text).trim();
+  if (trimmed.isEmpty) return 0;
+  final value = int.tryParse(trimmed);
+  if (value == null || value < 0 || value > 1440) return null;
+  return value;
+}
+
+/// An image link the card and the students' screens can actually
+/// open, or '' when it is not one. A landed/restored figure or cover
+/// can carry a relative path, a `data:` blob or another scheme
+/// entirely; publishing it stored a broken picture (or refused the
+/// whole quiz), and the review still called the cover «جاهز».
+@visibleForTesting
+String creatorSafeImageUrl(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return '';
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null ||
+      (uri.scheme != 'http' && uri.scheme != 'https') ||
+      uri.host.isEmpty) {
+    return '';
+  }
+  return trimmed;
+}
+
+/// Why the quiz's own fields cannot publish yet, in words, or null.
+/// The fields cap typing (title 160, description 4000, category 80),
+/// but a landed AI title, a restored draft or an edited quiz can
+/// stand past those caps without a keystroke — the review used to
+/// call that ready and let the save refuse it (or store it) cold.
+@visibleForTesting
+String? creatorPublishFieldError({
+  required String title,
+  required String description,
+  required String category,
+  required int questionCount,
+}) {
+  if (title.trim().length > 160) {
+    return 'اسم الاختبار أطول من 160 حرف. قصّره من خطوة الأساسيات واحفظ تاني.';
+  }
+  if (description.trim().length > 4000) {
+    return 'وصف الاختبار أطول من 4000 حرف. قصّره من خطوة الأساسيات واحفظ تاني.';
+  }
+  if (category.trim().length > 80) {
+    return 'التصنيف أطول من 80 حرف. قصّره من خطوة الإعدادات واحفظ تاني.';
+  }
+  if (questionCount > 200) {
+    return 'الاختبار فيه $questionCount سؤال، والحد الأقصى 200. احذف الزيادة قبل الحفظ.';
+  }
+  return null;
+}
+
 /// One question being edited in the creator. The type is the web's
 /// (`mcq` | `tf` | `essay`); an essay carries a model answer instead of
 /// options, and publishes in the web shape so the private-key trigger
@@ -108,6 +167,11 @@ class QuizQuestionDraft {
   /// extractor attached one. A picture question without its picture cannot
   /// be answered, so the draft carries it through editing and publishing.
   String imageUrl = '';
+
+  /// The figure that arrived with this question carried a link no
+  /// screen can open, so it was not kept. Said on the card instead
+  /// of publishing a broken picture in silence.
+  bool imageUrlDropped = false;
 
   bool get isEssay => type == 'essay';
 
@@ -224,6 +288,57 @@ class QuizQuestionDraft {
     type = value;
   }
 
+  /// Adds one more MCQ option slot, up to the server's eight. The
+  /// card used to offer exactly the slots the question landed with:
+  /// a two-option question could never grow, and a manual one was
+  /// stuck at four. True/false keeps its pair; an essay has none.
+  bool addOption() {
+    if (type != 'mcq' || options.length >= 8) return false;
+    options.add(TextEditingController());
+    return true;
+  }
+
+  /// Removes one MCQ option slot, down to the server's two. The key
+  /// follows its own option when an earlier slot goes; removing the
+  /// marked option itself flags the key for review instead of
+  /// silently re-keying the question onto its neighbour.
+  bool removeOptionAt(int index) {
+    if (type != 'mcq' || options.length <= 2) return false;
+    if (index < 0 || index >= options.length) return false;
+    options.removeAt(index).dispose();
+    if (index < correctIndex) {
+      correctIndex--;
+    } else if (index == correctIndex) {
+      correctIndex = index.clamp(0, options.length - 1);
+      keyNeedsReview = true;
+    }
+    return true;
+  }
+
+  /// A copy of this question for «نسخ السؤال»: same texts, options,
+  /// key and review state, but never the stored row's id — two
+  /// questions publishing under one id would fight over one row.
+  QuizQuestionDraft duplicate() {
+    final copy = QuizQuestionDraft(optionCount: options.length, type: type);
+    copy.question.text = question.text;
+    copy.modelAnswer.text = modelAnswer.text;
+    copy.explanation.text = explanation.text;
+    for (var index = 0; index < options.length; index++) {
+      copy.options[index].text = options[index].text;
+    }
+    copy.correctIndex = correctIndex;
+    copy.keyNeedsReview = keyNeedsReview;
+    copy.droppedOptionCount = droppedOptionCount;
+    copy.imageUrl = imageUrl;
+    copy.imageUrlDropped = imageUrlDropped;
+    copy._stashedOptions = _stashedOptions == null
+        ? null
+        : List<String>.of(_stashedOptions!);
+    copy._stashedCorrectIndex = _stashedCorrectIndex;
+    copy._stashedKeyNeedsReview = _stashedKeyNeedsReview;
+    return copy;
+  }
+
   /// The question's own id when this draft came from a quiz already stored, so
   /// an edit keeps the row the answer key is attached to.
   String? questionId;
@@ -261,6 +376,13 @@ class QuizQuestionDraft {
         .map((item) => item.text.trim())
         .toList(growable: false);
     if (texts.any((text) => text.isEmpty)) return false;
+    // A true/false question is صح then خطأ and nothing else — the
+    // pair every landing normalizes to. Edited option text («نعم /
+    // لا», or the pair swapped under a key that did not follow)
+    // must not publish as a TF the solving screen reads backwards.
+    if (type == 'tf' && (texts[0] != 'صح' || texts[1] != 'خطأ')) {
+      return false;
+    }
     // Two identical options cannot both be graded fairly: the stored key
     // resolves to the first copy, so picking the second identical choice
     // would be marked wrong.
@@ -305,7 +427,8 @@ class QuizQuestionDraft {
         'correctAnswer': modelAnswer.text.trim(),
         if (explanation.text.trim().isNotEmpty)
           'explanation': explanation.text.trim(),
-        if (imageUrl.trim().isNotEmpty) 'imageUrl': imageUrl.trim(),
+        if (creatorSafeImageUrl(imageUrl).isNotEmpty)
+          'imageUrl': creatorSafeImageUrl(imageUrl),
       };
     }
     // Trailing blank options are not part of the question: a two-option quiz
@@ -341,7 +464,8 @@ class QuizQuestionDraft {
         'keyNeedsReview': true,
         if (explanation.text.trim().isNotEmpty)
           'explanation': explanation.text.trim(),
-        if (imageUrl.trim().isNotEmpty) 'imageUrl': imageUrl.trim(),
+        if (creatorSafeImageUrl(imageUrl).isNotEmpty)
+          'imageUrl': creatorSafeImageUrl(imageUrl),
       };
     }
     final texts = <String>[];
@@ -364,7 +488,8 @@ class QuizQuestionDraft {
       if (keyNeedsReview) 'keyNeedsReview': true,
       if (explanation.text.trim().isNotEmpty)
         'explanation': explanation.text.trim(),
-      if (imageUrl.trim().isNotEmpty) 'imageUrl': imageUrl.trim(),
+      if (creatorSafeImageUrl(imageUrl).isNotEmpty)
+        'imageUrl': creatorSafeImageUrl(imageUrl),
     };
   }
 
@@ -451,7 +576,10 @@ class QuizQuestionDraft {
     draft.questionId = id.isEmpty ? null : id;
     draft.question.text = _storedText(map['text'] ?? map['question']);
     draft.explanation.text = _storedText(map['explanation']);
-    draft.imageUrl = _storedText(map['imageUrl'] ?? map['image_url']);
+    final storedImageUrl = _storedText(map['imageUrl'] ?? map['image_url']);
+    draft.imageUrl = creatorSafeImageUrl(storedImageUrl);
+    draft.imageUrlDropped =
+        storedImageUrl.isNotEmpty && draft.imageUrl.isEmpty;
     // The local autosave's editing state (see toMap): the set-aside
     // MCQ options and, for an essay, its own options/key come back
     // with the draft, so a type detour survives closing the app.
@@ -1260,7 +1388,7 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
             draft.category.isEmpty ? 'عام' : draft.category;
         _timeLimitController.text = '${draft.timeLimit}';
         _essayGradingMode = draft.essayGradingMode;
-        _coverUrl = draft.coverUrl;
+        _coverUrl = creatorSafeImageUrl(draft.coverUrl);
         _coverRevision++;
         _questions
           ..clear()
@@ -1426,13 +1554,15 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
             draft.category.isEmpty ? 'عام' : draft.category;
         _timeLimitController.text = '${draft.timeLimit}';
         _essayGradingMode = draft.essayGradingMode;
-        _coverUrl = draft.coverUrl;
+        _coverUrl = creatorSafeImageUrl(draft.coverUrl);
         _questions
           ..clear()
           ..addAll(drafts);
         _loadingDraft = false;
         _draftError = null;
         final notices = <String>[
+          if (drafts.length > 200)
+            'الاختبار ده فيه ${drafts.length} سؤال، والحد الأقصى 200. احذف الزيادة عشان تقدر تحفظ.',
           if (missingKeys > 0)
             'فيه $missingKeys سؤال من غير إجابة صح محفوظة. اختار الإجابة الصح قبل الحفظ.',
           if (droppedOptions > 0)
@@ -1534,8 +1664,8 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
         return;
       }
     }
-    final timeLimit = int.tryParse(_timeLimitController.text.trim()) ?? -1;
-    if (timeLimit < 0 || timeLimit > 1440) {
+    final parsedTimeLimit = creatorParseTimeLimit(_timeLimitController.text);
+    if (parsedTimeLimit == null) {
       setState(
         () => _error =
             'الحد الزمني بالدقائق من 0 (مفتوح) لحد 1440. راجعه واحفظ تاني.',
@@ -1556,8 +1686,19 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
     final description = _descriptionController.text.trim();
     final trimmedCategory = _categoryController.text.trim();
     final category = trimmedCategory.isEmpty ? 'عام' : trimmedCategory;
+    final fieldError = creatorPublishFieldError(
+      title: title,
+      description: description,
+      category: category,
+      questionCount: _questions.length,
+    );
+    if (fieldError != null) {
+      setState(() => _error = fieldError);
+      return;
+    }
+    final timeLimit = parsedTimeLimit;
     final essayGradingMode = _essayGradingMode;
-    final coverUrl = _coverUrl;
+    final coverUrl = creatorSafeImageUrl(_coverUrl);
     final questions = _questions.map((item) => item.toMap()).toList();
     setState(() {
       _saving = true;
@@ -2754,6 +2895,38 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
     _onStructuralChanged();
   }
 
+  /// «نسخ السؤال»: the copy lands right after its original, without
+  /// the original's stored id (see QuizQuestionDraft.duplicate).
+  void _duplicateQuestion(int index) {
+    if (index < 0 || index >= _questions.length) return;
+    if (_questions.length >= 200) {
+      setState(
+        () => _error = 'وصلت لحد 200 سؤال، وهو الحد الأقصى للاختبار الواحد.',
+      );
+      return;
+    }
+    setState(() => _questions.insert(index + 1, _questions[index].duplicate()));
+    _onStructuralChanged();
+  }
+
+  /// Moves a question one place up or down. The draft object itself
+  /// travels — id, key and figure with it — so an edit reorders rows
+  /// instead of rewriting them.
+  void _moveQuestion(int index, int delta) {
+    final target = index + delta;
+    if (index < 0 ||
+        index >= _questions.length ||
+        target < 0 ||
+        target >= _questions.length) {
+      return;
+    }
+    setState(() {
+      final item = _questions.removeAt(index);
+      _questions.insert(target, item);
+    });
+    _onStructuralChanged();
+  }
+
   bool _removingQuestion = false;
 
   Future<void> _removeQuestion(int index) async {
@@ -3238,6 +3411,8 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       onAddQuestion: _addQuestion,
       onAddEssayQuestion: _addEssayQuestion,
       onRemoveQuestion: _removeQuestion,
+      onDuplicateQuestion: _duplicateQuestion,
+      onMoveQuestion: _moveQuestion,
       onSave: _save,
       resetSignal: _formEpoch,
     );
@@ -3530,6 +3705,8 @@ class QuizCreatorForm extends StatefulWidget {
     required this.onAddQuestion,
     this.onAddEssayQuestion,
     required this.onRemoveQuestion,
+    this.onDuplicateQuestion,
+    this.onMoveQuestion,
     required this.onSave,
     this.resetSignal = 0,
   });
@@ -3594,6 +3771,11 @@ class QuizCreatorForm extends StatefulWidget {
   final VoidCallback onAddQuestion;
   final VoidCallback? onAddEssayQuestion;
   final ValueChanged<int> onRemoveQuestion;
+
+  /// «نسخ السؤال» and move up/down on a card. Optional so a capture
+  /// of the plain form still renders; the screen passes both.
+  final ValueChanged<int>? onDuplicateQuestion;
+  final void Function(int index, int delta)? onMoveQuestion;
   final Future<void> Function() onSave;
 
   /// Bumped by the screen after a publish resets the form, so the
@@ -3767,8 +3949,7 @@ class _QuizCreatorFormState extends State<QuizCreatorForm>
   bool get _timeValid {
     final controller = widget.timeLimitController;
     if (controller == null) return true;
-    final value = int.tryParse(controller.text.trim());
-    return value != null && value >= 0 && value <= 1440;
+    return creatorParseTimeLimit(controller.text) != null;
   }
 
   /// Honest per-step completion for the progress segments: filled only
@@ -3860,6 +4041,26 @@ class _QuizCreatorFormState extends State<QuizCreatorForm>
     if (!_timeValid) {
       _goTo(2);
       setState(() => _stepError = _stepBlocker(2));
+      return;
+    }
+    // Fields that arrived past their caps (AI title, restored draft,
+    // an edited quiz over 200 questions) go back to the step that
+    // owns them instead of publishing into a cold refusal.
+    final fieldError = creatorPublishFieldError(
+      title: widget.titleController.text,
+      description: widget.descriptionController.text,
+      category: widget.categoryController.text,
+      questionCount: widget.questions.length,
+    );
+    if (fieldError != null) {
+      _goTo(
+        widget.questions.length > 200
+            ? 1
+            : widget.categoryController.text.trim().length > 80
+                ? 2
+                : 0,
+      );
+      setState(() => _stepError = fieldError);
       return;
     }
     setState(() => _stepError = null);
@@ -4226,8 +4427,8 @@ class _SummaryChips extends StatelessWidget {
   }
 
   Widget _timeChip() {
-    final value = int.tryParse(timeLimitController!.text.trim());
-    final valid = value != null && value >= 0 && value <= 1440;
+    final value = creatorParseTimeLimit(timeLimitController!.text);
+    final valid = value != null;
     return _SummaryChip(
       icon: Icons.timer_outlined,
       label: !valid
@@ -4928,10 +5129,21 @@ class _QuestionsStep extends StatelessWidget {
             child: Padding(
               padding: const EdgeInsets.only(bottom: QsSpace.md),
               child: _QuestionCard(
+                // The card's own state follows its question through a
+                // reorder or a neighbour's deletion, not its slot.
+                key: ObjectKey(form.questions[index]),
                 index: index,
                 state: form.questions[index],
                 canRemove: form.questions.length > 1,
                 onRemove: () => form.onRemoveQuestion(index),
+                onDuplicate: form.onDuplicateQuestion == null
+                    ? null
+                    : () => form.onDuplicateQuestion!(index),
+                onMove: form.onMoveQuestion == null
+                    ? null
+                    : (delta) => form.onMoveQuestion!(index, delta),
+                isFirst: index == 0,
+                isLast: index == form.questions.length - 1,
                 onChanged: form.onStructuralChanged ?? form.onFormChanged,
               ),
             ),
@@ -5014,8 +5226,10 @@ class _SettingsStep extends StatelessWidget {
                     controller: form.timeLimitController,
                     keyboardType: TextInputType.number,
                     inputFormatters: [creatorDigitsFormatter],
+                    maxLength: 4,
                     decoration: const InputDecoration(
-                      labelText: 'الحد الزمني بالدقائق (0 يعني مفتوح)',
+                      labelText: 'الحد الزمني بالدقائق (0 أو فاضي يعني مفتوح)',
+                      counterText: '',
                       prefixIcon: Icon(Icons.timer_outlined),
                     ),
                   ),
@@ -5077,11 +5291,12 @@ class _ReviewStep extends StatelessWidget {
     final title = form.titleController.text.trim();
     final description = form.descriptionController.text.trim();
     final category = form.categoryController.text.trim();
-    final timeText = form.timeLimitController?.text.trim() ?? '';
-    final timeLimit = int.tryParse(timeText);
+    final timeLimit = form.timeLimitController == null
+        ? null
+        : creatorParseTimeLimit(form.timeLimitController!.text);
     final timeLabel = form.timeLimitController == null
         ? null
-        : timeLimit == null || timeLimit < 0 || timeLimit > 1440
+        : timeLimit == null
             ? 'راجع الحد الزمني في الإعدادات'
             : timeLimit == 0
                 ? 'مفتوح من غير حد زمني'
@@ -5182,10 +5397,12 @@ class _ReviewStep extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 _ChecklistRow(
-                  done: title.length >= 2,
-                  label: title.length >= 2
-                      ? 'اسم الاختبار جاهز'
-                      : 'لسه محتاج اسم واضح للاختبار',
+                  done: title.length >= 2 && title.length <= 160,
+                  label: title.length > 160
+                      ? 'اسم الاختبار أطول من 160 حرف'
+                      : title.length >= 2
+                          ? 'اسم الاختبار جاهز'
+                          : 'لسه محتاج اسم واضح للاختبار',
                   onTap: () => onJumpToStep(0),
                 ),
                 _ChecklistRow(
@@ -5412,10 +5629,15 @@ class _ExtractionSkeleton extends StatelessWidget {
 
 class _QuestionCard extends StatefulWidget {
   const _QuestionCard({
+    super.key,
     required this.index,
     required this.state,
     required this.canRemove,
     required this.onRemove,
+    this.onDuplicate,
+    this.onMove,
+    this.isFirst = false,
+    this.isLast = false,
     this.onChanged,
   });
 
@@ -5423,6 +5645,10 @@ class _QuestionCard extends StatefulWidget {
   final QuizQuestionDraft state;
   final bool canRemove;
   final VoidCallback onRemove;
+  final VoidCallback? onDuplicate;
+  final ValueChanged<int>? onMove;
+  final bool isFirst;
+  final bool isLast;
 
   /// Fired when something no text controller carries changes — the
   /// marked answer, the question type, the deleted figure — so the
@@ -5442,6 +5668,7 @@ class _QuestionCardState extends State<_QuestionCard> {
   List<TextEditingController> get _controllers => [
         widget.state.question,
         widget.state.modelAnswer,
+        widget.state.explanation,
         ...widget.state.options,
       ];
 
@@ -5576,6 +5803,13 @@ class _QuestionCardState extends State<_QuestionCard> {
               ),
             ),
           ],
+          if (state.imageUrlDropped && state.imageUrl.trim().isEmpty) ...[
+            const SizedBox(height: QsSpace.sm),
+            Text(
+              'السؤال ده جت معاه صورة رابطها مش صالح، فما اتحطتش. لو السؤال محتاج الصورة، راجع مصدره قبل النشر.',
+              style: QsType.micro(t).copyWith(height: 1.55),
+            ),
+          ],
           const SizedBox(height: QsSpace.md),
           Text(
             'نوع السؤال',
@@ -5704,14 +5938,58 @@ class _QuestionCardState extends State<_QuestionCard> {
                     Expanded(
                       child: TextField(
                         controller: state.options[index],
+                        // صح/خطأ are the question's pair, not free
+                        // text: editing them broke the pair every
+                        // other screen reads. The letter still marks
+                        // which one is correct.
+                        readOnly: state.type == 'tf',
                         decoration: InputDecoration(
                           labelText: 'الاختيار ${index + 1}',
                         ),
                       ),
                     ),
+                    if (state.type == 'mcq' && state.options.length > 2)
+                      QsPressable(
+                        borderRadius: QsRadius.tile,
+                        onTap: () {
+                          setState(() {
+                            state.removeOptionAt(index);
+                            _syncListeners();
+                            _wasComplete = state.isComplete;
+                          });
+                          widget.onChanged?.call();
+                        },
+                        semanticLabel: 'حذف الاختيار ${index + 1}',
+                        child: SizedBox(
+                          width: 40,
+                          height: 44,
+                          child: Icon(
+                            Icons.remove_circle_outline_rounded,
+                            size: 18,
+                            color: t.brick,
+                          ),
+                        ),
+                      ),
                   ],
                 ),
               ),
+            if (state.type == 'mcq' && state.options.length < 8) ...[
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton.icon(
+                  onPressed: () {
+                    setState(() {
+                      state.addOption();
+                      _syncListeners();
+                      _wasComplete = state.isComplete;
+                    });
+                    widget.onChanged?.call();
+                  },
+                  icon: const Icon(Icons.add_rounded, size: 16),
+                  label: const Text('إضافة اختيار'),
+                ),
+              ),
+            ],
             if (state.keyNeedsReview) ...[
               const SizedBox(height: QsSpace.xs),
               Row(
@@ -5746,6 +6024,47 @@ class _QuestionCardState extends State<_QuestionCard> {
                 style: QsType.micro(t).copyWith(height: 1.55),
               ),
             ],
+          ],
+          const SizedBox(height: QsSpace.md),
+          // The explanation publishes with the question and shows to
+          // the student after answering. It used to ride along
+          // invisibly from extraction/generation — landed, stored,
+          // and impossible to read, fix or remove here.
+          TextField(
+            controller: state.explanation,
+            maxLines: 2,
+            maxLength: 4000,
+            decoration: const InputDecoration(
+              labelText: 'شرح الإجابة (اختياري)',
+              helperText: 'بيظهر للطالب بعد ما يجاوب.',
+              prefixIcon: Icon(Icons.lightbulb_outline_rounded),
+            ),
+          ),
+          if (widget.onDuplicate != null || widget.onMove != null) ...[
+            const SizedBox(height: QsSpace.xs),
+            Wrap(
+              spacing: QsSpace.sm,
+              children: [
+                if (widget.onDuplicate != null)
+                  TextButton.icon(
+                    onPressed: widget.onDuplicate,
+                    icon: const Icon(Icons.copy_rounded, size: 16),
+                    label: const Text('نسخ السؤال'),
+                  ),
+                if (widget.onMove != null && !widget.isFirst)
+                  TextButton.icon(
+                    onPressed: () => widget.onMove!(-1),
+                    icon: const Icon(Icons.arrow_upward_rounded, size: 16),
+                    label: const Text('نقل لفوق'),
+                  ),
+                if (widget.onMove != null && !widget.isLast)
+                  TextButton.icon(
+                    onPressed: () => widget.onMove!(1),
+                    icon: const Icon(Icons.arrow_downward_rounded, size: 16),
+                    label: const Text('نقل لتحت'),
+                  ),
+              ],
+            ),
           ],
         ],
       ),

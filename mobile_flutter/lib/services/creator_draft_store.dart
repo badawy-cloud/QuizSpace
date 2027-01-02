@@ -53,6 +53,10 @@ class CreatorDraft {
   bool get hasContent =>
       title.trim().isNotEmpty ||
       description.trim().isNotEmpty ||
+      // A chosen cover is work the maker did: a cover-only draft
+      // used to read as empty, so autosave deleted its slot and
+      // closing the creator lost the cover.
+      coverUrl.trim().isNotEmpty ||
       questions.any((question) {
         // A container where the text belongs is not content: its
         // "{...}" string form used to make an empty draft worth
@@ -98,6 +102,22 @@ class CreatorDraft {
 
     final rawQuestions = map['questions'];
     var savedAt = DateTime.tryParse(scalarText(map['saved_at']).trim());
+    if (savedAt == null) {
+      // An epoch-milliseconds stamp (the other shape a stored copy
+      // may carry) is still a stamp: reading it as no stamp deleted
+      // the whole draft on load.
+      final rawStamp = map['saved_at'];
+      final epoch = rawStamp is num
+          ? rawStamp.toDouble()
+          : double.tryParse(scalarText(rawStamp).trim());
+      if (epoch != null &&
+          epoch.isFinite &&
+          epoch > 946684800000 &&
+          epoch < 4102444800000) {
+        savedAt =
+            DateTime.fromMillisecondsSinceEpoch(epoch.round(), isUtc: true);
+      }
+    }
     if (rawQuestions is! List || savedAt == null) return null;
     // A stamp far in the future (clock wound back) would label
     // the restore card with tomorrow; keep the draft, clamp the
@@ -125,7 +145,13 @@ class CreatorDraft {
       coverUrl: scalarText(map['cover_url']),
       questions: validQuestions.take(maxQuestions).toList(growable: false),
       savedAt: savedAt,
-      droppedQuestionCount: (previouslyDropped < 0 ? 0 : previouslyDropped) +
+      // Capped: a corrupt count near a billion made the restore
+      // notice claim questions that never existed.
+      droppedQuestionCount: (previouslyDropped < 0
+              ? 0
+              : previouslyDropped > 100000
+                  ? 100000
+                  : previouslyDropped) +
           (validQuestions.length > maxQuestions
               ? validQuestions.length - maxQuestions
               : 0),
@@ -178,17 +204,28 @@ class CreatorDraftStore {
   /// A question map made JSON-safe: non-finite doubles (a NaN score from
   /// a malformed extraction) become null and non-string keys are dropped,
   /// instead of `jsonEncode` throwing and the whole autosave being lost.
-  static Object? _jsonSafe(Object? value) {
+  static Object? _jsonSafe(Object? value, [int depth = 0]) {
     if (value is double && !value.isFinite) return null;
+    // Depth-capped: a cyclic or absurdly nested question map (a
+    // malformed worker payload) recursed until the autosave died
+    // with a stack overflow and the whole draft was lost silently.
+    if (depth > 24) return null;
     if (value is Map) {
       return <String, dynamic>{
         for (final entry in value.entries)
-          if (entry.key is String) entry.key as String: _jsonSafe(entry.value),
+          if (entry.key is String)
+            entry.key as String: _jsonSafe(entry.value, depth + 1),
       };
     }
-    if (value is List) return value.map(_jsonSafe).toList(growable: false);
+    if (value is List) {
+      return value
+          .map((item) => _jsonSafe(item, depth + 1))
+          .toList(growable: false);
+    }
     if (value is Set) {
-      return value.map(_jsonSafe).toList(growable: false);
+      return value
+          .map((item) => _jsonSafe(item, depth + 1))
+          .toList(growable: false);
     }
     // Anything else (a DateTime, a model object slipped into a
     // question map) would make jsonEncode throw and lose the whole
@@ -219,8 +256,11 @@ class CreatorDraftStore {
         await prefs.remove(legacyKey);
         return;
       }
-      var dropped =
-          draft.droppedQuestionCount < 0 ? 0 : draft.droppedQuestionCount;
+      var dropped = draft.droppedQuestionCount < 0
+          ? 0
+          : draft.droppedQuestionCount > 100000
+              ? 100000
+              : draft.droppedQuestionCount;
       // Cap at the creator's own limit on the way in, counted for
       // the restore notice, instead of storing (and re-encoding on
       // every autosave) questions restore would cut anyway.

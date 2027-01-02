@@ -235,10 +235,15 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
   @override
   void initState() {
     super.initState();
-    _fileName = widget.initialFileName.trim();
-    _questionCount = const [5, 10, 20, 50].contains(widget.initialQuestionCount)
-        ? widget.initialQuestionCount
-        : 10;
+    _fileName = _cappedFileName(widget.initialFileName.trim());
+    // A count the chips do not offer (a resumed job asked for 30)
+    // is still the maker's count: resetting it to 10 silently
+    // changed what a retry would ask — and pay — for. Only a
+    // nonsensical count falls back to the default.
+    _questionCount =
+        widget.initialQuestionCount >= 1 && widget.initialQuestionCount <= 500
+            ? widget.initialQuestionCount
+            : 10;
     _aiTitleLocked = widget.aiTitleLocked;
   }
 
@@ -318,10 +323,10 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
       // key instead of uploading and paying for a duplicate.
       final previous = _bytes;
       final sameFile = previous != null &&
-          _fileName == picked.name &&
+          _fileName == _cappedFileName(picked.name) &&
           quizFileBytesEqual(previous, picked.bytes);
       setState(() {
-        _fileName = picked.name;
+        _fileName = _cappedFileName(picked.name);
         _bytes = sameFile ? previous : picked.bytes;
         _job = null;
         _summary = null;
@@ -338,9 +343,10 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
       setState(() {
         _phase = QuizFileProcessPhase.error;
         _pickFailed = true;
-        _error = error is MobileSessionException
-            ? error.message
-            : 'تعذر قراءة الملف من الجهاز. جرّب ملفًا آخر.';
+        // The picker's own words reach the screen only when they
+        // are already member Arabic; platform English never does.
+        _error = memberFacingFilePickError(
+            error is MobileSessionException ? error.message : null);
       });
     }
   }
@@ -441,7 +447,7 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
         _preview = [
           for (final raw in job.questions.take(200))
             if (_isUsableQuestion(raw))
-              (raw['text'] ?? raw['question']).toString().trim(),
+              _storedQuestionText(raw['text'] ?? raw['question']),
         ].take(3).toList(growable: false);
         _phase = QuizFileProcessPhase.done;
         _note = null;
@@ -734,14 +740,39 @@ typedef _JobSummary = ({
 /// Whether one returned question will land in the draft: the creator
 /// keeps a titled essay, or a titled question with at least two
 /// non-blank options, and drops the rest.
+/// A wire text field as the creator reads it: a nested map
+/// contributes its own text/label/value, a list contributes
+/// nothing, and a non-finite number is absent — never the Dart
+/// spelling `"{...}"` counted as a filled option or previewed as
+/// a question. Mirrors the creator's stored-text rule so this
+/// page's summary promises exactly what the draft will keep.
+String _storedQuestionText(Object? raw, [int depth = 0]) {
+  if (raw == null || depth > 8) return '';
+  if (raw is Map) {
+    return _storedQuestionText(
+        raw['text'] ?? raw['label'] ?? raw['value'], depth + 1);
+  }
+  if (raw is List) return '';
+  if (raw is num && !raw.isFinite) return '';
+  return raw.toString().trim();
+}
+
+/// The file name as it will travel: capped by runes at the same
+/// 255 the worker request and the job store apply, so the name on
+/// screen, in the result and on the job are one name.
+String _cappedFileName(String name) =>
+    name.runes.length > 255 ? String.fromCharCodes(name.runes.take(255)) : name;
+
 bool _isUsableQuestion(Map<String, dynamic> raw) {
-  if ((raw['text'] ?? raw['question'] ?? '').toString().trim().isEmpty) {
+  if (_storedQuestionText(raw['text'] ?? raw['question']).isEmpty) {
     return false;
   }
-  if ((raw['type'] ?? '').toString().toLowerCase() == 'essay') return true;
+  if (_storedQuestionText(raw['type']).toLowerCase() == 'essay') return true;
   final rawOptions = raw['options'];
   if (rawOptions is! List) return false;
-  return rawOptions.where((item) => item.toString().trim().isNotEmpty).length >=
+  return rawOptions
+          .where((item) => _storedQuestionText(item).isNotEmpty)
+          .length >=
       2;
 }
 
@@ -764,21 +795,25 @@ _JobSummary _summarizeJob(ExtractionJob job) {
       continue;
     }
     usable++;
-    final type = (raw['type'] ?? '').toString().toLowerCase();
+    final type = _storedQuestionText(raw['type']).toLowerCase();
     if (type == 'essay') {
       essays++;
       continue;
     }
     final rawOptions = raw['options'];
     final rawTexts = rawOptions is List
-        ? rawOptions.map((item) => item.toString().trim()).toList()
+        ? rawOptions.map(_storedQuestionText).toList()
         : const <String>[];
     final options = rawTexts.where((item) => item.isNotEmpty).toList();
     final rawKey = raw['correctIndex'] ?? raw['correct_index'];
-    final key =
-        rawKey is num ? rawKey.round() : int.tryParse('${rawKey ?? ''}') ?? -1;
+    // Finite and clamped before rounding: a key arriving as 1e999
+    // decodes to Infinity, whose round() throws — crashing the
+    // summary of a job the member already paid for.
+    final key = rawKey is num
+        ? (rawKey.isFinite ? rawKey.clamp(-1000000, 1000000).round() : -1)
+        : int.tryParse(_storedQuestionText(rawKey)) ?? -1;
     final answerText =
-        (raw['correctAnswer'] ?? raw['correct_answer'] ?? '').toString().trim();
+        _storedQuestionText(raw['correctAnswer'] ?? raw['correct_answer']);
     final cap = type == 'tf' ? 2 : 8;
     // Where the keyed option sits once blanks are compacted out; past
     // the shown cap the creator flags it even when the raw position
@@ -836,18 +871,11 @@ bool quizFileBytesEqual(Uint8List a, Uint8List b) {
 /// link, and speak this door's vocabulary — a generation page never
 /// reports an extraction, and vice versa.
 String? quizFileMemberNote({required bool generate, required String? raw}) {
-  final message = (raw ?? '').trim();
-  if (message.isEmpty) return null;
-  if (!RegExp(r'[\u0600-\u06FF]').hasMatch(message)) return null;
-  if (message.contains('http://') ||
-      message.contains('https://') ||
-      message.contains('www.')) {
-    return null;
-  }
-  if (RegExp(r'[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b')
-      .hasMatch(message)) {
-    return null;
-  }
+  // Arabic, code/secret-free and capped, through the same gate the
+  // job parse applies to warnings — a bearer token or a page-long
+  // note is dropped here too, not only a bare link.
+  final message = memberFacingExtractionWarning(raw);
+  if (message == null) return null;
   if (generate &&
       (message.contains('استخراج') ||
           message.contains('اتستخرج') ||

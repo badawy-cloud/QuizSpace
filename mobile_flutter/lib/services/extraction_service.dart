@@ -28,6 +28,25 @@ class ExtractionStillRunning implements Exception {
   String toString() => 'ExtractionStillRunning($jobId)';
 }
 
+/// What a retry does with the job its attempt already created.
+enum BoundExtractionJobAction {
+  /// The job exists and is not finished failing: watch it. Uploading
+  /// the file again would spend a second file use on paid work.
+  watch,
+
+  /// The job finished failing: retire the attempt and start fresh,
+  /// so a deliberate retry is a new attempt instead of the same
+  /// failure handed back after a pointless re-upload.
+  restart,
+}
+
+/// The retry decision for a bound job, kept pure so it is provable
+/// without a worker: only a terminal failure restarts.
+BoundExtractionJobAction boundExtractionJobAction(ExtractionJob job) =>
+    job.isFailed
+        ? BoundExtractionJobAction.restart
+        : BoundExtractionJobAction.watch;
+
 /// One extraction job as the worker reports it.
 class ExtractionJob {
   const ExtractionJob({
@@ -100,6 +119,10 @@ class ExtractionJob {
   static DateTime? _createdAt(Object? value) {
     if (value is num && value.isFinite && value > 0) {
       // Epoch milliseconds, the other shape a worker may send.
+      // Range-checked first: a huge-but-finite stamp (1e20) threw
+      // inside fromMillisecondsSinceEpoch, crashing the parse of
+      // an otherwise readable job.
+      if (value < 946684800000 || value > 4102444800000) return null;
       return DateTime.fromMillisecondsSinceEpoch(value.round(), isUtc: true);
     }
     final text = _scalarText(value);
@@ -116,24 +139,47 @@ class ExtractionJob {
         : const <String, dynamic>{};
     final rawQuestions = quizMap['questions'];
     final status = (_scalarText(map['status']) ?? '').trim().toLowerCase();
+    String capped(String? value, int runes) {
+      final text = value ?? '';
+      return text.runes.length > runes
+          ? String.fromCharCodes(text.runes.take(runes))
+          : text;
+    }
+
+    final rawId = (_scalarText(map['id']) ?? '').trim();
     return ExtractionJob(
-      id: (_scalarText(map['id']) ?? '').trim(),
+      // An id past any the worker mints is corrupt, not resumable:
+      // it reads as no id instead of being stored and polled.
+      id: rawId.length > 512 ? '' : rawId,
       status: status.isEmpty ? 'pending' : status,
       progress: _progress(map['progressPercentage']),
-      message: _scalarText(map['progressMessage']),
-      error: _scalarText(map['errorMessage']),
-      title: _scalarText(quizMap['title']),
-      fileName: _scalarText(map['sourceFileName']) ?? '',
+      // Progress words are shown raw by at least one screen, so
+      // they are gated here: member Arabic or nothing.
+      message:
+          memberFacingExtractionWarning(_scalarText(map['progressMessage'])),
+      error: capped(_scalarText(map['errorMessage']), 2000).isEmpty
+          ? null
+          : capped(_scalarText(map['errorMessage']), 2000),
+      title: capped(_scalarText(quizMap['title']), 300).isEmpty
+          ? null
+          : capped(_scalarText(quizMap['title']), 300),
+      fileName: capped(_scalarText(map['sourceFileName']), 255),
       createdAt: _createdAt(map['createdAt']),
       extractionMode:
           (_scalarText(map['extractionMode']) ?? '').trim().toLowerCase() ==
                   'generate'
               ? 'generate'
               : 'literal',
+      // Gated, deduped and capped at the parse: warnings are joined
+      // raw into a member note downstream, so a code, a link, an
+      // English sentence or five hundred repeats must not ride in.
       warnings: (map['warnings'] is List)
           ? (map['warnings'] as List)
               .whereType<String>()
-              .where((item) => item.trim().isNotEmpty)
+              .map(memberFacingExtractionWarning)
+              .whereType<String>()
+              .toSet()
+              .take(5)
               .toList(growable: false)
           : const <String>[],
       questions: rawQuestions is List
@@ -278,6 +324,53 @@ class ExtractionService {
     };
   }
 
+  /// The signed upload the server handed back, or null when it is not
+  /// one: container values read as absent (never their `"{...}"`
+  /// spelling sent as a storage path), and the URL must be https —
+  /// the member's file bytes never travel to a plaintext or relative
+  /// address a malformed reply named.
+  static ({String signedUrl, String storagePath})? usableSignedUpload(
+      Map<String, dynamic> upload) {
+    final signedUrl = upload['signed_url'];
+    final storagePath = upload['path'];
+    if (signedUrl is! String || storagePath is! String) return null;
+    final url = signedUrl.trim();
+    final path = storagePath.trim();
+    if (url.isEmpty || path.isEmpty || path.length > 1024) return null;
+    final uri = Uri.tryParse(url);
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty) {
+      return null;
+    }
+    return (signedUrl: url, storagePath: path);
+  }
+
+  /// Ceiling on a worker reply body. A job carrying 200 questions is
+  /// well under this; an unbounded join let a malformed or hostile
+  /// reply grow in memory until the phone killed the app mid-job.
+  static const int maxResponseBytes = 16 * 1024 * 1024;
+
+  /// Reads a worker reply as text, refusing past [maxBytes] instead
+  /// of buffering without limit. The refusal is transient: the job
+  /// itself is untouched and a later poll may read cleanly.
+  static Future<String> readBoundedWorkerBody(
+    Stream<List<int>> body, {
+    int maxBytes = maxResponseBytes,
+  }) async {
+    final bytes = <int>[];
+    await for (final chunk in body) {
+      bytes.addAll(chunk);
+      if (bytes.length > maxBytes) {
+        throw const MobileSessionException(
+            'وصل رد كبير زيادة من خدمة الاستخراج. حاول مرة أخرى.',
+            transient: true);
+      }
+    }
+    return utf8.decode(bytes, allowMalformed: true);
+  }
+
   static String? mimeFor(String fileName) {
     final dot = fileName.lastIndexOf('.');
     if (dot < 0 || dot == fileName.length - 1) return null;
@@ -382,17 +475,54 @@ class ExtractionService {
     final token = await sessionToken();
     _ensureSameOwner(owner);
 
+    // A retry of an attempt that already created its job watches
+    // that job instead of uploading (and spending a file use) again.
+    // This is the path after the app was closed mid-job: the
+    // creator's in-memory guard is gone, but the bound attempt on
+    // the device still names the paid job. A fetch failure rethrows
+    // rather than starting a duplicate behind a dropped connection;
+    // only a job the worker says is gone (404/410) restarts fresh.
+    final boundJobId = owner.isEmpty
+        ? null
+        : await jobStore.boundAttemptJobId(
+            memberId: owner, fingerprint: fingerprint);
+    if (boundJobId != null) {
+      _ensureSameOwner(owner);
+      ExtractionJob? bound;
+      try {
+        bound = await fetchJob(boundJobId, token: token);
+      } on MobileSessionException catch (error) {
+        if (error.code != 'http_404' && error.code != 'http_410') rethrow;
+        await jobStore.clearAttempt(owner, jobId: boundJobId);
+        await jobStore.clear(owner, jobId: boundJobId);
+      }
+      if (bound != null) {
+        _ensureSameOwner(owner);
+        if (boundExtractionJobAction(bound) == BoundExtractionJobAction.watch) {
+          onCreated?.call(bound);
+          onJob(bound);
+          return watch(job: bound, onJob: onJob);
+        }
+        // Terminal failure: retire it so the fresh attempt below
+        // mints a new key instead of replaying this failure.
+        await jobStore.clearAttempt(owner, jobId: bound.id);
+        await jobStore.clear(owner, jobId: bound.id);
+        _ensureSameOwner(owner);
+      }
+    }
+
     final upload = await repository.requestExtractionUpload(
       fileName: fileName,
       mimeType: mimeType,
       byteSize: bytes.length,
     );
-    final signedUrl = (upload['signed_url'] ?? '').toString();
-    final storagePath = (upload['path'] ?? '').toString();
-    if (signedUrl.isEmpty || storagePath.isEmpty) {
+    final usableUpload = usableSignedUpload(upload);
+    if (usableUpload == null) {
       throw const MobileSessionException(
           'تعذر تجهيز رفع الملف. حاول مرة أخرى.');
     }
+    final signedUrl = usableUpload.signedUrl;
+    final storagePath = usableUpload.storagePath;
     _ensureSameOwner(owner);
 
     await _putBytes(
@@ -409,19 +539,35 @@ class ExtractionService {
       fingerprint: fingerprint,
       candidate: _newIdempotencyKey(),
     );
-    final created = await _request(
-      token: token,
-      method: 'POST',
-      path: '/api/ai/extraction-jobs',
-      body: jobRequestBody(
-        idempotencyKey: idempotencyKey,
-        storagePath: storagePath,
-        mimeType: mimeType,
-        fileName: fileName,
-        extractionMode: extractionMode,
-        requestedQuestionCount: requestedQuestionCount,
-      ),
-    );
+    final Map<String, dynamic> created;
+    try {
+      created = await _request(
+        token: token,
+        method: 'POST',
+        path: '/api/ai/extraction-jobs',
+        body: jobRequestBody(
+          idempotencyKey: idempotencyKey,
+          storagePath: storagePath,
+          mimeType: mimeType,
+          fileName: fileName,
+          extractionMode: extractionMode,
+          requestedQuestionCount: requestedQuestionCount,
+        ),
+      );
+    } on MobileSessionException catch (error) {
+      // A definitive refusal created no job (the day's uses spent, a
+      // validation refusal, an ended session): retire the unbound
+      // key so a retry after upgrading, the limit resetting or
+      // signing in again is a fresh attempt, not this refusal
+      // replayed under the same idempotency key. A transient
+      // failure may have landed, and a 409 names an existing job,
+      // so both keep the key.
+      if (!error.transient && error.code != 'http_409') {
+        await jobStore.clearUnboundAttempt(
+            memberId: owner, idempotencyKey: idempotencyKey);
+      }
+      rethrow;
+    }
     final jobMap = created['job'];
     final job = ExtractionJob.fromMap(jobMap is Map
         ? Map<String, dynamic>.from(jobMap)
@@ -504,7 +650,7 @@ class ExtractionService {
         if (error.code == 'http_401' && !refreshedToken) {
           refreshedToken = true;
           _ensureSameOwner(owner);
-          token = await sessionToken();
+          token = await sessionToken(forceRefresh: true);
           _ensureSameOwner(owner);
           continue;
         }
@@ -532,6 +678,9 @@ class ExtractionService {
     // Terminal either way: retire the attempt so deliberately running the
     // same file again is a new job. A still-running job keeps its attempt.
     await jobStore.clearAttempt(owner, jobId: current.id);
+    // The clear awaited storage; an account switch inside it must
+    // not let the old owner's questions land on the new holder.
+    _ensureSameOwner(owner);
     if (current.isFailed) {
       // The worker's own words, filtered: a code like PDF_TEXT_LAYER_REJECTED
       // reached the screen as-is before this, and a member should never see our
@@ -610,13 +759,16 @@ class ExtractionService {
   }
 
   /// The worker authenticates the member with their Firebase id token.
-  Future<String> sessionToken() async {
+  Future<String> sessionToken({bool forceRefresh = false}) async {
     final user = firebase.FirebaseAuth.instance.currentUser;
     if (user == null) {
       throw const MobileSessionException(
           'سجّل الدخول أولًا لاستخراج الأسئلة من ملف.');
     }
-    final token = await user.getIdToken(true);
+    // Cached unless a 401 proved it stale: forcing a refresh on
+    // every fetch added a network round-trip (and an offline
+    // failure mode) to reads a still-valid token already covers.
+    final token = await user.getIdToken(forceRefresh);
     if (token == null || token.isEmpty) {
       throw const MobileSessionException(
           'تعذر تأمين جلسة الاستخراج. سجّل الدخول مرة أخرى.');
@@ -675,7 +827,14 @@ class ExtractionService {
       }
       final response =
           await request.close().timeout(bounded(const Duration(seconds: 120)));
-      await response.drain<void>().timeout(remaining());
+      // The body says nothing the status does not; read a bounded
+      // slice and stop instead of draining whatever a malformed
+      // reply streams until the deadline.
+      var drained = 0;
+      await for (final chunk in response.timeout(remaining())) {
+        drained += chunk.length;
+        if (drained > 256 * 1024) break;
+      }
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw MobileSessionException(
           'تعذر رفع الملف. اتأكد من الاتصال وحاول مرة أخرى.',
@@ -732,10 +891,8 @@ class ExtractionService {
       }
       final response =
           await request.close().timeout(const Duration(seconds: 60));
-      final raw = await response
-          .transform(utf8.decoder)
-          .join()
-          .timeout(const Duration(seconds: 10));
+      final raw = await readBoundedWorkerBody(response)
+          .timeout(const Duration(seconds: 30));
       // A non-JSON body (a proxy error page, a truncated reply) is a
       // refusal or a stumble to translate, never a raw FormatException
       // with the body quoted back to the member.

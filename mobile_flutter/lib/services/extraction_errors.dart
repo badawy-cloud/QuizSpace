@@ -49,7 +49,11 @@ class PdfTextLayerRejection {
     final parts = text.split('|');
     final reader = parts.length > 1 ? parts[1].trim() : '';
     final parsed = parts.length > 2 ? double.tryParse(parts[2].trim()) : null;
-    final chars = parsed == null || !parsed.isFinite ? 0 : parsed.round();
+    // Clamp before rounding: a huge-but-finite count (1e20) must not
+    // saturate/throw inside an error path.
+    final chars = parsed == null || !parsed.isFinite
+        ? 0
+        : parsed.clamp(0, 100000000).round();
     return PdfTextLayerRejection(reader: reader, chars: chars < 0 ? 0 : chars);
   }
 
@@ -77,8 +81,9 @@ class PdfTextLayerRejection {
     final parsedChars = rawChars is num
         ? rawChars.toDouble()
         : double.tryParse(scalarText(rawChars).trim());
-    final chars =
-        parsedChars == null || !parsedChars.isFinite ? 0 : parsedChars.round();
+    final chars = parsedChars == null || !parsedChars.isFinite
+        ? 0
+        : parsedChars.clamp(0, 100000000).round();
     // The sentence is the part a member reads. It is taken only when it is
     // written in Arabic; an English-only payload leaves the app to say it its
     // own way.
@@ -189,6 +194,18 @@ String generationFacingFileError(String? raw) {
   for (final entry in rewrites.entries) {
     message = message.replaceAll(entry.key, entry.value);
   }
+  // The worker's own limit sentence in the other word order
+  // («استخراج أو توليد») still carries استخراج, so the door filter
+  // below replaced the one actionable fact — the day's uses are
+  // spent — with a generic line inviting a retry that cannot work.
+  if (message.contains('استخراج') &&
+      (message.contains('استخدامات الملفات') ||
+          message.contains('حد الاستخدام') ||
+          message.contains('الحد اليومي'))) {
+    return 'خلصت استخدامات الملفات النهاردة. المجاني له 3 مرات في اليوم '
+        '(توليد أو استخراج من ملف)، والحد بيتجدد بعد منتصف الليل '
+        'بتوقيت UTC، أو رقّي باقتك عشان تزود الحد.';
+  }
   if (message.contains('استخراج') ||
       message.contains('اتستخرج') ||
       message.contains('المستخرج')) {
@@ -265,9 +282,12 @@ String memberFacingExtractionError(String? raw) {
     // it is written for a member and it describes what the worker did with the
     // file. A job old enough to carry only the pipe form falls back to the
     // app's own line, because the worker of that day did nothing for it.
-    return rejection.arabicMessage.isNotEmpty &&
-            !workerMessageLeaksSecret(rejection.arabicMessage)
-        ? rejection.arabicMessage
+    final sentence = rejection.arabicMessage;
+    return sentence.isNotEmpty &&
+            sentence.runes.length <= 600 &&
+            !_internalCode.hasMatch(sentence) &&
+            !workerMessageLeaksSecret(sentence)
+        ? sentence
         : extractionTextLayerMessage;
   }
   // An Arabic sentence carrying a URL or token (a signed storage link in a
@@ -278,5 +298,45 @@ String memberFacingExtractionError(String? raw) {
   }
   if (_internalCode.hasMatch(message)) return extractionUnknownFailureMessage;
   if (!_arabic.hasMatch(message)) return extractionUnknownFailureMessage;
+  // A member sentence is short. A multi-kilobyte Arabic payload is a
+  // log or a dump wearing Arabic, not words written for the member.
+  if (message.runes.length > 600) return extractionUnknownFailureMessage;
   return message;
+}
+
+/// A worker warning/progress line fit to show, or null to drop it.
+///
+/// Warnings ride the job payload and at least one screen joins them
+/// raw into its note, so the gate lives at the parse: Arabic only,
+/// no code, no link/token, and capped — a warning is a sentence,
+/// not a page. Dropping beats inventing a replacement here: the
+/// result summary already states what landed.
+String? memberFacingExtractionWarning(String? raw) {
+  final message = (raw ?? '').trim();
+  if (message.isEmpty) return null;
+  if (!_arabic.hasMatch(message)) return null;
+  if (_internalCode.hasMatch(message)) return null;
+  if (workerMessageLeaksSecret(message)) return null;
+  if (message.runes.length > 320) {
+    return '${String.fromCharCodes(message.runes.take(319))}…';
+  }
+  return message;
+}
+
+/// What the member reads when picking a file failed on the device.
+///
+/// The picker's own exception can carry platform English or a code;
+/// it reaches the screen only when it is already member Arabic.
+/// This is not a job failure, so neither door's failure copy (which
+/// would claim a job ran) is borrowed for it.
+String memberFacingFilePickError(String? raw) {
+  final message = (raw ?? '').trim();
+  if (message.isNotEmpty &&
+      message.runes.length <= 600 &&
+      _arabic.hasMatch(message) &&
+      !_internalCode.hasMatch(message) &&
+      !workerMessageLeaksSecret(message)) {
+    return message;
+  }
+  return 'تعذر قراءة الملف من الجهاز. جرّب ملفًا آخر.';
 }

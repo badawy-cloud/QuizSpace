@@ -94,6 +94,89 @@ String quizRestorableDraftCountLabel(int questions) {
   };
 }
 
+bool _isArabicLetter(int rune) =>
+    (rune >= 0x0621 && rune <= 0x064A) ||
+    (rune >= 0x066E && rune <= 0x06D3) ||
+    (rune >= 0x06FA && rune <= 0x06FC) ||
+    (rune >= 0x06FF && rune <= 0x08FF) ||
+    (rune >= 0xFB50 && rune <= 0xFDFF) ||
+    (rune >= 0xFE70 && rune <= 0xFEFF);
+
+/// Drops characters that can spoof what a label says — bidi overrides
+/// and isolates, direction marks, zero-width joiners and raw control
+/// codes — while keeping the visible words exactly as written.
+String _stripSpoofingChars(String raw) {
+  final kept = <int>[];
+  for (final rune in raw.runes) {
+    if ((rune >= 0x202A && rune <= 0x202E) ||
+        (rune >= 0x2066 && rune <= 0x2069) ||
+        rune == 0x200E ||
+        rune == 0x200F ||
+        rune == 0x061C ||
+        rune == 0xFEFF ||
+        rune == 0x2060 ||
+        (rune < 0x20 && rune != 0x0A && rune != 0x09) ||
+        (rune >= 0x7F && rune <= 0x9F)) {
+      continue;
+    }
+    kept.add(rune);
+  }
+  return String.fromCharCodes(kept);
+}
+
+String _capRunes(String text, int maxRunes) {
+  final runes = text.runes.toList(growable: false);
+  if (runes.length <= maxRunes) return text;
+  return '${String.fromCharCodes(runes.take(maxRunes - 1))}…';
+}
+
+/// A name shown on the chooser — a classroom, a file, a saved draft's
+/// title. Latin names stay (they are the maker's own words), but the
+/// label is one clean line: no embedded newlines pushing the card
+/// apart, no bidi override reordering it into a different name, and
+/// bounded so a megabyte title cannot bloat the semantics tree.
+String quizCreationLabelText(String raw, {int maxRunes = 120}) {
+  final oneLine =
+      _stripSpoofingChars(raw).replaceAll(RegExp(r'[\s\u00A0]+'), ' ').trim();
+  return _capRunes(oneLine, maxRunes < 2 ? 2 : maxRunes);
+}
+
+/// A sentence the chooser says to the maker — an error or a note that
+/// arrived from the creator/worker. It is shown only when it actually
+/// reads as Arabic addressed to a member: a raw English exception, a
+/// link, a stack fragment or a bare code is replaced by [fallback]
+/// instead of reaching the screen verbatim, and an Arabic sentence
+/// with a raw exception tail is cut where the tail starts. Length is
+/// bounded so one runaway message cannot bury the method list.
+String quizCreationMemberText(String? raw, {required String fallback}) {
+  if (raw == null) return fallback;
+  var text = _stripSpoofingChars(raw)
+      .replaceAll(RegExp(r'(https?://|www\.)\S+', caseSensitive: false), ' ');
+  var cut = text.length;
+  for (final marker in const [
+    'Exception',
+    'Stack trace',
+    'stack trace',
+    '#0 ',
+    'Socket',
+    'Handshake',
+    'CERTIFICATE',
+    'null check operator',
+    'errno',
+  ]) {
+    final at = text.indexOf(marker);
+    if (at >= 0 && at < cut) cut = at;
+  }
+  text = text
+      .substring(0, cut)
+      .replaceAll(RegExp(r'[ \t]+'), ' ')
+      .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+      .trim()
+      .replaceAll(RegExp(r'[\s:،\-–(]+$'), '');
+  if (!text.runes.any(_isArabicLetter)) return fallback;
+  return _capRunes(text, 600);
+}
+
 /// The entry to creating a quiz: a list of the methods, and nothing
 /// else. Tapping one opens that method's own screen; no method's form,
 /// settings or progress lives here. What does live here is the state of
@@ -168,6 +251,12 @@ class _QuizCreationChooserScreenState extends State<QuizCreationChooserScreen> {
   /// and the draft simply reappeared next opening.
   String? _discardError;
 
+  /// Which saved-draft offer the state above belongs to. A discard
+  /// still in flight when a different draft is offered (the maker
+  /// typed a new one, the account switched) must not label the new
+  /// card with the old delete's failure, nor keep its doors shut.
+  int _draftOfferGeneration = 0;
+
   @override
   void didUpdateWidget(QuizCreationChooserScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -176,6 +265,12 @@ class _QuizCreationChooserScreenState extends State<QuizCreationChooserScreen> {
     if (oldWidget.restorableDraftTitle != widget.restorableDraftTitle ||
         oldWidget.restorableDraftQuestions != widget.restorableDraftQuestions) {
       _discardError = null;
+      _draftOfferGeneration++;
+      _discardingDraft = false;
+      // The new offer's first tap is deliberate, not the tail of a
+      // fumble on the previous card.
+      _tapGuarded = false;
+      _tapGuardTimer?.cancel();
     }
   }
 
@@ -203,6 +298,7 @@ class _QuizCreationChooserScreenState extends State<QuizCreationChooserScreen> {
   Future<void> _discardDraft() async {
     final onDiscard = widget.onDiscardDraft;
     if (onDiscard == null || !_acceptTap()) return;
+    final generation = _draftOfferGeneration;
     setState(() {
       _discardingDraft = true;
       _discardError = null;
@@ -210,20 +306,28 @@ class _QuizCreationChooserScreenState extends State<QuizCreationChooserScreen> {
     try {
       await onDiscard();
     } catch (_) {
-      if (mounted) {
+      if (mounted && generation == _draftOfferGeneration) {
         setState(() =>
             _discardError = 'ما عرفناش نمسح المسودة المحفوظة من الجهاز، فممكن '
                 'تظهر لك تاني لما تفتح إنشاء اختبار.');
       }
     } finally {
-      if (mounted) setState(() => _discardingDraft = false);
+      if (mounted && generation == _draftOfferGeneration) {
+        setState(() => _discardingDraft = false);
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final classroom = widget.classroomName?.trim() ?? '';
+    final classroom = quizCreationLabelText(widget.classroomName ?? '');
+    final errorText = quizCreationMemberText(
+      widget.error,
+      fallback: 'حصلت مشكلة وإحنا بنجهّز الاختبار.',
+    );
+    final noteText =
+        quizCreationMemberText(widget.extractionNote, fallback: '');
     var riseIndex = 0;
     return QsPaper(
       child: SafeArea(
@@ -289,14 +393,13 @@ class _QuizCreationChooserScreenState extends State<QuizCreationChooserScreen> {
                         },
                 ),
               ),
-            ] else if (widget.extractionNote != null &&
-                widget.extractionNote!.trim().isNotEmpty) ...[
+            ] else if (noteText.isNotEmpty) ...[
               const SizedBox(height: QsSpace.lg),
               QsRise(
                 index: riseIndex++,
                 child: _NoteCard(
                   icon: Icons.fact_check_outlined,
-                  text: widget.extractionNote!,
+                  text: noteText,
                 ),
               ),
             ],
@@ -304,8 +407,8 @@ class _QuizCreationChooserScreenState extends State<QuizCreationChooserScreen> {
               const SizedBox(height: QsSpace.md),
               QsRise(
                 index: riseIndex++,
-                child: _ErrorCard(
-                    text: widget.error!, extracting: widget.extracting),
+                child:
+                    _ErrorCard(text: errorText, extracting: widget.extracting),
               ),
             ],
             if (_discardError != null) ...[
@@ -338,7 +441,7 @@ class _QuizCreationChooserScreenState extends State<QuizCreationChooserScreen> {
                 ),
               ),
             ],
-            if (widget.hasDraft && widget.onContinueDraft != null) ...[
+            if (widget.hasDraft) ...[
               const SizedBox(height: QsSpace.lg),
               QsRise(
                 index: riseIndex++,
@@ -356,13 +459,17 @@ class _QuizCreationChooserScreenState extends State<QuizCreationChooserScreen> {
                         style: QsType.small(t).copyWith(height: 1.65),
                       ),
                       const SizedBox(height: QsSpace.md),
-                      QsPrimaryButton(
-                        label: 'كمّل المسودة',
-                        icon: Icons.edit_note_rounded,
-                        onPressed: () {
-                          if (_acceptTap()) widget.onContinueDraft!();
-                        },
-                      ),
+                      // The warning above is owed even when no
+                      // continue door is wired: picking a source
+                      // still replaces the draft's questions.
+                      if (widget.onContinueDraft != null)
+                        QsPrimaryButton(
+                          label: 'كمّل المسودة',
+                          icon: Icons.edit_note_rounded,
+                          onPressed: () {
+                            if (_acceptTap()) widget.onContinueDraft!();
+                          },
+                        ),
                     ],
                   ),
                 ),
@@ -409,8 +516,9 @@ class _QuizCreationChooserScreenState extends State<QuizCreationChooserScreen> {
               Text(
                 'طرق الاستخراج والتوليد مقفولة لحد ما شغل الملف يخلص، '
                 'عشان أسئلته ما تنزلش فوق شغل بدأته في طريقة تانية. '
-                'تقدر تكمّل المسودة أو تكتب يدويًا، وخلي بالك إن '
-                'أسئلة الملف هتنزل مكان الأسئلة الحالية لما تخلص.',
+                '${widget.restorableDraftTitle != null && widget.onRestoreDraft != null ? 'تقدر تكمّل المسودة أو تستعيد المحفوظة أو تكتب يدويًا' : 'تقدر تكمّل المسودة أو تكتب يدويًا'}'
+                '، وخلي بالك إن أسئلة الملف هتنزل مكان الأسئلة '
+                'الحالية لما تخلص.',
                 style: QsType.micro(t).copyWith(height: 1.55),
               ),
             ],
@@ -439,6 +547,7 @@ class _MethodCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.qs;
     final enabled = onTap != null;
+    final shownFileName = quizCreationLabelText(fileName);
     return QsPressable(
       borderRadius: QsRadius.tile,
       onTap: onTap,
@@ -477,10 +586,10 @@ class _MethodCard extends StatelessWidget {
                       method.subtitle,
                       style: QsType.micro(t).copyWith(height: 1.55),
                     ),
-                    if (fileName.trim().isNotEmpty) ...[
+                    if (shownFileName.isNotEmpty) ...[
                       const SizedBox(height: 5),
                       Text(
-                        'آخر ملف: ${fileName.trim()}',
+                        'آخر ملف: $shownFileName',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: QsType.micro(t).copyWith(
@@ -533,6 +642,8 @@ class _RunningFileCard extends StatelessWidget {
     // the chooser down with it.
     final percent =
         progress.isFinite ? (progress.clamp(0.0, 1.0) * 100).round() : 0;
+    final shownFileName = quizCreationLabelText(fileName);
+    final shownNote = quizCreationMemberText(note, fallback: '');
     return QsCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -547,17 +658,17 @@ class _RunningFileCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      fileName.trim().isEmpty
+                      shownFileName.isEmpty
                           ? 'بيتقرأ الملف دلوقتي'
-                          : fileName.trim(),
+                          : shownFileName,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: QsType.cardTitle(t),
                     ),
                     const SizedBox(height: 3),
                     Text(
-                      note?.trim().isNotEmpty == true
-                          ? note!.trim()
+                      shownNote.isNotEmpty
+                          ? shownNote
                           : 'الشغل شغال على الخادم، والأسئلة هتنزل في '
                               'المسودة أول ما تخلص.',
                       style: QsType.small(t).copyWith(height: 1.6),
@@ -690,7 +801,8 @@ class _RestorableDraftCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final shown = title.trim().isEmpty ? 'مسودة من غير اسم' : title.trim();
+    final cleanTitle = quizCreationLabelText(title);
+    final shown = cleanTitle.isEmpty ? 'مسودة من غير اسم' : cleanTitle;
     return QsCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -711,8 +823,8 @@ class _RestorableDraftCard extends StatelessWidget {
                     const SizedBox(height: 3),
                     Text(
                       '«$shown» — '
-                      '${quizRestorableDraftCountLabel(questions)}. '
-                      'تكمّل من مكان ما وقفت؟',
+                      '${quizRestorableDraftCountLabel(questions)}.'
+                      '${onRestore != null ? ' تكمّل من مكان ما وقفت؟' : ' لو بدأت من جديد هتتمسح من الجهاز.'}',
                       maxLines: 3,
                       overflow: TextOverflow.ellipsis,
                       style: QsType.small(t).copyWith(height: 1.6),
@@ -727,10 +839,11 @@ class _RestorableDraftCard extends StatelessWidget {
             children: [
               if (onRestore != null)
                 Expanded(
+                  // No spinner here: restore is not the work in
+                  // flight, the discard beside it is. It only closes.
                   child: QsPrimaryButton(
                     label: 'استعدها',
                     icon: Icons.restore_rounded,
-                    busy: busy,
                     onPressed: busy ? null : onRestore,
                   ),
                 ),
@@ -739,7 +852,7 @@ class _RestorableDraftCard extends StatelessWidget {
               if (onDiscard != null)
                 Expanded(
                   child: QsGhostButton(
-                    label: 'ابدأ من جديد',
+                    label: busy ? 'بيتمسح...' : 'ابدأ من جديد',
                     icon: Icons.delete_outline_rounded,
                     onPressed: busy ? null : () => onDiscard!(),
                   ),
@@ -800,6 +913,15 @@ class _AiSourceScreenFrameState extends State<_AiSourceScreenFrame> {
   /// route happens to be on top then.
   bool _handedBack = false;
 
+  /// A result that arrived while another route (a dialog, a picker)
+  /// sat on top of this page. It used to be dropped on the floor:
+  /// the panel calls back exactly once, so the questions vanished
+  /// and the maker was left on a finished page with nothing landed.
+  /// It is held here and handed back the moment this route is the
+  /// current one again.
+  QuizAiGenerationResult? _pendingHandBack;
+  Timer? _pendingHandBackTimer;
+
   @override
   void didUpdateWidget(_AiSourceScreenFrame oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -809,18 +931,51 @@ class _AiSourceScreenFrameState extends State<_AiSourceScreenFrame> {
     if (oldWidget.aiTitleLocked != widget.aiTitleLocked) {
       _aiTitleLocked = widget.aiTitleLocked;
     }
+    // A different source reusing this frame's state is a new page in
+    // everything but identity: the previous source's handed-back
+    // latch (and any result still held for it) must not swallow the
+    // new source's questions.
+    if (oldWidget.source != widget.source) {
+      _handedBack = false;
+      _pendingHandBack = null;
+      _pendingHandBackTimer?.cancel();
+      _pendingHandBackTimer = null;
+      _aiTitleLocked = widget.aiTitleLocked;
+    }
+  }
+
+  @override
+  void dispose() {
+    _pendingHandBackTimer?.cancel();
+    super.dispose();
   }
 
   bool get _lockedNow => widget.readAiTitleLocked?.call() ?? _aiTitleLocked;
 
   void _handBack(GeneratedQuizResult result, String sourceLabel) {
     if (_handedBack || !mounted) return;
+    // First result wins; a duplicate callback cannot replace the
+    // questions already waiting to land.
+    _pendingHandBack ??= (result: result, sourceLabel: sourceLabel);
+    _tryHandBack();
+    if (!_handedBack && _pendingHandBack != null) {
+      _pendingHandBackTimer ??=
+          Timer.periodic(const Duration(milliseconds: 250), (_) {
+        _tryHandBack();
+      });
+    }
+  }
+
+  void _tryHandBack() {
+    if (_handedBack || !mounted) return;
+    final pending = _pendingHandBack;
+    if (pending == null) return;
     if (!(ModalRoute.of(context)?.isCurrent ?? false)) return;
     _handedBack = true;
-    Navigator.of(context).pop<QuizAiGenerationResult>((
-      result: result,
-      sourceLabel: sourceLabel,
-    ));
+    _pendingHandBack = null;
+    _pendingHandBackTimer?.cancel();
+    _pendingHandBackTimer = null;
+    Navigator.of(context).pop<QuizAiGenerationResult>(pending);
   }
 
   void _toggleAiTitle() {
@@ -1006,7 +1161,7 @@ class QuizVoiceGenerationScreen extends StatelessWidget {
 /// any other method on it. Back — the header's arrow or the system
 /// gesture — returns to the method chooser with the draft preserved,
 /// instead of leaving the creator altogether.
-class QuizManualCreatorScreen extends StatelessWidget {
+class QuizManualCreatorScreen extends StatefulWidget {
   const QuizManualCreatorScreen({
     super.key,
     required this.onBackToChooser,
@@ -1017,13 +1172,40 @@ class QuizManualCreatorScreen extends StatelessWidget {
   final Widget child;
 
   @override
+  State<QuizManualCreatorScreen> createState() =>
+      _QuizManualCreatorScreenState();
+}
+
+class _QuizManualCreatorScreenState extends State<QuizManualCreatorScreen> {
+  Timer? _backGuardTimer;
+  bool _backGuarded = false;
+
+  @override
+  void dispose() {
+    _backGuardTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     return PopScope<void>(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) onBackToChooser();
+        if (didPop || _backGuarded) return;
+        // One back fumble, one trip to the chooser: a second system
+        // back landing during the switch used to invoke the return
+        // again on a screen that was already leaving. The guard is
+        // the chooser's own tap window, so a refused return (the
+        // creator is mid-save and says so) can be retried at once
+        // after it, never trapped.
+        _backGuarded = true;
+        _backGuardTimer?.cancel();
+        _backGuardTimer = Timer(quizCreationTapGuardWindow, () {
+          _backGuarded = false;
+        });
+        widget.onBackToChooser();
       },
-      child: child,
+      child: widget.child,
     );
   }
 }

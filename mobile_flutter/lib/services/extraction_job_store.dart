@@ -118,7 +118,13 @@ class ExtractionJobStore {
     String extractionMode = 'literal',
     String idempotencyKey = '',
   }) async {
-    if (jobId.trim().isEmpty || memberId.trim().isEmpty) return;
+    // read() drops an id past 512 as corrupt, so storing one only
+    // writes a slot the next opening deletes unread.
+    if (jobId.trim().isEmpty ||
+        jobId.trim().length > 512 ||
+        memberId.trim().isEmpty) {
+      return;
+    }
     // Never throw into the flow that just paid for the job: a storage
     // failure here is exactly the loss this store exists to prevent,
     // and crashing the caller on top of it helps nobody.
@@ -253,6 +259,7 @@ class ExtractionJobStore {
     // candidate is not a key worth storing either.
     if (memberId.trim().isEmpty ||
         fingerprint.trim().isEmpty ||
+        fingerprint.length > 4096 ||
         candidate.trim().isEmpty) {
       return candidate.trim();
     }
@@ -270,7 +277,10 @@ class ExtractionJobStore {
               _scalarText(decoded['fingerprint']) == fingerprint &&
               !_isExpired(decoded['saved_at_ms'])) {
             final key = _scalarText(decoded['key']).trim();
-            if (key.isNotEmpty) return key;
+            // A key far beyond any this app mints is corrupt; the
+            // worker never accepted it, so replacing it cannot
+            // duplicate a job that exists.
+            if (key.isNotEmpty && key.length <= 512) return key;
           }
         } catch (_) {
           // A broken attempt is replaced below, never trusted.
@@ -308,14 +318,24 @@ class ExtractionJobStore {
     required String idempotencyKey,
     required String jobId,
   }) async {
-    if (memberId.trim().isEmpty || jobId.trim().isEmpty) return;
+    if (memberId.trim().isEmpty ||
+        jobId.trim().isEmpty ||
+        jobId.trim().length > 512) {
+      return;
+    }
     try {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(attemptKeyFor(memberId));
       if (raw == null) return;
       final decoded = jsonDecode(raw);
       if (decoded is! Map ||
-          _scalarText(decoded['key']).trim() != idempotencyKey.trim()) {
+          _scalarText(decoded['key']).trim() != idempotencyKey.trim() ||
+          // Rewriting a slot whose fingerprint/timestamp no longer
+          // reads would destroy the very identity a retry matches
+          // on, minting a second paid job for the same file. Leave
+          // such a slot exactly as found instead.
+          _scalarText(decoded['fingerprint']).isEmpty ||
+          _isExpired(decoded['saved_at_ms'])) {
         return;
       }
       // Rebuild from the known fields only: spreading the stored
@@ -330,6 +350,80 @@ class ExtractionJobStore {
           'job_id': jobId.trim(),
         }),
       );
+    } catch (_) {}
+  }
+
+  /// The job this attempt already created, when the stored attempt
+  /// for exactly this file is fresh and bound to one.
+  ///
+  /// A retry that finds a bound job must watch that job, not upload
+  /// the file again: the upload is a second file use for work the
+  /// member already paid for, even when the worker dedupes the
+  /// create behind the same idempotency key.
+  Future<String?> boundAttemptJobId({
+    required String memberId,
+    required String fingerprint,
+  }) =>
+      _serialized(() => _boundAttemptJobId(
+            memberId: memberId,
+            fingerprint: fingerprint,
+          ));
+
+  Future<String?> _boundAttemptJobId({
+    required String memberId,
+    required String fingerprint,
+  }) async {
+    if (memberId.trim().isEmpty || fingerprint.trim().isEmpty) return null;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(attemptKeyFor(memberId));
+      if (raw == null || raw.trim().isEmpty) return null;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map ||
+          _scalarText(decoded['fingerprint']) != fingerprint ||
+          _isExpired(decoded['saved_at_ms'])) {
+        return null;
+      }
+      final jobId = _scalarText(decoded['job_id']).trim();
+      return jobId.isEmpty || jobId.length > 512 ? null : jobId;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Retires an attempt that never created a job, matched by its key.
+  ///
+  /// A definitive create refusal (the day's uses spent, a validation
+  /// refusal, an ended session) created nothing, so keeping its key
+  /// only risks the worker replaying that refusal under the same
+  /// idempotency key when the member retries after upgrading or the
+  /// limit resets. A bound attempt is never touched here: its job
+  /// exists and a retry must reuse it.
+  Future<void> clearUnboundAttempt({
+    required String memberId,
+    required String idempotencyKey,
+  }) =>
+      _serialized(() => _clearUnboundAttempt(
+            memberId: memberId,
+            idempotencyKey: idempotencyKey,
+          ));
+
+  Future<void> _clearUnboundAttempt({
+    required String memberId,
+    required String idempotencyKey,
+  }) async {
+    if (memberId.trim().isEmpty || idempotencyKey.trim().isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(attemptKeyFor(memberId));
+      if (raw == null) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map ||
+          _scalarText(decoded['key']).trim() != idempotencyKey.trim() ||
+          _scalarText(decoded['job_id']).trim().isNotEmpty) {
+        return;
+      }
+      await prefs.remove(attemptKeyFor(memberId));
     } catch (_) {}
   }
 
