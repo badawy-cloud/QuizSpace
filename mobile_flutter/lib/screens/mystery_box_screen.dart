@@ -1,5 +1,6 @@
-// «صندوق الغموض» — one chest a day, a seven-day cycle that pays more the
-// longer the streak runs, and the server owns all of it: the app asks for
+// «صندوق الغموض» — one chest ever per account (owner's ruling; the
+// seven-day table below is the server's cycle table the claim pays from),
+// and the server owns all of it: the app asks for
 // the claim and shows what came back. There is no pre-read for today's day
 // in the cycle, so before the claim the strip is labelled as the cycle and
 // its prizes — never as «يومك النهاردة». The numbers below are the same
@@ -19,12 +20,29 @@ import '../design/qs_chest_frames.dart';
 import '../design/qs_game_type.dart';
 import '../design/qs_game_widgets.dart';
 import '../design/qs_motion.dart';
+import '../design/qs_plural.dart';
 import '../design/qs_tokens.dart';
 import '../models/reward_models.dart';
 
 /// The seven-day cycle, exactly as public.mobile_claim_daily_gift pays it.
 const List<int> mysteryBoxPoints = [10, 15, 20, 25, 35, 50, 100];
 const List<int> mysteryBoxCoins = [20, 25, 35, 45, 60, 80, 150];
+
+/// Index into the seven-day table for a server/preview [day]. A day the
+/// table does not know (0, negative, past the cycle) reads the nearest
+/// rung instead of indexing past the list.
+int mysteryBoxTableIndex(int day) => (day - 1).clamp(0, 6);
+
+/// The paid line naming only the amounts that actually arrived, each with
+/// its correct Arabic count word: a box that paid coins alone never
+/// claims «و0 خبرة». Both zero is the caller's separate honest note.
+String mysteryBoxPaidNote(int coins, int points) {
+  final parts = <String>[
+    if (coins > 0) '$coins ${arabicCoins(coins)}',
+    if (points > 0) '$points ${arabicXp(points)}',
+  ];
+  return 'فتحت الصندوق: ${parts.join(' و')}.';
+}
 
 class MysteryBoxScreen extends StatefulWidget {
   const MysteryBoxScreen(
@@ -179,9 +197,7 @@ class _MysteryBoxScreenState extends State<MysteryBoxScreen>
     });
     // Anticipation runs beside the server ask, never instead of it.
     if (!qsReduceMotion(context)) {
-      unawaited(_anticipation
-          .forward(from: 0)
-          .then((_) {}, onError: (_) {}));
+      unawaited(_anticipation.forward(from: 0).then((_) {}, onError: (_) {}));
     }
     try {
       final result = await widget.repository.claimDailyGift();
@@ -194,7 +210,7 @@ class _MysteryBoxScreenState extends State<MysteryBoxScreen>
             ? 'الصندوق ده اتفتح خلاص، مرة واحدة بس لكل حساب.'
             : coins == 0 && points == 0
                 ? 'اتفتح الصندوق، بس ما وصلش مبلغ جايزة في الرد. راجع رصيدك.'
-                : 'فتحت الصندوق: $coins عملة و$points خبرة.';
+                : mysteryBoxPaidNote(coins, points);
         if (result.claimed && result.dayNumber >= 1 && result.dayNumber <= 7) {
           final day = result.dayNumber - 1;
           // Coins may legitimately be higher than the table because a VIP tier
@@ -203,7 +219,7 @@ class _MysteryBoxScreenState extends State<MysteryBoxScreen>
           if (mysteryBoxPoints[day] != result.points ||
               result.coins < mysteryBoxCoins[day]) {
             _drift = 'أرقام السلسلة في التطبيق مش مطابقة للسيرفر '
-                '(السيرفر دفع $coins عملة و$points خبرة في اليوم ${result.dayNumber}).';
+                '(السيرفر دفع $coins ${arabicCoins(coins)} و$points ${arabicXp(points)} في اليوم ${result.dayNumber}).';
           }
         }
       });
@@ -215,10 +231,9 @@ class _MysteryBoxScreenState extends State<MysteryBoxScreen>
       // 5xx/truncated reply, or an unknown error after the ask — may
       // already be recorded and paid, so this visit locks instead of
       // offering a second ask; leaving and re-entering is the retry.
-      final uncertain =
-          (error is OfflineNetworkException && error.ambiguous) ||
-              (error is MobileSessionException && error.transient) ||
-              error is! MobileSessionException;
+      final uncertain = (error is OfflineNetworkException && error.ambiguous) ||
+          (error is MobileSessionException && error.transient) ||
+          error is! MobileSessionException;
       final refusal =
           error is MobileSessionException ? error.message.trim() : '';
       setState(() {
@@ -240,7 +255,8 @@ class _MysteryBoxScreenState extends State<MysteryBoxScreen>
       return QsGameStartScreen(
         logo: const QsMysteryBoxLogo(size: 96),
         title: 'صندوق الغموض',
-        howTo: 'صندوق واحد بس لكل حساب، والسيرفر هو اللي بيحدد اللي جواه ويصرفه.',
+        howTo:
+            'صندوق واحد بس لكل حساب، والسيرفر هو اللي بيحدد اللي جواه ويصرفه.',
         playPolicy: QsGamePolicy.oneShotGames,
         stats: const [
           QsGameStartStat(
@@ -270,20 +286,16 @@ class _MysteryBoxScreenState extends State<MysteryBoxScreen>
     // A prize is never negative: a malformed amount renders as zero,
     // never as «+-50». A claimed box that paid nothing in the reply
     // gets no prize panel and no celebration — only the honest note.
-    final paidCoins =
-        (paid != null && paid.coins > 0) ? paid.coins : 0;
-    final paidPoints =
-        (paid != null && paid.points > 0) ? paid.points : 0;
+    final paidCoins = (paid != null && paid.coins > 0) ? paid.coins : 0;
+    final paidPoints = (paid != null && paid.points > 0) ? paid.points : 0;
     final showPrize = widget.previewClaimed ||
-        (paid != null &&
-            paid.claimed &&
-            (paidCoins > 0 || paidPoints > 0));
+        (paid != null && paid.claimed && (paidCoins > 0 || paidPoints > 0));
     final points = (paid != null && paid.claimed)
         ? paidPoints
-        : mysteryBoxPoints[(day - 1).clamp(0, 6)];
+        : mysteryBoxPoints[mysteryBoxTableIndex(day)];
     final coins = (paid != null && paid.claimed)
         ? paidCoins
-        : mysteryBoxCoins[(day - 1).clamp(0, 6)];
+        : mysteryBoxCoins[mysteryBoxTableIndex(day)];
     return QsPaper(
       child: Stack(
         children: [
@@ -405,9 +417,6 @@ class _MysteryBoxScreenState extends State<MysteryBoxScreen>
                     coins: coins,
                     points: points,
                     day: _dayKnown ? day : null,
-                    streak: (paid != null && paid.claimed && paid.streak > 0)
-                        ? paid.streak
-                        : null,
                   ),
                 ),
                 const SizedBox(height: QsSpace.md),
@@ -464,15 +473,11 @@ class _MysteryBoxScreenState extends State<MysteryBoxScreen>
 /// A capture preview shows the table's numbers for its day instead.
 class _PrizePanel extends StatelessWidget {
   const _PrizePanel(
-      {required this.coins,
-      required this.points,
-      required this.day,
-      required this.streak});
+      {required this.coins, required this.points, required this.day});
 
   final int coins;
   final int points;
   final int? day;
-  final int? streak;
 
   @override
   Widget build(BuildContext context) {
@@ -499,11 +504,28 @@ class _PrizePanel extends StatelessWidget {
             ],
           ),
           const SizedBox(height: QsSpace.md),
+          // Only amounts that arrived are shown (a coins-only box never
+          // prints «+0 خبرة»), and each shrinks to its share of the row
+          // instead of overflowing on an absurd server amount.
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceAround,
             children: [
-              _PrizeNumber(label: 'عملات', value: coins, color: g.brick),
-              _PrizeNumber(label: 'خبرة', value: points, color: g.success),
+              if (coins > 0)
+                Flexible(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: _PrizeNumber(
+                        label: 'عملات', value: coins, color: g.brick),
+                  ),
+                ),
+              if (points > 0)
+                Flexible(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: _PrizeNumber(
+                        label: 'خبرة', value: points, color: g.success),
+                  ),
+                ),
             ],
           ),
           const SizedBox(height: QsSpace.sm),

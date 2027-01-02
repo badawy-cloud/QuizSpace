@@ -58,6 +58,59 @@ class MemoryGameScreen extends StatefulWidget {
 
 enum _Phase { start, playing, finished }
 
+/// One number out of the raw stars award map. The map is untyped server
+/// payload: numbers may arrive as strings, and a bare `as num?` cast (or
+/// `toInt()` on NaN/Infinity) throws inside setState and takes the whole
+/// payout panel down. Anything that is not a finite number reads as
+/// absent; an absurd magnitude is clamped (sign kept, so a negative
+/// total still reads as broken rather than as a printed balance).
+int? memoryAwardInt(Object? value) {
+  final number = switch (value) {
+    num n => n.toDouble(),
+    String text => double.tryParse(text.trim()),
+    _ => null,
+  };
+  if (number == null || !number.isFinite) return null;
+  return number.clamp(-999999999, 999999999).toInt();
+}
+
+/// What a refused claim says here. Level games play and pay with no cap
+/// (owner's ruling), so neither a daily-limit nor a one-shot-ever reason
+/// may ever be worded as a lockout on this screen.
+String memoryRefusalCopy(MiniGamePlay play) {
+  if (play.reason == 'daily_limit' || play.reason == 'already_claimed_ever') {
+    return 'المكافأة ماتسجلتش المرة دي، بس اللعب مفتوح على طول وتقدر تحاول تاني.';
+  }
+  return play.refusalNote ??
+      'الجولة ماتسجلتش المرة دي، وتقدر تلعب تاني على طول.';
+}
+
+/// Card width for the board: the narrower of the width share and the
+/// height share, capped so a medallion stays card-sized. Degenerate
+/// constraints (a sliver of split-screen, a non-finite measure) yield
+/// zero instead of a negative/NaN size that throws in layout.
+double memoryCardWidth({
+  required double maxWidth,
+  required double maxHeight,
+  required int columns,
+  required int rows,
+  required double ratio,
+  double gap = 8,
+}) {
+  if (!maxWidth.isFinite ||
+      !maxHeight.isFinite ||
+      !ratio.isFinite ||
+      columns <= 0 ||
+      rows <= 0 ||
+      ratio <= 0) {
+    return 0;
+  }
+  final byWidth = (maxWidth - gap * (columns - 1)) / columns;
+  final byHeight = (maxHeight - gap * (rows - 1)) / rows;
+  final width = math.min(byWidth, math.min(byHeight / ratio, 132.0));
+  return width.isFinite && width > 0 ? width : 0;
+}
+
 /// The device's copy of the highest cleared level, so the ladder opens at
 /// the right rung offline or signed out. The server's read wins when it
 /// answers; the two are combined by taking the higher.
@@ -113,6 +166,23 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
   Timer? _timer;
   Timer? _flipBackTimer;
 
+  /// The account this visit's ladder/board belongs to. A switch while the
+  /// screen is open must neither show the previous account's cleared
+  /// ladder (unlocking rungs the new account never cleared) nor let its
+  /// board settle onto the new account.
+  String? _seenUid;
+  StreamSubscription<dynamic>? _authSub;
+
+  /// Bumped on every account reset so a progress read started for the old
+  /// account cannot land on the new one's ladder.
+  int _progressGeneration = 0;
+
+  /// Whether the start screen may still auto-select the next uncleared
+  /// level once progress lands. False when the caller named a level;
+  /// true again after an account switch (the caller's level was the old
+  /// account's continue point).
+  bool _autoSelectLevel = true;
+
   String? get _uid {
     try {
       return widget.repository.currentUser?.uid;
@@ -120,9 +190,6 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
       return null;
     }
   }
-
-  /// This account's cache key for [base]; progress never crosses accounts.
-  String _cacheKey(String base) => gameProgressCacheKey(base, _uid);
 
   /// The key for a [uid] captured earlier — null stays the guest key
   /// even if someone has signed in since the capture.
@@ -136,12 +203,85 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
   void initState() {
     super.initState();
     _level = memoryLevelSpec(widget.initialLevel ?? 1).level;
+    _autoSelectLevel = widget.initialLevel == null;
+    _seenUid = _uid;
+    _watchAccount();
     // Total by construction: every read inside is fail-soft.
     unawaited(_loadProgress());
   }
 
+  void _watchAccount() {
+    try {
+      _authSub = widget.repository.authChanges.listen(
+        (user) {
+          final uid = user?.uid;
+          if (uid == _seenUid) return;
+          _seenUid = uid;
+          if (!mounted) return;
+          setState(_resetAccountState);
+          unawaited(_loadProgress());
+        },
+        onError: (_) {},
+      );
+    } catch (_) {
+      // Firebase not ready yet (cold start, tests): no stream to watch;
+      // the deal/settle guards still pin payout to the dealing account.
+      _authSub = null;
+    }
+  }
+
+  /// Field-level reset for a new account/repository. The caller wraps it
+  /// in setState when needed (didUpdateWidget already rebuilds).
+  void _resetAccountState() {
+    _timer?.cancel();
+    _flipBackTimer?.cancel();
+    _progressGeneration++;
+    // A settle still in flight for the old board must not write its
+    // notes (or clear the busy flag) over the new account's screen.
+    _deals++;
+    _phase = _Phase.start;
+    _level = 1;
+    _cleared = 0;
+    _progressKnown = false;
+    _levelTouched = false;
+    _autoSelectLevel = true;
+    _deck = const [];
+    _faceUp.clear();
+    _matchedPairs = 0;
+    _combo = 1;
+    _bestCombo = 1;
+    _score = 0;
+    _secondsLeft = 0;
+    _locked = false;
+    _won = false;
+    _feedback = null;
+    _runTicket = null;
+    _dealUid = null;
+    _dealRepository = null;
+    _settled = false;
+    _awarding = false;
+    _play = null;
+    _claimNote = null;
+    _starsAwarded = null;
+    _totalStars = null;
+    _starsNote = null;
+  }
+
+  @override
+  void didUpdateWidget(MemoryGameScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.repository, widget.repository)) {
+      unawaited(_authSub?.cancel() ?? Future<void>.value());
+      _seenUid = _uid;
+      _resetAccountState();
+      _watchAccount();
+      unawaited(_loadProgress());
+    }
+  }
+
   @override
   void dispose() {
+    unawaited(_authSub?.cancel() ?? Future<void>.value());
     _timer?.cancel();
     _flipBackTimer?.cancel();
     super.dispose();
@@ -156,6 +296,7 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
     // sign-in change mid-read must not land the old account's ladder
     // (or its cache copy) on the new account.
     final uid = _uid;
+    final generation = _progressGeneration;
     final repository = widget.repository;
     var cleared = 0;
     var known = false;
@@ -180,22 +321,21 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
     } catch (_) {
       // Signed out or offline: the cache (or level one) carries the ladder.
     }
-    if (!mounted || _uid != uid) return;
+    if (!mounted || _uid != uid || generation != _progressGeneration) return;
     setState(() {
       if (cleared > _cleared) _cleared = cleared.clamp(0, memoryLevels.length);
       _progressKnown = _progressKnown || known;
-      if (widget.initialLevel == null &&
-          !_levelTouched &&
-          _phase == _Phase.start) {
+      if (_autoSelectLevel && !_levelTouched && _phase == _Phase.start) {
         _level = _unlocked;
       }
     });
   }
 
   void _saveCleared() {
-    // Captured now, not after the prefs await: an account switch in
-    // between must not write this clear into the next account's copy.
-    final key = _cacheKey(_clearedCacheKey);
+    // Keyed to the account that dealt the board, not whoever is signed
+    // in by the time the write lands: a switch in between must not
+    // write this clear into the next account's copy.
+    final key = _cacheKeyFor(_clearedCacheKey, _dealUid);
     final cleared = _cleared;
     // Total by construction: a cache that cannot be written only means
     // the next visit asks the server again.
@@ -213,10 +353,11 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
     // A stale tap landing after the deal must not re-aim the board
     // being played (its spec, its settle level) at another rung.
     if (_phase != _Phase.start) return;
-    if (level > _unlocked && level != _level) return;
+    final clamped = memoryLevelSpec(level).level;
+    if (clamped > _unlocked && clamped != _level) return;
     setState(() {
       _levelTouched = true;
-      _level = level;
+      _level = clamped;
     });
   }
 
@@ -337,7 +478,7 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
         if (play.ok) {
           _play = play;
         } else {
-          _claimNote = _refusalCopy(play);
+          _claimNote = memoryRefusalCopy(play);
         }
       } else {
         final error = settlement.playError;
@@ -352,8 +493,15 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
             award['queued_offline'] == 'true') {
           _starsNote = 'نجومك محفوظة على الجهاز، وهتتزامن أول ما النت يرجع.';
         } else {
-          _starsAwarded = _awardInt(award['stars_awarded']) ?? 0;
-          final total = _awardInt(award['total_stars']);
+          final awarded = memoryAwardInt(award['stars_awarded']);
+          if (awarded == null) {
+            // The award answered without saying how many stars it paid:
+            // unknown is not zero, so never print «مفيش نجوم جديدة».
+            _starsNote = 'ما وصلش تأكيد بعدد النجوم في الرد، راجع رصيدك.';
+          } else {
+            _starsAwarded = awarded;
+          }
+          final total = memoryAwardInt(award['total_stars']);
           // A negative balance is a broken payload, not a number to
           // print: unknown total, omitted like a missing one.
           _totalStars = (total == null || total < 0) ? null : total;
@@ -367,32 +515,6 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
       }
       _awarding = false;
     });
-  }
-
-  /// One number out of the raw stars award map. The map is untyped
-  /// server payload: numbers may arrive as strings, and a bare
-  /// `as num?` cast (or `toInt()` on NaN/Infinity) throws inside
-  /// setState and takes the whole payout panel down. Anything that
-  /// is not a finite number reads as absent.
-  static int? _awardInt(Object? value) {
-    final number = switch (value) {
-      num n => n.toDouble(),
-      String text => double.tryParse(text.trim()),
-      _ => null,
-    };
-    if (number == null || !number.isFinite) return null;
-    return number.toInt();
-  }
-
-  /// What a refused claim says here. The shared refusal copy still knows
-  /// a daily-limit sentence from before the unlimited ruling; a level
-  /// game never shows it.
-  String _refusalCopy(MiniGamePlay play) {
-    if (play.reason == 'daily_limit') {
-      return 'المكافأة ماتسجلتش المرة دي، بس اللعب مفتوح على طول وتقدر تحاول تاني.';
-    }
-    return play.refusalNote ??
-        'الجولة ماتسجلتش المرة دي، وتقدر تلعب تاني على طول.';
   }
 
   void _tap(int index) {
@@ -654,12 +776,14 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
                     // height decides once the board is the thing filling the
                     // page. Capped, because a medallion the size of a hand is
                     // not a better card than a medallion the size of a card.
-                    final byWidth =
-                        (constraints.maxWidth - gap * (columns - 1)) / columns;
-                    final byHeight =
-                        (constraints.maxHeight - gap * (rows - 1)) / rows;
-                    final width =
-                        math.min(byWidth, math.min(byHeight / ratio, 132.0));
+                    final width = memoryCardWidth(
+                      maxWidth: constraints.maxWidth,
+                      maxHeight: constraints.maxHeight,
+                      columns: columns,
+                      rows: rows,
+                      ratio: ratio,
+                      gap: gap,
+                    );
                     final height = width * ratio;
                     return Wrap(
                       spacing: gap,

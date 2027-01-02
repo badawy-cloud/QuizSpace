@@ -41,6 +41,18 @@ const List<WheelSlice> wheelSlices = [
   WheelSlice(label: '+60 XP', tone: 3),
 ];
 
+/// Whether a failed ask may already have spent the one spin: an ambiguous
+/// timeout, a transient (5xx/truncated) reply, or any error that is not a
+/// judged session refusal — e.g. the reply broke while being read after
+/// the server had already paid. Those lock this visit instead of offering
+/// a second ask; a plain refusal (offline pre-check, account changed, the
+/// server saying no) never spent the spin and stays retryable. Same rule
+/// the mystery box already applies.
+bool luckyWheelAskIsUncertain(Object error) =>
+    (error is OfflineNetworkException && error.ambiguous) ||
+    (error is MobileSessionException && error.transient) ||
+    error is! MobileSessionException;
+
 class LuckyWheelScreen extends StatefulWidget {
   const LuckyWheelScreen({super.key, this.spin, this.restingIndex = 0});
 
@@ -83,6 +95,8 @@ class _LuckyWheelScreenState extends State<LuckyWheelScreen>
 
   @override
   void dispose() {
+    // The curved animation listens to the controller; release it first.
+    if (_turn case final CurvedAnimation curved) curved.dispose();
     _controller.dispose();
     _anticipation.dispose();
     super.dispose();
@@ -113,7 +127,9 @@ class _LuckyWheelScreenState extends State<LuckyWheelScreen>
     // Anticipation runs beside the server ask, never instead of it: the
     // server still rolls first, the dip is only the wheel gathering itself.
     if (!qsReduceMotion(context)) {
-      unawaited(_anticipation.forward(from: 0));
+      // Leaving mid-dip cancels the ticker; that cancellation is not an
+      // error worth reporting.
+      unawaited(_anticipation.forward(from: 0).then((_) {}, onError: (_) {}));
     }
     LuckyWheelResult result;
     try {
@@ -122,8 +138,7 @@ class _LuckyWheelScreenState extends State<LuckyWheelScreen>
       if (!mounted) return;
       // A truncated/5xx reply is as unknown as an ambiguous timeout:
       // the claim may have landed before the answer was lost.
-      final uncertain = (error is OfflineNetworkException && error.ambiguous) ||
-          (error is MobileSessionException && error.transient);
+      final uncertain = luckyWheelAskIsUncertain(error);
       setState(() {
         _asking = false;
         _uncertain = uncertain;
@@ -469,20 +484,35 @@ class _PrizePanel extends StatelessWidget {
               mainAxisAlignment: MainAxisAlignment.spaceAround,
               children: [
                 if (result.coinsAwarded > 0)
-                  _PrizeNumber(
-                      label: 'عملات',
-                      value: result.coinsAwarded,
-                      color: g.brick),
+                  Flexible(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: _PrizeNumber(
+                          label: 'عملات',
+                          value: result.coinsAwarded,
+                          color: g.brick),
+                    ),
+                  ),
                 if (result.pointsAwarded > 0)
-                  _PrizeNumber(
-                      label: 'خبرة',
-                      value: result.pointsAwarded,
-                      color: g.success),
+                  Flexible(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: _PrizeNumber(
+                          label: 'خبرة',
+                          value: result.pointsAwarded,
+                          color: g.success),
+                    ),
+                  ),
                 if (result.starsAwarded > 0)
-                  _PrizeNumber(
-                      label: 'نجوم',
-                      value: result.starsAwarded,
-                      color: g.brass),
+                  Flexible(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: _PrizeNumber(
+                          label: 'نجوم',
+                          value: result.starsAwarded,
+                          color: g.brass),
+                    ),
+                  ),
               ],
             )
           else
@@ -523,6 +553,12 @@ class _PrizeNumberState extends State<_PrizeNumber> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) setState(() => _shown = widget.value);
     });
+  }
+
+  @override
+  void didUpdateWidget(_PrizeNumber oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.value != widget.value) _shown = widget.value;
   }
 
   @override

@@ -7,10 +7,37 @@
 /// Finite double or null: NaN/Infinity (numeric or the strings "NaN" /
 /// "Infinity" / "1e400") must never reach toInt()/floor(), which throw
 /// on them and would take the whole balance/shelf read down.
+/// Arabic-Indic (٠-٩) and Eastern Arabic (۰-۹) digits, the Arabic
+/// decimal separator (٫) and thousands separators (٬, commas, spaces)
+/// all read as the number they plainly are: a balance the server
+/// formatted for an Arabic reader must not parse as zero.
+String _normalizeNumerals(String text) {
+  final buffer = StringBuffer();
+  for (final rune in text.trim().runes) {
+    if (rune >= 0x0660 && rune <= 0x0669) {
+      buffer.writeCharCode(0x30 + rune - 0x0660);
+    } else if (rune >= 0x06F0 && rune <= 0x06F9) {
+      buffer.writeCharCode(0x30 + rune - 0x06F0);
+    } else if (rune == 0x066B) {
+      buffer.write('.');
+    } else if (rune == 0x066C || rune == 0x2C || rune == 0x5F) {
+      // Thousands separator: grouping only, never a decimal point.
+      continue;
+    } else if (rune == 0x20 || rune == 0xA0) {
+      continue;
+    } else {
+      buffer.writeCharCode(rune);
+    }
+  }
+  return buffer.toString();
+}
+
 double? _finiteDouble(dynamic value) {
   final parsed = value is num
       ? value.toDouble()
-      : double.tryParse('${value ?? ''}'.trim());
+      : value is String
+          ? double.tryParse(_normalizeNumerals(value))
+          : null;
   return (parsed == null || !parsed.isFinite) ? null : parsed;
 }
 
@@ -18,8 +45,6 @@ int _intValue(dynamic value) => _finiteDouble(value)?.toInt() ?? 0;
 
 int? _intOrNull(dynamic value) =>
     value == null ? null : _finiteDouble(value)?.toInt();
-
-double _doubleValue(dynamic value) => _finiteDouble(value) ?? 0;
 
 /// Balances, awards and prices are never negative: a malformed row
 /// reading -50 coins or a -20-coin price must not render as a real
@@ -29,22 +54,48 @@ int _nonNegative(dynamic value) {
   return parsed < 0 ? 0 : parsed;
 }
 
-int? _nonNegativeOrNull(dynamic value) {
-  final parsed = _intOrNull(value);
-  return parsed == null ? null : (parsed < 0 ? 0 : parsed);
+/// First usable alias wins: a present-but-blank, unparseable or
+/// negative first key must not mask a real number under the second
+/// key (a `points: -5` beside `total_points: 300` is a malformed
+/// first read, not a zero balance). Only when every alias is absent
+/// or unusable does the value stay unknown (null) — unless an alias
+/// was present and merely negative, which reads as a clamped zero
+/// rather than unknown.
+int? _firstNonNegativeOrNull(List<dynamic> values) {
+  var sawNegative = false;
+  for (final value in values) {
+    final parsed = _intOrNull(value);
+    if (parsed == null) continue;
+    if (parsed >= 0) return parsed;
+    sawNegative = true;
+  }
+  return sawNegative ? 0 : null;
 }
 
+/// Same first-usable rule for counts that default to zero.
+int _firstNonNegative(List<dynamic> values) =>
+    _firstNonNegativeOrNull(values) ?? 0;
+
 /// Prices round UP to whole coins/points: truncating 99.9 to 99 quotes
-/// less than the server will deduct.
+/// less than the server will deduct. A missing price is zero (that
+/// currency simply does not price the item), but a present price that
+/// is blank, unparseable, non-finite or negative is UNKNOWN, carried
+/// as -1: reading it as zero would quote a priced item as free.
 int _priceValue(dynamic value) {
+  if (value == null) return 0;
   final parsed = _finiteDouble(value);
-  if (parsed == null || parsed <= 0) return 0;
+  if (parsed == null || parsed < 0) return -1;
   return parsed.ceil();
 }
 
+/// Pounds price, same contract: missing is 0, present-but-malformed
+/// is NaN (unknown), which [StoreItem.free] already refuses to call
+/// free. Converting NaN/negative to 0 here used to defeat that guard.
 double _priceEgpValue(dynamic value) {
-  final parsed = _doubleValue(value);
-  return parsed < 0 ? 0 : parsed;
+  if (value == null) return 0;
+  final parsed = _finiteDouble(value);
+  if (parsed == null || parsed < 0) return double.nan;
+  return parsed;
 }
 
 /// Booleans the edge payload sometimes stringifies ("true") or sends
@@ -52,7 +103,8 @@ double _priceEgpValue(dynamic value) {
 bool _boolValue(dynamic value) =>
     value == true ||
     value == 1 ||
-    (value is String && value.trim().toLowerCase() == 'true');
+    (value is String &&
+        const {'true', '1'}.contains(value.trim().toLowerCase()));
 
 String _textValue(dynamic value) =>
     value is String ? value : (value?.toString() ?? '');
@@ -70,9 +122,8 @@ int starsToCoins(int stars) {
   if (stars < 0) return 0;
   // Clamp before multiplying so a huge malformed balance cannot wrap
   // int64 into a negative coin figure.
-  final capped = stars > (1 << 62) ~/ starCoinRate
-      ? (1 << 62) ~/ starCoinRate
-      : stars;
+  final capped =
+      stars > (1 << 62) ~/ starCoinRate ? (1 << 62) ~/ starCoinRate : stars;
   return capped * starCoinRate;
 }
 
@@ -82,8 +133,13 @@ int starsToCoins(int stars) {
 List<int> starExchangeOptions(int totalStars) {
   final whole = totalStars < 0 ? 0 : totalStars;
   if (whole < 1) return const [];
-  final options = <int>{1, 5, whole}.where((value) => value > 0 && value <= whole).toList()..sort();
-  return options;
+  final options = <int>{1, 5, whole}
+      .where((value) => value > 0 && value <= whole)
+      .toList()
+    ..sort();
+  // Unmodifiable: a caller sorting/filtering its copy in place must
+  // not be able to rewrite the options another widget is showing.
+  return List<int>.unmodifiable(options);
 }
 
 class RewardBalance {
@@ -101,25 +157,31 @@ class RewardBalance {
   factory RewardBalance.fromMap(Map<String, dynamic> map) => RewardBalance(
         stars: _nonNegative(map['stars']),
         coins: _nonNegative(map['coins']),
-        points:
-            _nonNegativeOrNull(map['points']) ?? _nonNegativeOrNull(map['total_points']),
+        points: _firstNonNegativeOrNull([map['points'], map['total_points']]),
       );
 
-  RewardBalance copyWith({int? stars, int? coins, int? points}) => RewardBalance(
-        stars: stars ?? this.stars,
-        coins: coins ?? this.coins,
-        points: points ?? this.points,
+  RewardBalance copyWith({int? stars, int? coins, int? points}) =>
+      RewardBalance(
+        // A locally-applied delta must never render a negative
+        // balance; stars themselves stay uncapped, only floored at 0.
+        stars: (stars ?? this.stars) < 0 ? 0 : (stars ?? this.stars),
+        coins: (coins ?? this.coins) < 0 ? 0 : (coins ?? this.coins),
+        points: points == null ? this.points : (points < 0 ? 0 : points),
       );
 }
 
 class StarExchangeResult {
-  const StarExchangeResult({required this.coinsAwarded, required this.totalCoins, required this.starsLeft});
+  const StarExchangeResult(
+      {required this.coinsAwarded,
+      required this.totalCoins,
+      required this.starsLeft});
 
   final int coinsAwarded;
   final int totalCoins;
   final int starsLeft;
 
-  factory StarExchangeResult.fromMap(Map<String, dynamic> map) => StarExchangeResult(
+  factory StarExchangeResult.fromMap(Map<String, dynamic> map) =>
+      StarExchangeResult(
         coinsAwarded: _nonNegative(map['coins_awarded']),
         totalCoins: _nonNegative(map['total_coins']),
         starsLeft: _nonNegative(map['stars_left']),
@@ -178,10 +240,15 @@ class LuckyWheelResult {
   final int starsAwarded;
   final String? claimDate;
 
-  factory LuckyWheelResult.fromMap(Map<String, dynamic> map) => LuckyWheelResult(
+  factory LuckyWheelResult.fromMap(Map<String, dynamic> map) =>
+      LuckyWheelResult(
         claimed: _boolValue(map['claimed']),
         alreadyClaimed: _boolValue(map['already_claimed']),
-        segmentIndex: _nonNegative(map['segment_index']),
+        // Raw, with -1 for missing/unparseable: clamping a negative
+        // or absent index to 0 would land the wheel on slice 0 and
+        // celebrate a prize the server never named. The wheel screen
+        // already treats an out-of-range index as "amounts only".
+        segmentIndex: _intOrNull(map['segment_index']) ?? -1,
         prizeLabel: _textOrNull(map['prize_label']),
         coinsAwarded: _nonNegative(map['coins_awarded']),
         pointsAwarded: _nonNegative(map['points_awarded']),
@@ -189,7 +256,6 @@ class LuckyWheelResult {
         claimDate: _textOrNull(map['claim_date']),
       );
 }
-
 
 /// Today's allowance for one arcade game, as the database counts it.
 ///
@@ -220,23 +286,38 @@ class MiniGameAllowance {
   bool get isKnown => unlimited || maxDailyPlays > 0;
 
   factory MiniGameAllowance.fromMap(Map<String, dynamic> map) {
-    final remaining = _intValue(map['remainingPlays']);
-    final max = _intValue(map['maxDailyPlays']);
+    var remaining = _intOrNull(map['remainingPlays']) ??
+        _intOrNull(map['remaining_plays']) ??
+        0;
+    var max = _intOrNull(map['maxDailyPlays']) ??
+        _intOrNull(map['max_daily_plays']) ??
+        0;
     // The flag is the contract; the -1/-1 sentinel alone also means unlimited,
     // so a response that lost the flag still cannot read as a spent cap.
-    final unlimited = _boolValue(map['unlimited']) || (max < 0 && remaining < 0);
-    final playsToday = _intOrNull(map['playsToday']) ??
-        (unlimited ? 0 : (max - remaining).clamp(0, 1 << 30));
+    final unlimited =
+        _boolValue(map['unlimited']) || (max < 0 && remaining < 0);
+    if (unlimited) {
+      // Normalise to the sentinel: an unlimited game that also
+      // carried a stale capped count must not render "0 left".
+      remaining = -1;
+      max = -1;
+    }
+    final playsToday =
+        _firstNonNegativeOrNull([map['playsToday'], map['plays_today']]) ??
+            (unlimited ? 0 : (max - remaining).clamp(0, 1 << 30));
     return MiniGameAllowance(
       remainingPlays: remaining,
       maxDailyPlays: max,
-      canPlay: unlimited || _boolValue(map['canPlay']),
+      canPlay: unlimited ||
+          _boolValue(map['canPlay']) ||
+          _boolValue(map['can_play']),
       unlimited: unlimited,
-      playsToday: playsToday < 0 ? 0 : playsToday,
+      playsToday: playsToday,
     );
   }
 
-  static const empty = MiniGameAllowance(remainingPlays: 0, maxDailyPlays: 0, canPlay: false);
+  static const empty =
+      MiniGameAllowance(remainingPlays: 0, maxDailyPlays: 0, canPlay: false);
 }
 
 /// Where the player left off in one game, as the server reads it back from the
@@ -256,11 +337,11 @@ class GameProgress {
   final int totalStars;
 
   factory GameProgress.fromMap(Map<String, dynamic> map) => GameProgress(
-        game: _textValue(map['game']),
+        game: _textValue(map['game']).trim(),
         clearedLevels:
-            _nonNegative(map['cleared_levels'] ?? map['clearedLevels']),
+            _firstNonNegative([map['cleared_levels'], map['clearedLevels']]),
         stars: _nonNegative(map['stars']),
-        totalStars: _nonNegative(map['total_stars'] ?? map['totalStars']),
+        totalStars: _firstNonNegative([map['total_stars'], map['totalStars']]),
       );
 }
 
@@ -289,12 +370,14 @@ class MiniGamePlay {
     final allowance = map['allowance'];
     return MiniGamePlay(
       ok: _boolValue(map['ok']),
-      reason: _textOrNull(map['reason']),
+      reason: _textOrNull(map['reason'])?.toLowerCase(),
       coinsAwarded: _nonNegative(map['coins_awarded']),
       xpAwarded: _nonNegative(map['xp_awarded']),
       coins: _nonNegative(map['coins']),
       xp: _nonNegative(map['xp']),
-      allowance: allowance is Map ? MiniGameAllowance.fromMap(Map<String, dynamic>.from(allowance)) : null,
+      allowance: allowance is Map
+          ? MiniGameAllowance.fromMap(Map<String, dynamic>.from(allowance))
+          : null,
     );
   }
 
@@ -361,34 +444,55 @@ class StoreItem {
   final bool owned;
 
   bool get pricedInCoins => priceCoins > 0;
-  bool get pricedInPoints => priceCoins <= 0 && pricePoints > 0;
+  bool get pricedInPoints => priceCoins == 0 && pricePoints > 0;
   bool get pricedInCash =>
-      priceCoins <= 0 && pricePoints <= 0 && priceEgp.isFinite && priceEgp > 0;
-  // A NaN pounds price is unknown, never free: free requires a finite
-  // non-positive price in every currency.
-  bool get free =>
-      priceCoins <= 0 &&
-      pricePoints <= 0 &&
-      priceEgp.isFinite &&
-      priceEgp <= 0;
+      priceCoins == 0 && pricePoints == 0 && priceEgp.isFinite && priceEgp > 0;
+  // An unknown price (negative sentinel / NaN pounds) is never free:
+  // free requires an explicit zero in every currency.
+  bool get free => priceCoins == 0 && pricePoints == 0 && priceEgp == 0;
 
-  factory StoreItem.fromMap(Map<String, dynamic> map) => StoreItem(
-        id: _textValue(map['id']),
-        type: _textValue(map['item_type']).trim(),
-        name: _textValue(map['name']),
-        nameAr: _textValue(map['name_ar'] ?? map['name']),
-        description: _textValue(map['description']),
-        descriptionAr: _textValue(map['description_ar'] ?? map['description']),
-        pricePoints: _priceValue(map['price_points']),
-        priceCoins: _priceValue(map['price_coins']),
-        priceEgp: _priceEgpValue(map['price_egp']),
-        minPlan: _textValue(map['min_plan']).trim().isEmpty
-            ? 'free'
-            : _textValue(map['min_plan']).trim(),
-        featured: _boolValue(map['is_featured']),
-        imageUrl: _textOrNull(map['image_url']),
-        owned: _boolValue(map['owned']),
-      );
+  factory StoreItem.fromMap(Map<String, dynamic> map) {
+    // First non-blank alias wins, and ids/types/plans are trimmed
+    // (and lower-cased where the catalogue compares them exactly):
+    // a padded id buys nothing, and a blank Arabic name must not
+    // mask the real name beside it.
+    String firstText(List<dynamic> values) {
+      for (final value in values) {
+        final text = _textValue(value).trim();
+        if (text.isNotEmpty) return text;
+      }
+      return '';
+    }
+
+    final minPlan = firstText([map['min_plan']]).toLowerCase();
+    var pricePoints = _priceValue(map['price_points']);
+    var priceCoins = _priceValue(map['price_coins']);
+    var priceEgp = _priceEgpValue(map['price_egp']);
+    // An unknown price only needs its sentinel when nothing else
+    // prices the item (that is when it could read as free). Beside a
+    // real positive price, a malformed secondary price is simply not
+    // an offer in that currency.
+    if (priceCoins > 0 || pricePoints > 0 || priceEgp > 0) {
+      if (priceCoins < 0) priceCoins = 0;
+      if (pricePoints < 0) pricePoints = 0;
+      if (!priceEgp.isFinite) priceEgp = 0;
+    }
+    return StoreItem(
+      id: _textValue(map['id']).trim(),
+      type: firstText([map['item_type'], map['type']]).toLowerCase(),
+      name: firstText([map['name']]),
+      nameAr: firstText([map['name_ar'], map['name']]),
+      description: firstText([map['description']]),
+      descriptionAr: firstText([map['description_ar'], map['description']]),
+      pricePoints: pricePoints,
+      priceCoins: priceCoins,
+      priceEgp: priceEgp,
+      minPlan: minPlan.isEmpty ? 'free' : minPlan,
+      featured: _boolValue(map['is_featured']),
+      imageUrl: _textOrNull(map['image_url']),
+      owned: _boolValue(map['owned']),
+    );
+  }
 }
 
 /// What the server said about a purchase, and what the member holds after it.
@@ -407,10 +511,8 @@ class StorePurchase {
 
   factory StorePurchase.fromMap(Map<String, dynamic> map) => StorePurchase(
         ok: _boolValue(map['success']) || _boolValue(map['ok']),
-        message: _textValue(map['message']),
-        coins:
-            _nonNegativeOrNull(map['coins']) ?? _nonNegativeOrNull(map['total_coins']),
-        points: _nonNegativeOrNull(map['points']) ??
-            _nonNegativeOrNull(map['total_points']),
+        message: _textValue(map['message']).trim(),
+        coins: _firstNonNegativeOrNull([map['coins'], map['total_coins']]),
+        points: _firstNonNegativeOrNull([map['points'], map['total_points']]),
       );
 }

@@ -12,6 +12,7 @@ import '../data/quizspace_repository.dart';
 import '../design/qs_motion.dart';
 import '../design/qs_tokens.dart';
 import '../design/qs_widgets.dart';
+import '../models/leveling.dart';
 import '../models/parity_depth3b_models.dart';
 import 'public_profile_screen.dart';
 
@@ -42,10 +43,38 @@ class _RewardsDepthScreenState extends State<RewardsDepthScreen> {
   /// un-claimed state (inviting a second claim tap).
   int _loadGeneration = 0;
 
+  /// Bumped when the repository (account) under this State changes:
+  /// an action started for the old account must not land its note,
+  /// busy flag or reload on the new account's screen.
+  int _accountEpoch = 0;
+
   @override
   void initState() {
     super.initState();
     _load();
+  }
+
+  @override
+  void didUpdateWidget(RewardsDepthScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.repository != widget.repository) {
+      // Account switch reusing this State: the previous account's
+      // streak, season, XP and half-typed brain answer must not
+      // carry over, and in-flight work for it must not land.
+      _accountEpoch++;
+      _loadGeneration++;
+      _motivation = null;
+      _motivationError = null;
+      _season = null;
+      _seasonError = null;
+      _xp = null;
+      _note = null;
+      _checkingIn = false;
+      _submittingBrain = false;
+      _enrolling = false;
+      _brainController.clear();
+      _load();
+    }
   }
 
   @override
@@ -81,24 +110,54 @@ class _RewardsDepthScreenState extends State<RewardsDepthScreen> {
     final xp = await xpFuture;
     if (!mounted || generation != _loadGeneration) return;
     setState(() {
-      _motivation = motivation;
+      // A failed refresh keeps the last loaded sections (the view
+      // flags them stale) instead of replacing real content with an
+      // error card; only a section that never loaded shows the error
+      // as its whole body. A failed XP read likewise keeps the last
+      // known XP rather than blanking the roadmap.
+      if (motivation != null || _motivation == null) {
+        _motivation = motivation;
+      }
       _motivationError = motivationError;
-      _season = season;
+      if (season != null || _season == null) {
+        _season = season;
+      }
       _seasonError = seasonError;
-      _xp = (xp != null && xp < 0) ? 0 : xp;
+      if (xp != null) _xp = xp < 0 ? 0 : xp;
       _loading = false;
     });
   }
 
   Future<void> _checkIn() async {
     if (_checkingIn) return;
+    final epoch = _accountEpoch;
     setState(() {
       _checkingIn = true;
       _note = null;
     });
     try {
       final result = await widget.repository.checkInStreak();
-      if (!mounted) return;
+      if (!mounted || epoch != _accountEpoch) return;
+      // Mark today claimed locally before reloading: if the reload
+      // fails and keeps the stale card, the button must not come
+      // back inviting a second check-in.
+      final current = _motivation;
+      if (current != null && !current.streak.checkedInToday) {
+        _motivation = MotivationStatus(
+          streak: StreakStatus(
+            currentStreak: result.streak < 0
+                ? current.streak.currentStreak
+                : result.streak,
+            longestStreak: current.streak.longestStreak,
+            protectionDays: current.streak.protectionDays,
+            checkedInToday: true,
+          ),
+          brain: current.brain,
+          happyHour: current.happyHour,
+          referralsUsed: current.referralsUsed,
+          referralsTotal: current.referralsTotal,
+        );
+      }
       // Busy stays up through the reload: clearing it first would
       // re-enable the button over the stale un-claimed card.
       setState(() {
@@ -108,25 +167,50 @@ class _RewardsDepthScreenState extends State<RewardsDepthScreen> {
       });
       await _load();
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || epoch != _accountEpoch) return;
       setState(() {
-        _note = arabicErrorOrFallback(error, 'تعذر تسجيل حضور اليوم دلوقتي. جرّب تاني.');
+        _note = arabicErrorOrFallback(
+            error, 'تعذر تسجيل حضور اليوم دلوقتي. جرّب تاني.');
       });
     } finally {
-      if (mounted) setState(() => _checkingIn = false);
+      if (mounted && epoch == _accountEpoch) {
+        setState(() => _checkingIn = false);
+      }
     }
   }
 
   Future<void> _submitBrain() async {
     final answer = _brainController.text.trim();
-    if (answer.isEmpty || _submittingBrain) return;
+    if (_submittingBrain) return;
+    if (answer.isEmpty) {
+      // Never a silent no-op: the tap did nothing, say why.
+      setState(() => _note = 'اكتب إجابتك الأول، وبعدين ابعتها.');
+      return;
+    }
+    final epoch = _accountEpoch;
     setState(() {
       _submittingBrain = true;
       _note = null;
     });
     try {
       final result = await widget.repository.submitBrainChallenge(answer);
-      if (!mounted) return;
+      if (!mounted || epoch != _accountEpoch) return;
+      // The attempt is spent locally too, so a failed reload keeping
+      // the stale card cannot offer the input again.
+      final current = _motivation;
+      if (current != null && !current.brain.attempted) {
+        _motivation = MotivationStatus(
+          streak: current.streak,
+          brain: BrainChallenge(
+            question: current.brain.question,
+            attempted: true,
+            attemptsRemaining: 0,
+          ),
+          happyHour: current.happyHour,
+          referralsUsed: current.referralsUsed,
+          referralsTotal: current.referralsTotal,
+        );
+      }
       // The attempt is spent whatever the verdict: clear the answer so
       // a stale un-attempted card after a failed reload cannot resend
       // it, and keep busy through the reload like check-in.
@@ -140,36 +224,59 @@ class _RewardsDepthScreenState extends State<RewardsDepthScreen> {
       });
       await _load();
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || epoch != _accountEpoch) return;
       setState(() {
-        _note = arabicErrorOrFallback(error, 'تعذر تسجيل إجابتك دلوقتي. جرّب تاني.');
+        _note = arabicErrorOrFallback(
+            error, 'تعذر تسجيل إجابتك دلوقتي. جرّب تاني.');
       });
     } finally {
-      if (mounted) setState(() => _submittingBrain = false);
+      if (mounted && epoch == _accountEpoch) {
+        setState(() => _submittingBrain = false);
+      }
     }
   }
 
   Future<void> _enroll() async {
-    final seasonId = _season?.seasonId ?? '';
+    final seasonId = (_season?.seasonId ?? '').trim();
     if (seasonId.isEmpty || _enrolling) return;
+    final epoch = _accountEpoch;
     setState(() {
       _enrolling = true;
       _note = null;
     });
     try {
       await widget.repository.enrollInSeason(seasonId);
-      if (!mounted) return;
+      if (!mounted || epoch != _accountEpoch) return;
+      // Mark enrolled locally so a failed reload keeping the stale
+      // board cannot offer the join button a second time.
+      final current = _season;
+      if (current != null && !current.enrolled) {
+        _season = SeasonBoard(
+          seasonId: current.seasonId,
+          name: current.name,
+          endsAt: current.endsAt,
+          membersCount: current.membersCount,
+          maxParticipants: current.maxParticipants,
+          entries: current.entries,
+          enrolled: true,
+          myRank: current.myRank,
+          myScore: current.myScore,
+        );
+      }
       setState(() {
         _note = 'انضميت للموسم. نقاطك في الموسم هتظهر في اللوحة.';
       });
       await _load();
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || epoch != _accountEpoch) return;
       setState(() {
-        _note = arabicErrorOrFallback(error, 'تعذر الانضمام للموسم دلوقتي. جرّب تاني.');
+        _note = arabicErrorOrFallback(
+            error, 'تعذر الانضمام للموسم دلوقتي. جرّب تاني.');
       });
     } finally {
-      if (mounted) setState(() => _enrolling = false);
+      if (mounted && epoch == _accountEpoch) {
+        setState(() => _enrolling = false);
+      }
     }
   }
 
@@ -178,7 +285,7 @@ class _RewardsDepthScreenState extends State<RewardsDepthScreen> {
       QsRoute<void>(
         builder: (_) => PublicProfileScreen(
           repository: widget.repository,
-          userId: entry.userId,
+          userId: entry.userId.trim(),
         ),
       ),
     );
@@ -276,7 +383,7 @@ class RewardsDepthView extends StatelessWidget {
           'سلسلة حضورك، سؤال ذهن كل يوم، ساعة الحظ، خريطة مستوياتك، ولوحة الموسم — كلها من بيانات حسابك الحقيقية.',
           style: QsType.body(t),
         )),
-        if (note != null) ...[
+        if (note != null && note!.trim().isNotEmpty) ...[
           const SizedBox(height: QsSpace.md),
           rise(QsCard(
             child: Row(
@@ -293,11 +400,18 @@ class RewardsDepthView extends StatelessWidget {
         if (motivation == null)
           rise(_UnavailableCard(
             title: 'الحافز مش متاح دلوقتي',
-            body: motivationError ??
-                'تعذر تحميل السلسلة وتحدي الذهن دلوقتي. جرّب تاني بعد شوية.',
+            body: (motivationError?.trim().isNotEmpty ?? false)
+                ? motivationError!.trim()
+                : 'تعذر تحميل السلسلة وتحدي الذهن دلوقتي. جرّب تاني بعد شوية.',
             onRetry: onRetry,
           ))
         else ...[
+          if ((motivationError?.trim().isNotEmpty ?? false)) ...[
+            rise(const _StaleBanner(
+                text:
+                    'تعذر تحديث الحافز دلوقتي، واللي شايفه آخر بيانات اتحمّلت.')),
+            const SizedBox(height: QsSpace.md),
+          ],
           rise(_StreakCard(
             streak: motivation!.streak,
             checkingIn: checkingIn,
@@ -326,18 +440,47 @@ class RewardsDepthView extends StatelessWidget {
         if (season == null)
           rise(_UnavailableCard(
             title: 'لوحة الموسم مش متاحة دلوقتي',
-            body:
-                seasonError ?? 'تعذر تحميل الموسم دلوقتي. جرّب تاني بعد شوية.',
+            body: (seasonError?.trim().isNotEmpty ?? false)
+                ? seasonError!.trim()
+                : 'تعذر تحميل الموسم دلوقتي. جرّب تاني بعد شوية.',
             onRetry: onRetry,
           ))
-        else
+        else ...[
+          if ((seasonError?.trim().isNotEmpty ?? false)) ...[
+            rise(const _StaleBanner(
+                text:
+                    'تعذر تحديث لوحة الموسم دلوقتي، واللي شايفه آخر بيانات اتحمّلت.')),
+            const SizedBox(height: QsSpace.md),
+          ],
           rise(_SeasonCard(
             season: season!,
             enrolling: enrolling,
             onEnroll: onEnroll,
             onOpenMember: onOpenMember,
           )),
+        ],
       ],
+    );
+  }
+}
+
+class _StaleBanner extends StatelessWidget {
+  const _StaleBanner({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    return QsCard(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.info_outline_rounded, size: 20, color: t.accent),
+          const SizedBox(width: 10),
+          Expanded(child: Text(text, style: QsType.small(t))),
+        ],
+      ),
     );
   }
 }
@@ -373,8 +516,14 @@ class _StreakCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final currentStreak = streak.currentStreak < 0 ? 0 : streak.currentStreak;
-    final longestStreak = streak.longestStreak < 0 ? 0 : streak.longestStreak;
+    var currentStreak = streak.currentStreak < 0 ? 0 : streak.currentStreak;
+    // Checked in today with a zero streak is contradictory server
+    // data; today itself is a day of the streak.
+    if (streak.checkedInToday && currentStreak < 1) currentStreak = 1;
+    final rawLongest = streak.longestStreak < 0 ? 0 : streak.longestStreak;
+    // The longest streak can never read shorter than the current one.
+    final longestStreak =
+        rawLongest < currentStreak ? currentStreak : rawLongest;
     final protectionDays =
         streak.protectionDays < 0 ? 0 : streak.protectionDays;
     return QsCard(
@@ -412,7 +561,7 @@ class _StreakCard extends StatelessWidget {
                 child: Text(
                   protectionDays == 0
                       ? 'مفيش أيام حماية دلوقتي. كل ٧ أيام سلسلة بتكسب يوم حماية، لحد يومين.'
-                      : 'عندك $protectionDays ${protectionDays == 1 ? 'يوم حماية' : 'يومي حماية'}: لو فاتك يوم، السلسلة بتكمل بدل ما تتقطع.',
+                      : 'عندك $protectionDays ${protectionDays == 1 ? 'يوم حماية' : protectionDays == 2 ? 'يومي حماية' : 'أيام حماية'}: لو فاتك يوم، السلسلة بتكمل بدل ما تتقطع.',
                   style: QsType.small(t),
                 ),
               ),
@@ -485,10 +634,17 @@ class _BrainCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: QsSpace.md),
-          if (brain.question.isNotEmpty)
-            Text(brain.question, style: QsType.body(t)),
+          if (brain.question.trim().isNotEmpty)
+            Text(brain.question.trim(), style: QsType.body(t)),
           const SizedBox(height: QsSpace.md),
-          if (brain.attempted)
+          if (!brain.attempted && brain.question.trim().isEmpty)
+            // No question arrived: never offer the day's single
+            // attempt against a question the player cannot see.
+            Text(
+              'سؤال النهاردة لسه موصلش. جرّب تحدّث الصفحة بعد شوية، ومحاولتك محفوظة.',
+              style: QsType.body(t),
+            )
+          else if (brain.attempted)
             Row(
               children: [
                 Icon(Icons.verified_rounded, color: t.success, size: 20),
@@ -532,21 +688,70 @@ class _HappyHourCard extends StatelessWidget {
 
   String _multiplierLabel(double multiplier) {
     if (!multiplier.isFinite || multiplier <= 0) return '—';
-    return multiplier.toStringAsFixed(multiplier % 1 == 0 ? 0 : 1);
+    // Up to two decimals, trailing zeros trimmed: rounding 2.25 to
+    // one decimal misquotes the server's own config value.
+    var label = multiplier.toStringAsFixed(2);
+    if (label.contains('.')) {
+      label = label.replaceFirst(RegExp(r'0+$'), '');
+      label = label.replaceFirst(RegExp(r'\.$'), '');
+    }
+    return label;
   }
 
-  String _hourLabel(int hour) {
-    final normalized = hour % 24;
-    if (normalized == 0) return '١٢ بالليل';
-    if (normalized < 12) return '$normalized صباحًا';
-    if (normalized == 12) return '١٢ ظهرًا';
-    return '${normalized - 12} مساءً';
+  String? _hourLabel(int hour) {
+    // An out-of-range hour is unknown, not a wrapped-around time:
+    // -1 must not render as ١١ مساءً and 25 must not render as ١ صباحًا.
+    if (hour < 0 || hour > 23) return null;
+    if (hour == 0) return '١٢ بالليل';
+    if (hour < 12) return '$hour صباحًا';
+    if (hour == 12) return '١٢ ظهرًا';
+    return '${hour - 12} مساءً';
   }
 
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
+    final placeholder = !happyHour.configured &&
+        !happyHour.isHappyHour &&
+        ((happyHour.startHour == 18 &&
+                happyHour.endHour == 20 &&
+                happyHour.multiplier == 2) ||
+            (happyHour.startHour == 0 && happyHour.endHour == 0));
+    if (placeholder) {
+      // No config row backs a window: the model's defaults (18–20,
+      // ×2) and an absent-fields read (0–0) are placeholders, never
+      // numbers to present as the platform's schedule. A window the
+      // server actually sent still shows even if it omitted the
+      // configured flag.
+      return QsCard(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const QsIconTile(icon: Icons.schedule_rounded, size: 48),
+            const SizedBox(width: QsSpace.sm),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('ساعة الحظ', style: QsType.cardTitle(t)),
+                  const SizedBox(height: 4),
+                  Text(
+                    'مفيش ساعة حظ مفعّلة في إعدادات المنصة دلوقتي، فمش هنعرض معاد أو مضاعف مش موجود.',
+                    style: QsType.small(t),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
     final active = happyHour.isHappyHour;
+    final startLabel = _hourLabel(happyHour.startHour);
+    final endLabel = _hourLabel(happyHour.endHour);
+    final window = (startLabel == null || endLabel == null)
+        ? 'نافذتها مش معلنة بمعاد واضح'
+        : 'نافذتها من $startLabel لـ $endLabel بتوقيت القاهرة';
     return QsCard(
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -574,7 +779,7 @@ class _HappyHourCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  'نافذتها من ${_hourLabel(happyHour.startHour)} لـ ${_hourLabel(happyHour.endHour)} بتوقيت القاهرة، والمضاعف المعلن في إعدادات المنصة ×${_multiplierLabel(happyHour.multiplier)}. المضاعف ده لسه مش مطبق على أي نقاط بتتكسب، فمش هنوعدك بنقاط مضاعفة لحد ما يشتغل فعليًا.',
+                  '$window، والمضاعف المعلن في إعدادات المنصة ×${_multiplierLabel(happyHour.multiplier)}. المضاعف ده لسه مش مطبق على أي نقاط بتتكسب، فمش هنوعدك بنقاط مضاعفة لحد ما يشتغل فعليًا.',
                   style: QsType.small(t),
                 ),
               ],
@@ -604,12 +809,14 @@ class _LevelRoadmapCard extends StatelessWidget {
       );
     }
     final safeValue = value < 0 ? 0 : value;
-    final rawLevel = LevelRoadmap.levelForXp(safeValue);
-    final level = rawLevel < 1 ? 1 : (rawLevel > 100 ? 100 : rawLevel);
-    final nextLevel = level >= 100 ? null : level + 1;
-    final currentThreshold = LevelRoadmap.thresholds[level];
-    final nextThreshold =
-        nextLevel == null ? null : LevelRoadmap.thresholds[nextLevel];
+    // The shared ladder, not a second copy of its math: it knows the
+    // raw thresholds overshoot the 1,000,000-XP summit from level 69
+    // on, so remaining XP counts to the summit and the next level
+    // after 68 is 100. LevelRoadmap.levelForXp alone named the level
+    // but left progress counting to a threshold past the summit.
+    final standing = qsLevelStanding(safeValue);
+    final level = standing.level;
+    final nextLevel = standing.isMax ? null : standing.nextLevel;
     return QsCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -633,12 +840,11 @@ class _LevelRoadmapCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: QsSpace.md),
-          if (nextLevel != null && nextThreshold != null) ...[
+          if (nextLevel != null) ...[
             QsProgressBar(
-              value: safeValue - currentThreshold,
-              total: nextThreshold - currentThreshold,
-              remainingLabel:
-                  'باقي ${nextThreshold - safeValue} XP لمستوى $nextLevel',
+              value: standing.intoLevel,
+              total: standing.levelSpan,
+              remainingLabel: 'باقي ${standing.remaining} XP لمستوى $nextLevel',
             ),
             const SizedBox(height: QsSpace.md),
           ] else
@@ -676,7 +882,13 @@ class _DivisionRow extends StatelessWidget {
     final t = context.qs;
     final firstLevel = division * 10 + 1;
     final lastLevel = division * 10 + 10;
-    final reached = xp >= LevelRoadmap.thresholds[firstLevel];
+    // The gate is capped at the summit like the printed figure: at
+    // 1,000,000 XP every division is reached, even though the raw
+    // thresholds for divisions past level 68 overshoot a million.
+    final gate = LevelRoadmap.thresholds[firstLevel] > 1000000
+        ? 1000000
+        : LevelRoadmap.thresholds[firstLevel];
+    final reached = xp >= gate;
     final isCurrent = LevelRoadmap.divisionForLevel(currentLevel) == division;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 5),
@@ -739,7 +951,7 @@ class _SeasonCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    if (!season.hasSeason) {
+    if (season.seasonId.trim().isEmpty) {
       return const QsEmptyState(
         icon: Icons.emoji_events_outlined,
         title: 'مفيش موسم شغال دلوقتي',
@@ -747,6 +959,27 @@ class _SeasonCard extends StatelessWidget {
             'لما يبدأ موسم جديد، لوحته هتظهر هنا وتقدر تنضم وتتنافس على الترتيب.',
       );
     }
+    // Duplicate rows for one member (a join the server repeated)
+    // render once, first occurrence wins; blank-id rows cannot be
+    // opened or told apart, so they do not render at all.
+    final seenIds = <String>{};
+    final entries = <SeasonEntry>[];
+    for (final entry in season.entries) {
+      final id = entry.userId.trim();
+      if (id.isEmpty || !seenIds.add(id)) continue;
+      entries.add(entry);
+    }
+    final members = season.membersCount < 0 ? 0 : season.membersCount;
+    // A cap the member count already exceeds, or a rank beyond the
+    // member count, is contradictory data: drop the impossible half
+    // rather than print "١٥٠ عضو من ١٠٠".
+    final maxParticipants = season.maxParticipants;
+    final showCap = maxParticipants != null &&
+        maxParticipants > 0 &&
+        members <= maxParticipants;
+    final myRank = season.myRank;
+    final showRank =
+        myRank != null && myRank >= 1 && (members == 0 || myRank <= members);
     return QsCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -760,11 +993,13 @@ class _SeasonCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      season.name.isEmpty ? 'موسم شغال' : season.name,
+                      season.name.trim().isEmpty
+                          ? 'موسم شغال'
+                          : season.name.trim(),
                       style: QsType.cardTitle(t),
                     ),
                     Text(
-                      '${season.membersCount < 0 ? 0 : season.membersCount} عضو منضم${(season.maxParticipants == null || season.maxParticipants! < 0) ? '' : ' من ${season.maxParticipants}'}${(season.myRank == null || season.myRank! < 1) ? '' : ' · ترتيبك ${season.myRank}'}',
+                      '$members عضو منضم${showCap ? ' من $maxParticipants' : ''}${showRank ? ' · ترتيبك $myRank' : ''}',
                       style: QsType.small(t),
                     ),
                   ],
@@ -796,7 +1031,7 @@ class _SeasonCard extends StatelessWidget {
                 ),
               ],
             ),
-          if (season.entries.isEmpty) ...[
+          if (entries.isEmpty) ...[
             const SizedBox(height: QsSpace.md),
             Text(
               'لسه مفيش أعضاء في اللوحة. كن أول اسم يظهر فيها.',
@@ -804,7 +1039,7 @@ class _SeasonCard extends StatelessWidget {
             ),
           ] else ...[
             const SizedBox(height: QsSpace.sm),
-            for (final entry in season.entries)
+            for (var i = 0; i < entries.length; i++)
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: Row(
@@ -812,15 +1047,21 @@ class _SeasonCard extends StatelessWidget {
                   children: [
                     SizedBox(
                       width: 30,
-                      child: QsBidiText('${entry.rank}',
+                      child: QsBidiText(
+                          '${(entries[i].rank >= 1 ? entries[i].rank : i + 1)}',
                           textAlign: TextAlign.center,
                           style: QsType.cardTitle(t).copyWith(
-                            color: entry.rank <= 3 ? t.accent : t.inkFaint,
+                            color: (entries[i].rank >= 1
+                                        ? entries[i].rank
+                                        : i + 1) <=
+                                    3
+                                ? t.accent
+                                : t.inkFaint,
                           )),
                     ),
                     QsAvatar(
-                      photoUrl: entry.photoUrl,
-                      name: entry.name,
+                      photoUrl: entries[i].photoUrl,
+                      name: entries[i].name.trim(),
                       radius: 18,
                     ),
                   ],
@@ -829,29 +1070,35 @@ class _SeasonCard extends StatelessWidget {
                   children: [
                     Flexible(
                       child: Text(
-                        entry.name.isEmpty ? 'عضو QuizSpace' : entry.name,
+                        entries[i].name.trim().isEmpty
+                            ? 'عضو QuizSpace'
+                            : entries[i].name.trim(),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: QsType.body(t).copyWith(
-                          fontWeight:
-                              entry.isSelf ? FontWeight.w800 : FontWeight.w500,
+                          fontWeight: entries[i].isSelf
+                              ? FontWeight.w800
+                              : FontWeight.w500,
                         ),
                       ),
                     ),
-                    if (entry.isSelf) ...[
+                    if (entries[i].isSelf) ...[
                       const SizedBox(width: 6),
                       const QsPill(label: 'أنت', tone: QsPillTone.neutral),
                     ],
                   ],
                 ),
                 subtitle: Text(
-                  '${entry.quizzesCompleted} اختبار مكتمل في الموسم',
+                  '${entries[i].quizzesCompleted < 0 ? 0 : entries[i].quizzesCompleted} اختبار مكتمل في الموسم',
                   style: QsType.micro(t),
                 ),
-                trailing: QsBidiText('${entry.totalScore}',
+                trailing: QsBidiText(
+                    '${entries[i].totalScore < 0 ? 0 : entries[i].totalScore}',
                     style: QsType.cardTitle(t)),
-                onTap:
-                    entry.customId.isEmpty ? null : () => onOpenMember(entry),
+                // Gate on the id the tap actually opens (userId),
+                // not customId: a member without a custom id still
+                // has a profile, and a blank userId opens nothing.
+                onTap: () => onOpenMember(entries[i]),
               ),
           ],
         ],

@@ -44,8 +44,86 @@ String _categoryOf(StoreItem item) =>
         ? item.type
         : 'other';
 
-String _displayName(StoreItem item) =>
-    item.nameAr.trim().isNotEmpty ? item.nameAr.trim() : item.name.trim();
+/// A row the server published with no name at all still gets an honest
+/// label — a blank card with a buy button is a trap, not a product.
+@visibleForTesting
+String storeDisplayName(StoreItem item) {
+  final name =
+      item.nameAr.trim().isNotEmpty ? item.nameAr.trim() : item.name.trim();
+  return name.isEmpty ? 'عنصر في المتجر' : name;
+}
+
+String _displayName(StoreItem item) => storeDisplayName(item);
+
+/// A cash bundle may open the transfer sheet only with a finite,
+/// positive, sane pounds price. NaN/Infinity/absurd figures are a
+/// malformed catalog row: quoting a transfer against them (or calling
+/// the row free) would send the member to pay a price nobody recorded.
+/// The ceiling is far above any real points bundle a wallet transfer
+/// could carry.
+@visibleForTesting
+bool storeCashOrderable(StoreItem item) =>
+    item.type == 'points_bundle' &&
+    item.priceEgp.isFinite &&
+    item.priceEgp > 0 &&
+    item.priceEgp <= 10000000;
+
+/// True when the row carries a price this screen can honestly quote
+/// and charge: coins, points, pounds, or a genuinely free row. An
+/// unknown price (e.g. a NaN pounds figure) is none of those and must
+/// never read «مجانًا» or reach the buy sheet.
+@visibleForTesting
+bool storePriceKnown(StoreItem item) =>
+    item.free || item.pricedInCoins || item.pricedInPoints || item.pricedInCash;
+
+/// Duplicate or id-less cash orders, filtered: the same order twice in
+/// «طلباتي النقدية» reads as two transfers, and an id-less row cannot
+/// be reconciled against the next page, so it cannot stay either.
+@visibleForTesting
+List<StoreCashOrder> dedupeStoreOrders(Iterable<StoreCashOrder> orders) {
+  final seen = <String>{};
+  return orders
+      .where((order) => order.id.trim().isNotEmpty && seen.add(order.id))
+      .toList(growable: false);
+}
+
+/// A server refusal in Arabic the member can act on. English codes and
+/// messages (`purchase_failed`, `Not enough coins`, …) are mapped by
+/// meaning, case-insensitively — insufficient balance is said plainly,
+/// never dressed as a generic failure, and a raw code is never shown.
+/// An already-Arabic server message passes through untouched.
+@visibleForTesting
+String storeFailureLabel(String message, String fallback) {
+  final text = message.trim();
+  if (text.isNotEmpty && RegExp(r'[\u0600-\u06FF]').hasMatch(text)) {
+    return text;
+  }
+  final lower = text.toLowerCase();
+  if (lower.contains('not enough') ||
+      lower.contains('insufficient') ||
+      lower.contains('not_enough')) {
+    return 'رصيدك مش مكفّي للشراء ده. العب واكسب أكتر وبعدين جرّب تاني.';
+  }
+  if (lower.contains('already owned') ||
+      lower.contains('already purchased') ||
+      lower.contains('already_owned')) {
+    return 'العنصر ده بقى مملوك عندك فعلًا، حدّث الرف وهتلاقيه في مخزونك.';
+  }
+  if (lower.contains('higher membership plan') ||
+      lower.contains('plan_required')) {
+    return 'العنصر ده محتاج باقة أعلى. شوف الباقات في قسم الاشتراكات.';
+  }
+  if (lower.contains('payment order')) {
+    return 'العنصر ده بيتدفع تحويل وبعدها مراجعة من الإدارة.';
+  }
+  if (lower.contains('not available') ||
+      lower.contains('inactive') ||
+      lower.contains('not_found') ||
+      lower.contains('not found')) {
+    return 'العنصر ده مش متاح دلوقتي. حدّث الرف وشوف اللي موجود.';
+  }
+  return fallback;
+}
 
 String _displayDescription(StoreItem item) =>
     item.descriptionAr.trim().isNotEmpty
@@ -60,12 +138,13 @@ String _egpLabel(double priceEgp) {
   return '$value جنيه';
 }
 
-String _priceLabel(StoreItem item) {
+@visibleForTesting
+String storePriceLabel(StoreItem item) {
   // A points bundle is ordered by transfer: quote the pounds the sheet
   // will ask for, even when a coins price is recorded beside it. With
   // no pounds price recorded there is nothing honest to quote as free.
   if (_isCashRow(item)) {
-    if (item.priceEgp > 0) return _egpLabel(item.priceEgp);
+    if (storeCashOrderable(item)) return _egpLabel(item.priceEgp);
     if (item.pricedInCoins) return '${item.priceCoins} عملة';
     if (item.pricedInPoints) return '${item.pricePoints} نقطة';
     return 'السعر لسه هيتحدد';
@@ -73,11 +152,14 @@ String _priceLabel(StoreItem item) {
   if (item.pricedInCoins) return '${item.priceCoins} عملة';
   if (item.pricedInPoints) return '${item.pricePoints} نقطة';
   if (item.pricedInCash) return _egpLabel(item.priceEgp);
-  return 'مجانًا';
+  // «مجانًا» only for a genuinely free row; an unknown price says so.
+  return item.free ? 'مجانًا' : 'السعر لسه هيتحدد';
 }
 
+String _priceLabel(StoreItem item) => storePriceLabel(item);
+
 IconData _priceIcon(StoreItem item) {
-  if (_isCashRow(item) && item.priceEgp > 0) return Icons.payments_rounded;
+  if (storeCashOrderable(item)) return Icons.payments_rounded;
   if (item.pricedInCoins) return Icons.toll_rounded;
   if (item.pricedInPoints) return Icons.bolt_rounded;
   if (item.pricedInCash) return Icons.payments_rounded;
@@ -177,7 +259,7 @@ String? _doorReason(StoreItem item, int memberRank) {
     return 'متاح لباقة ${_planLabel(item.minPlan)}. شوف الباقات واشترك من التطبيق.';
   }
   if (_isCashRow(item)) {
-    if (item.priceEgp <= 0) {
+    if (!storeCashOrderable(item)) {
       return 'الباقة دي لسه مالهاش سعر بالجنيه متسجل، فطلب التحويل مش متاح دلوقتي.';
     }
     return 'بيتدفع تحويل وبعدها مراجعة من الإدارة، والنقاط بتتضاف بعد القبول.';
@@ -189,13 +271,20 @@ String? _doorReason(StoreItem item, int memberRank) {
 }
 
 /// The web store, for a pounds-priced item the app cannot order.
+bool _openingWebStore = false;
+
 Future<void> _openWebStore(BuildContext context) async {
+  // A double-tap must not launch two browser tabs for one row.
+  if (_openingWebStore) return;
+  _openingWebStore = true;
   var opened = false;
   try {
     opened = await launchUrl(Uri.parse('https://quiz-space.live/#/store'),
         mode: LaunchMode.externalApplication);
   } catch (_) {
     opened = false;
+  } finally {
+    _openingWebStore = false;
   }
   if (!context.mounted || opened) return;
   ScaffoldMessenger.of(context).showSnackBar(
@@ -216,21 +305,7 @@ String _arabicError(Object error, String fallback) {
     return 'الرد اتأخر وممكن تكون العملية اتسجلت فعلًا. حدّث رصيدك الأول قبل ما تحاول تاني.';
   }
   if (error is MobileSessionException) {
-    final message = error.message.trim();
-    if (message.isNotEmpty && RegExp(r'[؀-ۿ]').hasMatch(message)) {
-      return message;
-    }
-    if (message.contains('Not enough points') ||
-        message.contains('Not enough coins') ||
-        message.contains('not_enough')) {
-      return 'رصيدك مش مكفّي للشراء ده. العب واكسب أكتر وبعدين جرّب تاني.';
-    }
-    if (message.contains('higher membership plan')) {
-      return 'العنصر ده محتاج باقة أعلى. شوف الباقات في قسم الاشتراكات.';
-    }
-    if (message.contains('payment order')) {
-      return 'العنصر ده بيتدفع تحويل وبعدها مراجعة من الإدارة.';
-    }
+    return storeFailureLabel(error.message, fallback);
   }
   return fallback;
 }
@@ -307,6 +382,27 @@ class _StoreScreenState extends State<StoreScreen> {
   bool _ordersHasMore = false;
   bool _loadingMoreOrders = false;
 
+  /// Raw rows the server has handed over for «طلباتي النقدية», before
+  /// dedupe: the next page's offset must count what the server sent,
+  /// or a page of duplicates re-fetches itself forever.
+  int _ordersFetched = 0;
+  String? _ordersError;
+  bool _cashLoadedOnce = false;
+
+  /// Bumped on an account switch under a surviving screen. A purchase,
+  /// exchange or equip started for the old account must not write its
+  /// balance, frame or busy marks onto the new account's screen when
+  /// it lands — and its finally must not clear the new account's
+  /// in-flight busy mark and invite a double submit.
+  int _accountEpoch = 0;
+
+  /// One sheet / one pushed route at a time: a double-tap on a row
+  /// must not stack two confirm sheets (the second quoting a stale
+  /// balance after the first spends) or two billing pages.
+  bool _sheetOpen = false;
+  bool _routeOpen = false;
+  DateTime? _lastGamesTap;
+
   String _category = 'all';
   String _query = '';
   final TextEditingController _searchController = TextEditingController();
@@ -332,6 +428,7 @@ class _StoreScreenState extends State<StoreScreen> {
   /// Balances, shelf and profile each stand alone: a shelf that fails must
   /// not take the balances down with it, and the reverse holds too.
   Future<void> _loadBalance() async {
+    if (!mounted) return;
     final generation = ++_balanceGeneration;
     setState(() {
       _loadingBalance = true;
@@ -359,6 +456,7 @@ class _StoreScreenState extends State<StoreScreen> {
   }
 
   Future<void> _loadItems() async {
+    if (!mounted) return;
     final generation = ++_itemsGeneration;
     setState(() {
       _loadingItems = true;
@@ -394,6 +492,7 @@ class _StoreScreenState extends State<StoreScreen> {
   /// «مجهّز» mark. The device cache answers at once; a fresh read follows.
   /// Either failing leaves the initials preview — never a blocked store.
   Future<void> _loadProfile() async {
+    if (!mounted) return;
     final generation = ++_profileGeneration;
     void apply(ProfileModel? profile) {
       if (!mounted || generation != _profileGeneration || profile == null) {
@@ -410,12 +509,23 @@ class _StoreScreenState extends State<StoreScreen> {
         _itemsGeneration++;
         _cashGeneration++;
         _ordersGeneration++;
+        _accountEpoch++;
+        _sheetOpen = false;
         setState(() {
           _profile = profile;
           _balance = null;
           _items = null;
+          _balanceError = null;
+          _itemsError = null;
           _orders = const [];
           _ordersHasMore = false;
+          _ordersFetched = 0;
+          _ordersError = null;
+          _loadingMoreOrders = false;
+          _cashLoadedOnce = false;
+          _category = 'all';
+          _query = '';
+          _searchController.clear();
           _memberRank = 1;
           _storeDestinations = const PaymentDestinations();
           _busyItems.clear();
@@ -452,6 +562,7 @@ class _StoreScreenState extends State<StoreScreen> {
   /// no destinations means the cash sheet words the web door, no orders
   /// means no history section.
   Future<void> _loadCashState({bool forceRefresh = false}) async {
+    if (!mounted) return;
     final cashGeneration = ++_cashGeneration;
     final ordersGeneration = ++_ordersGeneration;
     // Catalog and own orders are independent; neither waits for the
@@ -465,9 +576,19 @@ class _StoreScreenState extends State<StoreScreen> {
           _storeDestinations = result.storePaymentMethods;
           final membership = result.membership;
           _memberRank = _memberRankOf(membership);
+          _cashLoadedOnce = true;
         });
       } catch (_) {
-        // The cash sheet offers the web door without destinations.
+        // The cash sheet offers the web door without destinations. A
+        // refresh that fails after a good read keeps the old rank and
+        // destinations — say they are the last known copy, not fresh.
+        if (mounted && cashGeneration == _cashGeneration && _cashLoadedOnce) {
+          setState(() {
+            _note =
+                'تعذر تحديث بيانات الدفع وباقتك، اللي شايفه آخر نسخة معروفة.';
+            _noteIsError = true;
+          });
+        }
       }
     }
 
@@ -476,12 +597,21 @@ class _StoreScreenState extends State<StoreScreen> {
         final result = await widget.repository.loadMyStoreOrders();
         if (mounted && ordersGeneration == _ordersGeneration) {
           setState(() {
-            _orders = result;
+            _orders = dedupeStoreOrders(result);
+            _ordersFetched = result.length;
             _ordersHasMore = result.length >= 20;
+            _ordersError = null;
           });
         }
       } catch (_) {
-        // No history section rather than a wrong one.
+        // No history section rather than a wrong one; a failed refresh
+        // over a loaded list says the list may be stale.
+        if (mounted &&
+            ordersGeneration == _ordersGeneration &&
+            _orders.isNotEmpty) {
+          setState(() => _ordersError =
+              'تعذر تحديث طلباتك، اللي شايفه آخر نسخة معروفة.');
+        }
       }
     }
 
@@ -491,10 +621,13 @@ class _StoreScreenState extends State<StoreScreen> {
   Future<void> _loadMoreOrders() async {
     if (_loadingMoreOrders) return;
     final generation = _ordersGeneration;
-    setState(() => _loadingMoreOrders = true);
+    setState(() {
+      _loadingMoreOrders = true;
+      _ordersError = null;
+    });
     try {
       final page = await widget.repository
-          .loadMyStoreOrders(offset: _orders.length);
+          .loadMyStoreOrders(offset: _ordersFetched);
       if (!mounted) return;
       if (generation != _ordersGeneration) {
         // The list was refreshed (or the account switched) while this
@@ -503,16 +636,18 @@ class _StoreScreenState extends State<StoreScreen> {
         return;
       }
       setState(() {
-        final known = _orders.map((order) => order.id).toSet();
-        _orders = [
-          ..._orders,
-          ...page.where((order) => !known.contains(order.id)),
-        ];
+        _orders = dedupeStoreOrders([..._orders, ...page]);
+        _ordersFetched += page.length;
         _ordersHasMore = page.length >= 20;
         _loadingMoreOrders = false;
       });
     } catch (_) {
-      if (mounted) setState(() => _loadingMoreOrders = false);
+      if (mounted && generation == _ordersGeneration) {
+        setState(() {
+          _loadingMoreOrders = false;
+          _ordersError = 'تعذر تحميل طلبات أكتر دلوقتي. جرّب تاني بعد شوية.';
+        });
+      }
     }
   }
 
@@ -528,47 +663,69 @@ class _StoreScreenState extends State<StoreScreen> {
   }
 
   void _openBilling() {
-    Navigator.of(context).push(QsRoute(
-      builder: (_) => Scaffold(
-        body: SafeArea(child: BillingScreen(repository: widget.repository)),
-      ),
-    ));
+    if (_routeOpen) return;
+    _routeOpen = true;
+    Navigator.of(context)
+        .push(QsRoute(
+          builder: (_) => Scaffold(
+            body: SafeArea(child: BillingScreen(repository: widget.repository)),
+          ),
+        ))
+        .whenComplete(() => _routeOpen = false);
   }
 
   void _openCashOrder(StoreItem item) {
+    if (_sheetOpen) return;
     // Only a points bundle with a recorded pounds price may open the
     // transfer sheet; anything else would quote a price the server
     // order flow will not honour.
-    if (!_isCashRow(item) || item.priceEgp <= 0) return;
+    if (!storeCashOrderable(item)) return;
     // Same gate as the row action, re-checked at the door itself: a
     // stale row must never open a transfer sheet the plan refuses.
     if (_requiredRank(item.minPlan) > _memberRank) {
       _openBilling();
       return;
     }
+    final epoch = _accountEpoch;
+    final draft = _cashDrafts.putIfAbsent(item.id, _CashOrderDraft.new);
+    _sheetOpen = true;
     QsSheet.show<void>(
       context,
       builder: (_) => _CashOrderSheet(
         item: item,
-        draft: _cashDrafts.putIfAbsent(item.id, _CashOrderDraft.new),
-        onSuccess: () => _cashDrafts.remove(item.id),
+        draft: draft,
+        // Only this draft may be retired: a same-item draft the new
+        // account started after a switch is not this order's to clear.
+        onSuccess: () {
+          if (identical(_cashDrafts[item.id], draft)) {
+            _cashDrafts.remove(item.id);
+          }
+        },
         destinations: _storeDestinations,
         onSubmit: ({
           required method,
           reference,
           receiptBase64,
           required clientRequestId,
-        }) =>
-            widget.repository.createStoreCashOrder(
+        }) {
+          // The account changed under the open sheet: this transfer
+          // was quoted for the old account, so it must not land as an
+          // order on the new one.
+          if (epoch != _accountEpoch) {
+            throw const MobileSessionException(
+                'الحساب اتغيّر وانت فاتح الطلب، فالطلب ما اتبعتش. اقفل وافتح الطلب من حسابك الحالي.');
+          }
+          return widget.repository.createStoreCashOrder(
           itemId: item.id,
           paymentMethod: method,
           paymentReference: reference,
           receiptBase64: receiptBase64,
-          clientRequestId: clientRequestId,
-        ),
+            clientRequestId: clientRequestId,
+          );
+        },
         onDone: _loadCashState,
       ),
-    );
+    ).whenComplete(() => _sheetOpen = false);
   }
 
   Future<void> _exchange(int amount) async {
@@ -581,6 +738,7 @@ class _StoreScreenState extends State<StoreScreen> {
       });
       return;
     }
+    final epoch = _accountEpoch;
     setState(() {
       _exchangeBusy = true;
       _exchangeAmount = amount;
@@ -594,6 +752,7 @@ class _StoreScreenState extends State<StoreScreen> {
       }
       final result = await widget.repository.exchangeStarsForCoins(amount,
           clientRequestId: _exchangeRequestId);
+      if (epoch != _accountEpoch) return;
       _exchangeRequestId = null;
       _exchangeRequestAmount = null;
       _exchangeKeyLocked = false;
@@ -608,6 +767,7 @@ class _StoreScreenState extends State<StoreScreen> {
         _exchangeNote = 'اتحوّلت لـ${result.coinsAwarded} عملة.';
       });
     } catch (error) {
+      if (epoch != _accountEpoch) return;
       // Unknown answer: lock key+amount. Definitive refusal: rotate,
       // so a retry is a fresh intent, not a replayed refusal.
       if (_submitAnswerDefinitive(error)) {
@@ -624,7 +784,9 @@ class _StoreScreenState extends State<StoreScreen> {
         _exchangeNoteIsError = true;
       });
     } finally {
-      if (mounted) {
+      // Only this account's exchange may clear the busy mark; after a
+      // switch the mark belongs to the new account's exchange.
+      if (mounted && epoch == _accountEpoch) {
         setState(() {
           _exchangeBusy = false;
           _exchangeAmount = null;
@@ -644,11 +806,13 @@ class _StoreScreenState extends State<StoreScreen> {
           coins: null,
           points: null);
     }
+    final epoch = _accountEpoch;
     setState(() => _busyItems.add(item.id));
     try {
       final purchase = await widget.repository.purchaseStoreItem(item.id,
           clientRequestId:
               _purchaseRequestIds.putIfAbsent(item.id, newQuizAttemptKey));
+      if (epoch != _accountEpoch) return purchase;
       _purchaseRequestIds.remove(item.id);
       if (!mounted) return purchase;
       _balanceGeneration++;
@@ -664,20 +828,30 @@ class _StoreScreenState extends State<StoreScreen> {
       await Future.wait([_loadBalance(), _loadItems()]);
       return purchase;
     } catch (error) {
-      if (_submitAnswerDefinitive(error)) {
+      if (epoch == _accountEpoch && _submitAnswerDefinitive(error)) {
         _purchaseRequestIds.remove(item.id);
       }
       rethrow;
     } finally {
-      if (mounted) setState(() => _busyItems.remove(item.id));
+      if (mounted && epoch == _accountEpoch) {
+        setState(() => _busyItems.remove(item.id));
+      }
     }
+  }
+
+  /// Row equip: [_equip] already wrote the Arabic note, so its rethrow
+  /// (meant for the buy sheet) must not escape as an unhandled error.
+  void _equipFromShelf(StoreItem item) {
+    unawaited(_equip(item).then((_) {}, onError: (_) {}));
   }
 
   Future<String> _equip(StoreItem item) async {
     if (_busyItems.contains(item.id)) return item.id;
+    final epoch = _accountEpoch;
     setState(() => _busyItems.add(item.id));
     try {
       final frameId = await widget.repository.equipFrame(item.id);
+      if (epoch != _accountEpoch) return frameId;
       if (mounted) {
         setState(() {
           _profile = _profile?.copyWith(activeFrameId: frameId);
@@ -687,7 +861,7 @@ class _StoreScreenState extends State<StoreScreen> {
       }
       return frameId;
     } catch (error) {
-      if (mounted) {
+      if (mounted && epoch == _accountEpoch) {
         setState(() {
           _note = _arabicError(
               error, 'تعذر تجهيز الإطار دلوقتي. جرّب تاني بعد شوية.');
@@ -696,45 +870,62 @@ class _StoreScreenState extends State<StoreScreen> {
       }
       rethrow;
     } finally {
-      if (mounted) setState(() => _busyItems.remove(item.id));
+      if (mounted && epoch == _accountEpoch) {
+        setState(() => _busyItems.remove(item.id));
+      }
     }
   }
 
   Future<void> _unequip(StoreItem item) async {
     if (_busyItems.contains(item.id)) return;
+    final epoch = _accountEpoch;
     setState(() => _busyItems.add(item.id));
     try {
       await widget.repository.unequipFrame();
-      if (!mounted) return;
+      if (!mounted || epoch != _accountEpoch) return;
       setState(() {
         _profile = _profile?.copyWith(activeFrameId: '');
         _note = 'اتشال الإطار من على صورتك.';
         _noteIsError = false;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || epoch != _accountEpoch) return;
       setState(() {
         _note =
             _arabicError(error, 'تعذر شيل الإطار دلوقتي. جرّب تاني بعد شوية.');
         _noteIsError = true;
       });
     } finally {
-      if (mounted) setState(() => _busyItems.remove(item.id));
+      if (mounted && epoch == _accountEpoch) {
+        setState(() => _busyItems.remove(item.id));
+      }
     }
   }
 
   void _openGames() {
     final callback = widget.onOpenGames;
     if (callback != null) {
+      // The shell owns the destination, so debounce the double-tap
+      // instead of holding a route future we do not have.
+      final now = DateTime.now();
+      if (_lastGamesTap != null &&
+          now.difference(_lastGamesTap!) < const Duration(milliseconds: 800)) {
+        return;
+      }
+      _lastGamesTap = now;
       callback();
       return;
     }
-    Navigator.of(context).push(QsRoute(
-      builder: (_) => Scaffold(
-        appBar: AppBar(title: const Text('المكافآت والألعاب')),
-        body: ArcadeScreen(repository: widget.repository),
-      ),
-    ));
+    if (_routeOpen) return;
+    _routeOpen = true;
+    Navigator.of(context)
+        .push(QsRoute(
+          builder: (_) => Scaffold(
+            appBar: AppBar(title: const Text('المكافآت والألعاب')),
+            body: ArcadeScreen(repository: widget.repository),
+          ),
+        ))
+        .whenComplete(() => _routeOpen = false);
   }
 
   void _scrollToExchange() {
@@ -750,6 +941,7 @@ class _StoreScreenState extends State<StoreScreen> {
 
   /// Tap a buyable row: the confirm sheet grows from the tapped control.
   void _openConfirm(BuildContext originContext, StoreItem item) {
+    if (_sheetOpen || !storePriceKnown(item)) return;
     // Coins-priced items buy through the same confirm sheet; the server
     // deducts price_coins atomically (31 Dec SQL batch).
     final box = originContext.findRenderObject() as RenderBox?;
@@ -762,6 +954,7 @@ class _StoreScreenState extends State<StoreScreen> {
         (center.dy / size.height) * 2 - 1,
       );
     }
+    _sheetOpen = true;
     QsSheet.show<void>(
       context,
       origin: origin,
@@ -774,7 +967,7 @@ class _StoreScreenState extends State<StoreScreen> {
         onExchangeRoute: _scrollToExchange,
         onGamesRoute: _openGames,
       ),
-    );
+    ).whenComplete(() => _sheetOpen = false);
   }
 
   // Memoised on (items identity, category, query): build() runs per
@@ -797,7 +990,7 @@ class _StoreScreenState extends State<StoreScreen> {
       if (_category != 'all' && _categoryOf(item) != _category) return false;
       if (query.isEmpty) return true;
       final haystack =
-          '${_displayName(item)} ${item.name} ${_displayDescription(item)}'
+          '${_displayName(item)} ${item.name} ${_displayDescription(item)} ${item.description}'
               .toLowerCase();
       return haystack.contains(query);
     }).toList(growable: false);
@@ -859,6 +1052,22 @@ class _StoreScreenState extends State<StoreScreen> {
         )
       else
         const QsCatalogSkeleton(cards: 1, label: 'بنجهّز رصيد نجومك…'),
+      // A failed refresh over loaded content keeps the content — and
+      // says it may be stale instead of pretending it just refreshed.
+      if (_balanceError != null && _balance != null) ...[
+        const SizedBox(height: QsSpace.sm),
+        const _NoteBanner(
+          note: 'تعذر تحديث رصيدك، اللي شايفه آخر رصيد معروف.',
+          isError: true,
+        ),
+      ],
+      if (_itemsError != null && items != null) ...[
+        const SizedBox(height: QsSpace.sm),
+        const _NoteBanner(
+          note: 'تعذر تحديث الرف، اللي شايفه آخر نسخة معروفة.',
+          isError: true,
+        ),
+      ],
       const SizedBox(height: QsSpace.xl),
       const QsSectionHeader(
         title: 'الإطارات والباقات',
@@ -879,7 +1088,8 @@ class _StoreScreenState extends State<StoreScreen> {
         labels: [
           for (final category in _categories) _categoryLabels[category]!
         ],
-        selectedIndex: _categories.indexOf(_category),
+        selectedIndex:
+            _categories.indexOf(_category).clamp(0, _categories.length - 1),
         onSelect: (index) => setState(() => _category = _categories[index]),
       ),
       const SizedBox(height: QsSpace.lg),
@@ -922,7 +1132,7 @@ class _StoreScreenState extends State<StoreScreen> {
                 busy: _busyItems.contains(featured[index].id),
                 memberRank: _memberRank,
                 onBuy: (origin) => _openConfirm(origin, featured[index]),
-                onEquip: () => _equip(featured[index]),
+                onEquip: () => _equipFromShelf(featured[index]),
                 onUnequip: () => _unequip(featured[index]),
                 onCashOrder: () => _openCashOrder(featured[index]),
                 onBilling: _openBilling,
@@ -960,6 +1170,10 @@ class _StoreScreenState extends State<StoreScreen> {
               subtitle: 'باقات النقاط اللي طلبتها بالتحويل وحالة مراجعتها.',
             ),
             const SizedBox(height: QsSpace.sm),
+            if (_ordersError != null) ...[
+              _NoteBanner(note: _ordersError!, isError: true),
+              const SizedBox(height: QsSpace.sm),
+            ],
           ];
     return QsPaper(
       child: RefreshIndicator(
@@ -990,7 +1204,7 @@ class _StoreScreenState extends State<StoreScreen> {
                     busy: _busyItems.contains(item.id),
                     memberRank: _memberRank,
                     onBuy: (origin) => _openConfirm(origin, item),
-                    onEquip: () => _equip(item),
+                    onEquip: () => _equipFromShelf(item),
                     onUnequip: () => _unequip(item),
                     onCashOrder: () => _openCashOrder(item),
                     onBilling: _openBilling,
@@ -1592,8 +1806,9 @@ class _ItemAction extends StatelessWidget {
       );
     }
     if (_isCashRow(item)) {
-      // No pounds price recorded: never quote a transfer of 0 جنيه.
-      final orderable = item.priceEgp > 0;
+      // No sane pounds price recorded: never quote a transfer of
+      // 0 جنيه, NaN or an absurd figure.
+      final orderable = storeCashOrderable(item);
       return SizedBox(
         width: width,
         child: QsPrimaryButton(
@@ -1615,6 +1830,19 @@ class _ItemAction extends StatelessWidget {
           icon: Icons.open_in_new_rounded,
           height: 44,
           onPressed: () => unawaited(_openWebStore(context)),
+        ),
+      );
+    }
+    if (!storePriceKnown(item)) {
+      // Unknown price: no buy sheet quoting «مجانًا» for a row whose
+      // price nobody recorded.
+      return SizedBox(
+        width: width,
+        child: QsGhostButton(
+          label: 'مش متاح دلوقتي',
+          icon: Icons.shopping_bag_rounded,
+          height: 44,
+          onPressed: null,
         ),
       );
     }
@@ -1879,11 +2107,13 @@ class _BuySheetState extends State<_BuySheet> {
     final balance = widget.balance;
     if (_item.free) return 'هيتضاف لمخزونك من غير ما يقل رصيدك.';
     if (_item.pricedInCoins && balance != null) {
-      return 'رصيدك بعد الشراء: ${balance.coins - _item.priceCoins} عملة.';
+      final after = balance.coins - _item.priceCoins;
+      return 'رصيدك بعد الشراء: ${after < 0 ? 0 : after} عملة.';
     }
     final points = balance?.points;
     if (_item.pricedInPoints && points != null) {
-      return 'رصيدك بعد الشراء: ${points - _item.pricePoints} نقطة.';
+      final after = points - _item.pricePoints;
+      return 'رصيدك بعد الشراء: ${after < 0 ? 0 : after} نقطة.';
     }
     return 'السيرفر هيأكد رصيدك بعد الشراء على طول.';
   }
@@ -1902,10 +2132,10 @@ class _BuySheetState extends State<_BuySheet> {
       } else {
         setState(() {
           _phase = _BuyPhase.failed;
-          _failure = purchase.message.trim().isNotEmpty &&
-                  RegExp(r'[؀-ۿ]').hasMatch(purchase.message)
-              ? purchase.message.trim()
-              : 'الشراء ماتمّش. ممكن يكون العنصر بقى مملوك أو رصيدك اتغيّر، حدّث الرف وجرّب تاني.';
+          _failure = storeFailureLabel(
+            purchase.message,
+            'الشراء ماتمّش. ممكن يكون العنصر بقى مملوك أو رصيدك اتغيّر، حدّث الرف وجرّب تاني.',
+          );
         });
       }
     } catch (error) {
