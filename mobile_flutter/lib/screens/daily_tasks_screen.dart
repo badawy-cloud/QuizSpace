@@ -166,9 +166,9 @@ DailyBoxStatus dailyBoxAfterClaim(
 String dailyBoxPrizeText(DailyBoxClaim claim) {
   final label = claim.prizeLabel?.trim() ?? '';
   if (label.isNotEmpty) return label;
-  if (claim.prizePoints > 0 || claim.prizeCoins > 0) {
-    return '${claim.prizePoints} نقطة و${claim.prizeCoins} عملة';
-  }
+  final reward =
+      dailyRewardText(points: claim.prizePoints, coins: claim.prizeCoins);
+  if (reward.isNotEmpty) return reward;
   return 'جائزة الصندوق';
 }
 
@@ -184,16 +184,147 @@ bool dailyLedgerHasMore(
 /// real row out.
 @visibleForTesting
 List<VipWeeklyEntry> dailyVipShown(List<VipWeeklyEntry> entries) {
+  // Rank decides the board, not arrival order: a shuffled server
+  // answer must not crown the wrong top five. Rank-less rows sink.
+  final sorted = [...entries]..sort((a, b) {
+      final rankA = a.rank < 1 ? 1 << 30 : a.rank;
+      final rankB = b.rank < 1 ? 1 << 30 : b.rank;
+      if (rankA != rankB) return rankA.compareTo(rankB);
+      return b.weeklyPoints.compareTo(a.weeklyPoints);
+    });
   final seen = <String>{};
   bool fresh(VipWeeklyEntry entry) =>
       entry.userId.isEmpty || seen.add(entry.userId);
   return [
-    for (final entry in entries.take(5))
+    for (final entry in sorted.take(5))
       if (fresh(entry)) entry,
-    for (final entry in entries.skip(5))
+    for (final entry in sorted.skip(5))
       if (entry.isMe && fresh(entry)) entry,
   ];
 }
+
+/// What a claim paid, in words: only real positive parts print, so a
+/// 10-point/0-coin (or malformed negative) answer never reads
+/// «استلمت 10 نقطة و-5 عملة». Empty when nothing was paid.
+@visibleForTesting
+String dailyRewardText({required int points, required int coins}) {
+  final parts = [
+    if (points > 0) '$points نقطة',
+    if (coins > 0) '$coins عملة',
+  ];
+  return parts.join(' و');
+}
+
+/// VIP tier as printed: the server's 'none' is not a tier a member
+/// should read raw («VIP none»); known keys read in Arabic.
+@visibleForTesting
+String? dailyVipTierLabel(String? tier) {
+  final value = tier?.trim() ?? '';
+  if (value.isEmpty || value.toLowerCase() == 'none') return null;
+  final arabic = switch (value.toLowerCase()) {
+    'gold' => 'الذهبي',
+    'diamond' => 'الماسي',
+    'silver' => 'الفضي',
+    'bronze' => 'البرونزي',
+    'platinum' => 'البلاتيني',
+    _ => value,
+  };
+  return 'VIP $arabic';
+}
+
+/// One ledger movement's amounts: a 0/0 row is neutral, never a red
+/// deduction; mixed signs keep both parts visible.
+@visibleForTesting
+({String main, String? secondary, bool positive, bool neutral})
+    dailyLedgerAmount(RewardLedgerEntry entry) {
+  if (entry.points != 0) {
+    return (
+      main: '${entry.points > 0 ? '+' : ''}${entry.points} نقطة',
+      secondary: entry.coins == 0
+          ? null
+          : '${entry.coins > 0 ? '+' : ''}${entry.coins} عملة',
+      positive: entry.points > 0,
+      neutral: false,
+    );
+  }
+  if (entry.coins != 0) {
+    return (
+      main: '${entry.coins > 0 ? '+' : ''}${entry.coins} عملة',
+      secondary: null,
+      positive: entry.coins > 0,
+      neutral: false,
+    );
+  }
+  return (main: '0 نقطة', secondary: null, positive: false, neutral: true);
+}
+
+/// Balances as printed: a malformed negative balance/level must not
+/// reach the header pill, odometer or progress rail.
+@visibleForTesting
+({int points, int coins, int level}) dailyBalanceShown(
+        RewardsSummary summary) =>
+    (
+      points: summary.points < 0 ? 0 : summary.points,
+      coins: summary.coins < 0 ? 0 : summary.coins,
+      level: summary.level < 1 ? 1 : summary.level,
+    );
+
+/// Challenges/tasks as shown: one row per id, and a row without an
+/// id can never be claimed, so it is not a live claim door.
+@visibleForTesting
+List<DailyChallenge> dailyChallengesShown(List<DailyChallenge> challenges) {
+  final seen = <String>{};
+  return [
+    for (final challenge in challenges)
+      if (challenge.id.trim().isNotEmpty && seen.add(challenge.id.trim()))
+        challenge,
+  ];
+}
+
+@visibleForTesting
+List<WeeklyTask> weeklyTasksShown(List<WeeklyTask> tasks) {
+  final seen = <String>{};
+  return [
+    for (final task in tasks)
+      if (task.id.trim().isNotEmpty && seen.add(task.id.trim())) task,
+  ];
+}
+
+/// Odds as shown: one row per rarity/prize id.
+@visibleForTesting
+DailyBoxOdds dailyOddsShown(DailyBoxOdds odds) {
+  final rarities = <String>{};
+  final prizes = <String>{};
+  return DailyBoxOdds(
+    rarities: [
+      for (final row in odds.rarities)
+        if (rarities.add(row.rarity)) row,
+    ],
+    prizes: [
+      for (final row in odds.prizes)
+        if (prizes.add(row.id)) row,
+    ],
+  );
+}
+
+/// Claimed-box line: with no future deadline there is no countdown
+/// to print («بعد أقل من دقيقة» forever would lie); it reopens at
+/// Cairo midnight, decided in the database.
+@visibleForTesting
+String dailyBoxClaimedText({String? rarity, required int secondsLeft}) {
+  final opened =
+      'فتحت صندوق النهارده${rarity == null ? '' : ' (${dailyBoxRarityLabel(rarity)})'}.';
+  return secondsLeft > 0
+      ? '$opened اللي بعده ${parityCountdownLabel(secondsLeft)}.'
+      : '$opened اللي بعده بيفتح بعد نص الليل بتوقيت القاهرة.';
+}
+
+/// Answered-slot line, same rule: an expired cooldown invites the
+/// refresh instead of promising «بعد أقل من دقيقة».
+@visibleForTesting
+String dailyQuizAnsweredText(int secondsLeft) => secondsLeft > 0
+    ? 'خلصت تحدي النهارده. اللي بعده ${parityCountdownLabel(secondsLeft)}.'
+    : 'خلصت تحدي النهارده. جهّز التحدي اللي بعده.';
 
 class DailyTasksScreen extends StatefulWidget {
   const DailyTasksScreen({super.key, required this.repository});
@@ -430,8 +561,11 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
 
   void _note(String message) {
     if (!mounted) return;
+    // Replace, never queue: repeated claim notes must not stack up
+    // and replay stale verdicts after the member moved on.
     ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   /// Every claim outcome re-reads its section before the busy flag
@@ -451,8 +585,10 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
           dailyClaimOutcome(claimed: result.claimed, reason: result.reason)) {
         case DailyClaimOutcome.claimed:
           _markChallengeClaimed(challenge.id);
-          _note(result.points > 0 || result.coins > 0
-              ? 'استلمت ${result.points} نقطة و${result.coins} عملة من «${challenge.name}».'
+          final reward =
+              dailyRewardText(points: result.points, coins: result.coins);
+          _note(reward.isNotEmpty
+              ? 'استلمت $reward من «${challenge.name}».'
               : 'استلمت مكافأة «${challenge.name}».');
         case DailyClaimOutcome.alreadyClaimed:
           _markChallengeClaimed(challenge.id);
@@ -515,8 +651,10 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
           dailyClaimOutcome(claimed: result.claimed, reason: result.reason)) {
         case DailyClaimOutcome.claimed:
           _markWeeklyClaimed(task.id);
-          _note(result.points > 0 || result.coins > 0
-              ? 'استلمت ${result.points} نقطة و${result.coins} عملة من «${task.name}».'
+          final reward =
+              dailyRewardText(points: result.points, coins: result.coins);
+          _note(reward.isNotEmpty
+              ? 'استلمت $reward من «${task.name}».'
               : 'استلمت مكافأة «${task.name}».');
         case DailyClaimOutcome.alreadyClaimed:
           _markWeeklyClaimed(task.id);
@@ -629,6 +767,10 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
     try {
       final slot = await widget.repository.refreshDailyQuiz();
       if (!mounted || epoch != _epoch) return;
+      // The write also supersedes slot reads started while it was in
+      // flight: their answers predate the refresh and must not land
+      // after it and resurrect the old slot.
+      _sectionGeneration['slot'] = (_sectionGeneration['slot'] ?? 0) + 1;
       setState(() => _slot = dailyQuizSlotWithDeadline(slot, DateTime.now()));
       if (!slot.hasQuiz && !slot.answered) {
         _note('التحدي اليومي لسه بيتجهز. جرّب تاني بعد شوية.');
@@ -789,7 +931,8 @@ class DailyTasksView extends StatelessWidget {
               trailing: summary == null
                   ? null
                   : QsPill(
-                      label: '${qsIsolate('${summary!.points}')} نقطة',
+                      label:
+                          '${qsIsolate('${dailyBalanceShown(summary!).points}')} نقطة',
                       icon: Icons.star_rounded,
                     ),
             ),
@@ -821,7 +964,14 @@ class DailyTasksView extends StatelessWidget {
               ),
             ],
             const SizedBox(height: QsSpace.lg),
-            if (loading)
+            // Skeleton only before anything landed: a pull-refresh
+            // keeps the sections on screen instead of blanking them.
+            if (loading &&
+                summary == null &&
+                weekly == null &&
+                vip == null &&
+                box == null &&
+                slot == null)
               const QsCatalogSkeleton(cards: 4, label: 'نجهّز مهامك…')
             else ...[
               _CountdownCard(
@@ -862,10 +1012,11 @@ class DailyTasksView extends StatelessWidget {
                   text: 'تحديات النهارده لسه بتتفعّل على السيرفر.',
                   onRetry: onRefresh,
                 )
-              else if (summary!.dailyChallenges.isEmpty)
+              else if (dailyChallengesShown(summary!.dailyChallenges).isEmpty)
                 const _SectionNote(text: 'مفيش تحديات يومية متاحة دلوقتي.')
               else
-                for (final challenge in summary!.dailyChallenges)
+                for (final challenge
+                    in dailyChallengesShown(summary!.dailyChallenges))
                   Padding(
                     padding: const EdgeInsets.only(bottom: QsSpace.sm),
                     child: _ChallengeRow(
@@ -885,10 +1036,10 @@ class DailyTasksView extends StatelessWidget {
                   text: 'مهام الأسبوع لسه بتتفعّل على السيرفر.',
                   onRetry: onRefresh,
                 )
-              else if (weekly!.isEmpty)
+              else if (weeklyTasksShown(weekly!).isEmpty)
                 const _SectionNote(text: 'مفيش مهام أسبوعية متاحة دلوقتي.')
               else
-                for (final task in weekly!)
+                for (final task in weeklyTasksShown(weekly!))
                   Padding(
                     padding: const EdgeInsets.only(bottom: QsSpace.sm),
                     child: _WeeklyRow(
@@ -1025,10 +1176,11 @@ class _DailyQuizCard extends StatelessWidget {
                       failed || current == null
                           ? 'التحدي اليومي لسه بيتفعّل على السيرفر.'
                           : current.hasQuiz
-                              ? (current.title ??
-                                  'اختبار قصير جديد مستنيك النهارده.')
+                              ? ((current.title?.trim().isNotEmpty ?? false)
+                                  ? current.title!.trim()
+                                  : 'اختبار قصير جديد مستنيك النهارده.')
                               : current.answered
-                                  ? 'خلصت تحدي النهارده. اللي بعده ${parityCountdownLabel(_secondsLeft)}.'
+                                  ? dailyQuizAnsweredText(_secondsLeft)
                                   : 'اختبار قصير بيتجدد حسب باقتك، ونتيجته بتتحسب على السيرفر.',
                       style: QsType.small(t).copyWith(height: 1.6),
                     ),
@@ -1125,7 +1277,9 @@ class _DailyBoxCard extends StatelessWidget {
                       failed || current == null
                           ? 'صندوق اليوم لسه بيتفعّل على السيرفر.'
                           : current.claimedToday
-                              ? 'فتحت صندوق النهارده${current.prizeRarity == null ? '' : ' (${dailyBoxRarityLabel(current.prizeRarity)})'}. اللي بعده ${parityCountdownLabel(secondsLeft)}.'
+                              ? dailyBoxClaimedText(
+                                  rarity: current.prizeRarity,
+                                  secondsLeft: secondsLeft)
                               : 'صندوق النهارده مستنيك. بيفتح مرة كل يوم بتوقيت القاهرة.',
                       style: QsType.small(t).copyWith(height: 1.6),
                     ),
@@ -1190,7 +1344,7 @@ class _ChallengeRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return _TaskRow(
-      name: challenge.name,
+      name: challenge.name.trim().isEmpty ? 'تحدي يومي' : challenge.name,
       description: challenge.description,
       progress: challenge.progress,
       target: challenge.target,
@@ -1217,7 +1371,7 @@ class _WeeklyRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return _TaskRow(
-      name: task.name,
+      name: task.name.trim().isEmpty ? 'مهمة أسبوعية' : task.name,
       description: task.description,
       progress: task.progress,
       target: task.target,
@@ -1341,6 +1495,10 @@ class _BalanceCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.qs;
     final nextMin = summary.nextLevelMinPoints;
+    final balance = dailyBalanceShown(summary);
+    final levelName = summary.currentLevelName?.trim() ?? '';
+    final vipName = summary.currentVipName?.trim() ?? '';
+    final nextName = summary.nextLevelName?.trim() ?? '';
     return QsCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1354,16 +1512,16 @@ class _BalanceCard extends StatelessWidget {
                     Text('رصيد المكافآت', style: QsType.cardTitle(t)),
                     const SizedBox(height: 2),
                     Text(
-                      'المستوى ${summary.level}'
-                      '${summary.currentLevelName == null ? '' : ' — ${summary.currentLevelName}'}'
-                      '${summary.currentVipName == null ? '' : ' · VIP ${summary.currentVipName}'}',
+                      'المستوى ${balance.level}'
+                      '${levelName.isEmpty ? '' : ' — $levelName'}'
+                      '${vipName.isEmpty ? '' : ' · VIP $vipName'}',
                       style: QsType.small(t),
                     ),
                   ],
                 ),
               ),
               QsPill(
-                label: '${qsIsolate('${summary.coins}')} عملة',
+                label: '${qsIsolate('${balance.coins}')} عملة',
                 icon: Icons.monetization_on_rounded,
                 tone: QsPillTone.ink,
               ),
@@ -1374,9 +1532,9 @@ class _BalanceCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               QsOdometer(
-                value: summary.points,
+                value: balance.points,
                 style: QsType.metric(t).copyWith(fontSize: 30),
-                semanticsLabel: '${summary.points} نقطة',
+                semanticsLabel: '${balance.points} نقطة',
               ),
               const SizedBox(width: 6),
               Padding(
@@ -1391,14 +1549,14 @@ class _BalanceCard extends StatelessWidget {
                 ),
             ],
           ),
-          if (nextMin != null && nextMin > summary.points) ...[
+          if (nextMin != null && nextMin > balance.points) ...[
             const SizedBox(height: QsSpace.sm),
             QsProgressBar(
-              value: summary.points,
+              value: balance.points,
               total: nextMin,
               remainingLabel:
-                  'فاضل ${nextMin - summary.points} نقطة للمستوى اللي بعده'
-                  '${summary.nextLevelName == null ? '' : ' (${summary.nextLevelName})'}',
+                  'فاضل ${nextMin - balance.points} نقطة للمستوى اللي بعده'
+                  '${nextName.isEmpty ? '' : ' ($nextName)'}',
             ),
           ],
           const SizedBox(height: QsSpace.md),
@@ -1463,7 +1621,9 @@ class _VipRow extends StatelessWidget {
               entry.rank < 1 ? '—' : '${entry.rank}',
               style: QsType.metric(t).copyWith(
                 fontSize: 16,
-                color: entry.rank <= 3 ? t.accent : t.inkFaint,
+                color: entry.rank >= 1 && entry.rank <= 3
+                    ? t.accent
+                    : t.inkFaint,
               ),
             ),
           ),
@@ -1479,7 +1639,9 @@ class _VipRow extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: QsType.body(t).copyWith(fontWeight: FontWeight.w900),
                 ),
-                Text('VIP ${entry.vipTier}', style: QsType.micro(t)),
+                if (dailyVipTierLabel(entry.vipTier) != null)
+                  Text(dailyVipTierLabel(entry.vipTier)!,
+                      style: QsType.micro(t)),
               ],
             ),
           ),
@@ -1488,7 +1650,7 @@ class _VipRow extends StatelessWidget {
             const SizedBox(width: QsSpace.sm),
           ],
           QsBidiText(
-            '${entry.weeklyPoints}',
+            '${entry.weeklyPoints < 0 ? 0 : entry.weeklyPoints}',
             style: QsType.metric(t).copyWith(fontSize: 16, color: t.accent),
           ),
           const SizedBox(width: 3),
@@ -1515,11 +1677,34 @@ class _OddsSheetState extends State<_OddsSheet> {
   bool _loading = true;
   bool _failed = false;
   int _loadGeneration = 0;
+  StreamSubscription<dynamic>? _authSubscription;
+  String? _knownUid;
 
   @override
   void initState() {
     super.initState();
+    // Odds can be plan-dependent: an account switch while the sheet
+    // is open re-reads instead of keeping the previous member's.
+    final initialUid = widget.repository.currentUser?.uid;
+    _knownUid = (initialUid ?? '').isEmpty ? null : initialUid;
+    try {
+      _authSubscription = widget.repository.authChanges.listen((user) {
+        final uid = (user?.uid ?? '').isEmpty ? null : user!.uid;
+        if (uid == _knownUid) return;
+        _knownUid = uid;
+        _odds = null;
+        _load();
+      }, onError: (_) {});
+    } catch (_) {
+      _authSubscription = null;
+    }
     _load();
+  }
+
+  @override
+  void dispose() {
+    _authSubscription?.cancel();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -1573,7 +1758,7 @@ class OddsSheetView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final current = odds;
+    final current = odds == null ? null : dailyOddsShown(odds!);
     return QsSheetSurface(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(
@@ -1593,6 +1778,10 @@ class OddsSheetView extends StatelessWidget {
             else if (failed || current == null)
               _SectionNote(
                   text: 'تعذر تحميل الاحتمالات دلوقتي. جرّب تاني.',
+                  onRetry: onRetry)
+            else if (current.rarities.isEmpty && current.prizes.isEmpty)
+              _SectionNote(
+                  text: 'الاحتمالات لسه مش متاحة دلوقتي. جرّب تاني بعد شوية.',
                   onRetry: onRetry)
             else ...[
               for (final rarity in current.rarities)
@@ -1683,11 +1872,43 @@ class _LedgerSheetState extends State<_LedgerSheet> {
   /// «حمّل أكتر» or re-read the same rows forever.
   int _nextOffset = 0;
   int _loadGeneration = 0;
+  StreamSubscription<dynamic>? _authSubscription;
+  String? _knownUid;
 
   @override
   void initState() {
     super.initState();
+    // The ledger is the member's own money trail: on an account
+    // switch the previous member's rows must vanish at once, and
+    // «حمّل أكتر» must never append the new account's page to them.
+    final initialUid = widget.repository.currentUser?.uid;
+    _knownUid = (initialUid ?? '').isEmpty ? null : initialUid;
+    try {
+      _authSubscription = widget.repository.authChanges.listen((user) {
+        final uid = (user?.uid ?? '').isEmpty ? null : user!.uid;
+        if (uid == _knownUid) return;
+        _knownUid = uid;
+        _loadGeneration++;
+        if (mounted) {
+          setState(() {
+            _entries = const [];
+            _nextOffset = 0;
+            _hasMore = false;
+            _loadingMore = false;
+          });
+        }
+        _load();
+      }, onError: (_) {});
+    } catch (_) {
+      _authSubscription = null;
+    }
     _load();
+  }
+
+  @override
+  void dispose() {
+    _authSubscription?.cancel();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -1845,19 +2066,23 @@ class _LedgerRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final positive = entry.points > 0 || (entry.points == 0 && entry.coins > 0);
-    final amount = entry.points != 0
-        ? '${entry.points > 0 ? '+' : ''}${entry.points} نقطة'
-        : '${entry.coins > 0 ? '+' : ''}${entry.coins} عملة';
+    final amount = dailyLedgerAmount(entry);
+    final positive = amount.positive;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: QsSpace.sm),
       child: Row(
         children: [
           QsIconTile(
-            icon: positive
-                ? Icons.arrow_upward_rounded
-                : Icons.arrow_downward_rounded,
-            tone: positive ? t.success : t.brick,
+            icon: amount.neutral
+                ? Icons.remove_rounded
+                : positive
+                    ? Icons.arrow_upward_rounded
+                    : Icons.arrow_downward_rounded,
+            tone: amount.neutral
+                ? t.inkSoft
+                : positive
+                    ? t.success
+                    : t.brick,
             size: 38,
           ),
           const SizedBox(width: QsSpace.sm),
@@ -1875,16 +2100,20 @@ class _LedgerRow extends StatelessWidget {
             ),
           ),
           QsBidiText(
-            amount,
+            amount.main,
             style: QsType.body(t).copyWith(
-              color: positive ? t.success : t.brick,
+              color: amount.neutral
+                  ? t.inkSoft
+                  : positive
+                      ? t.success
+                      : t.brick,
               fontWeight: FontWeight.w900,
             ),
           ),
-          if (entry.points != 0 && entry.coins != 0) ...[
+          if (amount.secondary != null) ...[
             const SizedBox(width: 6),
             QsBidiText(
-              '${entry.coins > 0 ? '+' : ''}${entry.coins} عملة',
+              amount.secondary!,
               style: QsType.micro(t),
             ),
           ],

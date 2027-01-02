@@ -18,7 +18,14 @@ import '../design/qs_tokens.dart';
 import '../design/qs_widgets.dart';
 import 'legal_screen.dart';
 
-class GuestLandingScreen extends StatelessWidget {
+/// A second tap on the same door inside this window is the same
+/// intent, not a second one: without the guard a double tap stacked
+/// two legal pages, or fired the sign-in door twice.
+bool guestDoubleTapBlocked(DateTime? lastTap, DateTime now) =>
+    lastTap != null &&
+    now.difference(lastTap) < const Duration(milliseconds: 600);
+
+class GuestLandingScreen extends StatefulWidget {
   const GuestLandingScreen({
     super.key,
     required this.onSignIn,
@@ -33,17 +40,33 @@ class GuestLandingScreen extends StatelessWidget {
   final ValueChanged<LegalPageContent>? onOpenLegal;
   final VoidCallback? onSupport;
 
+  @override
+  State<GuestLandingScreen> createState() => _GuestLandingScreenState();
+}
+
+class _GuestLandingScreenState extends State<GuestLandingScreen> {
+  final Map<String, DateTime> _lastTapByDoor = {};
+
+  void _guarded(String door, VoidCallback action) {
+    final now = DateTime.now();
+    if (guestDoubleTapBlocked(_lastTapByDoor[door], now)) return;
+    _lastTapByDoor[door] = now;
+    action();
+  }
+
   void _openLegal(BuildContext context, LegalPageContent page) {
-    final hook = onOpenLegal;
-    if (hook != null) {
-      hook(page);
-      return;
-    }
-    Navigator.of(context).push(
-      QsRoute<void>(
-        builder: (_) => LegalPageScreen(page: page),
-      ),
-    );
+    _guarded('legal-${page.key}', () {
+      final hook = widget.onOpenLegal;
+      if (hook != null) {
+        hook(page);
+        return;
+      }
+      Navigator.of(context).push(
+        QsRoute<void>(
+          builder: (_) => LegalPageScreen(page: page),
+        ),
+      );
+    });
   }
 
   @override
@@ -80,7 +103,7 @@ class GuestLandingScreen extends StatelessWidget {
               rise(QsPrimaryButton(
                 label: 'إنشاء حساب مجاني أو تسجيل الدخول',
                 icon: Icons.login_rounded,
-                onPressed: onSignIn,
+                onPressed: () => _guarded('sign-in', widget.onSignIn),
               )),
               const SizedBox(height: QsSpace.sm),
               rise(Text(
@@ -103,7 +126,7 @@ class GuestLandingScreen extends StatelessWidget {
                     const _GuestFeature(
                       icon: Icons.auto_awesome_rounded,
                       title: 'اصنع اختبارك',
-                      body: 'من أسئلة تكتبها، أو صورة وملف تستخرج منه.',
+                      body: 'من أسئلة تكتبها، أو من صورة أو ملف تستخرج منه الأسئلة.',
                     ),
                     Divider(height: 1, color: t.line),
                     const _GuestFeature(
@@ -119,6 +142,7 @@ class GuestLandingScreen extends StatelessWidget {
                 'وفيه فصول ومجتمع ورسائل جوه. الباقات المدفوعة اختيارية، وأسعارها وعروضها الحقيقية بتظهر داخل التطبيق بعد الدخول.',
                 style: QsType.small(t).copyWith(height: 1.7),
               )),
+              if (legalPages.isNotEmpty || widget.onSupport != null) ...[
               const SizedBox(height: 36),
               // Legal + support doors, compact: title only, one row each.
               rise(QsCard(
@@ -132,15 +156,17 @@ class GuestLandingScreen extends StatelessWidget {
                         title: page.title,
                         onTap: () => _openLegal(context, page),
                       ),
-                    if (onSupport != null)
+                    if (widget.onSupport != null)
                       _GuestDoor(
                         icon: Icons.support_agent_rounded,
                         title: 'الدعم والمساعدة',
-                        onTap: onSupport!,
+                        onTap: () =>
+                            _guarded('support', widget.onSupport!),
                       ),
                   ],
                 ),
               )),
+              ],
             ],
           ),
         ),

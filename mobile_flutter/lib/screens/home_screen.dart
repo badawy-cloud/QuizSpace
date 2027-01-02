@@ -25,7 +25,10 @@ List<QuizModel> homeDedupeQuizzesById(List<QuizModel> quizzes) {
   final seen = <String>{};
   return [
     for (final quiz in quizzes)
-      if (quiz.id.trim().isNotEmpty && seen.add(quiz.id)) quiz,
+      // Keyed by the trimmed id: « abc» and «abc» are one quiz, and
+      // counting both double-counted the stats even though their
+      // raw ids differ.
+      if (quiz.id.trim().isNotEmpty && seen.add(quiz.id.trim())) quiz,
   ];
 }
 
@@ -82,11 +85,11 @@ List<QuizModel> homeDedupeQuizzesById(List<QuizModel> quizzes) {
   // ties keep one order across rebuilds — there is no per-quiz resume
   // point to claim.
   final continueQuizzes = ([...ownQuizzes]..sort((a, b) {
-        final byPlays = b.totalPlays.compareTo(a.totalPlays);
-        if (byPlays != 0) return byPlays;
-        final byTitle = a.title.compareTo(b.title);
-        return byTitle != 0 ? byTitle : a.id.compareTo(b.id);
-      }))
+          final byPlays = b.totalPlays.compareTo(a.totalPlays);
+          if (byPlays != 0) return byPlays;
+          final byTitle = a.title.compareTo(b.title);
+          return byTitle != 0 ? byTitle : a.id.compareTo(b.id);
+        }))
       .take(6)
       .toList(growable: false);
   return (
@@ -104,12 +107,12 @@ List<QuizModel> homeDedupeQuizzesById(List<QuizModel> quizzes) {
 /// a code the server will refuse. The server filters these too; this
 /// is the guard for a strip still mounted when its expiry passes.
 @visibleForTesting
-bool homeCouponIsDisplayable(ActiveCoupon coupon, DateTime now) {
-  if (coupon.code.trim().isEmpty) return false;
-  if (coupon.percent <= 0 || coupon.percent > 100) return false;
-  final validTo = coupon.validTo;
-  return validTo == null || validTo.isAfter(now);
-}
+bool homeCouponIsDisplayable(ActiveCoupon coupon, DateTime now) =>
+    // The model's own usability window, not a partial copy of it:
+    // the copy here missed `active: false` and a `validFrom` still
+    // ahead, so an inactive or not-yet-started coupon was advertised
+    // and billing then refused its code.
+    coupon.isUsableAt(now);
 
 /// The discount an offer popup may claim: only a real percent, never
 /// a negative or over-100 figure from a malformed row.
@@ -119,6 +122,50 @@ int? homeOfferDiscountPercent(BillingOffer offer) {
   if (!offer.hasCoupon || percent == null) return null;
   return percent > 0 && percent <= 100 ? percent : null;
 }
+
+/// The offers a popup may actually raise: a usable id to record as
+/// seen, a slug the «شوف العرض» door can open (a blank slug pushed
+/// the detail page into its error state), some words to read, and
+/// not already seen by this account.
+@visibleForTesting
+List<BillingOffer> homeFreshOffers(
+        List<BillingOffer> offers, List<String> seenIds) =>
+    offers
+        .where((offer) =>
+            offer.id.trim().isNotEmpty &&
+            offer.slug.trim().isNotEmpty &&
+            (offer.title.trim().isNotEmpty || offer.body.trim().isNotEmpty) &&
+            !seenIds.contains(offer.id))
+        .toList(growable: false);
+
+/// The seen-offer ids kept on the device: blanks and repeats dropped
+/// (a legacy list full of repeats filled the cap and pushed real ids
+/// out, so their popups returned), newest 100 kept.
+@visibleForTesting
+List<String> homeTrimSeenOffers(List<String> seen) {
+  final unique = <String>[];
+  for (final id in seen) {
+    if (id.trim().isEmpty) continue;
+    unique.remove(id);
+    unique.add(id);
+  }
+  return unique.length <= 100 ? unique : unique.sublist(unique.length - 100);
+}
+
+/// Attempts as the takers sheet may print them: a member on that
+/// list solved the quiz at least once, so a malformed 0 (or a
+/// negative) reads as the one attempt that put them there.
+@visibleForTesting
+int homeTakerAttempts(int attemptsCount) =>
+    attemptsCount < 1 ? 1 : attemptsCount;
+
+/// The stale-profile banner's words. While a fresh read is still
+/// running the copy says so; after both attempts failed it must not
+/// keep claiming «بنحدّث» over a page nothing is updating.
+@visibleForTesting
+String homeStaleBannerText({required bool refreshFailed}) => refreshFailed
+    ? 'معرفناش نحدّث بياناتك دلوقتي. اللي على الشاشة آخر نسخة محفوظة.'
+    : 'بنحدّث بياناتك… اللي على الشاشة آخر نسخة محفوظة.';
 
 /// Double-tap guard for the doors that leave the dashboard, keyed by
 /// target: the same door tapped twice inside the window is one tap
@@ -130,7 +177,11 @@ class HomeActionGate {
 
   bool claim(String key, DateTime now) {
     final last = _lastClaimByKey[key];
+    // A clock set backwards makes the difference negative, which is
+    // also «< 450ms»: without the isBefore check every door stayed
+    // shut until the clock caught up with the last tap.
     if (last != null &&
+        !now.isBefore(last) &&
         now.difference(last) < const Duration(milliseconds: 450)) {
       return false;
     }
@@ -260,6 +311,7 @@ class _HomeScreenState extends State<HomeScreen> {
           _offerRetryAttempts = 0;
           _error = null;
           _stale = false;
+          _staleRefreshFailed = false;
           _loading = true;
         });
         _loadProfile();
@@ -298,6 +350,7 @@ class _HomeScreenState extends State<HomeScreen> {
     setState(() {
       _profile = profile;
       _stale = stale;
+      _staleRefreshFailed = false;
       _error = null;
       if (previousId != null && previousId != profile.id) {
         _coupon = null;
@@ -330,8 +383,7 @@ class _HomeScreenState extends State<HomeScreen> {
           await widget.repository.loadBillingCatalog(forceRefresh: true);
       if (!current()) return;
       final coupon = catalog.activeCoupon;
-      if (coupon == null ||
-          !homeCouponIsDisplayable(coupon, DateTime.now())) {
+      if (coupon == null || !homeCouponIsDisplayable(coupon, DateTime.now())) {
         // A refresh that finds no (usable) active coupon takes the
         // strip down instead of leaving yesterday's code on screen.
         _applyCoupon(null, account);
@@ -407,8 +459,7 @@ class _HomeScreenState extends State<HomeScreen> {
       // member's dismissal under the next member's key. The legacy
       // shared copy goes only after the scoped copy stands.
       await prefs.setString(
-          _scopedKey('quizspace_coupon_strip_dismissed', account),
-          coupon.code);
+          _scopedKey('quizspace_coupon_strip_dismissed', account), coupon.code);
       await prefs.remove('quizspace_coupon_strip_dismissed');
     } catch (_) {
       // Dismissed for this visit either way.
@@ -485,18 +536,12 @@ class _HomeScreenState extends State<HomeScreen> {
             prefs.getStringList('quizspace_seen_offers') ?? const <String>[];
         if (legacy.isNotEmpty) {
           seen = legacy;
-          await prefs.setStringList(key, _trimSeenOffers(seen));
+          await prefs.setStringList(key, homeTrimSeenOffers(seen));
           await prefs.remove('quizspace_seen_offers');
         }
       }
       if (!current()) return;
-      // A row with no id can never be recorded as seen (the next
-      // blank-id offer would be swallowed by it), and a row with
-      // neither title nor body is a blank popup: neither is shown.
-      final fresh = offers.where((offer) =>
-          offer.id.trim().isNotEmpty &&
-          (offer.title.trim().isNotEmpty || offer.body.trim().isNotEmpty) &&
-          !seen.contains(offer.id));
+      final fresh = homeFreshOffers(offers, seen);
       if (fresh.isEmpty) {
         _offerRetryAttempts = 0;
         return;
@@ -539,8 +584,7 @@ class _HomeScreenState extends State<HomeScreen> {
       // meant a popup swallowed by navigation was still «seen».
       // Keep the newest 100: keeping the first 100 meant offer 101
       // was never recorded and its popup came back on every visit.
-      await prefs.setStringList(
-          key, _trimSeenOffers([...seen, offer.id]));
+      await prefs.setStringList(key, homeTrimSeenOffers([...seen, offer.id]));
       // The account changed while the popup was up: the new member
       // still gets their own coupon/offer check.
       if (mounted && _accountId != null && _accountId != account) {
@@ -557,9 +601,6 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  static List<String> _trimSeenOffers(List<String> seen) =>
-      seen.length <= 100 ? seen : seen.sublist(seen.length - 100);
-
   Future<void> _openOffer(
       BuildContext dialogContext, BillingOffer offer) async {
     if (_routeOpening) return;
@@ -571,8 +612,8 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     try {
       await Navigator.of(context).push(QsRoute(
-        builder: (_) => OfferDetailScreen(
-            repository: widget.repository, slug: offer.slug),
+        builder: (_) =>
+            OfferDetailScreen(repository: widget.repository, slug: offer.slug),
       ));
     } finally {
       _routeOpening = false;
@@ -582,6 +623,10 @@ class _HomeScreenState extends State<HomeScreen> {
   /// True while the page is showing the device's copy because the fresh read has
   /// not answered yet.
   bool _stale = false;
+
+  /// The stale copy is on screen because the fresh read failed, not
+  /// because it is still running: the banner's words differ.
+  bool _staleRefreshFailed = false;
 
   /// Pull-to-refresh and the greeting button refresh the whole home:
   /// the profile and the coupon strip together, so a coupon that
@@ -666,7 +711,10 @@ class _HomeScreenState extends State<HomeScreen> {
         // Only an account with no copy at all is shown the error.
         setState(() {
           _error = _profile == null ? error : null;
-          if (_profile != null) _stale = true;
+          if (_profile != null) {
+            _stale = true;
+            _staleRefreshFailed = true;
+          }
         });
       }
     }
@@ -701,8 +749,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 padding: const EdgeInsets.symmetric(
                     horizontal: QsSpace.page, vertical: 8),
                 color: t.paperDeep,
-                child: Text('بنحدّث بياناتك… اللي على الشاشة آخر نسخة محفوظة.',
-                    maxLines: 2, style: QsType.micro(t)),
+                child: Text(
+                    homeStaleBannerText(refreshFailed: _staleRefreshFailed),
+                    maxLines: 2,
+                    style: QsType.micro(t)),
               ),
             Expanded(
               child: HomeDashboardView(
@@ -836,6 +886,30 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
       _searchPending = false;
       _searchError = null;
       _searchController.clear();
+      return;
+    }
+    if (!identical(oldWidget.profile, widget.profile)) {
+      // A refreshed profile for the same member. A selected category
+      // the member's quizzes no longer carry left no chip selected
+      // while the page stayed filtered by it; fall back to «الكل».
+      // And results already on screen predate the refresh the member
+      // just asked for, so an active search is asked again instead
+      // of keeping rows the refresh may have deleted or renamed.
+      // Fields only, no setState: the rebuild carrying the new
+      // profile draws them.
+      final categories = homeDashboardStats(
+              homeDedupeQuizzesById(widget.profile.createdQuizzes))
+          .categories;
+      if (!categories.contains(_category)) _category = 'الكل';
+      if (_active) {
+        _debounce?.cancel();
+        _generation++;
+        _results = null;
+        _searching = false;
+        _searchPending = true;
+        _searchError = null;
+        _debounce = Timer(const Duration(milliseconds: 350), _runSearch);
+      }
     }
   }
 
@@ -890,13 +964,24 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
   }
 
   void _onQueryChanged(String value) {
+    if (value == _query) return;
     setState(() => _query = value);
     _scheduleSearch();
   }
 
   void _onCategoryChanged(String value) {
+    // Tapping the already-selected chip fired a fresh server search
+    // for the answer already on screen.
+    if (value == _category) return;
     setState(() => _category = value);
     _scheduleSearch();
+  }
+
+  /// The search error state's retry: one read at a time, and never
+  /// while a debounced read is already on its way.
+  void _retrySearch() {
+    if (_searching || _searchPending || !_active) return;
+    unawaited(_runSearch());
   }
 
   void _scheduleSearch() {
@@ -945,9 +1030,7 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
     final category = _category == 'الكل' ? '' : _category;
     final profileId = widget.profile.id;
     bool current() =>
-        mounted &&
-        generation == _generation &&
-        widget.profile.id == profileId;
+        mounted && generation == _generation && widget.profile.id == profileId;
     setState(() {
       _searching = true;
       _searchPending = false;
@@ -1121,8 +1204,7 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
           ),
         ),
         const SizedBox(
-            key: ValueKey('home-header-continue-rail-gap'),
-            height: QsSpace.md),
+            key: ValueKey('home-header-continue-rail-gap'), height: QsSpace.md),
         QsRise(
           key: const ValueKey('home-header-continue-rail'),
           index: 6,
@@ -1195,8 +1277,7 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
       ),
       if (active) ...[
         const SizedBox(
-            key: ValueKey('home-header-search-note-gap'),
-            height: QsSpace.sm),
+            key: ValueKey('home-header-search-note-gap'), height: QsSpace.sm),
         Text(
           _searching || _searchPending
               ? 'بندوّر على السيرفر…'
@@ -1208,8 +1289,7 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
           ),
         ),
       ],
-      const SizedBox(
-          key: ValueKey('home-header-end-gap'), height: QsSpace.lg),
+      const SizedBox(key: ValueKey('home-header-end-gap'), height: QsSpace.lg),
     ];
     final Widget? emptyState = !active && _ownQuizzesCache.isEmpty
         ? QsEmptyState(
@@ -1223,16 +1303,30 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
                 expand: false,
                 onPressed: widget.onCreateQuiz == null ? null : _createQuiz),
           )
-        : quizzes.isEmpty &&
-                !_searching &&
-                !_searchPending &&
-                _searchError == null
-            ? const QsEmptyState(
-                key: ValueKey('home-empty-search'),
-                icon: Icons.search_off_rounded,
-                title: 'مفيش نتائج للبحث ده',
-                body: 'جرّب كلمة تانية أو اختار تصنيف مختلف.')
-            : null;
+        : active && _searchError != null && !_searching && !_searchPending
+            // A failed search left a blank page under the note, with
+            // no way to ask again but retyping the query.
+            ? QsEmptyState(
+                key: const ValueKey('home-empty-search-error'),
+                icon: Icons.cloud_off_rounded,
+                title: 'البحث مكملش',
+                body: 'ممكن تكون الشبكة قطعت لحظة. جرّب تاني.',
+                action: QsPrimaryButton(
+                    label: 'حاول تاني',
+                    icon: Icons.refresh_rounded,
+                    expand: false,
+                    onPressed: _retrySearch),
+              )
+            : quizzes.isEmpty &&
+                    !_searching &&
+                    !_searchPending &&
+                    _searchError == null
+                ? const QsEmptyState(
+                    key: ValueKey('home-empty-search'),
+                    icon: Icons.search_off_rounded,
+                    title: 'مفيش نتائج للبحث ده',
+                    body: 'جرّب كلمة تانية أو اختار تصنيف مختلف.')
+                : null;
     // Built on the first key lookup, not every build: the callback
     // runs once per existing child, and a linear indexWhere per child
     // made a long own-quiz list quadratic on every header shift.
@@ -1256,8 +1350,7 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
         // if the list can find where a keyed child moved to.
         findChildIndexCallback: (key) {
           if (key is! ValueKey<String>) return null;
-          final headerIndex =
-              header.indexWhere((item) => item.key == key);
+          final headerIndex = header.indexWhere((item) => item.key == key);
           if (headerIndex >= 0) return headerIndex;
           if (emptyState != null && emptyState.key == key) {
             return header.length;
@@ -1330,96 +1423,95 @@ class _GreetingCard extends StatelessWidget {
           // fixed columns before the name is squeezed to nothing.
           final compact = constraints.maxWidth < 320;
           return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              QsAvatar(
-                photoUrl: profile.photoUrl,
-                frameAsset: QsFrames.assetFor(profile.activeFrameId),
-                name: profile.name,
-                radius: compact ? 20 : 24,
-              ),
-              const SizedBox(width: QsSpace.sm),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _MaskRiseWords(
-                      text: greeting,
-                      style: QsType.hero(t).copyWith(fontSize: 24),
-                    ),
-                    const SizedBox(height: 2),
-                    Text('جاهز تكمل رحلتك؟',
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: QsType.small(t).copyWith(color: t.inkSoft)),
-                  ],
-                ),
-              ),
-              Column(
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // كوزمو بيستقبل العضو في دايرته، زي ما بيظهر في
-                  // الاختبار والألعاب — نفس الشخصية في كل مكان.
-                  CosmoMascot(
-                      state: MascotState.welcome,
-                      size: compact ? 56 : 80),
-                  const SizedBox(height: 6),
-                  _RefreshButton(onRefresh: onRefresh),
+                  QsAvatar(
+                    photoUrl: profile.photoUrl,
+                    frameAsset: QsFrames.assetFor(profile.activeFrameId),
+                    name: profile.name,
+                    radius: compact ? 20 : 24,
+                  ),
+                  const SizedBox(width: QsSpace.sm),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _MaskRiseWords(
+                          text: greeting,
+                          style: QsType.hero(t).copyWith(fontSize: 24),
+                        ),
+                        const SizedBox(height: 2),
+                        Text('جاهز تكمل رحلتك؟',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: QsType.small(t).copyWith(color: t.inkSoft)),
+                      ],
+                    ),
+                  ),
+                  Column(
+                    children: [
+                      // كوزمو بيستقبل العضو في دايرته، زي ما بيظهر في
+                      // الاختبار والألعاب — نفس الشخصية في كل مكان.
+                      CosmoMascot(
+                          state: MascotState.welcome, size: compact ? 56 : 80),
+                      const SizedBox(height: 6),
+                      _RefreshButton(onRefresh: onRefresh),
+                    ],
+                  ),
+                ],
+              ),
+              const SizedBox(height: QsSpace.md),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  QsPill(
+                    // The profile carries only isPremium, no plan name:
+                    // naming the diamond plan here mislabelled every
+                    // other paid plan (and trial) as diamond.
+                    label: profile.isFounder
+                        ? 'حساب مؤسس'
+                        : profile.isPremium
+                            ? 'عضو مميز'
+                            : 'الخطة المجانية',
+                    icon: profile.isPremium || profile.isFounder
+                        ? Icons.workspace_premium_rounded
+                        : Icons.school_outlined,
+                    tone: QsPillTone.brass,
+                    filled: true,
+                  ),
+                  // Mixed Arabic/Latin/digit runs are bidi-isolated, or the
+                  // percent sign lands on the wrong side («%0 دقة»). The
+                  // numbers count up on entry, like the stat odometers.
+                  _CountUpPill(
+                    // XP never reads below zero, as on the odometers: a
+                    // malformed negative row is «no XP yet», not a debt.
+                    value: profile.xp < 0 ? 0 : profile.xp,
+                    format: (v) => qsIsolate('$v XP'),
+                    icon: Icons.bolt_rounded,
+                  ),
+                  // No completions yet is «no accuracy», not 0%: the profile
+                  // and achievements screens already draw the dash there.
+                  // Completions that carry no questions have no accuracy
+                  // either: profile.accuracy reads 0 there, and «0%»
+                  // would blame the member for empty rows.
+                  if (!hasAccuracy)
+                    const QsPill(
+                        label: 'الدقة —',
+                        icon: Icons.speed_rounded,
+                        tone: QsPillTone.neutral)
+                  else
+                    _CountUpPill(
+                      value: accuracy,
+                      format: (v) => 'الدقة ${qsIsolate('$v%')}',
+                      icon: Icons.speed_rounded,
+                    ),
                 ],
               ),
             ],
-          ),
-          const SizedBox(height: QsSpace.md),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              QsPill(
-                // The profile carries only isPremium, no plan name:
-                // naming the diamond plan here mislabelled every
-                // other paid plan (and trial) as diamond.
-                label: profile.isFounder
-                    ? 'حساب مؤسس'
-                    : profile.isPremium
-                        ? 'عضو مميز'
-                        : 'الخطة المجانية',
-                icon: profile.isPremium || profile.isFounder
-                    ? Icons.workspace_premium_rounded
-                    : Icons.school_outlined,
-                tone: QsPillTone.brass,
-                filled: true,
-              ),
-              // Mixed Arabic/Latin/digit runs are bidi-isolated, or the
-              // percent sign lands on the wrong side («%0 دقة»). The
-              // numbers count up on entry, like the stat odometers.
-              _CountUpPill(
-                // XP never reads below zero, as on the odometers: a
-                // malformed negative row is «no XP yet», not a debt.
-                value: profile.xp < 0 ? 0 : profile.xp,
-                format: (v) => qsIsolate('$v XP'),
-                icon: Icons.bolt_rounded,
-              ),
-              // No completions yet is «no accuracy», not 0%: the profile
-              // and achievements screens already draw the dash there.
-              // Completions that carry no questions have no accuracy
-              // either: profile.accuracy reads 0 there, and «0%»
-              // would blame the member for empty rows.
-              if (!hasAccuracy)
-                const QsPill(
-                    label: 'الدقة —',
-                    icon: Icons.speed_rounded,
-                    tone: QsPillTone.neutral)
-              else
-                _CountUpPill(
-                  value: accuracy,
-                  format: (v) => 'الدقة ${qsIsolate('$v%')}',
-                  icon: Icons.speed_rounded,
-                ),
-            ],
-          ),
-        ],
           );
         },
       ),
@@ -1480,8 +1572,7 @@ class _MaskRiseWordsState extends State<_MaskRiseWords>
       child: ExcludeSemantics(
         child: ClipRect(
           child: ConstrainedBox(
-            constraints:
-                BoxConstraints(maxHeight: lineHeight * 2 + 2),
+            constraints: BoxConstraints(maxHeight: lineHeight * 2 + 2),
             child: AnimatedBuilder(
               animation: _controller,
               builder: (context, _) => Wrap(
@@ -1511,9 +1602,9 @@ class _MaskRiseWordsState extends State<_MaskRiseWords>
       child: Transform.translate(
         offset: Offset(0, 16 * (1 - t)),
         // One long word must ellipsise inside the column instead of
-      // overflowing the greeting row.
-      child: Text(word,
-          maxLines: 1, overflow: TextOverflow.ellipsis, style: widget.style),
+        // overflowing the greeting row.
+        child: Text(word,
+            maxLines: 1, overflow: TextOverflow.ellipsis, style: widget.style),
       ),
     );
   }
@@ -1547,44 +1638,44 @@ class _OdometerStat extends StatelessWidget {
         padding: const EdgeInsets.all(QsSpace.md),
         child: LayoutBuilder(
           builder: (context, constraints) => Row(
-          children: [
-            // Half-width tiles on a narrow phone: the icon gives
-            // room back to the number and label.
-            QsIconTile(icon: icon, size: constraints.maxWidth < 130 ? 34 : 40),
-            const SizedBox(width: QsSpace.sm),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: AlignmentDirectional.centerStart,
-                    child: value != null
-                        ? QsOdometer(
-                            value: value!,
-                            style: QsType.metric(t),
-                            semanticsLabel: '$label ${value!}',
-                          )
-                        : decimalValue != null
-                            ? _CountUpText(
-                                value: decimalValue!,
-                                format: (v) =>
-                                    qsIsolate(v.toStringAsFixed(1)),
-                                style: QsType.metric(t),
-                              )
-                            : Text('—',
-                                maxLines: 1, style: QsType.metric(t)),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(label,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: QsType.micro(t)),
-                ],
+            children: [
+              // Half-width tiles on a narrow phone: the icon gives
+              // room back to the number and label.
+              QsIconTile(
+                  icon: icon, size: constraints.maxWidth < 130 ? 34 : 40),
+              const SizedBox(width: QsSpace.sm),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: AlignmentDirectional.centerStart,
+                      child: value != null
+                          ? QsOdometer(
+                              value: value!,
+                              style: QsType.metric(t),
+                              semanticsLabel: '$label ${value!}',
+                            )
+                          : decimalValue != null
+                              ? _CountUpText(
+                                  value: decimalValue!,
+                                  format: (v) =>
+                                      qsIsolate(v.toStringAsFixed(1)),
+                                  style: QsType.metric(t),
+                                )
+                              : Text('—', maxLines: 1, style: QsType.metric(t)),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(label,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: QsType.micro(t)),
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
           ),
         ),
       ),
@@ -1636,8 +1727,7 @@ class _CountUpPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (qsReduceMotion(context)) {
-      return QsPill(
-          label: format(value), icon: icon, tone: QsPillTone.neutral);
+      return QsPill(label: format(value), icon: icon, tone: QsPillTone.neutral);
     }
     return TweenAnimationBuilder<double>(
       tween: Tween<double>(begin: 0, end: value.toDouble()),
@@ -1748,50 +1838,50 @@ class _ContinueRail extends StatelessWidget {
             child: SizedBox(
               width: 208,
               child: QsCard(
-              padding: const EdgeInsets.all(QsSpace.md),
-              onTap: onOpenQuiz == null ? null : () => onOpenQuiz!(quiz.id),
-              semanticLabel:
-                  'تابع ${quiz.title.trim().isEmpty ? 'اختبار بدون اسم' : quiz.title.trim()}',
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Icon(Icons.play_circle_outline_rounded,
-                          size: 18, color: t.accent),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          quiz.category.trim().isEmpty
-                              ? 'اختبار'
-                              : quiz.category.trim(),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: QsType.micro(t).copyWith(
-                              color: t.accent, fontWeight: FontWeight.w800),
+                padding: const EdgeInsets.all(QsSpace.md),
+                onTap: onOpenQuiz == null ? null : () => onOpenQuiz!(quiz.id),
+                semanticLabel:
+                    'تابع ${quiz.title.trim().isEmpty ? 'اختبار بدون اسم' : quiz.title.trim()}',
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.play_circle_outline_rounded,
+                            size: 18, color: t.accent),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            quiz.category.trim().isEmpty
+                                ? 'اختبار'
+                                : quiz.category.trim(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: QsType.micro(t).copyWith(
+                                color: t.accent, fontWeight: FontWeight.w800),
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Expanded(
-                    child: Text(
-                        quiz.title.trim().isEmpty
-                            ? 'اختبار بدون اسم'
-                            : quiz.title.trim(),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: QsType.cardTitle(t).copyWith(fontSize: 15)),
-                  ),
-                  Text(
-                    '${qsIsolate('${quiz.totalPlays < 0 ? 0 : quiz.totalPlays}')} مرة حل · '
-                    '${qsIsolate('${quiz.questionsCount < 0 ? 0 : quiz.questionsCount}')} سؤال',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: QsType.micro(t),
-                  ),
-                ],
-              ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Expanded(
+                      child: Text(
+                          quiz.title.trim().isEmpty
+                              ? 'اختبار بدون اسم'
+                              : quiz.title.trim(),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: QsType.cardTitle(t).copyWith(fontSize: 15)),
+                    ),
+                    Text(
+                      '${qsIsolate('${quiz.totalPlays < 0 ? 0 : quiz.totalPlays}')} مرة حل · '
+                      '${qsIsolate('${quiz.questionsCount < 0 ? 0 : quiz.questionsCount}')} سؤال',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: QsType.micro(t),
+                    ),
+                  ],
+                ),
               ),
             ),
           );
@@ -1955,7 +2045,7 @@ class _TakerTile extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: QsType.cardTitle(t).copyWith(fontSize: 14.5)),
                 Text(
-                    '${qsIsolate('${taker.attemptsCount < 0 ? 0 : taker.attemptsCount}')} محاولة',
+                    '${qsIsolate('${homeTakerAttempts(taker.attemptsCount)}')} محاولة',
                     style: QsType.micro(t)),
               ],
             ),

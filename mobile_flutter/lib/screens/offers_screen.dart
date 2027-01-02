@@ -17,6 +17,41 @@ import '../models/parity_models.dart';
 import '../widgets/parity_widgets.dart';
 import 'billing_screen.dart';
 
+/// Offers as shown: a row without a slug cannot be opened (its card
+/// would be a dead door), and a duplicated slug must not print twice.
+@visibleForTesting
+List<OfferModel> offersShown(List<OfferModel> offers) {
+  final seen = <String>{};
+  return [
+    for (final offer in offers)
+      if (offer.slug.trim().isNotEmpty && seen.add(offer.slug.trim())) offer,
+  ];
+}
+
+/// A blank server title still needs a readable card and semantic label.
+@visibleForTesting
+String offerTitle(OfferModel offer) =>
+    offer.title.trim().isEmpty ? 'عرض من المنصة' : offer.title.trim();
+
+/// The coupon code exactly as the server sent it, trimmed; a
+/// whitespace-only code is no code, never a blank ticket to copy or
+/// carry into billing. Codes are never typed into the app.
+@visibleForTesting
+String? offerCouponCode(OfferModel offer) {
+  final code = offer.couponCode?.trim() ?? '';
+  return code.isEmpty ? null : code;
+}
+
+/// Discount seal only for a real coupon discount: an absurd server
+/// value (150%, 0%, negative) must not print as a live promise.
+@visibleForTesting
+int? offerDiscountPercent(OfferModel offer) {
+  if (!offer.hasCoupon && offerCouponCode(offer) == null) return null;
+  final discount = offer.discountPercent;
+  if (discount == null || discount < 1 || discount > 100) return null;
+  return discount;
+}
+
 class OffersScreen extends StatefulWidget {
   const OffersScreen({super.key, required this.repository});
 
@@ -30,6 +65,7 @@ class _OffersScreenState extends State<OffersScreen> {
   List<OfferModel> _offers = const [];
   bool _loading = true;
   bool _failed = false;
+  bool _navBusy = false;
   int _loadGeneration = 0;
 
   @override
@@ -53,7 +89,13 @@ class _OffersScreenState extends State<OffersScreen> {
       setState(() => _offers = offers);
     } catch (_) {
       if (mounted && generation == _loadGeneration) {
-        setState(() => _failed = true);
+        // A failed refresh must not nuke offers already on screen:
+        // keep them and say the refresh failed instead.
+        if (_offers.isEmpty) {
+          setState(() => _failed = true);
+        } else {
+          _note('تعذر تحديث العروض. اللي شايفه هو آخر نسخة وصلتنا.');
+        }
       }
     } finally {
       if (mounted && generation == _loadGeneration) {
@@ -62,11 +104,26 @@ class _OffersScreenState extends State<OffersScreen> {
     }
   }
 
-  void _open(OfferModel offer) {
-    Navigator.of(context).push(QsRoute(
-      builder: (_) =>
-          OfferDetailScreen(repository: widget.repository, slug: offer.slug),
-    ));
+  void _note(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _open(OfferModel offer) async {
+    // One door at a time: a double tap must not stack two detail
+    // screens, and a slug-less row has nowhere to go.
+    if (_navBusy || offer.slug.trim().isEmpty) return;
+    _navBusy = true;
+    try {
+      await Navigator.of(context).push(QsRoute(
+        builder: (_) => OfferDetailScreen(
+            repository: widget.repository, slug: offer.slug.trim()),
+      ));
+    } finally {
+      _navBusy = false;
+    }
   }
 
   @override
@@ -101,6 +158,7 @@ class OffersView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
+    final shown = offersShown(offers);
     return QsPaper(
       child: RefreshIndicator(
         onRefresh: onRefresh,
@@ -114,24 +172,26 @@ class OffersView extends StatelessWidget {
               icon: Icons.local_offer_rounded,
               title: 'العروض',
               subtitle: 'عروض وخصومات المنصة، زي ما هي منشورة على الموقع.',
-              trailing: !loading && !failed && offers.isNotEmpty
+              trailing: shown.isNotEmpty
                   ? QsPill(
-                      label: '${qsIsolate('${offers.length}')} عرض',
+                      label: '${qsIsolate('${shown.length}')} عرض',
                       icon: Icons.local_offer_rounded,
                     )
                   : null,
             ),
             const SizedBox(height: QsSpace.lg),
-            if (loading)
+            // The skeleton/error replace the list only when there is
+            // no list yet: a pull-refresh keeps the offers on screen.
+            if (loading && shown.isEmpty)
               const QsCatalogSkeleton(cards: 3, label: 'نجهّز العروض لك…')
-            else if (failed)
+            else if (failed && shown.isEmpty)
               QsErrorState(
                 title: 'تعذر تحميل العروض',
                 body:
                     'يمكن الاتصال أو الخدمة لسه بتتفعّل على السيرفر. اتأكد من الإنترنت وجرّب تاني.',
                 onRetry: () => onRefresh(),
               )
-            else if (offers.isEmpty)
+            else if (shown.isEmpty)
               QsEmptyState(
                 icon: Icons.local_offer_outlined,
                 title: 'مفيش عروض منشورة دلوقتي',
@@ -144,14 +204,14 @@ class OffersView extends StatelessWidget {
                 ),
               )
             else
-              for (var i = 0; i < offers.length; i++)
+              for (var i = 0; i < shown.length; i++)
                 QsRise(
                   index: 1 + i.clamp(0, 5),
                   child: Padding(
                     padding: const EdgeInsets.only(bottom: QsSpace.md),
                     child: OfferCard(
-                      offer: offers[i],
-                      onOpen: () => onOpen(offers[i]),
+                      offer: shown[i],
+                      onOpen: () => onOpen(shown[i]),
                     ),
                   ),
                 ),
@@ -179,22 +239,23 @@ class OfferCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final discount = offer.discountPercent;
+    final discount = offerDiscountPercent(offer);
+    final imageUrl = offer.imageUrl?.trim() ?? '';
     return QsCard(
       padding: EdgeInsets.zero,
       onTap: onOpen,
-      semanticLabel: offer.title,
+      semanticLabel: offerTitle(offer),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (offer.imageUrl != null)
+          if (imageUrl.isNotEmpty)
             ClipRRect(
               borderRadius: const BorderRadius.vertical(
                   top: Radius.circular(QsRadius.card)),
               child: Image(
                 // Disk-cached like avatars/covers: a returning member
                 // does not re-download the same offer art every launch.
-                image: ResizeImage(CachedPhoto(offer.imageUrl!),
+                image: ResizeImage(CachedPhoto(imageUrl),
                     width: (MediaQuery.sizeOf(context).width *
                             MediaQuery.devicePixelRatioOf(context))
                         .ceil()),
@@ -212,9 +273,10 @@ class OfferCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Expanded(
-                      child: Text(offer.title, style: QsType.cardTitle(t)),
+                      child: Text(offerTitle(offer),
+                          style: QsType.cardTitle(t)),
                     ),
-                    if (offer.hasCoupon && discount != null && discount > 0) ...[
+                    if (discount != null) ...[
                       const SizedBox(width: QsSpace.sm),
                       QsPill(
                         label: 'خصم ${qsIsolate('$discount%')}',
@@ -236,7 +298,7 @@ class OfferCard extends StatelessWidget {
                 const SizedBox(height: QsSpace.sm),
                 Row(
                   children: [
-                    if (offer.hasCoupon)
+                    if (offer.hasCoupon || offerCouponCode(offer) != null)
                       const QsPill(
                         label: 'فيه كوبون خصم',
                         icon: Icons.confirmation_number_outlined,
@@ -280,12 +342,25 @@ class _OfferDetailScreenState extends State<OfferDetailScreen> {
   OfferModel? _offer;
   bool _loading = true;
   String? _error;
+  bool _navBusy = false;
   int _loadGeneration = 0;
 
   @override
   void initState() {
     super.initState();
     _load();
+  }
+
+  @override
+  void didUpdateWidget(OfferDetailScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // A reused screen pointed at a new slug must not keep showing
+    // (or handing out) the previous offer's coupon.
+    if (oldWidget.slug != widget.slug) {
+      _offer = null;
+      _error = null;
+      _load();
+    }
   }
 
   Future<void> _load() async {
@@ -302,8 +377,14 @@ class _OfferDetailScreenState extends State<OfferDetailScreen> {
       setState(() => _offer = offer);
     } catch (error) {
       if (mounted && generation == _loadGeneration) {
-        setState(() => _error =
-            arabicErrorOrFallback(error, 'تعذر تحميل العرض دلوقتي. جرّب تاني.'));
+        // A failed retry keeps the loaded offer (and its coupon)
+        // instead of replacing it with a full-screen error.
+        if (_offer == null) {
+          setState(() => _error = arabicErrorOrFallback(
+              error, 'تعذر تحميل العرض دلوقتي. جرّب تاني.'));
+        } else {
+          _note('تعذر تحديث العرض. اللي شايفه هو آخر نسخة وصلتنا.');
+        }
       }
     } finally {
       if (mounted && generation == _loadGeneration) {
@@ -312,23 +393,43 @@ class _OfferDetailScreenState extends State<OfferDetailScreen> {
     }
   }
 
-  Future<void> _copyCoupon(String code) async {
-    await Clipboard.setData(ClipboardData(text: code));
+  void _note(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('اتنسخ كود الكوبون.')),
-    );
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
-  void _useCoupon(String code) {
-    Navigator.of(context).push(QsRoute(
-      builder: (_) => Scaffold(
-        body: SafeArea(
-          child:
-              BillingScreen(repository: widget.repository, initialCoupon: code),
+  Future<void> _copyCoupon(String code) async {
+    final trimmed = code.trim();
+    if (trimmed.isEmpty) return;
+    try {
+      await Clipboard.setData(ClipboardData(text: trimmed));
+    } catch (_) {
+      _note('تعذر نسخ الكود دلوقتي. اكتبه زي ما هو ظاهر قدامك.');
+      return;
+    }
+    _note('اتنسخ كود الكوبون.');
+  }
+
+  Future<void> _useCoupon(String code) async {
+    final trimmed = code.trim();
+    // Never carry an empty code into billing, and never stack two
+    // billing screens on a double tap.
+    if (_navBusy || trimmed.isEmpty) return;
+    _navBusy = true;
+    try {
+      await Navigator.of(context).push(QsRoute(
+        builder: (_) => Scaffold(
+          body: SafeArea(
+            child: BillingScreen(
+                repository: widget.repository, initialCoupon: trimmed),
+          ),
         ),
-      ),
-    ));
+      ));
+    } finally {
+      _navBusy = false;
+    }
   }
 
   @override
@@ -380,9 +481,11 @@ class OfferDetailView extends StatelessWidget {
         children: [
           const ParityBackButton(),
           const SizedBox(height: QsSpace.md),
-          if (loading)
+          // Skeleton/error only before the first load lands: a
+          // retry keeps the offer (and coupon) on screen.
+          if (loading && current == null)
             const QsCatalogSkeleton(cards: 2, label: 'نفتح العرض…')
-          else if (errorMessage != null || current == null)
+          else if (current == null)
             QsErrorState(
               title: 'تعذر فتح العرض',
               body: errorMessage ?? 'العرض ده مش موجود، يمكن خلص أو اتحذف.',
@@ -396,12 +499,13 @@ class OfferDetailView extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (current.imageUrl != null)
+                    if ((current.imageUrl?.trim() ?? '').isNotEmpty)
                       ClipRRect(
                         borderRadius: const BorderRadius.vertical(
                             top: Radius.circular(QsRadius.card)),
                         child: Image(
-                          image: ResizeImage(CachedPhoto(current.imageUrl!),
+                          image: ResizeImage(
+                              CachedPhoto(current.imageUrl!.trim()),
                               width: (MediaQuery.sizeOf(context).width *
                                       MediaQuery.devicePixelRatioOf(context))
                                   .ceil()),
@@ -419,17 +523,15 @@ class OfferDetailView extends StatelessWidget {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Expanded(
-                                child: Text(current.title,
+                                child: Text(offerTitle(current),
                                     style:
                                         QsType.hero(t).copyWith(fontSize: 23)),
                               ),
-                              if (current.hasCoupon &&
-                                  current.discountPercent != null &&
-                                  current.discountPercent! > 0) ...[
+                              if (offerDiscountPercent(current) != null) ...[
                                 const SizedBox(width: QsSpace.sm),
                                 QsPill(
                                   label:
-                                      'خصم ${qsIsolate('${current.discountPercent}%')}',
+                                      'خصم ${qsIsolate('${offerDiscountPercent(current)}%')}',
                                   icon: Icons.percent_rounded,
                                   filled: true,
                                 ),
@@ -483,8 +585,8 @@ class _CouponBlock extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final code = offer.couponCode;
-    if (code == null || code.isEmpty) {
+    final code = offerCouponCode(offer);
+    if (code == null) {
       return QsCard(
         child: Row(
           children: [

@@ -42,6 +42,73 @@ class DiscoverScreen extends StatefulWidget {
 /// web's arithmetic), so there is no second answer to disagree with.
 typedef DiscoverSort = ExploreSort;
 
+/// Pure guards for the page's races and absurd rows, kept top-level so
+/// they are unit-testable without pumping the screen.
+
+/// A row with no id cannot be opened, saved or hero-tagged, and two
+/// rows sharing an id fault the Hero/ValueKey pair; keep the first
+/// of each id and drop the id-less.
+List<QuizModel> dedupeDiscoverQuizzes(List<QuizModel> quizzes) {
+  final seen = <String>{};
+  return [
+    for (final quiz in quizzes)
+      if (quiz.id.trim().isNotEmpty && seen.add(quiz.id)) quiz,
+  ];
+}
+
+/// Append a fetched page, dropping ids already on the page and
+/// duplicates inside the page itself.
+List<QuizModel> mergeDiscoverPage(
+        List<QuizModel> existing, List<QuizModel> page) =>
+    dedupeDiscoverQuizzes([...existing, ...page]);
+
+/// Tag chips are built from trimmed tags (exploreTopTags), so the
+/// filter must compare trimmed too, or a quiz tagged « علوم » counts
+/// toward the chip and then vanishes when it is tapped.
+bool quizMatchesDiscoverTag(QuizModel quiz, String tag) =>
+    quiz.tags.any((row) => row.trim() == tag.trim());
+
+/// A remembered filter, trimmed; blank (or the «all» label itself
+/// remembered by an older build) means no filter.
+String normalizeDiscoverFilter(String value, String allLabel) {
+  final trimmed = value.trim();
+  return trimmed.isEmpty || trimmed == allLabel ? allLabel : trimmed;
+}
+
+/// Account identity for async answers: an empty start uid proves
+/// nothing (the cached profile could be the previous account's), so
+/// only a non-empty uid that is still current may adopt an answer.
+bool discoverSameAccount(String startUid, String currentUid) =>
+    startUid.isNotEmpty && startUid == currentUid;
+
+/// «١ اختبار واحد / اختبارين / ٥ اختبارات / ٢٠ اختبار قدامك».
+String discoverCountLabel(int count) {
+  if (count <= 0) return '';
+  if (count == 1) return 'اختبار واحد قدامك';
+  if (count == 2) return 'اختبارين قدامك';
+  if (count <= 10) return '${qsIsolate('$count')} اختبارات قدامك';
+  return '${qsIsolate('$count')} اختبار قدامك';
+}
+
+/// The empty state's words: an empty bank is not a failed search.
+({String title, String body}) discoverEmptyCopy({
+  required bool hasSearch,
+  required bool hasFilters,
+}) {
+  if (!hasSearch && !hasFilters) {
+    return (
+      title: 'لسه مفيش اختبارات عامة',
+      body: 'أول ما تتنشر اختبارات عامة هتظهر هنا.',
+    );
+  }
+  return (
+    title: 'مفيش اختبارات مطابقة',
+    body: hasFilters
+        ? 'جرّب تشيل فلتر الموضوع أو الوسم، أو كلمة بحث مختلفة.'
+        : 'جرّب كلمة بحث مختلفة.',
+  );
+}
+
 class _DiscoverScreenState extends State<DiscoverScreen> {
   final _searchController = TextEditingController();
   Timer? _debounce;
@@ -53,6 +120,16 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   String _tag = _allTags;
   ExploreSort _sort = ExploreSort.newest;
   ExploreSignals _signals = const ExploreSignals();
+
+  /// The account the viewer/signals/bookmarks on this kept-alive page
+  /// belong to; a switch resets them instead of showing the previous
+  /// account's saves and «لك» ranking to the next one.
+  String _accountUid = '';
+
+  /// True once the member touches a sort/filter chip, so the slower
+  /// remembered-filters read cannot overwrite their fresh choice.
+  bool _filtersTouched = false;
+  Future<void> _persistChain = Future.value();
 
   static const _filtersStore = ExploreFiltersStore();
 
@@ -76,6 +153,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   @override
   void initState() {
     super.initState();
+    _accountUid = widget.repository.currentUser?.uid ?? '';
     _adminConfirmed = widget.repository.confirmedAdminAccess ?? false;
     widget.repository.adminAccess.addListener(_onAdminAccessChanged);
     _load();
@@ -97,26 +175,60 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     // switch, or a signal for another account), not "keep the old
     // flag": fail closed until the server confirms a role again.
     final confirmed = widget.repository.confirmedAdminAccess ?? false;
-    if (!mounted || confirmed == _adminConfirmed) return;
+    if (!mounted) return;
+    final uid = widget.repository.currentUser?.uid ?? '';
+    if (uid != _accountUid) {
+      // The shell keeps this tab alive across an account switch:
+      // drop the previous account's viewer, signals, saves and
+      // remembered filters, then read the new account's.
+      _accountUid = uid;
+      _filtersTouched = false;
+      setState(() {
+        _adminConfirmed = confirmed;
+        _viewer = null;
+        _signals = const ExploreSignals();
+        _sort = ExploreSort.newest;
+        _category = _allCategories;
+        _tag = _allTags;
+      });
+      _bookmarks.reset();
+      _loadViewer();
+      _loadSignals();
+      _restoreFilters();
+      _bookmarks.load(() {
+        if (mounted) setState(() {});
+      });
+      return;
+    }
+    if (confirmed == _adminConfirmed) return;
     setState(() => _adminConfirmed = confirmed);
   }
 
   Future<void> _loadViewer() async {
+    final revisionAtStart = _adminRevision;
     final uid = widget.repository.currentUser?.uid ?? '';
-    bool sameAccount() =>
-        uid.isEmpty || (widget.repository.currentUser?.uid ?? '') == uid;
     try {
       final cached = await widget.repository.cachedOwnProfile();
-      if (mounted && cached != null && sameAccount()) {
+      // The device copy is only trusted for the account that was
+      // signed in when this read started; signed out, it may be the
+      // previous account's profile and would offer their edit/delete.
+      if (mounted &&
+          cached != null &&
+          discoverSameAccount(
+              uid, widget.repository.currentUser?.uid ?? '')) {
         setState(() => _viewer = cached);
       }
     } catch (_) {
       // No copy on this device: no card actions until the account is known.
     }
-    final revisionAtStart = _adminRevision;
+    // Re-read the uid for the fresh read: a session that only became
+    // known during the cached read is still provable from here.
+    final freshUid = widget.repository.currentUser?.uid ?? '';
     try {
       final fresh = await widget.repository.loadOwnProfile();
-      if (mounted && sameAccount()) {
+      if (mounted &&
+          discoverSameAccount(
+              freshUid, widget.repository.currentUser?.uid ?? '')) {
         setState(() {
           _viewer = fresh;
           // Only adopt the profile's role when no newer admin signal
@@ -135,29 +247,43 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   /// them. They apply over the page already loading — every order and
   /// filter is client-side, so nothing waits on the memory read.
   Future<void> _restoreFilters() async {
+    final uid = widget.repository.currentUser?.uid ?? '';
     final filters = await _filtersStore.load();
-    if (!mounted) return;
+    if (!mounted || _filtersTouched) return;
+    // The store is account-scoped at call time; an answer that lands
+    // after a switch belongs to the previous account.
+    if (!discoverSameAccount(uid, widget.repository.currentUser?.uid ?? '')) {
+      return;
+    }
     setState(() {
       _sort = exploreSortFromName(filters.sortName);
-      _category = filters.subject.isEmpty ? _allCategories : filters.subject;
-      _tag = filters.tag.isEmpty ? _allTags : filters.tag;
+      _category = normalizeDiscoverFilter(filters.subject, _allCategories);
+      _tag = normalizeDiscoverFilter(filters.tag, _allTags);
     });
   }
 
   void _persistFilters() {
-    _filtersStore.save(ExploreFilters(
+    _filtersTouched = true;
+    final snapshot = ExploreFilters(
       sortName: _sort.name,
       subject: _category == _allCategories ? '' : _category,
       tag: _tag == _allTags ? '' : _tag,
-    ));
+    );
+    // Chain the writes: rapid chip taps must land in tap order, or a
+    // slow earlier save resurrects the filter the member just left.
+    _persistChain = _persistChain.then((_) => _filtersStore.save(snapshot));
   }
 
   /// «لك» signals; a failure ranks neutrally (popularity + freshness),
   /// exactly as the web falls back.
   Future<void> _loadSignals() async {
+    final uid = widget.repository.currentUser?.uid ?? '';
     try {
       final signals = await widget.repository.loadExploreSignals();
-      if (mounted) setState(() => _signals = signals);
+      if (mounted &&
+          discoverSameAccount(uid, widget.repository.currentUser?.uid ?? '')) {
+        setState(() => _signals = signals);
+      }
     } catch (_) {
       // Neutral ranking stands.
     }
@@ -191,7 +317,11 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     return widget.repository.adminDeleteQuiz(quiz.id);
   }
 
-  Future<void> _delete(QuizModel quiz) async {
+  /// Through the one navigation gate: a double tap must not stack two
+  /// confirmations (and two deletes), and no card opens under it.
+  void _delete(QuizModel quiz) => _pushOnce(() => _deleteOnce(quiz));
+
+  Future<void> _deleteOnce(QuizModel quiz) async {
     final confirmed = await QsDialog.show<bool>(
       context,
       builder: (dialogContext) => _DeleteQuizDialog(quiz: quiz),
@@ -339,7 +469,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     }
     if (_tag != _allTags) {
       rows = rows
-          .where((quiz) => quiz.tags.contains(_tag))
+          .where((quiz) => quizMatchesDiscoverTag(quiz, _tag))
           .toList(growable: false);
     }
     return rankExploreQuizzes(rows, _sort, signals: _signals);
@@ -348,7 +478,11 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   void _onSearchChanged(String value) {
     _debounce?.cancel();
     _debounce = Timer(const Duration(milliseconds: 400), () {
-      if (mounted) _load();
+      if (!mounted) return;
+      // Typing back to the query already on screen (or a trailing
+      // space the field kept) is not a new search.
+      if (_error == null && _loadedQuery == _searchController.text) return;
+      _load();
     });
   }
 
@@ -363,21 +497,39 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   bool _loadingMore = false;
   int _nextOffset = 0;
 
+  /// The query the rows on screen actually answer. «عرض المزيد»
+  /// pages this, never the half-typed text in the field.
+  String? _loadedQuery;
+
+  /// A first-page load is in flight; paging is closed until it lands,
+  /// or a page fetched at the old offset lands on the new first page.
+  bool _reloading = false;
+
   Future<void> _load() async {
     if (!mounted) return;
     // Generation guard: a slow earlier search must not overwrite a
     // newer one's results (or clear its loading state).
     final generation = ++_loadGeneration;
+    final query = _searchController.text;
+    _reloading = true;
+    // A failed first bookmark read hides every save button; a refresh
+    // is the member's retry, so ask again (concurrent loads coalesce).
+    if (!_bookmarks.ready) {
+      _bookmarks.load(() {
+        if (mounted) setState(() {});
+      });
+    }
     setState(() {
       _loading = _quizzes.isEmpty;
       _error = null;
     });
     try {
       final quizzes = await widget.repository
-          .loadPublicQuizzes(search: _searchController.text, limit: _pageSize);
+          .loadPublicQuizzes(search: query, limit: _pageSize);
       if (!mounted || generation != _loadGeneration) return;
       setState(() {
-        _quizzes = quizzes;
+        _quizzes = dedupeDiscoverQuizzes(quizzes);
+        _loadedQuery = query;
         _nextOffset = quizzes.length;
         _hasMore = quizzes.length >= _pageSize;
       });
@@ -387,38 +539,40 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       }
     } finally {
       if (mounted && generation == _loadGeneration) {
+        _reloading = false;
         setState(() => _loading = false);
       }
     }
   }
 
   Future<void> _loadMore() async {
-    if (_loadingMore || !_hasMore) return;
+    if (_loadingMore || !_hasMore || _reloading) return;
     final generation = _loadGeneration;
     setState(() => _loadingMore = true);
     try {
       final page = await widget.repository.loadPublicQuizzes(
-          search: _searchController.text,
+          search: _loadedQuery ?? _searchController.text,
           limit: _pageSize,
           offset: _nextOffset);
       if (!mounted || generation != _loadGeneration) return;
       setState(() {
-        final known = _quizzes.map((quiz) => quiz.id).toSet();
-        _quizzes = [
-          ..._quizzes,
-          ...page.where((quiz) => !known.contains(quiz.id)),
-        ];
+        _quizzes = mergeDiscoverPage(_quizzes, page);
         _nextOffset += page.length;
         _hasMore = page.length >= _pageSize;
-        _loadingMore = false;
       });
     } catch (error) {
       if (!mounted || generation != _loadGeneration) return;
-      setState(() => _loadingMore = false);
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(error is MobileSessionException
               ? error.message
               : 'تعذر تحميل المزيد دلوقتي. جرّب تاني.')));
+    } finally {
+      // Even when a newer search superseded this page: leaving the
+      // flag set wedged «عرض المزيد» in its loading state for good.
+      // No second page load can have started while it was set.
+      if (mounted && _loadingMore) {
+        setState(() => _loadingMore = false);
+      }
     }
   }
 
@@ -565,7 +719,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
               Icon(Icons.approval_outlined, size: 16, color: t.accent),
               const SizedBox(width: 6),
               Text(
-                '${qsIsolate('${quizzes.length}')} اختبار قدامك'
+                '${discoverCountLabel(quizzes.length)}'
                 '${_hasMore ? '، وفيه أكتر تحت' : ''}',
                 style: QsType.micro(t)
                     .copyWith(color: t.inkSoft, fontWeight: FontWeight.w800),
@@ -588,10 +742,14 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       else if (quizzes.isEmpty)
         QsEmptyState(
           icon: Icons.search_off_rounded,
-          title: 'مفيش اختبارات مطابقة',
-          body: _category == _allCategories && _tag == _allTags
-              ? 'جرّب كلمة بحث مختلفة.'
-              : 'جرّب تشيل فلتر الموضوع أو الوسم، أو كلمة بحث مختلفة.',
+          title: discoverEmptyCopy(
+            hasSearch: (_loadedQuery ?? '').trim().isNotEmpty,
+            hasFilters: _category != _allCategories || _tag != _allTags,
+          ).title,
+          body: discoverEmptyCopy(
+            hasSearch: (_loadedQuery ?? '').trim().isNotEmpty,
+            hasFilters: _category != _allCategories || _tag != _allTags,
+          ).body,
           action: _category == _allCategories && _tag == _allTags
               ? null
               : QsGhostButton(
