@@ -26,18 +26,25 @@ class CosmoAttachment {
   /// Base64 payload without the data-URL prefix, as the worker expects it.
   final String data;
 
-  bool get isImage => mimeType.startsWith('image/');
+  bool get isImage => mimeType.toLowerCase().startsWith('image/');
 
   Map<String, Object?> toRequestJson() =>
       {'name': name, 'mimeType': mimeType, 'data': data};
 
   String get sizeLabel {
     if (sizeBytes <= 0) return '0 ك.ب';
-    if (sizeBytes >= 1024 * 1024) {
-      final mb = sizeBytes / (1024 * 1024);
-      return '${mb.toStringAsFixed(mb >= 10 ? 0 : 1)} م.ب';
-    }
+    // Under a kilobyte the honest unit is bytes: «1 ك.ب» for a 12-byte
+    // note overstates it by two orders of magnitude.
+    if (sizeBytes < 1024) return '$sizeBytes بايت';
     final kb = (sizeBytes / 1024).ceil();
+    // 1,048,575 bytes ceil to 1024 ك.ب, which reads as a broken unit;
+    // promote at the rounded boundary, and decide the MB decimals from
+    // the rounded value so 9.96 MB does not print as «10.0».
+    if (kb >= 1024) {
+      final mb = sizeBytes / (1024 * 1024);
+      final rounded = double.parse(mb.toStringAsFixed(1));
+      return '${rounded.toStringAsFixed(rounded >= 10 ? 0 : 1)} م.ب';
+    }
     return '$kb ك.ب';
   }
 }
@@ -102,11 +109,23 @@ abstract final class CosmoAttachments {
     'webp': 'image/webp',
   };
 
+  static final RegExp _pathSeparator = RegExp(r'[/\\]');
+  // Control characters, the characters no filesystem accepts in a name,
+  // and the invisible direction controls (bidi overrides/isolates, the
+  // Arabic/Latin direction marks, word joiner, soft hyphen, zero-width
+  // space): those let a name display as a different extension than the
+  // one it carries, or hide a suffix after the real extension.
+  static final RegExp _unsafeNameChars = RegExp(
+      r'[\x00-\x1F\x7F:*?"<>|\u00AD\u061C\u180E\u200B\u200E\u200F'
+      r'\u202A-\u202E\u2060\u2066-\u2069\uFEFF]');
+  static final RegExp _trailingDotsOrSpaces = RegExp(r'[.\s]+$');
+  static final RegExp _leadingDotsOrSpaces = RegExp(r'^[.\s]+');
+
   static String extensionOf(String name) {
     // The extension belongs to the basename: a dot in a folder part of a
     // path («my.files/lecture») is not one, and stray spaces around a
     // picked name do not change its type.
-    final base = name.trim().split(RegExp(r'[/\\]')).last.trim();
+    final base = name.trim().split(_pathSeparator).last.trim();
     final dot = base.lastIndexOf('.');
     if (dot < 0 || dot == base.length - 1) return '';
     return base.substring(dot + 1).trim().toLowerCase();
@@ -122,6 +141,11 @@ abstract final class CosmoAttachments {
     if (last >= 0xD800 && last <= 0xDBFF) {
       cut = cut.substring(0, cut.length - 1);
     }
+    // A cut right after a zero-width joiner leaves half an emoji
+    // sequence dangling; the joiner alone renders as nothing useful.
+    while (cut.endsWith('\u200D')) {
+      cut = cut.substring(0, cut.length - 1);
+    }
     return cut;
   }
 
@@ -135,7 +159,10 @@ abstract final class CosmoAttachments {
   /// can. Same extensions and 10 MiB ceiling as [pick], so the form
   /// can refuse before reserve is ever called.
   static String? studyFileError(String name, int sizeBytes) {
-    if (!isSupported(name)) {
+    // Judged on the sanitised name, like the picker and [fromBytes]: a
+    // stored path or an invisible suffix must not make the same file
+    // acceptable through one door and refused through another.
+    if (!isSupported(safeName(name))) {
       return 'نوع الملف ده مش مدعوم. المدعوم: PDF وWord وExcel '
           'وPowerPoint ونص (txt/md) وصور (jpg/png/webp).';
     }
@@ -161,30 +188,33 @@ abstract final class CosmoAttachments {
   /// The extension is kept whole, since it decides the type.
   static String safeName(String name) {
     final base = name
-        .split(RegExp(r'[/\\]'))
+        .split(_pathSeparator)
         .last
-        // Control characters, the characters no filesystem accepts in a
-        // name, and the bidi override/isolate controls: those last ones
-        // let a name display as a different extension than the one it
-        // carries («invoice\u202Efdp.pdf» reads as a PDF either way, but
-        // the chip must show the real name, in the real order).
-        .replaceAll(
-            RegExp(r'[\x00-\x1F\x7F:*?"<>|\u202A-\u202E\u2066-\u2069\uFEFF]'),
-            ' ')
+        .replaceAll(_unsafeNameChars, ' ')
         .trim();
     final ext = extensionOf(base);
-    if (ext.isEmpty) {
-      return _truncate(base, 100)
-          .replaceAll(RegExp(r'[.\s]+$'), '')
+    // A very long «extension» is not one this app supports, and keeping
+    // it whole would break the length promise below; cap the whole
+    // name instead of preserving a suffix no door accepts.
+    if (ext.isEmpty || ext.length > 20) {
+      final capped = _truncate(base, 100)
+          .replaceAll(_trailingDotsOrSpaces, '')
+          .replaceAll(_leadingDotsOrSpaces, '')
           .trim();
+      // A name of nothing but dots/spaces/invisibles must still show
+      // as something on the chip, not as a blank.
+      return capped.isEmpty ? 'file' : capped;
     }
     var stem = base
         .substring(0, base.length - ext.length - 1)
-        .replaceAll(RegExp(r'[.\s]+$'), '')
+        .replaceAll(_trailingDotsOrSpaces, '')
+        // A leading dot makes a hidden file on most filesystems; the
+        // name sent and shown should be the visible one.
+        .replaceAll(_leadingDotsOrSpaces, '')
         .trim();
-    if (stem.isEmpty || RegExp(r'^\.+$').hasMatch(stem)) stem = 'file';
+    if (stem.isEmpty) stem = 'file';
     stem = _truncate(stem, 90)
-        .replaceAll(RegExp(r'[.\s]+$'), '')
+        .replaceAll(_trailingDotsOrSpaces, '')
         .trim();
     if (stem.isEmpty) stem = 'file';
     return '$stem.$ext';
@@ -212,7 +242,23 @@ abstract final class CosmoAttachments {
         return false;
       }
     }
+    // Canonical form: the unused low bits of the last real character
+    // are zero in anything base64Encode produced. Non-zero bits mean
+    // the payload was hand-assembled or corrupted, and some decoders
+    // refuse what others silently accept.
+    if (padding > 0 && data.isNotEmpty) {
+      final lastReal = _base64Value(data.codeUnitAt(bodyEnd - 1));
+      final unusedMask = padding == 2 ? 0x0F : 0x03;
+      if (lastReal & unusedMask != 0) return false;
+    }
     return true;
+  }
+
+  static int _base64Value(int unit) {
+    if (unit >= 0x41 && unit <= 0x5A) return unit - 0x41;
+    if (unit >= 0x61 && unit <= 0x7A) return unit - 0x61 + 26;
+    if (unit >= 0x30 && unit <= 0x39) return unit - 0x30 + 52;
+    return unit == 0x2B ? 62 : 63;
   }
 
   /// Refuses a whole message's attachments before anything is sent: more
@@ -271,6 +317,17 @@ abstract final class CosmoAttachments {
           'حجم الملف لازم يكون 10 ميجابايت أو أقل. '
           'اضغطه أو ارفع جزءًا منه.');
     }
+    // A plain List<int> can hold values no byte can; base64Encode
+    // would throw a raw ArgumentError the player cannot read. A
+    // Uint8List cannot hold them, so it skips the scan.
+    if (bytes is! Uint8List) {
+      for (final byte in bytes) {
+        if (byte < 0 || byte > 255) {
+          throw const CosmoAttachmentException(
+              'تعذر قراءة الملف. جرّب تختاره تاني.');
+        }
+      }
+    }
     return CosmoAttachment(
       name: safe,
       mimeType: mimeFor(safe),
@@ -296,10 +353,18 @@ abstract final class CosmoAttachments {
     } on MissingPluginException {
       throw const CosmoAttachmentException(
           'تعذر فتح اختيار الملفات. حاول تاني.');
+    } on Exception {
+      // Any other picker failure is still the player's to read in
+      // Arabic, not a raw plugin exception in English.
+      throw const CosmoAttachmentException(
+          'تعذر فتح اختيار الملفات. حاول تاني.');
     }
     if (result == null || result.files.isEmpty) return null;
 
-    final picked = result.files.single;
+    // allowMultiple is false, but a plugin returning more than one
+    // file must not turn into a StateError crash; the first is the
+    // one he picked.
+    final picked = result.files.first;
     final name = safeName(picked.name);
     if (!isSupported(name)) {
       throw const CosmoAttachmentException(

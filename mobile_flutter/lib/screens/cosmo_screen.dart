@@ -171,6 +171,140 @@ List<CosmoMessage> cosmoDropBlankMessages(List<CosmoMessage> messages) => [
           message,
     ];
 
+/// Whether a server quiz job ended without a quiz. The worker reports
+/// `error`/`cancelled` (see `ExtractionJob.isFailed`); checking only for a
+/// `failed` status this screen invented left a dead job polling for the
+/// full six minutes, then told the member it was merely late and saved
+/// in their quizzes. `failed` stays accepted in case a worker build
+/// reports it.
+bool cosmoQuizJobFailed(String status) =>
+    status == 'error' || status == 'cancelled' || status == 'failed';
+
+/// A one-at-a-time latch for a door a double tap must not open twice —
+/// two quiz screens stacked, a sheet popped twice (the second pop
+/// landing on the route under it), two conversation sheets. [claim]
+/// answers whether this tap is the one that goes through; the holder
+/// [release]s when the door closes, however it closes.
+class CosmoActionGate {
+  bool _busy = false;
+
+  bool get busy => _busy;
+
+  bool claim() {
+    if (_busy) return false;
+    _busy = true;
+    return true;
+  }
+
+  void release() => _busy = false;
+}
+
+/// Whether picking the conversation already on screen should read it
+/// again: normally a no-op, but after its history read failed the screen
+/// is empty through no fault of the conversation, and refusing the
+/// re-pick left no way to retry short of closing the screen.
+bool cosmoCanReselectConversation({
+  required String pickedId,
+  required String currentId,
+  required String? loadFailedForId,
+}) =>
+    pickedId != currentId || loadFailedForId == pickedId;
+
+/// Whether a reply earns a kept bubble. Words always do, and so does a
+/// drawable card (file, picture, question pages) even with no words.
+/// A blank reply carrying only a quiz/navigate action does not: it drew
+/// an empty bubble, saved an empty turn to the account, and the action
+/// itself is followed either way.
+bool cosmoReplyKeepsBubble(String text, CosmoAction? action) =>
+    text.trim().isNotEmpty ||
+    action is CosmoFileAction ||
+    action is CosmoImageAction ||
+    action is CosmoQuestionPagesAction;
+
+/// Plain words interpolated into a markdown bubble — a quiz title, a file
+/// name — escaped so they read as themselves. Unescaped, a title like
+/// `[اسمع](https://…/voice.mp3)` rendered as a media player instead of
+/// the quiz's name, and `**` in a file name styled the rest of the line.
+String cosmoEscapeMarkdown(String text) => text.replaceAllMapped(
+      RegExp(r'[\\`*_\[\]()#>|]'),
+      (match) => '\\${match[0]}',
+    );
+
+/// What travels with a kept turn so the next reader draws what was here:
+/// a generated card's own spec, the built quiz's card, and the name of
+/// the file that went with the question. The quiz card and the
+/// attachment name used to be dropped here, so a reloaded conversation
+/// said «تقدر تبدأه من الكارت» with no card under it, and a question
+/// about a file no longer showed which file.
+Map<String, dynamic>? cosmoStoredMetadata(CosmoMessage message) {
+  final metadata = <String, dynamic>{
+    if (message.file != null) 'cosmoFile': message.file!.toJson(),
+    if (message.image != null) 'cosmoImage': message.image!.toJson(),
+    if (message.questionPages != null)
+      'cosmoQuestionPages': message.questionPages!.toJson(),
+    if (message.quiz != null)
+      'cosmoQuiz': {
+        'id': message.quiz!.id,
+        'title': message.quiz!.title,
+        'questionCount': message.quiz!.questionCount,
+        'difficulty': message.quiz!.difficulty,
+      },
+    if (message.attachmentName != null &&
+        message.attachmentName!.trim().isNotEmpty)
+      'cosmoAttachmentName': message.attachmentName,
+  };
+  return metadata.isEmpty ? null : metadata;
+}
+
+/// The built-quiz card stored with a turn, if it still parses as one.
+/// Malformed metadata draws no card rather than a card promising a
+/// NaN-sized or negative quiz that opens nothing.
+CosmoQuizCardData? cosmoRestoredQuizCard(Map<String, dynamic>? metadata) {
+  final raw = cosmoStringKeyedMap(metadata?['cosmoQuiz']);
+  if (raw == null) return null;
+  final id = raw['id'];
+  final count = raw['questionCount'];
+  if (id is! String || id.trim().isEmpty || id.length > 200) return null;
+  if (count is! num || !count.isFinite || count < 1 || count > 10000) {
+    return null;
+  }
+  final title = raw['title'];
+  final difficulty = raw['difficulty'];
+  return CosmoQuizCardData(
+    id: id,
+    title: title is String && title.trim().isNotEmpty ? title : 'اختبار',
+    questionCount: count.round(),
+    difficulty:
+        difficulty is String && difficulty.trim().isNotEmpty
+            ? difficulty
+            : 'متوسط',
+  );
+}
+
+/// The attachment name stored with a turn, if it is still a plain name.
+/// Anything else (a container, a blank, an unbounded string) draws no
+/// label rather than taking the history read down or flooding the bubble.
+String? cosmoRestoredAttachmentName(Map<String, dynamic>? metadata) {
+  final raw = metadata?['cosmoAttachmentName'];
+  if (raw is! String) return null;
+  final name = raw.trim();
+  if (name.isEmpty) return null;
+  return name.length > 300 ? name.substring(0, 300) : name;
+}
+
+/// Whether a read-aloud stop that was awaited may still clear the
+/// speaking index. A newer tap (another answer, a restart) supersedes
+/// it: clearing unconditionally used to wipe the newer choice's index
+/// while its clip was still being synthesised, and that clip then
+/// discarded itself for not matching — the tap silently did nothing.
+bool cosmoStopMayClearSpeaking({
+  required int capturedGeneration,
+  required int currentGeneration,
+  required int speakingIndex,
+  required int index,
+}) =>
+    capturedGeneration == currentGeneration && speakingIndex == index;
+
 /// Cosmo chat on the paper sheet: stamped medallion, assistant bubbles on
 /// raised paper, the player's own messages ink-filled (brass in dark),
 /// primary-fill send button. Chrome only — the message engine, markdown
@@ -356,6 +490,21 @@ class _CosmoScreenState extends State<CosmoScreen> {
   /// opening: double taps must not create two rows or stack two sheets.
   bool _newChatStarting = false;
   bool _studioOpening = false;
+
+  /// Doors a double tap must not open twice: the conversation list, the
+  /// memory sheet, and a built quiz's screen.
+  final _conversationsGate = CosmoActionGate();
+  final _memoryGate = CosmoActionGate();
+  final _quizOpenGate = CosmoActionGate();
+
+  /// The conversation whose history read last failed, so picking it
+  /// again retries the read instead of being refused as «already open»
+  /// over an empty screen.
+  String? _historyLoadFailedForId;
+
+  /// Mode/search saves run one at a time in tap order: two saves racing
+  /// could land the older choice last and resurrect it on next open.
+  Future<void> _modeSaveQueue = Future<void>.value();
   String? _note;
   bool _noteIsError = false;
 
@@ -407,6 +556,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
     _stopReadAloud();
     _stopDictation();
     final epoch = ++_conversationEpoch;
+    _historyLoadFailedForId = null;
     setState(() {
       _incognito = value;
       _conversationId = '';
@@ -431,23 +581,27 @@ class _CosmoScreenState extends State<CosmoScreen> {
     if (!value) _loadHistory(epoch: epoch);
   }
 
-  Future<void> _saveModeChoice() async {
+  void _saveModeChoice() {
     // Snapshot first: reading the fields after the await let a rapid
-    // second tap rewrite what the first save was about to store.
+    // second tap rewrite what the first save was about to store. The
+    // queue then keeps the saves themselves in tap order, so an older
+    // save cannot land after a newer one and resurrect the old choice.
     final mode = _mode;
     final webSearch = _webSearch;
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      if (mode == null) {
-        await prefs.remove('cosmo_mode');
-      } else {
-        await prefs.setString('cosmo_mode', mode.id);
+    _modeSaveQueue = _modeSaveQueue.then((_) async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        if (mode == null) {
+          await prefs.remove('cosmo_mode');
+        } else {
+          await prefs.setString('cosmo_mode', mode.id);
+        }
+        await prefs.setBool('cosmo_web_search', webSearch);
+      } catch (_) {
+        // The choice still applies to this conversation; it just will not
+        // be remembered, and that is not worth an error over the composer.
       }
-      await prefs.setBool('cosmo_web_search', webSearch);
-    } catch (_) {
-      // The choice still applies to this conversation; it just will not be
-      // remembered, and that is not worth an error over the composer.
-    }
+    });
   }
 
   /// What was said before, so the screen opens on the conversation the member
@@ -465,6 +619,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
       // The member moved to another conversation (or a fresh one) while
       // this read was in flight: what it found belongs to the old screen.
       if (!mounted || readEpoch != _conversationEpoch) return false;
+      _historyLoadFailedForId = null;
       // A member who started talking while the read was in flight keeps
       // what they wrote — but the turn still belongs to this conversation.
       // Adopting its id (while no append has claimed another one) keeps the
@@ -494,6 +649,9 @@ class _CosmoScreenState extends State<CosmoScreen> {
               CosmoMessage(
                 fromUser: message.fromUser,
                 text: message.text,
+                attachmentName:
+                    cosmoRestoredAttachmentName(message.metadata),
+                quiz: cosmoRestoredQuizCard(message.metadata),
                 file: cosmoRestoredAction<CosmoFileAction>(
                     message.metadata, 'cosmoFile'),
                 image: cosmoRestoredAction<CosmoImageAction>(
@@ -508,25 +666,16 @@ class _CosmoScreenState extends State<CosmoScreen> {
       return true;
     } catch (_) {
       if (!mounted || readEpoch != _conversationEpoch) return false;
+      // Remember which conversation failed, so picking it again from
+      // the list retries this read instead of being turned away.
+      if (conversationId != null && conversationId.isNotEmpty) {
+        _historyLoadFailedForId = conversationId;
+      }
       // An empty screen would look like a conversation that was lost. Say that
       // the read failed instead.
-      _say('مش قادرين نجيب المحادثة القديمة دلوقتي. اقفل الشاشة وافتحها تاني.');
+      _say('مش قادرين نجيب المحادثة القديمة دلوقتي. جرّب تفتحها تاني من المحادثات.');
       return false;
     }
-  }
-
-  /// What travels with a turn so the next reader can draw what was here: for
-  /// a reply that came with a generated file, picture or question pages,
-  /// the card's own spec, in the shapes the site already stores in
-  /// `metadata.cosmoFile` / `cosmoImage` / `cosmoQuestionPages`.
-  Map<String, dynamic>? _storedMetadata(CosmoMessage message) {
-    final metadata = <String, dynamic>{
-      if (message.file != null) 'cosmoFile': message.file!.toJson(),
-      if (message.image != null) 'cosmoImage': message.image!.toJson(),
-      if (message.questionPages != null)
-        'cosmoQuestionPages': message.questionPages!.toJson(),
-    };
-    return metadata.isEmpty ? null : metadata;
   }
 
   /// Writes what was just said where the site keeps it. A failure is said out
@@ -564,7 +713,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
               .map((message) => CosmoStoredMessage(
                   fromUser: message.fromUser,
                   text: message.text,
-                  metadata: _storedMetadata(message)))
+                  metadata: cosmoStoredMetadata(message)))
               .toList(growable: false),
         );
         if (saved.isNotEmpty) {
@@ -845,6 +994,16 @@ class _CosmoScreenState extends State<CosmoScreen> {
         } catch (_) {}
       }
       if (!mounted) return;
+      // The composer stayed editable while the microphone stopped, so
+      // what sends is what it holds now: words typed (or deleted) in
+      // that window used to be silently wiped by the clear below while
+      // the older snapshot went out.
+      final latestPrompt = _inputController.text.trim();
+      if (latestPrompt.isEmpty && _attachments.isEmpty) return;
+      if (cosmoPromptTooLong(latestPrompt)) {
+        _say('سؤالك طويل زيادة عن الحد المسموح. قصّره أو قسّمه على رسالتين.');
+        return;
+      }
       final sending = List<CosmoAttachment>.of(_attachments);
       final attachmentName = sending.isEmpty
           ? null
@@ -852,7 +1011,9 @@ class _CosmoScreenState extends State<CosmoScreen> {
       _inputController.clear();
       final userMessage = CosmoMessage(
         fromUser: true,
-        text: prompt.isEmpty ? 'مرفق: ${sending.first.name}' : prompt,
+        text: latestPrompt.isEmpty
+            ? 'مرفق: ${cosmoEscapeMarkdown(sending.first.name)}'
+            : latestPrompt,
         attachmentName: attachmentName,
       );
       setState(() {
@@ -860,7 +1021,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
         _attachments.clear();
       });
       await _sendTurn(
-          prompt: prompt, sending: sending, userMessage: userMessage);
+          prompt: latestPrompt, sending: sending, userMessage: userMessage);
     } finally {
       _turnStarting = false;
     }
@@ -983,34 +1144,52 @@ class _CosmoScreenState extends State<CosmoScreen> {
             ? reply.action as CosmoQuestionPagesAction
             : null,
       );
+      // A blank reply carrying only a quiz/navigate action keeps no
+      // bubble and saves no empty turn; the action below still runs.
+      final keepsBubble = cosmoReplyKeepsBubble(reply.text, reply.action);
       setState(() {
-        _messages.add(answerMessage);
+        if (keepsBubble) _messages.add(answerMessage);
         _streamingText = '';
         _revealedText.value = '';
       });
-      await _persist(
-          userAlreadyPersisted ? [answerMessage] : [userMessage, answerMessage]);
-      // The worker detected a quiz request: the studio opens with its
-      // settings, the web chat's generate_quiz door.
-      if (reply.action is CosmoQuizAction && mounted) {
-        final quizAction = reply.action as CosmoQuizAction;
-        if (quizAction.jobId.isNotEmpty) {
-          // The server already made this job: follow it, do not start
-          // another. Not awaited: polling can run for minutes, and the
-          // member must be able to keep talking (or switch chats) while
-          // it does — the job lands back in this conversation by epoch.
-          unawaited(_followServerQuizJob(quizAction));
-        } else {
-          await _openQuizStudio(quizAction,
-              attachment: sending.isEmpty ? null : sending.first);
+      await _persist([
+        if (!userAlreadyPersisted) userMessage,
+        if (keepsBubble) answerMessage,
+      ]);
+      // What the reply asks the screen to do next runs in its own
+      // guard: the answer above already landed and was kept, so a
+      // studio sheet or a navigation that throws here must not fall
+      // into the turn's failure path — that added an error bubble
+      // after a good answer and offered «حاول تاني», which would
+      // resend (and re-charge) a question already answered.
+      try {
+        // The worker detected a quiz request: the studio opens with its
+        // settings, the web chat's generate_quiz door.
+        if (reply.action is CosmoQuizAction && mounted) {
+          final quizAction = reply.action as CosmoQuizAction;
+          if (quizAction.jobId.isNotEmpty) {
+            // The server already made this job: follow it, do not start
+            // another. Not awaited: polling can run for minutes, and the
+            // member must be able to keep talking (or switch chats) while
+            // it does — the job lands back in this conversation by epoch.
+            unawaited(_followServerQuizJob(quizAction));
+          } else {
+            await _openQuizStudio(quizAction,
+                attachment: sending.isEmpty ? null : sending.first);
+          }
         }
-      }
-      // The worker attaches the quiz or page it opened. Only the words used to
-      // be kept, so «تم فتح اختبار ...» arrived with nothing opening on screen:
-      // the claim stood and the work behind it never reached the member.
-      final target = reply.action;
-      if (target is CosmoNavigateAction && mounted) {
-        await _followCosmoTarget(target);
+        // The worker attaches the quiz or page it opened. Only the words
+        // used to be kept, so «تم فتح اختبار ...» arrived with nothing
+        // opening on screen: the claim stood and the work behind it
+        // never reached the member.
+        final target = reply.action;
+        if (target is CosmoNavigateAction && mounted) {
+          await _followCosmoTarget(target);
+        }
+      } catch (_) {
+        if (mounted) {
+          _say('الرد وصل، بس تعذر فتح اللي طلبه Cosmo دلوقتي.');
+        }
       }
     } on CosmoCancelledException {
       if (!mounted) return;
@@ -1234,6 +1413,19 @@ class _CosmoScreenState extends State<CosmoScreen> {
       _say('المحادثات المحفوظة محتاجة تسجيل الدخول الأول.');
       return;
     }
+    // One list at a time, held through the picked conversation's read:
+    // a double tap stacked two sheets, and a second switch mid-read
+    // raced the first one's epoch.
+    if (!_conversationsGate.claim()) return;
+    try {
+      await _openConversationsInner(repository);
+    } finally {
+      _conversationsGate.release();
+    }
+  }
+
+  Future<void> _openConversationsInner(
+      QuizSpaceRepository repository) async {
     final picked = await () async {
       try {
         return await showCosmoConversations(
@@ -1248,7 +1440,15 @@ class _CosmoScreenState extends State<CosmoScreen> {
         return null;
       }
     }();
-    if (picked == null || !mounted || picked.id == _conversationId) return;
+    if (picked == null ||
+        !mounted ||
+        !cosmoCanReselectConversation(
+          pickedId: picked.id,
+          currentId: _conversationId,
+          loadFailedForId: _historyLoadFailedForId,
+        )) {
+      return;
+    }
     _stopReadAloud();
     _stopDictation();
     final epoch = ++_conversationEpoch;
@@ -1284,6 +1484,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
     _stopReadAloud();
     _stopDictation();
     _conversationEpoch += 1;
+    _historyLoadFailedForId = null;
     setState(() {
       _conversationId = '';
       _attachments.clear();
@@ -1317,6 +1518,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
     _stopReadAloud();
     _stopDictation();
     final epoch = ++_conversationEpoch;
+    _historyLoadFailedForId = null;
     setState(() {
       _conversationId = '';
       _attachments.clear();
@@ -1358,10 +1560,13 @@ class _CosmoScreenState extends State<CosmoScreen> {
       _say('ذاكرة Cosmo محتاجة تسجيل الدخول الأول.');
       return;
     }
+    if (!_memoryGate.claim()) return;
     try {
       await showCosmoMemory(context, repository: repository);
     } catch (_) {
       if (mounted) _say('تعذر فتح ذاكرة Cosmo دلوقتي. حاول تاني.');
+    } finally {
+      _memoryGate.release();
     }
   }
 
@@ -1426,7 +1631,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
           }
           break;
         }
-        if (job.status == 'failed') {
+        if (cosmoQuizJobFailed(job.status)) {
           failed = true;
           break;
         }
@@ -1446,7 +1651,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
       final message = CosmoMessage(
         fromUser: false,
         text:
-            'تم إنشاء الاختبار **${card.title}** (${card.questionCount} سؤال). تقدر تبدأه من الكارت.',
+            'تم إنشاء الاختبار **${cosmoEscapeMarkdown(card.title)}** (${card.questionCount} سؤال). تقدر تبدأه من الكارت.',
         quiz: card,
       );
       if (sameConversation()) {
@@ -1487,12 +1692,22 @@ class _CosmoScreenState extends State<CosmoScreen> {
     }
   }
 
-  void _openQuizById(String quizId) {
+  Future<void> _openQuizById(String quizId) async {
     final repository = widget.repository;
     if (repository == null) return;
-    Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => QuizSolveScreen(repository: repository, quizId: quizId),
-    ));
+    // Held while the quiz is open: a double tap on «ابدأ الاختبار»
+    // stacked two solve screens for the same quiz.
+    if (!_quizOpenGate.claim()) return;
+    try {
+      await Navigator.of(context).push(MaterialPageRoute<void>(
+        builder: (_) =>
+            QuizSolveScreen(repository: repository, quizId: quizId),
+      ));
+    } catch (_) {
+      if (mounted) _say('تعذر فتح الاختبار دلوقتي. حاول تاني.');
+    } finally {
+      _quizOpenGate.release();
+    }
   }
 
   Future<void> _openQuizStudio(CosmoQuizAction request,
@@ -1602,6 +1817,12 @@ class _CosmoScreenState extends State<CosmoScreen> {
   }
 
   void _openStudioFromToolbar() {
+    if (_sending || _turnStarting) {
+      // A studio opened by hand mid-reply held the latch the reply's
+      // own quiz request then hit, silently dropping that request.
+      _say('استنى الرد يخلص أو وقّفه قبل ما تفتح استوديو الاختبار.');
+      return;
+    }
     final typed = _inputController.text.trim();
     final parsed = typed.isEmpty ? null : parseCosmoQuizRequest(typed);
     _openQuizStudio(
@@ -1622,9 +1843,20 @@ class _CosmoScreenState extends State<CosmoScreen> {
     if (_speakingIndex == index) {
       // Invalidate any synthesis still in flight for this answer, so
       // stopping and immediately restarting cannot play the older clip.
-      _readAloudGeneration += 1;
+      final generation = ++_readAloudGeneration;
       await _player?.stop();
-      if (mounted) setState(() => _speakingIndex = -1);
+      // A newer tap during the stop supersedes this one; clearing its
+      // index here made its clip discard itself (see
+      // [cosmoStopMayClearSpeaking]).
+      if (mounted &&
+          cosmoStopMayClearSpeaking(
+            capturedGeneration: generation,
+            currentGeneration: _readAloudGeneration,
+            speakingIndex: _speakingIndex,
+            index: index,
+          )) {
+        setState(() => _speakingIndex = -1);
+      }
       return;
     }
     final ai = _ai;
@@ -1675,6 +1907,9 @@ class _CosmoScreenState extends State<CosmoScreen> {
       }
     } catch (error) {
       if (!mounted || generation != _readAloudGeneration) return;
+      // Playback may have started before it threw; a clip playing with
+      // its button already reset cannot be stopped from the bubble.
+      unawaited(_player?.stop() ?? Future<void>.value());
       setState(() => _speakingIndex = -1);
       _say(error is MobileSessionException
           ? error.message
@@ -1745,6 +1980,25 @@ class _CosmoScreenState extends State<CosmoScreen> {
 /// actually knows: the file is being read, the question is with Cosmo, the
 /// answer is being drawn. Nothing here claims a server stage it cannot see.
 enum CosmoStage { idle, reading, thinking, writing, stopping }
+
+/// One working-step chip's state. Stopping claims nothing done or in
+/// hand: the stage it interrupted is no longer known here, and ranking
+/// `stopping` after `writing` checked every chip — «بيكتب الرد» marked
+/// complete on a reply stopped before a word arrived.
+enum CosmoStepState { pending, current, done }
+
+CosmoStepState cosmoStepState({
+  required CosmoStage stage,
+  required CosmoStage step,
+}) {
+  const order = [CosmoStage.reading, CosmoStage.thinking, CosmoStage.writing];
+  final now = order.indexOf(stage);
+  final target = order.indexOf(step);
+  if (now < 0 || target < 0) return CosmoStepState.pending;
+  if (now > target) return CosmoStepState.done;
+  if (now == target) return CosmoStepState.current;
+  return CosmoStepState.pending;
+}
 
 class CosmoView extends StatefulWidget {
   const CosmoView({
@@ -1955,27 +2209,23 @@ class _CosmoViewState extends State<CosmoView> {
   /// The three doors the top row does not carry (the style keeps the row to
   /// circles), in one small sheet instead of a labelled toolbar strip.
   void _openMore(BuildContext context) {
+    // One row tap only: a double tap popped the sheet twice, and the
+    // second pop landed on the route under it.
+    final gate = CosmoActionGate();
+    VoidCallback? door(VoidCallback? action, BuildContext sheetContext) =>
+        action == null
+            ? null
+            : () {
+                if (!gate.claim()) return;
+                Navigator.of(sheetContext).pop();
+                action();
+              };
     QsSheet.show<void>(
       context,
       builder: (sheetContext) => _CosmoMoreSheet(
-        onConversations: widget.onConversations == null
-            ? null
-            : () {
-                Navigator.of(sheetContext).pop();
-                widget.onConversations!();
-              },
-        onMemory: widget.onMemory == null
-            ? null
-            : () {
-                Navigator.of(sheetContext).pop();
-                widget.onMemory!();
-              },
-        onQuizStudio: widget.onQuizStudio == null
-            ? null
-            : () {
-                Navigator.of(sheetContext).pop();
-                widget.onQuizStudio!();
-              },
+        onConversations: door(widget.onConversations, sheetContext),
+        onMemory: door(widget.onMemory, sheetContext),
+        onQuizStudio: door(widget.onQuizStudio, sheetContext),
         loadMemoryEnabled: widget.loadMemoryEnabled,
         saveMemoryEnabled: widget.saveMemoryEnabled,
       ),
@@ -3348,6 +3598,10 @@ class _MessageBubble extends StatelessWidget {
     final links = cosmoLinksIn(message.text)
         .where((link) => cosmoMediaKindOf(link) == null)
         .toList(growable: false);
+    // One action only: a double tap copied twice and popped twice,
+    // the second pop landing on the route under the sheet, and a
+    // double read-aloud tap toggled the clip straight back off.
+    final gate = CosmoActionGate();
     QsSheet.show<void>(
       context,
       builder: (sheetContext) => Padding(
@@ -3365,6 +3619,7 @@ class _MessageBubble extends StatelessWidget {
                   icon: Icons.volume_up_outlined,
                   label: 'اقرأ الرسالة بصوت',
                   onTap: () {
+                    if (!gate.claim()) return;
                     Navigator.of(sheetContext).pop();
                     onReadAloud!();
                   },
@@ -3373,6 +3628,7 @@ class _MessageBubble extends StatelessWidget {
                 icon: Icons.copy_rounded,
                 label: 'انسخ الرسالة',
                 onTap: () async {
+                  if (!gate.claim()) return;
                   // The exact text the bubble holds, markdown and all: a copy
                   // that strips or rewrites is not the message.
                   await Clipboard.setData(ClipboardData(text: message.text));
@@ -3393,6 +3649,7 @@ class _MessageBubble extends StatelessWidget {
                       : 'انسخ الرابط: \u2066$link\u2069',
                   semanticLabel: 'انسخ الرابط $link',
                   onTap: () async {
+                    if (!gate.claim()) return;
                     await Clipboard.setData(ClipboardData(text: link));
                     if (sheetContext.mounted) Navigator.of(sheetContext).pop();
                     if (context.mounted) {
@@ -3406,6 +3663,7 @@ class _MessageBubble extends StatelessWidget {
                   icon: Icons.picture_as_pdf_outlined,
                   label: 'تحميل الرد كـ PDF',
                   onTap: () {
+                    if (!gate.claim()) return;
                     Navigator.of(sheetContext).pop();
                     _exportPdf(context);
                   },
@@ -3920,8 +4178,10 @@ class _WorkingBubble extends StatelessWidget {
               children: [
                 for (final step in steps)
                   Builder(builder: (context) {
-                    final done = _past(step.$2);
-                    final current = !done && _reached(step.$2);
+                    final stepState =
+                        cosmoStepState(stage: stage, step: step.$2);
+                    final done = stepState == CosmoStepState.done;
+                    final current = stepState == CosmoStepState.current;
                     return Container(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 10, vertical: 6),
@@ -4006,29 +4266,6 @@ class _WorkingBubble extends StatelessWidget {
     );
   }
 
-  bool _past(CosmoStage step) {
-    const order = [
-      CosmoStage.reading,
-      CosmoStage.thinking,
-      CosmoStage.writing,
-      CosmoStage.stopping,
-    ];
-    final now = order.indexOf(stage);
-    final target = order.indexOf(step);
-    return now >= 0 && target >= 0 && now > target;
-  }
-
-  bool _reached(CosmoStage step) {
-    const order = [
-      CosmoStage.reading,
-      CosmoStage.thinking,
-      CosmoStage.writing,
-      CosmoStage.stopping,
-    ];
-    final now = order.indexOf(stage);
-    final target = order.indexOf(step);
-    return now >= 0 && target >= 0 && now >= target;
-  }
 }
 
 /// The quiz the server built, under the words: title, size, difficulty, and
