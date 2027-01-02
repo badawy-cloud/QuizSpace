@@ -86,7 +86,9 @@ class _RewardsDepthScreenState extends State<RewardsDepthScreen> {
   Future<void> _load() async {
     if (!mounted) return;
     final generation = ++_loadGeneration;
-    setState(() => _loading = true);
+    // Already showing the loading state: a second setState here
+    // rebuilds the whole surface for no visible change.
+    if (!_loading) setState(() => _loading = true);
     final motivationFuture = widget.repository
         .loadMotivationStatus()
         .then<(MotivationStatus?, String?)>((value) => (value, null))
@@ -613,6 +615,7 @@ class _BrainCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
+    final question = brain.question.trim();
     return QsCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -634,10 +637,9 @@ class _BrainCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: QsSpace.md),
-          if (brain.question.trim().isNotEmpty)
-            Text(brain.question.trim(), style: QsType.body(t)),
+          if (question.isNotEmpty) Text(question, style: QsType.body(t)),
           const SizedBox(height: QsSpace.md),
-          if (!brain.attempted && brain.question.trim().isEmpty)
+          if (!brain.attempted && question.isEmpty)
             // No question arrived: never offer the day's single
             // attempt against a question the player cannot see.
             Text(
@@ -686,14 +688,17 @@ class _HappyHourCard extends StatelessWidget {
 
   final HappyHour happyHour;
 
+  static final _trailingZeros = RegExp(r'0+$');
+  static final _trailingDot = RegExp(r'\.$');
+
   String _multiplierLabel(double multiplier) {
     if (!multiplier.isFinite || multiplier <= 0) return '—';
     // Up to two decimals, trailing zeros trimmed: rounding 2.25 to
     // one decimal misquotes the server's own config value.
     var label = multiplier.toStringAsFixed(2);
     if (label.contains('.')) {
-      label = label.replaceFirst(RegExp(r'0+$'), '');
-      label = label.replaceFirst(RegExp(r'\.$'), '');
+      label = label.replaceFirst(_trailingZeros, '');
+      label = label.replaceFirst(_trailingDot, '');
     }
     return label;
   }
@@ -923,10 +928,9 @@ class _DivisionRow extends StatelessWidget {
           ),
           const SizedBox(width: 10),
           QsBidiText(
-            // The web thresholds overshoot a million before level 100
-            // and level 100 itself is pinned at 1,000,000 XP, so the
-            // printed gate never claims more than the summit costs.
-            '${LevelRoadmap.thresholds[firstLevel] > 1000000 ? 1000000 : LevelRoadmap.thresholds[firstLevel]} XP',
+            // The printed gate is the capped [gate] above, so it
+            // never claims more than the summit costs.
+            '$gate XP',
             style: QsType.micro(t),
           ),
         ],
@@ -935,7 +939,13 @@ class _DivisionRow extends StatelessWidget {
   }
 }
 
-class _SeasonCard extends StatelessWidget {
+/// How many leaderboard rows build before «عرض المزيد»: the board is
+/// server-sized, and building every row (avatar decode included)
+/// inside the page's eager Column janks the first frame.
+@visibleForTesting
+const int seasonBoardPageSize = 20;
+
+class _SeasonCard extends StatefulWidget {
   const _SeasonCard({
     required this.season,
     required this.enrolling,
@@ -949,8 +959,26 @@ class _SeasonCard extends StatelessWidget {
   final ValueChanged<SeasonEntry> onOpenMember;
 
   @override
+  State<_SeasonCard> createState() => _SeasonCardState();
+}
+
+class _SeasonCardState extends State<_SeasonCard> {
+  int _visibleCount = seasonBoardPageSize;
+
+  @override
+  void didUpdateWidget(_SeasonCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // A different season starts from the first page again; a refresh
+    // of the same season keeps how far the member expanded it.
+    if (oldWidget.season.seasonId != widget.season.seasonId) {
+      _visibleCount = seasonBoardPageSize;
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final t = context.qs;
+    final season = widget.season;
     if (season.seasonId.trim().isEmpty) {
       return const QsEmptyState(
         icon: Icons.emoji_events_outlined,
@@ -969,6 +997,9 @@ class _SeasonCard extends StatelessWidget {
       if (id.isEmpty || !seenIds.add(id)) continue;
       entries.add(entry);
     }
+    final visibleEntries = entries.length <= _visibleCount
+        ? entries
+        : entries.sublist(0, _visibleCount);
     final members = season.membersCount < 0 ? 0 : season.membersCount;
     // A cap the member count already exceeds, or a rank beyond the
     // member count, is contradictory data: drop the impossible half
@@ -980,6 +1011,7 @@ class _SeasonCard extends StatelessWidget {
     final myRank = season.myRank;
     final showRank =
         myRank != null && myRank >= 1 && (members == 0 || myRank <= members);
+    final seasonName = season.name.trim();
     return QsCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -993,9 +1025,7 @@ class _SeasonCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      season.name.trim().isEmpty
-                          ? 'موسم شغال'
-                          : season.name.trim(),
+                      seasonName.isEmpty ? 'موسم شغال' : seasonName,
                       style: QsType.cardTitle(t),
                     ),
                     Text(
@@ -1012,8 +1042,8 @@ class _SeasonCard extends StatelessWidget {
             QsPrimaryButton(
               label: 'انضم للموسم',
               icon: Icons.how_to_reg_rounded,
-              busy: enrolling,
-              onPressed: enrolling ? null : onEnroll,
+              busy: widget.enrolling,
+              onPressed: widget.enrolling ? null : widget.onEnroll,
             ),
             const SizedBox(height: QsSpace.md),
           ] else
@@ -1039,70 +1069,96 @@ class _SeasonCard extends StatelessWidget {
             ),
           ] else ...[
             const SizedBox(height: QsSpace.sm),
-            for (var i = 0; i < entries.length; i++)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    SizedBox(
-                      width: 30,
-                      child: QsBidiText(
-                          '${(entries[i].rank >= 1 ? entries[i].rank : i + 1)}',
-                          textAlign: TextAlign.center,
-                          style: QsType.cardTitle(t).copyWith(
-                            color: (entries[i].rank >= 1
-                                        ? entries[i].rank
-                                        : i + 1) <=
-                                    3
-                                ? t.accent
-                                : t.inkFaint,
-                          )),
-                    ),
-                    QsAvatar(
-                      photoUrl: entries[i].photoUrl,
-                      name: entries[i].name.trim(),
-                      radius: 18,
-                    ),
-                  ],
-                ),
-                title: Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        entries[i].name.trim().isEmpty
-                            ? 'عضو QuizSpace'
-                            : entries[i].name.trim(),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: QsType.body(t).copyWith(
-                          fontWeight: entries[i].isSelf
-                              ? FontWeight.w800
-                              : FontWeight.w500,
-                        ),
-                      ),
-                    ),
-                    if (entries[i].isSelf) ...[
-                      const SizedBox(width: 6),
-                      const QsPill(label: 'أنت', tone: QsPillTone.neutral),
-                    ],
-                  ],
-                ),
-                subtitle: Text(
-                  '${entries[i].quizzesCompleted < 0 ? 0 : entries[i].quizzesCompleted} اختبار مكتمل في الموسم',
-                  style: QsType.micro(t),
-                ),
-                trailing: QsBidiText(
-                    '${entries[i].totalScore < 0 ? 0 : entries[i].totalScore}',
-                    style: QsType.cardTitle(t)),
-                // Gate on the id the tap actually opens (userId),
-                // not customId: a member without a custom id still
-                // has a profile, and a blank userId opens nothing.
-                onTap: () => onOpenMember(entries[i]),
+            for (var i = 0; i < visibleEntries.length; i++)
+              _SeasonEntryTile(
+                key: ValueKey('season-entry-${visibleEntries[i].userId}'),
+                entry: visibleEntries[i],
+                fallbackRank: i + 1,
+                onTap: () => widget.onOpenMember(visibleEntries[i]),
               ),
+            if (visibleEntries.length < entries.length) ...[
+              const SizedBox(height: QsSpace.sm),
+              QsGhostButton(
+                label: 'عرض المزيد من الأعضاء',
+                icon: Icons.expand_more_rounded,
+                onPressed: () =>
+                    setState(() => _visibleCount += seasonBoardPageSize),
+              ),
+            ],
           ],
         ],
       ),
+    );
+  }
+}
+
+/// One leaderboard row. Extracted so each row's trimmed name and rank
+/// are computed once, in its own build.
+class _SeasonEntryTile extends StatelessWidget {
+  const _SeasonEntryTile({
+    super.key,
+    required this.entry,
+    required this.fallbackRank,
+    required this.onTap,
+  });
+
+  final SeasonEntry entry;
+  final int fallbackRank;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.qs;
+    final rank = entry.rank >= 1 ? entry.rank : fallbackRank;
+    final name = entry.name.trim();
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            width: 30,
+            child: QsBidiText('$rank',
+                textAlign: TextAlign.center,
+                style: QsType.cardTitle(t).copyWith(
+                  color: rank <= 3 ? t.accent : t.inkFaint,
+                )),
+          ),
+          QsAvatar(
+            photoUrl: entry.photoUrl,
+            name: name,
+            radius: 18,
+          ),
+        ],
+      ),
+      title: Row(
+        children: [
+          Flexible(
+            child: Text(
+              name.isEmpty ? 'عضو QuizSpace' : name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: QsType.body(t).copyWith(
+                fontWeight: entry.isSelf ? FontWeight.w800 : FontWeight.w500,
+              ),
+            ),
+          ),
+          if (entry.isSelf) ...[
+            const SizedBox(width: 6),
+            const QsPill(label: 'أنت', tone: QsPillTone.neutral),
+          ],
+        ],
+      ),
+      subtitle: Text(
+        '${entry.quizzesCompleted < 0 ? 0 : entry.quizzesCompleted} اختبار مكتمل في الموسم',
+        style: QsType.micro(t),
+      ),
+      trailing: QsBidiText('${entry.totalScore < 0 ? 0 : entry.totalScore}',
+          style: QsType.cardTitle(t)),
+      // Gate on the id the tap actually opens (userId), not customId:
+      // a member without a custom id still has a profile, and a blank
+      // userId opens nothing (blank-id rows never render).
+      onTap: onTap,
     );
   }
 }

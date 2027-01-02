@@ -43,6 +43,9 @@ class _ClassroomsScreenState extends State<ClassroomsScreen> {
   String? _error;
   bool _sheetOpen = false;
 
+  /// A double tap on a card must not stack two workspaces.
+  bool _openingWorkspace = false;
+
   /// Only the newest list load may land, so a slow earlier response
   /// cannot resurrect classrooms (or roles) a newer one dropped.
   int _loadGeneration = 0;
@@ -74,7 +77,9 @@ class _ClassroomsScreenState extends State<ClassroomsScreen> {
 
   Future<void> _load() async {
     final generation = ++_loadGeneration;
-    if (mounted) {
+    // Skip the rebuild when nothing visible changes (the first load
+    // starts already-loading from initState).
+    if (mounted && (!_loading || _error != null)) {
       setState(() {
         _loading = true;
         _error = null;
@@ -83,21 +88,27 @@ class _ClassroomsScreenState extends State<ClassroomsScreen> {
     try {
       final classrooms = await widget.repository.loadClassrooms();
       if (!mounted || generation != _loadGeneration) return;
-      setState(() => _classrooms = classrooms);
+      // One rebuild for data + loading-off, not two back to back.
+      setState(() {
+        _classrooms = classrooms;
+        _loading = false;
+      });
     } on MobileSessionException catch (error) {
       // Edge not deployed yet, offline, session hiccup — one honest
       // state with the reason and a retry, never an empty list
       // pretending the member has no classrooms.
       if (mounted && generation == _loadGeneration) {
-        setState(() => _error = error.message);
+        setState(() {
+          _error = error.message;
+          _loading = false;
+        });
       }
     } catch (_) {
       if (mounted && generation == _loadGeneration) {
-        setState(() => _error = 'تعذر تحميل فصولك دلوقتي. جرّب تاني.');
-      }
-    } finally {
-      if (mounted && generation == _loadGeneration) {
-        setState(() => _loading = false);
+        setState(() {
+          _error = 'تعذر تحميل فصولك دلوقتي. جرّب تاني.';
+          _loading = false;
+        });
       }
     }
   }
@@ -109,13 +120,19 @@ class _ClassroomsScreenState extends State<ClassroomsScreen> {
   }
 
   Future<void> _openWorkspace(ClassroomSummary classroom) async {
-    await Navigator.of(context).push(QsRoute(
-      builder: (_) => ClassroomWorkspaceScreen(
-        repository: widget.repository,
-        classroom: classroom,
-        onOpenQuiz: widget.onOpenQuiz,
-      ),
-    ));
+    if (_openingWorkspace) return;
+    _openingWorkspace = true;
+    try {
+      await Navigator.of(context).push(QsRoute(
+        builder: (_) => ClassroomWorkspaceScreen(
+          repository: widget.repository,
+          classroom: classroom,
+          onOpenQuiz: widget.onOpenQuiz,
+        ),
+      ));
+    } finally {
+      _openingWorkspace = false;
+    }
     // Membership, counts or the classroom itself may have changed
     // inside (leave/delete/settings); the list catches up on return.
     if (mounted) _load();
@@ -181,6 +198,19 @@ class _ClassroomsScreenState extends State<ClassroomsScreen> {
   }
 }
 
+/// Split into created/joined in one pass, preserving server order.
+/// (The view used to filter the whole list twice on every build.)
+@visibleForTesting
+(List<ClassroomSummary>, List<ClassroomSummary>) partitionClassrooms(
+    List<ClassroomSummary> classrooms) {
+  final created = <ClassroomSummary>[];
+  final joined = <ClassroomSummary>[];
+  for (final classroom in classrooms) {
+    (classroom.isCreator ? created : joined).add(classroom);
+  }
+  return (created, joined);
+}
+
 /// Pure list view, renderable without a repository for capture tests.
 class ClassroomsView extends StatelessWidget {
   const ClassroomsView({
@@ -205,98 +235,132 @@ class ClassroomsView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final created =
-        classrooms.where((classroom) => classroom.isCreator).toList();
-    final joined =
-        classrooms.where((classroom) => !classroom.isCreator).toList();
+    final (created, joined) = partitionClassrooms(classrooms);
+    // Slivers with builders: a teacher with many classrooms used to
+    // build (and lay out) every card up front in one eager ListView.
+    Widget section(String title, List<ClassroomSummary> items) {
+      return SliverMainAxisGroup(
+        slivers: [
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(
+                  QsSpace.page, 0, QsSpace.page, QsSpace.sm),
+              child: QsSectionHeader(title: title),
+            ),
+          ),
+          SliverPadding(
+            padding: const EdgeInsets.symmetric(horizontal: QsSpace.page),
+            sliver: SliverList.builder(
+              itemCount: items.length,
+              itemBuilder: (context, index) {
+                final classroom = items[index];
+                return Padding(
+                  key: ValueKey(classroom.id),
+                  padding: const EdgeInsets.only(bottom: QsSpace.sm),
+                  child: QsRise(
+                    index: index,
+                    child: ClassroomCard(
+                      classroom: classroom,
+                      onTap: () => onOpen(classroom),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      );
+    }
+
     return QsPaper(
       child: RefreshIndicator(
         onRefresh: onRefresh,
         color: t.accent,
         backgroundColor: t.paperRaised,
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(
-              QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.xl),
-          children: [
-            const ParityBackButton(),
-            const ParityHeader(
-              icon: Icons.groups_rounded,
-              title: 'الفصول',
-              subtitle: 'فصولك كمعلم وكطالب، والمناقشات والإعلانات جواها.',
-            ),
-            const SizedBox(height: QsSpace.lg),
-            Row(
-              children: [
-                Expanded(
-                  child: QsPrimaryButton(
-                    label: 'إنشاء فصل',
-                    icon: Icons.add_rounded,
-                    onPressed: onCreate,
-                  ),
+        child: CustomScrollView(
+          // Pull-to-refresh must work even when the list is short.
+          physics: const AlwaysScrollableScrollPhysics(),
+          slivers: [
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(
+                  QsSpace.page, QsSpace.lg, QsSpace.page, 0),
+              sliver: SliverToBoxAdapter(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const ParityBackButton(),
+                    const ParityHeader(
+                      icon: Icons.groups_rounded,
+                      title: 'الفصول',
+                      subtitle: 'فصولك كمعلم وكطالب، والمناقشات والإعلانات جواها.',
+                    ),
+                    const SizedBox(height: QsSpace.lg),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: QsPrimaryButton(
+                            label: 'إنشاء فصل',
+                            icon: Icons.add_rounded,
+                            onPressed: onCreate,
+                          ),
+                        ),
+                        const SizedBox(width: QsSpace.sm),
+                        Expanded(
+                          child: QsGhostButton(
+                            label: 'انضم بكود',
+                            icon: Icons.key_rounded,
+                            onPressed: onJoin,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: QsSpace.lg),
+                  ],
                 ),
-                const SizedBox(width: QsSpace.sm),
-                Expanded(
-                  child: QsGhostButton(
-                    label: 'انضم بكود',
-                    icon: Icons.key_rounded,
-                    onPressed: onJoin,
-                  ),
-                ),
-              ],
+              ),
             ),
-            const SizedBox(height: QsSpace.lg),
             if (loading && classrooms.isEmpty)
-              const QsPageSkeleton()
+              const SliverPadding(
+                padding: EdgeInsets.symmetric(horizontal: QsSpace.page),
+                sliver: SliverToBoxAdapter(child: QsPageSkeleton()),
+              )
             else if (error != null && classrooms.isEmpty)
-              QsErrorState(
-                title: 'تعذر تحميل الفصول',
-                body: error!,
-                onRetry: onRefresh,
+              SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: QsSpace.page),
+                sliver: SliverToBoxAdapter(
+                  child: QsErrorState(
+                    title: 'تعذر تحميل الفصول',
+                    body: error!,
+                    onRetry: onRefresh,
+                  ),
+                ),
               )
             else if (classrooms.isEmpty)
-              QsEmptyState(
-                icon: Icons.groups_outlined,
-                title: 'لسه مفيش فصول',
-                body:
-                    'أنشئ فصلك الأول وشارك كوده مع طلابك، أو انضم لفصل معلمك بالكود اللي اداهولك.',
-                action: QsPrimaryButton(
-                  label: 'إنشاء فصل',
-                  icon: Icons.add_rounded,
-                  expand: false,
-                  onPressed: onCreate,
+              SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: QsSpace.page),
+                sliver: SliverToBoxAdapter(
+                  child: QsEmptyState(
+                    icon: Icons.groups_outlined,
+                    title: 'لسه مفيش فصول',
+                    body:
+                        'أنشئ فصلك الأول وشارك كوده مع طلابك، أو انضم لفصل معلمك بالكود اللي اداهولك.',
+                    action: QsPrimaryButton(
+                      label: 'إنشاء فصل',
+                      icon: Icons.add_rounded,
+                      expand: false,
+                      onPressed: onCreate,
+                    ),
+                  ),
                 ),
               )
             else ...[
               if (created.isNotEmpty) ...[
-                const QsSectionHeader(title: 'فصول أنشأتها'),
-                const SizedBox(height: QsSpace.sm),
-                for (final (index, classroom) in created.indexed) ...[
-                  QsRise(
-                    index: index,
-                    child: ClassroomCard(
-                      classroom: classroom,
-                      onTap: () => onOpen(classroom),
-                    ),
-                  ),
-                  const SizedBox(height: QsSpace.sm),
-                ],
-                const SizedBox(height: QsSpace.sm),
+                section('فصول أنشأتها', created),
+                const SliverToBoxAdapter(child: SizedBox(height: QsSpace.sm)),
               ],
-              if (joined.isNotEmpty) ...[
-                const QsSectionHeader(title: 'فصول منضم لها'),
-                const SizedBox(height: QsSpace.sm),
-                for (final (index, classroom) in joined.indexed) ...[
-                  QsRise(
-                    index: index,
-                    child: ClassroomCard(
-                      classroom: classroom,
-                      onTap: () => onOpen(classroom),
-                    ),
-                  ),
-                  const SizedBox(height: QsSpace.sm),
-                ],
-              ],
+              if (joined.isNotEmpty) section('فصول منضم لها', joined),
             ],
+            const SliverToBoxAdapter(child: SizedBox(height: QsSpace.xl)),
           ],
         ),
       ),
@@ -552,12 +616,16 @@ class _JoinClassroomSheetState extends State<_JoinClassroomSheet> {
     super.dispose();
   }
 
+  static final RegExp _joinLinkRe = RegExp(r'#/join/([A-Za-z0-9_-]+)');
+
   Future<void> _paste() async {
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     final text = data?.text?.trim() ?? '';
-    if (text.isEmpty || !mounted) return;
+    // A paste landing after submit started must not rewrite the code
+    // on screen while a different code is being joined.
+    if (text.isEmpty || !mounted || _busy) return;
     // A pasted invite link carries the code after #/join/.
-    final fromLink = RegExp(r'#/join/([A-Za-z0-9_-]+)').firstMatch(text);
+    final fromLink = _joinLinkRe.firstMatch(text);
     setState(
         () => _code.text = (fromLink?.group(1) ?? text).trim().toUpperCase());
   }

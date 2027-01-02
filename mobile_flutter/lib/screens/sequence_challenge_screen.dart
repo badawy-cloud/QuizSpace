@@ -33,6 +33,22 @@ import '../design/qs_tokens.dart';
 
 enum _Phase { start, watch, repeat, between, done }
 
+/// One number out of the raw stars award map. The map is untyped
+/// server payload: a bare `as num?` cast throws on a string/bool
+/// value, which used to kill the payout mid-flight and leave the
+/// «بنحفظ…» line up forever. Anything not a finite number (or a
+/// numeric string) reads as absent; absurd magnitudes clamp.
+@visibleForTesting
+int? sequenceAwardInt(Object? value) {
+  final number = switch (value) {
+    num n => n.toDouble(),
+    String text => double.tryParse(text.trim()),
+    _ => null,
+  };
+  if (number == null || !number.isFinite) return null;
+  return number.clamp(-999999999, 999999999).toInt();
+}
+
 class SequenceChallengeScreen extends StatefulWidget {
   const SequenceChallengeScreen({
     super.key,
@@ -124,23 +140,31 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
     super.dispose();
   }
 
-  /// This account's cache key for [base]; progress never crosses accounts.
-  String _cacheKey(String base) {
+  String? get _uid {
     try {
-      return gameProgressCacheKey(base, widget.repository.currentUser?.uid);
+      return widget.repository.currentUser?.uid;
     } catch (_) {
-      return gameProgressCacheKey(base, null);
+      return null;
     }
   }
+
+  /// The cache key for a [uid] captured earlier; progress never
+  /// crosses accounts, and a captured guest stays the guest key.
+  String _cacheKey(String base, String? uid) => gameProgressCacheKey(base, uid);
 
   /// Local cache first so the grid opens right offline, then the server,
   /// whose answer wins when it comes. Both fail soft: the game plays
   /// signed-out, only the progress line stays honest-empty.
   Future<void> _loadProgress() async {
+    // Whose progress this read is for, captured before any await: a
+    // sign-in change mid-read must not land the old account's ladder
+    // (or read/write the new account's cache copy) on this screen.
+    final uid = _uid;
     try {
       final prefs = await SharedPreferences.getInstance();
-      final cached = prefs.getInt(_cacheKey(sequenceChallengeClearedKey)) ?? 0;
-      if (!mounted) return;
+      final cached =
+          prefs.getInt(_cacheKey(sequenceChallengeClearedKey, uid)) ?? 0;
+      if (!mounted || _uid != uid) return;
       if (cached > _cleared) {
         setState(() {
           _cleared = cached.clamp(0, sequenceChallengeLevels);
@@ -153,18 +177,17 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
     try {
       final progress =
           await widget.repository.loadGameProgress(sequenceChallengeGameId);
-      if (!mounted || progress == null) return;
+      if (!mounted || _uid != uid || progress == null) return;
       setState(() {
         // The further of the two wins, like the other ladders: a server
         // read taken before an offline clear's queued stars flush must
         // not re-lock levels this account already cleared on the phone.
         _cleared = math.max(
-            _cleared,
-            progress.clearedLevels.clamp(0, sequenceChallengeLevels));
+            _cleared, progress.clearedLevels.clamp(0, sequenceChallengeLevels));
         _serverStars = progress.stars;
         _followProgress();
       });
-      unawaited(_saveClearedCache(_cleared));
+      unawaited(_saveClearedCache(_cleared, uid));
     } catch (_) {
       // Progress read refused (signed out, server still setting up):
       // keep the cache's word and say nothing.
@@ -176,10 +199,10 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
     _selectedLevel = math.min(_cleared + 1, sequenceChallengeLevels);
   }
 
-  Future<void> _saveClearedCache(int cleared) async {
+  Future<void> _saveClearedCache(int cleared, String? uid) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setInt(_cacheKey(sequenceChallengeClearedKey), cleared);
+      await prefs.setInt(_cacheKey(sequenceChallengeClearedKey, uid), cleared);
     } catch (_) {
       // The server ledger is the record; the cache is only a shortcut.
     }
@@ -197,6 +220,10 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
   }
 
   void _startLevel(int level) {
+    // Only the start/done screens offer this door: a double-tap (or a
+    // stale tap landing mid-watch) must not mint a second session,
+    // bump the attempt and orphan the first ticket.
+    if (_phase != _Phase.start && _phase != _Phase.done) return;
     _runTicket =
         widget.repository.startMiniGameSession(sequenceChallengeGameId);
     _generation++;
@@ -335,7 +362,7 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
     if (!won) return;
     if (_level > _cleared) {
       setState(() => _cleared = _level);
-      unawaited(_saveClearedCache(_level));
+      unawaited(_saveClearedCache(_level, _uid));
     }
     unawaited(_payOut());
   }
@@ -356,13 +383,27 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
     final notes = <String>[];
     if (current()) setState(() => _paying = true);
 
-    final settlement = await widget.repository.settleGameRun(
-      game: sequenceChallengeGameId,
-      score: score,
-      level: level,
-      stars: stars,
-      ticket: ticket,
-    );
+    GameRunSettlement settlement;
+    try {
+      settlement = await widget.repository.settleGameRun(
+        game: sequenceChallengeGameId,
+        score: score,
+        level: level,
+        stars: stars,
+        ticket: ticket,
+      );
+    } catch (error) {
+      // A settle that throws whole must still land honestly: the
+      // saving line comes down and the note says what happened,
+      // instead of an unhandled async error and a stuck spinner line.
+      if (current()) {
+        setState(() {
+          _payoutNotes = [_payoutErrorNote(error)];
+          _paying = false;
+        });
+      }
+      return;
+    }
     final play = settlement.play;
     if (play != null) {
       if (play.ok) {
@@ -379,8 +420,8 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
 
     final award = settlement.award;
     if (award != null) {
-      final awarded = (award['stars_awarded'] as num?)?.toInt() ?? 0;
-      final total = (award['total_stars'] as num?)?.toInt() ?? 0;
+      final awarded = sequenceAwardInt(award['stars_awarded']) ?? 0;
+      final total = sequenceAwardInt(award['total_stars']) ?? 0;
       if (award['queued_offline'] == true) {
         notes.add('نجومك محفوظة على الجهاز، وهتتزامن أول ما النت يرجع.');
       } else if (awarded > 0) {
@@ -507,6 +548,9 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
     // ceiling from the height too, so the four-pad board still fits a 568
     // screen without the page moving under the player's finger.
     final tight = MediaQuery.sizeOf(context).height < 620;
+    // Read once per build, not again inside the switcher's
+    // transitionBuilder on every animation frame.
+    final reduced = qsReduceMotion(context);
 
     return SizedBox.expand(
       child: QsPaper(
@@ -586,7 +630,7 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
                           ),
                           const SizedBox(height: 18),
                           AnimatedSwitcher(
-                            duration: qsReduceMotion(context)
+                            duration: reduced
                                 ? const Duration(milliseconds: 120)
                                 : const Duration(milliseconds: 260),
                             switchInCurve: QsMotion.easeEnter,
@@ -596,7 +640,7 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
                                 opacity: animation,
                                 child: child,
                               );
-                              if (qsReduceMotion(context)) return fade;
+                              if (reduced) return fade;
                               return SlideTransition(
                                 position: Tween<Offset>(
                                   begin: const Offset(0, 0.35),
@@ -637,8 +681,8 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
                                 children: [
                                   for (var i = 0; i < _sequence.length; i++)
                                     AnimatedContainer(
-                                      duration:
-                                          const Duration(milliseconds: 180),
+                                      duration: Duration(
+                                          milliseconds: reduced ? 120 : 180),
                                       curve: QsMotion.easeEnter,
                                       width: 13,
                                       height: 13,
@@ -934,6 +978,7 @@ class _LevelChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.qs;
     final g = t.game;
+    final reduced = qsReduceMotion(context);
     final label = locked
         ? 'المستوى $level مقفل، خلص المستوى اللي قبله الأول'
         : cleared
@@ -951,7 +996,7 @@ class _LevelChip extends StatelessWidget {
           behavior: HitTestBehavior.opaque,
           onTap: onTap,
           child: AnimatedContainer(
-            duration: const Duration(milliseconds: 180),
+            duration: Duration(milliseconds: reduced ? 120 : 180),
             curve: QsMotion.easeEnter,
             constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
             decoration: BoxDecoration(
@@ -1126,13 +1171,17 @@ class _PadBoard extends StatelessWidget {
           runSpacing: spacing,
           children: [
             for (var i = 0; i < pads; i++)
-              _Pad(
-                pad: sequencePads[i],
-                size: size,
-                lit: litPad == i,
-                wrong: wrongPad == i,
-                enabled: enabled,
-                onTap: () => onTap(i),
+              // A lit pad's flood (and the board shake's transform)
+              // repaints its own layer, not its neighbours.
+              RepaintBoundary(
+                child: _Pad(
+                  pad: sequencePads[i],
+                  size: size,
+                  lit: litPad == i,
+                  wrong: wrongPad == i,
+                  enabled: enabled,
+                  onTap: () => onTap(i),
+                ),
               ),
           ],
         );

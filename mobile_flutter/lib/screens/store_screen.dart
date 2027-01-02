@@ -92,10 +92,18 @@ List<StoreCashOrder> dedupeStoreOrders(Iterable<StoreCashOrder> orders) {
 /// meaning, case-insensitively — insufficient balance is said plainly,
 /// never dressed as a generic failure, and a raw code is never shown.
 /// An already-Arabic server message passes through untouched.
+final _arabicScript = RegExp(r'[\u0600-\u06FF]');
+
+/// A balance/count figure as it may be shown: server answers folded
+/// into the screen directly (purchase/exchange results) bypass the
+/// model parser's clamping, so a negative figure must never render.
+@visibleForTesting
+int storeSafeCount(int? value) => value == null || value < 0 ? 0 : value;
+
 @visibleForTesting
 String storeFailureLabel(String message, String fallback) {
   final text = message.trim();
-  if (text.isNotEmpty && RegExp(r'[\u0600-\u06FF]').hasMatch(text)) {
+  if (text.isNotEmpty && _arabicScript.hasMatch(text)) {
     return text;
   }
   final lower = text.toLowerCase();
@@ -289,8 +297,8 @@ Future<void> _openWebStore(BuildContext context) async {
   if (!context.mounted || opened) return;
   ScaffoldMessenger.of(context).showSnackBar(
     const SnackBar(
-      content:
-          Text('مقدرناش نفتح الموقع. افتح quiz-space.live من المتصفح وادخل المتجر.'),
+      content: Text(
+          'مقدرناش نفتح الموقع. افتح quiz-space.live من المتصفح وادخل المتجر.'),
     ),
   );
 }
@@ -381,6 +389,11 @@ class _StoreScreenState extends State<StoreScreen> {
   List<StoreCashOrder> _orders = const [];
   bool _ordersHasMore = false;
   bool _loadingMoreOrders = false;
+
+  /// Which load-more call owns [_loadingMoreOrders]: a page that lands
+  /// after a refresh/account switch must not clear the busy mark of a
+  /// newer page fetch and invite a duplicate request.
+  int _ordersPageToken = 0;
 
   /// Raw rows the server has handed over for «طلباتي النقدية», before
   /// dedupe: the next page's offset must count what the server sent,
@@ -522,6 +535,7 @@ class _StoreScreenState extends State<StoreScreen> {
           _ordersFetched = 0;
           _ordersError = null;
           _loadingMoreOrders = false;
+          _ordersPageToken++;
           _cashLoadedOnce = false;
           _category = 'all';
           _query = '';
@@ -609,8 +623,8 @@ class _StoreScreenState extends State<StoreScreen> {
         if (mounted &&
             ordersGeneration == _ordersGeneration &&
             _orders.isNotEmpty) {
-          setState(() => _ordersError =
-              'تعذر تحديث طلباتك، اللي شايفه آخر نسخة معروفة.');
+          setState(() =>
+              _ordersError = 'تعذر تحديث طلباتك، اللي شايفه آخر نسخة معروفة.');
         }
       }
     }
@@ -621,18 +635,22 @@ class _StoreScreenState extends State<StoreScreen> {
   Future<void> _loadMoreOrders() async {
     if (_loadingMoreOrders) return;
     final generation = _ordersGeneration;
+    final token = ++_ordersPageToken;
     setState(() {
       _loadingMoreOrders = true;
       _ordersError = null;
     });
     try {
-      final page = await widget.repository
-          .loadMyStoreOrders(offset: _ordersFetched);
+      final page =
+          await widget.repository.loadMyStoreOrders(offset: _ordersFetched);
       if (!mounted) return;
       if (generation != _ordersGeneration) {
         // The list was refreshed (or the account switched) while this
         // page was in flight; appending it would resurrect old rows.
-        setState(() => _loadingMoreOrders = false);
+        // Only clear the busy mark if no newer page fetch owns it.
+        if (token == _ordersPageToken) {
+          setState(() => _loadingMoreOrders = false);
+        }
         return;
       }
       setState(() {
@@ -642,7 +660,9 @@ class _StoreScreenState extends State<StoreScreen> {
         _loadingMoreOrders = false;
       });
     } catch (_) {
-      if (mounted && generation == _ordersGeneration) {
+      if (mounted &&
+          generation == _ordersGeneration &&
+          token == _ordersPageToken) {
         setState(() {
           _loadingMoreOrders = false;
           _ordersError = 'تعذر تحميل طلبات أكتر دلوقتي. جرّب تاني بعد شوية.';
@@ -716,10 +736,10 @@ class _StoreScreenState extends State<StoreScreen> {
                 'الحساب اتغيّر وانت فاتح الطلب، فالطلب ما اتبعتش. اقفل وافتح الطلب من حسابك الحالي.');
           }
           return widget.repository.createStoreCashOrder(
-          itemId: item.id,
-          paymentMethod: method,
-          paymentReference: reference,
-          receiptBase64: receiptBase64,
+            itemId: item.id,
+            paymentMethod: method,
+            paymentReference: reference,
+            receiptBase64: receiptBase64,
             clientRequestId: clientRequestId,
           );
         },
@@ -750,8 +770,8 @@ class _StoreScreenState extends State<StoreScreen> {
         _exchangeRequestId = newQuizAttemptKey();
         _exchangeRequestAmount = amount;
       }
-      final result = await widget.repository.exchangeStarsForCoins(amount,
-          clientRequestId: _exchangeRequestId);
+      final result = await widget.repository
+          .exchangeStarsForCoins(amount, clientRequestId: _exchangeRequestId);
       if (epoch != _accountEpoch) return;
       _exchangeRequestId = null;
       _exchangeRequestAmount = null;
@@ -760,11 +780,12 @@ class _StoreScreenState extends State<StoreScreen> {
       _balanceGeneration++;
       setState(() {
         _balance = RewardBalance(
-          stars: result.starsLeft,
-          coins: result.totalCoins,
+          stars: storeSafeCount(result.starsLeft),
+          coins: storeSafeCount(result.totalCoins),
           points: _balance?.points,
         );
-        _exchangeNote = 'اتحوّلت لـ${result.coinsAwarded} عملة.';
+        _exchangeNote =
+            'اتحوّلت لـ${storeSafeCount(result.coinsAwarded)} عملة.';
       });
     } catch (error) {
       if (epoch != _accountEpoch) return;
@@ -820,8 +841,11 @@ class _StoreScreenState extends State<StoreScreen> {
       if (purchase.ok && _balance != null) {
         setState(() {
           _balance = _balance!.copyWith(
-            coins: purchase.coins,
-            points: purchase.points,
+            coins:
+                purchase.coins == null ? null : storeSafeCount(purchase.coins),
+            points: purchase.points == null
+                ? null
+                : storeSafeCount(purchase.points),
           );
         });
       }
@@ -996,24 +1020,54 @@ class _StoreScreenState extends State<StoreScreen> {
     }).toList(growable: false);
   }
 
-  List<String> get _categories {
-    final items = _items ?? const <StoreItem>[];
-    final present = items.map(_categoryOf).toSet();
-    return [
+  // Memoised on items identity like [_visibleItems]: build() asked
+  // for the category list three times (labels, selected index, tap
+  // handler) and scanned the catalog for featured rows on top, so a
+  // search keystroke re-walked the whole shelf several times.
+  List<StoreItem>? _catalogCacheFor;
+  List<String> _categoriesCache = const [
+    'all',
+    'frame',
+    'points_bundle',
+    'cosmetic',
+  ];
+  List<StoreItem> _featuredCache = const [];
+
+  void _ensureCatalogCache() {
+    final items = _items;
+    if (identical(_catalogCacheFor, items)) return;
+    _catalogCacheFor = items;
+    var hasOther = false;
+    final featured = <StoreItem>[];
+    for (final item in items ?? const <StoreItem>[]) {
+      if (_categoryOf(item) == 'other') hasOther = true;
+      if (item.featured) featured.add(item);
+    }
+    _categoriesCache = [
       'all',
       'frame',
       'points_bundle',
       'cosmetic',
-      if (present.contains('other')) 'other',
+      if (hasOther) 'other',
     ];
+    _featuredCache = List<StoreItem>.unmodifiable(featured);
+  }
+
+  List<String> get _categories {
+    _ensureCatalogCache();
+    return _categoriesCache;
+  }
+
+  List<StoreItem> get _featuredItems {
+    _ensureCatalogCache();
+    return _featuredCache;
   }
 
   @override
   Widget build(BuildContext context) {
     final items = _items;
-    final featured = (items ?? const <StoreItem>[])
-        .where((item) => item.featured)
-        .toList(growable: false);
+    final featured = _featuredItems;
+    final categories = _categories;
     final showFeatured =
         featured.isNotEmpty && _category == 'all' && _query.trim().isEmpty;
     final visible = _visibleItems;
@@ -1085,12 +1139,14 @@ class _StoreScreenState extends State<StoreScreen> {
       ),
       const SizedBox(height: QsSpace.sm),
       QsSegmentedTabs(
-        labels: [
-          for (final category in _categories) _categoryLabels[category]!
-        ],
+        labels: [for (final category in categories) _categoryLabels[category]!],
         selectedIndex:
-            _categories.indexOf(_category).clamp(0, _categories.length - 1),
-        onSelect: (index) => setState(() => _category = _categories[index]),
+            categories.indexOf(_category).clamp(0, categories.length - 1),
+        onSelect: (index) {
+          // Re-tapping the open category must not rebuild the shelf.
+          if (categories[index] == _category) return;
+          setState(() => _category = categories[index]);
+        },
       ),
       const SizedBox(height: QsSpace.lg),
       if (_loadingItems && items == null)
@@ -1371,6 +1427,7 @@ class _BalanceCell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
+    final safeValue = value == null ? null : storeSafeCount(value);
     final numberStyle = QsType.metric(t).copyWith(color: ink);
     return Column(
       children: [
@@ -1381,14 +1438,14 @@ class _BalanceCell extends StatelessWidget {
             const SizedBox(width: 5),
             if (loading)
               const QsSkeletonBox(height: 22, width: 44, radius: 8)
-            else if (value != null)
+            else if (safeValue != null)
               Flexible(
                 child: FittedBox(
                   fit: BoxFit.scaleDown,
                   child: QsOdometer(
-                    value: value!,
+                    value: safeValue,
                     style: numberStyle,
-                    semanticsLabel: '$value $label',
+                    semanticsLabel: '$safeValue $label',
                   ),
                 ),
               )
@@ -1477,7 +1534,8 @@ class StarsShelfView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final options = starExchangeOptions(balance.stars);
+    final stars = storeSafeCount(balance.stars);
+    final options = starExchangeOptions(stars);
     return QsCard(
       padding: const EdgeInsets.all(QsSpace.md),
       child: Column(
@@ -1505,9 +1563,9 @@ class StarsShelfView extends StatelessWidget {
               Column(
                 children: [
                   QsOdometer(
-                    value: balance.stars,
+                    value: stars,
                     style: QsType.metric(t).copyWith(fontSize: 30),
-                    semanticsLabel: '${balance.stars} نجمة',
+                    semanticsLabel: '$stars نجمة',
                   ),
                   Text('نجمة', style: QsType.micro(t)),
                 ],
@@ -1520,8 +1578,8 @@ class StarsShelfView extends StatelessWidget {
           Text('حوّل النجوم لعملات', style: QsType.cardTitle(t)),
           const SizedBox(height: QsSpace.xs),
           Text(
-            balance.stars > 0
-                ? 'النجمة = $starCoinRate عملة. ${balance.stars} نجمة = ${starsToCoins(balance.stars)} عملة.'
+            stars > 0
+                ? 'النجمة = $starCoinRate عملة. $stars نجمة = ${starsToCoins(stars)} عملة.'
                 : 'معندكش نجوم تتحوّل دلوقتي. العب لعبة مراحل واكسب نجومك الأولى.',
             style: QsType.small(t),
           ),
@@ -1534,7 +1592,7 @@ class StarsShelfView extends StatelessWidget {
                 for (final amount in options)
                   _ExchangeChip(
                     amount: amount,
-                    isAll: amount == balance.stars,
+                    isAll: amount == stars,
                     busy: busy && busyAmount == amount,
                     enabled: !busy,
                     onTap: () => onExchange(amount),
@@ -1659,8 +1717,15 @@ class _ItemPreview extends StatelessWidget {
             borderRadius: BorderRadius.circular(QsRadius.tile),
           ),
           child: Image(
-            image: ResizeImage(CachedPhoto(imageUrl),
-                width: (size * MediaQuery.devicePixelRatioOf(context)).ceil()),
+            // Bound both axes (fit keeps the aspect): width alone
+            // lets a very tall catalog image decode at full height
+            // for a square tile.
+            image: ResizeImage(
+              CachedPhoto(imageUrl),
+              width: (size * MediaQuery.devicePixelRatioOf(context)).ceil(),
+              height: (size * MediaQuery.devicePixelRatioOf(context)).ceil(),
+              policy: ResizeImagePolicy.fit,
+            ),
             fit: BoxFit.cover,
             errorBuilder: (_, __, ___) => _fallbackTile(t),
           ),
@@ -1891,6 +1956,8 @@ class _ShelfRow extends StatelessWidget {
     final equipped =
         item.type == 'frame' && (profile?.activeFrameId ?? '') == item.id;
     final reason = item.owned ? null : _doorReason(item, memberRank);
+    final name = _displayName(item);
+    final description = _displayDescription(item);
     return QsCard(
       padding: const EdgeInsets.all(QsSpace.md),
       borderColor: equipped ? t.brass : null,
@@ -1907,15 +1974,15 @@ class _ShelfRow extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      _displayName(item),
+                      name,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: QsType.cardTitle(t).copyWith(fontSize: 15),
                     ),
-                    if (_displayDescription(item).isNotEmpty) ...[
+                    if (description.isNotEmpty) ...[
                       const SizedBox(height: 2),
                       Text(
-                        _displayDescription(item),
+                        description,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: QsType.micro(t).copyWith(height: 1.6),
@@ -2090,10 +2157,12 @@ class _BuySheetState extends State<_BuySheet> {
   int? get _missing {
     final balance = widget.balance;
     if (balance == null) return null;
-    if (_item.pricedInCoins && balance.coins < _item.priceCoins) {
-      return _item.priceCoins - balance.coins;
+    final coins = storeSafeCount(balance.coins);
+    if (_item.pricedInCoins && coins < _item.priceCoins) {
+      return _item.priceCoins - coins;
     }
-    final points = balance.points;
+    final points =
+        balance.points == null ? null : storeSafeCount(balance.points);
     if (_item.pricedInPoints && points != null && points < _item.pricePoints) {
       return _item.pricePoints - points;
     }

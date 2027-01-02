@@ -3,6 +3,7 @@
 // same colors, same progressive reveal, same explanation strip.
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:vector_graphics/vector_graphics.dart';
 
@@ -21,16 +22,99 @@ const Map<String, Color> kNodeColors = {
 
 Color nodeColor(String name) => kNodeColors[name] ?? kNodeColors['ink']!;
 
+// Hoisted: these used to be recompiled on every paint frame (the board
+// repaints every 50ms while playing), once per path token / text node.
+final RegExp _pathTokenRe = RegExp(r'[MLCQZmlcqz]|-?\d*\.?\d+');
+final RegExp _letterRe = RegExp(r'^[A-Za-z]$');
+final RegExp _arabicRe = RegExp(r'[\u0600-\u06FF]');
+
+/// Parsed SVG paths by source string. The same node/icon paths were
+/// re-tokenised and re-parsed on every frame; a [Path] is never mutated
+/// by drawing or by [_partialPathOf], so sharing one is safe. Bounded:
+/// the cache is dropped whole rather than growing without limit.
+final Map<String, Path> _svgPathCache = {};
+
+@visibleForTesting
+Path cachedSvgPath(String d) {
+  final hit = _svgPathCache[d];
+  if (hit != null) return hit;
+  if (_svgPathCache.length >= 512) _svgPathCache.clear();
+  return _svgPathCache[d] = parseSvgPath(d);
+}
+
+@visibleForTesting
+int get svgPathCacheSizeForTest => _svgPathCache.length;
+
+/// Laid-out text painters by (text, size, colour, direction). Layout is
+/// the expensive part of drawing a label and the result is identical
+/// frame to frame; only the reveal clip changes. Bounded like above;
+/// evicted painters are disposed (the old code never disposed them).
+final Map<(String, double, int, bool), TextPainter> _textCache = {};
+
+TextPainter _cachedTextPainter(String text, double fontSize, Color color, bool rtl) {
+  final key = (text, fontSize, color.toARGB32(), rtl);
+  final hit = _textCache[key];
+  if (hit != null) return hit;
+  if (_textCache.length >= 256) {
+    for (final tp in _textCache.values) {
+      tp.dispose();
+    }
+    _textCache.clear();
+  }
+  final tp = TextPainter(
+    text: TextSpan(text: text, style: TextStyle(fontFamily: QsFont.family, fontSize: fontSize, fontWeight: QsFont.semiBold, color: color, height: 1.2)),
+    textDirection: rtl ? TextDirection.rtl : TextDirection.ltr,
+    maxLines: 1,
+  )..layout();
+  return _textCache[key] = tp;
+}
+
+/// The board grid as one path per canvas size, instead of ~50 drawLine
+/// calls rebuilt every frame.
+final Map<(double, double), Path> _gridCache = {};
+
+@visibleForTesting
+Path gridPathFor(double w, double h) {
+  final key = (w, h);
+  final hit = _gridCache[key];
+  if (hit != null) return hit;
+  if (_gridCache.length >= 8) _gridCache.clear();
+  final path = Path();
+  for (var x = 0.0; x <= w; x += 40) {
+    path.moveTo(x, 0);
+    path.lineTo(x, h);
+  }
+  for (var y = 0.0; y <= h; y += 40) {
+    path.moveTo(0, y);
+    path.lineTo(w, y);
+  }
+  return _gridCache[key] = path;
+}
+
+/// The first [progress] fraction of [full]. At progress >= 1 the full
+/// path is returned as-is: computeMetrics/extractPath over every
+/// carried node on every frame was pure waste once a node finished.
+@visibleForTesting
+Path partialPathOf(Path full, double progress) {
+  if (progress >= 1) return full;
+  final out = Path();
+  if (progress <= 0) return out;
+  for (final metric in full.computeMetrics()) {
+    out.addPath(metric.extractPath(0, metric.length * progress), Offset.zero);
+  }
+  return out;
+}
+
 /// Minimal SVG path parser (M L C Q Z only — the worker prompt restricts paths to these).
 Path parseSvgPath(String d) {
   final path = Path();
-  final tokens = RegExp(r'[MLCQZmlcqz]|-?\d*\.?\d+').allMatches(d).map((m) => m.group(0)!).toList();
+  final tokens = _pathTokenRe.allMatches(d).map((m) => m.group(0)!).toList();
   var i = 0;
   String cmd = '';
   double x = 0, y = 0, sx = 0, sy = 0;
   double num() => double.parse(tokens[i++]);
   while (i < tokens.length) {
-    if (RegExp(r'^[A-Za-z]$').hasMatch(tokens[i])) cmd = tokens[i++];
+    if (_letterRe.hasMatch(tokens[i])) cmd = tokens[i++];
     switch (cmd) {
       case 'M':
         x = num(); y = num(); path.moveTo(x, y); sx = x; sy = y; cmd = 'L';
@@ -104,25 +188,17 @@ class WhiteboardPainter extends CustomPainter {
   }
 
   void _paintGrid(Canvas canvas) {
-    final paint = Paint()
-      ..color = const Color(0xFFE7E5DF)
-      ..strokeWidth = 1;
-    for (var x = 0.0; x <= lesson.canvasW; x += 40) {
-      canvas.drawLine(Offset(x, 0), Offset(x, lesson.canvasH), paint);
-    }
-    for (var y = 0.0; y <= lesson.canvasH; y += 40) {
-      canvas.drawLine(Offset(0, y), Offset(lesson.canvasW, y), paint);
-    }
+    canvas.drawPath(
+      gridPathFor(lesson.canvasW, lesson.canvasH),
+      Paint()
+        ..color = const Color(0xFFE7E5DF)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1,
+    );
   }
 
-  TextPainter _textPainter(String text, double fontSize, Color color, String? align, bool rtl) {
-    final tp = TextPainter(
-      text: TextSpan(text: text, style: TextStyle(fontFamily: QsFont.family, fontSize: fontSize, fontWeight: QsFont.semiBold, color: color, height: 1.2)),
-      textDirection: rtl ? TextDirection.rtl : TextDirection.ltr,
-      maxLines: 1,
-    )..layout();
-    return tp;
-  }
+  TextPainter _textPainter(String text, double fontSize, Color color, String? align, bool rtl) =>
+      _cachedTextPainter(text, fontSize, color, rtl);
 
   void _paintText(Canvas canvas, WhiteboardNode n, double progress, bool rtl) {
     final size = n.fontSize ?? 32;
@@ -135,7 +211,7 @@ class WhiteboardPainter extends CustomPainter {
         : (n.align == 'start') == rtl
             ? n.x - tp.width
             : n.x;
-    final revealRtl = rtl && RegExp(r'[\u0600-\u06FF]').hasMatch(text);
+    final revealRtl = rtl && _arabicRe.hasMatch(text);
     final reveal = tp.width * progress;
     canvas.save();
     if (revealRtl) {
@@ -147,13 +223,7 @@ class WhiteboardPainter extends CustomPainter {
     canvas.restore();
   }
 
-  Path _partialPath(Path full, double progress) {
-    final out = Path();
-    for (final metric in full.computeMetrics()) {
-      out.addPath(metric.extractPath(0, metric.length * progress), Offset.zero);
-    }
-    return out;
-  }
+  Path _partialPath(Path full, double progress) => partialPathOf(full, progress);
 
   void _paintNode(Canvas canvas, WhiteboardNode n, double progress, bool rtl) {
     if (progress <= 0) return;
@@ -207,7 +277,7 @@ class WhiteboardPainter extends CustomPainter {
         canvas.drawPath(_partialPath(full, progress), stroke);
         break;
       case 'path':
-        if (n.d != null) canvas.drawPath(_partialPath(parseSvgPath(n.d!), progress), stroke);
+        if (n.d != null) canvas.drawPath(_partialPath(cachedSvgPath(n.d!), progress), stroke);
         break;
       case 'icon':
         _paintIcon(canvas, n, progress, rtl, stroke);
@@ -258,7 +328,7 @@ class WhiteboardPainter extends CustomPainter {
         final part = def.parts[i];
         switch (part.kind) {
           case 'path':
-            if (part.d != null) canvas.drawPath(_partialPath(parseSvgPath(part.d!), pp), partStroke);
+            if (part.d != null) canvas.drawPath(_partialPath(cachedSvgPath(part.d!), pp), partStroke);
             break;
           case 'circle':
             final full = Path()..addOval(Rect.fromCircle(center: Offset(part.cx, part.cy), radius: part.r));
@@ -324,10 +394,16 @@ class WhiteboardPainter extends CustomPainter {
     final s = math.max(0.001, ease);
     final cx0 = n.x + w / 2, cy0 = n.y + h / 2;
     canvas.save();
-    canvas.saveLayer(
-      Rect.fromLTWH(n.x - w, n.y - h, w * 3, h * 3),
-      Paint()..color = Colors.white.withValues(alpha: math.min(1, t * 2)),
-    );
+    // saveLayer is an offscreen pass; once the fade reaches full
+    // opacity (t >= 0.5, and for every carried sticker) it changes
+    // nothing, so only pay for it while actually fading in.
+    final fade = math.min(1.0, t * 2);
+    if (fade < 1) {
+      canvas.saveLayer(
+        Rect.fromLTWH(n.x - w, n.y - h, w * 3, h * 3),
+        Paint()..color = Colors.white.withValues(alpha: fade),
+      );
+    }
     canvas.translate(cx0, cy0);
     canvas.scale(s);
     canvas.translate(-cx0, -cy0);
@@ -335,7 +411,7 @@ class WhiteboardPainter extends CustomPainter {
     final ps = pic.size;
     canvas.scale(w / ps.width, h / ps.height);
     canvas.drawPicture(pic.picture);
-    canvas.restore();
+    if (fade < 1) canvas.restore();
     canvas.restore();
   }
 
@@ -353,8 +429,14 @@ class WhiteboardPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(WhiteboardPainter old) =>
+      old.lesson != lesson ||
       old.step != step ||
       old.tInStepMs != tInStepMs ||
-      old.carried.length != carried.length ||
+      // A longer/shorter step (teacher clip landed) changes every
+      // node's progress even at the same t.
+      old.durationMs != durationMs ||
+      // Same length is not same content: a branch step inserted or a
+      // different lesson can carry different steps of equal count.
+      !listEquals(old.carried, carried) ||
       old.stickerVersion != stickerVersion;
 }

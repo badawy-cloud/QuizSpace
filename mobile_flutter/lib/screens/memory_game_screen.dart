@@ -137,6 +137,13 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
   int _bestCombo = 1;
   int _score = 0;
   int _secondsLeft = 0;
+
+  /// The clock's display value, kept out of setState: the one-second
+  /// tick used to rebuild the whole board (up to 24 medallions, each
+  /// with its flip tween) just to move the HUD number and the time
+  /// bar. Only those two listen now. [_secondsLeft] stays the logic
+  /// value (scoring, the finished screen); this mirrors it for paint.
+  final ValueNotifier<int> _clock = ValueNotifier<int>(0);
   bool _locked = false;
   bool _won = false;
   String? _feedback;
@@ -284,6 +291,7 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
     unawaited(_authSub?.cancel() ?? Future<void>.value());
     _timer?.cancel();
     _flipBackTimer?.cancel();
+    _clock.dispose();
     super.dispose();
   }
 
@@ -385,6 +393,7 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
       _bestCombo = 1;
       _score = 0;
       _secondsLeft = spec.seconds;
+      _clock.value = spec.seconds;
       _locked = false;
       _won = false;
       _feedback = null;
@@ -399,10 +408,15 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
     });
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted || _phase != _Phase.playing) return;
-      setState(() => _secondsLeft -= 1);
+      _secondsLeft -= 1;
       if (_secondsLeft <= 0) {
         _secondsLeft = 0;
+        _clock.value = 0;
         _finish(won: false);
+      } else {
+        // Paint only: no setState, so the board does not rebuild
+        // once a second for a number in the HUD.
+        _clock.value = _secondsLeft;
       }
     });
   }
@@ -690,15 +704,18 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
             Row(
               children: [
                 Expanded(
-                  child: _HudStat(
-                    label: 'الوقت',
-                    icon: Icons.timer_outlined,
-                    child: QsOdometer(
-                      value: _secondsLeft,
-                      semanticsLabel: 'الوقت $_secondsLeft',
-                      style: GameType.number(t,
-                          size: 22,
-                          color: _secondsLeft <= 10 ? g.brick : g.ink),
+                  child: ValueListenableBuilder<int>(
+                    valueListenable: _clock,
+                    builder: (context, secondsLeft, _) => _HudStat(
+                      label: 'الوقت',
+                      icon: Icons.timer_outlined,
+                      child: QsOdometer(
+                        value: secondsLeft,
+                        semanticsLabel: 'الوقت $secondsLeft',
+                        style: GameType.number(t,
+                            size: 22,
+                            color: secondsLeft <= 10 ? g.brick : g.ink),
+                      ),
                     ),
                   ),
                 ),
@@ -740,9 +757,14 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
               ],
             ),
             const SizedBox(height: QsSpace.sm),
-            _TimeBar(
-              fraction: spec.seconds == 0 ? 0 : _secondsLeft / spec.seconds,
-              urgent: _secondsLeft <= 10,
+            ValueListenableBuilder<int>(
+              valueListenable: _clock,
+              builder: (context, secondsLeft, _) => RepaintBoundary(
+                child: _TimeBar(
+                  fraction: spec.seconds == 0 ? 0 : secondsLeft / spec.seconds,
+                  urgent: secondsLeft <= 10,
+                ),
+              ),
             ),
             SizedBox(
               height: 30,
@@ -800,10 +822,14 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
                               // The whole card is the target, as it was: the
                               // box is the size of the card, not of the
                               // medallion inside it.
-                              child: _MedallionCard(
-                                key: Key('memory-card-$i'),
-                                card: _deck[i],
-                                onTap: () => _tap(i),
+                              child: RepaintBoundary(
+                                child: _MedallionCard(
+                                  key: Key('memory-card-$i'),
+                                  card: _deck[i],
+                                  width: width,
+                                  height: height,
+                                  onTap: () => _tap(i),
+                                ),
                               ),
                             ),
                           ),
@@ -1327,9 +1353,21 @@ class _RoundIconButton extends StatelessWidget {
 /// the stamp is the pair's mark and name. The flip is a rotateY with the
 /// front counter-rotated past halfway; reduced motion swaps at once.
 class _MedallionCard extends StatefulWidget {
-  const _MedallionCard({super.key, required this.card, required this.onTap});
+  const _MedallionCard({
+    super.key,
+    required this.card,
+    required this.width,
+    required this.height,
+    required this.onTap,
+  });
 
   final MemoryCard card;
+
+  /// The board already sized this card exactly (see memoryCardWidth),
+  /// so the faces size themselves from these instead of each running
+  /// its own LayoutBuilder on every board rebuild.
+  final double width;
+  final double height;
   final VoidCallback onTap;
 
   @override
@@ -1392,9 +1430,13 @@ class _MedallionCardState extends State<_MedallionCard> {
                       ? Transform(
                           alignment: Alignment.center,
                           transform: Matrix4.identity()..rotateY(math.pi),
-                          child: _CardFront(card: card),
+                          child: _CardFront(
+                            card: card,
+                            width: widget.width,
+                            height: widget.height,
+                          ),
                         )
-                      : const _CardBack(),
+                      : _CardBack(width: widget.width, height: widget.height),
                 );
               },
             ),
@@ -1407,69 +1449,66 @@ class _MedallionCardState extends State<_MedallionCard> {
 
 /// The coin's back: a brass rim, a stamped star, three rivets under it.
 class _CardBack extends StatelessWidget {
-  const _CardBack();
+  const _CardBack({required this.width, required this.height});
+
+  final double width;
+  final double height;
 
   @override
   Widget build(BuildContext context) {
     final g = context.qsGame;
+    final medallion = (math.min(width, height) * 0.52).clamp(34.0, 58.0);
     return DecoratedBox(
       decoration: BoxDecoration(
         color: g.paperDeep,
         borderRadius: BorderRadius.circular(QsRadius.tile),
         border: Border.all(color: g.brass, width: 1.5),
       ),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final medallion =
-              (math.min(constraints.maxWidth, constraints.maxHeight) * 0.52)
-                  .clamp(34.0, 58.0);
-          return Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: g.paperRaised,
-                    shape: BoxShape.circle,
-                    border: Border.all(color: g.brass, width: 2),
-                  ),
-                  child: SizedBox(
-                    width: medallion,
-                    height: medallion,
-                    child: Center(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          border: Border.all(color: g.lineStrong),
-                        ),
-                        child: SizedBox(
-                          width: medallion - 10,
-                          height: medallion - 10,
-                          child: Icon(Icons.auto_awesome_rounded,
-                              size: medallion * 0.42, color: g.brass),
-                        ),
-                      ),
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            DecoratedBox(
+              decoration: BoxDecoration(
+                color: g.paperRaised,
+                shape: BoxShape.circle,
+                border: Border.all(color: g.brass, width: 2),
+              ),
+              child: SizedBox(
+                width: medallion,
+                height: medallion,
+                child: Center(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(color: g.lineStrong),
+                    ),
+                    child: SizedBox(
+                      width: medallion - 10,
+                      height: medallion - 10,
+                      child: Icon(Icons.auto_awesome_rounded,
+                          size: medallion * 0.42, color: g.brass),
                     ),
                   ),
                 ),
-                const SizedBox(height: 6),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    for (var i = 0; i < 3; i++) ...[
-                      if (i > 0) const SizedBox(width: 5),
-                      DecoratedBox(
-                        decoration: BoxDecoration(
-                            color: g.brass, shape: BoxShape.circle),
-                        child: const SizedBox(width: 4, height: 4),
-                      ),
-                    ],
-                  ],
-                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (var i = 0; i < 3; i++) ...[
+                  if (i > 0) const SizedBox(width: 5),
+                  DecoratedBox(
+                    decoration:
+                        BoxDecoration(color: g.brass, shape: BoxShape.circle),
+                    child: const SizedBox(width: 4, height: 4),
+                  ),
+                ],
               ],
             ),
-          );
-        },
+          ],
+        ),
       ),
     );
   }
@@ -1478,14 +1517,30 @@ class _CardBack extends StatelessWidget {
 /// The coin's face: the pair's mark stamped in the medallion, its name
 /// under it. A matched pair firms its rim to success and wears a check.
 class _CardFront extends StatelessWidget {
-  const _CardFront({required this.card});
+  const _CardFront({
+    required this.card,
+    required this.width,
+    required this.height,
+  });
 
   final MemoryCard card;
+  final double width;
+  final double height;
 
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
     final g = t.game;
+    // The label is part of the card, so it is sized from the card and
+    // given a fixed two-line box: the medallion takes what is left.
+    // It used to get a Flexible box that the medallion's height had
+    // already eaten, so on a 320 phone «كأس البطولة» drew one line and
+    // the second was gone - a clip, not an ellipsis (main, 2026-12-27).
+    final labelSize = (width * 0.155).clamp(9.0, 13.0);
+    final labelBox = labelSize * 1.25 * 2;
+    final forMedallion = height - 8 - 4 - labelBox;
+    final medallion =
+        math.min(math.min(width * 0.46, forMedallion), 52.0).clamp(18.0, 52.0);
     return DecoratedBox(
       decoration: BoxDecoration(
         color: g.paperRaised,
@@ -1495,81 +1550,62 @@ class _CardFront extends StatelessWidget {
           width: card.matched ? 2 : 1.5,
         ),
       ),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          // The label is part of the card, so it is sized from the card and
-          // given a fixed two-line box: the medallion takes what is left.
-          // It used to get a Flexible box that the medallion's height had
-          // already eaten, so on a 320 phone «كأس البطولة» drew one line and
-          // the second was gone - a clip, not an ellipsis (main, 2026-12-27).
-          final labelSize = (constraints.maxWidth * 0.155).clamp(9.0, 13.0);
-          final labelBox = labelSize * 1.25 * 2;
-          final forMedallion = constraints.maxHeight - 8 - 4 - labelBox;
-          final medallion = math
-              .min(math.min(constraints.maxWidth * 0.46, forMedallion), 52.0)
-              .clamp(18.0, 52.0);
-          return Stack(
-            children: [
-              Center(
-                child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: g.paperDeep,
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            color: card.matched ? g.success : g.brass,
-                            width: 1.5,
-                          ),
-                        ),
-                        child: SizedBox(
-                          width: medallion,
-                          height: medallion,
-                          child: Icon(card.icon,
-                              size: medallion * 0.52, color: g.ink),
-                        ),
+      child: Stack(
+        children: [
+          Center(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: g.paperDeep,
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: card.matched ? g.success : g.brass,
+                        width: 1.5,
                       ),
-                      const SizedBox(height: 4),
-                      SizedBox(
-                        height: labelBox,
-                        child: Text(
-                          card.label,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          textAlign: TextAlign.center,
-                          style:
-                              GameType.label(t, size: labelSize, color: g.ink)
-                                  .copyWith(
-                                      fontWeight: FontWeight.w800,
-                                      height: 1.25),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              if (card.matched)
-                PositionedDirectional(
-                  top: 5,
-                  end: 5,
-                  child: DecoratedBox(
-                    decoration:
-                        BoxDecoration(color: g.success, shape: BoxShape.circle),
+                    ),
                     child: SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: Icon(Icons.check_rounded,
-                          size: 12, color: g.paperRaised),
+                      width: medallion,
+                      height: medallion,
+                      child:
+                          Icon(card.icon, size: medallion * 0.52, color: g.ink),
                     ),
                   ),
+                  const SizedBox(height: 4),
+                  SizedBox(
+                    height: labelBox,
+                    child: Text(
+                      card.label,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: GameType.label(t, size: labelSize, color: g.ink)
+                          .copyWith(fontWeight: FontWeight.w800, height: 1.25),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (card.matched)
+            PositionedDirectional(
+              top: 5,
+              end: 5,
+              child: DecoratedBox(
+                decoration:
+                    BoxDecoration(color: g.success, shape: BoxShape.circle),
+                child: SizedBox(
+                  width: 18,
+                  height: 18,
+                  child:
+                      Icon(Icons.check_rounded, size: 12, color: g.paperRaised),
                 ),
-            ],
-          );
-        },
+              ),
+            ),
+        ],
       ),
     );
   }

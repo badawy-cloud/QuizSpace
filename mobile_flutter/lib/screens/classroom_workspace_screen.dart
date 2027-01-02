@@ -48,6 +48,42 @@ enum ClassroomTab {
   bool get implemented => true;
 }
 
+/// Merge a polled page into the known messages. Returns [existing]
+/// itself (identical) when the page brings nothing new, so the 4s
+/// poll can skip setState entirely instead of rebuilding the whole
+/// discussion and re-sorting the full history every tick.
+@visibleForTesting
+List<ClassroomMessage> mergeClassroomMessages(
+  List<ClassroomMessage> existing,
+  List<ClassroomMessage> incoming,
+) {
+  if (incoming.isEmpty) return existing;
+  final known = existing.map((message) => message.id).toSet();
+  final fresh = [
+    for (final message in incoming)
+      if (!known.contains(message.id)) message,
+  ];
+  if (fresh.isEmpty) return existing;
+  return [...existing, ...fresh]..sort((a, b) =>
+      (a.createdAt ?? DateTime(0)).compareTo(b.createdAt ?? DateTime(0)));
+}
+
+/// Whether a newly arrived message may pull the discussion to the
+/// end: only on first load, or when the reader is already near the
+/// bottom. Someone scrolled up reading history must not be yanked
+/// down by every incoming message.
+@visibleForTesting
+bool shouldAutoScrollDiscussion({
+  required bool first,
+  required bool hasClients,
+  required double pixels,
+  required double maxScrollExtent,
+}) {
+  if (first) return true;
+  if (!hasClients) return false;
+  return pixels >= maxScrollExtent - 120;
+}
+
 class ClassroomWorkspaceScreen extends StatefulWidget {
   const ClassroomWorkspaceScreen({
     super.key,
@@ -91,7 +127,7 @@ class _ClassroomWorkspaceScreenState extends State<ClassroomWorkspaceScreen> {
 
   Future<void> _load() async {
     final generation = ++_loadGeneration;
-    if (mounted) {
+    if (mounted && (!_loading || _error != null)) {
       setState(() {
         _loading = true;
         _error = null;
@@ -101,18 +137,25 @@ class _ClassroomWorkspaceScreenState extends State<ClassroomWorkspaceScreen> {
       final workspace =
           await widget.repository.loadClassroomWorkspace(widget.classroom.id);
       if (!mounted || generation != _loadGeneration) return;
-      setState(() => _workspace = workspace);
+      // One rebuild for snapshot + loading-off, not two back to back
+      // (the second rebuilt whichever tab was open for nothing).
+      setState(() {
+        _workspace = workspace;
+        _loading = false;
+      });
     } on MobileSessionException catch (error) {
       if (mounted && generation == _loadGeneration) {
-        setState(() => _error = error.message);
+        setState(() {
+          _error = error.message;
+          _loading = false;
+        });
       }
     } catch (_) {
       if (mounted && generation == _loadGeneration) {
-        setState(() => _error = 'تعذر تحميل الفصل دلوقتي. جرّب تاني.');
-      }
-    } finally {
-      if (mounted && generation == _loadGeneration) {
-        setState(() => _loading = false);
+        setState(() {
+          _error = 'تعذر تحميل الفصل دلوقتي. جرّب تاني.';
+          _loading = false;
+        });
       }
     }
   }
@@ -123,37 +166,58 @@ class _ClassroomWorkspaceScreenState extends State<ClassroomWorkspaceScreen> {
         .showSnackBar(SnackBar(content: Text(message)));
   }
 
-  void _openQuiz(String quizId) {
+  bool _openingQuiz = false;
+
+  Future<void> _openQuiz(String quizId) async {
     final hook = widget.onOpenQuiz;
     if (hook != null) {
       hook(quizId);
       return;
     }
-    Navigator.of(context).push(QsRoute(
-      builder: (_) =>
-          QuizSolveScreen(repository: widget.repository, quizId: quizId),
-    ));
+    // A double tap on a quiz embed must not stack two solve screens.
+    if (_openingQuiz) return;
+    _openingQuiz = true;
+    try {
+      await Navigator.of(context).push(QsRoute(
+        builder: (_) =>
+            QuizSolveScreen(repository: widget.repository, quizId: quizId),
+      ));
+    } finally {
+      _openingQuiz = false;
+    }
   }
 
   /// Tab bodies by tab. The nine later tabs are their own widgets in
   /// classroom_workspace_tabs.dart, keyed by classroom so switching
   /// classes never leaks one class's rows into another.
+  ClassroomWorkspace? _classIdWorkspace;
+  String _classIdCache = '';
+
   Widget _tabBody(ClassroomWorkspace workspace) {
     // Keyed by class, my role and my member id: each tab loads
     // role-scoped rows (teacher reports, everyone's submissions and
     // grades, is-me flags), so a demotion, removal-and-rejoin or
     // account switch must drop the old tab state instead of rendering
-    // the previous standing's rows under the new one.
-    final meId = workspace.members
-        .where((member) => member.isMe)
-        .map((member) => member.studentId)
-        .firstOrNull;
-    final classId =
-        '${workspace.classroom.id}-${workspace.classroom.myRole}-${meId ?? ''}';
+    // the previous standing's rows under the new one. Memoised per
+    // snapshot: finding "me" scanned the whole roster on every build.
+    if (!identical(_classIdWorkspace, workspace)) {
+      _classIdWorkspace = workspace;
+      String? meId;
+      for (final member in workspace.members) {
+        if (member.isMe) {
+          meId = member.studentId;
+          break;
+        }
+      }
+      _classIdCache =
+          '${workspace.classroom.id}-${workspace.classroom.myRole}-${meId ?? ''}';
+    }
+    final classId = _classIdCache;
     return switch (_tab) {
       ClassroomTab.overview => _OverviewTab(
           workspace: workspace,
           onOpenTab: (tab) => setState(() => _tab = tab),
+          onRefresh: _load,
         ),
       ClassroomTab.discussion => _DiscussionTab(
           key: ValueKey('discussion-$classId'),
@@ -453,10 +517,15 @@ class _TabBar extends StatelessWidget {
 /// Overview: the counts the web prints, the newest announcement, and
 /// doors into the working tabs.
 class _OverviewTab extends StatelessWidget {
-  const _OverviewTab({required this.workspace, required this.onOpenTab});
+  const _OverviewTab({
+    required this.workspace,
+    required this.onOpenTab,
+    required this.onRefresh,
+  });
 
   final ClassroomWorkspace workspace;
   final ValueChanged<ClassroomTab> onOpenTab;
+  final Future<void> Function() onRefresh;
 
   @override
   Widget build(BuildContext context) {
@@ -466,10 +535,12 @@ class _OverviewTab extends StatelessWidget {
     final latest =
         workspace.announcements.isEmpty ? null : workspace.announcements.first;
     return RefreshIndicator(
-      onRefresh: () async {},
+      // Was a no-op: pull-to-refresh spun and reloaded nothing.
+      onRefresh: onRefresh,
       color: t.accent,
       backgroundColor: t.paperRaised,
       child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(
             QsSpace.page, QsSpace.sm, QsSpace.page, QsSpace.xl),
         children: [
@@ -649,6 +720,10 @@ class _DiscussionTabState extends State<_DiscussionTab> {
   Timer? _poll;
   Timer? _heartbeat;
 
+  /// One poll at a time: on a slow connection the 4s timer used to
+  /// stack overlapping loads that then merged out of order.
+  bool _loadInFlight = false;
+
   @override
   void initState() {
     super.initState();
@@ -686,35 +761,53 @@ class _DiscussionTabState extends State<_DiscussionTab> {
   }
 
   Future<void> _load({bool first = false}) async {
+    if (_loadInFlight) return;
+    _loadInFlight = true;
     try {
       final page =
           await widget.repository.loadClassroomMessages(widget.classroom.id);
       if (!mounted) return;
       _remember(page.messages);
-      final known = _messages.map((message) => message.id).toSet();
-      final merged = [
-        ..._messages,
-        for (final message in page.messages)
-          if (!known.contains(message.id)) message,
-      ]..sort((a, b) =>
-          (a.createdAt ?? DateTime(0)).compareTo(b.createdAt ?? DateTime(0)));
-      final grew = merged.length != _messages.length;
+      final merged = mergeClassroomMessages(_messages, page.messages);
+      final grew = !identical(merged, _messages);
+      // The common poll tick brings nothing new: rebuilding the whole
+      // discussion (and again in a finally for _loading) every 4s was
+      // pure churn on the main thread.
+      if (!grew && !first && _error == null && !_loading) return;
+      final mayScroll = shouldAutoScrollDiscussion(
+        first: first,
+        hasClients: _scroll.hasClients,
+        pixels: _scroll.hasClients ? _scroll.position.pixels : 0,
+        maxScrollExtent:
+            _scroll.hasClients ? _scroll.position.maxScrollExtent : 0,
+      );
       setState(() {
         _messages = merged;
         if (first) _hasMore = page.hasMore;
         _error = null;
+        _loading = false;
       });
-      if (first || grew) _scrollToEnd();
+      if (first || (grew && mayScroll)) _scrollToEnd();
     } on MobileSessionException catch (error) {
       if (mounted && _messages.isEmpty) {
-        setState(() => _error = error.message);
+        setState(() {
+          _error = error.message;
+          _loading = false;
+        });
+      } else if (mounted && _loading) {
+        setState(() => _loading = false);
       }
     } catch (_) {
       if (mounted && _messages.isEmpty) {
-        setState(() => _error = 'تعذر تحميل رسائل الفصل دلوقتي. جرّب تاني.');
+        setState(() {
+          _error = 'تعذر تحميل رسائل الفصل دلوقتي. جرّب تاني.';
+          _loading = false;
+        });
+      } else if (mounted && _loading) {
+        setState(() => _loading = false);
       }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      _loadInFlight = false;
     }
   }
 
@@ -729,13 +822,8 @@ class _DiscussionTabState extends State<_DiscussionTab> {
       );
       if (!mounted) return;
       _remember(page.messages);
-      final known = _messages.map((message) => message.id).toSet();
       setState(() {
-        _messages = [
-          for (final message in page.messages)
-            if (!known.contains(message.id)) message,
-          ..._messages,
-        ];
+        _messages = mergeClassroomMessages(_messages, page.messages);
         _hasMore = page.hasMore;
       });
     } catch (_) {
@@ -856,6 +944,10 @@ class _DiscussionTabState extends State<_DiscussionTab> {
                             final message =
                                 _messages[index - (_hasMore ? 1 : 0)];
                             return Padding(
+                              // Keyed by id: prepending older messages
+                              // used to shift every element by index
+                              // and rebuild/re-state all visible bubbles.
+                              key: ValueKey(message.id),
                               padding:
                                   const EdgeInsets.only(bottom: QsSpace.sm),
                               child: _MessageBubble(
@@ -946,12 +1038,14 @@ class _MessageBubble extends StatelessWidget {
   final String plain;
   final ValueChanged<String> onOpenQuiz;
 
+  static final RegExp _quizEmbedRe =
+      RegExp(r'^\[QUIZ_EMBED:([^:\]]+):([^\]]*)\]$');
+
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
     final mine = message.isMine;
-    final embed =
-        RegExp(r'^\[QUIZ_EMBED:([^:\]]+):([^\]]*)\]$').firstMatch(plain.trim());
+    final embed = _quizEmbedRe.firstMatch(plain.trim());
     final time =
         message.createdAt == null ? '' : parityDateLabel(message.createdAt);
     return Align(
@@ -1133,7 +1227,10 @@ class _AnnouncementsTabState extends State<_AnnouncementsTab> {
         ),
       );
       if (created == null || !mounted) return;
-      setState(() => _announcements = [created, ..._announcements]);
+      // A workspace reload may already carry it; never show it twice.
+      if (!_announcements.any((item) => item.id == created.id)) {
+        setState(() => _announcements = [created, ..._announcements]);
+      }
       widget.onNotice('اتنشر الإعلان في لوحة النشرات.');
     } finally {
       _creating = false;
@@ -1143,33 +1240,42 @@ class _AnnouncementsTabState extends State<_AnnouncementsTab> {
   @override
   Widget build(BuildContext context) {
     final isCreator = widget.workspace.classroom.isCreator;
-    return ListView(
+    // Builder, not an eager ListView: the board grows without bound
+    // over a school year, and a reaction rebuilds this tab.
+    final headerCount = isCreator ? 1 : 0;
+    return ListView.builder(
       padding: const EdgeInsets.fromLTRB(
           QsSpace.page, QsSpace.sm, QsSpace.page, QsSpace.xl),
-      children: [
-        if (isCreator) ...[
-          QsPrimaryButton(
-            label: 'نشر إعلان',
-            icon: Icons.campaign_rounded,
-            onPressed: _create,
-          ),
-          const SizedBox(height: QsSpace.md),
-        ],
-        if (_announcements.isEmpty)
-          const QsEmptyState(
+      itemCount: headerCount +
+          (_announcements.isEmpty ? 1 : _announcements.length),
+      itemBuilder: (context, index) {
+        if (isCreator && index == 0) {
+          return Padding(
+            padding: const EdgeInsets.only(bottom: QsSpace.md),
+            child: QsPrimaryButton(
+              label: 'نشر إعلان',
+              icon: Icons.campaign_rounded,
+              onPressed: _create,
+            ),
+          );
+        }
+        if (_announcements.isEmpty) {
+          return const QsEmptyState(
             icon: Icons.campaign_outlined,
             title: 'لسه مفيش إعلانات',
             body: 'إعلانات المعلم هتظهر هنا أول ما تتنشر.',
-          )
-        else
-          for (final announcement in _announcements) ...[
-            _AnnouncementCard(
-              announcement: announcement,
-              onReact: (emoji) => _react(announcement, emoji),
-            ),
-            const SizedBox(height: QsSpace.sm),
-          ],
-      ],
+          );
+        }
+        final announcement = _announcements[index - headerCount];
+        return Padding(
+          key: ValueKey(announcement.id),
+          padding: const EdgeInsets.only(bottom: QsSpace.sm),
+          child: _AnnouncementCard(
+            announcement: announcement,
+            onReact: (emoji) => _react(announcement, emoji),
+          ),
+        );
+      },
     );
   }
 }
@@ -1399,9 +1505,12 @@ class _MembersTabState extends State<_MembersTab> {
     if (!widget.workspace.classroom.isCreator ||
         member.role == 'creator' ||
         member.isMe ||
-        !_removing.add(member.studentId)) {
+        _removing.contains(member.studentId)) {
       return;
     }
+    // Marked in state so the button visibly disables (the set alone
+    // never triggered a rebuild).
+    setState(() => _removing.add(member.studentId));
     try {
       await _removeConfirmed(member);
     } finally {
@@ -1458,14 +1567,27 @@ class _MembersTabState extends State<_MembersTab> {
     final workspace = widget.workspace;
     final isCreator = workspace.classroom.isCreator;
     final now = DateTime.now();
-    return ListView(
+    // Builder: a big roster used to build every member card (and
+    // avatar) up front in one eager ListView.
+    return ListView.builder(
       padding: const EdgeInsets.fromLTRB(
           QsSpace.page, QsSpace.sm, QsSpace.page, QsSpace.xl),
-      children: [
-        QsSectionHeader(title: 'الأعضاء (${workspace.classroom.memberCount})'),
-        const SizedBox(height: QsSpace.sm),
-        for (final member in workspace.members) ...[
-          QsCard(
+      itemCount: workspace.members.length + 1,
+      itemBuilder: (context, index) {
+        if (index == 0) {
+          return Padding(
+            padding: const EdgeInsets.only(bottom: QsSpace.sm),
+            child: QsSectionHeader(
+                title: 'الأعضاء (${workspace.classroom.memberCount})'),
+          );
+        }
+        final member = workspace.members[index - 1];
+        // Computed once: this used to run twice per member per build.
+        final presence = member.presenceLabel(now);
+        return Padding(
+          key: ValueKey(member.studentId),
+          padding: const EdgeInsets.only(bottom: QsSpace.sm),
+          child: QsCard(
             child: Row(
               children: [
                 QsAvatar(
@@ -1488,8 +1610,7 @@ class _MembersTabState extends State<_MembersTab> {
                       Text(
                         [
                           member.roleLabel,
-                          if (member.presenceLabel(now) != null)
-                            member.presenceLabel(now)!,
+                          if (presence != null) presence,
                           if (member.role != 'creator' &&
                               member.completedQuizzes > 0)
                             '${member.completedQuizzes} اختبار محلول',
@@ -1514,9 +1635,8 @@ class _MembersTabState extends State<_MembersTab> {
               ],
             ),
           ),
-          const SizedBox(height: QsSpace.sm),
-        ],
-      ],
+        );
+      },
     );
   }
 }
@@ -1555,6 +1675,9 @@ class _SettingsTabState extends State<_SettingsTab> {
   @override
   void didUpdateWidget(_SettingsTab oldWidget) {
     super.didUpdateWidget(oldWidget);
+    // Don't stomp an optimistic toggle still in flight with a stale
+    // snapshot arriving from a parent reload.
+    if (_busy) return;
     _allowMessages = widget.classroom.allowStudentMessages;
     _allowMedia = widget.classroom.allowStudentMedia;
   }

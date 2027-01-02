@@ -67,6 +67,12 @@ class _WhiteboardScreenState extends State<WhiteboardScreen> {
   int _stepIndex = 0;
   bool _playing = false;
   double _tInStep = 0; // ms into the current step
+
+  /// Mirror of [_tInStep] for the board alone. The 50ms ticker used to
+  /// setState the whole screen — composer, saved-lessons tile, slider,
+  /// ask bar — twenty times a second just to advance the drawing.
+  /// Now only the CustomPaint listens; step changes still setState.
+  final ValueNotifier<double> _tNotifier = ValueNotifier<double>(0);
   Timer? _ticker;
   DateTime _tickStarted = DateTime.now();
 
@@ -84,6 +90,15 @@ class _WhiteboardScreenState extends State<WhiteboardScreen> {
   final Map<String, PictureInfo?> _stickerPics = {};
   int _stickerVersion = 0;
 
+  /// Bumped on every lesson switch so a slow sticker preload (or a
+  /// generation) from the previous lesson cannot land in the new
+  /// lesson's cleared maps / yank the user off the lesson they opened.
+  int _lessonSwitchToken = 0;
+
+  /// Sticker loads in flight, by name -> the switch token that
+  /// started them, so overlapping preloads don't fetch twice.
+  final Map<String, int> _stickersLoading = {};
+
   // Pan/zoom on the board + mid-lesson questions.
   final TransformationController _boardZoom = TransformationController();
   final TextEditingController _askCtrl = TextEditingController();
@@ -100,6 +115,7 @@ class _WhiteboardScreenState extends State<WhiteboardScreen> {
     if (widget.initialLesson != null) {
       _lesson = widget.initialLesson;
       _tInStep = widget.initialStepMs;
+      _tNotifier.value = _tInStep;
       return;
     }
     _loadHistory();
@@ -140,7 +156,8 @@ class _WhiteboardScreenState extends State<WhiteboardScreen> {
   void _openLesson(WhiteboardLesson lesson) {
     _ticker?.cancel();
     _ttsToken++;
-    _player?.stop();
+    _lessonSwitchToken++;
+    _stopPlayer();
     setState(() {
       _lesson = lesson;
       _stepIndex = 0;
@@ -151,7 +168,13 @@ class _WhiteboardScreenState extends State<WhiteboardScreen> {
       _ttsCache.clear();
       _stickerPics.clear();
     });
+    _tNotifier.value = _tInStep;
     _preloadStickers(lesson);
+  }
+
+  void _stopPlayer() {
+    final player = _player;
+    if (player != null) unawaited(player.stop().catchError((_) {}));
   }
 
   Future<void> _deleteSaved(String id) async {
@@ -161,29 +184,56 @@ class _WhiteboardScreenState extends State<WhiteboardScreen> {
   }
 
   /// Load the sticker SVGs the lesson uses, once each, then repaint.
+  /// Loads run in parallel (they used to queue behind each other) and
+  /// a load that finishes after a lesson switch is dropped instead of
+  /// leaking into the new lesson's map.
   Future<void> _preloadStickers(WhiteboardLesson lesson) async {
+    final token = _lessonSwitchToken;
+    final names = <String>{};
     for (final s in lesson.steps) {
       for (final n in s.nodes) {
-        if (n.type != 'sticker' || n.name == null || _stickerPics.containsKey(n.name)) continue;
-        final file = kStickerFiles[n.name];
-        if (file == null) {
-          _stickerPics[n.name!] = null;
-          continue;
-        }
-        try {
-          final info = await vg.loadPicture(SvgAssetLoader('assets/whiteboard/stickers/$file'), null);
-          _stickerPics[n.name!] = info;
-        } catch (_) {
-          _stickerPics[n.name!] = null;
-        }
+        final name = n.name;
+        if (n.type != 'sticker' || name == null) continue;
+        if (_stickerPics.containsKey(name)) continue;
+        if (_stickersLoading[name] == token) continue;
+        names.add(name);
       }
     }
-    if (mounted) setState(() => _stickerVersion++);
+    if (names.isEmpty) return;
+    for (final name in names) {
+      _stickersLoading[name] = token;
+    }
+    var changed = false;
+    await Future.wait([
+      for (final name in names)
+        () async {
+          final file = kStickerFiles[name];
+          PictureInfo? info;
+          if (file != null) {
+            try {
+              info = await vg.loadPicture(
+                  SvgAssetLoader('assets/whiteboard/stickers/$file'), null);
+            } catch (_) {
+              info = null;
+            }
+          }
+          if (_stickersLoading[name] == token) _stickersLoading.remove(name);
+          if (token != _lessonSwitchToken) return;
+          _stickerPics[name] = info;
+          changed = true;
+        }(),
+    ]);
+    if (changed && mounted && token == _lessonSwitchToken) {
+      setState(() => _stickerVersion++);
+    }
   }
 
   @override
   void dispose() {
     _ticker?.cancel();
+    _ttsToken++;
+    _lessonSwitchToken++;
+    _tNotifier.dispose();
     _player?.dispose();
     _topicCtrl.dispose();
     _askCtrl.dispose();
@@ -228,21 +278,37 @@ class _WhiteboardScreenState extends State<WhiteboardScreen> {
     if (!mounted || bytes == null || token != _ttsToken) return;
     try {
       await _player.stop();
+      if (!mounted || token != _ttsToken) return;
       await _player.setSource(BytesSource(Uint8List.fromList(bytes)));
+      if (!mounted || token != _ttsToken) return;
       final d = await _player.getDuration();
-      if (d != null && mounted) setState(() => _audioMs[index] = d.inMilliseconds.toDouble());
+      if (d != null && mounted && token == _ttsToken) {
+        setState(() => _audioMs[index] = d.inMilliseconds.toDouble());
+      }
       if (mounted && _playing && token == _ttsToken) await _player.resume();
     } catch (_) {
       // Silent board reading remains the fallback.
     }
   }
 
+  List<LessonStep>? _carriedCache;
+  (int, int, int)? _carriedKey;
+
+  /// Steps carried into the current one, memoised: this used to be
+  /// rebuilt (with O(n) insert(0) per step) on every build, and the
+  /// fresh list also defeated the painter's shouldRepaint check.
   List<LessonStep> get _carried {
+    final lesson = _lesson!;
+    final key = (identityHashCode(lesson), lesson.steps.length, _stepIndex);
+    if (_carriedKey == key && _carriedCache != null) return _carriedCache!;
     final out = <LessonStep>[];
-    for (var i = _stepIndex; i > 0 && (_lesson!.steps[i].continues ?? false); i--) {
-      out.insert(0, _lesson!.steps[i - 1]);
+    for (var i = _stepIndex; i > 0 && (lesson.steps[i].continues ?? false); i--) {
+      out.add(lesson.steps[i - 1]);
     }
-    return out;
+    final result = out.reversed.toList(growable: false);
+    _carriedKey = key;
+    _carriedCache = result;
+    return result;
   }
 
   Future<void> _generate() async {
@@ -252,22 +318,30 @@ class _WhiteboardScreenState extends State<WhiteboardScreen> {
       _generating = true;
       _error = null;
     });
+    final switchAtStart = _lessonSwitchToken;
     try {
       final lesson = await WhiteboardService.generateLesson(topic);
       if (!mounted) return;
-      setState(() {
-        _lesson = lesson;
-        _stepIndex = 0;
-        _tInStep = 0;
-        _playing = false;
-        _audioMs.clear();
-        _ttsCharsUsed = 0;
-        _ttsCache.clear();
-        _stickerPics.clear();
-      });
-      _preloadStickers(lesson);
-      unawaited(_stepClip(0));
-      unawaited(_stepClip(1));
+      // The user opened a saved lesson while this generated: keep the
+      // new lesson in the library below, but don't yank them off the
+      // lesson they are reading.
+      if (switchAtStart == _lessonSwitchToken) {
+        _lessonSwitchToken++;
+        setState(() {
+          _lesson = lesson;
+          _stepIndex = 0;
+          _tInStep = 0;
+          _playing = false;
+          _audioMs.clear();
+          _ttsCharsUsed = 0;
+          _ttsCache.clear();
+          _stickerPics.clear();
+        });
+        _tNotifier.value = 0;
+        _preloadStickers(lesson);
+        unawaited(_stepClip(0));
+        unawaited(_stepClip(1));
+      }
       // History: every generated lesson lands in the account's library (cache + server).
       final saved = await WhiteboardLibrary.saveLocal(lesson);
       if (mounted) setState(() => _saved = saved);
@@ -290,32 +364,45 @@ class _WhiteboardScreenState extends State<WhiteboardScreen> {
 
   void _setPlaying(bool play) {
     _ticker?.cancel();
+    _ticker = null;
     if (!play) {
       _ttsToken++;
-      _player?.pause();
+      final player = _player;
+      if (player != null) unawaited(player.pause().catchError((_) {}));
     }
     if (play) {
       _speakStep(_stepIndex);
       _tickStarted = DateTime.now();
       _ticker = Timer.periodic(const Duration(milliseconds: 50), (_) {
-        final elapsed = DateTime.now().difference(_tickStarted).inMilliseconds.toDouble();
-        setState(() {
-          _tInStep += elapsed;
-          _tickStarted = DateTime.now();
-          if (_tInStep >= _duration) {
-            if (_stepIndex < _lesson!.steps.length - 1) {
+        final lesson = _lesson;
+        if (!mounted || lesson == null) {
+          _ticker?.cancel();
+          _ticker = null;
+          return;
+        }
+        final now = DateTime.now();
+        _tInStep += now.difference(_tickStarted).inMilliseconds.toDouble();
+        _tickStarted = now;
+        if (_tInStep >= _duration) {
+          if (_stepIndex < lesson.steps.length - 1) {
+            setState(() {
               _stepIndex += 1;
               _tInStep = 0;
-              _speakStep(_stepIndex);
-            } else {
-              _tInStep = _duration;
-              _setPlaying(false);
-            }
+            });
+            _tNotifier.value = 0;
+            _speakStep(_stepIndex);
+          } else {
+            _tInStep = _duration;
+            _tNotifier.value = _tInStep;
+            _setPlaying(false);
           }
-        });
+        } else {
+          // Board only: no whole-screen rebuild for a drawing tick.
+          _tNotifier.value = _tInStep;
+        }
       });
     }
-    setState(() => _playing = play);
+    if (mounted) setState(() => _playing = play);
   }
 
   /// Send the learner's question to the worker; insert the returned branch step
@@ -328,6 +415,7 @@ class _WhiteboardScreenState extends State<WhiteboardScreen> {
       _asking = true;
       _askError = null;
     });
+    final askedIndex = _stepIndex;
     try {
       final branch = await WhiteboardService.askFollowup(
         question: question,
@@ -335,21 +423,33 @@ class _WhiteboardScreenState extends State<WhiteboardScreen> {
         lessonTitle: lesson.title,
         step: _step,
       );
-      if (!mounted) return;
-      _ticker?.cancel();
-      _ttsToken++;
-      _player?.stop();
+      // Another lesson is open now: inserting here would move the
+      // wrong lesson's step index and stop its playback.
+      if (!mounted || _lesson != lesson) return;
+      final stillOnAskedStep = _stepIndex == askedIndex;
+      if (stillOnAskedStep) {
+        _ticker?.cancel();
+        _ttsToken++;
+        _stopPlayer();
+      }
       setState(() {
-        lesson.steps.insert(_stepIndex + 1, branch);
+        lesson.steps.insert(askedIndex + 1, branch);
         _askCtrl.clear();
-        _stepIndex += 1;
-        _tInStep = 0;
-        _playing = false;
+        // Every step after the insert shifts by one, so index-keyed
+        // voice clips/durations would play the wrong narration.
+        _ttsCache.clear();
+        _audioMs.clear();
+        if (stillOnAskedStep) {
+          _stepIndex = askedIndex + 1;
+          _tInStep = 0;
+          _playing = false;
+        }
       });
+      if (stillOnAskedStep) _tNotifier.value = 0;
       _preloadStickers(lesson);
-      // Warm the inserted branch step (now current) and the one after it.
-      unawaited(_stepClip(_stepIndex));
-      unawaited(_stepClip(_stepIndex + 1));
+      // Warm the inserted branch step and the one after it.
+      unawaited(_stepClip(askedIndex + 1));
+      unawaited(_stepClip(askedIndex + 2));
     } catch (e) {
       if (!mounted) return;
       setState(() => _askError = e.toString().replaceFirst('HttpException: ', ''));
@@ -359,15 +459,21 @@ class _WhiteboardScreenState extends State<WhiteboardScreen> {
   }
 
   void _goTo(int index) {
-    if (_lesson == null) return;
+    final lesson = _lesson;
+    if (lesson == null) return;
+    final target = index.clamp(0, lesson.steps.length - 1);
+    // The slider fires onChanged repeatedly for the same step while
+    // dragging; re-stopping the voice and rebuilding for it is waste.
+    if (target == _stepIndex && !_playing && _tInStep >= _duration) return;
     _ticker?.cancel();
     _ttsToken++;
-    _player?.stop();
+    _stopPlayer();
     setState(() {
-      _stepIndex = index.clamp(0, _lesson!.steps.length - 1);
+      _stepIndex = target;
       _tInStep = _duration; // paused steps render fully drawn, like the web player
       _playing = false;
     });
+    _tNotifier.value = _tInStep;
   }
 
   @override
@@ -563,20 +669,27 @@ class _WhiteboardScreenState extends State<WhiteboardScreen> {
                   ),
                   clipBehavior: Clip.antiAlias,
                   child: GestureDetector(
-                    onDoubleTap: () => setState(() => _boardZoom.value = Matrix4.identity()),
+                    // The controller is itself listenable; setState here
+                    // rebuilt the whole screen for a zoom reset.
+                    onDoubleTap: () => _boardZoom.value = Matrix4.identity(),
                     child: InteractiveViewer(
                       transformationController: _boardZoom,
                       minScale: 1,
                       maxScale: 4,
-                      child: CustomPaint(
-                        painter: WhiteboardPainter(
-                      lesson: lesson,
-                      step: _step,
-                      carried: _carried,
-                      tInStepMs: _tInStep,
-                      durationMs: _duration,
-                          stickerPictures: _stickerPics,
-                          stickerVersion: _stickerVersion,
+                      child: RepaintBoundary(
+                        child: ValueListenableBuilder<double>(
+                          valueListenable: _tNotifier,
+                          builder: (context, tInStep, _) => CustomPaint(
+                            painter: WhiteboardPainter(
+                              lesson: lesson,
+                              step: _step,
+                              carried: _carried,
+                              tInStepMs: tInStep,
+                              durationMs: _duration,
+                              stickerPictures: _stickerPics,
+                              stickerVersion: _stickerVersion,
+                            ),
+                          ),
                         ),
                       ),
                     ),

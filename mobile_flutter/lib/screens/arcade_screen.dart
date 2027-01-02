@@ -38,6 +38,16 @@ import 'sequence_challenge_screen.dart';
 import 'store_screen.dart';
 import 'word_hunter_screen.dart';
 
+/// Progress lines only ever move forwards: a stale or slower read can
+/// never move a ladder backwards, and an unanswered read (null) leaves
+/// the known value standing.
+@visibleForTesting
+int? arcadeMergedMax(int? current, int? value) => value == null
+    ? current
+    : current == null
+        ? value
+        : math.max(current, value);
+
 class ArcadeScreen extends StatefulWidget {
   const ArcadeScreen({super.key, required this.repository});
 
@@ -122,16 +132,23 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
       }
     }
 
-    int? mergedMax(int? current, int? value) => value == null
-        ? current
-        : current == null
-            ? value
-            : math.max(current, value);
+    // One prefs read shared by every cache line below, instead of four
+    // separate getInstance() round-trips racing each other.
+    final prefsFuture = SharedPreferences.getInstance();
+    // A line whose merged value did not move must not rebuild the whole
+    // lobby: the settle re-read after a room usually answers with the
+    // same numbers, and each setState here repaints every visible card.
+    void apply(int? current, int? value, void Function(int?) assign) {
+      final merged = arcadeMergedMax(current, value);
+      if (merged == current) return;
+      setState(() => assign(merged));
+    }
 
     await Future.wait([
       guard(() async {
         final balance = await repository.loadRewardBalance();
         if (stale()) return;
+        if (balance.stars == _stars && balance.coins == _coins) return;
         setState(() {
           _stars = balance.stars;
           _coins = balance.coins;
@@ -140,45 +157,53 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
       guard(() async {
         final progress = await repository.loadSecretWordProgress();
         if (stale() || progress == null) return;
+        final cleared =
+            arcadeMergedMax(_secretCleared, progress.cleared.length);
+        final next = arcadeMergedMax(_secretNextStage, progress.nextStage);
+        if (cleared == _secretCleared && next == _secretNextStage) return;
         setState(() {
-          _secretCleared = mergedMax(_secretCleared, progress.cleared.length);
-          _secretNextStage = mergedMax(_secretNextStage, progress.nextStage);
+          _secretCleared = cleared;
+          _secretNextStage = next;
         });
       }),
       guard(() async {
-        final value = await _loadCleared(
-            repository, 'missing_letters', 'qs_missing_letters_cleared', uid);
-        if (stale() || value == null) return;
-        setState(() => _missingCleared = mergedMax(_missingCleared, value));
+        final value = await _loadCleared(repository, 'missing_letters',
+            'qs_missing_letters_cleared', uid, prefsFuture);
+        if (stale()) return;
+        apply(_missingCleared, value, (v) => _missingCleared = v);
       }),
       guard(() async {
-        final value = await _loadCleared(
-            repository, 'cosmic_match', 'qs_cosmic_match_cleared', uid);
-        if (stale() || value == null) return;
-        setState(() => _memoryCleared = mergedMax(_memoryCleared, value));
+        final value = await _loadCleared(repository, 'cosmic_match',
+            'qs_cosmic_match_cleared', uid, prefsFuture);
+        if (stale()) return;
+        apply(_memoryCleared, value, (v) => _memoryCleared = v);
       }),
       guard(() async {
         final value = await _loadCleared(repository, 'sequence_challenge',
-            'qs_sequence_challenge_cleared', uid);
-        if (stale() || value == null) return;
-        setState(() => _sequenceCleared = mergedMax(_sequenceCleared, value));
+            'qs_sequence_challenge_cleared', uid, prefsFuture);
+        if (stale()) return;
+        apply(_sequenceCleared, value, (v) => _sequenceCleared = v);
       }),
       guard(() async {
         // Word hunter has no ladder; its progress is the local best score,
         // with the server read kept so a future stars line has its source.
         await repository.loadGameProgress('word_hunter');
-        final prefs = await SharedPreferences.getInstance();
+        final prefs = await prefsFuture;
         final best = prefs.getInt(_cacheKey('qs_word_hunter_best', uid));
-        if (stale() || best == null) return;
-        setState(() => _hunterBest = mergedMax(_hunterBest, best));
+        if (stale()) return;
+        apply(_hunterBest, best, (v) => _hunterBest = v);
       }),
     ]);
   }
 
   /// Cleared levels for one ladder game: the further of the server row and
   /// the on-device cache wins; neither answering leaves the line absent.
-  Future<int?> _loadCleared(QuizSpaceRepository repository, String game,
-      String cacheKey, String? uid) async {
+  Future<int?> _loadCleared(
+      QuizSpaceRepository repository,
+      String game,
+      String cacheKey,
+      String? uid,
+      Future<SharedPreferences> prefsFuture) async {
     int? server;
     int? local;
     try {
@@ -187,7 +212,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
       server = null;
     }
     try {
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await prefsFuture;
       // The captured account's copy, even if the sign-in changed
       // while the server read was in flight.
       local = prefs.getInt(_cacheKey(cacheKey, uid));
@@ -361,105 +386,109 @@ class ArcadeView extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.qs;
     final g = context.qsGame;
-    final cards = <Widget>[
-      _LobbyCard(
-        logo: const QsWordHunterLogo(size: 60),
-        title: 'صياد الكلمات',
-        description: 'كوّن الكلمة المطلوبة من الحروف قبل انتهاء الوقت.',
-        progress: hunterBest != null && hunterBest! > 0
-            ? 'أفضل نتيجة على جهازك: $hunterBest'
-            : null,
-        reward: 'نجوم وعملات كل جولة',
-        action: 'ابدأ اللعب',
-        onTap: () => onOpenWordHunter(context),
-      ),
-      _LobbyCard(
-        logo: const QsSecretWordLogo(size: 60),
-        title: 'كلمة السر',
-        description: 'ابحث عن الكلمات المخبّية في الشبكة واكشف كلمة السر.',
-        progress: secretCleared == null
-            ? null
-            : secretCleared! >= 30
-                ? 'خلصت كل المراحل، واللعب لسه مفتوح'
-                : 'خلصت ${secretCleared!.clamp(0, 30)} من 30 مرحلة',
-        reward: 'نجوم وعملات كل جولة',
-        action: 'ابدأ اللعب',
-        onTap: () => onOpenSecretWord(context),
-      ),
-      _LobbyCard(
-        logo: const QsMissingWordLogo(size: 60),
-        title: 'الكلمة الناقصة',
-        description: 'كمّل الحروف الناقصة من البنك وخلّص الكلمة.',
-        progress: _ladderLine(missingCleared, 30),
-        reward: 'نجوم وعملات كل جولة',
-        action: 'ابدأ اللعب',
-        onTap: () => onOpenMissingLetters(context),
-      ),
-      _LobbyCard(
-        logo: const QsMemoryLogo(size: 60),
-        title: 'الذاكرة الفضائية',
-        description: 'طابق أزواج البطاقات، والكومبو بيزوّد نقاطك.',
-        progress: _ladderLine(memoryCleared, 10),
-        reward: 'نجوم وعملات كل جولة',
-        action: 'ابدأ اللعب',
-        onTap: () => onOpenMemory(context),
-      ),
-      _LobbyCard(
-        logo: const QsSequenceLogo(size: 60),
-        title: 'تحدي التسلسل',
-        description: 'شوف ترتيب الومضات وكرّره بنفس الترتيب.',
-        progress: _ladderLine(sequenceCleared, 20),
-        reward: 'نجوم وعملات كل جولة',
-        action: 'ابدأ اللعب',
-        onTap: () => onOpenSequence(context),
-      ),
-      _LobbyCard(
-        logo: const QsLuckyWheelLogo(size: 60),
-        title: 'عجلة الحظ',
-        description: 'لف العجلة واكسب جايزة من السيرفر.',
-        progress: 'مرة واحدة بس',
-        reward: 'عملات وخبرة',
-        action: 'ابدأ اللعب',
-        onTap: () => onOpenWheel(context),
-      ),
-      _LobbyCard(
-        logo: const QsMysteryBoxLogo(size: 60),
-        title: 'صندوق الغموض',
-        description: 'افتح الصندوق واكسب جايزة من السيرفر.',
-        progress: 'مرة واحدة بس',
-        reward: 'عملات وخبرة',
-        action: 'ابدأ اللعب',
-        onTap: () => onOpenMysteryBox(context),
-      ),
-      _LobbyCard(
-        logo: const QsLeaderboardLogo(size: 60),
-        title: 'لوحة المتصدرين',
-        description: 'ترتيب اللاعبين بالنقاط والدقة.',
-        reward: 'ترتيب حي',
-        rewardIcon: Icons.emoji_events_rounded,
-        action: 'افتح اللوحة',
-        onTap: () => onOpenLeaderboard(context),
-      ),
+    // Builders, not widgets: constructing every card up front defeated
+    // the ListView.builder below — below-fold cards (logo painters,
+    // pressables, QsRise tickers) now build only as they near the
+    // viewport, and each card's tap gets its own item context.
+    final cardBuilders = <Widget Function(BuildContext)>[
+      (context) => _LobbyCard(
+            logo: const QsWordHunterLogo(size: 60),
+            title: 'صياد الكلمات',
+            description: 'كوّن الكلمة المطلوبة من الحروف قبل انتهاء الوقت.',
+            progress: hunterBest != null && hunterBest! > 0
+                ? 'أفضل نتيجة على جهازك: $hunterBest'
+                : null,
+            reward: 'نجوم وعملات كل جولة',
+            action: 'ابدأ اللعب',
+            onTap: () => onOpenWordHunter(context),
+          ),
+      (context) => _LobbyCard(
+            logo: const QsSecretWordLogo(size: 60),
+            title: 'كلمة السر',
+            description: 'ابحث عن الكلمات المخبّية في الشبكة واكشف كلمة السر.',
+            progress: secretCleared == null
+                ? null
+                : secretCleared! >= 30
+                    ? 'خلصت كل المراحل، واللعب لسه مفتوح'
+                    : 'خلصت ${secretCleared!.clamp(0, 30)} من 30 مرحلة',
+            reward: 'نجوم وعملات كل جولة',
+            action: 'ابدأ اللعب',
+            onTap: () => onOpenSecretWord(context),
+          ),
+      (context) => _LobbyCard(
+            logo: const QsMissingWordLogo(size: 60),
+            title: 'الكلمة الناقصة',
+            description: 'كمّل الحروف الناقصة من البنك وخلّص الكلمة.',
+            progress: _ladderLine(missingCleared, 30),
+            reward: 'نجوم وعملات كل جولة',
+            action: 'ابدأ اللعب',
+            onTap: () => onOpenMissingLetters(context),
+          ),
+      (context) => _LobbyCard(
+            logo: const QsMemoryLogo(size: 60),
+            title: 'الذاكرة الفضائية',
+            description: 'طابق أزواج البطاقات، والكومبو بيزوّد نقاطك.',
+            progress: _ladderLine(memoryCleared, 10),
+            reward: 'نجوم وعملات كل جولة',
+            action: 'ابدأ اللعب',
+            onTap: () => onOpenMemory(context),
+          ),
+      (context) => _LobbyCard(
+            logo: const QsSequenceLogo(size: 60),
+            title: 'تحدي التسلسل',
+            description: 'شوف ترتيب الومضات وكرّره بنفس الترتيب.',
+            progress: _ladderLine(sequenceCleared, 20),
+            reward: 'نجوم وعملات كل جولة',
+            action: 'ابدأ اللعب',
+            onTap: () => onOpenSequence(context),
+          ),
+      (context) => _LobbyCard(
+            logo: const QsLuckyWheelLogo(size: 60),
+            title: 'عجلة الحظ',
+            description: 'لف العجلة واكسب جايزة من السيرفر.',
+            progress: 'مرة واحدة بس',
+            reward: 'عملات وخبرة',
+            action: 'ابدأ اللعب',
+            onTap: () => onOpenWheel(context),
+          ),
+      (context) => _LobbyCard(
+            logo: const QsMysteryBoxLogo(size: 60),
+            title: 'صندوق الغموض',
+            description: 'افتح الصندوق واكسب جايزة من السيرفر.',
+            progress: 'مرة واحدة بس',
+            reward: 'عملات وخبرة',
+            action: 'ابدأ اللعب',
+            onTap: () => onOpenMysteryBox(context),
+          ),
+      (context) => _LobbyCard(
+            logo: const QsLeaderboardLogo(size: 60),
+            title: 'لوحة المتصدرين',
+            description: 'ترتيب اللاعبين بالنقاط والدقة.',
+            reward: 'ترتيب حي',
+            rewardIcon: Icons.emoji_events_rounded,
+            action: 'افتح اللوحة',
+            onTap: () => onOpenLeaderboard(context),
+          ),
       if (onOpenRewardsDepth != null)
-        _LobbyCard(
-          logo: const QsIconTile(
-              icon: Icons.local_fire_department_rounded, size: 60),
-          title: 'الحافز والموسم',
-          description: 'سلسلة حضورك وتحدي الذهن وساعة الحظ ولوحة الموسم.',
-          reward: 'نقاط كل يوم',
-          rewardIcon: Icons.psychology_rounded,
-          action: 'افتح الحافز',
-          onTap: () => onOpenRewardsDepth!(context),
-        ),
-      _LobbyCard(
-        logo: const _StoreMark(size: 60),
-        title: 'المتجر',
-        description: 'حوّل نجومك لعملات واشتري من المتجر.',
-        reward: '20 عملة للنجمة',
-        rewardIcon: Icons.paid_rounded,
-        action: 'افتح المتجر',
-        onTap: () => onOpenStore(context),
-      ),
+        (context) => _LobbyCard(
+              logo: const QsIconTile(
+                  icon: Icons.local_fire_department_rounded, size: 60),
+              title: 'الحافز والموسم',
+              description: 'سلسلة حضورك وتحدي الذهن وساعة الحظ ولوحة الموسم.',
+              reward: 'نقاط كل يوم',
+              rewardIcon: Icons.psychology_rounded,
+              action: 'افتح الحافز',
+              onTap: () => onOpenRewardsDepth!(context),
+            ),
+      (context) => _LobbyCard(
+            logo: const _StoreMark(size: 60),
+            title: 'المتجر',
+            description: 'حوّل نجومك لعملات واشتري من المتجر.',
+            reward: '20 عملة للنجمة',
+            rewardIcon: Icons.paid_rounded,
+            action: 'افتح المتجر',
+            onTap: () => onOpenStore(context),
+          ),
     ];
 
     final header = QsRise(
@@ -471,7 +500,11 @@ class ArcadeView extends StatelessWidget {
             children: [
               // كوزمو في دايرته بيستقبل اللاعب في اللوبي، زي
               // ظهوره جوّه الألعاب نفسها.
-              const CosmoMascot(state: MascotState.welcome, size: 84),
+              // The mascot animates on its own clock; its repaint must
+              // not drag the header text (or the list) with it.
+              const RepaintBoundary(
+                child: CosmoMascot(state: MascotState.welcome, size: 84),
+              ),
               const SizedBox(width: QsSpace.sm),
               Expanded(
                 child: Column(
@@ -520,7 +553,7 @@ class ArcadeView extends StatelessWidget {
       child: ListView.builder(
         padding: EdgeInsetsDirectional.fromSTEB(QsSpace.page, QsSpace.lg,
             QsSpace.page, QsSpace.bottomBarClearanceFor(context)),
-        itemCount: cards.length + 2,
+        itemCount: cardBuilders.length + 2,
         itemBuilder: (context, index) {
           if (index == 0) {
             return Column(
@@ -528,7 +561,7 @@ class ArcadeView extends StatelessWidget {
               children: [header, const SizedBox(height: QsSpace.lg)],
             );
           }
-          if (index == cards.length + 1) {
+          if (index == cardBuilders.length + 1) {
             return Padding(
               padding: const EdgeInsets.only(top: QsSpace.lg),
               child: Text(
@@ -541,9 +574,10 @@ class ArcadeView extends StatelessWidget {
           }
           final i = index - 1;
           return Padding(
-            padding:
-                EdgeInsets.only(bottom: i == cards.length - 1 ? 0 : QsSpace.md),
-            child: QsRise(index: (i + 1).clamp(0, 5), child: cards[i]),
+            padding: EdgeInsets.only(
+                bottom: i == cardBuilders.length - 1 ? 0 : QsSpace.md),
+            child: QsRise(
+                index: (i + 1).clamp(0, 5), child: cardBuilders[i](context)),
           );
         },
       ),

@@ -37,6 +37,18 @@ const String _bestKey = 'qs_word_hunter_best';
 
 enum _Phase { start, playing, over }
 
+/// The letters sitting in [slots], in slot order ('' for an empty or
+/// unknown slot), resolved through the deal's id map. The screen used
+/// to linear-scan the tile row for every slot on every build, hint
+/// and word check; the map is built once per deal/shuffle instead.
+@visibleForTesting
+List<String> wordHunterPlacedLetters(
+        List<int?> slots, Map<int, WordHunterTile> tilesById) =>
+    [
+      for (final tileId in slots)
+        tileId == null ? '' : tilesById[tileId]?.letter ?? '',
+    ];
+
 class WordHunterScreen extends StatefulWidget {
   const WordHunterScreen({super.key, required this.repository, this.seed});
 
@@ -58,7 +70,16 @@ class _WordHunterScreenState extends State<WordHunterScreen>
   WordHunterRun _run = WordHunterRun();
   WordHunterEntry? _entry;
   List<WordHunterTile> _tiles = const [];
+
+  /// Id lookup for [_tiles], rebuilt only when the row is dealt or
+  /// shuffled — never per build.
+  Map<int, WordHunterTile> _tilesById = const {};
   List<int?> _slots = const [];
+
+  /// Who started this run, captured at the start door: the best-score
+  /// cache write at the end belongs to that account even if the
+  /// sign-in changed mid-hunt.
+  String? _runUid;
 
   /// The draining bar's value, kept out of setState: the tick runs every
   /// 100ms, and rebuilding the whole hunt (tiles, slots, header) ten times
@@ -105,6 +126,45 @@ class _WordHunterScreenState extends State<WordHunterScreen>
     unawaited(_loadProgress().catchError((Object _) {}));
   }
 
+  String? get _uid {
+    try {
+      return widget.repository.currentUser?.uid;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  void didUpdateWidget(WordHunterScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (identical(oldWidget.repository, widget.repository)) return;
+    // A new repository is a new session: the old account's hunt, best
+    // and progress must not sit under the new one, and its timers
+    // must not deal into it. Fields only — this rebuild shows them.
+    _tick?.cancel();
+    _dealTimer?.cancel();
+    _heartTimer?.cancel();
+    _shakeTimer?.cancel();
+    _phase = _Phase.start;
+    _run = WordHunterRun();
+    _entry = null;
+    _tiles = const [];
+    _tilesById = const {};
+    _slots = const [];
+    _busy = false;
+    _shaking = false;
+    _lastGain = null;
+    _best = 0;
+    _newRecord = false;
+    _serverClearedLevels = null;
+    _earned = null;
+    _rewardNote = null;
+    _runTicket = null;
+    _runUid = null;
+    unawaited(_loadBest().catchError((Object _) {}));
+    unawaited(_loadProgress().catchError((Object _) {}));
+  }
+
   @override
   void dispose() {
     _tick?.cancel();
@@ -117,29 +177,31 @@ class _WordHunterScreenState extends State<WordHunterScreen>
     super.dispose();
   }
 
-  /// This account's cache key for [base]; progress never crosses accounts.
-  String _cacheKey(String base) {
-    try {
-      return gameProgressCacheKey(base, widget.repository.currentUser?.uid);
-    } catch (_) {
-      return gameProgressCacheKey(base, null);
-    }
-  }
+  /// The cache key for a [uid] captured earlier; progress never
+  /// crosses accounts, and a captured guest stays the guest key.
+  String _cacheKey(String base, String? uid) => gameProgressCacheKey(base, uid);
 
   Future<void> _loadBest() async {
+    // Whose best this is, captured before the await: an account
+    // switch mid-read must not land the old best on the new screen
+    // (or read the new account's copy into the old visit).
+    final uid = _uid;
     final prefs = await SharedPreferences.getInstance();
-    if (!mounted) return;
-    setState(() => _best = math.max(0, prefs.getInt(_cacheKey(_bestKey)) ?? 0));
+    if (!mounted || _uid != uid) return;
+    final best = math.max(0, prefs.getInt(_cacheKey(_bestKey, uid)) ?? 0);
+    if (best == _best) return;
+    setState(() => _best = best);
   }
 
   /// What the account already holds, for the start screen. Fails soft: a
   /// signed-out player or a server without the progress read simply sees
   /// no number rather than an invented one.
   Future<void> _loadProgress() async {
+    final uid = _uid;
     try {
       final progress =
           await widget.repository.loadGameProgress(wordHunterGameId);
-      if (!mounted) return;
+      if (!mounted || _uid != uid) return;
       if (progress != null && progress.clearedLevels > 0) {
         setState(() => _serverClearedLevels = progress.clearedLevels);
       }
@@ -149,6 +211,10 @@ class _WordHunterScreenState extends State<WordHunterScreen>
   }
 
   void _startRun() {
+    // No door restarts a hunt in play: a double-tap on start/play-again
+    // must not mint a second session and orphan the first ticket.
+    if (_phase == _Phase.playing) return;
+    _runUid = _uid;
     _runTicket = widget.repository.startMiniGameSession(wordHunterGameId);
     _dealTimer?.cancel();
     _heartTimer?.cancel();
@@ -178,6 +244,7 @@ class _WordHunterScreenState extends State<WordHunterScreen>
     setState(() {
       _entry = deal.entry;
       _tiles = deal.tiles;
+      _tilesById = {for (final tile in deal.tiles) tile.id: tile};
       _slots = List<int?>.filled(deal.tiles.length, null);
       _timeTotal = deal.seconds;
       _timeLeft.value = deal.seconds.toDouble();
@@ -187,13 +254,8 @@ class _WordHunterScreenState extends State<WordHunterScreen>
     });
   }
 
-  List<String> get _placedLetters => [
-        for (final tileId in _slots)
-          if (tileId == null)
-            ''
-          else
-            _tiles.where((tile) => tile.id == tileId).firstOrNull?.letter ?? '',
-      ];
+  List<String> get _placedLetters =>
+      wordHunterPlacedLetters(_slots, _tilesById);
 
   void _placeTile(WordHunterTile tile) {
     if (_phase != _Phase.playing || _busy || _slots.contains(tile.id)) return;
@@ -223,7 +285,11 @@ class _WordHunterScreenState extends State<WordHunterScreen>
       for (final id in _slots)
         if (id != null) id
     };
-    setState(() => _tiles = _dealer.shuffleLoose(_tiles, placed));
+    final shuffled = _dealer.shuffleLoose(_tiles, placed);
+    setState(() {
+      _tiles = shuffled;
+      _tilesById = {for (final tile in shuffled) tile.id: tile};
+    });
   }
 
   /// The hint stamps the next wrong/empty slot's letter in for points,
@@ -257,8 +323,7 @@ class _WordHunterScreenState extends State<WordHunterScreen>
     if (tile == null) {
       for (var i = 0; i < _slots.length; i++) {
         if (i == slot || placed[i] == letters[i]) continue;
-        final candidate =
-            _tiles.where((t) => t.id == _slots[i]).firstOrNull;
+        final candidate = _tilesById[_slots[i]];
         if (candidate != null && candidate.letter == wanted) {
           tile = candidate;
           break;
@@ -278,10 +343,7 @@ class _WordHunterScreenState extends State<WordHunterScreen>
   void _checkWord(List<int?> nextSlots) {
     final entry = _entry;
     if (entry == null || nextSlots.contains(null)) return;
-    final built = [
-      for (final tileId in nextSlots)
-        _tiles.where((tile) => tile.id == tileId).firstOrNull?.letter ?? '',
-    ].join();
+    final built = wordHunterPlacedLetters(nextSlots, _tilesById).join();
     _busy = true;
     if (built == entry.word) {
       final gain = _run.solve(
@@ -333,7 +395,7 @@ class _WordHunterScreenState extends State<WordHunterScreen>
       if (record) _best = finalScore;
     });
     if (record) {
-      unawaited(_saveBest(finalScore).catchError((Object _) {}));
+      unawaited(_saveBest(finalScore, _runUid).catchError((Object _) {}));
     }
     if (!_run.trySettle()) return;
     final ticket = _runTicket;
@@ -342,9 +404,9 @@ class _WordHunterScreenState extends State<WordHunterScreen>
     );
   }
 
-  Future<void> _saveBest(int score) async {
+  Future<void> _saveBest(int score, String? uid) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt(_cacheKey(_bestKey), score);
+    await prefs.setInt(_cacheKey(_bestKey, uid), score);
   }
 
   /// The two payouts settle concurrently, each write-ahead queued
@@ -449,86 +511,90 @@ class _WordHunterScreenState extends State<WordHunterScreen>
               // (main, 2026-12-27). A long board still scrolls.
               child: Center(
                 child: SingleChildScrollView(
-                padding: const EdgeInsets.all(QsSpace.page),
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 560),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        _Header(
-                          level: _run.level,
-                          solved: _run.solved,
-                          onBack: _backToLobby,
-                        ),
-                        const SizedBox(height: 14),
-                        _StatRow(
-                          score: _run.score,
-                          multiplier: _run.multiplier,
-                          hearts: _run.hearts,
-                        ),
-                        if (_run.streak >= 3) ...[
-                          const SizedBox(height: 10),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              const CosmoMascot(
-                                  state: MascotState.streak, size: 68),
-                              const SizedBox(width: 8),
-                              Text(
-                                'سلسلة ${_run.streak} صح ورا بعض، النقاط ×${_run.multiplier}',
-                                style: GameType.body(t,
-                                        size: 13.5, color: t.game.ink)
-                                    .copyWith(fontWeight: FontWeight.w700),
+                  padding: const EdgeInsets.all(QsSpace.page),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 560),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _Header(
+                            level: _run.level,
+                            solved: _run.solved,
+                            onBack: _backToLobby,
+                          ),
+                          const SizedBox(height: 14),
+                          _StatRow(
+                            score: _run.score,
+                            multiplier: _run.multiplier,
+                            hearts: _run.hearts,
+                          ),
+                          if (_run.streak >= 3) ...[
+                            const SizedBox(height: 10),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                const CosmoMascot(
+                                    state: MascotState.streak, size: 68),
+                                const SizedBox(width: 8),
+                                Text(
+                                  'سلسلة ${_run.streak} صح ورا بعض، النقاط ×${_run.multiplier}',
+                                  style: GameType.body(t,
+                                          size: 13.5, color: t.game.ink)
+                                      .copyWith(fontWeight: FontWeight.w700),
+                                ),
+                              ],
+                            ),
+                          ],
+                          const SizedBox(height: 14),
+                          ValueListenableBuilder<double>(
+                            valueListenable: _timeLeft,
+                            // Ten ticks a second repaint the bar alone,
+                            // never the tiles/slots sharing its layer.
+                            builder: (context, timeLeft, _) => RepaintBoundary(
+                              child: _TimerBar(
+                                fraction:
+                                    _timeTotal > 0 ? timeLeft / _timeTotal : 0,
+                                low: timeLeft <= 5,
+                                secondsLeft: timeLeft.ceil(),
                               ),
-                            ],
+                            ),
                           ),
+                          if (entry != null) ...[
+                            const SizedBox(height: 18),
+                            _CategoryLine(
+                              category: entry.category,
+                              lastGain: _lastGain,
+                            ),
+                            const SizedBox(height: 16),
+                            _SlotsRow(
+                              letters: _placedLetters,
+                              shaking: _shaking,
+                              shake: _shakeController,
+                              pop: _popController,
+                              onLift: _liftSlot,
+                            ),
+                            const SizedBox(height: 18),
+                            _TilesRow(
+                              tiles: _tiles,
+                              placedIds: {
+                                for (final id in _slots)
+                                  if (id != null) id,
+                              },
+                              onPlace: _placeTile,
+                            ),
+                            const SizedBox(height: 18),
+                            _ToolsRow(
+                              onHint: _useHint,
+                              onShuffle: _shuffleTiles,
+                              onClear: _clearSlots,
+                            ),
+                          ],
+                          const SizedBox(height: 12),
                         ],
-                        const SizedBox(height: 14),
-                        ValueListenableBuilder<double>(
-                          valueListenable: _timeLeft,
-                          builder: (context, timeLeft, _) => _TimerBar(
-                            fraction:
-                                _timeTotal > 0 ? timeLeft / _timeTotal : 0,
-                            low: timeLeft <= 5,
-                            secondsLeft: timeLeft.ceil(),
-                          ),
-                        ),
-                        if (entry != null) ...[
-                          const SizedBox(height: 18),
-                          _CategoryLine(
-                            category: entry.category,
-                            lastGain: _lastGain,
-                          ),
-                          const SizedBox(height: 16),
-                          _SlotsRow(
-                            letters: _placedLetters,
-                            shaking: _shaking,
-                            shake: _shakeController,
-                            pop: _popController,
-                            onLift: _liftSlot,
-                          ),
-                          const SizedBox(height: 18),
-                          _TilesRow(
-                            tiles: _tiles,
-                            placedIds: {
-                              for (final id in _slots)
-                                if (id != null) id,
-                            },
-                            onPlace: _placeTile,
-                          ),
-                          const SizedBox(height: 18),
-                          _ToolsRow(
-                            onHint: _useHint,
-                            onShuffle: _shuffleTiles,
-                            onClear: _clearSlots,
-                          ),
-                        ],
-                        const SizedBox(height: 12),
-                      ],
+                      ),
                     ),
                   ),
-                ),
                 ),
               ),
             ),
