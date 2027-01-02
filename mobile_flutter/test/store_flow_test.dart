@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quizspace_mobile/data/quizspace_repository.dart';
 import 'package:quizspace_mobile/design/qs_tokens.dart';
+import 'package:quizspace_mobile/models/billing_models.dart';
 import 'package:quizspace_mobile/models/profile_models.dart';
 import 'package:quizspace_mobile/models/reward_models.dart';
 import 'package:quizspace_mobile/screens/store_screen.dart';
@@ -22,6 +23,7 @@ StoreItem _item(
   double egp = 0,
   bool owned = false,
   bool featured = false,
+  String minPlan = 'free',
 }) =>
     StoreItem(
       id: id,
@@ -33,7 +35,7 @@ StoreItem _item(
       pricePoints: points,
       priceCoins: coins,
       priceEgp: egp,
-      minPlan: 'free',
+      minPlan: minPlan,
       featured: featured,
       imageUrl: null,
       owned: owned,
@@ -70,6 +72,46 @@ class _Stub extends QuizSpaceRepository {
   final List<String> equipped = [];
   int unequips = 0;
   Completer<String>? equipGate;
+  BillingCatalog catalog = const BillingCatalog();
+  int catalogForceRefreshes = 0;
+  final List<String> cashKeys = [];
+  int cashAttempts = 0;
+  bool cashAmbiguousFirst = false;
+
+  @override
+  Future<BillingCatalog> loadBillingCatalog(
+      {bool forceRefresh = false}) async {
+    if (forceRefresh) catalogForceRefreshes++;
+    return catalog;
+  }
+
+  @override
+  Future<List<StoreCashOrder>> loadMyStoreOrders(
+          {int limit = 20, int offset = 0}) async =>
+      const [];
+
+  @override
+  Future<StoreCashOrder> createStoreCashOrder({
+    required String itemId,
+    required String paymentMethod,
+    String? paymentReference,
+    String? receiptBase64,
+    required String clientRequestId,
+  }) async {
+    cashAttempts++;
+    cashKeys.add(clientRequestId);
+    if (cashAmbiguousFirst && cashAttempts == 1) {
+      throw const OfflineNetworkException('timeout', ambiguous: true);
+    }
+    return StoreCashOrder(
+      id: 'order_1',
+      itemId: itemId,
+      amountPoints: 500,
+      amountEgp: 60,
+      paymentMethod: paymentMethod,
+      status: 'pending',
+    );
+  }
 
   @override
   Future<RewardBalance> loadRewardBalance() async => balance;
@@ -216,6 +258,54 @@ void main() {
     expect(find.text('مش متاح دلوقتي'), findsOneWidget);
     expect(find.text('اطلب بالتحويل'), findsOneWidget);
     expect(stub.purchased, isEmpty);
+  });
+
+  testWidgets('plan-gated cash bundle routes to billing, never transfer',
+      (tester) async {
+    final stub = _Stub([
+      _item('bundle_gold',
+          type: 'points_bundle',
+          nameAr: 'باقة ذهبية',
+          egp: 60,
+          minPlan: 'gold'),
+      _item('bundle_unknown',
+          type: 'points_bundle',
+          nameAr: 'باقة غامضة',
+          egp: 60,
+          minPlan: 'platinum'),
+    ]);
+    await _pump(tester, stub);
+
+    // The gate stands above cash, and an unknown min_plan fails closed.
+    expect(find.text('اطلب بالتحويل'), findsNothing);
+    expect(find.text('شوف الباقات'), findsNWidgets(2));
+    expect(find.textContaining('متاح لباقة الذهبية'), findsOneWidget);
+  });
+
+  testWidgets('ambiguous cash order locks the sheet and the key',
+      (tester) async {
+    final stub = _Stub([
+      _item('bundle_priced', type: 'points_bundle', nameAr: 'باقة بسعر', egp: 60),
+    ]);
+    stub.catalog = const BillingCatalog(
+      storePaymentMethods: PaymentDestinations(vodafoneNumber: '01000000000'),
+      membership: MembershipStatus(status: 'free'),
+    );
+    stub.cashAmbiguousFirst = true;
+    await _pump(tester, stub);
+
+    await _tapVisible(tester, find.text('اطلب بالتحويل'));
+    await tester.enterText(find.byType(TextField).last, '123456');
+    await tester.pump(const Duration(milliseconds: 200));
+    await _tapVisible(tester, find.text('ابعت الطلب للمراجعة'));
+    expect(find.textContaining('البيانات مقفولة'), findsOneWidget);
+    // Reference field is disabled while locked.
+    final field = tester.widget<TextField>(find.byType(TextField).last);
+    expect(field.enabled, isFalse);
+    await _tapVisible(tester, find.text('ابعت الطلب للمراجعة'));
+    expect(stub.cashKeys, hasLength(2));
+    expect(stub.cashKeys[1], stub.cashKeys[0]);
+    expect(find.text('اتسجّل طلبك'), findsOneWidget);
   });
 
   testWidgets('owned frame equips, reads مجهّز, and unequips', (tester) async {

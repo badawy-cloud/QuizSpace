@@ -79,6 +79,7 @@ class _WordHunterScreenState extends State<WordHunterScreen>
   String? _rewardNote;
   int _confettiSeed = 0;
 
+  GameRunTicket? _runTicket;
   Timer? _tick;
   Timer? _dealTimer;
   Timer? _heartTimer;
@@ -148,7 +149,7 @@ class _WordHunterScreenState extends State<WordHunterScreen>
   }
 
   void _startRun() {
-    unawaited(widget.repository.startMiniGameSession(wordHunterGameId));
+    _runTicket = widget.repository.startMiniGameSession(wordHunterGameId);
     _dealTimer?.cancel();
     _heartTimer?.cancel();
     _shakeTimer?.cancel();
@@ -335,8 +336,9 @@ class _WordHunterScreenState extends State<WordHunterScreen>
       unawaited(_saveBest(finalScore).catchError((Object _) {}));
     }
     if (!_run.trySettle()) return;
+    final ticket = _runTicket;
     unawaited(
-      _settle(finalScore, _run.solved).catchError((Object _) {}),
+      _settle(finalScore, _run.solved, ticket).catchError((Object _) {}),
     );
   }
 
@@ -345,69 +347,61 @@ class _WordHunterScreenState extends State<WordHunterScreen>
     await prefs.setInt(_cacheKey(_bestKey), score);
   }
 
-  /// The two payouts, each in its own try: coins/XP first, then stars, and
-  /// a claim that throws or refuses never stops the stars being attempted.
-  /// Every finished run settles — playing again pays again.
-  Future<void> _settle(int finalScore, int finalSolved) async {
+  /// The two payouts settle concurrently, each write-ahead queued
+  /// under this run's owner, so a claim that throws or refuses never
+  /// stops the stars being attempted. Every finished run settles —
+  /// playing again pays again.
+  Future<void> _settle(
+      int finalScore, int finalSolved, GameRunTicket? ticket) async {
     final run = _run;
     bool current() => mounted && identical(_run, run);
-    try {
-      final play = await widget.repository.claimMiniGamePlay(
-        game: wordHunterGameId,
-        score: finalScore,
-      );
-      if (current()) {
-        setState(() {
-          if (play.ok) {
-            _earned = (coins: play.coinsAwarded, xp: play.xpAwarded);
-            _rewardNote = null;
-          } else {
-            _rewardNote =
-                play.refusalNote ?? 'تعذر تسجيل الجولة دلوقتي، ونتيجتك محفوظة.';
-          }
-        });
+    final settlement = await widget.repository.settleGameRun(
+      game: wordHunterGameId,
+      score: finalScore,
+      level: wordHunterLevel(finalSolved),
+      stars: wordHunterStars(finalSolved),
+      ticket: ticket,
+    );
+    if (!current()) return;
+    setState(() {
+      final play = settlement.play;
+      if (play != null) {
+        if (play.ok) {
+          _earned = (coins: play.coinsAwarded, xp: play.xpAwarded);
+          _rewardNote = null;
+        } else {
+          _rewardNote =
+              play.refusalNote ?? 'تعذر تسجيل الجولة دلوقتي، ونتيجتك محفوظة.';
+        }
+      } else {
+        final error = settlement.playError;
+        // The edge function refuses an unmigrated game id with this line;
+        // it means the same as the web's unknown_game note.
+        if (error is MobileSessionException &&
+            error.message.trim() == 'اللعبة غير معروفة.') {
+          _rewardNote =
+              'مكافأة العملات لسه بتتجهز على السيرفر، ونتيجتك ونجومك محفوظين.';
+        } else if (error is MobileSessionException &&
+            error.message.trim().isNotEmpty) {
+          _rewardNote = error.message;
+        } else {
+          _rewardNote = 'تعذر تسجيل الجولة دلوقتي، ونتيجتك محفوظة.';
+        }
       }
-    } catch (error) {
-      if (current()) {
-        setState(() {
-          // The edge function refuses an unmigrated game id with this line;
-          // it means the same as the web's unknown_game note.
-          if (error is MobileSessionException &&
-              error.message.trim() == 'اللعبة غير معروفة.') {
-            _rewardNote =
-                'مكافأة العملات لسه بتتجهز على السيرفر، ونتيجتك ونجومك محفوظين.';
-          } else if (error is MobileSessionException &&
-              error.message.trim().isNotEmpty) {
-            _rewardNote = error.message;
-          } else {
-            _rewardNote = 'تعذر تسجيل الجولة دلوقتي، ونتيجتك محفوظة.';
-          }
-        });
-      }
-    }
-
-    final stars = wordHunterStars(finalSolved);
-    if (stars <= 0) return;
-    try {
-      final award = await widget.repository.awardGameStars(
-        game: wordHunterGameId,
-        level: wordHunterLevel(finalSolved),
-        stars: stars,
-      );
-      if (current() &&
+      // Fail soft in words only when nothing else already explained the
+      // run; an earned-coins panel is not overwritten by a stars hiccup.
+      final award = settlement.award;
+      if (award != null &&
           award['queued_offline'] == true &&
           _rewardNote == null &&
           _earned == null) {
-        setState(() =>
-            _rewardNote = 'نجومك محفوظة على الجهاز، وهتتزامن أول ما النت يرجع.');
+        _rewardNote = 'نجومك محفوظة على الجهاز، وهتتزامن أول ما النت يرجع.';
+      } else if (settlement.awardError != null &&
+          _rewardNote == null &&
+          _earned == null) {
+        _rewardNote = 'تعذر تسجيل النجوم دلوقتي.';
       }
-    } catch (_) {
-      // Fail soft in words only when nothing else already explained the
-      // run; an earned-coins panel is not overwritten by a stars hiccup.
-      if (current() && _rewardNote == null && _earned == null) {
-        setState(() => _rewardNote = 'تعذر تسجيل النجوم دلوقتي.');
-      }
-    }
+    });
   }
 
   void _backToLobby() => Navigator.maybePop(context);

@@ -13,8 +13,13 @@
 // empty/null, never as the word "null".
 import 'parity_models.dart' show OfferModel;
 
-int _int(dynamic value) =>
-    value is num ? value.round() : int.tryParse('${value ?? ''}') ?? 0;
+/// Whole numbers from the server, floored — never rounded up. A coupon
+/// stored as 99.6% must read 99, not a full discount it is not; a
+/// string decimal ("99.6") parses the same way instead of failing
+/// int.tryParse and reading as zero.
+int _int(dynamic value) => value is num
+    ? value.floor()
+    : double.tryParse('${value ?? ''}'.trim())?.floor() ?? 0;
 
 double _double(dynamic value) =>
     value is num ? value.toDouble() : double.tryParse('${value ?? ''}') ?? 0;
@@ -136,6 +141,17 @@ class MembershipStatus {
   final bool isExpired;
 
   bool get isTrial => (planId ?? '').startsWith('trial_');
+
+  /// Mirrors the database's effective_membership_active exactly:
+  /// premium, and either lifetime, founder, no renewal date recorded,
+  /// or a renewal date still in the future. A lapsed row is inactive
+  /// whatever its plan label says.
+  bool get isActiveNow =>
+      isPremium &&
+      (isLifetime ||
+          isFounder ||
+          renewalDate == null ||
+          renewalDate!.isAfter(DateTime.now()));
 
   String get planLabel {
     if (isFounder) return 'مؤسس';
@@ -367,7 +383,10 @@ class CouponVerdict {
   final double planPrice;
   final double amountAfter;
 
-  bool get isFullDiscount => valid && discountPercent >= 100;
+  /// Both belts: the percent alone never skips payment — the server's
+  /// amount after must really be zero too.
+  bool get isFullDiscount =>
+      valid && discountPercent >= 100 && amountAfter <= 0;
 
   String get reasonLabel => couponReasonLabel(reason);
 

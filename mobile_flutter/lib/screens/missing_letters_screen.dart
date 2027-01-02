@@ -92,6 +92,7 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
   int _shakeKey = 0;
 
   // Payout, settle-once per completed level.
+  GameRunTicket? _runTicket;
   bool _settled = false;
   bool _payoutPending = false;
 
@@ -166,7 +167,8 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
   }
 
   void _startLevel(int number) {
-    unawaited(widget.repository.startMiniGameSession(missingLettersGameId));
+    _runTicket =
+        widget.repository.startMiniGameSession(missingLettersGameId);
     _clock?.cancel();
     _advanceTimer?.cancel();
     setState(() {
@@ -212,6 +214,9 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
 
   void _tick() {
     if (!mounted || _phase != _Phase.playing) return;
+    // The final word is already resolved and only the advance beat
+    // remains: the clock must not fail a level that was completed.
+    if (_locked && _wordIndex >= _level.words.length - 1) return;
     final left = (_secondsLeft ?? 0) - 1;
     if (left <= 0) {
       _clock?.cancel();
@@ -321,6 +326,7 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
         _feedback = _Feedback.correct;
         _locked = true;
       });
+      if (_wordIndex >= _level.words.length - 1) _clock?.cancel();
       _scheduleAdvance(const Duration(milliseconds: 750));
       return;
     }
@@ -341,6 +347,7 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
       }
     });
     if (_feedback == _Feedback.revealed) {
+      if (_wordIndex >= _level.words.length - 1) _clock?.cancel();
       _scheduleAdvance(const Duration(milliseconds: 1200));
     }
   }
@@ -379,6 +386,7 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
     final level = _level.number;
     final score = _score;
     final stars = _earnedStars;
+    final ticket = _runTicket;
     if (current()) setState(() => _payoutPending = true);
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -390,62 +398,50 @@ class _MissingLettersScreenState extends State<MissingLettersScreen> {
     } catch (_) {
       // The cache is a convenience; the server ledger is the record.
     }
-    // Coins/XP and stars settle independently: one refusing never costs
-    // the other.
-    try {
-      final play = await widget.repository.claimMiniGamePlay(
-        game: missingLettersGameId,
-        score: score,
-      );
-      if (current()) {
-        setState(() {
-          if (play.ok) {
-            _coinsAwarded = play.coinsAwarded;
-            _xpAwarded = play.xpAwarded;
-          } else if (play.reason == 'daily_limit') {
-            // Level games have no daily cap; never show attempts copy.
-            _claimNote = 'تعذر تسجيل مكافأة العملات دلوقتي.';
-          } else {
-            _claimNote = play.refusalNote ?? 'تعذر تسجيل مكافأة العملات دلوقتي.';
-          }
-        });
+    // Coins/XP and stars settle concurrently, each write-ahead
+    // queued under this run's owner: one refusing never costs the
+    // other, and the snapshot above cannot be re-aimed by a new run.
+    final settlement = await widget.repository.settleGameRun(
+      game: missingLettersGameId,
+      score: score,
+      level: level,
+      stars: stars,
+      ticket: ticket,
+    );
+    if (!current()) return;
+    setState(() {
+      final play = settlement.play;
+      if (play != null) {
+        if (play.ok) {
+          _coinsAwarded = play.coinsAwarded;
+          _xpAwarded = play.xpAwarded;
+        } else if (play.reason == 'daily_limit') {
+          // Level games have no daily cap; never show attempts copy.
+          _claimNote = 'تعذر تسجيل مكافأة العملات دلوقتي.';
+        } else {
+          _claimNote = play.refusalNote ?? 'تعذر تسجيل مكافأة العملات دلوقتي.';
+        }
+      } else {
+        final error = settlement.playError;
+        _claimNote = error is MobileSessionException &&
+                error.message.trim() == 'اللعبة غير معروفة.'
+            ? 'مكافأة العملات لسه بتتجهز على السيرفر، ونتيجتك ونجومك محفوظين.'
+            : error is MobileSessionException && error.message.trim().isNotEmpty
+                ? error.message
+                : 'تعذر تسجيل مكافأة العملات دلوقتي.';
       }
-    } catch (error) {
-      if (current()) {
-        setState(() {
-          _claimNote = error is MobileSessionException &&
-                  error.message.trim() == 'اللعبة غير معروفة.'
-              ? 'مكافأة العملات لسه بتتجهز على السيرفر، ونتيجتك ونجومك محفوظين.'
-              : error is MobileSessionException && error.message.trim().isNotEmpty
-                  ? error.message
-                  : 'تعذر تسجيل مكافأة العملات دلوقتي.';
-        });
+      final award = settlement.award;
+      if (award != null) {
+        if (award['queued_offline'] == true) {
+          _starsNote = 'نجومك محفوظة على الجهاز، وهتتزامن أول ما النت يرجع.';
+        } else {
+          _starsAwarded = (award['stars_awarded'] as num?)?.toInt();
+        }
+      } else if (settlement.awardError != null) {
+        _starsNote = 'تعذر تسجيل النجوم دلوقتي.';
       }
-    }
-    try {
-      final award = await widget.repository.awardGameStars(
-        game: missingLettersGameId,
-        level: level,
-        stars: stars,
-      );
-      if (current()) {
-        setState(() {
-          if (award['queued_offline'] == true) {
-            _starsNote = 'نجومك محفوظة على الجهاز، وهتتزامن أول ما النت يرجع.';
-          } else {
-            _starsAwarded = (award['stars_awarded'] as num?)?.toInt();
-          }
-          _payoutPending = false;
-        });
-      }
-    } catch (_) {
-      if (current()) {
-        setState(() {
-          _starsNote = 'تعذر تسجيل النجوم دلوقتي.';
-          _payoutPending = false;
-        });
-      }
-    }
+      _payoutPending = false;
+    });
   }
 
   void _backToStart() {

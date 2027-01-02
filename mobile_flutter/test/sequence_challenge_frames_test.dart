@@ -34,6 +34,7 @@ class _Stub extends QuizSpaceRepository {
   Future<MiniGamePlay> claimMiniGamePlay({
     required String game,
     required int score,
+    GameRunTicket? ticket,
   }) async =>
       const MiniGamePlay(
         ok: true,
@@ -50,6 +51,7 @@ class _Stub extends QuizSpaceRepository {
     required String game,
     required int level,
     required int stars,
+    GameRunTicket? ticket,
   }) async =>
       {'stars_awarded': stars, 'total_stars': 43};
 }

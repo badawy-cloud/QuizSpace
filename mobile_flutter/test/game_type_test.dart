@@ -14,11 +14,11 @@ class _StubRepository extends QuizSpaceRepository {
   _StubRepository() : super(supabaseUrl: 'https://offline.invalid', supabaseAnonKey: 'offline');
 
   @override
-  Future<MiniGamePlay> claimMiniGamePlay({required String game, required int score}) async =>
+  Future<MiniGamePlay> claimMiniGamePlay({required String game, required int score, GameRunTicket? ticket}) async =>
       const MiniGamePlay(ok: true, reason: null, coinsAwarded: 0, xpAwarded: 0, coins: 0, xp: 0, allowance: null);
 
   @override
-  Future<Map<String, dynamic>> awardGameStars({required String game, required int level, required int stars}) async =>
+  Future<Map<String, dynamic>> awardGameStars({required String game, required int level, required int stars, GameRunTicket? ticket}) async =>
       {'stars_awarded': 0, 'total_stars': 0};
 }
 

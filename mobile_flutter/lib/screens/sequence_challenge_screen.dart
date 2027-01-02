@@ -85,6 +85,7 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
   bool _won = false;
 
   // Payout, settled once per completed level.
+  GameRunTicket? _runTicket;
   bool _settled = false;
   bool _paying = false;
   List<String> _payoutNotes = const [];
@@ -196,8 +197,8 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
   }
 
   void _startLevel(int level) {
-    unawaited(
-        widget.repository.startMiniGameSession(sequenceChallengeGameId));
+    _runTicket =
+        widget.repository.startMiniGameSession(sequenceChallengeGameId);
     _generation++;
     _attempt++;
     final spec = sequenceLevelSpec(level);
@@ -339,7 +340,8 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
     unawaited(_payOut());
   }
 
-  /// Coins/XP and stars in independent tries, once per completed level.
+  /// Coins/XP and stars settle concurrently, once per completed
+  /// level, each write-ahead queued under this attempt's owner.
   /// Server numbers only in the notes; a refusal is relayed in the
   /// server's own Arabic, never dressed up as a payment.
   Future<void> _payOut() async {
@@ -350,14 +352,19 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
     final level = _level;
     final score = _score;
     final stars = sequenceStarsForStrikes(_strikes);
+    final ticket = _runTicket;
     final notes = <String>[];
     if (current()) setState(() => _paying = true);
 
-    try {
-      final play = await widget.repository.claimMiniGamePlay(
-        game: sequenceChallengeGameId,
-        score: score,
-      );
+    final settlement = await widget.repository.settleGameRun(
+      game: sequenceChallengeGameId,
+      score: score,
+      level: level,
+      stars: stars,
+      ticket: ticket,
+    );
+    final play = settlement.play;
+    if (play != null) {
       if (play.ok) {
         notes.add(
           '+${play.coinsAwarded} ${arabicCoins(play.coinsAwarded)} '
@@ -366,17 +373,12 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
       } else if (play.refusalNote != null) {
         notes.add(play.refusalNote!);
       }
-    } catch (error) {
-      notes.add(_payoutErrorNote(error));
+    } else if (settlement.playError != null) {
+      notes.add(_payoutErrorNote(settlement.playError!));
     }
-    if (current()) setState(() => _payoutNotes = List.of(notes));
 
-    try {
-      final award = await widget.repository.awardGameStars(
-        game: sequenceChallengeGameId,
-        level: level,
-        stars: stars,
-      );
+    final award = settlement.award;
+    if (award != null) {
       final awarded = (award['stars_awarded'] as num?)?.toInt() ?? 0;
       final total = (award['total_stars'] as num?)?.toInt() ?? 0;
       if (award['queued_offline'] == true) {
@@ -386,8 +388,8 @@ class _SequenceChallengeScreenState extends State<SequenceChallengeScreen>
           '+$awarded ${arabicStars(awarded)}، رصيدك $total ${arabicStars(total)}',
         );
       }
-    } catch (error) {
-      notes.add(_payoutErrorNote(error));
+    } else if (settlement.awardError != null) {
+      notes.add(_payoutErrorNote(settlement.awardError!));
     }
     if (current()) {
       setState(() {

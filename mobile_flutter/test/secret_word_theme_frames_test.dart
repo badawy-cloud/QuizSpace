@@ -40,12 +40,12 @@ class _Stub extends QuizSpaceRepository {
           {required int stage,
           required int score,
           required int hintsUsed,
-          required int wrongAttempts}) async =>
+          required int wrongAttempts, String? expectedUid}) async =>
       SecretWordClearResult(ok: true, progress: SecretWordProgress.empty.record(stage, 3));
 
   @override
   Future<MiniGamePlay> claimMiniGamePlay(
-          {required String game, required int score}) async =>
+          {required String game, required int score, GameRunTicket? ticket}) async =>
       const MiniGamePlay(
           ok: true,
           reason: null,
@@ -59,7 +59,7 @@ class _Stub extends QuizSpaceRepository {
   Future<Map<String, dynamic>> awardGameStars(
           {required String game,
           required int level,
-          required int stars}) async =>
+          required int stars, GameRunTicket? ticket}) async =>
       {'stars_awarded': stars, 'total_stars': 42};
 }
 

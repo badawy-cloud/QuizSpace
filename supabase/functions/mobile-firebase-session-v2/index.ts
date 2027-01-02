@@ -1703,6 +1703,7 @@ const PARITY_ERROR_STATUS: Record<string, number> = {
   coupon_not_for_plan: 409,
   coupon_already_used: 409,
   too_many_pending: 409,
+  plan_required: 403,
   trial_unavailable: 409,
   payment_unavailable: 503,
   receipt_required: 400,
@@ -4560,6 +4561,12 @@ async function claimSeasonReward(
     );
     if (/not active/i.test(message)) throw new Error("season_inactive");
     if (/requirement/i.test(message)) throw new Error("season_requirement");
+    if (/higher membership plan/i.test(message)) {
+      throw new Error("plan_required");
+    }
+    if (/too_many_pending_orders/i.test(message)) {
+      throw new Error("too_many_pending");
+    }
     if (/not found/i.test(message)) throw new Error("not_found");
     throw new Error("conflict");
   }
@@ -5088,7 +5095,8 @@ async function activeDisplayCoupon(
   return {
     id: boundedString(row.id, 120),
     code: boundedString(row.code, 64),
-    percent: Math.round(billingNumber(row.discount_percent)),
+    // Floored, never rounded up: 99.6% is not a free plan.
+    percent: Math.floor(billingNumber(row.discount_percent)),
     plan_label: matched
       .map((plan) => boundedString(plan.name_ar, 120) || boundedString(plan.name, 120))
       .filter(Boolean)
@@ -5228,7 +5236,7 @@ async function validateCoupon(
   if (!coupon) {
     return { valid: false, reason, discount_percent: 0, plan_price: price, amount_after: price };
   }
-  const percent = Math.max(0, Math.min(100, Math.round(billingNumber(coupon.discount_percent))));
+  const percent = Math.max(0, Math.min(100, Math.floor(billingNumber(coupon.discount_percent))));
   return {
     valid: true,
     reason: null,
@@ -5339,7 +5347,7 @@ async function submitBillingRequest(
     const checked = await checkCoupon(context, appUid, couponCode, planId);
     if (!checked.coupon) throw new Error(checked.reason ?? "coupon_not_found");
     coupon = checked.coupon;
-    percent = Math.max(0, Math.min(100, Math.round(billingNumber(coupon.discount_percent))));
+    percent = Math.max(0, Math.min(100, Math.floor(billingNumber(coupon.discount_percent))));
   }
   const amount = moneyRound(price * (1 - percent / 100));
   const user = await billingUserRow(context, appUid);

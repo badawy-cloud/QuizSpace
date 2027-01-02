@@ -131,6 +131,32 @@ class SecretWordProgress {
   SecretWordProgress withAdAcknowledged() =>
       SecretWordProgress(cleared: cleared, stagesSinceAd: 0);
 
+  /// The further of two copies of the same member's ladder. A stale
+  /// copy — a server read taken before a queued clear flushed, a
+  /// device copy loaded after a stage was just cleared — must never
+  /// move the ladder backwards: cleared stages union, each stage
+  /// keeps its best stars, and the cursors only advance.
+  SecretWordProgress mergedWith(SecretWordProgress other) {
+    final merged = Map<int, int>.from(cleared);
+    other.cleared.forEach((stage, stars) {
+      final kept = merged[stage];
+      if (kept == null || stars > kept) merged[stage] = stars;
+    });
+    return SecretWordProgress(
+      cleared: merged,
+      stagesSinceAd:
+          stagesSinceAd > other.stagesSinceAd ? stagesSinceAd : other.stagesSinceAd,
+      openStage: openStage > other.openStage ? openStage : other.openStage,
+      // A copy naming this build's board vouches for the merged one;
+      // between two stale boards, keep this copy's name.
+      stagesChecksum: isCurrentBoard
+          ? stagesChecksum
+          : other.isCurrentBoard
+              ? other.stagesChecksum
+              : stagesChecksum,
+    );
+  }
+
   Map<String, dynamic> toJson() => {
         'cleared': {
           for (final entry in cleared.entries) '${entry.key}': entry.value,

@@ -86,6 +86,32 @@ void main() {
     expect(fromServer.isCurrentBoard, isTrue);
   });
 
+  test('merging a stale copy never moves the ladder backwards', () {
+    const local = SecretWordProgress(
+      cleared: {1: 3, 2: 2, 3: 1},
+      stagesSinceAd: 3,
+      openStage: 4,
+    );
+    // A server read taken before stage 3's queued clear flushed.
+    const staleServer = SecretWordProgress(
+      cleared: {1: 3, 2: 3},
+      stagesSinceAd: 1,
+      openStage: 3,
+    );
+
+    final merged = local.mergedWith(staleServer);
+
+    expect(merged.cleared, {1: 3, 2: 3, 3: 1},
+        reason: 'stages union and each keeps its best stars');
+    expect(merged.openStage, 4);
+    expect(merged.stagesSinceAd, 3);
+    expect(merged.highestCleared, 3);
+
+    // The merge is symmetric for the ladder itself.
+    expect(staleServer.mergedWith(local).cleared, merged.cleared);
+    expect(staleServer.mergedWith(local).openStage, 4);
+  });
+
   test('a saved copy survives the round trip through the device', () {
     const copy = SecretWordProgress(
       cleared: {1: 2, 2: 3},

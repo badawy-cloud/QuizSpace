@@ -34,7 +34,7 @@ class _StubRepository extends QuizSpaceRepository {
 
   @override
   Future<MiniGamePlay> claimMiniGamePlay(
-      {required String game, required int score}) async {
+      {required String game, required int score, GameRunTicket? ticket}) async {
     plays += 1;
     return const MiniGamePlay(
         ok: true,
@@ -48,7 +48,7 @@ class _StubRepository extends QuizSpaceRepository {
 
   @override
   Future<Map<String, dynamic>> awardGameStars(
-      {required String game, required int level, required int stars}) async {
+      {required String game, required int level, required int stars, GameRunTicket? ticket}) async {
     starsAwards += 1;
     lastLevel = level;
     lastStars = stars;

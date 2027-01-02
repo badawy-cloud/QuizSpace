@@ -92,6 +92,10 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
   /// Deals so far this visit; also the settle guard's round number, so a
   /// slow payout can never write its notes onto a newer board.
   int _deals = 0;
+
+  /// This deal's run ticket: its session and owner, captured at deal
+  /// time so the settle pays this board, never a newer one's session.
+  GameRunTicket? _runTicket;
   bool _settled = false;
   bool _awarding = false;
   MiniGamePlay? _play;
@@ -195,7 +199,7 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
   /// Deals a fresh board at [level] (the selected level by default) and
   /// starts its clock. This is the only place either happens.
   void _deal([int? level]) {
-    unawaited(widget.repository.startMiniGameSession('cosmic_match'));
+    _runTicket = widget.repository.startMiniGameSession('cosmic_match');
     _timer?.cancel();
     _flipBackTimer?.cancel();
     final spec = memoryLevelSpec(level ?? _level);
@@ -250,69 +254,61 @@ class _MemoryGameScreenState extends State<MemoryGameScreen> {
     unawaited(_settle());
   }
 
-  /// Pays a cleared board exactly once: coins/XP first, stars second, in
-  /// independent tries so a refused claim still lets the stars land (and
-  /// the other way round). Every number shown afterwards is the server's.
+  /// Pays a cleared board exactly once: coins/XP and stars settle
+  /// concurrently, each write-ahead queued under this deal's owner,
+  /// so one refusing never costs the other and killing the app
+  /// mid-settle loses neither. Every number shown afterwards is the
+  /// server's.
   Future<void> _settle() async {
     if (_settled) return;
     _settled = true;
     final round = _deals;
     final level = _level;
     final score = _score;
+    final ticket = _runTicket;
 
     bool current() => mounted && _deals == round && _phase == _Phase.finished;
 
-    try {
-      final play = await widget.repository
-          .claimMiniGamePlay(game: 'cosmic_match', score: score);
-      if (current()) {
-        setState(() {
-          if (play.ok) {
-            _play = play;
-          } else {
-            _claimNote = _refusalCopy(play);
-          }
-        });
+    final settlement = await widget.repository.settleGameRun(
+      game: 'cosmic_match',
+      score: score,
+      level: level,
+      stars: arcadeStarsPerRound,
+      ticket: ticket,
+    );
+    if (!current()) return;
+    setState(() {
+      final play = settlement.play;
+      if (play != null) {
+        if (play.ok) {
+          _play = play;
+        } else {
+          _claimNote = _refusalCopy(play);
+        }
+      } else {
+        final error = settlement.playError;
+        _claimNote = error is MobileSessionException &&
+                error.message.trim().isNotEmpty
+            ? error.message
+            : 'تعذر تسجيل مكافأة العملات دلوقتي، بس نتيجتك محفوظة وتقدر تلعب تاني.';
       }
-    } catch (error) {
-      if (current()) {
-        setState(() {
-          _claimNote = error is MobileSessionException &&
-                  error.message.trim().isNotEmpty
-              ? error.message
-              : 'تعذر تسجيل مكافأة العملات دلوقتي، بس نتيجتك محفوظة وتقدر تلعب تاني.';
-        });
+      final award = settlement.award;
+      if (award != null) {
+        if (award['queued_offline'] == true) {
+          _starsNote = 'نجومك محفوظة على الجهاز، وهتتزامن أول ما النت يرجع.';
+        } else {
+          _starsAwarded = (award['stars_awarded'] as num?)?.toInt() ?? 0;
+          _totalStars = (award['total_stars'] as num?)?.toInt();
+        }
+      } else if (settlement.awardError != null) {
+        final error = settlement.awardError;
+        _starsNote =
+            error is MobileSessionException && error.message.trim().isNotEmpty
+                ? error.message
+                : 'تعذر تسجيل النجوم دلوقتي، بس مستواك اتفتح وتقدر تكمل لعب.';
       }
-    }
-
-    try {
-      final award = await widget.repository.awardGameStars(
-        game: 'cosmic_match',
-        level: level,
-        stars: arcadeStarsPerRound,
-      );
-      if (current()) {
-        setState(() {
-          if (award['queued_offline'] == true) {
-            _starsNote = 'نجومك محفوظة على الجهاز، وهتتزامن أول ما النت يرجع.';
-          } else {
-            _starsAwarded = (award['stars_awarded'] as num?)?.toInt() ?? 0;
-            _totalStars = (award['total_stars'] as num?)?.toInt();
-          }
-        });
-      }
-    } catch (error) {
-      if (current()) {
-        setState(() {
-          _starsNote =
-              error is MobileSessionException && error.message.trim().isNotEmpty
-                  ? error.message
-                  : 'تعذر تسجيل النجوم دلوقتي، بس مستواك اتفتح وتقدر تكمل لعب.';
-        });
-      }
-    } finally {
-      if (current()) setState(() => _awarding = false);
-    }
+      _awarding = false;
+    });
   }
 
   /// What a refused claim says here. The shared refusal copy still knows

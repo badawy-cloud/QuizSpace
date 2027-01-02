@@ -40,7 +40,7 @@ class _Stub extends QuizSpaceRepository {
 
   @override
   Future<MiniGamePlay> claimMiniGamePlay(
-      {required String game, required int score}) async {
+      {required String game, required int score, GameRunTicket? ticket}) async {
     claimCalls += 1;
     claimScores.add(score);
     if (claimError != null) throw claimError!;
@@ -58,7 +58,7 @@ class _Stub extends QuizSpaceRepository {
 
   @override
   Future<Map<String, dynamic>> awardGameStars(
-      {required String game, required int level, required int stars}) async {
+      {required String game, required int level, required int stars, GameRunTicket? ticket}) async {
     starAwards.add((game: game, level: level, stars: stars));
     if (starsError != null) throw starsError!;
     return {'stars_awarded': stars, 'total_stars': 42};

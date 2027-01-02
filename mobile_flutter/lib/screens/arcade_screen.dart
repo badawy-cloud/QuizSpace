@@ -81,9 +81,13 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
   }
 
   /// Every read stands alone: one failure omits only its own line.
+  /// A reload that lands after a newer one started is stale and
+  /// discarded by generation, and progress lines merge by max so a
+  /// stale read can never move a ladder backwards.
   Future<void> _reload() async {
     final generation = ++_reloadGeneration;
     final repository = widget.repository;
+    bool stale() => !mounted || generation != _reloadGeneration;
     Future<void> guard(Future<void> Function() read) async {
       try {
         await read();
@@ -92,10 +96,16 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
       }
     }
 
+    int? mergedMax(int? current, int? value) => value == null
+        ? current
+        : current == null
+            ? value
+            : math.max(current, value);
+
     await Future.wait([
       guard(() async {
         final balance = await repository.loadRewardBalance();
-        if (!mounted || generation != _reloadGeneration) return;
+        if (stale()) return;
         setState(() {
           _stars = balance.stars;
           _coins = balance.coins;
@@ -103,39 +113,45 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
       }),
       guard(() async {
         final progress = await repository.loadSecretWordProgress();
-        if (!mounted || generation != _reloadGeneration || progress == null) {
-          return;
-        }
+        if (stale() || progress == null) return;
         setState(() {
-          _secretCleared = progress.cleared.length;
-          _secretNextStage = progress.nextStage;
+          _secretCleared = mergedMax(_secretCleared, progress.cleared.length);
+          _secretNextStage = mergedMax(_secretNextStage, progress.nextStage);
         });
       }),
-      _loadCleared('missing_letters', 'qs_missing_letters_cleared',
-          (value) => _missingCleared = value),
-      _loadCleared('cosmic_match', 'qs_cosmic_match_cleared',
-          (value) => _memoryCleared = value),
-      _loadCleared('sequence_challenge', 'qs_sequence_challenge_cleared',
-          (value) => _sequenceCleared = value),
+      guard(() async {
+        final value =
+            await _loadCleared('missing_letters', 'qs_missing_letters_cleared');
+        if (stale() || value == null) return;
+        setState(() => _missingCleared = mergedMax(_missingCleared, value));
+      }),
+      guard(() async {
+        final value =
+            await _loadCleared('cosmic_match', 'qs_cosmic_match_cleared');
+        if (stale() || value == null) return;
+        setState(() => _memoryCleared = mergedMax(_memoryCleared, value));
+      }),
+      guard(() async {
+        final value = await _loadCleared(
+            'sequence_challenge', 'qs_sequence_challenge_cleared');
+        if (stale() || value == null) return;
+        setState(() => _sequenceCleared = mergedMax(_sequenceCleared, value));
+      }),
       guard(() async {
         // Word hunter has no ladder; its progress is the local best score,
         // with the server read kept so a future stars line has its source.
         await repository.loadGameProgress('word_hunter');
         final prefs = await SharedPreferences.getInstance();
         final best = prefs.getInt(_cacheKey('qs_word_hunter_best'));
-        if (!mounted || best == null) return;
-        setState(() => _hunterBest = best);
+        if (stale() || best == null) return;
+        setState(() => _hunterBest = mergedMax(_hunterBest, best));
       }),
     ]);
   }
 
   /// Cleared levels for one ladder game: the further of the server row and
   /// the on-device cache wins; neither answering leaves the line absent.
-  Future<void> _loadCleared(
-    String game,
-    String cacheKey,
-    void Function(int value) assign,
-  ) async {
+  Future<int?> _loadCleared(String game, String cacheKey) async {
     int? server;
     int? local;
     try {
@@ -149,10 +165,9 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
     } catch (_) {
       local = null;
     }
-    if (!mounted) return;
     final known = [server, local].whereType<int>().toList();
-    if (known.isEmpty) return;
-    setState(() => assign(known.reduce(math.max)));
+    if (known.isEmpty) return null;
+    return known.reduce(math.max);
   }
 
   /// Pushes a room on the house pattern and refreshes the lobby on return,

@@ -70,6 +70,11 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
   /// numbers are the member's own and not a placeholder zero.
   bool _progressKnown = false;
 
+  /// The member has touched this board (dragged, hinted, picked,
+  /// opened a stage themselves): a progress load landing late may
+  /// merge its ladder in, but must never yank the stage away.
+  bool _touched = false;
+
   bool get _showStart => _onLadder && !_startDismissed;
 
   final Set<String> _found = {};
@@ -168,13 +173,19 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
     // onto it: the cleared stages stay, and the stage it opens is drawn from the
     // data in hand. Nothing is cleared or paid by that.
     final key = await _progressKey();
+    // The account switched while the key was being read: this load
+    // belongs to the previous account and is discarded whole.
+    bool ownerChanged() =>
+        key.isNotEmpty && _uid.isNotEmpty && _uid != key;
     final local = (await _progressStore.load(key)).reconciled();
-    if (!mounted) return;
+    if (!mounted || ownerChanged()) return;
     setState(() {
-      _progress = local;
+      // Merge, never replace: a stage cleared while the copy loaded
+      // is further than the copy, and the ladder only moves forward.
+      _progress = _progress.mergedWith(local);
       _progressKnown = true;
-      if (widget.stageNumber == null) {
-        _openStage(local.openStage, rebuild: false);
+      if (widget.stageNumber == null && !_touched) {
+        _openStage(_progress.openStage, rebuild: false);
       }
     });
     SecretWordProgress? remote;
@@ -184,25 +195,29 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
       // The device's copy is enough to play: the server answers when it can.
       remote = null;
     }
-    if (!mounted) return;
+    if (!mounted || ownerChanged()) return;
     // A fresh final, so the null check holds where the closures below read it:
     // a nullable local assigned in a try is not promoted inside a closure.
     final fromServer = remote?.reconciled();
     if (fromServer == null) return;
+    // A stale server read (taken before a queued clear flushed, or
+    // before the stage just cleared here) merges monotonically
+    // instead of moving the ladder backwards.
+    final merged = _progress.mergedWith(fromServer);
     setState(() {
-      _progress = fromServer;
+      _progress = merged;
       _progressKnown = true;
-      if (widget.stageNumber == null) {
-        _openStage(fromServer.openStage, rebuild: false);
+      if (widget.stageNumber == null && !_touched) {
+        _openStage(merged.openStage, rebuild: false);
       }
     });
-    // Both keys, when the account has two ids: the live one and the one the
-    // device knew before Firebase was ready. Whichever a later frame reads, it
-    // finds the same place.
-    await _progressStore.save(key, fromServer);
+    await _progressStore.save(key, merged);
+    // The live id answering late (cold start) names the same account
+    // the empty key could not: save under it too, so the next frame
+    // finds the same place. A different live id was discarded above.
     final live = _uid;
     if (live.isNotEmpty && live != key) {
-      await _progressStore.save(live, fromServer);
+      await _progressStore.save(live, merged);
     }
   }
 
@@ -210,6 +225,7 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
   /// replayed without paying again.
   void _openStage(int stage, {bool rebuild = true}) {
     if (stage < 1 || stage > secretWordStageCount) return;
+    if (rebuild) _touched = true;
     _stage = stage;
     if (rebuild) {
       _newBoard();
@@ -310,6 +326,7 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
 
   void _revealSecretLetter() {
     if (!_canRevealSecretLetter) return;
+    _touched = true;
     setState(() {
       // The revealed letter takes the first slot the player had filled, so
       // that pick leaves the row and every later pick keeps its slot.
@@ -335,15 +352,18 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
   /// is not a ladder stage at all (a seeded board records nothing).
   Future<SecretWordClearResult?> _recordClear(int stars) async {
     if (!_onLadder) return null;
-    // Captured before any await: leaving the screen or opening another
-    // stage mid-save must not re-aim this clear at a different board.
+    // Captured once, before any await: leaving the screen, opening
+    // another stage, or switching account mid-save must not re-aim
+    // this clear — or its device copy — at a different board or
+    // owner.
     final stage = _stage;
     final score = _boardScore;
     final hintsUsed = _hints + _secretLetters;
     final wrongAttempts = _wrongTries;
+    final ownerUid = _uid;
     final local = _progress.record(stage, stars);
     if (mounted) setState(() => _progress = local);
-    await _progressStore.save(_uid, local);
+    await _progressStore.save(ownerUid, local);
     final SecretWordClearResult result;
     try {
       result = await widget.repository.clearSecretWordStage(
@@ -351,6 +371,7 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
         score: score,
         hintsUsed: hintsUsed,
         wrongAttempts: wrongAttempts,
+        expectedUid: ownerUid.isEmpty ? null : ownerUid,
       );
     } catch (_) {
       // A clear that could not reach the server is still a clear on the
@@ -360,8 +381,13 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
     }
     final fromServer = result.progress;
     if (fromServer != null) {
-      if (mounted) setState(() => _progress = fromServer);
-      await _progressStore.save(_uid, fromServer);
+      // Merge monotonically and save under the owner who cleared;
+      // only show it if that owner is still the signed-in account.
+      final merged = local.mergedWith(fromServer.reconciled());
+      if (mounted && _uid == ownerUid) {
+        setState(() => _progress = _progress.mergedWith(merged));
+      }
+      await _progressStore.save(ownerUid, merged);
     }
     return result;
   }
@@ -371,6 +397,7 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
 
   Future<void> _finish() async {
     if (_finished) return;
+    _touched = true;
     setState(() {
       _finished = true;
       _awarding = true;
@@ -441,6 +468,7 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
   }
 
   void _onDragStart(Offset point, double size, double gap) {
+    _touched = true;
     if (_riddleStage || _finished) return;
     final cell = _cellAt(point, size, gap);
     if (!_puzzle.isWordCell(cell.$1, cell.$2)) return;
@@ -535,6 +563,7 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
 
   void _pickLetter(int index) {
     if (_finished) return;
+    _touched = true;
     if (_picked.contains(index) || _revealedBankTiles.contains(index)) return;
     if (_picked.length >= _puzzle.answer.length - _secretLetters) return;
     HapticFeedback.selectionClick();
@@ -568,6 +597,7 @@ class _SecretWordScreenState extends State<SecretWordScreen> {
 
   void _hint() {
     if (_finished || _riddleStage) return;
+    _touched = true;
     final remaining =
         _puzzle.words.where((placed) => !_found.contains(placed.word)).toList();
     if (remaining.isEmpty) return;

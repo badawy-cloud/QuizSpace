@@ -218,6 +218,12 @@ class _BillingViewState extends State<BillingView> {
   /// form after success gets a new one.
   String _clientRequestId = newQuizAttemptKey();
 
+  /// Locked after an ambiguous/transient submit failure: the request
+  /// may already be stored under [_clientRequestId], so edits (which
+  /// would rotate the key and double-submit) stay disabled until a
+  /// retry gets a definitive answer — success or a plain refusal.
+  bool _keyLocked = false;
+
   /// One trial key per duration until a definitive answer, so an
   /// ambiguous-failure retry replays instead of re-requesting.
   final Map<int, String> _trialKeys = {};
@@ -371,6 +377,7 @@ class _BillingViewState extends State<BillingView> {
   bool get _fullDiscount => _verdict?.isFullDiscount ?? false;
 
   void _selectPlan(BillingPlan plan) {
+    if (_keyLocked) return;
     setState(() {
       _selectedPlanId = plan.id;
       // The verdict was for the old plan's price; it must not carry over.
@@ -384,7 +391,7 @@ class _BillingViewState extends State<BillingView> {
   Future<void> _applyCoupon() async {
     final plan = _selectedPlan;
     final code = _couponController.text.trim().toUpperCase();
-    if (plan == null || code.isEmpty || _validating) return;
+    if (plan == null || code.isEmpty || _validating || _keyLocked) return;
     setState(() {
       _validating = true;
       _note = null;
@@ -430,6 +437,7 @@ class _BillingViewState extends State<BillingView> {
   }
 
   void _removeCoupon() {
+    if (_keyLocked) return;
     setState(() {
       _verdict = null;
       _verdictCode = null;
@@ -440,7 +448,7 @@ class _BillingViewState extends State<BillingView> {
   }
 
   Future<void> _pickReceipt() async {
-    if (_pickingReceipt) return;
+    if (_pickingReceipt || _keyLocked) return;
     setState(() => _pickingReceipt = true);
     try {
       final picked = await pickReceiptImage(maxBytes: billingReceiptMaxBytes);
@@ -487,6 +495,9 @@ class _BillingViewState extends State<BillingView> {
       _note = null;
       _stepError = null;
     });
+    // Only a failure of the submit itself can mean a stored request;
+    // the coupon re-judge before it stores nothing.
+    var submitAttempted = false;
     try {
       // The verdict may be hours old on a kept-alive tab: re-judge the
       // coupon right before submitting, and stop if what it pays
@@ -503,6 +514,7 @@ class _BillingViewState extends State<BillingView> {
           setState(() {
             _verdict = fresh;
             _verdictCode = fresh.valid ? verdictCode : null;
+            _keyLocked = false;
             _clientRequestId = newQuizAttemptKey();
             _stepError = fresh.valid
                 ? 'قيمة الخصم اتغيّرت من آخر مرة. راجع المبلغ المطلوب وابعته تاني.'
@@ -511,6 +523,7 @@ class _BillingViewState extends State<BillingView> {
           return;
         }
       }
+      submitAttempted = true;
       final result = await widget.onSubmit(
         planId: plan.id,
         method: _method,
@@ -530,16 +543,26 @@ class _BillingViewState extends State<BillingView> {
         _couponController.clear();
         _step = 0;
         _stepError = null;
+        _keyLocked = false;
         _clientRequestId = newQuizAttemptKey();
       });
       _scrollToWizard();
       await widget.onRefresh();
     } catch (error) {
       // The form keeps its receipt and coupon: a failed submit is a
-      // retry, not a restart, so the reason sits beside the nav.
+      // retry, not a restart, so the reason sits beside the nav. An
+      // unknown answer locks the key and the form with it; a
+      // definitive refusal clears the lock — nothing was stored.
       if (mounted) {
-        setState(() => _stepError = arabicErrorOrFallback(
-            error, 'تعذر إرسال الطلب دلوقتي. بياناتك زي ما هي، جرّب تاني.'));
+        setState(() {
+          if (submitAttempted) {
+            _keyLocked = (error is OfflineNetworkException &&
+                    error.ambiguous) ||
+                (error is MobileSessionException && error.transient);
+          }
+          _stepError = arabicErrorOrFallback(
+              error, 'تعذر إرسال الطلب دلوقتي. بياناتك زي ما هي، جرّب تاني.');
+        });
       }
     } finally {
       if (mounted) setState(() => _submitting = false);
@@ -642,6 +665,14 @@ class _BillingViewState extends State<BillingView> {
                       const SizedBox(height: QsSpace.md),
                       _NoteBanner(note: _note!, isError: _noteIsError),
                     ],
+                    if (_keyLocked) ...[
+                      const SizedBox(height: QsSpace.md),
+                      const _NoteBanner(
+                        note:
+                            'الرد ما وصلش وممكن يكون طلبك اتسجّل فعلًا، فالبيانات مقفولة زي ما هي. ابعت تاني بنفس البيانات وهيتأكد من غير ما يتكرر الطلب.',
+                        isError: true,
+                      ),
+                    ],
                     const SizedBox(height: QsSpace.lg),
                     QsRise(
                       key: ValueKey(_step),
@@ -677,9 +708,11 @@ class _BillingViewState extends State<BillingView> {
                               controller: _couponController,
                               verdict: _verdict,
                               validating: _validating,
+                              enabled: !_keyLocked,
                               onApply: _applyCoupon,
                               onRemove: _removeCoupon,
                               onChanged: (value) {
+                                if (_keyLocked) return;
                                 // Editing the code retires its verdict:
                                 // a discount (or a refusal) for the old
                                 // code must not price the new one.
@@ -707,12 +740,15 @@ class _BillingViewState extends State<BillingView> {
                             PaymentMethodPicker(
                               method: _method,
                               destinations: catalog.paymentMethods,
-                              onChanged: (method) => setState(() {
-                                _method = method;
-                                _methodChosenByUser = true;
-                                _stepError = null;
-                                _clientRequestId = newQuizAttemptKey();
-                              }),
+                              onChanged: (method) {
+                                if (_keyLocked) return;
+                                setState(() {
+                                  _method = method;
+                                  _methodChosenByUser = true;
+                                  _stepError = null;
+                                  _clientRequestId = newQuizAttemptKey();
+                                });
+                              },
                             ),
                             const SizedBox(height: QsSpace.sm),
                             // Destination numbers/links and their copy
@@ -770,11 +806,14 @@ class _BillingViewState extends State<BillingView> {
                                 receipt: _receipt,
                                 busy: _pickingReceipt,
                                 onPick: _pickReceipt,
-                                onRemove: () => setState(() {
-                                  _receipt = null;
-                                  _stepError = null;
-                                  _clientRequestId = newQuizAttemptKey();
-                                }),
+                                onRemove: () {
+                                  if (_keyLocked) return;
+                                  setState(() {
+                                    _receipt = null;
+                                    _stepError = null;
+                                    _clientRequestId = newQuizAttemptKey();
+                                  });
+                                },
                               ),
                             const SizedBox(height: QsSpace.md),
                             if (_selectedPlan != null)
@@ -1408,11 +1447,13 @@ class _CouponBox extends StatelessWidget {
     required this.onApply,
     required this.onRemove,
     this.onChanged,
+    this.enabled = true,
   });
 
   final TextEditingController controller;
   final CouponVerdict? verdict;
   final bool validating;
+  final bool enabled;
   final VoidCallback onApply;
   final VoidCallback onRemove;
   final ValueChanged<String>? onChanged;
@@ -1441,6 +1482,7 @@ class _CouponBox extends StatelessWidget {
               Expanded(
                 child: TextField(
                   controller: controller,
+                  enabled: enabled,
                   textCapitalization: TextCapitalization.characters,
                   textDirection: TextDirection.ltr,
                   textAlign: TextAlign.center,
@@ -1459,7 +1501,7 @@ class _CouponBox extends StatelessWidget {
                   label: validating ? 'بنتحقق…' : 'طبّق الكود',
                   icon: Icons.percent_rounded,
                   height: 50,
-                  onPressed: validating ? null : onApply,
+                  onPressed: validating || !enabled ? null : onApply,
                 ),
               ),
             ],
@@ -1501,7 +1543,7 @@ class _CouponBox extends StatelessWidget {
                   ),
                   if (current.valid)
                     TextButton(
-                      onPressed: onRemove,
+                      onPressed: enabled ? onRemove : null,
                       child: const Text('شيل الكود'),
                     ),
                 ],

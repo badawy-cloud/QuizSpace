@@ -83,22 +83,73 @@ IconData _priceIcon(StoreItem item) {
   return Icons.redeem_rounded;
 }
 
-/// Plan rank for gating, mirroring the database's reward_plan_rank.
-/// The member's rank comes from the server membership; unknown reads
-/// free, so a gated row routes to billing rather than pretending.
-int _planRank(String? plan) => switch ((plan ?? '').toLowerCase()) {
-      'diamond' => 4,
-      'gold' => 3,
-      'silver' => 2,
-      _ => 1,
-    };
+/// Loose plan rank mirroring the database's reward_plan_rank exactly:
+/// substring match (diamond/الماس, gold/ذهبي, silver/فضي), else 1.
+/// Used for the member's own labels, where an unrecognised label is
+/// the legacy-premium case membership_rank lifts to Gold.
+int _planRank(String? plan) {
+  final value = (plan ?? '').trim().toLowerCase();
+  if (value.contains('diamond') || value.contains('الماس')) return 4;
+  if (value.contains('gold') || value.contains('ذهبي')) return 3;
+  if (value.contains('silver') || value.contains('فضي')) return 2;
+  return 1;
+}
 
-String _planLabel(String plan) => switch (plan.toLowerCase()) {
-      'diamond' => 'الماسية',
-      'gold' => 'الذهبية',
-      'silver' => 'الفضية',
-      _ => plan,
-    };
+/// Rank an item's min_plan demands — fail-closed, unlike [_planRank]:
+/// a non-empty label nobody recognises (a new tier, a typo in the
+/// catalog row) must gate the row, never read as free and let a cash
+/// transfer through against a plan the server will refuse. Empty and
+/// the free labels are the only rank-1 answers.
+int _requiredRank(String? plan) {
+  final value = (plan ?? '').trim().toLowerCase();
+  if (value.isEmpty ||
+      value == 'free' ||
+      value.contains('مجاني') ||
+      value.contains('البداية')) {
+    return 1;
+  }
+  final rank = _planRank(value);
+  return rank > 1 ? rank : 99;
+}
+
+/// The member's rank, mirroring the database's membership_rank: an
+/// inactive (lapsed/free) membership is rank 1 whatever its label; a
+/// live trial counts as Gold; a live premium row with no recognisable
+/// plan label keeps legacy Gold behaviour; otherwise the better of
+/// plan id and plan name. Silver stays Silver.
+int _memberRankOf(MembershipStatus? membership) {
+  if (membership == null || !membership.isActiveNow) return 1;
+  final planId = (membership.planId ?? '').trim().toLowerCase();
+  final planName = (membership.planName ?? '').trim().toLowerCase();
+  if (planId.startsWith('trial_') ||
+      planName.contains('trial') ||
+      planName.contains('تجريب')) {
+    return 3;
+  }
+  final rank = _planRank(planId) > _planRank(planName)
+      ? _planRank(planId)
+      : _planRank(planName);
+  return rank <= 1 ? 3 : rank;
+}
+
+String _planLabel(String plan) {
+  final value = plan.trim();
+  final rank = _requiredRank(value);
+  return switch (rank) {
+    4 => 'الماسية',
+    3 => 'الذهبية',
+    2 => 'الفضية',
+    _ => value,
+  };
+}
+
+/// True when a submit's answer is unknown (ambiguous timeout or a
+/// transient server stumble): the order may already be stored under
+/// its idempotency key, so the key — and the form it was sent with —
+/// must stay locked until a definitive answer lands.
+bool _submitAnswerUnknown(Object error) =>
+    (error is OfflineNetworkException && error.ambiguous) ||
+    (error is MobileSessionException && error.transient);
 
 /// A cash row: a points bundle, the only type the server's cash-order
 /// flow accepts. A non-bundle item priced in pounds must never reach
@@ -110,6 +161,12 @@ bool _isCashRow(StoreItem item) => item.type == 'points_bundle';
 /// order sheet, the web store, a not-yet-open coins purchase, or
 /// billing for a plan the member does not hold yet.
 String? _doorReason(StoreItem item, int memberRank) {
+  // The plan gate stands above every door, cash included: a gated
+  // bundle must route to billing before any transfer is quoted, or
+  // the member pays against an order the server refuses.
+  if (_requiredRank(item.minPlan) > memberRank) {
+    return 'متاح لباقة ${_planLabel(item.minPlan)}. شوف الباقات واشترك من التطبيق.';
+  }
   if (_isCashRow(item)) {
     if (item.priceEgp <= 0) {
       return 'الباقة دي لسه مالهاش سعر بالجنيه متسجل، فطلب التحويل مش متاح دلوقتي.';
@@ -118,9 +175,6 @@ String? _doorReason(StoreItem item, int memberRank) {
   }
   if (item.pricedInCash) {
     return 'العنصر ده سعره بالجنيه، وشراؤه بيكمل من متجر الموقع مش من التطبيق.';
-  }
-  if (_planRank(item.minPlan) > memberRank) {
-    return 'متاح لباقة ${_planLabel(item.minPlan)}. شوف الباقات واشترك من التطبيق.';
   }
   return null;
 }
@@ -321,21 +375,18 @@ class _StoreScreenState extends State<StoreScreen> {
   /// Destinations, plan rank and own cash orders. Each read fails soft:
   /// no destinations means the cash sheet words the web door, no orders
   /// means no history section.
-  Future<void> _loadCashState() async {
+  Future<void> _loadCashState({bool forceRefresh = false}) async {
     // Catalog and own orders are independent; neither waits for the
     // other, and each still fails soft on its own.
     Future<void> catalog() async {
       try {
-        final result = await widget.repository.loadBillingCatalog();
+        final result = await widget.repository
+            .loadBillingCatalog(forceRefresh: forceRefresh);
         if (!mounted) return;
         setState(() {
           _storeDestinations = result.storePaymentMethods;
           final membership = result.membership;
-          _memberRank = (membership?.isFounder ?? false)
-              ? 4
-              : membership?.isPremium == true
-                  ? _planRank(membership?.planId)
-                  : 1;
+          _memberRank = _memberRankOf(membership);
         });
       } catch (_) {
         // The cash sheet offers the web door without destinations.
@@ -381,8 +432,14 @@ class _StoreScreenState extends State<StoreScreen> {
   }
 
   Future<void> _reloadAll() async {
-    await Future.wait(
-        [_loadBalance(), _loadItems(), _loadProfile(), _loadCashState()]);
+    // Pull-to-refresh reads the catalog live: destinations and the
+    // member's plan rank must not answer from the short memory copy.
+    await Future.wait([
+      _loadBalance(),
+      _loadItems(),
+      _loadProfile(),
+      _loadCashState(forceRefresh: true),
+    ]);
   }
 
   void _openBilling() {
@@ -398,6 +455,12 @@ class _StoreScreenState extends State<StoreScreen> {
     // transfer sheet; anything else would quote a price the server
     // order flow will not honour.
     if (!_isCashRow(item) || item.priceEgp <= 0) return;
+    // Same gate as the row action, re-checked at the door itself: a
+    // stale row must never open a transfer sheet the plan refuses.
+    if (_requiredRank(item.minPlan) > _memberRank) {
+      _openBilling();
+      return;
+    }
     QsSheet.show<void>(
       context,
       builder: (_) => _CashOrderSheet(
@@ -1405,6 +1468,17 @@ class _ItemAction extends StatelessWidget {
         tone: QsPillTone.ink,
       );
     }
+    if (_requiredRank(item.minPlan) > memberRank) {
+      return SizedBox(
+        width: width,
+        child: QsGhostButton(
+          label: 'شوف الباقات',
+          icon: Icons.workspace_premium_rounded,
+          height: 44,
+          onPressed: onBilling,
+        ),
+      );
+    }
     if (_isCashRow(item)) {
       // No pounds price recorded: never quote a transfer of 0 جنيه.
       final orderable = item.priceEgp > 0;
@@ -1429,17 +1503,6 @@ class _ItemAction extends StatelessWidget {
           icon: Icons.open_in_new_rounded,
           height: 44,
           onPressed: () => unawaited(_openWebStore(context)),
-        ),
-      );
-    }
-    if (_planRank(item.minPlan) > memberRank) {
-      return SizedBox(
-        width: width,
-        child: QsGhostButton(
-          label: 'شوف الباقات',
-          icon: Icons.workspace_premium_rounded,
-          height: 44,
-          onPressed: onBilling,
         ),
       );
     }
@@ -2011,6 +2074,12 @@ class _CashOrderSheetState extends State<_CashOrderSheet> {
   String? _note;
   String _clientRequestId = newQuizAttemptKey();
 
+  /// Locked after an ambiguous/transient submit failure: the order
+  /// may already be stored under [_clientRequestId], so edits (which
+  /// would rotate the key) stay disabled until a retry gets a
+  /// definitive answer — success or a plain refusal.
+  bool _keyLocked = false;
+
   @override
   void initState() {
     super.initState();
@@ -2027,7 +2096,7 @@ class _CashOrderSheetState extends State<_CashOrderSheet> {
   }
 
   Future<void> _pickReceipt() async {
-    if (_pickingReceipt) return;
+    if (_pickingReceipt || _keyLocked) return;
     setState(() => _pickingReceipt = true);
     try {
       final picked = await pickReceiptImage(maxBytes: storeReceiptMaxBytes);
@@ -2070,6 +2139,7 @@ class _CashOrderSheetState extends State<_CashOrderSheet> {
       if (!mounted) return;
       setState(() {
         _done = true;
+        _keyLocked = false;
         _clientRequestId = newQuizAttemptKey();
         // The server's amount is the record: if it differs from the
         // quoted price, say so instead of a plain «اتسجّل».
@@ -2082,8 +2152,17 @@ class _CashOrderSheetState extends State<_CashOrderSheet> {
       await widget.onDone();
     } catch (error) {
       if (mounted) {
-        setState(() => _note = arabicErrorOrFallback(
-            error, 'تعذر إرسال الطلب دلوقتي. بياناتك زي ما هي، جرّب تاني.'));
+        setState(() {
+          // Unknown answer: lock the key and the form with it. A
+          // definitive refusal (including the plan gate) clears the
+          // lock — nothing was stored, edits are safe again.
+          _keyLocked = _submitAnswerUnknown(error);
+          _note = error is MobileSessionException &&
+                  error.code == 'plan_required'
+              ? 'الباقة دي محتاجة باقة اشتراك أعلى. اشترك الأول وبعدين اطلبها.'
+              : arabicErrorOrFallback(error,
+                  'تعذر إرسال الطلب دلوقتي. بياناتك زي ما هي، جرّب تاني.');
+        });
       }
     } finally {
       if (mounted) setState(() => _submitting = false);
@@ -2160,10 +2239,13 @@ class _CashOrderSheetState extends State<_CashOrderSheet> {
                 method: _method,
                 destinations: widget.destinations,
                 vodafoneValue: 'vodafone_cash',
-                onChanged: (method) => setState(() {
-                  _method = method;
-                  _clientRequestId = newQuizAttemptKey();
-                }),
+                onChanged: (method) {
+                  if (_keyLocked) return;
+                  setState(() {
+                    _method = method;
+                    _clientRequestId = newQuizAttemptKey();
+                  });
+                },
               ),
               const SizedBox(height: QsSpace.sm),
               PaymentDestinationCard(
@@ -2174,6 +2256,7 @@ class _CashOrderSheetState extends State<_CashOrderSheet> {
               const SizedBox(height: QsSpace.sm),
               TextField(
                 controller: _referenceController,
+                enabled: !_keyLocked,
                 onChanged: (_) => _clientRequestId = newQuizAttemptKey(),
                 textDirection: TextDirection.ltr,
                 textAlign: TextAlign.center,
@@ -2188,11 +2271,22 @@ class _CashOrderSheetState extends State<_CashOrderSheet> {
                 busy: _pickingReceipt,
                 required: false,
                 onPick: _pickReceipt,
-                onRemove: () => setState(() {
-                  _receipt = null;
-                  _clientRequestId = newQuizAttemptKey();
-                }),
+                onRemove: () {
+                  if (_keyLocked) return;
+                  setState(() {
+                    _receipt = null;
+                    _clientRequestId = newQuizAttemptKey();
+                  });
+                },
               ),
+              if (_keyLocked) ...[
+                const SizedBox(height: QsSpace.sm),
+                const _NoteBanner(
+                  note:
+                      'الرد ما وصلش وممكن يكون الطلب اتسجّل فعلًا، فالبيانات مقفولة زي ما هي. ابعت تاني بنفس البيانات وهيتأكد من غير ما يتكرر الطلب.',
+                  isError: true,
+                ),
+              ],
               if (_note != null) ...[
                 const SizedBox(height: QsSpace.sm),
                 _NoteBanner(note: _note!, isError: true),

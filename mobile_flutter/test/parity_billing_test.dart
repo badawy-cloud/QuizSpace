@@ -9,6 +9,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:quizspace_mobile/data/quizspace_repository.dart';
 import 'package:quizspace_mobile/design/qs_tokens.dart';
 import 'package:quizspace_mobile/models/billing_models.dart';
 import 'package:quizspace_mobile/screens/billing_screen.dart';
@@ -192,6 +193,58 @@ void main() {
       expect(billingMoneyLabel(149.5), '149.50 جنيه');
     });
 
+    test('coupon percent floors, string decimals parse, full needs zero', () {
+      // 99.6% is not a free plan: never rounded up to 100.
+      final verdict = CouponVerdict.fromMap(const {
+        'valid': true,
+        'discount_percent': 99.6,
+        'plan_price': '150.00',
+        'amount_after': '0.60',
+      });
+      expect(verdict.discountPercent, 99);
+      expect(verdict.isFullDiscount, isFalse);
+      // String decimal percent parses instead of reading as zero.
+      final stringy = CouponVerdict.fromMap(const {
+        'valid': true,
+        'discount_percent': '99.6',
+        'plan_price': 150,
+        'amount_after': 0.6,
+      });
+      expect(stringy.discountPercent, 99);
+      // Belt: 100% with a non-zero amount after is not full discount.
+      const belt = CouponVerdict(
+          valid: true, discountPercent: 100, planPrice: 150, amountAfter: 5);
+      expect(belt.isFullDiscount, isFalse);
+      const full = CouponVerdict(
+          valid: true, discountPercent: 100, planPrice: 150, amountAfter: 0);
+      expect(full.isFullDiscount, isTrue);
+      final coupon =
+          ActiveCoupon.fromMap(const {'code': 'X', 'percent': '40.9'});
+      expect(coupon.percent, 40);
+    });
+
+    test('isActiveNow mirrors effective_membership_active', () {
+      final past = DateTime.now().subtract(const Duration(days: 1));
+      final future = DateTime.now().add(const Duration(days: 1));
+      expect(const MembershipStatus(isPremium: true).isActiveNow, isTrue);
+      expect(
+          MembershipStatus(isPremium: true, renewalDate: future).isActiveNow,
+          isTrue);
+      expect(
+          MembershipStatus(isPremium: true, renewalDate: past).isActiveNow,
+          isFalse);
+      expect(
+          MembershipStatus(
+                  isPremium: true, isLifetime: true, renewalDate: past)
+              .isActiveNow,
+          isTrue);
+      expect(
+          MembershipStatus(isPremium: true, isFounder: true, renewalDate: past)
+              .isActiveNow,
+          isTrue);
+      expect(const MembershipStatus().isActiveNow, isFalse);
+    });
+
     test('membership labels derive from server status', () {
       const expired = MembershipStatus(
           status: 'expired', isExpired: true, planName: 'Educator Gold');
@@ -357,6 +410,55 @@ void main() {
       // A fresh form starts the wizard over at the plan step.
       expect(find.text('اختار باقتك'), findsOneWidget);
       expect(find.text('التالي'), findsOneWidget);
+    });
+
+    testWidgets('ambiguous submit locks the form and the key', (tester) async {
+      _bigViewport(tester);
+      final keys = <String>[];
+      final plans = <String>[];
+      var attempts = 0;
+      await tester.pumpWidget(_app(_view(
+        initialReceipt: _receipt(),
+        onSubmit: ({
+          required planId,
+          required method,
+          couponCode,
+          receiptBase64,
+          required clientRequestId,
+        }) async {
+          attempts++;
+          keys.add(clientRequestId);
+          plans.add(planId);
+          if (attempts == 1) {
+            throw const OfflineNetworkException('timeout', ambiguous: true);
+          }
+          return const BillingSubmitResult(
+              requestId: 'req_1', status: 'pending', amount: 150);
+        },
+      )));
+      await tester.pump(const Duration(milliseconds: 400));
+      await _tapNext(tester);
+      await _tapNext(tester);
+      await tester.ensureVisible(find.text('ابعت طلب الاشتراك للمراجعة').first);
+      await tester.tap(find.text('ابعت طلب الاشتراك للمراجعة'));
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(find.textContaining('البيانات مقفولة'), findsOneWidget);
+      // Edits are disabled while locked: picking Gold does not take.
+      await _tapBack(tester);
+      await _tapBack(tester);
+      await tester.ensureVisible(find.text('الباقة الذهبية للمعلمين').first);
+      await tester.tap(find.text('الباقة الذهبية للمعلمين'));
+      await tester.pump(const Duration(milliseconds: 300));
+      await _tapNext(tester);
+      await _tapNext(tester);
+      await tester.ensureVisible(find.text('ابعت طلب الاشتراك للمراجعة').first);
+      await tester.tap(find.text('ابعت طلب الاشتراك للمراجعة'));
+      await tester.pump(const Duration(milliseconds: 600));
+      // Same key, same plan: the retry replays the stored intent.
+      expect(keys, hasLength(2));
+      expect(keys[1], keys[0]);
+      expect(plans, ['silver', 'silver']);
+      expect(find.textContaining('قيد المراجعة دلوقتي'), findsOneWidget);
     });
 
     testWidgets('100% coupon activates without receipt or destination',

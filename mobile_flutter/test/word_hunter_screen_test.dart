@@ -35,6 +35,7 @@ class _Stub extends QuizSpaceRepository {
   Future<MiniGamePlay> claimMiniGamePlay({
     required String game,
     required int score,
+    GameRunTicket? ticket,
   }) async {
     expect(game, 'word_hunter');
     claimCalls += 1;
@@ -58,6 +59,7 @@ class _Stub extends QuizSpaceRepository {
     required String game,
     required int level,
     required int stars,
+    GameRunTicket? ticket,
   }) async {
     expect(game, 'word_hunter');
     starsCalls.add((level: level, stars: stars));

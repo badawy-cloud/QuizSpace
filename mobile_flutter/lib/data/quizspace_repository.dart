@@ -144,6 +144,48 @@ class MobileAuthNotice {
   final MobileAuthNoticeKind kind;
 }
 
+/// One run's identity, minted when the run starts and carried by the
+/// screen until it settles. The session belongs to this run alone: a
+/// second run of the same game (or another account signing in) can
+/// never steal it, and the owner captured here is who the reward
+/// queues for if the account changes before the settle lands.
+class GameRunTicket {
+  const GameRunTicket({
+    required this.game,
+    required this.ownerUid,
+    required this.sessionId,
+  });
+
+  final String game;
+
+  /// Who started the run; null when nobody was signed in.
+  final String? ownerUid;
+
+  /// The server play session for this run, or null when the run
+  /// started offline / signed out. A null session refuses the coins
+  /// claim honestly (no_session); play itself stays open.
+  final Future<String?> sessionId;
+}
+
+/// What one finished run's two payout legs did. Each leg carries its
+/// own result or its own error, so a refused claim never hides the
+/// stars and a stars failure never hides the coins.
+class GameRunSettlement {
+  const GameRunSettlement({
+    this.play,
+    this.playError,
+    this.award,
+    this.awardError,
+  });
+
+  final MiniGamePlay? play;
+  final Object? playError;
+
+  /// Null when the run earned no stars and no stars leg was sent.
+  final Map<String, dynamic>? award;
+  final Object? awardError;
+}
+
 class QuizSpaceRepository {
   /// One in-flight verification-pack fetch per quiz, shared by entry
   /// preload and the first answer tap so answers load exactly once.
@@ -349,7 +391,7 @@ class QuizSpaceRepository {
   /// signed in, so callers surface the original failure instead of
   /// pretending the result is saved.
   Future<bool> _enqueueOffline(String type, Map<String, dynamic> payload,
-      {String? id, String? ownerUid}) async {
+      {String? id, String? ownerUid, bool flushNow = true}) async {
     // The event belongs to whoever earned it, captured when the claim
     // began — not whoever happens to be signed in when it queues.
     final uid = (ownerUid != null && ownerUid.isNotEmpty)
@@ -364,8 +406,14 @@ class QuizSpaceRepository {
     BackgroundSyncScheduler.scheduleExpedited();
     // Queued while the road is open (a send that just failed, not a
     // dead connection): try now instead of waiting for a reconnect
-    // that is never coming because we never went offline.
-    if (ConnectivityService.instance.isOnline && _currentUid == uid) {
+    // that is never coming because we never went offline. A
+    // write-ahead intent passes flushNow false: its own direct send
+    // is about to run, and a flush racing it would present the same
+    // key twice for no gain — the settle flushes once at the end if
+    // a leg is still queued.
+    if (flushNow &&
+        ConnectivityService.instance.isOnline &&
+        _currentUid == uid) {
       unawaited(OfflineQueue.instance.flush(uid, force: true));
     }
     return true;
@@ -380,6 +428,23 @@ class QuizSpaceRepository {
     if (_accountChanged(expectedUid)) {
       throw const OfflineNetworkException(
           'تبدّل الحساب أثناء التسجيل، فالمكافأة هتتزامن لصاحبها.');
+    }
+  }
+
+  /// Drops a write-ahead intent the server has now judged (paid or
+  /// refused), so it never replays. Best effort: if the removal
+  /// itself fails, the replay presents the same idempotency key and
+  /// reads the original outcome back instead of paying twice.
+  /// [enqueuedBeforeMs] spares a newer intent queued under the same
+  /// dedupe key while this send was in flight.
+  Future<void> _removeQueuedIntent(
+      String? ownerUid, String dedupeKey, int enqueuedBeforeMs) async {
+    if (ownerUid == null || ownerUid.isEmpty) return;
+    try {
+      await OfflineQueue.instance.removeByDedupeKey(ownerUid, dedupeKey,
+          enqueuedBeforeMs: enqueuedBeforeMs);
+    } catch (_) {
+      // See above: the key makes a stray replay safe.
     }
   }
 
@@ -1552,17 +1617,20 @@ class QuizSpaceRepository {
           'client_request_id': clientRequestId,
         },
         failure: 'تعذر إرسال طلب الشراء دلوقتي. جرّب تاني.');
+    // String-number-safe: a numeric string from the edge/PostgREST
+    // must not read as zero (the sheet compares amountEgp to the
+    // quoted price and would warn about a difference that is not).
+    double amountOf(dynamic value) => value is num
+        ? value.toDouble()
+        : double.tryParse('${value ?? ''}'.trim()) ?? 0;
+    final status = '${payload['status'] ?? ''}'.trim();
     return StoreCashOrder(
-      id: '${payload['order_id'] ?? ''}',
+      id: '${payload['order_id'] ?? ''}'.trim(),
       itemId: itemId.trim(),
-      amountPoints: payload['reward_points'] is num
-          ? (payload['reward_points'] as num).round()
-          : 0,
-      amountEgp: payload['amount_egp'] is num
-          ? (payload['amount_egp'] as num).toDouble()
-          : 0,
+      amountPoints: amountOf(payload['reward_points']).floor(),
+      amountEgp: amountOf(payload['amount_egp']),
       paymentMethod: paymentMethod,
-      status: '${payload['status'] ?? 'pending'}',
+      status: status.isEmpty ? 'pending' : status,
     );
   }
 
@@ -2296,15 +2364,20 @@ class QuizSpaceRepository {
   }
 
   /// Stars for a finished arcade game. The three-a-level clamp is the
-  /// database's, not the app's; there is no daily cap. Offline, the intent queues
-  /// on the phone and the server judges it when the connection returns.
+  /// database's, not the app's; there is no daily cap. The intent is
+  /// queued write-ahead, before any network send, under the run's
+  /// owner: killing the app mid-settle cannot lose the stars, and a
+  /// judged outcome removes the intent so it never replays.
   Future<Map<String, dynamic>> awardGameStars(
-      {required String game, required int level, required int stars}) async {
+      {required String game,
+      required int level,
+      required int stars,
+      GameRunTicket? ticket}) async {
     // Minted before the first send and presented by every retry, so a
     // timeout after the server paid replays as the original award instead
     // of paying the completion's stars twice. A fresh completion mints a
     // fresh key and pays again: level games stay uncapped.
-    final ownerUid = _currentUid;
+    final ownerUid = ticket?.ownerUid ?? _currentUid;
     final clientEventKey = OfflineQueue.newEventId();
     final intent = {
       'game': game,
@@ -2313,27 +2386,44 @@ class QuizSpaceRepository {
       'client_event_key': clientEventKey,
       'dedupe_key': clientEventKey,
     };
+    var queued = await _enqueueOffline('game_stars', intent,
+        id: clientEventKey, ownerUid: ownerUid, flushNow: false);
+    final queuedAtMs = DateTime.now().millisecondsSinceEpoch;
     if (ConnectivityService.instance.isOffline || _accountChanged(ownerUid)) {
-      if (await _enqueueOffline('game_stars', intent,
-          id: clientEventKey, ownerUid: ownerUid)) {
+      if (queued) {
         return const {'queued_offline': true, 'stars_awarded': 0};
+      }
+      if (_accountChanged(ownerUid)) {
+        // Never send under the new account's token, and the intent
+        // could not be kept for its owner: say so instead.
+        throw const OfflineNetworkException(
+            'تبدّل الحساب أثناء التسجيل، فالمكافأة هتتزامن لصاحبها.');
       }
     }
     try {
-      return await _awardGameStarsNow(
+      final award = await _awardGameStarsNow(
           game: game,
           level: level,
           stars: stars,
           clientEventKey: clientEventKey,
           expectedUid: ownerUid);
+      await _removeQueuedIntent(ownerUid, clientEventKey, queuedAtMs);
+      return award;
     } on MobileSessionException catch (error) {
       // Offline, ambiguous, or a transient server stumble: the key makes
-      // the replay safe, so queue instead of losing the stars.
+      // the replay safe, so the queued intent stays instead of losing
+      // the stars. A judged refusal removes it — replaying a verdict
+      // only burns the drop ceiling.
       if (error is OfflineNetworkException || error.transient) {
-        if (await _enqueueOffline('game_stars', intent,
-            id: clientEventKey, ownerUid: ownerUid)) {
+        if (!queued) {
+          queued = await _enqueueOffline('game_stars', intent,
+              id: clientEventKey, ownerUid: ownerUid, flushNow: false);
+        }
+        if (queued) {
           return const {'queued_offline': true, 'stars_awarded': 0};
         }
+      } else {
+        await _removeQueuedIntent(ownerUid, clientEventKey, queuedAtMs);
       }
       rethrow;
     }
@@ -2375,16 +2465,22 @@ class QuizSpaceRepository {
   /// server decides whether the stage was open and what it pays — coins,
   /// XP and stars together in this single call, the same as the site.
   /// The app sends no separate mini-game claim and no separate star
-  /// award for كلمة السر, so a clear can never pay twice.
+  /// award for كلمة السر, so a clear can never pay twice. The intent
+  /// queues write-ahead under [expectedUid] (captured by the screen
+  /// when the clear was recorded) before any send, and a judged
+  /// outcome removes it.
   Future<SecretWordClearResult> clearSecretWordStage({
     required int stage,
     required int score,
     required int hintsUsed,
     required int wrongAttempts,
+    String? expectedUid,
   }) async {
     // Minted before the first send: a retry of this clear presents the
     // same key and reads the original result back instead of paying twice.
-    final ownerUid = _currentUid;
+    final ownerUid = (expectedUid != null && expectedUid.isNotEmpty)
+        ? expectedUid
+        : _currentUid;
     final clientEventKey = OfflineQueue.newEventId();
     final intent = {
       'stage': stage,
@@ -2395,14 +2491,20 @@ class QuizSpaceRepository {
       // Clearing the same stage twice offline is one clear.
       'dedupe_key': 'secret_word_stage_$stage',
     };
+    var queued = await _enqueueOffline('secret_word_clear', intent,
+        id: clientEventKey, ownerUid: ownerUid, flushNow: false);
+    final queuedAtMs = DateTime.now().millisecondsSinceEpoch;
     if (ConnectivityService.instance.isOffline || _accountChanged(ownerUid)) {
-      if (await _enqueueOffline('secret_word_clear', intent,
-          id: clientEventKey, ownerUid: ownerUid)) {
+      if (queued) {
         return const SecretWordClearResult(ok: false, queuedOffline: true);
+      }
+      if (_accountChanged(ownerUid)) {
+        throw const OfflineNetworkException(
+            'تبدّل الحساب أثناء التسجيل، فالمكافأة هتتزامن لصاحبها.');
       }
     }
     try {
-      return await _clearSecretWordStageNow(
+      final result = await _clearSecretWordStageNow(
         stage: stage,
         score: score,
         hintsUsed: hintsUsed,
@@ -2410,12 +2512,21 @@ class QuizSpaceRepository {
         clientEventKey: clientEventKey,
         expectedUid: ownerUid,
       );
+      await _removeQueuedIntent(
+          ownerUid, 'secret_word_stage_$stage', queuedAtMs);
+      return result;
     } on MobileSessionException catch (error) {
       if (error is OfflineNetworkException || error.transient) {
-        if (await _enqueueOffline('secret_word_clear', intent,
-            id: clientEventKey, ownerUid: ownerUid)) {
+        if (!queued) {
+          queued = await _enqueueOffline('secret_word_clear', intent,
+              id: clientEventKey, ownerUid: ownerUid, flushNow: false);
+        }
+        if (queued) {
           return const SecretWordClearResult(ok: false, queuedOffline: true);
         }
+      } else {
+        await _removeQueuedIntent(
+            ownerUid, 'secret_word_stage_$stage', queuedAtMs);
       }
       rethrow;
     }
@@ -2473,13 +2584,30 @@ class QuizSpaceRepository {
     if (uid == null || uid.isEmpty) return;
     try {
       final prefs = await SharedPreferences.getInstance();
+      // Keep the furthest known place: a server read taken before a
+      // queued clear flushed must not write the ladder backwards
+      // over the copy that already knows more.
+      var clearedLevels = progress.clearedLevels;
+      var stars = progress.stars;
+      var totalStars = progress.totalStars;
+      final raw = prefs.getString('qs_game_progress_${uid}_$game');
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          final cached =
+              GameProgress.fromMap(Map<String, dynamic>.from(decoded));
+          clearedLevels = math.max(clearedLevels, cached.clearedLevels);
+          stars = math.max(stars, cached.stars);
+          totalStars = math.max(totalStars, cached.totalStars);
+        }
+      }
       await prefs.setString(
         'qs_game_progress_${uid}_$game',
         jsonEncode({
           'game': game,
-          'cleared_levels': progress.clearedLevels,
-          'stars': progress.stars,
-          'total_stars': progress.totalStars,
+          'cleared_levels': clearedLevels,
+          'stars': stars,
+          'total_stars': totalStars,
         }),
       );
     } catch (_) {}
@@ -2517,17 +2645,19 @@ class QuizSpaceRepository {
     return result;
   }
 
-  /// Live server play sessions by game: the server issues one when a run
-  /// starts and a claim pays only against it (score capped by the
-  /// server-measured duration). Screens call [startMiniGameSession] at
-  /// run start; the claim consumes the stored id exactly once.
-  final Map<String, Future<String?>> _gameSessions = {};
-
-  Future<void> startMiniGameSession(String game) {
-    final pending = () async {
-      final uid = _currentUid;
-      if (uid == null || uid.isEmpty) return null;
+  /// Starts one run: captures its owner now and asks the server for
+  /// the play session this run's claim will pay against (score capped
+  /// by the server-measured duration). The ticket is run-scoped — a
+  /// newer run of the same game gets its own, so overlapping settles
+  /// can never consume each other's session.
+  GameRunTicket startMiniGameSession(String game) {
+    final ownerUid = _currentUid;
+    final sessionId = () async {
+      if (ownerUid == null || ownerUid.isEmpty) return null;
       if (ConnectivityService.instance.isOffline) return null;
+      // The account changed before the request even left: a session
+      // issued now would belong to the new account, not this run.
+      if (_currentUid != ownerUid) return null;
       try {
         final payload = await _invokeMobileSession(
             action: 'start_mini_game_session', extra: {'game': game});
@@ -2541,8 +2671,8 @@ class QuizSpaceRepository {
         return null;
       }
     }();
-    _gameSessions[game] = pending;
-    return pending.then((_) {});
+    return GameRunTicket(
+        game: game, ownerUid: ownerUid, sessionId: sessionId);
   }
 
   /// Records a finished run and returns what the database paid for it. The
@@ -2550,10 +2680,11 @@ class QuizSpaceRepository {
   /// the XP are the row's, exactly as on the web. Level games pay every
   /// run; a refusal comes back in the result's reason (for example
   /// no_session for a run the server never saw start), never as a thrown
-  /// error.
+  /// error. The intent queues write-ahead under the ticket's owner
+  /// before any send; a judged outcome removes it.
   Future<MiniGamePlay> claimMiniGamePlay(
-      {required String game, required int score}) async {
-    const queued = MiniGamePlay(
+      {required String game, required int score, GameRunTicket? ticket}) async {
+    const queuedResult = MiniGamePlay(
       ok: false,
       reason: 'queued_offline',
       coinsAwarded: 0,
@@ -2565,10 +2696,16 @@ class QuizSpaceRepository {
     // Minted before the first send and presented by every retry, so
     // a timeout after the server paid replays as "already judged"
     // instead of paying twice — or being dropped, as it used to be.
-    final ownerUid = _currentUid;
+    final ownerUid = ticket?.ownerUid ?? _currentUid;
     final clientEventKey = OfflineQueue.newEventId();
-    final sessionFuture = _gameSessions.remove(game);
-    final sessionId = sessionFuture == null ? null : await sessionFuture;
+    String? sessionId;
+    if (ticket != null && ticket.game == game) {
+      try {
+        sessionId = await ticket.sessionId;
+      } catch (_) {
+        sessionId = null;
+      }
+    }
     final intent = {
       'game': game,
       'score': score,
@@ -2576,28 +2713,98 @@ class QuizSpaceRepository {
       if (sessionId != null) 'session_id': sessionId,
       'dedupe_key': clientEventKey,
     };
+    var queued = await _enqueueOffline('mini_game_play', intent,
+        id: clientEventKey, ownerUid: ownerUid, flushNow: false);
+    final queuedAtMs = DateTime.now().millisecondsSinceEpoch;
     if (ConnectivityService.instance.isOffline || _accountChanged(ownerUid)) {
-      if (await _enqueueOffline('mini_game_play', intent,
-          id: clientEventKey, ownerUid: ownerUid)) {
-        return queued;
+      if (queued) return queuedResult;
+      if (_accountChanged(ownerUid)) {
+        throw const OfflineNetworkException(
+            'تبدّل الحساب أثناء التسجيل، فالمكافأة هتتزامن لصاحبها.');
       }
     }
     try {
-      return await _claimMiniGamePlayNow(
+      final play = await _claimMiniGamePlayNow(
           game: game,
           score: score,
           clientEventKey: clientEventKey,
           sessionId: sessionId,
           expectedUid: ownerUid);
+      await _removeQueuedIntent(ownerUid, clientEventKey, queuedAtMs);
+      return play;
     } on MobileSessionException catch (error) {
       if (error is OfflineNetworkException || error.transient) {
-        if (await _enqueueOffline('mini_game_play', intent,
-            id: clientEventKey, ownerUid: ownerUid)) {
-          return queued;
+        if (!queued) {
+          queued = await _enqueueOffline('mini_game_play', intent,
+              id: clientEventKey, ownerUid: ownerUid, flushNow: false);
         }
+        if (queued) return queuedResult;
+      } else {
+        await _removeQueuedIntent(ownerUid, clientEventKey, queuedAtMs);
       }
       rethrow;
     }
+  }
+
+  /// Settles one finished run: coins/XP and stars concurrently, each
+  /// leg write-ahead queued under the run's owner before its send, so
+  /// neither leg waits on (or dies with) the other and killing the
+  /// app mid-settle loses neither. The snapshot values are the
+  /// caller's, captured at finish; a newer run starting meanwhile
+  /// cannot re-aim this settle. A leg still queued at the end (the
+  /// road stumbled while online) gets one flush now that both direct
+  /// sends are done — never a flush racing them.
+  Future<GameRunSettlement> settleGameRun({
+    required String game,
+    required int score,
+    required int level,
+    required int stars,
+    GameRunTicket? ticket,
+  }) async {
+    final ownerUid = ticket?.ownerUid ?? _currentUid;
+    Future<(MiniGamePlay?, Object?)> claimLeg() async {
+      try {
+        return (
+          await claimMiniGamePlay(game: game, score: score, ticket: ticket),
+          null
+        );
+      } catch (error) {
+        return (null, error);
+      }
+    }
+
+    Future<(Map<String, dynamic>?, Object?)> starsLeg() async {
+      if (stars <= 0) return (null, null);
+      try {
+        return (
+          await awardGameStars(
+              game: game, level: level, stars: stars, ticket: ticket),
+          null
+        );
+      } catch (error) {
+        return (null, error);
+      }
+    }
+
+    final claimFuture = claimLeg();
+    final starsFuture = starsLeg();
+    final (play, playError) = await claimFuture;
+    final (award, awardError) = await starsFuture;
+    final stillQueued = play?.reason == 'queued_offline' ||
+        award?['queued_offline'] == true;
+    if (stillQueued &&
+        ownerUid != null &&
+        ownerUid.isNotEmpty &&
+        _currentUid == ownerUid &&
+        ConnectivityService.instance.isOnline) {
+      unawaited(OfflineQueue.instance.flush(ownerUid, force: true));
+    }
+    return GameRunSettlement(
+      play: play,
+      playError: playError,
+      award: award,
+      awardError: awardError,
+    );
   }
 
   Future<MiniGamePlay> _claimMiniGamePlayNow(
