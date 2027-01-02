@@ -187,8 +187,16 @@ String updateInstallErrorAr(String code) => switch (code) {
         'ملف التحديث اللي اتنزّل مش مطابق لبصمة التحقق، فاتمسح للحماية. نزّله من جديد.',
       'APK_IDENTITY_FAILED' =>
         'ملف التحديث مش هو نسخة QuizSpace المتوقعة، فاتمسح للحماية. نزّله من جديد.',
+      'APK_IDENTITY_UNAVAILABLE' =>
+        'معرفناش نتحقق من هوية ملف التحديث دلوقتي. الملف اللي اتنزّل لسه موجود، اضغط تثبيت تاني.',
       'UNTRUSTED_UPDATE_URL' =>
         'رابط التحديث غير موثوق. نزّل النسخة من صفحة التحميل في المتصفح.',
+      // Not a failure: the download started and continues with the app
+      // closed. The generic line used to call this «could not install».
+      'DOWNLOAD_STARTED_IN_BACKGROUND' =>
+        'بدأ تنزيل التحديث في الخلفية. اقفل التطبيق عادي، ولما تفتحه هتلاقيه جاهز للتثبيت.',
+      'UPDATE_INSTALL_IN_PROGRESS' =>
+        'تثبيت تحديث تاني شغال دلوقتي. استناه يخلص وجرّب تاني.',
       _ => 'تعذر بدء تثبيت التحديث. جرّب تاني.',
     };
 
@@ -258,7 +266,17 @@ class AppUpdateService {
 
   Future<UpdateCheckResult> _checkDetailedOnce() async {
     if (!Platform.isAndroid) return const UpdateCheckResult.upToDate();
-    final current = await currentVersionCode();
+    final int current;
+    try {
+      // Even reading the installed version is capped and answered as
+      // «could not check»: a hung or failing platform read used to hold
+      // the splash forever, or throw past callers expecting a result.
+      current = await currentVersionCode().timeout(const Duration(seconds: 5));
+    } on TimeoutException {
+      return UpdateCheckResult.unknown(updateCheckReasonAr(timedOut: true));
+    } catch (_) {
+      return UpdateCheckResult.unknown(updateCheckReasonAr());
+    }
     if (current < 3000000) return const UpdateCheckResult.upToDate();
     final generation = ++_checkGeneration;
     try {
@@ -396,16 +414,24 @@ class AppUpdateService {
     if (generation == _checkGeneration) {
       try {
         final prefs = await SharedPreferences.getInstance();
-        if (info == null) {
-          if (shouldClearCachedMandatory(
+        // Re-checked after the await: this check may have timed out (or
+        // been superseded) while preferences were loading, and its stale
+        // answer must not overwrite the newest check's cache.
+        if (generation == _checkGeneration) {
+          if (info != null && info.mandatory && info.versionCode > 0) {
+            final encoded = jsonEncode(info.toCacheJson());
+            // A write that reports failure is retried once: losing this
+            // cache is what lets a forced build through on a later
+            // launch with no network.
+            if (!await prefs.setString(_cacheKey, encoded)) {
+              await prefs.setString(_cacheKey, encoded);
+            }
+          } else if (shouldClearCachedMandatory(
               authoritative: authoritative, kind: kind)) {
-            await prefs.remove(_cacheKey);
+            if (!await prefs.remove(_cacheKey)) {
+              await prefs.remove(_cacheKey);
+            }
           }
-        } else if (info.mandatory && info.versionCode > 0) {
-          await prefs.setString(_cacheKey, jsonEncode(info.toCacheJson()));
-        } else if (shouldClearCachedMandatory(
-            authoritative: authoritative, kind: kind)) {
-          await prefs.remove(_cacheKey);
         }
       } catch (_) {}
     }
@@ -429,10 +455,11 @@ class AppUpdateService {
     final raw = prefs.getString(_cacheKey);
     if (raw == null) return null;
     // A late check (timed out or superseded) reads the cache but does not
-    // clean it; that belongs to the newest check.
-    final mayClean = generation == null || generation == _checkGeneration;
+    // clean it; that belongs to the newest check. Judged when the clean
+    // runs, not when the read began: a check superseded mid-read must not
+    // delete the cache its successor just wrote.
     Future<void> clean() async {
-      if (!mayClean) return;
+      if (generation != null && generation != _checkGeneration) return;
       try {
         await prefs.remove(_cacheKey);
       } catch (_) {}
@@ -750,9 +777,36 @@ class AppUpdateService {
     return _background.status(update);
   }
 
+  /// One install verification at a time, across instances: a double tap
+  /// used to hash the whole APK twice and open the installer twice (and
+  /// a checksum failure in one could clear the file under the other).
+  /// The same update arriving again shares the running install; a
+  /// different update is told to wait instead of racing it.
+  static Future<void>? _installInFlight;
+  static String? _installInFlightKey;
+
   /// Verifies the cached APK before opening Android's installer. Downloading
   /// and installing are deliberately separate user actions.
-  Future<void> installCachedUpdate(AppUpdateInfo update) async {
+  Future<void> installCachedUpdate(AppUpdateInfo update) {
+    final key = '${update.version}\n${update.apkUrl}';
+    final running = _installInFlight;
+    if (running != null) {
+      if (_installInFlightKey == key) return running;
+      return Future<void>.error(StateError('UPDATE_INSTALL_IN_PROGRESS'));
+    }
+    final future = _installCachedUpdate(update);
+    _installInFlight = future;
+    _installInFlightKey = key;
+    future.whenComplete(() {
+      if (identical(_installInFlight, future)) {
+        _installInFlight = null;
+        _installInFlightKey = null;
+      }
+    }).ignore();
+    return future;
+  }
+
+  Future<void> _installCachedUpdate(AppUpdateInfo update) async {
     _validateDownloadUrl(update.apkUrl);
     _validateDownloadUrl(update.checksumUrl);
     final cached = await _background.status(update);
@@ -870,35 +924,56 @@ class AppUpdateService {
   /// itself, before the installer ever sees it. Fails closed: a platform
   /// that cannot answer does not get an install.
   Future<void> _verifyApkIdentity(AppUpdateInfo update, File apkFile) async {
-    Map<dynamic, dynamic>? identity;
+    final Map<dynamic, dynamic>? identity;
     try {
       identity = await const MethodChannel('io.quizspace.mobile/update')
-          .invokeMapMethod<dynamic, dynamic>(
-              'verifyApk', {'path': apkFile.path});
+          .invokeMapMethod<dynamic, dynamic>('verifyApk', {'path': apkFile.path})
+          .timeout(const Duration(seconds: 15));
     } catch (_) {
-      identity = null;
+      // The platform could not answer — that condemns the check, not the
+      // file. Keep the download and let the member retry, instead of
+      // deleting a verified APK and forcing a full re-download.
+      throw StateError('APK_IDENTITY_UNAVAILABLE');
     }
-    List<String> digests(String key) =>
-        (identity?[key] as List<dynamic>? ?? const [])
-            .map((value) => value.toString())
-            .toList(growable: false);
-    final acceptable = identity != null &&
-        apkIdentityAcceptable(
-          archivePackage: identity['packageName'] as String?,
-          archiveSignerSha256: digests('sha256'),
-          installedSignerSha256: digests('installedSha256'),
-          expectedPackage: expectedPackageName,
-          pinnedSignerSha256: releaseSigningCertificateSha256,
-          archiveVersionCode: (identity['versionCode'] as num?)?.toInt(),
-          // 0 when the release never stated its code: identity then rests
-          // on package, signer, the checksum already matched above, and a
-          // code newer than the install — never on an invented number.
-          expectedVersionCode: update.versionCode,
-          installedVersionCode: await currentVersionCode(),
-          archiveVersionName: identity['versionName'] as String?,
-          expectedVersionName:
-              update.channel == ReleaseChannel.flutter ? update.version : null,
-        );
+    if (identity == null) throw StateError('APK_IDENTITY_UNAVAILABLE');
+    final checked = identity;
+    // Every field is read defensively: a native answer with unexpected
+    // types must fail closed as a bad identity, not escape as a
+    // TypeError past the install error handling.
+    List<String> digests(String key) {
+      final raw = checked[key];
+      if (raw is! List) return const [];
+      return raw.map((value) => value.toString()).toList(growable: false);
+    }
+
+    String? text(String key) {
+      final raw = checked[key];
+      return raw is String ? raw : null;
+    }
+
+    final rawCode = checked['versionCode'];
+    final int installedCode;
+    try {
+      installedCode = await currentVersionCode();
+    } catch (_) {
+      throw StateError('APK_IDENTITY_UNAVAILABLE');
+    }
+    final acceptable = apkIdentityAcceptable(
+      archivePackage: text('packageName'),
+      archiveSignerSha256: digests('sha256'),
+      installedSignerSha256: digests('installedSha256'),
+      expectedPackage: expectedPackageName,
+      pinnedSignerSha256: releaseSigningCertificateSha256,
+      archiveVersionCode: rawCode is num ? rawCode.toInt() : null,
+      // 0 when the release never stated its code: identity then rests
+      // on package, signer, the checksum already matched above, and a
+      // code newer than the install — never on an invented number.
+      expectedVersionCode: update.versionCode,
+      installedVersionCode: installedCode,
+      archiveVersionName: text('versionName'),
+      expectedVersionName:
+          update.channel == ReleaseChannel.flutter ? update.version : null,
+    );
     if (!acceptable) {
       await _background.clear(update);
       throw StateError('APK_IDENTITY_FAILED');
@@ -969,10 +1044,22 @@ class AppUpdateService {
   }
 }
 
+/// Numeric version-name comparison. Every dotted part counts (a fourth
+/// part used to be ignored, so 3.4.12.1 read as current against
+/// 3.4.12.2), and a part's leading digits are its number, so a suffixed
+/// part («12-beta») compares as 12 instead of collapsing to 0 and making
+/// a newer release look older than the install.
 int compareVersions(String left, String right) {
-  final a = left.split('.').map((part) => int.tryParse(part) ?? 0).toList();
-  final b = right.split('.').map((part) => int.tryParse(part) ?? 0).toList();
-  for (var index = 0; index < 3; index++) {
+  List<int> parts(String version) => version
+      .split('.')
+      .map((part) =>
+          int.tryParse(RegExp(r'^\d+').firstMatch(part.trim())?.group(0) ?? '') ??
+          0)
+      .toList();
+  final a = parts(left);
+  final b = parts(right);
+  final length = a.length > b.length ? a.length : b.length;
+  for (var index = 0; index < length; index++) {
     final comparison = (a.length > index ? a[index] : 0)
         .compareTo(b.length > index ? b[index] : 0);
     if (comparison != 0) return comparison;

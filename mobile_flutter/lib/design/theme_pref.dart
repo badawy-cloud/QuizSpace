@@ -87,9 +87,16 @@ class ThemePref extends ChangeNotifier {
   static Future<ThemePref> load() async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      // Read each key type-tolerantly and independently: a wrong-typed
+      // value under one key made getString throw, which discarded the
+      // other (valid) choice too and left this run non-persisting, so
+      // the next toggle silently failed to survive a restart.
+      final storedMode = prefs.get(_key);
+      final storedAccent = prefs.get(_accentKey);
       return ThemePref._(
-        parseStored(prefs.getString(_key)),
-        QsAccentChoice.parseStored(prefs.getString(_accentKey)),
+        parseStored(storedMode is String ? storedMode : null),
+        QsAccentChoice.parseStored(
+            storedAccent is String ? storedAccent : null),
       );
     } catch (_) {
       // Storage unavailable: the app still opens on the light default, and
@@ -210,7 +217,10 @@ class ThemePref extends ChangeNotifier {
   /// Writes the committed choice; false when the device refused, so the
   /// failure is the caller's to surface, never silently swallowed.
   Future<bool> _persist({bool mode = false, bool accent = false}) async {
-    if (!persists) return true;
+    // A memory-only pref (storage unavailable at load, or the
+    // configuration screen) wrote nothing: say so, so commitPreview's
+    // caller warns instead of claiming a save that a restart undoes.
+    if (!persists) return false;
     try {
       final prefs = await SharedPreferences.getInstance();
       var ok = true;

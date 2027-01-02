@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 
 import '../security/update_url_policy.dart';
@@ -20,7 +22,15 @@ class CachedUpdateDownload {
   final String? filePath;
   final int? reason;
 
-  bool get isReady => status == CachedUpdateDownloadStatus.complete && filePath != null && filePath!.isNotEmpty;
+  /// Complete means the whole file arrived: a «complete» row whose byte
+  /// count is still short of the total is a truncated download, not a
+  /// ready install (the checksum would only condemn it later, after the
+  /// member was told it was ready).
+  bool get isReady =>
+      status == CachedUpdateDownloadStatus.complete &&
+      filePath != null &&
+      filePath!.isNotEmpty &&
+      (total <= 0 || received >= total);
   bool get isActive => status == CachedUpdateDownloadStatus.pending || status == CachedUpdateDownloadStatus.running || status == CachedUpdateDownloadStatus.paused;
 
   double? get progress => total > 0 ? (received / total).clamp(0, 1).toDouble() : null;
@@ -59,42 +69,78 @@ class CachedUpdateDownload {
       ),
       received: _asInt(map['received']),
       total: _asInt(map['total']),
-      filePath: (map['filePath'] ?? '').toString().trim().isEmpty ? null : (map['filePath'] ?? '').toString(),
+      // Trimmed, not just trim-checked: a padded path handed to File()
+      // does not exist, and the install path would clear a good download.
+      filePath: (map['filePath'] ?? '').toString().trim().isEmpty
+          ? null
+          : (map['filePath'] ?? '').toString().trim(),
       reason: map['reason'] is num ? (map['reason'] as num).toInt() : int.tryParse((map['reason'] ?? '').toString()),
     );
   }
 
   static int _asInt(dynamic value) {
-    if (value is int) return value;
-    if (value is num) return value.toInt();
-    return int.tryParse(value?.toString() ?? '') ?? 0;
+    final parsed = value is num ? value.toInt() : int.tryParse(value?.toString() ?? '') ?? 0;
+    // Byte counts are never negative; a native -1 («unknown») shown raw
+    // reads as a broken download instead of an unknown size.
+    return parsed < 0 ? 0 : parsed;
   }
 }
 
 enum CachedUpdateDownloadStatus { none, pending, running, paused, complete, failed, unknown }
 
 class BackgroundUpdateDownloadService {
+  BackgroundUpdateDownloadService({Duration channelTimeout = const Duration(seconds: 15)})
+      : _channelTimeout = channelTimeout;
+
   static const _channel = MethodChannel('io.quizspace.mobile/update');
 
+  /// A native call that never answers must not hold the update card (or
+  /// the install button) forever.
+  final Duration _channelTimeout;
+
+  /// One enqueue per update at a time, across instances: a double tap (or
+  /// the gate and the settings row together) used to queue two
+  /// DownloadManager jobs for the same APK. Callers arriving mid-enqueue
+  /// share the running one's answer; a later call, after it settled,
+  /// enqueues afresh (a retry after failure still works).
+  static final _enqueueInFlight = <String, Future<CachedUpdateDownload>>{};
+
   Future<CachedUpdateDownload?> status(AppUpdateInfo update) async {
-    final result = await _channel.invokeMethod<dynamic>('status', {'version': update.version});
+    final result = await _channel
+        .invokeMethod<dynamic>('status', {'version': update.version}).timeout(_channelTimeout);
     if (result is! Map) return null;
     final state = CachedUpdateDownload.fromMap(result);
     return state.version == update.version ? state : null;
   }
 
-  Future<CachedUpdateDownload> enqueue(AppUpdateInfo update) async {
+  Future<CachedUpdateDownload> enqueue(AppUpdateInfo update) {
+    final key = '${update.version}\n${update.apkUrl}';
+    final running = _enqueueInFlight[key];
+    if (running != null) return running;
+    final future = _enqueue(update);
+    _enqueueInFlight[key] = future;
+    future.whenComplete(() {
+      if (identical(_enqueueInFlight[key], future)) _enqueueInFlight.remove(key);
+    }).ignore();
+    return future;
+  }
+
+  Future<CachedUpdateDownload> _enqueue(AppUpdateInfo update) async {
+    // The version becomes part of a file name; anything path-like in it
+    // (a malformed tag) must not turn into directories on disk.
+    final safeVersion = update.version.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
     final result = await _channel.invokeMethod<dynamic>('enqueue', {
       'version': update.version,
       'url': update.apkUrl,
-      'fileName': 'quizspace-update-${update.version}.apk',
+      'fileName': 'quizspace-update-$safeVersion.apk',
       'extraHosts': updateExtraHosts.toList(growable: false),
-    });
+    }).timeout(_channelTimeout);
     if (result is! Map) throw StateError('BACKGROUND_DOWNLOAD_UNAVAILABLE');
     return CachedUpdateDownload.fromMap(result);
   }
 
   Future<void> clear(AppUpdateInfo update) async {
-    await _channel.invokeMethod<void>('clear', {'version': update.version});
+    await _channel
+        .invokeMethod<void>('clear', {'version': update.version}).timeout(_channelTimeout);
   }
 }

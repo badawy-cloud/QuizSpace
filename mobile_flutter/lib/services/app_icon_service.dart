@@ -104,6 +104,20 @@ class AppIconService {
 
   final MethodChannel _channel;
 
+  /// Every icon mutation runs one at a time, across instances. Without
+  /// this, the launch-time automatic switch and a manual pick in settings
+  /// could interleave: the automatic one read «auto on», the member picked
+  /// an icon by hand, and the deferred automatic switch then landed on
+  /// top of the manual choice. Two quick manual picks could likewise
+  /// persist in the opposite order to the one they were tapped in.
+  static Future<void> _mutationQueue = Future<void>.value();
+
+  Future<T> _serialized<T>(Future<T> Function() operation) {
+    final result = _mutationQueue.then((_) => operation());
+    _mutationQueue = result.then<void>((_) {}, onError: (_) {});
+    return result;
+  }
+
   Future<bool> autoEnabled() async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -119,7 +133,12 @@ class AppIconService {
   Future<AppIconVariant> currentVariant() async {
     try {
       final id = await _channel.invokeMethod<String>('getCurrentIcon');
-      if (id != null) return AppIconVariant.fromId(id);
+      // An id this build does not know is not the default icon; claiming
+      // it was made the automatic switch «correct» a variant it could
+      // not even name. Fall back to the remembered choice instead.
+      if (id != null && AppIconVariant.values.any((variant) => variant.id == id)) {
+        return AppIconVariant.fromId(id);
+      }
     } catch (_) {
       // Fall through to the remembered choice.
     }
@@ -154,22 +173,25 @@ class AppIconService {
   /// A manual pick: applies [variant] and turns automatic mode off.
   /// Both halves must land; an icon that switched while automatic mode
   /// stayed on would be overridden on the next launch.
-  Future<bool> selectManually(AppIconVariant variant) async {
-    if (!await _apply(variant)) return false;
-    return _setAuto(false);
-  }
+  Future<bool> selectManually(AppIconVariant variant) =>
+      _serialized(() async {
+        if (!await _apply(variant)) return false;
+        return _setAuto(false);
+      });
 
   /// Turns automatic mode on or off. Turning it on applies today's icon
   /// first and only then persists the mode, so a refused switch never
   /// leaves automatic mode claiming to be on; turning it off leaves the
   /// current icon where it is.
-  Future<bool> setAuto(bool enabled, {DateTime? today}) async {
-    if (!enabled) return _setAuto(false);
-    if (!await _apply(AppIconSchedule.variantForDate(today ?? DateTime.now()))) {
-      return false;
-    }
-    return _setAuto(true);
-  }
+  Future<bool> setAuto(bool enabled, {DateTime? today}) =>
+      _serialized(() async {
+        if (!enabled) return _setAuto(false);
+        if (!await _apply(
+            AppIconSchedule.variantForDate(today ?? DateTime.now()))) {
+          return false;
+        }
+        return _setAuto(true);
+      });
 
   Future<bool> _setAuto(bool enabled) async {
     try {
@@ -191,20 +213,32 @@ class AppIconService {
   /// install, which is the first thing a new member saw. The native side applies
   /// the switch when the app next leaves the screen; a manual pick in settings
   /// still goes through [_apply] and changes at once.
-  Future<void> applyAutoOnLaunch({DateTime? today}) async {
-    try {
-      if (!await autoEnabled()) return;
-      final wanted = AppIconSchedule.variantForDate(today ?? DateTime.now());
-      if (wanted == await currentVariant()) return;
-      final accepted =
-          await _channel.invokeMethod<bool>('setAutoIcon', {'variant': wanted.id});
-      if (accepted != true) return;
-      try {
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.setString(_variantKey, wanted.id);
-      } catch (_) {
-        // The switch is remembered natively; only the local copy failed.
-      }
-    } catch (_) {}
-  }
+  Future<void> applyAutoOnLaunch({DateTime? today}) =>
+      _serialized(() async {
+        try {
+          if (!await autoEnabled()) return;
+          final wanted =
+              AppIconSchedule.variantForDate(today ?? DateTime.now());
+          if (wanted == await currentVariant()) {
+            // Android is already showing it, so remembering it is true
+            // now — this also heals a remembered choice left stale by a
+            // deferred switch that landed after the last launch.
+            try {
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.setString(_variantKey, wanted.id);
+            } catch (_) {}
+            return;
+          }
+          // Deliberately NOT remembered here. The native side only
+          // applies this switch when the app next leaves the screen; if
+          // the process dies before that, the old icon is still showing
+          // and the next launch must ask again. Recording it as applied
+          // (as this used to) left the remembered choice claiming the
+          // new icon while the launcher showed the old one, and any
+          // launch where the native read failed then skipped the switch
+          // for good. Once it has landed, the branch above records it.
+          await _channel
+              .invokeMethod<bool>('setAutoIcon', {'variant': wanted.id});
+        } catch (_) {}
+      });
 }

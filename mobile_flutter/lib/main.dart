@@ -154,7 +154,15 @@ class QuizSpaceApp extends StatelessWidget {
       notifier: pref,
       child: ListenableBuilder(
         listenable: pref,
-        builder: (context, _) => _app(pref),
+        // The motion mode is read through a plain singleton in
+        // qsReduceMotion, which registers no dependency: without this
+        // listener, changing «تقليل الأنيميشن» in settings rebuilt
+        // only the settings card and every other already-built screen
+        // kept the old mode until it happened to rebuild.
+        builder: (context, _) => ListenableBuilder(
+          listenable: QsMotionPref.instance,
+          builder: (context, _) => _app(pref),
+        ),
       ),
     );
   }

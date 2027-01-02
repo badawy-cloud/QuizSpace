@@ -34,32 +34,80 @@ class QsMotionPref extends ChangeNotifier {
   QsMotionPref._();
   static final QsMotionPref instance = QsMotionPref._();
   static const _key = 'qs_motion_mode';
-  QsMotionMode mode = QsMotionMode.auto;
+  QsMotionMode _mode = QsMotionMode.auto;
+  QsMotionMode get mode => _mode;
+
+  /// Bumped by every explicit choice, so a slow [load] that started
+  /// before the member tapped a mode cannot land its older stored
+  /// value over that tap.
+  int _generation = 0;
+
+  /// Writes run one at a time, in tap order: two rapid taps used to
+  /// race their `getInstance` awaits and the older value could be
+  /// the one left on disk, so the setting reverted on restart.
+  Future<void> _writeQueue = Future<void>.value();
+
   bool get weakDevice {
     try { return Platform.numberOfProcessors <= 4; } catch (_) { return false; }
   }
+
+  /// Tolerant parse: a missing, unrecognised or wrong-typed stored
+  /// value (a bool/int under this key made `getString` throw) means
+  /// the auto default, never a crash.
+  static QsMotionMode parseStored(Object? value) =>
+      QsMotionMode.values.firstWhere((m) => m.name == value,
+          orElse: () => QsMotionMode.auto);
+
+  /// Never throws. This load is awaited before the first frame, so a
+  /// storage failure here used to bubble into main's catch and open
+  /// the configuration-missing screen instead of the app.
   Future<void> load() async {
-    final prefs = await SharedPreferences.getInstance();
-    mode = QsMotionMode.values.firstWhere(
-        (m) => m.name == prefs.getString(_key),
-        orElse: () => QsMotionMode.auto);
-    notifyListeners();
+    final generation = _generation;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (generation != _generation) return;
+      _mode = parseStored(prefs.get(_key));
+      notifyListeners();
+    } catch (_) {
+      // Keep the current (auto) mode; the setting still works this run.
+    }
   }
-  Future<void> setMode(QsMotionMode value) async {
-    mode = value;
+
+  /// Applies at once and persists in tap order. Returns whether the
+  /// choice reached the device; a storage failure is reported through
+  /// that false, never as an unhandled async error from a chip tap.
+  Future<bool> setMode(QsMotionMode value) {
+    _generation++;
+    _mode = value;
     notifyListeners();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_key, value.name);
+    final write = _writeQueue.then((_) async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        return await prefs.setString(_key, value.name);
+      } catch (_) {
+        return false;
+      }
+    });
+    _writeQueue = write.then((_) {});
+    return write;
   }
 }
 
+/// The mode decision, pure so it can be tested without a device:
+/// an explicit full/reduced/off choice overrides both the system
+/// reduce-motion flag and the weak-device sensor; only auto senses.
+bool qsReduceMotionFor(QsMotionMode mode,
+        {required bool system, required bool weakDevice}) =>
+    switch (mode) {
+      QsMotionMode.full => false,
+      QsMotionMode.reduced || QsMotionMode.off => true,
+      QsMotionMode.auto => system || weakDevice,
+    };
+
 bool qsReduceMotion(BuildContext context) {
   final system = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-  return switch (QsMotionPref.instance.mode) {
-    QsMotionMode.full => system,
-    QsMotionMode.reduced || QsMotionMode.off => true,
-    QsMotionMode.auto => system || QsMotionPref.instance.weakDevice,
-  };
+  return qsReduceMotionFor(QsMotionPref.instance.mode,
+      system: system, weakDevice: QsMotionPref.instance.weakDevice);
 }
 
 /// The one motion table. Durations are named for the job, not the widget,

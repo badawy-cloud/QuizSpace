@@ -14,8 +14,7 @@ class AppPermissionsService {
   static Future<bool>? _notificationPromptInFlight;
 
   Future<bool> requestNotificationsOnce() async {
-    final preferences = await SharedPreferences.getInstance();
-    if (preferences.getBool(_notificationPromptKey) ?? false) {
+    if (await _wasPrompted()) {
       return isGranted(NativePermissionType.notifications);
     }
     return _promptNotifications();
@@ -30,8 +29,7 @@ class AppPermissionsService {
     if (await isGranted(NativePermissionType.notifications)) {
       return true;
     }
-    final preferences = await SharedPreferences.getInstance();
-    if (preferences.getBool(_notificationPromptKey) ?? false) {
+    if (await _wasPrompted()) {
       await openAppSettings();
       return false;
     }
@@ -72,6 +70,20 @@ class AppPermissionsService {
       }
     }));
     return prompt;
+  }
+
+  /// Type-tolerant and failure-tolerant flag read: a wrong-typed
+  /// stored value made `getBool` throw out of both doors above (the
+  /// automatic prompt crashed its caller; the sheet showed a generic
+  /// error instead of prompting). Unreadable means "not prompted",
+  /// so the member still gets the dialog / settings door.
+  Future<bool> _wasPrompted() async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      return preferences.get(_notificationPromptKey) == true;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<bool> requestCamera() => _request(NativePermissionType.camera);

@@ -122,6 +122,52 @@ String settingsSaveErrorAr(Object error) {
   return 'تعذر حفظ التعديلات على الحساب دلوقتي. $draftKept';
 }
 
+/// Whether an auth event means the mounted screen now belongs to a
+/// different account than the one its draft and baseline were loaded
+/// for. Empty and null uids are the same signed-out state.
+bool settingsAccountSwitchNeeded(String? knownUid, String? eventUid) {
+  String? normalize(String? uid) =>
+      (uid == null || uid.isEmpty) ? null : uid;
+  return normalize(knownUid) != normalize(eventUid);
+}
+
+/// Whether a save that started for [saveUid] still belongs to the
+/// account on screen: its snackbars and theme commit must not land
+/// on whoever signed in next.
+bool settingsSaveStillForAccount(String saveUid, String? currentUid) =>
+    saveUid == (currentUid ?? '');
+
+/// The manual update-check line. An «update» answer without its
+/// version is not something to print (or crash on with `info!`):
+/// it reads as could-not-check, which is what we actually know.
+String settingsManualUpdateMessage({
+  required UpdateCheckKind kind,
+  required bool patchReady,
+  String? version,
+  bool mandatory = false,
+  String? reasonAr,
+}) =>
+    switch (kind) {
+      UpdateCheckKind.upToDate => patchReady
+          ? 'نزل تحديث سريع، اقفل التطبيق وافتحه عشان يشتغل.'
+          : 'إنت على أحدث نسخة، ومفيش تحديثات جديدة.',
+      UpdateCheckKind.update => (version == null || version.isEmpty)
+          ? 'تعذر التحقق من التحديثات دلوقتي. جرّب تاني.'
+          : mandatory
+              ? 'في تحديث مهم ($version) لازم يتثبت.'
+              : 'في تحديث جديد متاح ($version).',
+      UpdateCheckKind.unknown =>
+        reasonAr ?? 'تعذر التحقق من التحديثات دلوقتي. جرّب تاني.',
+    };
+
+/// A motion-mode write that failed only reverts the chip when the
+/// member has not already tapped a newer mode over it.
+bool settingsMotionShouldRevert({
+  required QsMotionMode current,
+  required QsMotionMode attempted,
+}) =>
+    current == attempted;
+
 String _themeModeLabel(ThemeMode mode) => switch (mode) {
       ThemeMode.light => 'فاتح',
       ThemeMode.dark => 'داكن',
@@ -203,10 +249,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   bool _pendingNameInFlight = false;
 
-  /// `uid|name` already applied by this screen instance, so a retry
-  /// load after a failed clear cannot re-apply the onboarding name
-  /// over a newer name the member set in between.
-  String? _appliedPendingNameKey;
+  /// `uid|name` pairs already applied by this screen instance, so a
+  /// retry load after a failed clear cannot re-apply the onboarding
+  /// name over a newer name the member set in between. A set, not one
+  /// slot: applying for account B used to forget account A's entry,
+  /// and switching back re-applied A's stale pending name.
+  final _appliedPendingNameKeys = <String>{};
+
+  /// The account this screen's draft, baseline and known-switches
+  /// belong to, and the auth stream that keeps it honest. Without
+  /// the stream an account switch that kept this screen mounted
+  /// (home and library already guard theirs) left the previous
+  /// member's switches on screen, diffed against their baseline:
+  /// a change equal to that baseline never saved, and the rest
+  /// saved as phantom changes the new member never made.
+  String? _knownUid;
+  StreamSubscription<User?>? _authSubscription;
+
+  /// An account switch landed while the review sheet or a save owned
+  /// the screen: the reset already ran, the reload waits for them.
+  bool _accountLoadPending = false;
 
   // Null until the package metadata resolves. When it never resolves the
   // line is dropped rather than left sitting on a "reading..." placeholder.
@@ -232,15 +294,69 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
+    final uid = widget.repository.currentUser?.uid;
+    _knownUid = (uid == null || uid.isEmpty) ? null : uid;
+    // The stream is unavailable before Firebase is ready (and in
+    // tests); the captured-uid checks on each load and save still
+    // guard that case.
+    try {
+      _authSubscription = widget.repository.authChanges.listen(
+        (user) => _onAccountUidChanged(user?.uid),
+        onError: (_) {},
+      );
+    } catch (_) {
+      _authSubscription = null;
+    }
     _load();
   }
 
   @override
   void dispose() {
+    _authSubscription?.cancel();
     // Leaving with an unsaved preview must not leak it into the rest of
     // the app (or the next account on this device).
     _lastPref?.discardPreview();
     super.dispose();
+  }
+
+  /// The signed-in account changed under this mounted screen: drop
+  /// the previous member's draft, baseline and preview at once, then
+  /// load for whoever is signed in now.
+  void _onAccountUidChanged(String? uid) {
+    if (!settingsAccountSwitchNeeded(_knownUid, uid)) return;
+    _knownUid = (uid == null || uid.isEmpty) ? null : uid;
+    if (!mounted) return;
+    _resetForAccountSwitch();
+    if (_reviewOpen || _savingDraft) {
+      _accountLoadPending = true;
+    } else {
+      unawaited(_load());
+    }
+  }
+
+  void _resetForAccountSwitch() {
+    // In-flight loads for the old account must not land now.
+    _loadGeneration++;
+    _lastPref?.discardPreview();
+    setState(() {
+      _notifications = _savedNotifications = true;
+      _emailAlerts = _savedEmailAlerts = true;
+      _rankUpdates = _savedRankUpdates = true;
+      _weeklySummary = _savedWeeklySummary = false;
+      _touched.clear();
+      _prefsKnown = false;
+      _prefsLoadFailed = false;
+    });
+  }
+
+  /// Runs the reload an account switch deferred while the review
+  /// sheet or a save owned the screen, once neither does.
+  void _runPendingAccountLoad() {
+    if (!_accountLoadPending || _reviewOpen || _savingDraft || !mounted) {
+      return;
+    }
+    _accountLoadPending = false;
+    unawaited(_load());
   }
 
   static const _prefKeys = <String, String>{
@@ -263,7 +379,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _load() async {
     // A retry tapped during a save would land its older answer over
     // the save; the save bumps the generation for the same reason.
-    if (_savingDraft) return;
+    // A load landing while the review sheet is open would move the
+    // draft and baseline under the list the member is reading, and
+    // the save would then write values nobody reviewed.
+    if (_savingDraft || _reviewOpen) return;
     final generation = ++_loadGeneration;
     final user = widget.repository.currentUser;
     final uid = user?.uid ?? '';
@@ -414,7 +533,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
             _versionLabel = settingsVersionLabel(info.version, info.buildNumber));
       }
     } catch (_) {}
-    final patch = await ShorebirdPatchService().currentPatch();
+    ({bool known, int? number}) patch;
+    try {
+      patch = await ShorebirdPatchService().currentPatch();
+    } catch (_) {
+      // A patch read that throws is «unknown», never a stuck
+      // «checking» line or an unhandled async error.
+      patch = (known: false, number: null);
+    }
     if (!mounted || superseded()) return;
     setState(() {
       _patchNumber = patch.number;
@@ -437,22 +563,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final patchService = ShorebirdPatchService();
       final result = await AppUpdateService().checkForUpdateDetailed();
       final patchReady = await patchService.checkAndDownload();
-      message = switch (result.kind) {
-        UpdateCheckKind.upToDate => patchReady
-            ? 'نزل تحديث سريع، اقفل التطبيق وافتحه عشان يشتغل.'
-            : 'إنت على أحدث نسخة، ومفيش تحديثات جديدة.',
-        UpdateCheckKind.update => result.info!.mandatory
-            ? 'في تحديث مهم (${result.info!.version}) لازم يتثبت.'
-            : 'في تحديث جديد متاح (${result.info!.version}).',
-        UpdateCheckKind.unknown => result.reasonAr ??
-            'تعذر التحقق من التحديثات دلوقتي. جرّب تاني.',
-      };
+      message = settingsManualUpdateMessage(
+        kind: result.kind,
+        patchReady: patchReady,
+        version: result.info?.version,
+        mandatory: result.info?.mandatory ?? false,
+        reasonAr: result.reasonAr,
+      );
     } catch (_) {
       message = 'تعذر التحقق من التحديثات دلوقتي. جرّب تاني.';
     }
-    await _loadVersionAndPatch();
+    try {
+      await _loadVersionAndPatch();
+    } catch (_) {}
+    // Reset before the mounted check: this refresh used to sit
+    // outside any guard, and a throw there left the row stuck on
+    // «جاري التحقق» with its tap disabled for the screen's life.
+    _checkingUpdates = false;
     if (!mounted) return;
-    setState(() => _checkingUpdates = false);
+    setState(() {});
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text(message)));
   }
@@ -463,7 +592,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// happened: dropping it first meant a failed sign-out ate the
   /// member's theme draft for nothing.
   Future<void> _signOut(ThemePref? pref) async {
-    if (_signOutFlowActive) return;
+    if (_signOutFlowActive || _reviewOpen) return;
     if (_savingDraft) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text('استنى الحفظ يخلص الأول، وبعدين سجّل خروجك.')));
@@ -492,9 +621,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
       setState(() => _signingOut = true);
       try {
         await widget.repository.signOut();
-        // Signed out for real: the preview must not leak into the
-        // next account on this device.
+        // Signed out for real: the preview and the notification
+        // draft must not leak into the next account on this device
+        // if this screen stays mounted. Marking the known uid null
+        // first keeps the auth stream's signed-out event from
+        // reloading (and banner-ing) a signed-out screen.
+        _knownUid = null;
         pref?.discardPreview();
+        if (mounted) _resetForAccountSwitch();
       } catch (_) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -536,7 +670,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     try {
       final name = await widget.onboardingStore.pendingName(email: email);
-      if (name == null || _appliedPendingNameKey == '$uid|$name') return;
+      if (name == null || _appliedPendingNameKeys.contains('$uid|$name')) {
+        return;
+      }
       if (!sameAccount()) return;
       // Still pending for this account, not superseded or cleared
       // while the first read was in flight.
@@ -545,7 +681,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       }
       if (!sameAccount()) return;
       await widget.repository.updateOwnProfile(name: name);
-      _appliedPendingNameKey = '$uid|$name';
+      _appliedPendingNameKeys.add('$uid|$name');
       if (sameAccount() &&
           await widget.onboardingStore.pendingName(email: email) == name) {
         await widget.onboardingStore.clearPendingName();
@@ -553,6 +689,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } catch (_) {
     } finally {
       _pendingNameInFlight = false;
+      // A load for the next account that arrived while this one was
+      // in flight was turned away by the in-flight guard; run it now
+      // instead of leaving that account's pending name unapplied
+      // until some later visit.
+      if (mounted) {
+        final current = widget.repository.currentUser;
+        final currentUid = current?.uid ?? '';
+        if (currentUid.isNotEmpty && currentUid != uid) {
+          unawaited(_applyPendingOnboardingName(
+              uid: currentUid, email: current?.email));
+        }
+      }
     }
   }
 
@@ -610,6 +758,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (_reviewOpen || _savingDraft || _signOutFlowActive) return;
     final changes = _draftChanges(pref);
     if (changes.isEmpty) return;
+    final reviewUid = widget.repository.currentUser?.uid ?? '';
+    // A load still in flight must not move the draft or baseline
+    // under the sheet the member is about to read.
+    _loadGeneration++;
     _reviewOpen = true;
     try {
       final save = await QsSheet.show<bool>(
@@ -617,9 +769,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
         // QsSheet wraps the builder in its own surface and handle.
         builder: (_) => _DraftReviewSheet(changes: changes),
       );
-      if (save == true && mounted) await _applyDraft(pref);
+      if (save == true && mounted) {
+        await _applyDraft(pref, expectedUid: reviewUid);
+      }
     } finally {
       _reviewOpen = false;
+      // The account may have switched under the sheet without the
+      // auth stream reaching us; catch up before anything else.
+      _onAccountUidChanged(widget.repository.currentUser?.uid);
+      _runPendingAccountLoad();
     }
   }
 
@@ -638,9 +796,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// route cannot pop while saving (see the PopScope in build), and
   /// if the screen is disposed anyway — a shell tab switch — the
   /// confirmed writes still finish; only the UI updates are skipped.
-  Future<void> _applyDraft(ThemePref? pref) async {
+  Future<void> _applyDraft(ThemePref? pref, {String? expectedUid}) async {
     if (_savingDraft || _signOutFlowActive) return;
     final uid = widget.repository.currentUser?.uid ?? '';
+    if (expectedUid != null && uid != expectedUid) {
+      // The account switched while the review sheet was open: the
+      // reviewed changes belong to the previous member, and the
+      // reset already dropped them. Nothing here may save.
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('الحساب اتغيّر، فالتعديلات اللي راجعتها ما اتحفظتش.')));
+      }
+      return;
+    }
     final draft = <String, bool>{
       'notifications': _notifications,
       'email': _emailAlerts,
@@ -751,11 +919,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
           });
         }
       }
-      if (pref != null) {
+      if (pref != null &&
+          settingsSaveStillForAccount(
+              uid, widget.repository.currentUser?.uid)) {
+        // Skipped when the account switched during the notification
+        // save: the switch already discarded the preview, and
+        // committing the snapshot now would re-preview and stamp
+        // the previous member's theme onto the next account.
         themeOk = await _commitThemeSnapshot(
             pref, themeMode!, themeAccent!, committedMode!, committedAccent!);
       }
-      if (!mounted) return;
+      if (!mounted ||
+          !settingsSaveStillForAccount(
+              uid, widget.repository.currentUser?.uid)) {
+        // The «saved on your account» line belongs to the account
+        // that saved, not to whoever is on screen now.
+        return;
+      }
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(!themeOk
             ? savedNotifications
@@ -768,13 +948,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     : 'اتحفظت التعديلات.'),
       ));
     } catch (error) {
-      if (mounted) {
+      if (mounted &&
+          settingsSaveStillForAccount(
+              uid, widget.repository.currentUser?.uid)) {
         ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text(settingsSaveErrorAr(error))));
       }
     } finally {
       _savingDraft = false;
       if (mounted) setState(() {});
+      _runPendingAccountLoad();
     }
   }
 
@@ -801,7 +984,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       pref.preview(mode: snapshotMode, accent: snapshotAccent);
     }
     final ok = await pref.commitPreview();
-    if (!pref.hasPreview &&
+    // Only while this screen is still here: re-previewing after
+    // dispose resurrects a draft the member already left behind.
+    if (mounted &&
+        !pref.hasPreview &&
         (currentMode != snapshotMode || currentAccent != snapshotAccent)) {
       pref.preview(mode: currentMode, accent: currentAccent);
     }
@@ -811,6 +997,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// One switch flip: move the draft and recompute the touched marks,
   /// so flipping back to the saved value un-marks the switch.
   void _flipDraft(String key, bool value) {
+    // The rows disable themselves while the saved values are
+    // unknown; keep the draft itself just as closed.
+    if (!_prefsKnown) return;
     setState(() {
       switch (key) {
         case 'notifications':
@@ -2025,7 +2214,32 @@ class _MotionModeCard extends StatelessWidget {
                       ? const Color(0xFF101014)
                       : t.ink,
                 ),
-                onSelected: (_) => QsMotionPref.instance.setMode(mode),
+                onSelected: (selected) async {
+                  // Tapping the already-selected chip reports a
+                  // deselection; re-writing the same mode is not a
+                  // choice, and there is no «no mode» to fall to.
+                  if (!selected) return;
+                  final previous = QsMotionPref.instance.mode;
+                  if (previous == mode) return;
+                  final saved =
+                      await QsMotionPref.instance.setMode(mode);
+                  if (saved) return;
+                  // The chip moved but the device write did not:
+                  // put the choice back (unless a newer tap already
+                  // replaced it) instead of showing a mode the next
+                  // launch would silently revert.
+                  if (settingsMotionShouldRevert(
+                      current: QsMotionPref.instance.mode,
+                      attempted: mode)) {
+                    await QsMotionPref.instance.setMode(previous);
+                  }
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                            content: Text(
+                                'معرفناش نحفظ اختيار تقليل الأنيميشن على الجهاز.')));
+                  }
+                },
               ),
           ],
         ),

@@ -6,10 +6,14 @@ import 'package:shorebird_code_push/shorebird_code_push.dart';
 /// Drives Shorebird patches the way Ohda does: check in the background,
 /// download automatically, then tell the user a restart applies it.
 class ShorebirdPatchService {
-  ShorebirdPatchService([ShorebirdUpdater? updater])
-      : _updater = updater ?? ShorebirdUpdater();
+  ShorebirdPatchService(
+      {ShorebirdUpdater? updater,
+      Duration checkTimeout = const Duration(seconds: 90)})
+      : _updater = updater ?? ShorebirdUpdater(),
+        _checkTimeout = checkTimeout;
 
   final ShorebirdUpdater _updater;
+  final Duration _checkTimeout;
   static const _channel = MethodChannel('io.quizspace.mobile/update');
 
   /// One check at a time, shared by every instance: the gate's service, a
@@ -21,34 +25,48 @@ class ShorebirdPatchService {
   /// the platform patcher, so sharing across instances changes nothing else.
   static Future<bool>? _inFlight;
 
-  /// A check that never answers must not hold the settings row (or the
-  /// shared in-flight slot) forever. Generous, because downloading the patch
-  /// is part of the check and a slow network is not a failure.
-  static const _checkTimeout = Duration(seconds: 90);
   static const _readTimeout = Duration(seconds: 10);
 
   /// Returns true when a patch is downloaded and waiting for a restart.
-  /// Throws [TimeoutException] when the check outlives [_checkTimeout], so
-  /// callers can say «could not check» instead of «no patch».
+  /// Throws [TimeoutException] when the check outlives the check timeout,
+  /// so callers can say «could not check» instead of «no patch». The
+  /// timeout only releases the caller: the shared in-flight slot is held
+  /// until the underlying check really finishes, because freeing it on
+  /// timeout let the next caller start a second patch download alongside
+  /// the one still running. A generous timeout, because downloading the
+  /// patch is part of the check and a slow network is not a failure.
   Future<bool> checkAndDownload() {
-    final running = _inFlight;
-    if (running != null) return running;
-    final future = _checkAndDownload().timeout(_checkTimeout);
-    _inFlight = future;
-    future.whenComplete(() {
-      if (identical(_inFlight, future)) _inFlight = null;
+    final existing = _inFlight;
+    if (existing != null) return existing.timeout(_checkTimeout);
+    final running = _checkAndDownload();
+    _inFlight = running;
+    running.whenComplete(() {
+      if (identical(_inFlight, running)) _inFlight = null;
     }).ignore();
-    return future;
+    return running.timeout(_checkTimeout);
   }
 
   Future<bool> _checkAndDownload() async {
     if (!_updater.isAvailable) return false;
     var status = await _updater.checkForUpdate();
-    if (status == UpdateStatus.outdated) {
+    // At most two downloads: a second, newer patch can appear while the
+    // first downloads, but a status that stays outdated after that is a
+    // failed download, not «no patch» — say so instead of reporting the
+    // member current.
+    for (var attempt = 0;
+        status == UpdateStatus.outdated && attempt < 2;
+        attempt++) {
       await _updater.update();
       status = await _updater.checkForUpdate();
     }
-    return status == UpdateStatus.restartRequired;
+    return switch (status) {
+      UpdateStatus.restartRequired => true,
+      UpdateStatus.upToDate => false,
+      UpdateStatus.outdated => throw StateError('PATCH_DOWNLOAD_INCOMPLETE'),
+      // Unavailable (or any future status): the check did not answer, so
+      // it must not read as «no patch waiting».
+      _ => throw StateError('PATCH_CHECK_UNAVAILABLE'),
+    };
   }
 
   /// The patch this boot is actually running, or null on the base release
@@ -82,5 +100,6 @@ class ShorebirdPatchService {
     }
   }
 
-  Future<void> restartApp() => _channel.invokeMethod<void>('restartApp');
+  Future<void> restartApp() =>
+      _channel.invokeMethod<void>('restartApp').timeout(_readTimeout);
 }
