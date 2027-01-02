@@ -32,12 +32,17 @@ class QuizOfflinePack {
   /// correctIndex / correctAnswer.
   final Map<String, dynamic> quiz;
 
+  /// One entry per stored row, in stored order: a non-map row keeps
+  /// its slot as an empty map. Callers address this list (and
+  /// [verdict]/[localScore]) by server position, so compacting a
+  /// malformed row out would shift every later question onto its
+  /// neighbour's key and answers.
   List<Map<String, dynamic>> get questions {
     final raw = quiz['questions'];
     if (raw is! List) return const [];
     return [
       for (final row in raw)
-        if (row is Map) Map<String, dynamic>.from(row),
+        if (row is Map) _stringMap(row) else const <String, dynamic>{},
     ];
   }
 
@@ -46,20 +51,38 @@ class QuizOfflinePack {
   /// The correct option position for one raw question, or null when the
   /// question carries no usable key (an essay, or a keyless row).
   static int? correctIndexOf(Map<String, dynamic> question) {
+    // An essay is graded by a person even if a stale key rides along
+    // in its row; judging it here would count it as objective.
+    if (_scalarText(question['type'] ?? question['questionType'])
+            .toLowerCase() ==
+        'essay') {
+      return null;
+    }
     final options = question['options'];
     if (options is! List || options.isEmpty) return null;
-    final rawIndex = question['correctIndex'] ?? question['correct_index'];
     final parsed =
-        rawIndex is int ? rawIndex : int.tryParse('${rawIndex ?? ''}');
-    if (parsed != null && parsed >= 0 && parsed < options.length) {
-      return parsed;
-    }
+        _integralValue(question['correctIndex'] ?? question['correct_index']);
     final answer =
-        (question['correctAnswer'] ?? question['correct_answer'] ?? '')
-            .toString()
-            .trim();
-    if (answer.isEmpty) return null;
-    final byText = options.indexWhere((o) => o.toString().trim() == answer);
+        _scalarText(question['correctAnswer'] ?? question['correct_answer']);
+    final byText = answer.isEmpty
+        ? -1
+        : options.indexWhere((o) => _scalarText(o) == answer);
+    if (parsed != null && parsed >= 0 && parsed < options.length) {
+      final keyText = _scalarText(options[parsed]);
+      // A key pointing at a blank/non-scalar option names nothing;
+      // fall through to the answer text instead of judging every
+      // pick against "".
+      if (keyText.isNotEmpty) {
+        // The model (and the server, which grades submitted texts)
+        // lets a disagreeing answer text win over the stored
+        // position; judging by position alone here made the offline
+        // verdict contradict both.
+        if (answer.isNotEmpty && keyText != answer && byText >= 0) {
+          return byText;
+        }
+        return parsed;
+      }
+    }
     return byText >= 0 ? byText : null;
   }
 
@@ -69,14 +92,15 @@ class QuizOfflinePack {
     if (questionIndex < 0) return null;
     final raw = quiz['questions'];
     if (raw is! List) return null;
-    // Same indexing as [questions] (non-map rows are skipped), but only
-    // the judged row is copied — this runs on every tap, so it must not
-    // rebuild the whole question list to answer for one question.
-    var seen = 0;
-    for (final row in raw) {
-      if (row is! Map) continue;
+    // Server indexing, as [questions]: a non-map row still occupies
+    // its position. Only the judged row is copied — this runs on
+    // every tap, so it must not rebuild the whole question list to
+    // answer for one question.
+    for (var seen = 0; seen < raw.length; seen++) {
+      final row = raw[seen];
       if (seen == questionIndex) {
-        final question = Map<String, dynamic>.from(row);
+        if (row is! Map) return null;
+        final question = _stringMap(row);
         final key = correctIndexOf(question);
         if (key == null) return null;
         final options = question['options'];
@@ -90,35 +114,49 @@ class QuizOfflinePack {
         // copy verdict-wrong by index while the score counted the
         // same pick right (and a key recovered from correctAnswer
         // text only ever names the first copy).
-        return options[selectedIndex].toString().trim() ==
-            options[key].toString().trim();
+        return _scalarText(options[selectedIndex]) == _scalarText(options[key]);
       }
-      seen++;
     }
     return null;
   }
 
-  /// Provisional offline score over the objective questions, counted
-  /// the way the server counts: essays are not objective picks, so they
-  /// sit outside both numbers until a person grades them.
+  /// Provisional offline score over the objective questions the
+  /// member was actually shown, [answers] in server positions:
+  /// essays sit outside both numbers until a person grades them, and
+  /// so do rows the detail filter never presented (blank text, fewer
+  /// than two real options) — counting a keyed-but-unshown row
+  /// deflated the percentage, while dropping a shown-but-keyless
+  /// objective question inflated it. An unanswered shown question
+  /// still counts in the total.
   ({int score, int total}) localScore(List<String?> answers) {
     var score = 0;
     var total = 0;
     final all = questions;
     for (var i = 0; i < all.length; i++) {
-      final key = correctIndexOf(all[i]);
-      if (key == null) continue;
+      final question = all[i];
+      if (_scalarText(question['type'] ?? question['questionType'])
+              .toLowerCase() ==
+          'essay') {
+        continue;
+      }
+      final text = _scalarText(
+          question['question'] ?? question['questionText'] ?? question['text']);
+      final options = question['options'];
+      final shownOptions = options is List
+          ? options.where((o) => _scalarText(o).isNotEmpty).length
+          : 0;
+      if (text.isEmpty || shownOptions < 2) continue;
       total++;
+      final key = correctIndexOf(question);
       final chosen = i < answers.length ? answers[i] : null;
-      if (chosen == null) continue;
-      final options = all[i]['options'];
+      if (key == null || chosen == null || chosen.trim().isEmpty) continue;
       // Score by the correct option's text, not by the first index
       // carrying the chosen text: duplicate option texts made a
       // correct pick on the second copy score 0 while the per-tap
       // verdict (by index) said correct.
       if (options is List &&
           key < options.length &&
-          options[key].toString().trim() == chosen.trim()) {
+          _scalarText(options[key]) == chosen.trim()) {
         score++;
       }
     }
@@ -133,17 +171,51 @@ class QuizOfflinePack {
       };
 
   static QuizOfflinePack? fromMap(Map<String, dynamic> map) {
-    final quizId = (map['quiz_id'] ?? '').toString();
-    final ownerUid = (map['owner_uid'] ?? '').toString();
+    final quizId = _scalarText(map['quiz_id']);
+    final ownerUid = _scalarText(map['owner_uid']);
     final quiz = map['quiz'];
     if (quizId.isEmpty || ownerUid.isEmpty || quiz is! Map) return null;
     return QuizOfflinePack(
       quizId: quizId,
       ownerUid: ownerUid,
-      fetchedAtMs: (map['fetched_at_ms'] as num?)?.toInt() ?? 0,
-      quiz: Map<String, dynamic>.from(quiz),
+      // A string/NaN timestamp must not throw the cast and get the
+      // whole pack deleted as corrupt; unparseable reads as epoch,
+      // which the expiry check then removes.
+      fetchedAtMs: _integralValue(map['fetched_at_ms']) ?? 0,
+      quiz: _stringMap(quiz),
     );
   }
+}
+
+/// Text from a scalar payload value; nulls and nested maps/lists are
+/// blank, never their `toString()` ("null", "{...}") judged as an
+/// option or an answer.
+String _scalarText(dynamic value) {
+  if (value is String) return value.trim();
+  if (value is num && value.isFinite) return '$value';
+  return '';
+}
+
+Map<String, dynamic> _stringMap(Map<dynamic, dynamic> map) => {
+      for (final entry in map.entries) '${entry.key}': entry.value,
+    };
+
+/// An exact integer from an int, an integral double (1.0), or a
+/// numeric string ("1", "1.0"); fractional/non-finite/out-of-range
+/// values are null, never rounded onto a different option.
+int? _integralValue(dynamic value) {
+  if (value is int) return value;
+  final parsed = value is num
+      ? value.toDouble()
+      : value is String
+          ? double.tryParse(value.trim())
+          : null;
+  if (parsed == null || !parsed.isFinite) return null;
+  if (parsed != parsed.truncateToDouble()) return null;
+  if (parsed >= 9223372036854775808.0 || parsed < -9223372036854775808.0) {
+    return null;
+  }
+  return parsed.toInt();
 }
 
 /// The shelf of packs on this phone: per-quiz entries, newest kept,
@@ -183,7 +255,11 @@ class QuizOfflinePackStore {
     final sep = rest.indexOf('_');
     if (sep <= 0) return null;
     final ownerLen = int.tryParse(rest.substring(0, sep));
-    if (ownerLen == null || rest.length < sep + 1 + ownerLen + 1) {
+    // A negative length from a tampered key would make the substring
+    // bounds below throw inside save's eviction loop.
+    if (ownerLen == null ||
+        ownerLen <= 0 ||
+        rest.length < sep + 1 + ownerLen + 1) {
       return null;
     }
     final ownerUid = rest.substring(sep + 1, sep + 1 + ownerLen);
@@ -284,16 +360,20 @@ class QuizOfflinePackStore {
   /// kill mid-save) recovered at the front as the oldest so the
   /// shelf bound evicts them first instead of orphaning them
   /// forever. Rows already gone drop out.
-  List<String> _rebuiltIndex(SharedPreferences prefs,
-      {String? excludeKey}) {
+  List<String> _rebuiltIndex(SharedPreferences prefs, {String? excludeKey}) {
     final present = {
       for (final key in prefs.getKeys())
         if (_isPackKey(key) && key != excludeKey) key,
     };
-    final indexed = [
-      for (final key in _index(prefs))
-        if (present.contains(key)) key,
-    ];
+    // A duplicated index entry must not count twice against the
+    // shelf bound and evict a real pack to make room for a phantom;
+    // the last occurrence is the newest position.
+    final indexed = <String>[];
+    for (final key in _index(prefs)) {
+      if (!present.contains(key)) continue;
+      indexed.remove(key);
+      indexed.add(key);
+    }
     final orphans = present.difference(indexed.toSet()).toList()..sort();
     return [...orphans, ...indexed];
   }
@@ -321,6 +401,20 @@ class QuizOfflinePackStore {
 
   Future<void> _save(QuizOfflinePack pack) async {
     _generation++;
+    // An unowned/unnamed pack can never be loaded back, yet would
+    // still occupy a shelf slot and evict a real one. Ids are stored
+    // trimmed so save and load name the same slot.
+    final quizId = pack.quizId.trim();
+    final ownerUid = pack.ownerUid.trim();
+    if (quizId.isEmpty || ownerUid.isEmpty) return;
+    if (quizId != pack.quizId || ownerUid != pack.ownerUid) {
+      pack = QuizOfflinePack(
+        quizId: quizId,
+        ownerUid: ownerUid,
+        fetchedAtMs: pack.fetchedAtMs,
+        quiz: pack.quiz,
+      );
+    }
     final prefs = await _prefs();
     // See other isolates' writes before rebuilding the shelf, so
     // this save does not evict or orphan a pack they just landed.
@@ -376,7 +470,7 @@ class QuizOfflinePackStore {
     try {
       final decoded = jsonDecode(_decode(raw));
       if (decoded is Map) {
-        return QuizOfflinePack.fromMap(Map<String, dynamic>.from(decoded));
+        return QuizOfflinePack.fromMap(_stringMap(decoded));
       }
     } catch (_) {}
     return null;
@@ -388,6 +482,8 @@ class QuizOfflinePackStore {
 
   Future<QuizOfflinePack?> _load(String quizId, String ownerUid,
       {required bool retried}) async {
+    quizId = quizId.trim();
+    ownerUid = ownerUid.trim();
     if (quizId.isEmpty || ownerUid.isEmpty) return null;
     final generation = _generation;
     final prefs = await _prefs();
@@ -402,17 +498,31 @@ class QuizOfflinePackStore {
       _forgetPack(quizId, ownerUid);
       return null;
     }
+    // Discard the judged row, then look once more when the row
+    // changed under us or a legacy row may still serve this account:
+    // a corrupt/expired owner slot must not hide a good legacy pack
+    // until the next tap.
+    Future<QuizOfflinePack?> discard(String judgedKey, String judgedRaw) async {
+      final removed =
+          await _removePackIfUnchanged(judgedKey, judgedRaw, quizId, ownerUid);
+      final legacyRaw = prefs.getString('$_legacyPackPrefix$quizId');
+      if (!retried &&
+          (!removed ||
+              (judgedKey.startsWith(_packPrefix) &&
+                  legacyRaw != null &&
+                  legacyRaw.isNotEmpty))) {
+        return _load(quizId, ownerUid, retried: true);
+      }
+      return null;
+    }
+
     final cached = _cache[(quizId, ownerUid)];
     if (cached != null && (identical(cached.raw, raw) || cached.raw == raw)) {
       // Expiry is enforced on the cached copy exactly as on a fresh
       // decode: a pack that crosses the week while the app stays open
       // still leaves, key and all.
       if (_expired(cached.pack)) {
-        if (!await _removePackIfUnchanged(key, raw, quizId, ownerUid) &&
-            !retried) {
-          return _load(quizId, ownerUid, retried: true);
-        }
-        return null;
+        return discard(key, raw);
       }
       return cached.pack;
     }
@@ -422,25 +532,18 @@ class QuizOfflinePackStore {
       _cache.remove((quizId, ownerUid));
     }
     final pack = _tryDecode(raw);
-    if (pack == null || pack.quizId != quizId) {
-      // Corrupt or mismatched row: take the key material off the
-      // phone instead of leaving it for a later load to trip over.
-      if (!await _removePackIfUnchanged(key, raw, quizId, ownerUid) &&
-          !retried) {
-        return _load(quizId, ownerUid, retried: true);
-      }
-      return null;
+    if (pack == null) {
+      // Corrupt row: take the key material off the phone instead of
+      // leaving it for a later load to trip over.
+      return discard(key, raw);
     }
     // Another account's pack (only reachable via the legacy slot)
     // is never cached under this account's key, never served to
-    // it, and never deleted by it: it stays for its owner.
+    // it, and never deleted by it — even when its row names a
+    // different quiz: it stays for its owner.
     if (pack.ownerUid != ownerUid) return null;
-    if (_expired(pack)) {
-      if (!await _removePackIfUnchanged(key, raw, quizId, ownerUid) &&
-          !retried) {
-        return _load(quizId, ownerUid, retried: true);
-      }
-      return null;
+    if (pack.quizId != quizId || _expired(pack)) {
+      return discard(key, raw);
     }
     // A save/clear that ran while this load was in flight wins: if
     // the stored row is no longer the one decoded, do not serve or
@@ -473,15 +576,14 @@ class QuizOfflinePackStore {
           // stays indexed (front-of-shelf orphan) instead of lost.
           await prefs.setString(
               _indexKey,
-              jsonEncode(_rebuiltIndex(prefs,
-                  excludeKey: removed ? key : null)));
+              jsonEncode(
+                  _rebuiltIndex(prefs, excludeKey: removed ? key : null)));
           return removed;
         }));
   }
 
   /// Sign-out takes every key off the phone with it.
-  Future<void> clearAll() =>
-      _serialized(() => QsStorageLock.run(_clearAll));
+  Future<void> clearAll() => _serialized(() => QsStorageLock.run(_clearAll));
 
   Future<void> _clearAll() async {
     _generation++;

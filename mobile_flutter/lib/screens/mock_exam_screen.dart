@@ -49,6 +49,12 @@ class _MockExamScreenState extends State<MockExamScreen>
   /// leaving the app handed back free minutes; remaining time is now
   /// always derived from this instant, including on resume.
   DateTime? _deadline;
+
+  /// Monotonic companion to [_deadline]: moving the device clock
+  /// backwards must not hand back exam time, so the remaining time
+  /// is the smaller of the wall-clock and stopwatch readings.
+  final Stopwatch _clock = Stopwatch();
+  int _examSeconds = 0;
   int _loadGeneration = 0;
   bool _starting = false;
   bool _scoring = false;
@@ -70,6 +76,7 @@ class _MockExamScreenState extends State<MockExamScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
+    _clock.stop();
     super.dispose();
   }
 
@@ -99,11 +106,13 @@ class _MockExamScreenState extends State<MockExamScreen>
     try {
       final loaded = await widget.repository.loadMockExamSubjects();
       if (!mounted || generation != _loadGeneration) return;
+      final sanitized =
+          mockExamSanitizeSubjects(loaded.subjects, loaded.allQuestionCount);
       setState(() {
-        _subjects = loaded.subjects;
-        _allCount = loaded.allQuestionCount;
+        _subjects = sanitized.subjects;
+        _allCount = sanitized.allCount;
         _loading = false;
-        if (!_minutesTouched) {
+        if (!_minutesTouched && _phase == _Phase.setup) {
           _minutes = mockExamDefaultMinutes(_effectiveCount);
         }
       });
@@ -111,12 +120,15 @@ class _MockExamScreenState extends State<MockExamScreen>
       if (!mounted || generation != _loadGeneration) return;
       final message = error is MobileSessionException
           ? error.message
-          : 'تعذر تحميل مواد الامتحان التجريبي. تحقق من الاتصال وحاول مرة أخرى.';
+          : 'تعذر تحميل مواد الامتحان التجريبي دلوقتي. حاول مرة أخرى.';
       setState(() {
         _loading = false;
         // A failed refresh keeps the setup already on screen; only a
         // first load with nothing to show gets the full error state.
-        if (_subjects.isEmpty && _allCount == 0) {
+        if (_phase != _Phase.setup) {
+          // A stale setup refresh must not paint its failure over a
+          // running exam or its result.
+        } else if (_subjects.isEmpty && _allCount == 0) {
           _error = message;
         } else {
           _runError = message;
@@ -147,14 +159,19 @@ class _MockExamScreenState extends State<MockExamScreen>
 
   Future<void> _start() async {
     if (_starting || _effectiveCount == 0) return;
+    // Capture the setup as tapped: a subjects refresh landing while
+    // the exam is being dealt must not change its size or clock.
+    final subject = _subject;
+    final count = _effectiveCount;
+    final minutes = _minutes < 1 ? 1 : _minutes;
     setState(() {
       _starting = true;
       _runError = null;
     });
     try {
       final session = await widget.repository.startMockExam(
-        subject: _subject,
-        count: _effectiveCount,
+        subject: subject,
+        count: count,
       );
       if (!mounted) return;
       setState(() {
@@ -163,11 +180,15 @@ class _MockExamScreenState extends State<MockExamScreen>
         _index = 0;
         _result = null;
         _phase = _Phase.running;
-        _secondsLeft = (_minutes < 1 ? 1 : _minutes) * 60;
+        _secondsLeft = minutes * 60;
+        _examSeconds = _secondsLeft;
         _deadline = DateTime.now().add(Duration(seconds: _secondsLeft));
         _timeExpired = false;
         _starting = false;
       });
+      _clock
+        ..reset()
+        ..start();
       _startTimer();
     } catch (error) {
       if (!mounted) return;
@@ -195,7 +216,12 @@ class _MockExamScreenState extends State<MockExamScreen>
     if (!mounted || _phase != _Phase.running) return;
     final deadline = _deadline;
     if (deadline == null) return;
-    final left = mockExamSecondsUntil(deadline, DateTime.now());
+    final left = mockExamSecondsLeft(
+      deadline: deadline,
+      now: DateTime.now(),
+      elapsed: _clock.elapsed,
+      durationSeconds: _examSeconds,
+    );
     if (left > 0) {
       if (left != _secondsLeft) setState(() => _secondsLeft = left);
       return;
@@ -222,12 +248,11 @@ class _MockExamScreenState extends State<MockExamScreen>
     try {
       final result = await widget.repository.scoreMockExam(
         sessionId: session.sessionId,
-        answers: [
-          for (var i = 0; i < session.questions.length; i++) _answers[i] ?? -1,
-        ],
+        answers: mockExamAnswerPayload(session.questions, _answers),
       );
       if (!mounted) return;
       _timer?.cancel();
+      _clock.stop();
       _deadline = null;
       setState(() {
         _result = result;
@@ -239,9 +264,18 @@ class _MockExamScreenState extends State<MockExamScreen>
       // If the deadline passed while scoring was in flight, the retry
       // is resubmit-as-is: answers stay frozen past the limit.
       final deadline = _deadline;
-      final expired =
-          deadline != null && !DateTime.now().isBefore(deadline);
-      if (expired) _timer?.cancel();
+      final expired = deadline != null &&
+          mockExamSecondsLeft(
+                deadline: deadline,
+                now: DateTime.now(),
+                elapsed: _clock.elapsed,
+                durationSeconds: _examSeconds,
+              ) ==
+              0;
+      if (expired) {
+        _timer?.cancel();
+        _clock.stop();
+      }
       setState(() {
         _scoring = false;
         if (expired) {
@@ -257,13 +291,20 @@ class _MockExamScreenState extends State<MockExamScreen>
 
   void _reset() {
     _timer?.cancel();
+    _clock
+      ..stop()
+      ..reset();
     _deadline = null;
+    _examSeconds = 0;
     setState(() {
       _phase = _Phase.setup;
       _session = null;
       _result = null;
       _answers.clear();
       _index = 0;
+      _secondsLeft = 0;
+      _starting = false;
+      _scoring = false;
       _timeExpired = false;
       _runError = null;
     });
@@ -310,6 +351,12 @@ class _MockExamScreenState extends State<MockExamScreen>
         // Frozen while scoring is in flight (the snapshot already
         // left) and after the clock runs out.
         if (_phase != _Phase.running || _scoring || _timeExpired) return;
+        final questions = _session?.questions ?? const [];
+        if (questionIndex < 0 || questionIndex >= questions.length) return;
+        if (optionIndex < 0 ||
+            optionIndex >= questions[questionIndex].options.length) {
+          return;
+        }
         setState(() => _answers[questionIndex] = optionIndex);
       },
       onGoTo: (index) {
@@ -435,8 +482,7 @@ class _MockExamViewState extends State<MockExamView> {
   /// expiring (or a frozen resubmit after expiry) never asks.
   Future<void> _requestFinish() async {
     if (scoring || _confirmOpen) return;
-    final unanswered = questions.length -
-        answers.keys.where((i) => i >= 0 && i < questions.length).length;
+    final unanswered = mockExamUnansweredCount(questions, answers);
     if (unanswered <= 0 || timeExpired) {
       onFinish();
       return;
@@ -461,6 +507,13 @@ class _MockExamViewState extends State<MockExamView> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('اتنسخت النسخة الورقية')),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content: Text('تعذر نسخ النسخة الورقية دلوقتي. حاول مرة أخرى.')),
         );
       }
     } finally {
@@ -515,11 +568,20 @@ class _MockExamViewState extends State<MockExamView> {
   Widget _setup(BuildContext context) {
     final t = context.qs;
     if (allCount == 0) {
-      return const QsEmptyState(
-        icon: Icons.fact_check_outlined,
-        title: 'لا توجد أسئلة عامة كافية بعد',
-        body:
-            'الامتحان التجريبي بيتعمل من أسئلة الاختبارات العامة. حل أو انشر اختبارات، وارجع هنا.',
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (runError != null) ...[
+            _RunError(message: runError!),
+            const SizedBox(height: QsSpace.md),
+          ],
+          const QsEmptyState(
+            icon: Icons.fact_check_outlined,
+            title: 'لا توجد أسئلة عامة كافية بعد',
+            body:
+                'الامتحان التجريبي بيتعمل من أسئلة الاختبارات العامة. حل أو انشر اختبارات، وارجع هنا.',
+          ),
+        ],
       );
     }
     final choices = [
@@ -635,9 +697,8 @@ class _MockExamViewState extends State<MockExamView> {
     if (questions.isEmpty) return const SizedBox.shrink();
     final currentIndex = index.clamp(0, questions.length - 1);
     final current = questions[currentIndex];
-    final answeredCount = answers.keys
-        .where((i) => i >= 0 && i < questions.length)
-        .length;
+    final answeredCount =
+        questions.length - mockExamUnansweredCount(questions, answers);
     final urgent = secondsLeft <= 60;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -757,7 +818,7 @@ class _MockExamViewState extends State<MockExamView> {
               _QuestionDot(
                 number: i + 1,
                 current: i == currentIndex,
-                answered: answers.containsKey(i),
+                answered: mockExamAnswerValid(questions, answers, i),
                 onTap: () => onGoTo(i),
               ),
           ],
@@ -774,6 +835,7 @@ class _MockExamViewState extends State<MockExamView> {
     final t = context.qs;
     final scored = result;
     if (scored == null) return const SizedBox.shrink();
+    final counts = mockExamDisplayCounts(scored);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -792,11 +854,11 @@ class _MockExamViewState extends State<MockExamView> {
                     Text('نتيجة الامتحان التجريبي', style: QsType.cardTitle(t)),
                     const SizedBox(height: 4),
                     Text(
-                      'صحيحة: ${scored.correct.clamp(0, scored.total < 0 ? 0 : scored.total)} من ${scored.total < 0 ? 0 : scored.total}',
+                      'صحيحة: ${counts.correct} من ${counts.total}',
                       style: QsType.small(t),
                     ),
                     Text(
-                      'خاطئة: ${scored.wrong < 0 ? 0 : scored.wrong} · بدون إجابة: ${scored.unanswered < 0 ? 0 : scored.unanswered}',
+                      'خاطئة: ${counts.wrong} · بدون إجابة: ${counts.unanswered}',
                       style: QsType.small(t),
                     ),
                   ],
@@ -1237,7 +1299,7 @@ String mockExamPaperText({
   }
   if (result != null) {
     buffer.writeln('\nمفتاح الإجابات');
-    for (var i = 0; i < result.review.length; i++) {
+    for (var i = 0; i < result.review.length && i < questions.length; i++) {
       final correctIndex = result.review[i].correctIndex;
       final inRange = correctIndex != null &&
           correctIndex >= 0 &&
@@ -1247,6 +1309,111 @@ String mockExamPaperText({
     }
   }
   return buffer.toString();
+}
+
+
+/// Remaining exam seconds: the smaller of the wall-clock reading
+/// (background time counts) and the monotonic stopwatch reading
+/// (moving the device clock backwards gains nothing). Never negative.
+int mockExamSecondsLeft({
+  required DateTime deadline,
+  required DateTime now,
+  required Duration elapsed,
+  required int durationSeconds,
+}) {
+  final wall = mockExamSecondsUntil(deadline, now);
+  if (durationSeconds <= 0) return wall;
+  final spentMillis = elapsed.inMilliseconds;
+  final monoMillis = durationSeconds * 1000 - spentMillis;
+  final mono = monoMillis <= 0 ? 0 : (monoMillis + 999) ~/ 1000;
+  return wall < mono ? wall : mono;
+}
+
+/// Whether the stored answer for question [index] is a real option.
+/// A stale/out-of-range index is a blank, never an answered question.
+bool mockExamAnswerValid(
+  List<MockExamQuestion> questions,
+  Map<int, int> answers,
+  int index,
+) {
+  if (index < 0 || index >= questions.length) return false;
+  final picked = answers[index];
+  return picked != null &&
+      picked >= 0 &&
+      picked < questions[index].options.length;
+}
+
+int mockExamUnansweredCount(
+  List<MockExamQuestion> questions,
+  Map<int, int> answers,
+) =>
+    [
+      for (var i = 0; i < questions.length; i++)
+        if (!mockExamAnswerValid(questions, answers, i)) i,
+    ].length;
+
+/// The scoring payload by position: valid picks as-is, everything
+/// else (missing or out-of-range) as the server's blank marker -1.
+List<int> mockExamAnswerPayload(
+  List<MockExamQuestion> questions,
+  Map<int, int> answers,
+) =>
+    [
+      for (var i = 0; i < questions.length; i++)
+        mockExamAnswerValid(questions, answers, i) ? answers[i]! : -1,
+    ];
+
+/// Subject rows as the setup can trust them: duplicates merged (the
+/// larger count wins, never summed twice), the «كل المواد» sentinel
+/// and empty names dropped, negative counts floored at zero, and an
+/// all-count that contradicts its own subjects raised to their sum
+/// instead of dead-ending the setup on «لا توجد أسئلة».
+({List<MockExamSubject> subjects, int allCount}) mockExamSanitizeSubjects(
+  List<MockExamSubject> subjects,
+  int allCount,
+) {
+  final bySubject = <String, MockExamSubject>{};
+  for (final entry in subjects) {
+    final name = entry.subject.trim();
+    if (name.isEmpty || name == '__all__') continue;
+    final clean = MockExamSubject(
+      subject: name,
+      quizCount: entry.quizCount < 0 ? 0 : entry.quizCount,
+      questionCount: entry.questionCount < 0 ? 0 : entry.questionCount,
+    );
+    final previous = bySubject[name];
+    if (previous == null || clean.questionCount > previous.questionCount) {
+      bySubject[name] = clean;
+    }
+  }
+  final cleanSubjects = bySubject.values.toList(growable: false);
+  final subjectSum =
+      cleanSubjects.fold(0, (sum, entry) => sum + entry.questionCount);
+  final cleanAll = allCount < 0 ? 0 : allCount;
+  return (
+    subjects: cleanSubjects,
+    allCount: cleanAll < subjectSum ? subjectSum : cleanAll,
+  );
+}
+
+/// Result counts that cannot contradict each other on screen even
+/// when the payload does: each bucket is capped by what is left of
+/// the total after the buckets before it.
+({int total, int correct, int wrong, int unanswered}) mockExamDisplayCounts(
+  MockExamResult result,
+) {
+  final total = result.total < 0 ? 0 : result.total;
+  int cap(int value, int room) =>
+      value < 0 ? 0 : (value > room ? room : value);
+  final correct = cap(result.correct, total);
+  final wrong = cap(result.wrong, total - correct);
+  final unanswered = cap(result.unanswered, total - correct - wrong);
+  return (
+    total: total,
+    correct: correct,
+    wrong: wrong,
+    unanswered: unanswered,
+  );
 }
 
 /// Copies the exam as a paper sheet — the phone's stand-in for the

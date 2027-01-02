@@ -43,6 +43,159 @@ TextDirection quizTextDirection(String text) {
   return latin > arabic ? TextDirection.ltr : TextDirection.rtl;
 }
 
+/// Daily quizzes are server-only: no local verdict, no flashcard key, no
+/// offline queue. One spelling of the test, so a payload id with stray
+/// spaces or capitals cannot slip past one door and not another.
+bool isDailyQuizId(String quizId) =>
+    quizId.trim().toLowerCase().startsWith('daily-');
+
+/// The id every door of this attempt must agree on. Checks already speak
+/// the requested id; submit/review/ratings spoke the payload id, so an
+/// empty payload id made a valid quiz unsubmittable and a payload id
+/// that lost its `daily-` prefix would have queued a daily attempt
+/// offline. The requested daily id wins; otherwise a non-empty payload
+/// id (the server's canonical spelling) wins over the request.
+String effectiveQuizId(String requestedId, String payloadId) {
+  final requested = requestedId.trim();
+  final payload = payloadId.trim();
+  if (isDailyQuizId(requested)) return requested;
+  return payload.isNotEmpty ? payload : requested;
+}
+
+/// A time limit is minutes on the payload. Negative means untimed (the
+/// existing convention); an absurd value (a malformed 10^9) must not
+/// build a deadline years out or a timer ring with a seven-digit clock.
+/// A week is beyond any real paper and keeps the arithmetic honest.
+int quizTimeLimitSeconds(int timeLimitMinutes) {
+  if (timeLimitMinutes <= 0) return 0;
+  const maxMinutes = 7 * 24 * 60;
+  return (timeLimitMinutes > maxMinutes ? maxMinutes : timeLimitMinutes) * 60;
+}
+
+/// Result numbers arrive as ints, doubles or strings ('7.0' included).
+/// NaN/Infinity spellings parse as doubles in Dart and `.round()` on
+/// them throws, which would crash the result screen on a malformed
+/// payload; huge magnitudes are clamped to something printable.
+int quizResultInt(Object? value) {
+  final parsed = value is num
+      ? value.toDouble()
+      : double.tryParse('${value ?? ''}'.trim());
+  if (parsed == null || !parsed.isFinite) return 0;
+  return parsed.round().clamp(-1000000, 1000000);
+}
+
+/// Boolean result flags (`queued_offline`, `essays_stored`) spelled as
+/// 1/'true' by a non-Dart door still mean true.
+bool quizResultFlag(Object? value) =>
+    value == true ||
+    value == 1 ||
+    (value is String && value.trim().toLowerCase() == 'true');
+
+/// Whether a flag is explicitly false, in any spelling a server door
+/// might use. Absent is not false: only a stored attempt that reports
+/// its essays missing keeps the resubmit door open.
+bool quizResultFlagIsFalse(Object? value) =>
+    value == false ||
+    value == 0 ||
+    (value is String && value.trim().toLowerCase() == 'false');
+
+/// One unique, sane server position per local question. A negative or
+/// absurd `serverIndex`, or two questions claiming the same slot, used
+/// to crash the submit (`serverAnswers[-1]`) or silently overwrite a
+/// neighbour's answer/essay. Valid claims keep their slot; the rest
+/// fall back to their local index, then to the next free slot.
+List<int> resolvedServerPositions(List<int?> serverIndexes) {
+  const maxPosition = 100000;
+  final used = <int>{};
+  final positions = List<int?>.filled(serverIndexes.length, null);
+  for (var i = 0; i < serverIndexes.length; i++) {
+    final claim = serverIndexes[i];
+    if (claim != null &&
+        claim >= 0 &&
+        claim < maxPosition &&
+        used.add(claim)) {
+      positions[i] = claim;
+    }
+  }
+  for (var i = 0; i < positions.length; i++) {
+    if (positions[i] != null) continue;
+    var slot = i;
+    while (used.contains(slot)) {
+      slot++;
+    }
+    used.add(slot);
+    positions[i] = slot;
+  }
+  return [for (final position in positions) position!];
+}
+
+/// The local (compacted) option position for a server option position,
+/// or null when that option was filtered out locally. An empty
+/// [QuizQuestionModel.originalOptionIndexes] means no compaction ever
+/// happened, so server and local positions are the same list — reading
+/// it with indexOf turned every reveal position into null.
+int? localOptionIndexForServer(
+  QuizQuestionModel question,
+  int? serverIndex,
+) {
+  if (serverIndex == null || serverIndex < 0) return null;
+  if (question.originalOptionIndexes.isEmpty) {
+    return serverIndex < question.options.length ? serverIndex : null;
+  }
+  final local = question.originalOptionIndexes.indexOf(serverIndex);
+  return local >= 0 ? local : null;
+}
+
+/// The local question a server review row (1-based [position] in the
+/// stored list) belongs to. Malformed questions are filtered locally,
+/// so position-1 is not the local page whenever one was dropped;
+/// painting that row on the wrong question flipped verdicts. Falls
+/// back to position-1 only when no question carries a server index.
+int? reviewLocalQuestionIndex(
+  List<QuizQuestionModel> questions,
+  int position,
+) {
+  final serverIndex = position - 1;
+  if (serverIndex < 0) return null;
+  var anyServerIndex = false;
+  for (var i = 0; i < questions.length; i++) {
+    final claim = questions[i].serverIndex;
+    if (claim == null) continue;
+    anyServerIndex = true;
+    if (claim == serverIndex) return i;
+  }
+  if (anyServerIndex) return null;
+  return serverIndex < questions.length ? serverIndex : null;
+}
+
+/// The tapped option position, validated against the options actually
+/// on screen. A recorded index that no longer points at the recorded
+/// answer (stale state, shrunk options) falls back to a text lookup
+/// instead of highlighting a stranger or crashing a tile.
+int resolveSelectedOptionIndex(
+  List<String> options,
+  String? answer,
+  int? recordedIndex,
+) {
+  if (answer == null) return -1;
+  if (recordedIndex != null &&
+      recordedIndex >= 0 &&
+      recordedIndex < options.length &&
+      options[recordedIndex] == answer) {
+    return recordedIndex;
+  }
+  return options.indexOf(answer);
+}
+
+/// A page/card index kept inside the paper that exists. A shrunk quiz
+/// (or a stale page from a previous paper) must render the last
+/// question, not throw a RangeError mid-solve.
+int clampSolvePage(int page, int total) {
+  if (total <= 0) return 0;
+  if (page < 0) return 0;
+  return page >= total ? total - 1 : page;
+}
+
 class QuizSolveScreen extends StatefulWidget {
   const QuizSolveScreen({
     super.key,
@@ -112,7 +265,12 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
   // One key per solve attempt. A retry of this attempt reuses it, so a save that
   // landed on the server but timed out here returns the stored completion
   // instead of writing a second one and paying the points twice.
-  final String _attemptKey = newQuizAttemptKey();
+  String _attemptKey = newQuizAttemptKey();
+
+  /// Bumped whenever the screen is re-pointed at another quiz, so a
+  /// load/check/submit still in flight for the old paper cannot land
+  /// its verdicts or result on the new one.
+  int _generation = 0;
   // The server's verdict per question page. The key is not in the payload, so
   // right and wrong come from check_answer, one question at a time.
   final Map<int, bool> _verdicts = <int, bool>{};
@@ -148,6 +306,40 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
   }
 
   @override
+  void didUpdateWidget(covariant QuizSolveScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.quizId == widget.quizId) return;
+    // Re-pointed at another paper: nothing from the old attempt — answers,
+    // verdicts, clock, result, or its attempt key — may carry over.
+    _generation++;
+    _ticker?.cancel();
+    _quiz = null;
+    _answers = const [];
+    _selectedIndexes.clear();
+    _error = null;
+    _loading = true;
+    _submitting = false;
+    _timeExpired = false;
+    _essayQuestions.clear();
+    _page = 0;
+    _result = null;
+    _remainingSeconds = 0;
+    _deadline = null;
+    _ticksLeft = 0;
+    _essaysNotStored = false;
+    _attemptKey = newQuizAttemptKey();
+    _verdicts.clear();
+    _reveals.clear();
+    _checking.clear();
+    _pickedAt.clear();
+    _checkFailed.clear();
+    _checkFailureReasons.clear();
+    _reviewItems.clear();
+    _ratings = const {};
+    _load();
+  }
+
+  @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _ticker?.cancel();
@@ -163,14 +355,32 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
   }
 
   Future<void> _load() async {
+    final generation = _generation;
     try {
-      final quiz = await widget.repository.loadQuizDetails(widget.quizId);
-      if (!mounted) return;
+      final loaded = await widget.repository.loadQuizDetails(widget.quizId);
+      if (!mounted || generation != _generation) return;
+      // One id for every door of this attempt (see [effectiveQuizId]).
+      final quizId = effectiveQuizId(widget.quizId, loaded.id);
+      final quiz = quizId == loaded.id
+          ? loaded
+          : QuizDetailModel(
+              id: quizId,
+              title: loaded.title,
+              description: loaded.description,
+              questions: loaded.questions,
+              category: loaded.category,
+              timeLimit: loaded.timeLimit,
+              creatorName: loaded.creatorName,
+              totalPlays: loaded.totalPlays,
+              averageRating: loaded.averageRating,
+              coverUrl: loaded.coverUrl,
+              essayGradingMode: loaded.essayGradingMode,
+            );
       setState(() {
         _quiz = quiz;
         _answers = List<String?>.filled(quiz.questions.length, null);
         _loading = false;
-        _remainingSeconds = quiz.timeLimit > 0 ? quiz.timeLimit * 60 : 0;
+        _remainingSeconds = quizTimeLimitSeconds(quiz.timeLimit);
         // Which questions are written answers is the payload's own knowledge and
         // the person just typed them here. It is settled now, so the review says
         // «في انتظار التصحيح» even when the review read never answers.
@@ -181,13 +391,20 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
               if (quiz.questions[index].isEssay) index,
           });
       });
-      _startTimer();
-      // The paper is open, so the server warms its answer sheet once for the
-      // whole set: the first tap is a cache hit and the next member to open
-      // this paper finds it ready. Best effort — a failure changes nothing.
-      unawaited(widget.repository.primeAnswers(quiz.id));
+      // An empty paper has nothing to time out or prime: starting the
+      // clock here auto-submitted an empty attempt at the limit.
+      if (quiz.questions.isNotEmpty) {
+        _startTimer();
+        // The paper is open, so the server warms its answer sheet once for
+        // the whole set: the first tap is a cache hit and the next member
+        // to open this paper finds it ready. Best effort — a failure
+        // changes nothing. Daily papers stay server-only, unprimed.
+        if (!isDailyQuizId(quiz.id)) {
+          unawaited(widget.repository.primeAnswers(quiz.id));
+        }
+      }
     } catch (error) {
-      if (mounted) {
+      if (mounted && generation == _generation) {
         setState(() {
           _error = error;
           _loading = false;
@@ -256,19 +473,34 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
     // tap cannot change either. Daily quizzes are the exception on the site and
     // are handled where the option colours are drawn.
     _syncClock();
-    if (_timeExpired || _submitting) return;
+    if (_timeExpired || _submitting || _result != null) return;
+    final quiz = _quiz;
+    if (quiz == null ||
+        _page < 0 ||
+        _page >= _answers.length ||
+        _page >= quiz.questions.length) {
+      return;
+    }
     if (_answers[_page] != null) return;
-    final question = _quiz?.questions[_page];
+    final question = quiz.questions[_page];
+    if (question.isEssay) return;
     // The tapped position wins over a text lookup: duplicate option
     // texts would otherwise check and highlight the first twin.
     final selectedIndex = tappedIndex != null &&
-            question != null &&
             tappedIndex >= 0 &&
             tappedIndex < question.options.length &&
             question.options[tappedIndex] == answer
         ? tappedIndex
-        : question?.options.indexOf(answer) ?? -1;
-    final willCheck = selectedIndex >= 0 && !_checking.contains(_page);
+        : question.options.indexOf(answer);
+    // An answer that is not one of this question's options (a stale tile
+    // from a previous paper) is not recorded: freezing it would send a
+    // stranger's text to the server as this question's answer.
+    if (selectedIndex < 0) return;
+    // Daily papers are never checked per-question: the key stays private
+    // until the server verifies the submission, and asking check_answer
+    // would spend the check budget to learn what must stay hidden.
+    final willCheck = !isDailyQuizId(quiz.id) &&
+        !_checking.contains(_page);
     _pickedAt[_page] = DateTime.now();
     // The pick and the «جارٍ التحقق» mark land in one setState: two
     // back-to-back rebuilds of the whole solve screen per tap bought
@@ -294,6 +526,7 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
     int selectedIndex, {
     bool checkingMarked = false,
   }) async {
+    final generation = _generation;
     // A fresh pick marks itself checking inside the selection
     // setState; a retry arrives unmarked and marks itself here.
     if (!checkingMarked) {
@@ -306,16 +539,29 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
     }
     var answered = false;
     try {
-      final question = _quiz?.questions[page];
+      final quiz = _quiz;
+      final question = quiz != null && page >= 0 && page < quiz.questions.length
+          ? quiz.questions[page]
+          : null;
+      final claimedIndex = question?.serverIndex;
+      final claimedOption = question?.serverOptionIndex(selectedIndex);
       final check = await widget.repository.checkAnswer(
         quizId: widget.quizId,
         // Server positions: a filtered-out malformed question or a
         // compacted blank option shifts local pages/options, and the
-        // server must be asked about the row it actually stored.
-        questionIndex: question?.serverIndex ?? page,
-        selectedIndex: question?.serverOptionIndex(selectedIndex) ??
-            selectedIndex,
+        // server must be asked about the row it actually stored. A
+        // malformed claim (negative/absurd) falls back to the local
+        // position instead of asking the server about row -1.
+        questionIndex:
+            claimedIndex != null && claimedIndex >= 0 && claimedIndex < 100000
+                ? claimedIndex
+                : page,
+        selectedIndex:
+            claimedOption != null && claimedOption >= 0 && claimedOption < 100000
+                ? claimedOption
+                : selectedIndex,
       );
+      if (generation != _generation) return;
       if (check != null) {
         answered = true;
         if (mounted) {
@@ -324,17 +570,14 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
             if (check.hasReveal) {
               // The reveal index counts server option positions; the
               // screen paints local (compacted) positions.
-              final localReveal = check.correctIndex == null ||
-                      question == null
-                  ? check.correctIndex
-                  : question.originalOptionIndexes
-                      .indexOf(check.correctIndex!);
               _reveals[page] = QuizAnswerCheck(
                 correct: check.correct,
-                correctIndex:
-                    localReveal != null && localReveal >= 0
-                        ? localReveal
-                        : null,
+                correctIndex: question == null
+                    ? null
+                    : localOptionIndexForServer(
+                        question,
+                        check.correctIndex,
+                      ),
                 correctAnswer: check.correctAnswer,
                 explanation: check.explanation,
               );
@@ -347,7 +590,7 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
       // the banner can name it instead of a generic failure.
       _checkFailureReasons[page] = error.toString();
     } finally {
-      if (mounted) {
+      if (mounted && generation == _generation) {
         setState(() {
           _checking.remove(page);
           if (!answered) _checkFailed.add(page);
@@ -358,18 +601,28 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
 
   /// Asks again for a verdict on an answer that was committed but never marked.
   Future<void> _retryCheck(int page) async {
-    final question = _quiz?.questions[page];
+    if (_submitting || _result != null) return;
+    final quiz = _quiz;
+    if (quiz == null || isDailyQuizId(quiz.id)) return;
+    if (page < 0 || page >= quiz.questions.length) return;
+    final question = quiz.questions[page];
     final answer = page < _answers.length ? _answers[page] : null;
-    if (question == null || answer == null) return;
-    final selectedIndex =
-        _selectedIndexes[page] ?? question.options.indexOf(answer);
+    if (answer == null) return;
+    final selectedIndex = resolveSelectedOptionIndex(
+      question.options,
+      answer,
+      _selectedIndexes[page],
+    );
     if (selectedIndex < 0) return;
     await _checkAnswer(page, selectedIndex);
   }
 
   Future<void> _next() async {
     final quiz = _quiz;
-    if (quiz == null) return;
+    if (quiz == null || _submitting) return;
+    if (_page < 0 || _page >= quiz.questions.length) {
+      _page = clampSolvePage(_page, quiz.questions.length);
+    }
     _syncClock();
     // Time is out and the automatic submit did not land: this button
     // is the retry, from whichever page the clock stopped on — an
@@ -392,14 +645,21 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
   }
 
   void _previous() {
-    if (_page == 0) return;
+    if (_page <= 0) return;
     setState(() => _page -= 1);
   }
 
   void _answerEssay(int page, String text) {
     _syncClock();
-    if (_timeExpired || _submitting) return;
+    if (_timeExpired || _submitting || _result != null) return;
     if (page < 0 || page >= _answers.length) return;
+    // A stale essay field must not overwrite a committed MCQ pick.
+    final quiz = _quiz;
+    if (quiz == null ||
+        page >= quiz.questions.length ||
+        !quiz.questions[page].isEssay) {
+      return;
+    }
     final wasAnswered = _answers[page] != null;
     // The text itself is always recorded — submit, next, a tab switch
     // and the timer all read it from here — but nothing on screen
@@ -419,6 +679,9 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
   Map<int, String> _essayAnswers() {
     final quiz = _quiz;
     if (quiz == null) return const {};
+    final positions = resolvedServerPositions([
+      for (final question in quiz.questions) question.serverIndex,
+    ]);
     final essays = <int, String>{};
     for (var index = 0;
         index < quiz.questions.length && index < _answers.length;
@@ -426,7 +689,7 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
       if (!quiz.questions[index].isEssay) continue;
       final written = (_answers[index] ?? '').trim();
       if (written.isNotEmpty) {
-        essays[quiz.questions[index].serverIndex ?? index] = written;
+        essays[positions[index]] = written;
       }
     }
     return essays;
@@ -434,7 +697,8 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
 
   Future<void> _submit() async {
     final quiz = _quiz;
-    if (quiz == null || _submitting) return;
+    if (quiz == null || _submitting || !mounted) return;
+    final generation = _generation;
     setState(() => _submitting = true);
     try {
       // Answers in server positions: filtered-out malformed questions
@@ -443,15 +707,16 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
         for (var i = 0; i < quiz.questions.length; i++)
           i < _answers.length ? _answers[i] : null,
       ];
+      final positions = resolvedServerPositions([
+        for (final question in quiz.questions) question.serverIndex,
+      ]);
       var serverLength = quiz.questions.length;
-      for (final question in quiz.questions) {
-        final position = (question.serverIndex ?? -1) + 1;
-        if (position > serverLength) serverLength = position;
+      for (final position in positions) {
+        if (position + 1 > serverLength) serverLength = position + 1;
       }
       final serverAnswers = List<String?>.filled(serverLength, null);
       for (var i = 0; i < quiz.questions.length; i++) {
-        serverAnswers[quiz.questions[i].serverIndex ?? i] =
-            alignedAnswers[i];
+        serverAnswers[positions[i]] = alignedAnswers[i];
       }
       final result = await widget.repository.submitQuizAttempt(
         quizId: quiz.id,
@@ -459,7 +724,7 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
         clientAttemptKey: _attemptKey,
         essayAnswers: _essayAnswers(),
       );
-      if (!mounted) return;
+      if (!mounted || generation != _generation) return;
       _ticker?.cancel();
       setState(() {
         _result = result;
@@ -468,11 +733,11 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
         // outbox with it, so only a stored attempt that reports the
         // essays missing keeps the resubmit door open — and only when
         // something was actually written.
-        _essaysNotStored = result['queued_offline'] != true &&
-            result['essays_stored'] == false &&
+        _essaysNotStored = !quizResultFlag(result['queued_offline']) &&
+            quizResultFlagIsFalse(result['essays_stored']) &&
             _essayAnswers().isNotEmpty;
       });
-      if (result['queued_offline'] == true) {
+      if (quizResultFlag(result['queued_offline'])) {
         // Solved with no connection: the score above is the phone's
         // provisional count from the entered quiz's pack, and the
         // attempt itself syncs (and is graded by the server) when the
@@ -498,16 +763,18 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
           ),
         );
       }
-      await _loadReview(quiz);
+      await _loadReview(quiz, generation: generation);
       // Ratings fail soft: the review stands without them.
       try {
         final ratings = await widget.repository.loadMyQuestionRatings(
           quizId: quiz.id,
         );
-        if (mounted) setState(() => _ratings = ratings);
+        if (mounted && generation == _generation) {
+          setState(() => _ratings = ratings);
+        }
       } catch (_) {}
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || generation != _generation) return;
       setState(() => _submitting = false);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -529,7 +796,7 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
   /// key for every question, so the review is scored against the server rather
   /// than against a payload the phone no longer gets one from. A question the
   /// review cannot settle stays unknown: it is never turned into "wrong".
-  Future<void> _loadReview(QuizDetailModel quiz) async {
+  Future<void> _loadReview(QuizDetailModel quiz, {int? generation}) async {
     // The quiz payload already says which questions are essays, and the person
     // just typed those answers on this device. Knowing that must not depend on a
     // server row existing, or on the review read succeeding: an essay whose
@@ -548,14 +815,20 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
     }
     try {
       final review = await widget.repository.loadQuizReview(quiz.id);
-      if (!mounted) return;
+      if (!mounted || (generation != null && generation != _generation)) {
+        return;
+      }
       final verdicts = <int, bool>{..._verdicts};
       final reveals = <int, QuizAnswerCheck>{..._reveals};
       final essays = <int>{...deviceEssays};
       final items = <int, QuizReviewItem>{};
       for (final item in review.items) {
-        final index = item.position - 1;
-        if (index < 0 || index >= quiz.questions.length) continue;
+        // Review rows speak server positions; the screen paints local
+        // pages. Mapping position-1 straight onto the page put the
+        // verdict/reveal on the wrong question whenever a malformed
+        // question had been filtered out before it.
+        final index = reviewLocalQuestionIndex(quiz.questions, item.position);
+        if (index == null || items.containsKey(index)) continue;
         items[index] = item;
         if (item.isEssay) {
           essays.add(index);
@@ -568,18 +841,25 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
         // the attempt is stored, so withholding the right answer only
         // punishes the learner who ran out of time. Only the verdict
         // needs a pick.
-        final chosenIndex = chosen == null
+        final chosenIndex = resolveSelectedOptionIndex(
+          quiz.questions[index].options,
+          chosen,
+          _selectedIndexes[index],
+        );
+        // Judge in server option space: the key counts stored options
+        // (blank ones included), the pick counts compacted ones.
+        final chosenServerIndex = chosenIndex < 0
             ? -1
-            : _selectedIndexes[index] ??
-                quiz.questions[index].options.indexOf(chosen);
-        if (chosenIndex >= 0) verdicts[index] = chosenIndex == key;
+            : quiz.questions[index].serverOptionIndex(chosenIndex);
+        if (chosenIndex >= 0) verdicts[index] = chosenServerIndex == key;
         // The review carries the same reveal the check does; keeping it here
         // means a question answered before a check could land still shows its
         // right answer and explanation in the report.
         final earlier = reveals[index];
         reveals[index] = QuizAnswerCheck(
-          correct: chosenIndex == key,
-          correctIndex: key,
+          correct: chosenServerIndex == key,
+          correctIndex:
+              localOptionIndexForServer(quiz.questions[index], key),
           correctAnswer: item.correctAnswer.isNotEmpty
               ? item.correctAnswer
               : (earlier?.correctAnswer ?? ''),
@@ -616,6 +896,14 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
   /// once anything is answered. An untouched paper exits silently.
   Future<void> _confirmExit() async {
     if (_exitDialogOpen) return;
+    if (_submitting) {
+      // Leaving mid-save would claim the answers were thrown away while
+      // the attempt is in fact landing on the server.
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('المحاولة بتتحفظ دلوقتي، استنى لحظة.')),
+      );
+      return;
+    }
     if (!_hasUnsavedAnswers) {
       Navigator.of(context).pop();
       return;
@@ -645,7 +933,11 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
     } finally {
       _exitDialogOpen = false;
     }
-    if (leave == true && mounted) Navigator.of(context).pop();
+    // The clock may have expired (and auto-submitted) while the dialog
+    // stood open; then there is a result to show, not a paper to drop.
+    if (leave == true && mounted && !_submitting && _result == null) {
+      Navigator.of(context).pop();
+    }
   }
 
   @override
@@ -683,7 +975,7 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
                 // member's next move differs with it.
                 body: _error is MobileSessionException
                     ? (_error as MobileSessionException).message
-                    : 'الاختبار ده محتاج اتصال بالإنترنت. جرّب تفتحه تاني.',
+                    : 'تعذر فتح الاختبار دلوقتي. جرّب تفتحه تاني، ولو المشكلة فضلت موجودة اختار اختبارًا تاني.',
                 onRetry: () {
                   setState(() {
                     _loading = true;
@@ -700,7 +992,15 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
 
     final quiz = _quiz!;
     if (_result != null) {
-      return QuizResultView(
+      return PopScope(
+        // Back during an essay resubmit must not walk away from a save
+        // that is still landing (the solve screen's PopScope is gone
+        // once the result replaces it).
+        canPop: !_submitting,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) _confirmExit();
+        },
+        child: QuizResultView(
         quiz: quiz,
         answers: _answers,
         selectedIndexes: _selectedIndexes,
@@ -715,12 +1015,13 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
         },
         ratings: _ratings,
         onRateQuestion: (questionId, rating) async {
+          final generation = _generation;
           await widget.repository.rateQuestion(
             quizId: quiz.id,
             questionId: questionId,
             rating: rating,
           );
-          if (mounted) {
+          if (mounted && generation == _generation) {
             setState(() => _ratings = {..._ratings, questionId: rating});
           }
         },
@@ -736,7 +1037,14 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
         // completion and stores the written answers with it instead
         // of writing a second attempt.
         onResubmitEssays: _submit,
-        onExit: () => Navigator.of(context).pop(),
+        onExit: () {
+          if (_submitting) {
+            _confirmExit();
+            return;
+          }
+          Navigator.of(context).pop();
+        },
+        ),
       );
     }
     if (quiz.questions.isEmpty) {
@@ -759,7 +1067,7 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
     }
 
     return PopScope(
-      canPop: !_hasUnsavedAnswers,
+      canPop: !_hasUnsavedAnswers && !_submitting,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _confirmExit();
       },
@@ -889,7 +1197,10 @@ class _QuizSolveViewState extends State<QuizSolveView> {
       _mode = mode;
       if (mode == 1) {
         // Open the deck at the question being solved, face up.
-        _cardIndex = widget.page.clamp(0, widget.quiz.questions.length - 1);
+        _cardIndex = clampSolvePage(
+          widget.page,
+          widget.quiz.questions.length,
+        );
         _flipped = false;
       }
     });
@@ -906,12 +1217,20 @@ class _QuizSolveViewState extends State<QuizSolveView> {
       _mode = 0;
       _flipped = false;
     }
+    if (widget.quiz.id != oldWidget.quiz.id) {
+      // A different paper in the same slot starts on «حل», face up.
+      _mode = 0;
+      _flipped = false;
+      _cardIndex = clampSolvePage(widget.page, widget.quiz.questions.length);
+    } else {
+      _cardIndex = clampSolvePage(_cardIndex, widget.quiz.questions.length);
+    }
   }
 
   void _moveCard(int delta) {
-    final next = (_cardIndex + delta).clamp(
-      0,
-      widget.quiz.questions.length - 1,
+    final next = clampSolvePage(
+      _cardIndex + delta,
+      widget.quiz.questions.length,
     );
     if (next == _cardIndex) return;
     setState(() {
@@ -925,8 +1244,28 @@ class _QuizSolveViewState extends State<QuizSolveView> {
     final t = context.qs;
     final quiz = widget.quiz;
     final total = quiz.questions.length;
+    if (total == 0) {
+      return Scaffold(
+        backgroundColor: t.paper,
+        body: QsPaper(
+          child: const Padding(
+            padding: EdgeInsets.all(QsSpace.page),
+            child: Center(
+              child: QsEmptyState(
+                icon: Icons.description_outlined,
+                title: 'الاختبار لا يحتوي أسئلة صالحة',
+                body: 'ارجع واختار اختبارًا تاني من الاستكشاف.',
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     final inCards = _mode == 1;
-    final shownIndex = inCards ? _cardIndex : widget.page;
+    final shownIndex = clampSolvePage(
+      inCards ? _cardIndex : widget.page,
+      total,
+    );
 
     return Scaffold(
       backgroundColor: t.paper,
@@ -1077,7 +1416,7 @@ class _QuizSolveViewState extends State<QuizSolveView> {
                           child: Text(
                             inCards
                                 ? 'الكارت ${shownIndex + 1} من $total'
-                                : 'السؤال ${widget.page + 1} من $total',
+                                : 'السؤال ${shownIndex + 1} من $total',
                             style: QsType.micro(t).copyWith(
                                 color: t.ink,
                                 fontSize: 12.5,
@@ -1126,7 +1465,7 @@ class _QuizSolveViewState extends State<QuizSolveView> {
                       ? _FlashcardsDeck(
                           key: const ValueKey('cards'),
                           quiz: quiz,
-                          index: _cardIndex,
+                          index: shownIndex,
                           flipped: _flipped,
                           answers: widget.answers,
                           verdicts: widget.verdicts,
@@ -1160,17 +1499,19 @@ class _SolveBody extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.qs;
     final quiz = view.quiz;
-    final page = view.page;
+    final page = clampSolvePage(view.page, quiz.questions.length);
     final question = quiz.questions[page];
     final selected = view.answers.length > page ? view.answers[page] : null;
-    final selectedIndex = selected == null
-        ? -1
-        : view.selectedIndexes[page] ?? question.options.indexOf(selected);
+    final selectedIndex = resolveSelectedOptionIndex(
+      question.options,
+      selected,
+      view.selectedIndexes[page],
+    );
     // The site shows right or wrong the moment an answer is committed, in every
     // mode except the daily quiz: there the key stays private until the server
     // has verified the submission, so the pick is highlighted and nothing is
     // revealed. Essays are graded after submit and never reach this path.
-    final isDaily = quiz.id.trim().toLowerCase().startsWith('daily-');
+    final isDaily = isDailyQuizId(quiz.id);
     final verdict = view.verdicts[page];
     final revealed = selectedIndex >= 0 && !isDaily && verdict != null;
     final pickedRight = verdict == true;
@@ -1323,7 +1664,7 @@ class _SolveBody extends StatelessWidget {
                                 const SizedBox(width: QsSpace.sm),
                                 _TimerRing(
                                   remainingSeconds: view.remainingSeconds,
-                totalSeconds: quiz.timeLimit > 0 ? quiz.timeLimit * 60 : 0,
+                totalSeconds: quizTimeLimitSeconds(quiz.timeLimit),
                                 ),
                               ],
                             ),
@@ -1445,12 +1786,14 @@ class _SolveBody extends StatelessWidget {
                           dimmed: revealed &&
                               i != selectedIndex &&
                               i != revealedIndex,
-                                        onTap: () => view.onSelectOption !=
-                                                null
-                                            ? view.onSelectOption!(
-                                                question.options[i], i)
-                                            : view.onSelect(
-                                                question.options[i]),
+                                        // Frozen paper (expired/saving): tiles refuse
+                          // the tap instead of silently eating it.
+                          onTap: view.timeExpired || view.submitting
+                              ? null
+                              : () => view.onSelectOption != null
+                                  ? view.onSelectOption!(
+                                      question.options[i], i)
+                                    : view.onSelect(question.options[i]),
                         ),
                       ),
                     ),
@@ -1559,8 +1902,8 @@ class _SolveBottomBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final page = view.page;
     final total = view.quiz.questions.length;
+    final page = clampSolvePage(view.page, total);
     // Expired time turns the button into the submit retry on any page.
     final last = page == total - 1 || view.timeExpired;
     return Container(
@@ -1683,12 +2026,14 @@ class _TimerRing extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.qs;
     final timed = totalSeconds > 0;
-    final minutes = remainingSeconds ~/ 60;
-    final seconds = remainingSeconds % 60;
+    // A negative remainder rendered as «-1:59»; the clock floors at zero.
+    final remaining = remainingSeconds < 0 ? 0 : remainingSeconds;
+    final minutes = remaining ~/ 60;
+    final seconds = remaining % 60;
     final clock = '$minutes:${seconds.toString().padLeft(2, '0')}';
-    final low = timed && remainingSeconds > 0 && remainingSeconds <= 30;
+    final low = timed && remaining > 0 && remaining <= 30;
     final fraction =
-        timed ? (remainingSeconds / totalSeconds).clamp(0.0, 1.0) : 1.0;
+        timed ? (remaining / totalSeconds).clamp(0.0, 1.0) : 1.0;
     final ringColor = low ? t.brick : t.accent;
     return Semantics(
       label: timed ? 'الوقت المتبقي $clock' : 'بدون وقت محدد',
@@ -1808,7 +2153,7 @@ class _OptionTile extends StatelessWidget {
   /// Picked, but the server never said whether it is right. Drawn neutral:
   /// the pick is kept and nothing is claimed about it.
   final bool unverified;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
   final bool correct;
   final bool wrong;
   final bool dimmed;
@@ -1950,6 +2295,8 @@ class _FlashcardsDeck extends StatelessWidget {
   /// still the server's alone.
   String? _revealedAnswer(QuizQuestionModel question) {
     if (question.isEssay) return null;
+    final index = clampSolvePage(this.index, quiz.questions.length);
+    if (quiz.questions.isEmpty) return null;
     // The entered quiz's offline pack carries the key on the device, so
     // the model here may hold correctIndex/correctAnswer before the
     // learner has answered anything. Flipping the card must not print
@@ -1958,7 +2305,7 @@ class _FlashcardsDeck extends StatelessWidget {
     if (index >= answers.length || answers[index] == null) return null;
     // Daily quizzes are server-only until the submission is verified:
     // the deck must not become a side door to the key.
-    if (quiz.id.trim().toLowerCase().startsWith('daily-')) return null;
+    if (isDailyQuizId(quiz.id)) return null;
     final key = question.correctIndex;
     if (key != null && key >= 0 && key < question.options.length) {
       return question.options[key];
@@ -1982,8 +2329,9 @@ class _FlashcardsDeck extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.qs;
     final total = quiz.questions.length;
+    final index = clampSolvePage(this.index, total);
     final question = quiz.questions[index];
-    final timed = quiz.timeLimit > 0;
+    final timed = quizTimeLimitSeconds(quiz.timeLimit) > 0;
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(
         QsSpace.page,
@@ -2005,7 +2353,7 @@ class _FlashcardsDeck extends StatelessWidget {
               const SizedBox(width: QsSpace.sm),
               _TimerRing(
                 remainingSeconds: remainingSeconds,
-                totalSeconds: timed ? quiz.timeLimit * 60 : 0,
+                totalSeconds: quizTimeLimitSeconds(quiz.timeLimit),
               ),
             ],
           ),
@@ -2543,17 +2891,15 @@ class _QuizResultViewState extends State<QuizResultView> {
   /// Result numbers arrive as ints, doubles or strings depending on the
   /// door they came through ('7.0' included): parse through double so a
   /// decimal spelling never reads as zero.
-  static int _resultInt(Object? value) {
-    if (value is num) return value.round();
-    return double.tryParse('${value ?? ''}'.trim())?.round() ?? 0;
-  }
+  static int _resultInt(Object? value) => quizResultInt(value);
 
   int get _score {
     final raw = _resultInt(widget.result['score']);
     if (raw < 0) return 0;
     // A score above its own denominator is a counting bug upstream,
-    // never something to print («8 من أصل 6»).
-    final total = _total;
+    // never something to print («8 من أصل 6»). While essays are pending
+    // the printed denominator is the objective part, so clamp to that.
+    final total = _hasPendingEssay ? _objectiveTotal : _total;
     return total > 0 && raw > total ? total : raw;
   }
 
@@ -2571,9 +2917,18 @@ class _QuizResultViewState extends State<QuizResultView> {
   /// result at «بانتظار التصحيح» forever.
   bool get _hasPendingEssay => widget.essayQuestions.any(
         (index) =>
+            index >= 0 &&
             index < widget.answers.length &&
             (widget.answers[index] ?? '').trim().isNotEmpty,
       );
+
+  /// Essay indexes that name a real question of this paper. A stray
+  /// index in the set must not shrink the objective denominator.
+  int get _essayCount => widget.essayQuestions
+      .where(
+        (index) => index >= 0 && index < widget.quiz.questions.length,
+      )
+      .length;
 
   /// What the objective part can honestly claim: the questions that had a key.
   int get _objectiveTotal {
@@ -2581,10 +2936,11 @@ class _QuizResultViewState extends State<QuizResultView> {
     // its total (the pack's local score excludes essays); subtracting
     // the essays again printed «8 من أصل 6». Only a server total,
     // which counts every question, needs the subtraction.
-    if (widget.result['queued_offline'] == true && _reportedTotal > 0) {
+    if (quizResultFlag(widget.result['queued_offline']) &&
+        _reportedTotal > 0) {
       return _reportedTotal;
     }
-    final objective = _total - widget.essayQuestions.length;
+    final objective = _total - _essayCount;
     return objective < 0 ? 0 : objective;
   }
 
@@ -2608,7 +2964,9 @@ class _QuizResultViewState extends State<QuizResultView> {
   String get _shareText => resultShareText(
         quizTitle: widget.quiz.title,
         score: _score,
-        total: _total,
+        // The pending-essay line speaks of the objective part; its
+        // denominator is the objective count, not every question.
+        total: _hasPendingEssay ? _objectiveTotal : _total,
         pendingEssay: _hasPendingEssay,
         quizId: widget.quiz.id,
         challenge: widget.challenge,
@@ -2656,7 +3014,7 @@ class _QuizResultViewState extends State<QuizResultView> {
       builder: (_) => _ResultShareSheet(
         quizTitle: widget.quiz.title,
         score: _score,
-        total: _total,
+        total: _hasPendingEssay ? _objectiveTotal : _total,
         pendingEssay: _hasPendingEssay,
         onCopyText: _copyShareText,
       ),
@@ -3037,9 +3395,11 @@ class _ReviewCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.qs;
     final chosen = answer;
-    final correctIndex = chosen == null
-        ? -1
-        : chosenIndex ?? question.options.indexOf(chosen);
+    final correctIndex = resolveSelectedOptionIndex(
+      question.options,
+      chosen,
+      chosenIndex,
+    );
     final correct = verdict == true;
     final wroteEssay = (answer ?? '').trim().isNotEmpty;
     // A blank essay waits for nobody: it is unanswered, not pending.
@@ -3249,6 +3609,22 @@ class _EssayFieldState extends State<_EssayField> {
   );
 
   @override
+  void didUpdateWidget(covariant _EssayField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // The answer changed outside the field (a reset, another paper in
+    // the same slot) while the controller still shows the old text:
+    // follow it. Typing is untouched — while the learner writes, the
+    // controller no longer equals the previous initial text.
+    if (widget.initialText != oldWidget.initialText &&
+        _controller.text == oldWidget.initialText) {
+      _controller.value = TextEditingValue(
+        text: widget.initialText,
+        selection: TextSelection.collapsed(offset: widget.initialText.length),
+      );
+    }
+  }
+
+  @override
   void dispose() {
     _controller.dispose();
     super.dispose();
@@ -3414,20 +3790,24 @@ String resultShareText({
   String quizId = '',
   bool challenge = false,
 }) {
+  final safeTotal = total < 0 ? 0 : total;
+  final safeScore = score < 0
+      ? 0
+      : (safeTotal > 0 && score > safeTotal ? safeTotal : score);
   final percent =
-      total > 0 ? (score * 100 / total).round().clamp(0, 100) : 0;
+      safeTotal > 0 ? (safeScore * 100 / safeTotal).round().clamp(0, 100) : 0;
   final link = quizId.isEmpty
       ? ''
       : ' ${quizChallengeUrl(quizId, challenge: challenge)}';
   if (pendingEssay) {
     return 'خلصت اختبار «$quizTitle» على QuizSpace، والأسئلة المقالية بانتظار التصحيح. '
-        'في الجزء الموضوعي جبت $score من $total.$link';
+        'في الجزء الموضوعي جبت $safeScore من $safeTotal.$link';
   }
   if (challenge) {
-    return 'قبلت التحدي وجبت $score من $total ($percent%) في اختبار «$quizTitle» على QuizSpace. '
+    return 'قبلت التحدي وجبت $safeScore من $safeTotal ($percent%) في اختبار «$quizTitle» على QuizSpace. '
         'دورك تجيب أعلى مني:$link';
   }
-  return 'جبت $score من $total ($percent%) في اختبار «$quizTitle» على QuizSpace. جرّبه وقولّي جبت كام.$link';
+  return 'جبت $safeScore من $safeTotal ($percent%) في اختبار «$quizTitle» على QuizSpace. جرّبه وقولّي جبت كام.$link';
 }
 
 String _escapeHtml(String value) => value
@@ -3447,6 +3827,10 @@ String printableResultHtml({
   required int score,
   required int total,
 }) {
+  final safeTotal = total < 0 ? 0 : total;
+  final safeScore = score < 0
+      ? 0
+      : (safeTotal > 0 && score > safeTotal ? safeTotal : score);
   final buffer = StringBuffer()
     ..writeln('<!DOCTYPE html>')
     ..writeln('<html lang="ar" dir="rtl"><head><meta charset="utf-8">')
@@ -3460,7 +3844,7 @@ String printableResultHtml({
       '.wait{color:#A87F33;font-weight:700}</style></head><body>',
     )
     ..writeln('<h1>${_escapeHtml(quiz.title)}</h1>')
-    ..writeln('<p>النتيجة: $score من $total</p>');
+    ..writeln('<p>النتيجة: $safeScore من $safeTotal</p>');
   for (var index = 0; index < quiz.questions.length; index++) {
     final question = quiz.questions[index];
     final answer = index < answers.length ? answers[index] : null;
@@ -3534,8 +3918,12 @@ class _ResultShareSheetState extends State<_ResultShareSheet> {
           _cardKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
       if (boundary == null) throw StateError('no boundary');
       final image = await boundary.toImage(pixelRatio: 3);
-      final data = await image.toByteData(format: ui.ImageByteFormat.png);
-      image.dispose();
+      final ByteData? data;
+      try {
+        data = await image.toByteData(format: ui.ImageByteFormat.png);
+      } finally {
+        image.dispose();
+      }
       if (data == null) throw StateError('no png');
       final directory = await getApplicationDocumentsDirectory();
       final file = File(
@@ -3562,8 +3950,14 @@ class _ResultShareSheetState extends State<_ResultShareSheet> {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final percent = widget.total > 0
-        ? (widget.score * 100 / widget.total).round().clamp(0, 100)
+    final safeTotal = widget.total < 0 ? 0 : widget.total;
+    final safeScore = widget.score < 0
+        ? 0
+        : (safeTotal > 0 && widget.score > safeTotal
+            ? safeTotal
+            : widget.score);
+    final percent = safeTotal > 0
+        ? (safeScore * 100 / safeTotal).round().clamp(0, 100)
         : 0;
     return SingleChildScrollView(
       child: Column(
@@ -3607,7 +4001,7 @@ class _ResultShareSheetState extends State<_ResultShareSheet> {
                       ).copyWith(fontSize: 44, color: t.accent),
                     ),
                     Text(
-                      '${widget.score} من أصل ${widget.total} صحيح',
+                      '$safeScore من أصل $safeTotal صحيح',
                       style: QsType.small(
                         t,
                       ).copyWith(fontWeight: FontWeight.w800),

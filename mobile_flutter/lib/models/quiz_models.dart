@@ -21,7 +21,7 @@ class QuizQuestionModel {
   /// maker wrote.
   final String type;
 
-  bool get isEssay => type.toLowerCase() == 'essay';
+  bool get isEssay => type.trim().toLowerCase() == 'essay';
 
   final String text;
   final List<String> options;
@@ -71,39 +71,44 @@ class QuizQuestionModel {
     final options = <String>[];
     final originalPositions = <int>[];
     if (rawOptions is List) {
-      for (var index = 0; index < rawOptions.length && options.length < 8; index++) {
-        final text = rawOptions[index].toString().trim();
+      // No eight-option cap here: that is the creator card's limit, and
+      // truncating a stored quiz past it can drop the correct option
+      // itself, leaving a question nobody can answer right. Non-scalar
+      // rows (null, a nested map) are blank, never the text "null".
+      for (var index = 0; index < rawOptions.length; index++) {
+        final text = _scalarText(rawOptions[index]);
         if (text.isEmpty) continue;
         options.add(text);
         originalPositions.add(index);
       }
     }
-    final rawIndex = map['correctIndex'] ?? map['correct_index'];
-    final parsedIndex = rawIndex is num
-        ? rawIndex.round()
-        : int.tryParse('${rawIndex ?? ''}');
-    final answer =
-        (map['correctAnswer'] ?? map['correct_answer'] ?? '').toString().trim();
+    final parsedIndex =
+        _integralValue(map['correctIndex'] ?? map['correct_index']);
+    final answer = _scalarText(map['correctAnswer'] ?? map['correct_answer']);
     final byPosition =
         parsedIndex == null ? -1 : originalPositions.indexOf(parsedIndex);
     final byAnswer = answer.isEmpty ? -1 : options.indexOf(answer);
-    final resolvedIndex = byPosition >= 0 &&
-            (answer.isEmpty || options[byPosition] == answer)
-        ? byPosition
-        : byAnswer >= 0
-            ? byAnswer
-            : byPosition >= 0
-                ? byPosition
-                : null;
+    final resolvedIndex =
+        byPosition >= 0 && (answer.isEmpty || options[byPosition] == answer)
+            ? byPosition
+            : byAnswer >= 0
+                ? byAnswer
+                : byPosition >= 0
+                    ? byPosition
+                    : null;
+    final rawType =
+        _scalarText(map['type'] ?? map['questionType']).toLowerCase();
     return QuizQuestionModel(
-      id: (map['id'] ?? '').toString().trim(),
-      type: (map['type'] ?? map['questionType'] ?? 'mcq').toString().toLowerCase(),
-      text: (map['question'] ?? map['questionText'] ?? map['text'] ?? '').toString().trim(),
+      id: _scalarText(map['id']),
+      // Trimmed: " Essay " must still read as an essay, or the detail
+      // filter drops a written question for having no options.
+      type: rawType.isEmpty ? 'mcq' : rawType,
+      text: _scalarText(map['question'] ?? map['questionText'] ?? map['text']),
       options: options,
       correctAnswer: answer,
       correctIndex: resolvedIndex,
-      explanation: (map['explanation'] ?? '').toString().trim(),
-      imageUrl: (map['imageUrl'] ?? map['image_url'] ?? '').toString().trim(),
+      explanation: _scalarText(map['explanation']),
+      imageUrl: _scalarText(map['imageUrl'] ?? map['image_url']),
       originalOptionIndexes: originalPositions,
     );
   }
@@ -112,16 +117,29 @@ class QuizQuestionModel {
   /// one; otherwise the stored answer text is compared, which is what the app
   /// created before this field existed.
   bool isCorrectOption(int index) {
+    if (index < 0 || index >= options.length) return false;
     final key = correctIndex;
-    if (key != null && key >= 0 && key < options.length) return index == key;
+    if (key != null && key >= 0 && key < options.length) {
+      // By the key option's text, as the offline pack judges: with
+      // duplicate option texts the second copy is the same answer the
+      // server grades by text, not a wrong pick.
+      return options[index].trim() == options[key].trim();
+    }
     if (correctAnswer.isEmpty) return false;
-    return options[index] == correctAnswer;
+    return options[index].trim() == correctAnswer.trim();
   }
 
   Map<String, dynamic> toMap() => {
+        if (id.isNotEmpty) 'id': id,
+        'type': type,
         'question': text,
         'options': options,
         'correctAnswer': correctAnswer,
+        // The emitted options are the compacted list, so the local key
+        // position is the one that names the same option in this map.
+        // Dropping it (and the type/id) made a round trip turn an essay
+        // into a keyless mcq and lose which duplicate copy was keyed.
+        if (correctIndex != null) 'correctIndex': correctIndex,
         if (explanation.isNotEmpty) 'explanation': explanation,
         if (imageUrl.isNotEmpty) 'imageUrl': imageUrl,
       };
@@ -166,28 +184,40 @@ class QuizDetailModel {
             for (var index = 0; index < rawQuestions.length; index++)
               if (rawQuestions[index] is Map)
                 QuizQuestionModel.fromMap(
-                  Map<String, dynamic>.from(rawQuestions[index] as Map),
+                  _stringMap(rawQuestions[index] as Map),
                 ).withServerIndex(index),
           ]
             // A written question has no options by definition: it is kept, not
             // filtered out as malformed. Survivors keep their server position.
-            .where((item) => item.text.isNotEmpty && (item.options.length >= 2 || item.isEssay))
+            .where((item) =>
+                item.text.isNotEmpty &&
+                (item.options.length >= 2 || item.isEssay))
             .toList(growable: false)
         : const <QuizQuestionModel>[];
+    final title = _scalarText(map['title']);
+    final category = _scalarText(map['category']);
     return QuizDetailModel(
-      id: (map['id'] ?? '').toString(),
-      title: (map['title'] ?? 'اختبار بدون اسم').toString(),
-      description: (map['description'] ?? '').toString(),
+      id: _scalarText(map['id']),
+      title: title.isEmpty ? 'اختبار بدون اسم' : title,
+      description: _scalarText(map['description']),
       questions: questions,
-      category: (map['category'] ?? 'عام').toString(),
-      timeLimit: _intValue(map['time_limit'] ?? map['timeLimit']),
-      creatorName: (map['creator_name'] ?? map['creatorName'] ?? '').toString(),
-      totalPlays: _intValue(map['total_plays'] ?? map['totalPlays']),
-      averageRating: _doubleValue(map['avg_rating'] ?? map['averageRating']),
-      coverUrl: (map['cover_url'] ?? map['coverUrl'] ?? '').toString().trim(),
+      category: category.isEmpty ? 'عام' : category,
+      // The write path clamps minutes to 0..86400; a negative or huge
+      // stored value must not read back as "no limit" by accident or
+      // overflow the solve screen's seconds multiplication.
+      timeLimit:
+          _intValue(map['time_limit'] ?? map['timeLimit']).clamp(0, 86400),
+      creatorName: _scalarText(map['creator_name'] ?? map['creatorName']),
+      totalPlays:
+          _intValue(map['total_plays'] ?? map['totalPlays']).clamp(0, 1 << 62),
+      // A five-star average: NaN/Infinity and out-of-scale values are
+      // payload corruption, and a huge one would dominate ranking.
+      averageRating: _doubleValue(map['avg_rating'] ?? map['averageRating'])
+          .clamp(0, 5)
+          .toDouble(),
+      coverUrl: _scalarText(map['cover_url'] ?? map['coverUrl']),
       essayGradingMode:
-          (map['essay_grading_mode'] ?? map['essayGradingMode'] ?? 'manual')
-                      .toString()
+          _scalarText(map['essay_grading_mode'] ?? map['essayGradingMode'])
                       .toLowerCase() ==
                   'ai'
               ? 'ai'
@@ -196,15 +226,63 @@ class QuizDetailModel {
   }
 }
 
-int _intValue(dynamic value) {
+/// Text from a scalar payload value; nulls and nested maps/lists are
+/// blank, never their `toString()` ("null", "{...}") shown as content.
+String _scalarText(dynamic value) {
+  if (value is String) return value.trim();
+  if (value is num && value.isFinite) return '$value';
+  return '';
+}
+
+/// A map with string keys whatever the payload used, instead of
+/// `Map<String, dynamic>.from` throwing on a non-string key.
+Map<String, dynamic> _stringMap(Map<dynamic, dynamic> map) => {
+      for (final entry in map.entries) '${entry.key}': entry.value,
+    };
+
+/// An exact integer from an int, an integral double (1.0), or a numeric
+/// string ("1", "1.0"). Fractional, non-finite and out-of-int-range
+/// values are null — an index must never be rounded onto a different
+/// option, and NaN/Infinity must never reach `round()`/`toInt()`.
+int? _integralValue(dynamic value) {
   if (value is int) return value;
-  if (value is num) return value.round();
-  return int.tryParse(value?.toString() ?? '') ?? 0;
+  final parsed = value is num
+      ? value.toDouble()
+      : value is String
+          ? double.tryParse(value.trim())
+          : null;
+  if (parsed == null || !parsed.isFinite) return null;
+  if (parsed != parsed.truncateToDouble()) return null;
+  if (parsed >= 9223372036854775808.0 || parsed < -9223372036854775808.0) {
+    return null;
+  }
+  return parsed.toInt();
+}
+
+int _intValue(dynamic value) {
+  final integral = _integralValue(value);
+  if (integral != null) return integral;
+  // Counts and limits may legitimately arrive fractional; rounding one
+  // is harmless where rounding an index would not be. Non-finite and
+  // huge values clamp instead of throwing or wrapping.
+  final parsed = value is num
+      ? value.toDouble()
+      : value is String
+          ? double.tryParse(value.trim())
+          : null;
+  if (parsed == null || !parsed.isFinite) return 0;
+  if (parsed >= 9223372036854775808.0) return 9223372036854775807;
+  if (parsed < -9223372036854775808.0) return -9223372036854775808;
+  return parsed.round();
 }
 
 double _doubleValue(dynamic value) {
-  if (value is num) return value.toDouble();
-  return double.tryParse(value?.toString() ?? '') ?? 0;
+  final parsed = value is num
+      ? value.toDouble()
+      : value is String
+          ? double.tryParse(value.trim())
+          : null;
+  return parsed != null && parsed.isFinite ? parsed : 0;
 }
 
 /// The server's verdict on one committed answer, with the reveal that travels
@@ -233,18 +311,17 @@ class QuizAnswerCheck {
 
   /// Whether there is anything to show beside the verdict itself.
   bool get hasReveal =>
-      correctIndex != null || correctAnswer.isNotEmpty || explanation.isNotEmpty;
+      correctIndex != null ||
+      correctAnswer.isNotEmpty ||
+      explanation.isNotEmpty;
 
   factory QuizAnswerCheck.fromMap(Map<String, dynamic> map) {
-    final rawIndex = map['correct_index'] ?? map['correctIndex'];
-    final parsed =
-        rawIndex is int ? rawIndex : int.tryParse('${rawIndex ?? ''}');
+    final parsed = _integralValue(map['correct_index'] ?? map['correctIndex']);
     return QuizAnswerCheck(
       correct: map['correct'] == true,
       correctIndex: parsed != null && parsed >= 0 ? parsed : null,
-      correctAnswer:
-          (map['correct_answer'] ?? map['correctAnswer'] ?? '').toString().trim(),
-      explanation: (map['explanation'] ?? '').toString().trim(),
+      correctAnswer: _scalarText(map['correct_answer'] ?? map['correctAnswer']),
+      explanation: _scalarText(map['explanation']),
     );
   }
 }
@@ -266,24 +343,33 @@ class QuizReviewItem {
   final String correctAnswer;
   final String explanation;
 
-  bool get isEssay => type.toLowerCase() == 'essay';
+  bool get isEssay => type.trim().toLowerCase() == 'essay';
 
   /// The key as an option position, or null when the server could not resolve
   /// one. Null is unknown, never "option 0".
   int? get keyIndex => correctIndex >= 0 ? correctIndex : null;
 
-  factory QuizReviewItem.fromMap(Map<String, dynamic> map) => QuizReviewItem(
-        position: _intValue(map['position']),
-        type: (map['type'] ?? 'mcq').toString(),
-        correctIndex: _intValue(map['correct_index']),
-        correctAnswer: (map['correct_answer'] ?? '').toString().trim(),
-        explanation: (map['explanation'] ?? '').toString().trim(),
-      );
+  factory QuizReviewItem.fromMap(Map<String, dynamic> map) {
+    final type = _scalarText(map['type']).toLowerCase();
+    return QuizReviewItem(
+      // An exact position or none: rounding 1.6 onto question 2 would
+      // pin one question's key and verdict on its neighbour.
+      position: _integralValue(map['position']) ?? 0,
+      type: type.isEmpty ? 'mcq' : type,
+      // Missing/invalid key stays unknown (-1). Defaulting it to 0
+      // revealed option 0 as the answer and marked picks of it right.
+      correctIndex:
+          _integralValue(map['correct_index'] ?? map['correctIndex']) ?? -1,
+      correctAnswer: _scalarText(map['correct_answer'] ?? map['correctAnswer']),
+      explanation: _scalarText(map['explanation']),
+    );
+  }
 }
 
 /// The review payload: what each question's answer was, after an attempt.
 class QuizReviewModel {
-  const QuizReviewModel({required this.quizId, required this.title, required this.items});
+  const QuizReviewModel(
+      {required this.quizId, required this.title, required this.items});
 
   final String quizId;
   final String title;
@@ -292,12 +378,12 @@ class QuizReviewModel {
   factory QuizReviewModel.fromMap(Map<String, dynamic> map) {
     final raw = map['questions'];
     return QuizReviewModel(
-      quizId: (map['quiz_id'] ?? '').toString(),
-      title: (map['quiz_title'] ?? '').toString(),
+      quizId: _scalarText(map['quiz_id'] ?? map['quizId']),
+      title: _scalarText(map['quiz_title'] ?? map['title']),
       items: raw is List
           ? raw
               .whereType<Map>()
-              .map((item) => QuizReviewItem.fromMap(Map<String, dynamic>.from(item)))
+              .map((item) => QuizReviewItem.fromMap(_stringMap(item)))
               .toList(growable: false)
           : const <QuizReviewItem>[],
     );
