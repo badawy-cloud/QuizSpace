@@ -577,6 +577,10 @@ class _CommunityViewState extends State<CommunityView> {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
+    final showPosts =
+        !widget.loading && !widget.failed && widget.posts.isNotEmpty;
+    // Footer only while paging or at the true end, as before.
+    final showFooter = showPosts && (widget.loadingMore || !widget.hasMore);
     return QsPaper(
       child: RefreshIndicator(
         onRefresh: widget.onRefresh,
@@ -584,124 +588,145 @@ class _CommunityViewState extends State<CommunityView> {
         backgroundColor: t.paperRaised,
         child: NotificationListener<ScrollNotification>(
           onNotification: _onScroll,
-          child: ListView(
+          // Builder, not children:: the feed paginates without bound,
+          // and every loaded post card (avatar, reactions, rise
+          // animation) used to build on open and on each reaction /
+          // composer rebuild, however far below the fold it sat.
+          // Item 0 is the header + composer; then posts (plus the
+          // paging footer) or one state widget.
+          child: ListView.builder(
             physics: const AlwaysScrollableScrollPhysics(),
             padding: const EdgeInsets.fromLTRB(
                 QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.xl),
-            children: [
-              ParityHeader(
-                icon: Icons.forum_outlined,
-                title: 'المجتمع',
-                subtitle:
-                    'منشورات الأعضاء وأسئلتهم وتجاربهم، زي الموقع بالظبط.',
-              ),
-              const SizedBox(height: QsSpace.sm),
-              Align(
-                alignment: AlignmentDirectional.centerEnd,
-                child: QsPressable(
-                  borderRadius: QsRadius.chip,
-                  semanticLabel: 'فتح الرسائل المباشرة',
-                  onTap: widget.onOpenMessages,
-                  child: Container(
-                    constraints: const BoxConstraints(minHeight: 44),
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: t.paperDeep,
-                      borderRadius: BorderRadius.circular(QsRadius.chip),
-                      border: Border.all(color: t.lineStrong),
+            itemCount:
+                showPosts ? 1 + widget.posts.length + (showFooter ? 1 : 0) : 2,
+            itemBuilder: (context, index) {
+              if (index == 0) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    ParityHeader(
+                      icon: Icons.forum_outlined,
+                      title: 'المجتمع',
+                      subtitle:
+                          'منشورات الأعضاء وأسئلتهم وتجاربهم، زي الموقع بالظبط.',
                     ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.mail_outline_rounded,
-                            size: 17, color: t.accent),
-                        const SizedBox(width: 6),
-                        Text(
-                          'الرسائل المباشرة',
-                          style: QsType.small(t).copyWith(
-                            fontWeight: FontWeight.w900,
-                            color: t.ink,
+                    const SizedBox(height: QsSpace.sm),
+                    Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: QsPressable(
+                        borderRadius: QsRadius.chip,
+                        semanticLabel: 'فتح الرسائل المباشرة',
+                        onTap: widget.onOpenMessages,
+                        child: Container(
+                          constraints: const BoxConstraints(minHeight: 44),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: t.paperDeep,
+                            borderRadius: BorderRadius.circular(QsRadius.chip),
+                            border: Border.all(color: t.lineStrong),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.mail_outline_rounded,
+                                  size: 17, color: t.accent),
+                              const SizedBox(width: 6),
+                              Text(
+                                'الرسائل المباشرة',
+                                style: QsType.small(t).copyWith(
+                                  fontWeight: FontWeight.w900,
+                                  color: t.ink,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      ],
+                      ),
                     ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: QsSpace.md),
-              _ComposerCard(
-                controller: _composer,
-                ownName: widget.ownName,
-                ownPhotoUrl: widget.ownPhotoUrl,
-                ownFrameId: widget.ownFrameId,
-                publishing: _publishing,
-                onPublish: _publish,
-              ),
-              const SizedBox(height: QsSpace.lg),
-              if (widget.loading)
-                const QsCatalogSkeleton(
-                    cards: 3, label: 'نجهّز منشورات المجتمع…')
-              else if (widget.failed)
-                QsErrorState(
-                  title: 'تعذر تحميل المجتمع',
-                  body:
-                      'يمكن الاتصال أو الخدمة لسه بتتفعّل على السيرفر. اتأكد من الإنترنت وجرّب تاني.',
-                  onRetry: () => widget.onRefresh(),
-                )
-              else if (widget.posts.isEmpty)
-                const QsEmptyState(
+                    const SizedBox(height: QsSpace.md),
+                    _ComposerCard(
+                      controller: _composer,
+                      ownName: widget.ownName,
+                      ownPhotoUrl: widget.ownPhotoUrl,
+                      ownFrameId: widget.ownFrameId,
+                      publishing: _publishing,
+                      onPublish: _publish,
+                    ),
+                    const SizedBox(height: QsSpace.lg),
+                  ],
+                );
+              }
+              if (!showPosts) {
+                if (widget.loading) {
+                  return const QsCatalogSkeleton(
+                      cards: 3, label: 'نجهّز منشورات المجتمع…');
+                }
+                if (widget.failed) {
+                  return QsErrorState(
+                    title: 'تعذر تحميل المجتمع',
+                    body:
+                        'يمكن الاتصال أو الخدمة لسه بتتفعّل على السيرفر. اتأكد من الإنترنت وجرّب تاني.',
+                    onRetry: () => widget.onRefresh(),
+                  );
+                }
+                return const QsEmptyState(
                   icon: Icons.forum_outlined,
                   title: 'لا توجد منشورات حتى الآن',
                   body:
                       'المجتمع فارغ حاليًا. شارك أفكارك أو أسئلتك أو تجربتك وكن أول من يكتب هنا.',
-                )
-              else ...[
-                for (var i = 0; i < widget.posts.length; i++)
-                  QsRise(
-                    key: widget.posts[i].id.isEmpty
-                        ? null
-                        : ValueKey(widget.posts[i].id),
-                    index: i.clamp(0, 5),
-                    child: Padding(
-                      padding: const EdgeInsets.only(bottom: QsSpace.md),
-                      child: _PostCard(
-                        post: widget.posts[i],
-                        now: widget.now,
-                        isAdmin: widget.isAdmin,
-                        editing: _editingId == widget.posts[i].id,
-                        editDraft: _editDraft,
-                        savingEdit: _savingEdit,
-                        onReact: (reaction) =>
-                            widget.onReact(widget.posts[i], reaction),
-                        onOpenAuthor: () =>
-                            widget.onOpenAuthor(widget.posts[i]),
-                        onActions: () => _postActions(widget.posts[i]),
-                        onOpenInsights: () =>
-                            widget.onOpenInsights(widget.posts[i]),
-                        onSaveEdit: () => _saveEdit(widget.posts[i]),
-                        onCancelEdit: () => setState(() => _editingId = null),
-                      ),
-                    ),
-                  ),
-                if (widget.loadingMore)
-                  Padding(
+                );
+              }
+              final i = index - 1;
+              if (i >= widget.posts.length) {
+                if (widget.loadingMore) {
+                  return Padding(
                     padding: const EdgeInsets.symmetric(vertical: QsSpace.md),
                     child: Center(
-                      child: CircularProgressIndicator(color: t.accent),
+                      // The spinner animates on its own clock; keep its
+                      // repaints from dirtying the post cards around it.
+                      child: RepaintBoundary(
+                        child: CircularProgressIndicator(color: t.accent),
+                      ),
                     ),
-                  )
-                else if (!widget.hasMore)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: QsSpace.sm),
-                    child: Text(
-                      'وصلت لآخر المنشورات.',
-                      textAlign: TextAlign.center,
-                      style: QsType.micro(t),
-                    ),
+                  );
+                }
+                return Padding(
+                  padding: const EdgeInsets.symmetric(vertical: QsSpace.sm),
+                  child: Text(
+                    'وصلت لآخر المنشورات.',
+                    textAlign: TextAlign.center,
+                    style: QsType.micro(t),
                   ),
-              ],
-            ],
+                );
+              }
+              return QsRise(
+                key: widget.posts[i].id.isEmpty
+                    ? null
+                    : ValueKey(widget.posts[i].id),
+                index: i.clamp(0, 5),
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: QsSpace.md),
+                  child: _PostCard(
+                    post: widget.posts[i],
+                    now: widget.now,
+                    isAdmin: widget.isAdmin,
+                    editing: _editingId == widget.posts[i].id,
+                    editDraft: _editDraft,
+                    savingEdit: _savingEdit,
+                    onReact: (reaction) =>
+                        widget.onReact(widget.posts[i], reaction),
+                    onOpenAuthor: () => widget.onOpenAuthor(widget.posts[i]),
+                    onActions: () => _postActions(widget.posts[i]),
+                    onOpenInsights: () =>
+                        widget.onOpenInsights(widget.posts[i]),
+                    onSaveEdit: () => _saveEdit(widget.posts[i]),
+                    onCancelEdit: () => setState(() => _editingId = null),
+                  ),
+                ),
+              );
+            },
           ),
         ),
       ),

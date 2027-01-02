@@ -771,54 +771,72 @@ class FollowListView extends StatelessWidget {
     final t = context.qs;
     final title = followers ? 'المتابِعون' : 'بيتابع';
     final name = memberName.trim();
+    // Builder, not an eager children list: a popular member's follower
+    // list is unbounded, and building every row (avatar included) up
+    // front janked the open and held the whole list in the tree. Item 0
+    // is the header; the rest are rows, or one state card.
+    final showState = loading || errorMessage != null || users.isEmpty;
     return QsPaper(
       child: RefreshIndicator(
         onRefresh: onRetry,
         color: t.accent,
         backgroundColor: t.paperRaised,
-        child: ListView(
+        child: ListView.builder(
           padding: const EdgeInsets.fromLTRB(
               QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.xl),
-          children: [
-            const ParityBackButton(),
-            const SizedBox(height: QsSpace.md),
-            ParityHeader(
-              icon: Icons.people_alt_rounded,
-              title: title,
-              subtitle: name.isEmpty
-                  ? 'اضغط على أي عضو عشان تشوف ملفه العام.'
-                  : followers
-                      ? 'الناس اللي بتتابع $name.'
-                      : 'الناس اللي $name بيتابعهم.',
-            ),
-            const SizedBox(height: QsSpace.lg),
-            if (loading)
-              const QsCatalogSkeleton(cards: 3, label: 'نجهّز القائمة…')
-            else if (errorMessage != null)
-              QsErrorState(
+          itemCount: 1 + (showState ? 1 : users.length),
+          itemBuilder: (context, index) {
+            if (index == 0) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const ParityBackButton(),
+                  const SizedBox(height: QsSpace.md),
+                  ParityHeader(
+                    icon: Icons.people_alt_rounded,
+                    title: title,
+                    subtitle: name.isEmpty
+                        ? 'اضغط على أي عضو عشان تشوف ملفه العام.'
+                        : followers
+                            ? 'الناس اللي بتتابع $name.'
+                            : 'الناس اللي $name بيتابعهم.',
+                  ),
+                  const SizedBox(height: QsSpace.lg),
+                ],
+              );
+            }
+            if (loading) {
+              return const QsCatalogSkeleton(
+                  cards: 3, label: 'نجهّز القائمة…');
+            }
+            if (errorMessage != null) {
+              return QsErrorState(
                 title: 'تعذر تحميل القائمة',
                 body: errorMessage!,
                 onRetry: () => onRetry(),
-              )
-            else if (users.isEmpty)
-              QsEmptyState(
+              );
+            }
+            if (users.isEmpty) {
+              return QsEmptyState(
                 icon: Icons.people_outline_rounded,
                 title: followers ? 'لسه مفيش متابِعين' : 'لسه مش بيتابع حد',
                 body: 'أول ما يبقى في أعضاء هنا هيظهروا في القائمة.',
-              )
-            else
-              for (var i = 0; i < users.length; i++)
-                QsRise(
-                  index: i.clamp(0, 5),
-                  child: Padding(
-                    padding: const EdgeInsets.only(bottom: QsSpace.sm),
-                    child: _FollowRow(
-                      user: users[i],
-                      onTap: () => onOpen(users[i]),
-                    ),
-                  ),
+              );
+            }
+            final i = index - 1;
+            final user = users[i];
+            return QsRise(
+              key: ValueKey(user.uid),
+              index: i.clamp(0, 5),
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: QsSpace.sm),
+                child: _FollowRow(
+                  user: user,
+                  onTap: () => onOpen(user),
                 ),
-          ],
+              ),
+            );
+          },
         ),
       ),
     );

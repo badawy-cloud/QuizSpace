@@ -20,6 +20,51 @@ const List<String> _suggestions = [
   'تغذية',
 ];
 
+/// Every count a subject card prints, in one pass over its materials.
+/// The model getters each re-filter/re-fold the list (lectures,
+/// sections, completed — again inside progressPercent — explanations,
+/// quizzes), and the shelf rebuilds on every controller notify, so a
+/// card used to walk its materials ~7 times per rebuild.
+@visibleForTesting
+({
+  int lectures,
+  int sections,
+  int explanations,
+  int quizzes,
+  int completed,
+  int progressPercent,
+}) studySubjectCardStats(StudySubject subject) {
+  var lectures = 0;
+  var sections = 0;
+  var explanations = 0;
+  var quizzes = 0;
+  var completed = 0;
+  for (final material in subject.materials) {
+    if (material.type == StudyMaterialType.lecture) {
+      lectures++;
+    } else {
+      sections++;
+    }
+    if (material.completed) completed++;
+    quizzes += material.quizzes.length;
+    for (final explanation in material.explanations) {
+      if (explanation.isCompleted) explanations++;
+    }
+  }
+  for (final explanation in subject.subjectExplanations) {
+    if (explanation.isCompleted) explanations++;
+  }
+  final total = subject.materials.length;
+  return (
+    lectures: lectures,
+    sections: sections,
+    explanations: explanations,
+    quizzes: quizzes,
+    completed: completed,
+    progressPercent: total == 0 ? 0 : (completed * 100 / total).round(),
+  );
+}
+
 class StudySubjectsSection extends StatefulWidget {
   const StudySubjectsSection({
     super.key,
@@ -197,8 +242,12 @@ class _StudySubjectsSectionState extends State<StudySubjectsSection> {
   List<Widget> _loaded(BuildContext context, StudyHubData data) {
     final t = context.qs;
     final limits = data.limits;
-    final active = data.activeSubjects;
-    final archived = data.archivedSubjects;
+    // One pass instead of the two filtering getters, per rebuild.
+    final active = <StudySubject>[];
+    final archived = <StudySubject>[];
+    for (final subject in data.subjects) {
+      (subject.archived ? archived : active).add(subject);
+    }
     return [
       _UsageCard(
         data: data,
@@ -290,6 +339,7 @@ class _StudySubjectsSectionState extends State<StudySubjectsSection> {
       ],
       for (final subject in active) ...[
         _SubjectCard(
+          key: ValueKey(subject.id),
           subject: subject,
           onTap: () => widget.onOpenSubject(subject),
           onMenu: () => _subjectMenu(subject),
@@ -328,6 +378,7 @@ class _StudySubjectsSectionState extends State<StudySubjectsSection> {
         if (_archivedOpen)
           for (final subject in archived) ...[
             _SubjectCard(
+              key: ValueKey(subject.id),
               subject: subject,
               onTap: () => widget.onOpenSubject(subject),
               onMenu: () => _subjectMenu(subject),
@@ -520,6 +571,7 @@ class _UsageCard extends StatelessWidget {
 
 class _SubjectCard extends StatelessWidget {
   const _SubjectCard({
+    super.key,
     required this.subject,
     required this.onTap,
     required this.onMenu,
@@ -533,6 +585,7 @@ class _SubjectCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.qs;
     final color = studySubjectColor(subject.colorKey);
+    final stats = studySubjectCardStats(subject);
     return QsCard(
       padding: const EdgeInsets.all(QsSpace.md),
       onTap: onTap,
@@ -559,10 +612,10 @@ class _SubjectCard extends StatelessWidget {
                     const SizedBox(height: 2),
                     Text(
                       [
-                        'محاضرات ${subject.lectures.length}',
-                        'سكاشن ${subject.sections.length}',
-                        'شروحات ${subject.explanationsCount}',
-                        'اختبارات ${subject.quizzesCount}',
+                        'محاضرات ${stats.lectures}',
+                        'سكاشن ${stats.sections}',
+                        'شروحات ${stats.explanations}',
+                        'اختبارات ${stats.quizzes}',
                         if (subject.archived) 'مؤرشفة',
                         if (subject.examDate != null)
                           'الامتحان ${subject.examDate}',
@@ -586,7 +639,7 @@ class _SubjectCard extends StatelessWidget {
             children: [
               Expanded(
                 child: QsProgressBar(
-                  value: subject.completedCount,
+                  value: stats.completed,
                   total: subject.materials.length,
                   showLabel: false,
                   height: 8,
@@ -596,7 +649,7 @@ class _SubjectCard extends StatelessWidget {
               Text(
                 subject.materials.isEmpty
                     ? 'لسه مفيش عناصر'
-                    : '${subject.progressPercent}% • ${subject.completedCount}/${subject.materials.length} مكتمل',
+                    : '${stats.progressPercent}% • ${stats.completed}/${subject.materials.length} مكتمل',
                 style: QsType.micro(t).copyWith(fontWeight: FontWeight.w800),
               ),
             ],

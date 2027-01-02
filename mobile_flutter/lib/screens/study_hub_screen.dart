@@ -40,6 +40,72 @@ import 'quiz_solve_screen.dart';
 import 'study_subject_detail_screen.dart';
 import 'study_subjects_section.dart';
 
+final _arabicText = RegExp(r'[\u0600-\u06FF]');
+
+/// Memoised «اختباراتي + المحفوظة» refs for the planner. build() asks
+/// for these on every rebuild (tab switch, «خلصتها» tick, …) and the
+/// lists behind them are unbounded, so rebuilding the merged map each
+/// time is pure waste: the inputs are replaced wholesale on load,
+/// never mutated in place, so identity is a sound cache key.
+@visibleForTesting
+class StudyQuizRefsCache {
+  List<QuizModel>? _own;
+  List<BookmarkedQuiz>? _bookmarks;
+  List<StudyQuizRef>? _snapshot;
+  List<StudyQuizRef>? _cached;
+
+  /// [own] is null only when no profile has answered yet; an empty
+  /// list means it answered with no quizzes (no snapshot fallback).
+  List<StudyQuizRef> resolve({
+    required List<QuizModel>? own,
+    required List<BookmarkedQuiz>? bookmarks,
+    required List<StudyQuizRef> snapshot,
+  }) {
+    final cached = _cached;
+    if (cached != null &&
+        identical(_own, own) &&
+        identical(_bookmarks, bookmarks) &&
+        identical(_snapshot, snapshot)) {
+      return cached;
+    }
+    final List<StudyQuizRef> refs;
+    if (own == null && bookmarks == null) {
+      refs = snapshot;
+    } else {
+      final bookmarkedIds = {
+        for (final item in bookmarks ?? const <BookmarkedQuiz>[]) item.quizId,
+      };
+      final merged = <String, StudyQuizRef>{};
+      for (final quiz in own ?? const <QuizModel>[]) {
+        merged[quiz.id] = StudyQuizRef(
+          id: quiz.id,
+          title: quiz.title,
+          category: quiz.category,
+          questionsCount: quiz.questionsCount,
+          bookmarked: bookmarkedIds.contains(quiz.id),
+          own: true,
+        );
+      }
+      for (final item in bookmarks ?? const <BookmarkedQuiz>[]) {
+        final quiz = item.quiz;
+        if (quiz == null || merged.containsKey(item.quizId)) continue;
+        merged[item.quizId] = StudyQuizRef(
+          id: item.quizId,
+          title: quiz.title,
+          category: quiz.category,
+          questionsCount: quiz.questionsCount,
+          bookmarked: true,
+        );
+      }
+      refs = merged.values.toList(growable: false);
+    }
+    _own = own;
+    _bookmarks = bookmarks;
+    _snapshot = snapshot;
+    return _cached = refs;
+  }
+}
+
 class StudyHubScreen extends StatefulWidget {
   const StudyHubScreen({
     super.key,
@@ -99,6 +165,17 @@ class _StudyHubScreenState extends State<StudyHubScreen> {
   bool _analyticsFailed = false;
   bool _loading = true;
   int _loadGeneration = 0;
+
+  final _quizRefsCache = StudyQuizRefsCache();
+
+  /// One identical widget instance for the subjects shelf: plan-tab
+  /// setStates (ticks, tab switches) then skip rebuilding the whole
+  /// shelf — it still rebuilds itself when its controller notifies.
+  late final Widget _subjectsSection = StudySubjectsSection(
+    controller: _subjects,
+    onOpenSubject: _openSubject,
+    onUpgrade: _openBilling,
+  );
 
   int _tab = 0;
   bool _cosmoBusy = false;
@@ -261,37 +338,11 @@ class _StudyHubScreenState extends State<StudyHubScreen> {
   bool get _usingSnapshot =>
       _profileFailed && _bookmarksFailed && _state.hasSnapshot;
 
-  List<StudyQuizRef> _quizRefs() {
-    if (_profile == null && _bookmarks == null) {
-      return _state.snapshotQuizzes;
-    }
-    final bookmarkedIds = {
-      for (final item in _bookmarks ?? const <BookmarkedQuiz>[]) item.quizId,
-    };
-    final refs = <String, StudyQuizRef>{};
-    for (final quiz in _profile?.createdQuizzes ?? const <QuizModel>[]) {
-      refs[quiz.id] = StudyQuizRef(
-        id: quiz.id,
-        title: quiz.title,
-        category: quiz.category,
-        questionsCount: quiz.questionsCount,
-        bookmarked: bookmarkedIds.contains(quiz.id),
-        own: true,
+  List<StudyQuizRef> _quizRefs() => _quizRefsCache.resolve(
+        own: _profile?.createdQuizzes,
+        bookmarks: _bookmarks,
+        snapshot: _state.snapshotQuizzes,
       );
-    }
-    for (final item in _bookmarks ?? const <BookmarkedQuiz>[]) {
-      final quiz = item.quiz;
-      if (quiz == null || refs.containsKey(item.quizId)) continue;
-      refs[item.quizId] = StudyQuizRef(
-        id: item.quizId,
-        title: quiz.title,
-        category: quiz.category,
-        questionsCount: quiz.questionsCount,
-        bookmarked: true,
-      );
-    }
-    return refs.values.toList(growable: false);
-  }
 
   List<StudyCategoryStat> _stats() {
     final analytics = _analytics;
@@ -454,7 +505,7 @@ class _StudyHubScreenState extends State<StudyHubScreen> {
     } catch (error) {
       if (!mounted) return;
       final message = error.toString().replaceFirst('Exception: ', '');
-      final arabic = RegExp(r'[\u0600-\u06FF]').hasMatch(message);
+      final arabic = _arabicText.hasMatch(message);
       setState(() {
         _cosmoBusy = false;
         _cosmoNote = arabic
@@ -489,11 +540,7 @@ class _StudyHubScreenState extends State<StudyHubScreen> {
               subtitle: 'مواد شهرك بمحاضراتها وسكاشنها، وجدول أسبوعك وملفاتك.',
             ),
             const SizedBox(height: QsSpace.md),
-            StudySubjectsSection(
-              controller: _subjects,
-              onOpenSubject: _openSubject,
-              onUpgrade: _openBilling,
-            ),
+            _subjectsSection,
             const SizedBox(height: QsSpace.lg),
             QsSegmentedTabs(
               labels: const ['جدول المذاكرة', 'ملفاتي'],

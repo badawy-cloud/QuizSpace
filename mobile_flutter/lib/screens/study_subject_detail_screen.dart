@@ -22,6 +22,74 @@ import 'quiz_creator_screen.dart';
 import 'study_subjects_section.dart';
 import 'study_subjects_shared.dart';
 
+/// Arabic-script detector for server error text, compiled once
+/// instead of on every file error.
+final RegExp _arabicPattern = RegExp(r'[\u0600-\u06FF]');
+
+/// One pass over a subject's materials for everything the detail
+/// screen prints: the lecture/section split, done counts per group,
+/// overall completion and the saved-explanations count. The model
+/// getters each re-filter the list, and this screen rebuilds on
+/// every controller notify (including the 10s pending poll), so the
+/// body used to walk the materials many times per rebuild. Returns
+/// exactly what those getters returned.
+@visibleForTesting
+({
+  List<StudyMaterial> lectures,
+  List<StudyMaterial> sections,
+  int lecturesDone,
+  int sectionsDone,
+  int completed,
+  int explanations,
+  int progressPercent,
+}) studySubjectGroups(StudySubject subject) {
+  final lectures = <StudyMaterial>[];
+  final sections = <StudyMaterial>[];
+  var lecturesDone = 0;
+  var sectionsDone = 0;
+  var explanations = 0;
+  for (final material in subject.materials) {
+    if (material.type == StudyMaterialType.lecture) {
+      lectures.add(material);
+      if (material.completed) lecturesDone++;
+    } else {
+      sections.add(material);
+      if (material.completed) sectionsDone++;
+    }
+    for (final explanation in material.explanations) {
+      if (explanation.isCompleted) explanations++;
+    }
+  }
+  for (final explanation in subject.subjectExplanations) {
+    if (explanation.isCompleted) explanations++;
+  }
+  final completed = lecturesDone + sectionsDone;
+  final total = subject.materials.length;
+  return (
+    lectures: lectures,
+    sections: sections,
+    lecturesDone: lecturesDone,
+    sectionsDone: sectionsDone,
+    completed: completed,
+    explanations: explanations,
+    progressPercent: total == 0 ? 0 : (completed * 100 / total).round(),
+  );
+}
+
+/// The two-line preview head of an explanation body. Capped before
+/// flattening so a long شرح is not copied whole on every rebuild;
+/// the visible head is unchanged.
+@visibleForTesting
+String studyExplanationPreview(String body) =>
+    (body.length <= 400 ? body : body.substring(0, 400))
+        .replaceAll('\n', ' ');
+
+/// Upload ticks inside the same rounded percent paint the same bar,
+/// so they are not worth a rebuild of the whole form sheet.
+@visibleForTesting
+bool studyUploadProgressWorthRebuild(double? current, double next) =>
+    current == null || (current * 100).round() != (next * 100).round();
+
 class StudySubjectDetailScreen extends StatefulWidget {
   const StudySubjectDetailScreen({
     super.key,
@@ -301,11 +369,12 @@ class _StudySubjectDetailScreenState extends State<StudySubjectDetailScreen> {
                 )
               else
                 Flexible(
-                  child: ListView(
+                  child: ListView.builder(
                     shrinkWrap: true,
-                    children: [
-                      for (final quiz in candidates)
-                        InkWell(
+                    itemCount: candidates.length,
+                    itemBuilder: (context, index) {
+                      final quiz = candidates[index];
+                      return InkWell(
                           onTap: () => Navigator.of(sheetContext).pop(quiz),
                           child: Padding(
                             padding: const EdgeInsets.symmetric(
@@ -340,8 +409,8 @@ class _StudySubjectDetailScreenState extends State<StudySubjectDetailScreen> {
                               ],
                             ),
                           ),
-                        ),
-                    ],
+                      );
+                    },
                   ),
                 ),
               const SizedBox(height: QsSpace.sm),
@@ -378,7 +447,7 @@ class _StudySubjectDetailScreenState extends State<StudySubjectDetailScreen> {
 
   String _fileErrorText(Object error) {
     final message = error.toString().replaceFirst('Exception: ', '');
-    return RegExp(r'[\u0600-\u06FF]').hasMatch(message)
+    return _arabicPattern.hasMatch(message)
         ? message
         : 'تعذر الوصول للملف دلوقتي. اتأكد من الاتصال وجرّب تاني.';
   }
@@ -537,6 +606,8 @@ class _StudySubjectDetailScreenState extends State<StudySubjectDetailScreen> {
   List<Widget> _subjectBody(BuildContext context, StudySubject subject) {
     final t = context.qs;
     final limits = _controller.data?.limits;
+    final groups = studySubjectGroups(subject);
+    final now = DateTime.now();
     return [
       Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -555,8 +626,8 @@ class _StudySubjectDetailScreenState extends State<StudySubjectDetailScreen> {
                 const SizedBox(height: 2),
                 Text(
                   [
-                    'محاضرات ${subject.lectures.length}',
-                    'سكاشن ${subject.sections.length}',
+                    'محاضرات ${groups.lectures.length}',
+                    'سكاشن ${groups.sections.length}',
                     if (subject.archived) 'مؤرشفة',
                     if (subject.examDate != null)
                       'الامتحان ${subject.examDate}',
@@ -588,23 +659,23 @@ class _StudySubjectDetailScreenState extends State<StudySubjectDetailScreen> {
                 QsPill(
                   label: subject.materials.isEmpty
                       ? 'لسه مفيش عناصر'
-                      : '${subject.progressPercent}% مكتمل',
+                      : '${groups.progressPercent}% مكتمل',
                 ),
               ],
             ),
             const SizedBox(height: QsSpace.sm),
             QsProgressBar(
-              value: subject.completedCount,
+              value: groups.completed,
               total: subject.materials.length,
               remainingLabel: subject.materials.isEmpty
                   ? 'ضيف أول محاضرة أو سكشن'
-                  : '${subject.completedCount} من ${subject.materials.length} عنصر مكتمل',
+                  : '${groups.completed} من ${subject.materials.length} عنصر مكتمل',
             ),
             if (limits != null) ...[
               const SizedBox(height: QsSpace.sm),
               Text(
                 'عناصر المادة ${subject.materials.length}/${limits.materialsPerSubject} • '
-                'شروحات محفوظة ${subject.explanationsCount}/${limits.explanationsPerSubject} '
+                'شروحات محفوظة ${groups.explanations}/${limits.explanationsPerSubject} '
                 'لمدة ${limits.retentionDays} يوم • كوزمو ${limits.cosmoPerDay}/يوم',
                 style: QsType.micro(t),
               ),
@@ -645,11 +716,20 @@ class _StudySubjectDetailScreenState extends State<StudySubjectDetailScreen> {
       ),
       for (final type in StudyMaterialType.values) ...[
         const SizedBox(height: QsSpace.lg),
-        _groupHeader(context, subject, type),
+        _groupHeader(
+          context,
+          type,
+          type == StudyMaterialType.lecture
+              ? groups.lectures
+              : groups.sections,
+          type == StudyMaterialType.lecture
+              ? groups.lecturesDone
+              : groups.sectionsDone,
+        ),
         const SizedBox(height: QsSpace.sm),
         if ((type == StudyMaterialType.lecture
-                ? subject.lectures
-                : subject.sections)
+                ? groups.lectures
+                : groups.sections)
             .isEmpty)
           QsCard(
             padding: const EdgeInsets.all(QsSpace.md),
@@ -664,15 +744,16 @@ class _StudySubjectDetailScreenState extends State<StudySubjectDetailScreen> {
           )
         else
           for (final material in (type == StudyMaterialType.lecture
-              ? subject.lectures
-              : subject.sections)) ...[
+              ? groups.lectures
+              : groups.sections)) ...[
             _MaterialCard(
+              key: ValueKey('material-${material.id}'),
               material: material,
               expanded: _expanded.contains(material.id),
               pending: _controller.isPending(material.id),
               explaining: _explaining.contains(material.id),
               fileBusy: _fileBusy.contains(material.id),
-              fileExpired: material.fileExpiredAt(DateTime.now()),
+              fileExpired: material.fileExpiredAt(now),
               cosmoPerDay: limits?.cosmoPerDay,
               onToggleExpanded: () => setState(() {
                 if (!_expanded.remove(material.id)) {
@@ -723,6 +804,7 @@ class _StudySubjectDetailScreenState extends State<StudySubjectDetailScreen> {
         const SizedBox(height: QsSpace.sm),
         for (final explanation in subject.subjectExplanations) ...[
           _ExplanationRow(
+            key: ValueKey('explanation-${explanation.id}'),
             explanation: explanation,
             retrying: _retrying.contains(explanation.id),
             pdfBusy: _pdfBusy.contains(explanation.id),
@@ -760,12 +842,9 @@ class _StudySubjectDetailScreenState extends State<StudySubjectDetailScreen> {
     ];
   }
 
-  Widget _groupHeader(
-      BuildContext context, StudySubject subject, StudyMaterialType type) {
+  Widget _groupHeader(BuildContext context, StudyMaterialType type,
+      List<StudyMaterial> items, int done) {
     final t = context.qs;
-    final items =
-        type == StudyMaterialType.lecture ? subject.lectures : subject.sections;
-    final done = items.where((m) => m.completed).length;
     return Row(
       children: [
         QsIconTile(
@@ -786,6 +865,7 @@ class _StudySubjectDetailScreenState extends State<StudySubjectDetailScreen> {
 
 class _MaterialCard extends StatelessWidget {
   const _MaterialCard({
+    super.key,
     required this.material,
     required this.expanded,
     required this.pending,
@@ -979,6 +1059,7 @@ class _MaterialCard extends StatelessWidget {
             else
               for (final explanation in material.explanations) ...[
                 _ExplanationRow(
+                  key: ValueKey('explanation-${explanation.id}'),
                   explanation: explanation,
                   retrying: retryingIds.contains(explanation.id),
                   pdfBusy: pdfBusyIds.contains(explanation.id),
@@ -1223,6 +1304,7 @@ class _MaterialFileBlock extends StatelessWidget {
 /// completed (text sheet + PDF buttons).
 class _ExplanationRow extends StatelessWidget {
   const _ExplanationRow({
+    super.key,
     required this.explanation,
     required this.onDelete,
     this.onRetry,
@@ -1360,7 +1442,7 @@ class _ExplanationRow extends StatelessWidget {
                       )
                     else ...[
                       Text(
-                        explanation.bodyMd.replaceAll('\n', ' '),
+                        studyExplanationPreview(explanation.bodyMd),
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: QsType.micro(t),
@@ -1541,7 +1623,10 @@ class _MaterialFormSheetState extends State<_MaterialFormSheet> {
         picked: _picked!,
         bytes: base64Decode(_picked!.data),
         onProgress: (fraction) {
-          if (mounted) setState(() => _uploadProgress = fraction);
+          if (mounted &&
+              studyUploadProgressWorthRebuild(_uploadProgress, fraction)) {
+            setState(() => _uploadProgress = fraction);
+          }
         },
       );
     } else if (existing == null) {

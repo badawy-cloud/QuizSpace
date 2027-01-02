@@ -171,6 +171,14 @@ Future<Uint8List> shrinkProfileImagePng(Uint8List bytes, int maxBytes) async {
   return current;
 }
 
+/// Whether an upload-progress tick changes anything on screen. The UI
+/// shows whole percent (chip text and the progress bar), so ticks inside
+/// the same percent used to rebuild the whole account screen for no
+/// visible change — upload callbacks can fire many times a second.
+bool profileUploadProgressChanged(double current, double next) =>
+    (current.clamp(0.0, 1.0) * 100).round() !=
+    (next.clamp(0.0, 1.0) * 100).round();
+
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key, required this.repository});
 
@@ -440,7 +448,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
         bytes: prepared,
         mimeType: 'image/png',
         onProgress: (fraction) {
-          if (mounted) setState(() => _uploadFraction = fraction);
+          if (!mounted ||
+              !profileUploadProgressChanged(_uploadFraction, fraction)) {
+            return;
+          }
+          setState(() => _uploadFraction = fraction);
         },
         isCancelled: () => _cancelUpload,
       );
@@ -1856,12 +1868,6 @@ class _ProfileFramePickerSheetState extends State<ProfileFramePickerSheet> {
     return null;
   }
 
-  bool get _selectedOwned {
-    if (_selectedId.isEmpty) return true;
-    final selected = _selected;
-    if (selected == null) return _selectedId == widget.profile.activeFrameId;
-    return frameIsOwned(selected, widget.profile.activeFrameId);
-  }
 
   Future<void> _equip() async {
     setState(() {
@@ -1906,6 +1912,12 @@ class _ProfileFramePickerSheetState extends State<ProfileFramePickerSheet> {
     final t = context.qs;
     final profile = widget.profile;
     final selected = _selected;
+    // Computed once from the already-found frame; the old getter
+    // re-scanned the catalog on every read in this build.
+    final selectedOwned = _selectedId.isEmpty ||
+        (selected == null
+            ? _selectedId == profile.activeFrameId
+            : frameIsOwned(selected, profile.activeFrameId));
     final isActive = _selectedId == profile.activeFrameId;
     return Padding(
       padding: const EdgeInsets.fromLTRB(
@@ -1951,7 +1963,7 @@ class _ProfileFramePickerSheetState extends State<ProfileFramePickerSheet> {
             child: Text(
               isActive
                   ? 'ده المجهّز دلوقتي'
-                  : _selectedOwned
+                  : selectedOwned
                       ? 'عندك الإطار ده'
                       : selected == null
                           ? ''
@@ -2012,7 +2024,7 @@ class _ProfileFramePickerSheetState extends State<ProfileFramePickerSheet> {
             ),
           ],
           const SizedBox(height: QsSpace.lg),
-          if (!_selectedOwned && selected != null)
+          if (!selectedOwned && selected != null)
             QsPrimaryButton(
               label: 'هاته من المتجر — ${qsIsolate(framePriceLabel(selected))}',
               icon: Icons.storefront_outlined,
@@ -2300,6 +2312,13 @@ class _ProfileCropSheetState extends State<ProfileCropSheet> {
                           boundaryMargin: const EdgeInsets.all(80),
                           child: Image.memory(
                             widget.bytes,
+                            // Bound the decode: a 10 MB camera original
+                            // was decoded at full size to fill a
+                            // ~320dp box. Twice the output edge keeps
+                            // pixels in hand for a zoomed crop (the
+                            // capture never exceeds the output edge).
+                            cacheWidth:
+                                ProfileImageRules.maxEdgeFor(widget.kind) * 2,
                             width: boxWidth,
                             height: boxHeight,
                             fit: BoxFit.cover,

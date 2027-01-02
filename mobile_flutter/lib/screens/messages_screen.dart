@@ -288,8 +288,11 @@ class _MessagesViewState extends State<MessagesView> {
     super.dispose();
   }
 
-  List<DmThread> get _visible {
-    final threads = dedupeDmThreads(widget.threads);
+  /// Filters the already-deduped [threads]; build() dedupes once and
+  /// shares the result with the unread total and the empty check,
+  /// instead of re-deduping the whole inbox three times per rebuild
+  /// (every search keystroke included).
+  List<DmThread> _visibleIn(List<DmThread> threads) {
     final query = _query.trim().toLowerCase();
     if (query.isEmpty) return threads;
     // Latin names and handles search case-insensitively, as typed.
@@ -304,116 +307,139 @@ class _MessagesViewState extends State<MessagesView> {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final unread = dmUnreadTotal(dedupeDmThreads(widget.threads));
-    final visible = _visible;
+    final threads = dedupeDmThreads(widget.threads);
+    final unread = dmUnreadTotal(threads);
+    final visible = _visibleIn(threads);
+    final showRows = !widget.loading &&
+        !widget.failed &&
+        threads.isNotEmpty &&
+        visible.isNotEmpty;
     return QsPaper(
       child: RefreshIndicator(
         onRefresh: widget.onRefresh,
         color: t.accent,
         backgroundColor: t.paperRaised,
-        child: ListView(
+        // Builder, not children:: the inbox is unbounded, and building
+        // every thread card (avatar, rise animation) up front made
+        // opening and each search keystroke pay for rows far off screen.
+        // Item 0 is the header; the rest are rows or one state widget.
+        child: ListView.builder(
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(
               QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.xl),
-          children: [
-            ParityHeader(
-              icon: Icons.mail_outline_rounded,
-              title: 'الرسائل',
-              subtitle:
-                  'محادثاتك المباشرة مع الأعضاء، وتبدأ محادثة جديدة من ملف أي عضو.',
-              trailing: unread > 0
-                  ? QsPill(
-                      label: '${qsIsolate('$unread')} غير مقروءة',
-                      icon: Icons.markunread_rounded,
-                      tone: QsPillTone.brick,
-                      filled: true,
-                    )
-                  : null,
-            ),
-            const SizedBox(height: QsSpace.md),
-            Row(
-              children: [
-                Expanded(
-                  child: QsSearchField(
-                    controller: _search,
-                    hint: 'ابحث في محادثاتك…',
-                    onChanged: (value) => setState(() => _query = value),
+          itemCount: 1 + (showRows ? visible.length : 1),
+          itemBuilder: (context, index) {
+            if (index == 0) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  ParityHeader(
+                    icon: Icons.mail_outline_rounded,
+                    title: 'الرسائل',
+                    subtitle:
+                        'محادثاتك المباشرة مع الأعضاء، وتبدأ محادثة جديدة من ملف أي عضو.',
+                    trailing: unread > 0
+                        ? QsPill(
+                            label: '${qsIsolate('$unread')} غير مقروءة',
+                            icon: Icons.markunread_rounded,
+                            tone: QsPillTone.brick,
+                            filled: true,
+                          )
+                        : null,
                   ),
-                ),
-                if (widget.blocksAvailable) ...[
-                  const SizedBox(width: QsSpace.sm),
-                  QsPressable(
-                    borderRadius: QsRadius.chip,
-                    minHitSize: 44,
-                    semanticLabel: 'قائمة المحظورين',
-                    onTap: widget.onOpenBlocked,
-                    child: Container(
-                      height: 48,
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: t.paperDeep,
-                        borderRadius: BorderRadius.circular(QsRadius.chip),
-                        border: Border.all(color: t.lineStrong),
+                  const SizedBox(height: QsSpace.md),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: QsSearchField(
+                          controller: _search,
+                          hint: 'ابحث في محادثاتك…',
+                          onChanged: (value) => setState(() => _query = value),
+                        ),
                       ),
-                      // It opens the blocked-members list, and it used to be
-                      // a bare circle with a «no entry» sign: a door with no
-                      // name on it.
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.block_rounded, size: 18, color: t.inkSoft),
-                          const SizedBox(width: 4),
-                          Text('المحظورين',
-                              style: QsType.micro(t)
-                                  .copyWith(color: t.inkSoft, fontSize: 11)),
-                        ],
-                      ),
-                    ),
+                      if (widget.blocksAvailable) ...[
+                        const SizedBox(width: QsSpace.sm),
+                        QsPressable(
+                          borderRadius: QsRadius.chip,
+                          minHitSize: 44,
+                          semanticLabel: 'قائمة المحظورين',
+                          onTap: widget.onOpenBlocked,
+                          child: Container(
+                            height: 48,
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: t.paperDeep,
+                              borderRadius:
+                                  BorderRadius.circular(QsRadius.chip),
+                              border: Border.all(color: t.lineStrong),
+                            ),
+                            // It opens the blocked-members list, and it used to be
+                            // a bare circle with a «no entry» sign: a door with no
+                            // name on it.
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.block_rounded,
+                                    size: 18, color: t.inkSoft),
+                                const SizedBox(width: 4),
+                                Text('المحظورين',
+                                    style: QsType.micro(t).copyWith(
+                                        color: t.inkSoft, fontSize: 11)),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
+                  const SizedBox(height: QsSpace.lg),
                 ],
-              ],
-            ),
-            const SizedBox(height: QsSpace.lg),
-            if (widget.loading)
-              const QsCatalogSkeleton(cards: 3, label: 'نجهّز رسائلك…')
-            else if (widget.failed)
-              QsErrorState(
-                title: 'تعذر تحميل الرسائل',
-                body:
-                    'يمكن الاتصال أو الخدمة لسه بتتفعّل على السيرفر. اتأكد من الإنترنت وجرّب تاني.',
-                onRetry: () => widget.onRefresh(),
-              )
-            else if (dedupeDmThreads(widget.threads).isEmpty)
-              const QsEmptyState(
-                icon: Icons.mail_outline_rounded,
-                title: 'لسه مفيش محادثات',
-                body:
-                    'افتح ملف أي عضو من المجتمع أو المتصدرين واضغط «راسل العضو» عشان تبدأ أول محادثة.',
-              )
-            else if (visible.isEmpty)
-              const QsEmptyState(
+              );
+            }
+            if (!showRows) {
+              if (widget.loading) {
+                return const QsCatalogSkeleton(
+                    cards: 3, label: 'نجهّز رسائلك…');
+              }
+              if (widget.failed) {
+                return QsErrorState(
+                  title: 'تعذر تحميل الرسائل',
+                  body:
+                      'يمكن الاتصال أو الخدمة لسه بتتفعّل على السيرفر. اتأكد من الإنترنت وجرّب تاني.',
+                  onRetry: () => widget.onRefresh(),
+                );
+              }
+              if (threads.isEmpty) {
+                return const QsEmptyState(
+                  icon: Icons.mail_outline_rounded,
+                  title: 'لسه مفيش محادثات',
+                  body:
+                      'افتح ملف أي عضو من المجتمع أو المتصدرين واضغط «راسل العضو» عشان تبدأ أول محادثة.',
+                );
+              }
+              return const QsEmptyState(
                 icon: Icons.search_off_rounded,
                 title: 'مفيش محادثة بالاسم ده',
                 body: 'جرّب اسم تاني، أو امسح البحث عشان تشوف كل محادثاتك.',
-              )
-            else
-              for (var i = 0; i < visible.length; i++)
-                QsRise(
-                  key: visible[i].contact.uid.isEmpty
-                      ? null
-                      : ValueKey(visible[i].contact.uid),
-                  index: i.clamp(0, 5),
-                  child: Padding(
-                    padding: const EdgeInsets.only(bottom: QsSpace.sm),
-                    child: _ThreadCard(
-                      thread: visible[i],
-                      now: widget.now,
-                      onTap: () => widget.onOpenThread(visible[i]),
-                    ),
-                  ),
+              );
+            }
+            final i = index - 1;
+            return QsRise(
+              key: visible[i].contact.uid.isEmpty
+                  ? null
+                  : ValueKey(visible[i].contact.uid),
+              index: i.clamp(0, 5),
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: QsSpace.sm),
+                child: _ThreadCard(
+                  thread: visible[i],
+                  now: widget.now,
+                  onTap: () => widget.onOpenThread(visible[i]),
                 ),
-          ],
+              ),
+            );
+          },
         ),
       ),
     );
@@ -1216,10 +1242,19 @@ class _ConversationViewState extends State<ConversationView> {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final lastMineId = widget.messages.reversed
-        .where((message) => message.isMine && !message.failed)
-        .map((message) => message.id)
-        .firstOrNull;
+    // Backward scan with an early exit: the receipt sits on the newest
+    // own message, usually the last row, so this is O(1) in the common
+    // case instead of walking (and allocating iterators over) the whole
+    // history on every rebuild — including every composer keystroke's
+    // send-button rebuild and every 4s poll.
+    String? lastMineId;
+    for (var i = widget.messages.length - 1; i >= 0; i--) {
+      final message = widget.messages[i];
+      if (message.isMine && !message.failed) {
+        lastMineId = message.id;
+        break;
+      }
+    }
     return QsPaper(
       child: Column(
         children: [
@@ -1311,13 +1346,17 @@ class _ConversationViewState extends State<ConversationView> {
                               ),
                             ],
                           )
-                        : ListView(
+                        // Builder: a long conversation (older pages keep
+                        // prepending) used to build every bubble up front.
+                        : ListView.builder(
                             controller: _scroll,
                             padding: const EdgeInsets.fromLTRB(QsSpace.page,
                                 QsSpace.md, QsSpace.page, QsSpace.md),
-                            children: [
-                              if (widget.hasOlder)
-                                Padding(
+                            itemCount: widget.messages.length +
+                                (widget.hasOlder ? 1 : 0),
+                            itemBuilder: (context, index) {
+                              if (widget.hasOlder && index == 0) {
+                                return Padding(
                                   padding:
                                       const EdgeInsets.only(bottom: QsSpace.md),
                                   child: Center(
@@ -1335,16 +1374,18 @@ class _ConversationViewState extends State<ConversationView> {
                                       ),
                                     ),
                                   ),
-                                ),
-                              for (final message in widget.messages)
-                                _MessageBubble(
-                                  message: message,
-                                  contact: widget.contact,
-                                  showReceipt: message.id == lastMineId,
-                                  onLongPress: () => _messageActions(message),
-                                  onRetry: () => widget.onRetryMessage(message),
-                                ),
-                            ],
+                                );
+                              }
+                              final message = widget
+                                  .messages[index - (widget.hasOlder ? 1 : 0)];
+                              return _MessageBubble(
+                                message: message,
+                                contact: widget.contact,
+                                showReceipt: message.id == lastMineId,
+                                onLongPress: () => _messageActions(message),
+                                onRetry: () => widget.onRetryMessage(message),
+                              );
+                            },
                           ),
           ),
           Divider(height: 1, color: t.line),

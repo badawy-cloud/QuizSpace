@@ -302,7 +302,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       _loadsLanded += 1;
       setState(() {
         _items = dedupeNotificationsById(result.items);
-        _unread = unreadWithPendingDelta(result.unreadCount, _pendingUnreadDelta);
+        _unread =
+            unreadWithPendingDelta(result.unreadCount, _pendingUnreadDelta);
         // The raw page length is the server offset consumed, even
         // when duplicate rows were collapsed for display.
         _fetchedCount = result.items.length;
@@ -424,8 +425,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       if (!mounted || epoch != _listEpoch || _currentUid != ownerAtStart) {
         return false;
       }
-      setState(() =>
-          _unread = unreadWithPendingDelta(count, _pendingUnreadDelta));
+      setState(
+          () => _unread = unreadWithPendingDelta(count, _pendingUnreadDelta));
       _publishUnread();
       return true;
     } catch (_) {
@@ -722,75 +723,93 @@ class NotificationsView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
+    final showRows = !loading && !failed && items.isNotEmpty;
     return QsPaper(
       child: RefreshIndicator(
         onRefresh: onRefresh,
         color: t.accent,
         backgroundColor: t.paperRaised,
-        child: ListView(
+        // Builder, not children:: pages keep appending (50 at a time),
+        // and every loaded row used to build — with its rise animation
+        // — on open and on each mark-read/dismiss rebuild, however far
+        // below the fold it sat. Item 0 is the header; then rows (plus
+        // the show-more footer) or one state widget.
+        child: ListView.builder(
           padding: const EdgeInsets.fromLTRB(
               QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.xl),
-          children: [
-            if (showHeading || (!loading && !failed && unreadCount > 0))
-              QsRise(
-                child: Row(
-                  children: [
-                    if (showHeading)
-                      Expanded(
-                        child: Text('الإشعارات',
-                            style: QsType.hero(t).copyWith(fontSize: 24)),
-                      )
-                    else
-                      const Spacer(),
-                    if (!loading && !failed && unreadCount > 0)
-                      QsPill(
-                        label: '${qsIsolate('$unreadCount')} غير مقروء',
-                        icon: Icons.notifications_active_rounded,
-                        tone: QsPillTone.brick,
+          itemCount:
+              showRows ? 1 + items.length + (onLoadMore != null ? 1 : 0) : 2,
+          itemBuilder: (context, index) {
+            if (index == 0) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (showHeading || (!loading && !failed && unreadCount > 0))
+                    QsRise(
+                      child: Row(
+                        children: [
+                          if (showHeading)
+                            Expanded(
+                              child: Text('الإشعارات',
+                                  style: QsType.hero(t).copyWith(fontSize: 24)),
+                            )
+                          else
+                            const Spacer(),
+                          if (!loading && !failed && unreadCount > 0)
+                            QsPill(
+                              label: '${qsIsolate('$unreadCount')} غير مقروء',
+                              icon: Icons.notifications_active_rounded,
+                              tone: QsPillTone.brick,
+                            ),
+                        ],
                       ),
-                  ],
-                ),
-              ),
-            if (showHeading) ...[
-              const SizedBox(height: 6),
-              QsRise(
-                index: 1,
-                child: Text(
-                  'كل اللي وصلك من Quiz Space في مكان واحد.',
-                  style: QsType.small(t),
-                ),
-              ),
-            ],
-            if (!loading && !failed && unreadCount > 0) ...[
-              const SizedBox(height: QsSpace.md),
-              QsRise(
-                index: 2,
-                child: Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: SizedBox(
-                    width: 190,
-                    child: QsGhostButton(
-                      label: markingAll ? 'جارٍ التحديد…' : 'قراءة الكل',
-                      icon: Icons.done_all_rounded,
-                      height: 46,
-                      onPressed: markingAll ? null : onMarkAllRead,
                     ),
-                  ),
-                ),
-              ),
-            ],
-            const SizedBox(height: QsSpace.lg),
-            if (loading)
-              const QsCatalogSkeleton(cards: 3, label: 'نجهّز إشعاراتك…')
-            else if (failed)
-              QsErrorState(
-                title: 'تعذر تحميل الإشعارات',
-                body: loadError ??
-                    'يمكن الاتصال أو الخدمة لسه بتتفعّل على السيرفر. اتأكد من الإنترنت وجرّب تاني.',
-                onRetry: () => onRefresh(),
-              )
-            else if (items.isEmpty)
-              QsEmptyState(
+                  if (showHeading) ...[
+                    const SizedBox(height: 6),
+                    QsRise(
+                      index: 1,
+                      child: Text(
+                        'كل اللي وصلك من Quiz Space في مكان واحد.',
+                        style: QsType.small(t),
+                      ),
+                    ),
+                  ],
+                  if (!loading && !failed && unreadCount > 0) ...[
+                    const SizedBox(height: QsSpace.md),
+                    QsRise(
+                      index: 2,
+                      child: Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: SizedBox(
+                          width: 190,
+                          child: QsGhostButton(
+                            label: markingAll ? 'جارٍ التحديد…' : 'قراءة الكل',
+                            icon: Icons.done_all_rounded,
+                            height: 46,
+                            onPressed: markingAll ? null : onMarkAllRead,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: QsSpace.lg),
+                ],
+              );
+            }
+            if (!showRows) {
+              if (loading) {
+                return const QsCatalogSkeleton(
+                    cards: 3, label: 'نجهّز إشعاراتك…');
+              }
+              if (failed) {
+                return QsErrorState(
+                  title: 'تعذر تحميل الإشعارات',
+                  body: loadError ??
+                      'يمكن الاتصال أو الخدمة لسه بتتفعّل على السيرفر. اتأكد من الإنترنت وجرّب تاني.',
+                  onRetry: () => onRefresh(),
+                );
+              }
+              return QsEmptyState(
                 icon: Icons.notifications_none_rounded,
                 title: 'مفيش إشعارات لسه',
                 body: 'أول ما يوصلك جديد عن اختباراتك أو مكافآتك هيظهر هنا.',
@@ -800,32 +819,32 @@ class NotificationsView extends StatelessWidget {
                   expand: false,
                   onPressed: () => onRefresh(),
                 ),
-              )
-            else ...[
-              for (var i = 0; i < items.length; i++)
-                QsRise(
-                  index: 2 + i.clamp(0, 5),
-                  child: Padding(
-                    padding: const EdgeInsets.only(bottom: QsSpace.sm),
-                    child: _NotificationRow(
-                      item: items[i],
-                      now: now,
-                      onOpen: () => onOpen(items[i]),
-                      onMarkRead: () => onMarkRead(items[i]),
-                      onDismiss: () => onDismiss(items[i]),
-                    ),
-                  ),
+              );
+            }
+            final i = index - 1;
+            if (i >= items.length) {
+              return QsShowMoreButton(
+                hasMore: hasMore,
+                loading: loadingMore,
+                onPressed: onLoadMore,
+                label: 'عرض المزيد من الإشعارات',
+                endLabel: 'دي كل إشعاراتك',
+              );
+            }
+            return QsRise(
+              index: 2 + i.clamp(0, 5),
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: QsSpace.sm),
+                child: _NotificationRow(
+                  item: items[i],
+                  now: now,
+                  onOpen: () => onOpen(items[i]),
+                  onMarkRead: () => onMarkRead(items[i]),
+                  onDismiss: () => onDismiss(items[i]),
                 ),
-              if (onLoadMore != null)
-                QsShowMoreButton(
-                  hasMore: hasMore,
-                  loading: loadingMore,
-                  onPressed: onLoadMore,
-                  label: 'عرض المزيد من الإشعارات',
-                  endLabel: 'دي كل إشعاراتك',
-                ),
-            ],
-          ],
+              ),
+            );
+          },
         ),
       ),
     );

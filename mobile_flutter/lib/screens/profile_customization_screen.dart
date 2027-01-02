@@ -87,14 +87,18 @@ class _ProfileCustomizationScreenState
       });
       // Sections fail soft on their own: a badge catalog that is not live
       // yet hides its picker, it never blocks the rest of the page.
-      final badges = await widget.repository
+      // Independent sections, started together: awaiting one before
+      // asking for the other serialised two round trips for nothing.
+      final badgesFuture = widget.repository
           .loadVerificationBadges()
           .then<VerificationBadgesResult?>((value) => value)
           .catchError((_) => null);
-      final frames = await widget.repository
+      final framesFuture = widget.repository
           .loadStoreItems()
           .then((items) => items.where((item) => item.type == 'frame').toList())
           .catchError((_) => <StoreItem>[]);
+      final badges = await badgesFuture;
+      final frames = await framesFuture;
       if (!mounted) return;
       setState(() {
         _badges = badges;
@@ -489,6 +493,18 @@ class _ProfileCustomizationViewState extends State<ProfileCustomizationView> {
   String? _handleNote;
   bool _handleOk = false;
 
+  /// Owned/locked frame partition, memoised on the frames list identity
+  /// and the active frame: build() used to run two full `where` passes
+  /// over the catalog on every rebuild — including every keystroke in
+  /// the form below.
+  List<StoreItem>? _partitionSource;
+  String? _partitionActiveId;
+  List<StoreItem> _ownedFrames = const [];
+  List<StoreItem> _lockedFrames = const [];
+
+  static final _handleInputFormatter =
+      FilteringTextInputFormatter.allow(RegExp(r'[A-Za-z0-9_@]'));
+
   @override
   void initState() {
     super.initState();
@@ -649,12 +665,21 @@ class _ProfileCustomizationViewState extends State<ProfileCustomizationView> {
     final t = context.qs;
     final profile = widget.profile;
     final badges = widget.badges;
-    final ownedFrames = widget.frames
-        .where((item) => frameIsOwned(item, profile.activeFrameId))
-        .toList(growable: false);
-    final lockedFrames = widget.frames
-        .where((item) => !frameIsOwned(item, profile.activeFrameId))
-        .toList(growable: false);
+    if (!identical(_partitionSource, widget.frames) ||
+        _partitionActiveId != profile.activeFrameId) {
+      _partitionSource = widget.frames;
+      _partitionActiveId = profile.activeFrameId;
+      final owned = <StoreItem>[];
+      final locked = <StoreItem>[];
+      for (final item in widget.frames) {
+        (frameIsOwned(item, profile.activeFrameId) ? owned : locked)
+            .add(item);
+      }
+      _ownedFrames = owned;
+      _lockedFrames = locked;
+    }
+    final ownedFrames = _ownedFrames;
+    final lockedFrames = _lockedFrames;
     return ListView(
       padding: const EdgeInsets.fromLTRB(
           QsSpace.page, QsSpace.lg, QsSpace.page, QsSpace.xl),
@@ -960,9 +985,7 @@ class _ProfileCustomizationViewState extends State<ProfileCustomizationView> {
                   controller: _handle,
                   maxLength: 24,
                   autocorrect: false,
-                  inputFormatters: [
-                    FilteringTextInputFormatter.allow(RegExp(r'[A-Za-z0-9_@]')),
-                  ],
+                  inputFormatters: [_handleInputFormatter],
                   decoration: const InputDecoration(
                     labelText: 'المعرف @',
                     hintText: 'ahmed_dev',
@@ -970,10 +993,17 @@ class _ProfileCustomizationViewState extends State<ProfileCustomizationView> {
                     helperText:
                         'حروف إنجليزية صغيرة وأرقام و _ بس. ده عنوان ملفك وكود دعوتك.',
                   ),
-                  onChanged: (_) => setState(() {
-                    _handleNote = null;
-                    _handleOk = false;
-                  }),
+                  // Only rebuild when there is a verdict to clear:
+                  // setState per keystroke rebuilt this whole page
+                  // (galleries, frame choices, every field) to clear
+                  // a note that was already gone.
+                  onChanged: (_) {
+                    if (_handleNote == null && !_handleOk) return;
+                    setState(() {
+                      _handleNote = null;
+                      _handleOk = false;
+                    });
+                  },
                 ),
                 if (widget.onCheckHandle != null) ...[
                   const SizedBox(height: QsSpace.sm),
